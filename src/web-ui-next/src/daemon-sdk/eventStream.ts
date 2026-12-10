@@ -34,7 +34,10 @@ export class DaemonEventStream {
   private readonly stateListeners = new Set<ConnectionStateListener>();
   private readonly laggedListeners = new Set<HostEventListener<EventStreamLaggedPayload>>();
   private readonly bridgeCleanups: Array<() => void> = [];
-  private attached = false;
+  private readonly topics = new WeakMap<DesktopHostBridge, Map<string, {
+    listeners: Set<HostEventListener>; off: () => void;
+  }>>();
+  private readonly attachments = new Set<symbol>();
 
   constructor(options: DaemonEventStreamOptions = {}) {
     this.getBridge = options.getBridge ?? getDesktopHostBridge;
@@ -54,17 +57,19 @@ export class DaemonEventStream {
   }
 
   attach(): () => void {
-    if (this.attached) {
-      return () => this.detach();
-    }
     const bridge = this.getBridge();
     if (!bridge) {
       return () => {};
     }
-    this.attached = true;
+    const owner = Symbol();
+    this.attachments.add(owner);
+    const release = () => {
+      if (this.attachments.delete(owner) && this.attachments.size === 0) this.detach();
+    };
+    if (this.attachments.size > 1) return release;
 
     this.bridgeCleanups.push(
-      bridge.transport.listen('flint://daemon-status', payload => {
+      this.listen('flint://daemon-status', payload => {
         const rec = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null;
         const rawState = typeof rec?.state === 'string' ? (rec.state as DaemonConnectionState) : null;
         if (!rawState || !VALID_STATES.has(rawState)) return;
@@ -72,13 +77,14 @@ export class DaemonEventStream {
           state: rawState,
           detail: typeof rec?.detail === 'string' ? rec.detail : null,
           attempt: typeof rec?.attempt === 'number' ? rec.attempt : 0,
+          ...(typeof rec?.quitting === 'boolean' ? { quitting: rec.quitting } : {}),
         };
         this.transitionState(rawState, normalized);
       }),
     );
 
     this.bridgeCleanups.push(
-      bridge.transport.listen('flint://daemon-ready', payload => {
+      this.listen('flint://daemon-ready', payload => {
         if (payload && typeof payload === 'object') {
           this.lastReadyInfo = payload as DaemonReadyEventPayload;
         }
@@ -87,22 +93,23 @@ export class DaemonEventStream {
     );
 
     this.bridgeCleanups.push(
-      bridge.transport.listen('flint://daemon-shutdown', () => {
+      this.listen('flint://daemon-shutdown', () => {
         this.transitionState('stopped', { state: 'stopped', detail: 'shutdown', attempt: 0 });
       }),
     );
 
     this.bridgeCleanups.push(
-      bridge.transport.listen('flint://event-stream-lagged', payload => {
-        const normalized: EventStreamLaggedPayload =
+      this.listen('flint://event-stream-lagged', payload => {
+        const detail: EventStreamLaggedPayload =
           payload && typeof payload === 'object' ? (payload as EventStreamLaggedPayload) : {};
+        const dropped = detail.droppedCount ?? detail.dropped;
         for (const listener of [...this.laggedListeners]) {
-          listener(normalized);
+          listener({ ...detail, dropped });
         }
       }),
     );
 
-    return () => this.detach();
+    return release;
   }
 
   detach(): void {
@@ -110,7 +117,7 @@ export class DaemonEventStream {
       const cleanup = this.bridgeCleanups.pop();
       cleanup?.();
     }
-    this.attached = false;
+    this.attachments.clear();
   }
 
   /** Exposed for deterministic unit tests and explicit reconnect hooks. */
@@ -140,9 +147,29 @@ export class DaemonEventStream {
     if (!bridge) {
       return () => {};
     }
-    return bridge.transport.listen(event, payload => {
-      listener(payload as T);
-    });
+    let topics = this.topics.get(bridge);
+    if (!topics) { topics = new Map(); this.topics.set(bridge, topics); }
+    // Each subscription owns its wrapper, even when two owners pass the same function.
+    const run: HostEventListener = payload => listener(payload as T);
+    let topic = topics.get(event);
+    if (topic) topic.listeners.add(run);
+    else {
+      const listeners = new Set([run]);
+      const off = bridge.transport.listen(event, payload => {
+        for (const notify of [...listeners]) {
+          try { notify(payload); }
+          catch (error) { console.error('[daemon-sdk] Event listener failed:', event, error); }
+        }
+      });
+      topic = { listeners, off };
+      topics.set(event, topic);
+    }
+    return () => {
+      if (topic.listeners.delete(run) && !topic.listeners.size) {
+        topics.delete(event);
+        topic.off();
+      }
+    };
   }
 
   async emit(event: string, payload?: unknown): Promise<void> {

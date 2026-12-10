@@ -49,5 +49,39 @@ export interface GitWorktreeInfo {
   branch?: string;
   head?: string;
   isMain?: boolean;
+  isLocked?: boolean;
+  isPrunable?: boolean;
   bare?: boolean;
+}
+
+export interface GitDiffOptions {
+  filePath?: string;
+  files?: string[];
+  staged?: boolean;
+  stat?: boolean;
+  source?: string;
+  target?: string;
+  commit?: string;
+  reviewSafe?: boolean;
+}
+
+export interface GitPushOptions {
+  remote?: string;
+  branch?: string;
+  force?: boolean;
+  setUpstream?: boolean;
+}
+
+export interface GitPullOptions {
+  remote?: string;
+  branch?: string;
+  rebase?: boolean;
+}
+
+export interface GitOperationResult {
+  success: boolean;
+  data: Record<string, unknown> | null;
+  error: string | null;
+  output: string | null;
+  duration: number | null;
 }

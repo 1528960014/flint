@@ -42,8 +42,8 @@ export function normalizeDaemonError(
     return error;
   }
 
-  const message = error instanceof Error ? error.message : String(error);
   const record = error && typeof error === 'object' ? (error as Record<string, unknown>) : null;
+  const message = typeof record?.message === 'string' ? record.message : String(error);
   const code =
     typeof record?.code === 'number' || typeof record?.code === 'string' ? record.code : undefined;
   const data = record && 'data' in record ? record.data : undefined;
@@ -51,7 +51,7 @@ export function normalizeDaemonError(
   let kind: DaemonErrorKind = 'RPC_ERROR';
   if (code === -32601 || /method not found|unknown command/i.test(message)) {
     kind = 'METHOD_NOT_FOUND';
-  } else if (/oversized|64\s*mib|frame too large|message too large/i.test(message)) {
+  } else if (/oversized|64\s*mib|frame (?:too large|exceeds)|exceeded maximum line size|message too large/i.test(message)) {
     kind = 'OVERSIZED_FRAME';
   } else if (/disconnected|not running|broken pipe|eof|closed|unavailable/i.test(message)) {
     kind = 'DISCONNECTED';
@@ -134,7 +134,8 @@ export class DaemonRpcClient {
     }
 
     const state = this.eventStream.getConnectionState();
-    if (state !== 'ready') {
+    // A ping probes actual liveness; requiring a cached ready event makes Retry a no-op.
+    if (state !== 'ready' && command !== 'daemon_ping' && !options.hostLocal) {
       if (idempotent && (state === 'starting' || state === 'recovering')) {
         await this.waitForReady(command, signal);
       } else {
@@ -301,14 +302,15 @@ export class DaemonRpcClient {
         signal.addEventListener('abort', onAbort, { once: true });
       }
 
-      bridge.transport
-        .invoke<T>(command, args)
-        .then(value => {
-          finish(() => resolve(value));
-        })
-        .catch(error => {
-          finish(() => reject(normalizeDaemonError(command, error, quiet)));
-        });
+      // A stale contextBridge proxy can throw synchronously during window teardown.
+      try {
+        bridge.transport.invoke<T>(command, args).then(
+          value => finish(() => resolve(value)),
+          error => finish(() => reject(normalizeDaemonError(command, error, quiet))),
+        );
+      } catch (error) {
+        finish(() => reject(normalizeDaemonError(command, error, quiet)));
+      }
     });
   }
 }

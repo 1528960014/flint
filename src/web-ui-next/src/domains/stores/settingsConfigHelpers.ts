@@ -1,8 +1,10 @@
 import { daemonSdk } from '@/daemon-sdk';
+import { domainEventBus } from '@/domains/events/domainEventBus';
 import {
   BUILTIN_SKINS,
   FLINT_OBSIDIAN_SKIN,
   resolveSkinMode,
+  parseSkin,
   type AppearanceMode,
   type FlintSkin,
 } from '@/tokens';
@@ -39,8 +41,16 @@ export function readLocalCustomSkins(): Record<string, FlintSkin> {
   try {
     const raw =
       typeof window !== 'undefined' ? window.localStorage?.getItem(CUSTOM_SKINS_STORAGE_KEY) : null;
-    const parsed = raw ? (JSON.parse(raw) as Record<string, FlintSkin>) : null;
-    return parsed && typeof parsed === 'object' ? parsed : {};
+    const parsed: unknown = raw ? JSON.parse(raw) : null;
+    const skins: Record<string, FlintSkin> = {};
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      for (const [id, candidate] of Object.entries(parsed)) {
+        if (!id.startsWith('custom-')) continue;
+        try { skins[id] = parseSkin(JSON.stringify(candidate)).skin; }
+        catch { /* Keep the original storage record; never render an invalid palette. */ }
+      }
+    }
+    return skins;
   } catch {
     return {};
   }
@@ -90,4 +100,8 @@ export const computeTargetMode = (skin: FlintSkin, pref: AppearancePreference): 
   resolveSkinMode(skin, pref === 'system' ? detectSystemMode() : pref);
 
 export const persistConfigSafe = (path: string, value: unknown): Promise<void> =>
-  daemonSdk.config.set({ path, value }).catch(() => undefined);
+  daemonSdk.config.set({ path, value }).catch(() => {
+    domainEventBus.emit('toast:push', {
+      tone: 'warning', title: '此设置仅在本次运行生效', description: '未能保存到flint-daemon。',
+    });
+  });

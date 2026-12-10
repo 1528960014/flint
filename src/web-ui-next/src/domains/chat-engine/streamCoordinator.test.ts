@@ -291,6 +291,9 @@ describe('ChatStreamCoordinator & chatActions (real Rust wire protocol, lifecycl
 
   it('replays delta backfill and syncs pending permissions after reconnect', async () => {
     const events = new DaemonEventStream({ getBridge: () => null, initialState: 'ready' });
+    const legacySnapshot = { sessionId: 's1', pendingPermissions: [
+      { requestId: 'p1', sessionId: 's1', toolName: 'shell', command: 'git status' },
+    ] };
     const backfill = new SessionBackfillReconciler({
       loadEventBackfill: vi.fn(
         async (): Promise<SessionEventBackfillResult> => ({
@@ -304,12 +307,7 @@ describe('ChatStreamCoordinator & chatActions (real Rust wire protocol, lifecycl
               cursor: 10,
             },
           ],
-          interactionSnapshot: {
-            sessionId: 's1',
-            pendingPermissions: [
-              { requestId: 'p1', sessionId: 's1', toolName: 'shell', command: 'git status' },
-            ],
-          },
+          interactionSnapshot: legacySnapshot,
         }),
       ),
       restoreView: vi.fn(
@@ -341,9 +339,10 @@ describe('ChatStreamCoordinator & chatActions (real Rust wire protocol, lifecycl
   });
 
   it('handles permission approval decisions and Scoped Rewind via chatActions', async () => {
-    const confirmTool = vi.fn(async () => {});
-    const rewindToTurn = vi.fn(async () => {});
-    const startTurn = vi.fn(async () => ({ sessionId: 's1', turnId: 'server-t1' }));
+    const confirmTool = vi.fn(async () => ({ success: true, resolved: true, requestId: 'perm-9' }));
+    const result = { status: 'completed', sessionId: 's1', retiredTurnIds: ['server-t1', 'server-t2'], restoredFiles: [], composer: { kind: 'replace', text: 'Run tests' }, workspaceCheckpointTruncated: true };
+    const rewindToTurn = vi.fn(async () => result);
+    const startTurn = vi.fn(async (_request: { turnId: string }) => ({ success: true, message: 'admitted' }));
 
     const mockSdk = {
       chat: {
@@ -357,8 +356,10 @@ describe('ChatStreamCoordinator & chatActions (real Rust wire protocol, lifecycl
     } as unknown as ChatSdkLike;
 
     const sent = await sendChatMessage({ sessionId: 's1', content: 'Run tests' }, mockSdk);
-    expect(sent?.turnId).toBe('server-t1');
-    expect(useChatStreamStore.getState().sessionsById['s1']?.turnIds).toEqual(['server-t1']);
+    const turnId = startTurn.mock.calls[0]![0].turnId;
+    expect(sent?.turnId).toBe(turnId);
+    expect(useChatStreamStore.getState().sessionsById['s1']?.turnIds).toEqual([turnId]);
+    result.retiredTurnIds = [turnId, 'server-t2'];
 
     const perm = {
       requestId: 'perm-9',
@@ -373,21 +374,21 @@ describe('ChatStreamCoordinator & chatActions (real Rust wire protocol, lifecycl
       sessionId: 's1',
       requestId: 'perm-9',
       approved: true,
-      scope: 'workspace',
+      always: true,
     });
     expect(useChatInteractionStore.getState().pendingPermissionsById['perm-9']).toBeUndefined();
 
     useChatStreamStore.getState().ensureTurn({ sessionId: 's1', turnId: 'server-t2', userText: 'Next' });
-    useChatInteractionStore.getState().openRewindDialog({ sessionId: 's1', turnId: 'server-t1' });
-    const rewound = await executeScopedRewind('s1', 'server-t1', mockSdk);
-    expect(rewound).toBe(true);
-    expect(rewindToTurn).toHaveBeenCalledWith('s1', 'server-t1');
-    expect(useChatStreamStore.getState().sessionsById['s1']?.turnIds).toEqual(['server-t1']);
+    const request = { sessionId: 's1', targetTurnId: turnId, targetTurnIndex: 0, workspacePath: '/work', rewindMode: 'conversation_only' } as const;
+    expect(await executeScopedRewind(request, mockSdk)).toEqual(result);
+    expect(rewindToTurn).toHaveBeenCalledWith(request);
+    expect(useChatStreamStore.getState().sessionsById['s1']?.turnIds).toEqual([]);
+    expect(useChatInteractionStore.getState().draftsBySession.s1?.text).toBe('Run tests');
     expect(useChatInteractionStore.getState().rewindTarget).toBeNull();
   });
 
   it('forwards image attachments via kernel-compatible imageContexts and folds non-image files into userInput without silent drop', async () => {
-    const startTurn = vi.fn(async () => ({ sessionId: 's1', turnId: 'server-attach-1' }));
+    const startTurn = vi.fn(async () => ({ success: true, message: 'admitted' }));
     const mockSdk = {
       chat: { startTurn },
       sessions: {},

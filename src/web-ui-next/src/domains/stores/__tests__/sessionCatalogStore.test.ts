@@ -41,6 +41,7 @@ const S3: SessionMetadata = {
 
 describe('sessionCatalogStore', () => {
   beforeEach(() => {
+    vi.spyOn(daemonSdk.sessions, 'listPersistedPage').mockResolvedValue({ sessions: [S1, S2], hasMore: false });
     window.localStorage.clear();
     domainEventBus.clear();
     useSessionCatalogStore.getState().reset();
@@ -79,7 +80,7 @@ describe('sessionCatalogStore', () => {
   });
 
   it('creates and selects sessions while filtering by workspace', async () => {
-    vi.spyOn(daemonSdk.sessions, 'create').mockResolvedValue(S2);
+    vi.spyOn(daemonSdk.sessions, 'create').mockResolvedValue({ ...S2, sessionName: S2.title, agentType: 'standard' });
     const selected: string[] = [];
     domainEventBus.on('session:selected', e => selected.push(e.sessionId));
 
@@ -89,6 +90,21 @@ describe('sessionCatalogStore', () => {
 
     expect(matchesSessionWorkspace(S1, 'C:/repo/flint', 'ws-a')).toBe(true);
     expect(matchesSessionWorkspace(S3, 'C:/repo/flint', 'ws-a')).toBe(false);
+  });
+
+  it('rejects unowned rows and never reselects a delayed create in another workspace', async () => {
+    const unowned = { ...S1, workspacePath: undefined, workspaceId: undefined };
+    expect(matchesSessionWorkspace(unowned, '/a', 'a')).toBe(false);
+    expect(matchesSessionWorkspace({ ...S1, workspacePath: '/Work', workspaceId: 'a' }, '/work', 'a')).toBe(false);
+    expect(matchesSessionWorkspace({ ...S1, workspacePath: '/a', workspaceId: 'b' }, '/a', 'a')).toBe(false);
+    const catalog = useSessionCatalogStore.getState();
+    catalog.setWorkspaceFilter(S1.workspacePath!, S1.workspaceId);
+    vi.spyOn(daemonSdk.sessions, 'create').mockImplementation(async () => {
+      catalog.setWorkspaceFilter(S3.workspacePath!, S3.workspaceId);
+      return { ...S1, sessionName: 'new', agentType: 'standard' };
+    });
+    await catalog.createSession(S1);
+    expect(useSessionCatalogStore.getState().activeSessionId).toBeNull();
   });
 
   it('refreshes sidebar state on agentic://session-state-changed and agentic://session-history-changed', async () => {
@@ -111,6 +127,7 @@ describe('sessionCatalogStore', () => {
     events.attach();
 
     const listSpy = vi.spyOn(daemonSdk.sessions, 'list').mockResolvedValue([S1, S2]);
+    useSessionCatalogStore.getState().setWorkspaceFilter(S1.workspacePath!, S1.workspaceId);
     useSessionCatalogStore.getState().upsertSession(S1);
     const detach = attachSessionCatalogEventBridge(events);
 

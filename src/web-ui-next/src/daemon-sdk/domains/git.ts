@@ -3,6 +3,10 @@ import type {
   GitBranchInfo,
   GitChangedFile,
   GitCommitSummary,
+  GitDiffOptions,
+  GitOperationResult,
+  GitPullOptions,
+  GitPushOptions,
   GitStatusSnapshot,
   GitWorktreeInfo,
 } from '../types/git';
@@ -100,11 +104,18 @@ function normalizeWorktree(raw: unknown): GitWorktreeInfo {
         : typeof r.is_main === 'boolean'
           ? r.is_main
           : undefined,
+    isLocked: typeof r.isLocked === 'boolean' ? r.isLocked : undefined,
+    isPrunable: typeof r.isPrunable === 'boolean' ? r.isPrunable : undefined,
     bare: typeof r.bare === 'boolean' ? r.bare : undefined,
   };
 }
 
 export function createGitDomain(rpc: DaemonRpcClient = daemonRpc) {
+  const operation = async (command: string, args: Rec, tier: 'standard' | 'heavy' = 'standard') => {
+    const result = await rpc.invoke<GitOperationResult>(command, args, { timeoutTier: tier, idempotent: false });
+    if (result?.success !== true) throw new Error(result?.error || command + ': operation not confirmed');
+    return result;
+  };
   return {
     isRepository(repoPath: string, signal?: AbortSignal): Promise<boolean> {
       return rpc.invoke<boolean>(
@@ -143,12 +154,12 @@ export function createGitDomain(rpc: DaemonRpcClient = daemonRpc) {
     },
     getDiff(
       repoPath: string,
-      options?: { filePath?: string; staged?: boolean },
+      params: GitDiffOptions = {},
       signal?: AbortSignal,
     ): Promise<string> {
       return rpc.invoke<string>(
         'git_get_diff',
-        { repoPath, ...options },
+        { repoPath, params },
         { timeoutTier: 'standard', idempotent: true, signal },
       );
     },
@@ -164,54 +175,26 @@ export function createGitDomain(rpc: DaemonRpcClient = daemonRpc) {
         { timeoutTier: 'standard', idempotent: true, quiet: true, signal },
       );
     },
-    addFiles(repoPath: string, files: string[]): Promise<void> {
-      return rpc.invoke<void>(
-        'git_add_files',
-        { repoPath, files },
-        { timeoutTier: 'standard', idempotent: false },
-      );
+    addFiles(repoPath: string, files: string[]): Promise<GitOperationResult> {
+      return operation('git_add_files', { repoPath, files });
     },
-    resetFiles(repoPath: string, files: string[], staged = true): Promise<void> {
-      return rpc.invoke<void>(
-        'git_reset_files',
-        { repoPath, files, staged },
-        { timeoutTier: 'standard', idempotent: false },
-      );
+    resetFiles(repoPath: string, files: string[], staged = true): Promise<GitOperationResult> {
+      return operation('git_reset_files', { repoPath, files, staged });
     },
-    commit(repoPath: string, message: string): Promise<void> {
-      return rpc.invoke<void>(
-        'git_commit',
-        { repoPath, message },
-        { timeoutTier: 'standard', idempotent: false },
-      );
+    commit(repoPath: string, message: string): Promise<GitOperationResult> {
+      return operation('git_commit', { repoPath, message });
     },
-    checkoutBranch(repoPath: string, branchName: string): Promise<void> {
-      return rpc.invoke<void>(
-        'git_checkout_branch',
-        { repoPath, branchName },
-        { timeoutTier: 'standard', idempotent: false },
-      );
+    checkoutBranch(repoPath: string, branchName: string): Promise<GitOperationResult> {
+      return operation('git_checkout_branch', { repoPath, branchName });
     },
-    createBranch(repoPath: string, branchName: string, startPoint?: string): Promise<void> {
-      return rpc.invoke<void>(
-        'git_create_branch',
-        { repoPath, branchName, ...(startPoint ? { startPoint } : {}) },
-        { timeoutTier: 'standard', idempotent: false },
-      );
+    createBranch(repoPath: string, branchName: string, startPoint?: string): Promise<GitOperationResult> {
+      return operation('git_create_branch', { repoPath, branchName, ...(startPoint ? { startPoint } : {}) });
     },
-    push(repoPath: string): Promise<void> {
-      return rpc.invoke<void>(
-        'git_push',
-        { repoPath },
-        { timeoutTier: 'heavy', idempotent: false },
-      );
+    push(repoPath: string, params: GitPushOptions = {}): Promise<GitOperationResult> {
+      return operation('git_push', { repoPath, params }, 'heavy');
     },
-    pull(repoPath: string): Promise<void> {
-      return rpc.invoke<void>(
-        'git_pull',
-        { repoPath },
-        { timeoutTier: 'heavy', idempotent: false },
-      );
+    pull(repoPath: string, params: GitPullOptions = {}): Promise<GitOperationResult> {
+      return operation('git_pull', { repoPath, params }, 'heavy');
     },
     async listWorktrees(repoPath: string, signal?: AbortSignal): Promise<GitWorktreeInfo[]> {
       const raw = await rpc.invoke<unknown[]>(
@@ -233,12 +216,8 @@ export function createGitDomain(rpc: DaemonRpcClient = daemonRpc) {
       );
       return normalizeWorktree(raw);
     },
-    removeWorktree(repoPath: string, worktreePath: string, force = false): Promise<void> {
-      return rpc.invoke<void>(
-        'git_remove_worktree',
-        { repoPath, worktreePath, force },
-        { timeoutTier: 'standard', idempotent: false },
-      );
+    removeWorktree(repoPath: string, worktreePath: string, force = false): Promise<GitOperationResult> {
+      return operation('git_remove_worktree', { repoPath, worktreePath, force });
     },
   };
 }

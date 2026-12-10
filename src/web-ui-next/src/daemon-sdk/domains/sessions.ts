@@ -7,7 +7,7 @@ import type {
   SessionLifecycleState,
   SessionListPage,
   SessionMetadata,
-  SessionSearchHit,
+  SessionSearchHit, SessionPageRequest, SessionScope, CreatedSession, SessionBranchResult, TurnWindowRequest, SessionTurnWindow,
 } from '../types/session';
 
 function normalizeTimestampMs(raw: unknown): number | undefined {
@@ -25,13 +25,15 @@ function normalizeTimestampMs(raw: unknown): number | undefined {
 export function normalizeSessionLifecycleState(raw: unknown): SessionLifecycleState | undefined {
   if (typeof raw !== 'string') return undefined;
   const key = raw.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (key.startsWith('processing_{')) return 'running';
   switch (key) {
     case 'idle':
+    case 'active':
+    case 'completed':
     case 'ready':
       return 'idle';
     case 'running':
     case 'processing':
-    case 'active':
       return 'running';
     case 'streaming':
       return 'streaming';
@@ -67,6 +69,14 @@ function normalizeSessionMetadata(raw: unknown): SessionMetadata {
         rec.updated_at,
     ) ?? createdAt;
   const state = normalizeSessionLifecycleState(rec.state ?? rec.status);
+  const relationship = rec.relationship as Record<string, unknown> | null | undefined;
+  const parent = relationship?.parentSessionId ?? rec.parentSessionId ?? rec.parent_session_id;
+  const relationshipKind = relationship?.kind ?? rec.relationshipKind ?? rec.relationship_kind;
+  const subagent = (value: unknown) => typeof value === 'string' && /^sub[_-]?agent$/i.test(value);
+  const navigationHidden = rec.hidden === true || rec.isHidden === true || rec.isSubagent === true ||
+    rec.visibility === 'hidden' || rec.navigationVisibility === 'hidden' || relationship?.visibility === 'hidden' ||
+    subagent(rec.sessionKind) || subagent(relationshipKind);
+
   return {
     sessionId: typeof rec.sessionId === 'string' ? rec.sessionId : String(rec.id ?? ''),
     workspacePath: typeof rec.workspacePath === 'string' ? rec.workspacePath : undefined,
@@ -89,110 +99,69 @@ function normalizeSessionMetadata(raw: unknown): SessionMetadata {
         : typeof rec.modelName === 'string'
           ? rec.modelName
           : undefined,
-    mode: typeof rec.mode === 'string' ? rec.mode : undefined,
-    parentSessionId: typeof rec.parentSessionId === 'string' ? rec.parentSessionId : undefined,
+    mode: typeof rec.agentType === 'string' ? rec.agentType : undefined,
+    parentSessionId: typeof parent === 'string' ? parent : undefined,
+    relationshipKind: typeof relationshipKind === 'string' ? relationshipKind : undefined,
+    messageCount: typeof rec.messageCount === 'number' ? rec.messageCount : undefined,
+    navigationHidden,
   };
 }
 
 export function createSessionsDomain(rpc: DaemonRpcClient = daemonRpc) {
   return {
-    async create(request: CreateSessionRequest): Promise<SessionMetadata> {
-      const payload = {
-        ...request,
-        ...(request.title ? { sessionName: request.title } : {}),
-        ...(request.mode ? { agentType: request.mode } : {}),
-        ...(request.modelId ? { config: { modelName: request.modelId } } : {}),
-      };
-      const raw = await rpc.invoke<unknown>(
-        'create_session',
-        { request: payload },
-        { timeoutTier: 'standard', idempotent: false },
-      );
-      return normalizeSessionMetadata(raw);
+    create(request: CreateSessionRequest): Promise<CreatedSession> {
+      const { title: sessionName, mode: agentType, modelId: modelName, reasoningPreset, ...scope } = request;
+      return rpc.invoke('create_session', { request: { ...scope, sessionName, agentType, config: { modelName, reasoningPreset } } },
+        { timeoutTier: 'standard', idempotent: false });
     },
-    async list(workspacePath?: string, signal?: AbortSignal): Promise<SessionMetadata[]> {
-      const raw = await rpc.invoke<unknown[]>(
-        'list_sessions',
-        workspacePath ? { workspacePath } : undefined,
-        { timeoutTier: 'standard', idempotent: true, signal },
-      );
-      return Array.isArray(raw) ? raw.map(normalizeSessionMetadata) : [];
+    async list(scope?: string | SessionScope, signal?: AbortSignal): Promise<SessionMetadata[]> {
+      const request = typeof scope === 'string' ? { workspacePath: scope } : scope;
+      const raw = await rpc.invoke<unknown>('list_sessions', request && { request }, {
+        timeoutTier: 'standard', idempotent: true, signal,
+      });
+      if (!Array.isArray(raw)) throw new Error('Invalid session catalog');
+      return raw.map(row => {
+        const session = normalizeSessionMetadata(row);
+        if (!session.sessionId.trim()) throw new Error('Invalid session identity');
+        return session;
+      });
+    },
+    async listPersisted(scope: SessionScope, signal?: AbortSignal): Promise<SessionMetadata[]> {
+      const rows = await rpc.invoke<unknown[]>('list_persisted_sessions', { request: scope }, { timeoutTier: 'standard', idempotent: true, signal });
+      return rows.map(normalizeSessionMetadata);
     },
     async listPersistedPage(
-      params: { workspacePath?: string; cursor?: string; limit?: number },
+      params: SessionPageRequest,
       signal?: AbortSignal,
     ): Promise<SessionListPage> {
-      const raw = await rpc.invoke<Record<string, unknown>>('list_persisted_sessions_page', params, {
+      const raw = await rpc.invoke<SessionListPage>('list_persisted_sessions_page', { request: params }, {
         timeoutTier: 'standard',
         idempotent: true,
         signal,
       });
-      const rawSessions = Array.isArray(raw?.sessions) ? raw.sessions : [];
-      return {
-        sessions: rawSessions.map(normalizeSessionMetadata),
-        nextCursor: typeof raw?.nextCursor === 'string' ? raw.nextCursor : null,
-        hasMore: Boolean(raw?.hasMore),
-        total:
-          typeof raw?.total === 'number'
-            ? raw.total
-            : typeof raw?.totalTopLevelCount === 'number'
-              ? raw.totalTopLevelCount
-              : undefined,
-      };
+      return { ...raw, sessions: raw.sessions.map(normalizeSessionMetadata), total: raw.totalTopLevelCount, nextCursor: raw.nextCursor ?? null };
     },
-    async loadMetadata(sessionId: string, signal?: AbortSignal): Promise<SessionMetadata> {
+    async loadMetadata(sessionId: string, signal?: AbortSignal, scope?: SessionScope): Promise<SessionMetadata | null> {
       const raw = await rpc.invoke<unknown>(
         'load_persisted_session_metadata',
-        { sessionId },
+        { sessionId, ...scope },
         { timeoutTier: 'fast', idempotent: true, signal },
       );
-      return normalizeSessionMetadata(raw);
+      return raw == null ? null : normalizeSessionMetadata(raw);
     },
     async restoreView(
       sessionId: string,
       signal?: AbortSignal,
-      workspacePath?: string,
+      scope?: string | SessionScope, tailTurnCount?: number,
     ): Promise<RestoredSessionView> {
-      const raw = await rpc.invoke<Record<string, unknown>>(
-        'restore_session_view',
-        { sessionId, ...(workspacePath ? { workspacePath } : {}) },
-        { timeoutTier: 'standard', idempotent: true, signal },
-      );
-      const runtimeSnap =
-        raw?.runtimeEventSnapshot && typeof raw.runtimeEventSnapshot === 'object'
-          ? (raw.runtimeEventSnapshot as Record<string, unknown>)
-          : null;
-      return {
-        sessionId: typeof raw?.sessionId === 'string' ? raw.sessionId : sessionId,
-        metadata: raw?.session ? normalizeSessionMetadata(raw.session) : undefined,
-        streamId:
-          typeof raw?.streamId === 'string'
-            ? raw.streamId
-            : typeof runtimeSnap?.streamId === 'string'
-              ? runtimeSnap.streamId
-              : undefined,
-        cursor:
-          typeof raw?.cursor === 'number'
-            ? raw.cursor
-            : typeof runtimeSnap?.cursor === 'number'
-              ? runtimeSnap.cursor
-              : undefined,
-        turns: Array.isArray(raw?.turns) ? (raw.turns as Array<Record<string, unknown>>) : [],
-        interactionSnapshot:
-          raw?.interactionSnapshot && typeof raw.interactionSnapshot === 'object'
-            ? (raw.interactionSnapshot as RestoredSessionView['interactionSnapshot'])
-            : null,
-      };
+      const raw = await rpc.invoke<RestoredSessionView & { session: unknown }>(
+        'restore_session_view', { request: { sessionId, ...(typeof scope === 'string' ? { workspacePath: scope } : scope), tailTurnCount } },
+        { timeoutTier: 'standard', idempotent: true, signal });
+      return { ...raw, sessionId, metadata: normalizeSessionMetadata(raw.session), streamId: raw.runtimeEventSnapshot?.streamId,
+        cursor: raw.runtimeEventSnapshot?.cursor };
     },
-    loadTurnWindow(
-      params: { sessionId: string; beforeTurnId?: string; limit?: number },
-      signal?: AbortSignal,
-    ): Promise<Record<string, unknown>> {
-      return rpc.invoke<Record<string, unknown>>('load_session_turn_window', params, {
-        timeoutTier: 'standard',
-        idempotent: true,
-        signal,
-      });
+    loadTurnWindow(params: TurnWindowRequest, signal?: AbortSignal): Promise<SessionTurnWindow> {
+      return rpc.invoke('load_session_turn_window', { request: params }, { timeoutTier: 'standard', idempotent: true, signal });
     },
     loadEventBackfill(
       request: SessionEventBackfillRequest,
@@ -204,35 +173,14 @@ export function createSessionsDomain(rpc: DaemonRpcClient = daemonRpc) {
         { timeoutTier: 'standard', idempotent: true, signal },
       );
     },
-    updateTitle(
-      sessionId: string,
-      title: string,
-      scope?: { workspacePath?: string; workspaceId?: string },
-    ): Promise<void> {
-      return rpc.invoke<void>(
-        'update_session_title',
-        {
-          sessionId,
-          title,
-          ...(scope?.workspacePath ? { workspacePath: scope.workspacePath } : {}),
-          ...(scope?.workspaceId ? { workspaceId: scope.workspaceId } : {}),
-        },
-        { timeoutTier: 'standard', idempotent: false },
-      );
+    updateTitle(sessionId: string, title: string, scope?: SessionScope): Promise<string> {
+      return rpc.invoke('update_session_title', { sessionId, title, ...scope }, { timeoutTier: 'standard', idempotent: false });
     },
-    generateTitle(sessionId: string): Promise<{ title: string }> {
-      return rpc.invoke<{ title: string }>(
-        'generate_session_title',
-        { sessionId },
-        { timeoutTier: 'heavy', idempotent: false },
-      );
+    generateTitle(sessionId: string, userMessage: string, options?: SessionScope & { maxLength?: number }): Promise<string> {
+      return rpc.invoke('generate_session_title', { sessionId, userMessage, ...options }, { timeoutTier: 'heavy', idempotent: false });
     },
-    fork(sessionId: string, turnId?: string): Promise<SessionMetadata> {
-      return rpc.invoke<SessionMetadata>(
-        'fork_session',
-        { sessionId, ...(turnId ? { turnId } : {}) },
-        { timeoutTier: 'standard', idempotent: false },
-      );
+    fork(sourceSessionId: string, sourceTurnId: string, scope?: SessionScope): Promise<SessionBranchResult> {
+      return rpc.invoke('fork_session', { request: { sourceSessionId, sourceTurnId, ...scope } }, { timeoutTier: 'standard', idempotent: false });
     },
     archive(
       sessionId: string,
@@ -262,10 +210,10 @@ export function createSessionsDomain(rpc: DaemonRpcClient = daemonRpc) {
         { timeoutTier: 'standard', idempotent: false },
       );
     },
-    async listArchived(workspacePath?: string, signal?: AbortSignal): Promise<SessionMetadata[]> {
+    async listArchived(scope?: string | SessionScope, signal?: AbortSignal): Promise<SessionMetadata[]> {
       const raw = await rpc.invoke<unknown[]>(
         'list_archived_sessions',
-        workspacePath ? { workspacePath } : undefined,
+        typeof scope === 'string' ? { workspacePath: scope } : scope && { ...scope },
         { timeoutTier: 'standard', idempotent: true, signal },
       );
       return Array.isArray(raw) ? raw.map(normalizeSessionMetadata) : [];
@@ -286,9 +234,9 @@ export function createSessionsDomain(rpc: DaemonRpcClient = daemonRpc) {
     },
     async searchContent(
       query: string,
-      options?: { workspacePath?: string; limit?: number },
+      options?: SessionScope & { limit?: number; includeArchived?: boolean },
       signal?: AbortSignal,
-    ): Promise<SessionSearchHit[]> {
+    ): Promise<{ hits: SessionSearchHit[]; truncated: boolean }> {
       const raw = await rpc.invoke<unknown>(
         'search_session_content',
         { query, ...options },
@@ -299,9 +247,10 @@ export function createSessionsDomain(rpc: DaemonRpcClient = daemonRpc) {
         : raw && typeof raw === 'object' && Array.isArray((raw as { hits?: unknown }).hits)
           ? ((raw as { hits: unknown[] }).hits ?? [])
           : [];
-      return rawHits
+      const hits: SessionSearchHit[] = rawHits
         .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
         .map(hit => ({
+          ...hit,
           sessionId: typeof hit.sessionId === 'string' ? hit.sessionId : String(hit.session_id ?? ''),
           title:
             typeof hit.title === 'string'
@@ -325,6 +274,7 @@ export function createSessionsDomain(rpc: DaemonRpcClient = daemonRpc) {
                 : undefined,
         }))
         .filter(item => item.sessionId.length > 0);
+      return { hits, truncated: (raw as { truncated?: boolean })?.truncated === true };
     },
   };
 }

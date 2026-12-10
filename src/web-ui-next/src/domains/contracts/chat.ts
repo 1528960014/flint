@@ -1,4 +1,4 @@
-import type { TurnCheckpointInfo, TurnQueueItem } from '@/daemon-sdk/types/chat';
+import type { KernelPermissionMode, TurnCheckpointInfo, TurnQueueItem } from '@/daemon-sdk/types/chat';
 
 export type ChatItemKind =
   | 'user_text'
@@ -35,6 +35,7 @@ export interface NormalizedRound {
 }
 
 export interface NormalizedTurn {
+  visualHistory?: import('../visual-tools/visual/writeSnapshot').VisualHistory;
   turnId: string;
   sessionId: string;
   clientTurnId?: string;
@@ -61,6 +62,7 @@ export interface SessionStreamSlice {
   usage: SessionUsageSummary | null;
   queue: TurnQueueItem[];
   checkpoints: TurnCheckpointInfo[];
+  conversationOnlyRewind?: boolean;
 }
 
 export interface StreamThrottlePolicy {
@@ -81,7 +83,7 @@ export interface SessionComposerDraft {
   text: string;
   modelId?: string;
   mode?: string;
-  permissionMode?: string;
+  permissionMode?: KernelPermissionMode;
   reasoningEffort?: string;
   attachmentPaths: string[];
   updatedAt: number;

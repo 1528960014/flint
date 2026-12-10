@@ -46,7 +46,7 @@ export interface XtermTerminalLike {
   options: Record<string, unknown>;
   open(container: HTMLElement): void;
   loadAddon(addon: XtermFitAddonLike | XtermWebglAddonLike): void;
-  write(data: string): void;
+  write(data: string, parsed?: () => void): void;
   clear(): void;
   focus(): void;
   onData(listener: (data: string) => void): XtermDisposable;

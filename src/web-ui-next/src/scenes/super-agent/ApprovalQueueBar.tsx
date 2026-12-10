@@ -1,7 +1,8 @@
+import { useSceneAction } from './useSceneRequest';
 import { useState } from 'react';
 import { Check, FileDiff, GitBranch, ShieldCheck, X } from 'lucide-react';
 import type { UnifiedApprovalView } from '@/domains/stores/orchestrationStore';
-import { Button, Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle, Input } from '@/ui';
+import { Card, Badge, Button, Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle, Input } from '@/ui';
 
 export interface ApprovalQueueBarProps {
   approvals: readonly UnifiedApprovalView[];
@@ -12,7 +13,7 @@ export function ApprovalQueueBar({ approvals, onResolve }: ApprovalQueueBarProps
   const pending = approvals.filter(a => a.status === 'pending' || a.status === 'needs_review');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [note, setNote] = useState('');
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const action = useSceneAction();
 
   const selected = pending.find(a => a.approvalId === selectedId) ?? null;
 
@@ -21,22 +22,19 @@ export function ApprovalQueueBar({ approvals, onResolve }: ApprovalQueueBarProps
   }
 
   const handleDecision = async (approvalId: string, decision: 'approve' | 'reject', reason?: string) => {
-    setBusyId(approvalId);
-    try {
+    await action.run(async () => {
       await onResolve(approvalId, decision, reason);
       if (selectedId === approvalId) {
         setSelectedId(null);
         setNote('');
       }
-    } finally {
-      setBusyId(null);
-    }
+    });
   };
 
   return (
-    <section
+    <Card render={<section />} variant="outlined"
       data-testid="unified-approval-bar"
-      className="rounded-xl border border-warning/35 bg-warning/10 px-4 py-3"
+      className="border-warning/35 bg-warning/5 px-4 py-3"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-xs font-semibold text-text">
@@ -46,16 +44,18 @@ export function ApprovalQueueBar({ approvals, onResolve }: ApprovalQueueBarProps
         <span className="text-[11px] text-text-muted">点击条目查看差异详情或附带审批意见</span>
       </div>
 
+      {action.error && !selected && <p role="alert" className="mt-2 rounded border border-danger bg-surface p-2 text-xs text-text">{action.error}</p>}
       <div className="mt-2.5 flex flex-col gap-2">
         {pending.map(item => {
-          const isBusy = busyId === item.approvalId;
+          const isBusy = action.busy;
           return (
-            <div
+            <Card variant="outlined"
               key={item.approvalId}
-              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface px-3 py-2"
+              className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
             >
               <button
                 type="button"
+                disabled={isBusy}
                 onClick={() => {
                   setSelectedId(item.approvalId);
                   setNote('');
@@ -63,12 +63,12 @@ export function ApprovalQueueBar({ approvals, onResolve }: ApprovalQueueBarProps
                 className="min-w-0 flex-1 text-left cursor-pointer"
               >
                 <div className="flex items-center gap-2">
-                  <span className="truncate text-xs font-medium text-text">{item.title}</span>
+                  <span className="break-words text-xs font-medium text-text">{item.title}</span>
+                  {item.status === 'needs_review' && <Badge tone="warning">需人工复核</Badge>}
                   {item.diffStats ? (
-                    <span className="inline-flex items-center gap-1 rounded bg-canvas px-1.5 py-0.5 text-[10px] font-mono text-text-muted">
-                      <FileDiff className="h-3 w-3" />
+                    <Badge className="font-mono" icon={<FileDiff />}>
                       {item.diffStats}
-                    </span>
+                    </Badge>
                   ) : null}
                   {item.branch ? (
                     <span className="inline-flex items-center gap-1 text-[10px] text-text-muted">
@@ -105,7 +105,7 @@ export function ApprovalQueueBar({ approvals, onResolve }: ApprovalQueueBarProps
                 </Button>
                 <Button
                   size="sm"
-                  variant="danger"
+                  variant="danger" className="text-text"
                   disabled={isBusy}
                   onClick={() => void handleDecision(item.approvalId, 'reject')}
                 >
@@ -113,13 +113,13 @@ export function ApprovalQueueBar({ approvals, onResolve }: ApprovalQueueBarProps
                   驳回
                 </Button>
               </div>
-            </div>
+            </Card>
           );
         })}
       </div>
 
       <Dialog
-        open={Boolean(selected)}
+        open={Boolean(selected)} canClose={() => !action.busy}
         onOpenChange={open => {
           if (!open) {
             setSelectedId(null);
@@ -127,7 +127,7 @@ export function ApprovalQueueBar({ approvals, onResolve }: ApprovalQueueBarProps
           }
         }}
       >
-        <DialogContent className="p-5 space-y-4">
+        <DialogContent className="space-y-4 overflow-y-auto p-5">
           {selected ? (
             <>
               <div className="space-y-1">
@@ -138,7 +138,7 @@ export function ApprovalQueueBar({ approvals, onResolve }: ApprovalQueueBarProps
                 </DialogDescription>
               </div>
 
-              <div className="space-y-2 rounded-xl border border-border bg-surface p-3 text-xs">
+              <Card variant="outlined" className="space-y-2 p-3 text-xs">
                 <p className="whitespace-pre-wrap text-text">
                   {selected.summary || '暂无摘要说明'}
                 </p>
@@ -148,7 +148,7 @@ export function ApprovalQueueBar({ approvals, onResolve }: ApprovalQueueBarProps
                   {selected.branch ? <span>Branch: {selected.branch}</span> : null}
                   {selected.diffStats ? <span className="font-mono">Diff: {selected.diffStats}</span> : null}
                 </div>
-              </div>
+              </Card>
 
               <div className="space-y-1.5">
                 <label htmlFor="approval-decision-note" className="block text-xs font-medium text-text">
@@ -162,12 +162,13 @@ export function ApprovalQueueBar({ approvals, onResolve }: ApprovalQueueBarProps
                 />
               </div>
 
+              {action.error && <p role="alert" className="text-xs text-text">{action.error}</p>}
               <div className="flex items-center justify-end gap-2 pt-1">
                 <DialogClose render={<Button size="sm" variant="ghost">取消</Button>} />
                 <Button
                   size="sm"
-                  variant="danger"
-                  disabled={busyId === selected.approvalId}
+                  variant="danger" className="text-text"
+                  disabled={action.busy}
                   onClick={() => void handleDecision(selected.approvalId, 'reject', note)}
                 >
                   <X className="h-3.5 w-3.5" />
@@ -176,7 +177,7 @@ export function ApprovalQueueBar({ approvals, onResolve }: ApprovalQueueBarProps
                 <Button
                   size="sm"
                   variant="primary"
-                  disabled={busyId === selected.approvalId}
+                  disabled={action.busy}
                   onClick={() => void handleDecision(selected.approvalId, 'approve', note)}
                 >
                   <Check className="h-3.5 w-3.5" />
@@ -187,6 +188,6 @@ export function ApprovalQueueBar({ approvals, onResolve }: ApprovalQueueBarProps
           ) : null}
         </DialogContent>
       </Dialog>
-    </section>
+    </Card>
   );
 }

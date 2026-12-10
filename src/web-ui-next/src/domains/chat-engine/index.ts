@@ -44,6 +44,7 @@ export {
   loadSessionHistory,
   loadTurnCheckpoints,
   respondToPermission,
+  selectSessionMode,
   selectSessionModel,
   sendChatMessage,
   type ChatSdkLike,

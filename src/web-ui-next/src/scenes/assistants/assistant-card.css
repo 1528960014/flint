@@ -1,0 +1,38 @@
+/* Lift the face, not its hit box: moving the article itself makes the
+   pointer flicker along its lower edge. Text, buttons and rings stay put. */
+.assistant-space-card {
+  isolation: isolate;
+  border-inline-start-width: .1875rem;
+  border-radius: var(--flint-radius-card);
+  background-image: var(--flint-space-highlight);
+}
+.assistant-space-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+  background-color: var(--flint-surface);
+  background-image: var(--flint-space-highlight);
+  box-shadow: var(--flint-space-halo);
+  opacity: 0;
+}
+.assistant-space-card[data-selected] {
+  border-inline-start: .1875rem solid var(--flint-control-edge);
+}
+.assistant-space-card:focus-within::before { opacity: 1; }
+@media (hover: hover) and (pointer: fine) {
+  .assistant-space-card:has(button:enabled):hover::before { opacity: 1; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-flint-reduced-motion="reduce"]) .assistant-space-card::before {
+    transition: transform var(--flint-spring-snappy-duration) var(--flint-spring-snappy),
+      opacity var(--flint-duration-fast) var(--flint-ease-standard);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    :root:not([data-flint-reduced-motion="reduce"]) .assistant-space-card:has(button:enabled):hover::before {
+      transform: translateY(-2px);
+    }
+  }
+}

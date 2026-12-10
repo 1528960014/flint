@@ -1,8 +1,12 @@
 import { Cpu, ShieldCheck } from 'lucide-react';
 import { useState } from 'react';
+import { CatalogWorkbench } from './CatalogWorkbench';
+import { validateUrl } from './catalogMutations';
+import { useSectionDirty } from './useSectionDirty';
+import { AcpModelCatalog } from './AcpModelCatalog';
 import { useShallow } from 'zustand/react/shallow';
 import { useSettingsConfigStore } from '@/domains/stores/settingsConfigStore';
-import { Button, EmptyState, ErrorCard, Input, Select, Switch } from '@/ui';
+import { Card, Badge, Button, EmptyState, ErrorCard, Input, Select, Switch } from '@/ui';
 
 const PROVIDER_OPTIONS = [
   { value: 'openai', label: 'OpenAI / 兼容接口' },
@@ -22,7 +26,6 @@ export function ModelsSettingsTab() {
     setDefaultModel,
     toggleModelEnabled,
     saveProviderConfig,
-    setSectionDirty,
   } = useSettingsConfigStore(
     useShallow(s => ({
       defaultModelId: s.defaultModelId,
@@ -34,17 +37,21 @@ export function ModelsSettingsTab() {
       setDefaultModel: s.setDefaultModel,
       toggleModelEnabled: s.toggleModelEnabled,
       saveProviderConfig: s.saveProviderConfig,
-      setSectionDirty: s.setSectionDirty,
     })),
   );
 
+  const catalogSaving = useSettingsConfigStore(s => !!s.dirtySections['models:catalog:saving']);
+  const [updating, setUpdating] = useState(false);
+  const busy = saving || catalogSaving || updating;
+  useSectionDirty('models:provider:saving', saving || updating);
   const [selectedProvider, setSelectedProvider] = useState<string>('openai');
   const existingProvider = providersById[selectedProvider];
-  const [baseUrl, setBaseUrl] = useState<string>(existingProvider?.baseUrl ?? '');
-  const [apiKey, setApiKey] = useState<string>(existingProvider?.apiKey ?? '');
-  const [providerEnabled, setProviderEnabled] = useState<boolean>(
-    existingProvider?.enabled ?? true,
-  );
+  const [baseUrlDraft, setBaseUrl] = useState<string | null>(null);
+  const baseUrl = baseUrlDraft ?? existingProvider?.baseUrl ?? '';
+  const [apiKey, setApiKey] = useState<string>('');
+
+  const providerDirty = baseUrl !== (existingProvider?.baseUrl ?? '') || apiKey !== '';
+  useSectionDirty('models', providerDirty);
   const [savedFeedback, setSavedFeedback] = useState<string | null>(null);
 
   const modelSelectOptions = modelConfigs.map(model => ({
@@ -53,28 +60,37 @@ export function ModelsSettingsTab() {
     disabled: model.enabled === false,
   }));
 
+  const providerOptions = [...PROVIDER_OPTIONS, ...Object.keys(providersById)
+    .filter(id => !PROVIDER_OPTIONS.some(p => p.value === id)).map(id => ({ value:id, label:id }))];
+  const apply = async (fn: () => Promise<void>, label: string) => {
+    setUpdating(true); setSavedFeedback(null);
+    try {
+      await fn();
+      if (!useSettingsConfigStore.getState().error) setSavedFeedback(label);
+    } finally { setUpdating(false); }
+  };
   const handleProviderChange = (nextProvider: string) => {
     setSelectedProvider(nextProvider);
-    const stored = providersById[nextProvider];
-    setBaseUrl(stored?.baseUrl ?? '');
-    setApiKey(stored?.apiKey ?? '');
-    setProviderEnabled(stored?.enabled ?? true);
+    setBaseUrl(null);
+    setApiKey('');
+
     setSavedFeedback(null);
-    setSectionDirty('models', false);
   };
 
   const handleSaveProvider = async () => {
     setSavedFeedback(null);
     try {
+      validateUrl(baseUrl.trim());
       await saveProviderConfig({
         provider: selectedProvider,
         baseUrl: baseUrl.trim(),
         apiKey: apiKey.trim(),
-        enabled: providerEnabled,
       });
+      setBaseUrl(null);
+      setApiKey('');
       setSavedFeedback(`已保存 ${selectedProvider} 供应商配置`);
-    } catch {
-      // Error surfaced via store.
+    } catch (err) {
+      useSettingsConfigStore.setState({error: String(err)});
     }
   };
 
@@ -83,11 +99,11 @@ export function ModelsSettingsTab() {
       <header className="space-y-1">
         <h2 className="text-base font-semibold text-text">模型与供应商</h2>
         <p className="text-xs text-text-muted">
-          管理默认对话模型、已配置模型开关与 AI 供应商连接参数（通过 flint-daemon config 域持久化）。
+          管理默认对话模型、已配置模型开关与AI供应商连接参数（通过flint-daemon config域持久化）。
         </p>
       </header>
 
-      <section className="space-y-3 rounded-xl border border-border bg-surface p-4">
+      <Card render={<section />} variant="outlined" className="space-y-3 p-4">
         <div className="flex items-center justify-between gap-4">
           <div>
             <div className="text-sm font-medium text-text">默认对话模型</div>
@@ -96,11 +112,12 @@ export function ModelsSettingsTab() {
           {modelSelectOptions.length > 0 ? (
             <Select
               ariaLabel="默认对话模型"
+              disabled={busy}
               value={defaultModelId ?? undefined}
               options={modelSelectOptions}
               placeholder="选择默认模型"
               onValueChange={val => {
-                void setDefaultModel(val);
+                void apply(() => setDefaultModel(val), '已保存默认模型');
               }}
             />
           ) : (
@@ -109,17 +126,17 @@ export function ModelsSettingsTab() {
         </div>
 
         {modelConfigs.length > 0 ? (
-          <div className="divide-y divide-border rounded-lg border border-border bg-canvas/50">
+          <Card variant="outlined" className="divide-y divide-border bg-canvas/50">
             {modelConfigs.map(model => (
               <div key={model.id} className="flex items-center justify-between gap-3 px-3 py-2.5">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
                     <span className="truncate text-sm font-medium text-text">{model.name}</span>
-                    <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-[11px] text-text-muted">
+                    <Badge className="font-mono">
                       {model.provider}
-                    </span>
+                    </Badge>
                   </div>
-                  <div className="mt-0.5 flex items-center gap-2 text-[11px] text-text-muted">
+                  <div className="mt-0.5 flex items-center gap-2 text-meta text-text-muted">
                     <span className="font-mono">{model.modelName}</span>
                     {model.supportsReasoning ? <span>· 深度思考</span> : null}
                     {model.supportsVision ? <span>· 视觉</span> : null}
@@ -130,36 +147,39 @@ export function ModelsSettingsTab() {
                 </div>
                 <Switch
                   ariaLabel={`启用模型 ${model.name}`}
+                  disabled={busy || (defaultModelId === model.id && model.enabled !== false)}
                   checked={model.enabled !== false}
                   onCheckedChange={checked => {
-                    void toggleModelEnabled(model.id, checked);
+                    void apply(() => toggleModelEnabled(model.id, checked), '已保存模型状态');
                   }}
                 />
               </div>
             ))}
-          </div>
+          </Card>
         ) : (
           <EmptyState
             icon={<Cpu className="h-5 w-5" />}
             title="未检测到模型列表"
-            description="连接 flint-daemon 后会自动加载已配置的模型目录，也可以在下方配置供应商端点。"
+            description="连接flint-daemon后会自动加载已配置的模型目录，也可以在下方配置供应商端点。"
             className="py-6"
           />
         )}
-      </section>
+      </Card>
 
-      <section className="space-y-3 rounded-xl border border-border bg-surface p-4">
+      <CatalogWorkbench />
+      <Card render={<section />} variant="outlined" className="space-y-3 p-4">
         <div className="flex items-center justify-between">
           <div>
             <h3 className="text-sm font-medium text-text">供应商接入配置</h3>
             <p className="text-xs text-text-muted">
-              编辑未保存时会触发 Kettu 设置浮层的脏草稿离开守卫。
+              编辑未保存时会触发Kettu设置浮层的脏草稿离开守卫。
             </p>
           </div>
           <Select
-            ariaLabel="AI 供应商"
+            ariaLabel="AI供应商"
             value={selectedProvider}
-            options={PROVIDER_OPTIONS}
+            options={providerOptions}
+            disabled={busy || providerDirty}
             onValueChange={handleProviderChange}
           />
         </div>
@@ -170,12 +190,13 @@ export function ModelsSettingsTab() {
               API Base URL
             </label>
             <Input
+              disabled={busy}
               id="flint-provider-base-url"
               value={baseUrl}
               placeholder="https://api.openai.com/v1"
               onChange={e => {
                 setBaseUrl(e.target.value);
-                setSectionDirty('models', true);
+                setSavedFeedback(null);
               }}
             />
           </div>
@@ -185,28 +206,19 @@ export function ModelsSettingsTab() {
               API Key
             </label>
             <Input
+              disabled={busy}
               id="flint-provider-api-key"
               type="password"
               value={apiKey}
-              placeholder="sk-..."
+              placeholder="留空以保留已保存的密钥"
               onChange={e => {
                 setApiKey(e.target.value);
-                setSectionDirty('models', true);
+                setSavedFeedback(null);
               }}
             />
           </div>
 
-          <div className="flex items-center justify-between pt-1">
-            <span className="text-xs text-text-muted">启用该供应商</span>
-            <Switch
-              ariaLabel="启用该供应商"
-              checked={providerEnabled}
-              onCheckedChange={checked => {
-                setProviderEnabled(checked);
-                setSectionDirty('models', true);
-              }}
-            />
-          </div>
+          <p className="text-xs text-text-muted">供应商连接按模型启用；请使用上方的模型开关。</p>
         </div>
 
         {error ? <ErrorCard title="配置保存失败" detail={error} /> : null}
@@ -216,6 +228,7 @@ export function ModelsSettingsTab() {
           <Button
             variant="ghost"
             size="sm"
+            disabled={busy}
             onClick={() => handleProviderChange(selectedProvider)}
           >
             重置更改
@@ -223,7 +236,7 @@ export function ModelsSettingsTab() {
           <Button
             variant="primary"
             size="sm"
-            disabled={saving}
+            disabled={busy || !providerDirty}
             onClick={() => {
               void handleSaveProvider();
             }}
@@ -231,24 +244,27 @@ export function ModelsSettingsTab() {
             {saving ? '保存中…' : '保存供应商配置'}
           </Button>
         </div>
-      </section>
+      </Card>
 
-      <section className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface px-4 py-3">
+      {/* Proxy configuration has its own searchable page. */}
+      <AcpModelCatalog />
+
+      <Card render={<section />} variant="outlined" className="flex items-center justify-between gap-3 px-4 py-3">
         <div className="flex items-center gap-2.5">
           <ShieldCheck className="h-4 w-4 text-info" />
           <div>
-            <div className="text-sm font-medium text-text">ACP / Antigravity 账号状态</div>
+            <div className="text-sm font-medium text-text">ACP / Antigravity账号状态</div>
             <div className="text-xs text-text-muted">
               {acpAuthStatus?.authenticated
-                ? `已登录（${acpAuthStatus.accounts.length} 个账号）`
-                : '未连接或未登录 ACP 账号'}
+                ? `已登录（${acpAuthStatus.accounts.length}个账号）`
+                : '未连接或未登录ACP账号'}
             </div>
           </div>
         </div>
-        <span className="rounded-md border border-border bg-canvas px-2 py-0.5 text-[11px] font-mono text-text-muted">
-          {acpAuthStatus?.authenticated ? 'ACTIVE' : 'OFFLINE'}
-        </span>
-      </section>
+        <Badge className="font-mono">
+          {!acpAuthStatus ? 'UNKNOWN' : acpAuthStatus.authenticated ? 'ACTIVE' : 'SIGNED OUT'}
+        </Badge>
+      </Card>
     </div>
   );
 }

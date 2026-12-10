@@ -7,6 +7,8 @@ import { Button, EmptyState, ScrollArea } from '@/ui';
 import { resolvePreviewRenderer } from './sceneRegistry';
 
 export interface RightPreviewSlotProps {
+  /** Immutable content of this presented face, including its inert exit. */
+  snapshot?: PaneSlot;
   /** Optional renderer callback injected by Phase 2B (e.g. lightweight file/diff viewer). */
   renderContent?: (slot: PaneSlot) => ReactNode;
 }
@@ -27,6 +29,7 @@ function describeContentRef(ref: ContentRef): { title: string; subtitle: string;
         subtitle: `${ref.path}${ref.staged ? ' · staged' : ''}`,
         isDiff: true,
       };
+    case 'visual': return {title:ref.title || '回合卡片',subtitle:ref.itemId,isDiff:false};
     case 'session':
       return { title: '会话预览', subtitle: ref.sessionId, isDiff: false };
     case 'terminal':
@@ -40,10 +43,10 @@ function describeContentRef(ref: ContentRef): { title: string; subtitle: string;
   }
 }
 
-export function RightPreviewSlot({ renderContent }: RightPreviewSlotProps) {
+export function RightPreviewSlot({ renderContent, snapshot }: RightPreviewSlotProps) {
   const { secondarySlot, closeSecondaryPane } = useWorkbenchLayoutStore(
     useShallow(s => ({
-      secondarySlot: s.panesById.secondary,
+      secondarySlot: snapshot ?? s.panesById.secondary,
       closeSecondaryPane: s.closeSecondaryPane,
     })),
   );

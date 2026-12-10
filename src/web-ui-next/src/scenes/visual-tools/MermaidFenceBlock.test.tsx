@@ -1,0 +1,42 @@
+import {act} from 'react';
+import {describe,expect,it,vi} from 'vitest';
+import {mount,click,find,focus,key,frames} from '@/ui/primitives/__tests__/harness';
+import {MermaidFenceBlock} from './MermaidFenceBlock';
+const spies=vi.hoisted(()=>({load:vi.fn(),render:vi.fn()}));
+vi.mock('@/domains/visual-tools/mermaid/mermaidService',()=>{spies.load();return {renderDiagram:spies.render};});
+const code='flowchart TD\n Root --> A\n Root --> B\n A --> X\n A --> Y\n B --> Z\n B --> Q';
+describe('fence admission and viewport',()=>{
+  it('an unfinished fence, even after cancellation, and native Bento never request the engine',async()=>{
+    const view=await mount(<MermaidFenceBlock code="flowch" isStreaming/>);
+    await view.render(<MermaidFenceBlock code={code} isStreaming fenceClosed={false}/>);
+    expect(view.host.querySelector('code')?.textContent).toBe(code);
+    await view.render(<MermaidFenceBlock code="flowchart LR\nA-->B" isStreaming fenceClosed/>);
+    expect(spies.load).not.toHaveBeenCalled();
+    await view.render(<MermaidFenceBlock code={code} fenceClosed={false}/>);
+    await view.render(<MermaidFenceBlock code={code} fenceClosed/>);
+    expect(view.host.querySelector('[data-slot=mermaid-bento]')).not.toBeNull();
+    expect(spies.load).not.toHaveBeenCalled();expect(spies.render).not.toHaveBeenCalled();
+    spies.render.mockResolvedValue('<svg xmlns="http://www.w3.org/2000/svg"/>');
+    await click([...view.host.querySelectorAll('button')].find(b=>b.textContent==='Diagram')!);
+    await frames();expect(spies.render).toHaveBeenCalledTimes(1);
+  });
+  it('reports parse failure, retries, copies/edits the exact code, preserves page wheel and returns fullscreen focus',async()=>{
+    const edit=vi.fn(),copy=vi.fn();Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:copy}});
+    spies.render.mockRejectedValueOnce(Error('bad line')).mockResolvedValue('<svg xmlns="http://www.w3.org/2000/svg"/>');
+    const v=await mount(<MermaidFenceBlock code="xyz" fenceClosed onEdit={edit}/>);await frames();
+    const btn=(s:string)=>[...v.host.querySelectorAll('button')].find(b=>b.textContent===s)!;
+    expect(v.host.textContent).toContain('bad line');await click(btn('重试'));await frames();
+    await click(btn('编辑源码'));expect(edit).toHaveBeenCalledWith('xyz');
+    await click(find('[aria-label="复制源码"]'));expect(copy).toHaveBeenCalledWith('xyz');
+    const canvas=find('[data-slot=mermaid-canvas]');
+    expect(canvas.dispatchEvent(new WheelEvent('wheel',{cancelable:true,bubbles:true,deltaY:80}))).toBe(true);
+    await click(find('[aria-label="放大"]'));expect(v.host.textContent).toContain('125%');
+    await key(canvas,'ArrowRight');expect(find<HTMLImageElement>('img').style.transform).toContain('24px');
+    await click(btn('适配'));expect(v.host.textContent).toContain('100%');
+    const trigger=btn('全屏');await focus(trigger);await click(trigger);await frames();
+    expect(document.querySelector('[role=dialog]')).not.toBeNull();
+    await key(document.activeElement!,'Escape');await frames();expect(document.activeElement).toBe(trigger);
+    await act(async()=>document.documentElement.setAttribute('data-flint-skin','new revision'));await frames();
+    expect(spies.render.mock.calls.at(-1)?.[1].revision).toContain('new revision');
+  });
+});

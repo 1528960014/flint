@@ -1,8 +1,9 @@
 import { useEffect } from 'react';
+import { useDraftGuardPrompt } from '@/domains/draftGuard';
 import { useAppShellStore } from '@/domains/stores/appShellStore';
-import { useSessionCatalogStore } from '@/domains/stores/sessionCatalogStore';
+import { createWorkspaceChat } from '@/domains/createWorkspaceChat';
+import { useSettingsConfigStore } from '@/domains/stores/settingsConfigStore';
 import { useWorkbenchLayoutStore } from '@/domains/stores/workbenchLayoutStore';
-import { selectActiveWorkspace, useWorkspaceStore } from '@/domains/stores/workspaceStore';
 
 export type GlobalShortcutAction =
   | 'toggle-search'
@@ -12,12 +13,13 @@ export type GlobalShortcutAction =
   | 'close-preview';
 
 export interface GlobalShortcutHandlers {
+  onToggleSidebar?: () => void;
   onNewSession?: () => Promise<void> | void;
   enabled?: boolean;
 }
 
 export function matchGlobalShortcut(event: KeyboardEvent): GlobalShortcutAction | null {
-  if (event.isComposing || event.altKey) return null;
+  if (event.isComposing || event.keyCode === 229 || event.repeat || event.altKey) return null;
   const hasPrimaryModifier = event.ctrlKey || event.metaKey;
   if (!hasPrimaryModifier || event.shiftKey) return null;
 
@@ -31,16 +33,18 @@ export function matchGlobalShortcut(event: KeyboardEvent): GlobalShortcutAction 
 }
 
 export function useGlobalShortcuts(handlers: GlobalShortcutHandlers = {}): void {
-  const { onNewSession, enabled = true } = handlers;
+  const { onNewSession = createWorkspaceChat, onToggleSidebar, enabled = true } = handlers;
 
   useEffect(() => {
     if (!enabled || typeof window === 'undefined') return;
 
     const onKeyDown = (event: KeyboardEvent) => {
       const action = matchGlobalShortcut(event);
-      if (!action) return;
+      if (!action || event.defaultPrevented) return;
 
       event.preventDefault();
+      if (useDraftGuardPrompt.getState().prompt) return;
+      if (useAppShellStore.getState().settingsOpen && useSettingsConfigStore.getState().hasDirtySections()) return;
 
       switch (action) {
         case 'toggle-search':
@@ -50,7 +54,7 @@ export function useGlobalShortcuts(handlers: GlobalShortcutHandlers = {}): void 
           useAppShellStore.getState().openSettings();
           return;
         case 'toggle-sidebar':
-          useAppShellStore.getState().toggleSidebar();
+          (onToggleSidebar ?? useAppShellStore.getState().toggleSidebar)();
           return;
         case 'close-preview':
           if (useWorkbenchLayoutStore.getState().secondaryVisible) {
@@ -58,17 +62,7 @@ export function useGlobalShortcuts(handlers: GlobalShortcutHandlers = {}): void 
           }
           return;
         case 'new-session':
-          if (onNewSession) {
-            void onNewSession();
-            return;
-          }
-          {
-            const activeWorkspace = selectActiveWorkspace(useWorkspaceStore.getState());
-            void useSessionCatalogStore
-              .getState()
-              .createSession({ workspacePath: activeWorkspace?.rootPath })
-              .catch(() => undefined);
-          }
+          void onNewSession();
           return;
       }
     };
@@ -77,5 +71,5 @@ export function useGlobalShortcuts(handlers: GlobalShortcutHandlers = {}): void 
     return () => {
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [enabled, onNewSession]);
+  }, [enabled, onNewSession, onToggleSidebar]);
 }

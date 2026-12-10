@@ -2,6 +2,8 @@ import { SessionBackfillReconciler } from './backfillReconciler';
 import { acpDomain, createAcpDomain } from './domains/acp';
 import { chatDomain, createChatDomain } from './domains/chat';
 import { configDomain, createConfigDomain } from './domains/config';
+import { createExtensionsDomain, extensionsDomain } from './domains/extensions';
+import { createMemoryApi, memoryApi } from './domains/memory';
 import { createGitDomain, gitDomain } from './domains/git';
 import {
   createSessionsDomain,
@@ -28,6 +30,7 @@ export const daemonSdk = {
   events: daemonEventStream,
   backfill: sessionBackfillReconciler,
   config: configDomain,
+  memory: memoryApi,
   workspace: workspaceDomain,
   sessions: sessionsDomain,
   chat: chatDomain,
@@ -36,6 +39,7 @@ export const daemonSdk = {
   terminal: terminalDomain,
   superAgent: superAgentDomain,
   sparks: sparksDomain,
+  extensions: extensionsDomain,
   system: systemDomain,
 } as const;
 
@@ -46,19 +50,22 @@ export function createDaemonSdk(rpc: DaemonRpcClient, events: DaemonEventStream)
     events,
     backfill: new SessionBackfillReconciler(sessions),
     config: createConfigDomain(rpc),
+    memory: createMemoryApi(rpc, events),
     workspace: createWorkspaceDomain(rpc),
     sessions,
     chat: createChatDomain(rpc),
     acp: createAcpDomain(rpc),
     git: createGitDomain(rpc),
-    terminal: createTerminalDomain(rpc),
+    terminal: createTerminalDomain(rpc, events),
     superAgent: createSuperAgentDomain(rpc),
     sparks: createSparksDomain(rpc),
+    extensions: createExtensionsDomain(rpc),
     system: createSystemDomain(rpc),
   };
 }
 
 export {
+  createMemoryApi, memoryApi,
   DaemonEventStream,
   DaemonRpcClient,
   SessionBackfillReconciler,
@@ -75,6 +82,7 @@ export * from './types/common';
 export * from './types/config';
 export * from './types/workspace';
 export * from './types/session';
+export * from './types/memory';
 export * from './types/chat';
 export * from './types/acp';
 export * from './types/git';

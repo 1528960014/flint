@@ -1,3 +1,6 @@
+import { useRef, useState } from 'react';
+import { LayoutList, MotionProvider } from '@/ui/motion';
+import { documentKind } from '@/domains/contracts/documentRoute';
 import { Eye, GitCompareArrows, Save, X } from 'lucide-react';
 import type { OpenEditorFile } from '@/domains/stores/engineeringSceneStore';
 import { Button, cn } from '@/ui';
@@ -6,8 +9,8 @@ export interface EditorTabBarProps {
   openFileOrder: readonly string[];
   openFiles: Readonly<Record<string, OpenEditorFile>>;
   activeFilePath: string | null;
-  onSelectTab: (filePath: string) => void;
-  onCloseTab: (filePath: string) => void;
+  onSelectTab: (filePath: string, instanceId: number) => void;
+  onCloseTab: (filePath: string, instanceId: number) => void;
   onSaveActive: () => void;
   onToggleDiff: () => void;
   onPreviewActive?: () => void;
@@ -25,20 +28,42 @@ export function EditorTabBar({
 }: EditorTabBarProps) {
   const activeFile = activeFilePath ? openFiles[activeFilePath] : undefined;
 
+  // The domain still owns every open/dirty/active file. This is presentation
+  // order only, scoped to live instance IDs (a reopened path is a new tab).
+  const [order, setOrder] = useState<readonly number[]>([]);
+  const dragged = useRef<number | null>(null);
+  const files = openFileOrder.flatMap(path => openFiles[path] ? [openFiles[path]!] : []);
+  const names = new Map<string, number>();
+  for (const file of files) names.set(file.name, (names.get(file.name) ?? 0) + 1);
+  const rank = new Map(order.map((id, i) => [id, i]));
+  if (order.length) files.sort((a, b) => (rank.get(a.instanceId) ?? Infinity) - (rank.get(b.instanceId) ?? Infinity));
+  function reorder(from: number, to: number) {
+    const ids = files.map(f => f.instanceId), start = ids.indexOf(from), end = ids.indexOf(to);
+    if (start < 0 || end < 0 || start === end) return;
+    ids.splice(start, 1); ids.splice(end, 0, from); setOrder(ids);
+  }
   return (
     <div
       data-editor-tabbar="true"
       className="flex h-9 shrink-0 items-center justify-between gap-2 border-b-[length:var(--flint-hairline)] border-border bg-surface px-2"
     >
-      <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
-        {openFileOrder.map(filePath => {
-          const tab = openFiles[filePath];
-          if (!tab) return null;
+      <MotionProvider features="max"><LayoutList items={files} getKey={tab => tab.instanceId}
+        aria-label="打开的文件" className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto" itemClassName="shrink-0"
+        renderItem={(tab, index) => {
+          const filePath = tab.path;
           const isActive = filePath === activeFilePath;
+          const duplicate = (names.get(tab.name) ?? 0) > 1;
+          const label = duplicate ? filePath : tab.name;
+          const parent = duplicate ? filePath.split(/[\\/]/).at(-2) : null;
           return (
             <div
-              key={filePath}
+              key={tab.instanceId}
               data-editor-tab={filePath}
+              onDragOver={e => { if (dragged.current !== null) e.preventDefault(); }}
+              onDrop={e => {
+                if (dragged.current !== null) { e.preventDefault(); reorder(dragged.current, tab.instanceId); }
+                dragged.current = null;
+              }}
               className={cn(
                 'group flex h-7 max-w-[190px] shrink-0 items-center gap-1.5 rounded-md border px-2 text-xs transition-colors',
                 isActive
@@ -48,11 +73,23 @@ export function EditorTabBar({
             >
               <button
                 type="button"
-                onClick={() => onSelectTab(filePath)}
-                className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-left cursor-pointer"
+                aria-pressed={isActive} aria-label={label} aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight" draggable
+                onDragStart={e => {
+                  dragged.current = tab.instanceId;
+                  e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('application/x-flint-editor-tab', String(tab.instanceId));
+                }}
+                onDragEnd={() => { dragged.current = null; }}
+                onKeyDown={e => {
+                  if (!e.altKey || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') || e.nativeEvent.isComposing) return;
+                  e.preventDefault();
+                  const neighbor = files[index + (e.key === 'ArrowLeft' ? -1 : 1)];
+                  if (neighbor) reorder(tab.instanceId, neighbor.instanceId);
+                }}
+                onClick={() => onSelectTab(filePath, tab.instanceId)}
+                className="flint-focus-inset flex min-h-6 min-w-0 flex-1 items-center gap-1.5 truncate text-left cursor-pointer"
                 title={filePath}
               >
-                <span className="truncate">{tab.name}</span>
+                <span className="truncate">{tab.name}{parent && <span className="text-text-muted"> · {parent}</span>}</span>
                 {tab.dirty ? (
                   <span
                     data-dirty-indicator="true"
@@ -63,22 +100,22 @@ export function EditorTabBar({
               </button>
               <button
                 type="button"
-                aria-label={`关闭 ${tab.name}`}
-                onClick={() => onCloseTab(filePath)}
-                className="rounded p-0.5 text-text-muted opacity-70 hover:bg-surface-elevated hover:text-text hover:opacity-100 cursor-pointer"
+                aria-label={`关闭 ${label}`}
+                onClick={() => onCloseTab(filePath, tab.instanceId)}
+                className="flint-focus-inset grid size-6 shrink-0 place-items-center rounded text-text-muted hover:bg-surface-elevated hover:text-text hover:opacity-100 cursor-pointer"
               >
                 <X className="h-3 w-3" />
               </button>
             </div>
           );
-        })}
-      </div>
+        }} /></MotionProvider>
 
       {activeFile ? (
         <div className="flex shrink-0 items-center gap-1">
           <Button
             variant={activeFile.diffMode ? 'secondary' : 'ghost'}
             size="sm"
+            disabled={!activeFile.loaded || !['code','html'].includes(documentKind(activeFile.path))}
             onClick={onToggleDiff}
             className="h-6 px-2 text-[11px]"
             title="切换代码编辑 / Diff 对比"
@@ -101,7 +138,7 @@ export function EditorTabBar({
           <Button
             variant={activeFile.dirty ? 'primary' : 'ghost'}
             size="sm"
-            disabled={!activeFile.dirty || activeFile.saving}
+            disabled={!activeFile.loaded || !activeFile.dirty || activeFile.saving}
             onClick={onSaveActive}
             className="h-6 px-2 text-[11px]"
             title="保存文件 (Ctrl+S)"

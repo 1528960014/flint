@@ -1,74 +1,61 @@
-import { useMemo } from 'react';
-import { selectSessionModel } from '@/domains/chat-engine';
+import { memo, useEffect, useRef, useState } from 'react';
+import { selectSessionModel, selectSessionMode } from '@/domains/chat-engine';
+import { loadHarnesses, type Choice } from '@/domains/chat-engine/composerControls';
+import { updateComposer, type ServiceTier } from '@/domains/chat-engine/composerDraft';
 import { useChatInteractionStore } from '@/domains/stores/chatInteractionStore';
-import { useSettingsConfigStore } from '@/domains/stores/settingsConfigStore';
-import { Select, type SelectOption } from '@/ui';
+import { useChatStreamStore } from '@/domains/stores/chatStreamStore';
+import { AcpComposerControls } from './AcpComposerControls';
+import { ComposerSelect } from './ComposerSelect';
+import { useComposerRouting } from './useComposerRouting';
 
 export interface ModelSelectorProps {
-  sessionId: string;
-  disabled?: boolean;
+  sessionId: string; workspaceId?: string | null; workspacePath?: string | null; disabled?: boolean;
+  onBusyChange?: (busy: boolean) => void;
 }
 
-const MODE_OPTIONS: readonly SelectOption[] = [
-  { value: 'agent', label: 'Agent' },
-  { value: 'plan', label: 'Plan' },
-  { value: 'ask', label: 'Ask' },
-];
-
-export function ModelSelector({ sessionId, disabled = false }: ModelSelectorProps) {
-  const models = useChatInteractionStore(state => state.availableModels);
-  const modelsLoading = useChatInteractionStore(state => state.modelsLoading);
-  const selectedModelId = useChatInteractionStore(
-    state => state.draftsBySession[sessionId]?.modelId,
-  );
-  const selectedMode = useChatInteractionStore(
-    state => state.draftsBySession[sessionId]?.mode ?? 'agent',
-  );
-  const defaultModelId = useSettingsConfigStore(state => state.defaultModelId);
-  const setSessionModeOverride = useChatInteractionStore(state => state.setSessionModeOverride);
-
-  const modelOptions = useMemo<SelectOption[]>(() => {
-    if (models.length === 0) {
-      return [{ value: 'default', label: modelsLoading ? '加载模型…' : '默认模型' }];
-    }
-    return models
-      .filter(m => m.enabled !== false)
-      .map(m => ({
-        value: m.id,
-        label: m.name || m.modelName,
-      }));
-  }, [models, modelsLoading]);
-
-  const activeModelValue =
-    selectedModelId ??
-    (defaultModelId && modelOptions.some(o => o.value === defaultModelId)
-      ? defaultModelId
-      : undefined) ??
-    modelOptions[0]?.value ??
-    'default';
-
-  return (
-    <div className="flex items-center gap-1.5">
-      <Select
-        ariaLabel="选择对话模式"
-        value={selectedMode}
-        options={MODE_OPTIONS}
-        disabled={disabled}
-        onValueChange={nextMode => setSessionModeOverride(sessionId, nextMode)}
-        className="h-7 min-w-[84px] px-2 text-xs"
-      />
-      <Select
-        ariaLabel="选择 AI 模型"
-        value={activeModelValue}
-        options={modelOptions}
-        disabled={disabled || models.length === 0}
-        onValueChange={nextModelId => {
-          if (nextModelId !== 'default') {
-            void selectSessionModel(sessionId, nextModelId).catch(() => {});
-          }
-        }}
-        className="h-7 min-w-[148px] max-w-[220px] px-2 text-xs"
-      />
-    </div>
-  );
-}
+export const ModelSelector = memo(function ModelSelector({ sessionId, workspaceId, workspacePath, disabled = false, onBusyChange }: ModelSelectorProps) {
+  const { draft, models, model, modelId, mode, clientId, supportsTier } = useComposerRouting(sessionId, workspaceId, true);
+  const loading = useChatInteractionStore(s => s.modelsLoading);
+  const [presets, setPresets] = useState<Choice[]>([]);
+  const [presetError, setPresetError] = useState('');
+  const [refresh, setRefresh] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const pending = useRef(false);
+  useEffect(() => {
+    if (clientId) return;
+    const controller = new AbortController();
+    setPresetError('');
+    void loadHarnesses(workspacePath, controller.signal).then(rows => {
+      if (!controller.signal.aborted) setPresets(rows);
+    }).catch(e => { if (!controller.signal.aborted) setPresetError(String(e)); });
+    return () => controller.abort();
+  }, [workspacePath, clientId, refresh]);
+  const run = (op: () => Promise<void>) => {
+    if (disabled || pending.current) return;
+    pending.current = true; setBusy(true); onBusyChange?.(true);
+    void op().catch(error => useChatStreamStore.getState().setSessionError(sessionId, String(error)))
+      .finally(() => { pending.current = false; setBusy(false); onBusyChange?.(false); });
+  };
+  const locked = disabled || busy;
+  if (clientId) return <AcpComposerControls key={sessionId + clientId} disabled={locked} run={run}
+    target={{ sessionId, clientId, workspaceId: workspaceId ?? undefined, workspacePath: workspacePath ?? undefined }} />;
+  const modelChoices = models.filter(m => m.enabled !== false).map(m => ({ value: m.id, label: (m.name || m.modelName) + ' · ' + m.provider }));
+  if (!model) modelChoices.unshift({ value: modelId ?? '', label: loading ? '加载模型…' : modelId || '会话默认' });
+  const presetValue = mode || 'standard';
+  const efforts = model?.efforts ?? [];
+  return <>
+    <ComposerSelect label="选择 AI 模型" disabled={locked || !models.length} value={modelId ?? ''} options={modelChoices}
+      onChange={id => run(() => selectSessionModel(sessionId, id))} />
+    <ComposerSelect label="思考强度" disabled={locked || !efforts.length} value={draft.reasoningEffort ?? ''}
+      options={[{ value: '', label: efforts.length ? '模型默认' : '未声明' }, ...efforts]}
+      onChange={id => { if (model) run(() => selectSessionModel(sessionId, model.id, undefined, id || null)); }} />
+    <ComposerSelect label="速度档" disabled={locked || !supportsTier} value={supportsTier ? draft.serviceTier ?? '' : ''}
+      options={[...(!draft.serviceTier || !supportsTier ? [{ value: '', label: supportsTier ? '跟随会话' : '未声明' }] : []),
+        { value: 'default', label: '标准' }, { value: 'priority', label: '快速' }, { value: 'flex', label: '弹性' }]}
+      onChange={id => updateComposer(sessionId, () => ({ serviceTier: id as ServiceTier }))} />
+    <ComposerSelect label="Harness" disabled={locked || !presets.length} value={presetValue}
+      options={presets.some(p => p.value === presetValue) ? presets : [{ value: presetValue, label: presetValue }, ...presets]}
+      onChange={id => run(() => selectSessionMode(sessionId, id))} />
+    {presetError && <button type="button" className="text-xs text-warning" title={presetError} onClick={() => setRefresh(n => n + 1)}>重试预设</button>}
+  </>;
+});

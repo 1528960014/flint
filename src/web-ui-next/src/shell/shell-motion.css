@@ -1,0 +1,5 @@
+/* Override the instantaneous utility only once the moving decoration exists. */
+[data-arc-surface="command"] [data-slot="command-item"] { position: relative; isolation: isolate; }
+[data-arc-surface="command"] [data-slot="command-item"][data-highlighted]:has(> [data-slot="command-highlight"]) {
+  background-color: transparent;
+}

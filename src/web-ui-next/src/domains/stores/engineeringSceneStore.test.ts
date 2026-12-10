@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { answerDraftGuard, hasAtRiskEditorDrafts, useDraftGuardPrompt } from '../draftGuard';
 import { daemonEventStream, daemonRpc, daemonSdk } from '@/daemon-sdk';
 // eslint-disable-next-line no-restricted-imports -- unit test importing its own subject
 import {
@@ -34,7 +35,7 @@ describe('engineeringSceneStore', () => {
     const entries = await useEngineeringSceneStore.getState().loadDirectory('/repo');
     expect(entries.map(e => e.name)).toEqual(['src', 'package.json', 'README.md']);
     expect(entries[0]?.isDirectory).toBe(true);
-    expect(entries[0]?.mtimeMs).toBe(200);
+    expect(entries[0]?.mtimeMs).toBe(200_000);
 
     // Second load uses cache without RPC call
     const cached = await useEngineeringSceneStore.getState().loadDirectory('/repo');
@@ -79,12 +80,119 @@ describe('engineeringSceneStore', () => {
     expect(useEngineeringSceneStore.getState().openFiles['/repo/src/app.ts']?.originalContent).toBe('const v = 0;\n');
 
     await useEngineeringSceneStore.getState().saveFile('/repo/src/app.ts');
-    expect(writeSpy).toHaveBeenCalledWith('/repo/src/app.ts', 'const v = 2;\n');
+    expect(writeSpy).toHaveBeenCalledWith('/repo/src/app.ts', 'const v = 2;\n', { workspacePath: '/repo' });
     expect(useEngineeringSceneStore.getState().openFiles['/repo/src/app.ts']?.dirty).toBe(false);
 
-    useEngineeringSceneStore.getState().closeFile('/repo/src/app.ts');
+    await useEngineeringSceneStore.getState().closeFile('/repo/src/app.ts');
     expect(useEngineeringSceneStore.getState().openFileOrder).toEqual([]);
     expect(useEngineeringSceneStore.getState().activeFilePath).toBeNull();
+  });
+
+  const editor = useEngineeringSceneStore.getState;
+  const prompt = () => useDraftGuardPrompt.getState().prompt;
+  const file = '/repo/file';
+  const scope = { workspaceId: 'owner', workspacePath: '/repo' };
+  const open = (signal?: AbortSignal) => editor().openFile(file, scope.workspacePath, signal, scope.workspaceId);
+
+  it('blocks writes after failed/truncated reads, but accepts a successfully read empty file', async () => {
+    const read = vi.spyOn(daemonSdk.workspace, 'readFileContent')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ path: file, content: 'prefix', truncated: true })
+      .mockResolvedValueOnce({ path: file, content: '' });
+    const write = vi.spyOn(daemonSdk.workspace, 'writeFileContent').mockResolvedValue();
+    for (let i = 0; i < 2; ++i) {
+      await open();
+      expect(editor().openFiles[file]).toMatchObject({ loaded: false, loading: false, dirty: false });
+      editor().updateFileDraft(file, 'not based on a complete read');
+      expect(await editor().saveFile(file)).toBe(false);
+      expect(write).not.toHaveBeenCalled();
+    }
+    await open();
+    expect(read).toHaveBeenLastCalledWith(file, scope, undefined);
+    editor().updateFileDraft(file, 'first edit');
+    expect(await editor().saveFile(file)).toBe(true);
+    expect(write).toHaveBeenCalledWith(file, 'first edit', scope);
+  });
+
+  it('ignores stale reads and Monaco commands after the same path is reopened by another owner', async () => {
+    let reply!: (value: { path: string; content: string }) => void;
+    vi.spyOn(daemonSdk.workspace, 'readFileContent')
+      .mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }))
+      .mockResolvedValueOnce({ path: file, content: 'new owner' });
+    const write = vi.spyOn(daemonSdk.workspace, 'writeFileContent');
+    const read = open();
+    const oldId = editor().openFiles[file]!.instanceId;
+    await editor().closeFile(file);
+    await editor().openFile(file, '/repo', undefined, 'another');
+    reply({ path: file, content: 'old owner' });
+    await read;
+    editor().updateFileDraft(file, 'stale edit', oldId);
+    expect(await editor().saveFile(file, oldId)).toBe(false);
+    expect(write).not.toHaveBeenCalled();
+    expect(editor().openFiles[file]).toMatchObject({ workspaceId: 'another', content: 'new owner', dirty: false });
+  });
+
+  it('serializes saves of consecutive edits; a completed write only advances its own baseline', async () => {
+    vi.spyOn(daemonSdk.workspace, 'readFileContent').mockResolvedValue({ path: file, content: 'base' });
+    const replies: Array<() => void> = [];
+    const write = vi.spyOn(daemonSdk.workspace, 'writeFileContent')
+      .mockImplementation(() => new Promise<void>(resolve => { replies.push(resolve); }));
+    await open();
+    editor().updateFileDraft(file, 'one');
+    const first = editor().saveFile(file);
+    editor().updateFileDraft(file, 'two');
+    const second = editor().saveFile(file);
+    const joined = editor().saveFile(file);
+    await Promise.resolve();
+    expect(write).toHaveBeenCalledTimes(1);
+    replies[0]!();
+    expect(await first).toBe(false);
+    await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(2));
+    expect(editor().openFiles[file]).toMatchObject({ content: 'two', savedContent: 'one', dirty: true, saving: true });
+    replies[1]!();
+    expect(await Promise.all([second, joined])).toEqual([true, true]);
+    expect(editor().openFiles[file]).toMatchObject({ content: 'two', savedContent: 'two', dirty: false, saving: false });
+    expect(write.mock.calls).toEqual([[file, 'one', scope], [file, 'two', scope]]);
+  });
+
+  it('keeps a tab on save failure without rereading, and never accepts discard of a later revision', async () => {
+    const read = vi.spyOn(daemonSdk.workspace, 'readFileContent').mockResolvedValue({ path: file, content: 'base' });
+    vi.spyOn(daemonSdk.workspace, 'writeFileContent').mockRejectedValue(new Error('disk full'));
+    await open();
+    editor().updateFileDraft(file, 'local');
+    const close = editor().closeFile(file);
+    await answerDraftGuard(prompt()!.id, 'save');
+    expect(await close).toBe(false);
+    await open();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(editor().openFiles[file]).toMatchObject({ content: 'local', error: 'disk full', dirty: true });
+    const again = editor().closeFile(file);
+    editor().updateFileDraft(file, 'later edit');
+    await answerDraftGuard(prompt()!.id, 'discard');
+    expect(await again).toBe(false);
+    expect(editor().openFiles[file]?.content).toBe('later edit');
+    expect(hasAtRiskEditorDrafts()).toBe(true);
+  });
+
+  it('discard waits for an in-flight write; a failed write cannot silently authorize closing', async () => {
+    vi.spyOn(daemonSdk.workspace, 'readFileContent').mockResolvedValue({ path: file, content: 'base' });
+    let fail!: (error: Error) => void;
+    vi.spyOn(daemonSdk.workspace, 'writeFileContent').mockImplementation(() => new Promise((_, reject) => { fail = reject; }));
+    await open();
+    editor().updateFileDraft(file, 'first');
+    const saving = editor().saveFile(file);
+    editor().updateFileDraft(file, 'base');
+    expect(hasAtRiskEditorDrafts()).toBe(true);
+    const close = editor().closeFile(file);
+    const discard = answerDraftGuard(prompt()!.id, 'discard');
+    await Promise.resolve();
+    expect(prompt()?.busy).toBe(true);
+    expect(editor().activeFilePath).toBe(file);
+    fail(new Error('offline'));
+    await discard;
+    expect(await saving).toBe(false);
+    expect(await close).toBe(false);
+    expect(editor().openFiles[file]).toMatchObject({ content: 'base', error: 'offline', saving: false });
   });
 
   it('refreshes git status/branches/worktrees via daemonSdk.git, handles stage/unstage/commit/branch/worktree ops, and builds untracked diff', async () => {
@@ -109,6 +217,7 @@ describe('engineeringSceneStore', () => {
       if (cmd === 'git_list_worktrees') {
         return [{ path: '/repo', branch: 'main', head: 'abc1234', is_main: true }];
       }
+      if (['git_add_files', 'git_reset_files', 'git_checkout_branch', 'git_create_branch', 'git_remove_worktree'].includes(cmd)) return { success: true, error: null, output: '', data: {}, duration: 1 };
       if (cmd === 'git_add_worktree') {
         return { path: '/repo-wt', branch: 'wt-1', head: 'def' };
       }
@@ -133,7 +242,7 @@ describe('engineeringSceneStore', () => {
     });
     expect(useEngineeringSceneStore.getState().gitByRepo['/repo']?.selectedDiff).toContain('+export const x = 1;');
 
-    const commitSpy = vi.spyOn(daemonSdk.git, 'commit').mockResolvedValue(undefined);
+    const commitSpy = vi.spyOn(daemonSdk.git, 'commit').mockResolvedValue({ success: true, error: null, output: '', data: {}, duration: 1 });
 
     await useEngineeringSceneStore.getState().stageFiles('/repo', ['b.ts']);
     expect(rpcSpy).toHaveBeenCalledWith('git_add_files', { repoPath: '/repo', files: ['b.ts'] }, expect.any(Object));
@@ -167,6 +276,22 @@ describe('engineeringSceneStore', () => {
       { repoPath: '/repo', worktreePath: '/repo-wt', force: false },
       expect.any(Object),
     );
+  });
+
+  it('does not attach an old PTY in the next or unbound workspace', async () => {
+    const store = useEngineeringSceneStore.getState();
+    const list = vi.spyOn(daemonSdk.terminal, 'list').mockResolvedValue([]);
+    vi.spyOn(daemonSdk.terminal, 'getShells').mockResolvedValue([]);
+    await store.loadTerminals('a');
+    vi.spyOn(daemonSdk.terminal, 'create').mockImplementationOnce(async () => {
+      await store.loadTerminals('b');
+      return { id: 'a-pty', workspaceId: 'a', title: 'A', cwd: '/a', shell: 'shell', rows: 24, cols: 80, alive: true };
+    });
+    await store.createTerminal({ workspaceId: 'a' });
+    expect(useEngineeringSceneStore.getState().terminalOrder).toEqual([]);
+    await store.loadTerminals(null);
+    expect(list).toHaveBeenCalledTimes(2);
+    await expect(store.createTerminal({ workspaceId: 'a' })).rejects.toThrow();
   });
 
   it('manages terminal sessions and normalizes daemon terminal_event updates', async () => {

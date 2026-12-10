@@ -1,78 +1,41 @@
-import {
-  Bot,
-  FileCode2,
-  GitBranch,
-  MessageSquare,
-  Sparkles,
-  SquareTerminal,
-} from 'lucide-react';
-import type { ComponentType } from 'react';
-import { useShallow } from 'zustand/react/shallow';
-import type { SceneId } from '@/domains/contracts/navigation';
+import { Bot, BookOpen, FileCode2, GitBranch, House, ListChecks, MessageSquare, Sparkles,
+  SquareTerminal, Users, type LucideIcon } from 'lucide-react';
+import { memo, useId } from 'react';
+import { PRIMARY_SCENES, type PrimarySceneId } from '@/domains/contracts/primaryScenes';
 import { useAppShellStore } from '@/domains/stores/appShellStore';
 import { useOrchestrationStore } from '@/domains/stores/orchestrationStore';
-import { cn } from '@/ui';
+import { Badge, Button, SpringPill, cn } from '@/ui';
 
-interface SceneNavItem {
-  readonly id: SceneId;
-  readonly label: string;
-  readonly icon: ComponentType<{ className?: string }>;
-}
+const icons = {
+  home: House, assistants: Users, memory: BookOpen, chat: MessageSquare,
+  operations: ListChecks, editor: FileCode2, git: GitBranch, terminal: SquareTerminal, 'super-agent': Bot, sparks: Sparkles,
+} satisfies Record<PrimarySceneId, LucideIcon>;
 
-const PRIMARY_SCENE_ITEMS: readonly SceneNavItem[] = [
-  { id: 'chat', label: '对话', icon: MessageSquare },
-  { id: 'editor', label: '编辑器', icon: FileCode2 },
-  { id: 'git', label: 'Git', icon: GitBranch },
-  { id: 'terminal', label: '终端', icon: SquareTerminal },
-  { id: 'super-agent', label: 'Super Agent', icon: Bot },
-  { id: 'sparks', label: 'Sparks', icon: Sparkles },
-];
+// Only the previous and new destinations change when navigating. Leave the
+// other press faces, tooltip anchors and their layout subscriptions alone.
+const Destination = memo(function Destination({ item, pill, count, onNavigate }: {
+  item: (typeof PRIMARY_SCENES)[number]; pill: string; count: number; onNavigate?: () => void;
+}) {
+  const active = useAppShellStore(s => s.activeScene === item.id);
+  const Icon = icons[item.id];
+  return <div className="relative isolate min-w-0 rounded-md">
+    {active && <SpringPill layoutId={pill} className="bg-selection ring-[length:var(--flint-hairline)] ring-inset ring-border-strong" />}
+    <Button variant="ghost" size="sm" type="button" data-scene-nav={item.id} aria-current={active ? 'page' : undefined}
+      onClick={() => { useAppShellStore.getState().setActiveScene(item.id); onNavigate?.(); }}
+      className={cn('h-8 w-full min-w-0 justify-start gap-2 border-0 px-2 text-start text-[0.8125rem]',
+        active ? 'font-semibold text-text hover:bg-transparent' : 'text-text-muted hover:bg-hover hover:text-text')}>
+      <Icon aria-hidden size={16} className={cn('shrink-0', active && 'text-accent')} />
+      <span className="min-w-0 flex-1 truncate">{item.label}</span>
+      {count > 0 && <Badge tone="warning" data-scene-badge="super-agent-approvals" className="shrink-0 tabular-nums">{count}</Badge>}
+    </Button>
+  </div>;
+});
 
-export function SceneNavRail() {
-  const { activeScene, setActiveScene } = useAppShellStore(
-    useShallow(s => ({
-      activeScene: s.activeScene,
-      setActiveScene: s.setActiveScene,
-    })),
-  );
-
-  const pendingApprovals = useOrchestrationStore(
-    s => s.approvals.filter(a => a.status === 'pending' || a.status === 'needs_review').length,
-  );
-
-  return (
-    <nav aria-label="场景导航" data-scene-nav-rail="true" className="grid grid-cols-2 gap-1">
-      {PRIMARY_SCENE_ITEMS.map(item => {
-        const Icon = item.icon;
-        const active = activeScene === item.id;
-        const badgeCount = item.id === 'super-agent' ? pendingApprovals : 0;
-        return (
-          <button
-            key={item.id}
-            type="button"
-            data-scene-nav={item.id}
-            aria-current={active ? 'page' : undefined}
-            onClick={() => setActiveScene(item.id)}
-            className={cn(
-              'flex h-7 items-center gap-1.5 rounded-md border px-2 text-left text-[11px] font-medium transition-colors cursor-pointer',
-              active
-                ? 'border-border-strong bg-selection text-text'
-                : 'border-transparent bg-surface/60 text-text-muted hover:bg-surface hover:text-text',
-            )}
-          >
-            <Icon className={cn('h-3.5 w-3.5 shrink-0', active ? 'text-accent' : 'opacity-75')} />
-            <span className="min-w-0 flex-1 truncate">{item.label}</span>
-            {badgeCount > 0 ? (
-              <span
-                data-scene-badge="super-agent-approvals"
-                className="shrink-0 rounded-full bg-warning px-1.5 text-[10px] font-semibold text-canvas"
-              >
-                {badgeCount}
-              </span>
-            ) : null}
-          </button>
-        );
-      })}
-    </nav>
-  );
-}
+export const SceneNavRail = memo(function SceneNavRail({ onNavigate }: { onNavigate?: () => void } = {}) {
+  const pill = useId();
+  const pending = useOrchestrationStore(s => s.approvals.filter(a => a.status === 'pending' || a.status === 'needs_review').length);
+  return <nav aria-label="场景导航" data-scene-nav-rail="true" className="relative isolate grid grid-cols-2 gap-1">
+    {PRIMARY_SCENES.map(item => <Destination key={item.id} item={item} pill={pill}
+      count={item.id === 'super-agent' ? pending : 0} onNavigate={onNavigate} />)}
+  </nav>;
+});

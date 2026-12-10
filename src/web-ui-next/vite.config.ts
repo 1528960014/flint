@@ -1,24 +1,71 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
+import {
+  findHeavyStaticEntryDependencies,
+  findStaticCycles,
+  formatStaticCycles,
+  type ChunkGraphNode,
+} from './build/chunk-graph';
+import { createChunkAssigner, dependencyPath, lazyChunkFor } from './build/chunk-rules';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-const HEAVY_CHUNK_MATCHERS: ReadonlyArray<{ chunk: string; test: RegExp }> = [
-  { chunk: 'lazy-monaco', test: /[\\/]node_modules[\\/](?:monaco-editor|@monaco-editor)[\\/]/ },
-  { chunk: 'lazy-xterm', test: /[\\/]node_modules[\\/]@xterm[\\/]/ },
-  { chunk: 'lazy-mermaid', test: /[\\/]node_modules[\\/]mermaid[\\/]/ },
-  { chunk: 'lazy-echarts', test: /[\\/]node_modules[\\/]echarts[\\/]/ },
-  { chunk: 'lazy-pdf', test: /[\\/]node_modules[\\/](?:pdfjs-dist|pdf-lib)[\\/]/ },
-  { chunk: 'lazy-katex', test: /[\\/]node_modules[\\/]katex[\\/]/ },
-  { chunk: 'lazy-shiki', test: /[\\/]node_modules[\\/](?:shiki|@shikijs)[\\/]/ },
-];
+const chunkAssigner = createChunkAssigner();
+
+const chunkGuards: Plugin = {
+  name: 'flint-chunk-guards',
+  apply: 'build',
+  buildStart() {
+    // Watch rebuilds reuse this config object; the memo must not outlive the module graph.
+    chunkAssigner.reset();
+  },
+  generateBundle: {
+    order: 'post',
+    handler(_options, bundle) {
+      const nodes: ChunkGraphNode[] = Object.values(bundle)
+        .filter(chunk => chunk.type === 'chunk')
+        .map(chunk => ({
+          name: chunk.name,
+          fileName: chunk.fileName,
+          isEntry: chunk.isEntry,
+          imports: chunk.imports,
+          dynamicImports: chunk.dynamicImports,
+          modules: Object.fromEntries(
+            Object.entries(chunk.modules).map(([id, info]) => [id, info.renderedLength] as const),
+          ),
+        }));
+      // FLINT_CHUNK_AUDIT=<file> keeps the evidence for the hotfix report without shipping it.
+      const audit = process.env.FLINT_CHUNK_AUDIT;
+      if (audit) {
+        fs.mkdirSync(path.dirname(audit), { recursive: true });
+        fs.writeFileSync(audit, JSON.stringify({ chunks: nodes }, null, 2));
+      }
+      const cycles = findStaticCycles(nodes);
+      if (cycles.length > 0) {
+        this.error(`Static chunk cycle: ${formatStaticCycles(cycles)}`);
+      }
+      // Window routing is dynamic: keep the same heavy-engine ban at each actual boot root.
+      const boot = nodes.map(n => ({...n, isEntry:n.isEntry || Object.keys(n.modules).some(id =>
+        /\/src\/(?:app\/mount(?:Card|Main)|scenes\/home\/HomeScene)\.tsx$/.test(id.replaceAll('\\','/')))}));
+      const heavy = findHeavyStaticEntryDependencies(boot, id => lazyChunkFor(dependencyPath(id)));
+      if (heavy.length > 0) {
+        this.error(
+          `Heavy static entry dependency: ${heavy
+            .map(item => `${item.path.join(' -> ')} (${item.module})`)
+            .join('; ')}`,
+        );
+      }
+    },
+  },
+};
 
 export default defineConfig({
   base: './',
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), chunkGuards],
   resolve: {
     alias: {
       '@': path.resolve(__dirname, 'src'),
@@ -42,32 +89,12 @@ export default defineConfig({
     sourcemap: false,
     rollupOptions: {
       output: {
-        manualChunks(id) {
-          if (id.includes('vite/preload-helper') || id.includes('commonjsHelpers')) {
-            return 'vendor-runtime';
-          }
-          const shikiLangMatch =
-            id.match(/[\\/]@shikijs[\\/]langs[\\/]dist[\\/]([^\\/]+)\.mjs$/) ??
-            id.match(/[\\/]shiki[\\/]dist[\\/]langs[\\/]([^\\/]+)\.mjs$/);
-          if (shikiLangMatch?.[1]) {
-            return `shiki-lang-${shikiLangMatch[1]}`;
-          }
-          for (const matcher of HEAVY_CHUNK_MATCHERS) {
-            if (matcher.test.test(id)) {
-              return matcher.chunk;
-            }
-          }
-          if (/[\\/]node_modules[\\/](?:react|react-dom|scheduler)[\\/]/.test(id)) {
-            return 'vendor-react';
-          }
-          if (/[\\/]node_modules[\\/]@base-ui[\\/]/.test(id)) {
-            return 'vendor-base-ui';
-          }
-          if (/[\\/]node_modules[\\/](?:postcss|colorjs\.io)[\\/]/.test(id)) {
-            return 'vendor-skin';
-          }
-          return undefined;
-        },
+        // Don't assign a lazy module's shared transitive dependencies to its chunk.
+        onlyExplicitManualChunks: true,
+        // Every chunked module's static dependencies must be chunked too, otherwise Rollup
+        // hoists the shared helper into the common ancestor (the entry) and the vendor chunk
+        // ends up importing the entry: entry -> vendor -> entry.
+        manualChunks: chunkAssigner,
       },
     },
   },

@@ -60,6 +60,7 @@ export function deriveResourceId(contentRef: ContentRef | null): ResourceId | nu
     case 'diff':
     case 'diff-preview':
       return `diff:${contentRef.workspaceId}:${contentRef.path}:${contentRef.staged ? 'staged' : 'unstaged'}`;
+    case 'visual': return JSON.stringify(['visual',contentRef.ownerId,contentRef.workspaceId,contentRef.sessionId,contentRef.turnId,contentRef.itemId,contentRef.uri,contentRef.receiptId]);
     case 'terminal':
       return `terminal:${contentRef.terminalId}`;
     case 'git':
@@ -84,6 +85,7 @@ export interface WorkbenchLayoutStoreState
   extends WorkbenchLayoutSnapshot,
     WorkbenchLayoutActions {
   activeSessionKey: string | null;
+  secondaryOwnerKey: string | null;
   /**
    * "Click != Spread" (点开 ≠ 摊开): binds the primary slot to a session without
    * implicitly spawning tabs or popping open the secondary preview slot.
@@ -105,7 +107,7 @@ export interface WorkbenchLayoutStoreState
   reset: () => void;
 }
 
-function createInitialLayoutState(): WorkbenchLayoutSnapshot & { activeSessionKey: string | null } {
+function createInitialLayoutState(): WorkbenchLayoutSnapshot & { activeSessionKey: string | null; secondaryOwnerKey: string | null } {
   return {
     panesById: {
       primary: {
@@ -125,6 +127,7 @@ function createInitialLayoutState(): WorkbenchLayoutSnapshot & { activeSessionKe
     secondaryWidth: readStoredSecondaryWidth(),
     paneModeBySession: {},
     activeSessionKey: null,
+    secondaryOwnerKey: null,
   };
 }
 
@@ -165,7 +168,7 @@ export const useWorkbenchLayoutStore = create<WorkbenchLayoutStoreState>()(
 
       set(state => {
         const rememberedMode: PaneMode = state.paneModeBySession[sessionKey] ?? 'chat-only';
-        const hasSecondaryContent = Boolean(state.panesById.secondary?.contentRef);
+        const hasSecondaryContent = state.secondaryOwnerKey === sessionKey && Boolean(state.panesById.secondary?.contentRef);
         const shouldShowSecondary = rememberedMode !== 'chat-only' && hasSecondaryContent;
         const nextLayoutTree: LayoutNode = shouldShowSecondary
           ? {
@@ -215,6 +218,7 @@ export const useWorkbenchLayoutStore = create<WorkbenchLayoutStoreState>()(
             },
           },
           secondaryVisible: true,
+          secondaryOwnerKey: state.activeSessionKey,
           activePaneId: 'secondary',
           layoutTree: {
             type: 'split-2',
@@ -262,6 +266,7 @@ export const useWorkbenchLayoutStore = create<WorkbenchLayoutStoreState>()(
             },
           },
           secondaryVisible: false,
+          secondaryOwnerKey: null,
           activePaneId: 'primary',
           layoutTree: { type: 'single', paneId: 'primary' },
           paneModeBySession: nextModeBySession,
@@ -288,7 +293,7 @@ export const useWorkbenchLayoutStore = create<WorkbenchLayoutStoreState>()(
         if (!isCurrent) {
           return { paneModeBySession: nextMap };
         }
-        const shouldShowSecondary = mode !== 'chat-only' && Boolean(state.panesById.secondary?.contentRef);
+        const shouldShowSecondary = mode !== 'chat-only' && state.secondaryOwnerKey === sessionKey && Boolean(state.panesById.secondary?.contentRef);
         return {
           paneModeBySession: nextMap,
           secondaryVisible: shouldShowSecondary,
@@ -341,6 +346,7 @@ export const useWorkbenchLayoutStore = create<WorkbenchLayoutStoreState>()(
         secondaryWidth: DEFAULT_SECONDARY_WIDTH,
         paneModeBySession: {},
         activeSessionKey: null,
+        secondaryOwnerKey: null,
       });
     },
   })),

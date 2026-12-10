@@ -1,3 +1,5 @@
+import { useWorkbenchFiles } from '@/domains/parity-extras/workbenchFiles';
+import { selectActiveWorkspace, useWorkspaceStore } from '@/domains/stores/workspaceStore';
 import { RefreshCw, X } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import {
@@ -32,6 +34,8 @@ export function ReadonlyFileDiffPane({
   });
   const [reloadNonce, setReloadNonce] = useState(0);
 
+  const workspace = useWorkspaceStore(selectActiveWorkspace);
+  const binding = useWorkbenchFiles(workspace, contentRef.workspaceId, workspacePath);
   const inlineDiffText = contentRef.kind === 'diff-preview' ? contentRef.diffText : undefined;
   const stagedFlag = contentRef.kind === 'diff-preview' ? contentRef.staged : undefined;
 
@@ -50,12 +54,16 @@ export function ReadonlyFileDiffPane({
 
     const run = async () => {
       try {
+        const { owner } = binding;
+        if (!owner) throw Error(binding.error);
+        owner.assertCurrent();
         if (contentRef.kind === 'file-preview') {
           const result = await loadReadonlyFilePreview(contentRef.path, controller.signal, undefined, {
             workspacePath,
             workspaceId: contentRef.workspaceId,
           });
           if (controller.signal.aborted) return;
+          owner.assertCurrent();
           setState({ loading: false, error: null, text: result.content });
           return;
         }
@@ -67,6 +75,7 @@ export function ReadonlyFileDiffPane({
           controller.signal,
         );
         if (controller.signal.aborted) return;
+        owner.assertCurrent();
         setState({ loading: false, error: null, text: diff });
       } catch (error) {
         if (controller.signal.aborted) return;
@@ -82,7 +91,7 @@ export function ReadonlyFileDiffPane({
     return () => {
       controller.abort();
     };
-  }, [contentRef.kind, contentRef.path, contentRef.workspaceId, inlineDiffText, reloadNonce, stagedFlag, workspacePath]);
+  }, [contentRef.kind, contentRef.path, contentRef.workspaceId, inlineDiffText, reloadNonce, stagedFlag, workspacePath, binding]);
 
   return (
     <div className={cn('flex h-full min-h-0 flex-col bg-surface', className)}>

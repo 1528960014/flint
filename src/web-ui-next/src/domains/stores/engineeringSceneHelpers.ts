@@ -6,6 +6,13 @@ import type {
 } from '@/daemon-sdk';
 
 export interface OpenEditorFile {
+  owner?: import('../contracts/fileExecution').WorkbenchFiles;
+  instanceId: number;
+  revision: number;
+  workspaceId: string | null;
+  workspacePath: string | null;
+  /** A complete editable disk snapshot was successfully read, even if empty. */
+  loaded: boolean;
   path: string;
   name: string;
   content: string;
@@ -16,6 +23,15 @@ export interface OpenEditorFile {
   error: string | null;
   diffMode: boolean;
   originalContent: string | null;
+}
+
+export const workspaceRootKey = (path: string) => path.replace(/\\/g, '/').replace(/\/+$/, '');
+
+export function fileInWorkspace(file: Pick<OpenEditorFile, 'path' | 'workspaceId' | 'workspacePath'>, id?: string | null, root?: string | null) {
+  if (file.workspaceId && id && file.workspaceId !== id) return false;
+  if (file.workspacePath && root) return workspaceRootKey(file.workspacePath) === workspaceRootKey(root);
+  if (file.workspaceId && id) return file.workspaceId === id;
+  return !!root && workspaceRootKey(file.path).startsWith(workspaceRootKey(root) + '/');
 }
 
 export interface SelectedGitChange {
@@ -40,6 +56,7 @@ export interface RepoGitState {
 export type NormalizedTerminalEvent =
   | { type: 'data'; terminalId: string; data: string }
   | { type: 'exit'; terminalId: string; exitCode: number | null }
+  | { type: 'output'; terminalId: string }
   | { type: 'closed'; terminalId: string }
   | { type: 'title'; terminalId: string; title: string }
   | { type: 'cwd'; terminalId: string; cwd: string }

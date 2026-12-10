@@ -1,0 +1,16 @@
+/* PDF.js 5 TextLayer geometry, scoped to this reader. Glyph boxes are transparent
+   because the visible glyphs are on the canvas, not because of the active skin. */
+[data-slot="pdf-text-layer"] {
+  position:absolute; inset:0; overflow:clip; line-height:1; transform-origin:0 0;
+  --min-font-size:1; --scale-round-x:1px; --scale-round-y:1px;
+  --text-scale-factor:calc(var(--total-scale-factor) * var(--min-font-size));
+}
+[data-slot="pdf-text-layer"] :is(span,br) {
+  color:transparent; position:absolute; white-space:pre; cursor:text; transform-origin:0 0;
+  font-size:calc(var(--text-scale-factor) * var(--font-height,0px));
+  transform:rotate(var(--rotate,0deg)) scaleX(var(--scale-x,1)) scale(calc(1 / var(--min-font-size)));
+}
+[data-slot="pdf-text-layer"] .markedContent { display:contents }
+[data-slot="pdf-text-layer"][data-main-rotation="90"] {transform:rotate(90deg) translateY(-100%)}
+[data-slot="pdf-text-layer"][data-main-rotation="180"] {transform:rotate(180deg) translate(-100%,-100%)}
+[data-slot="pdf-text-layer"][data-main-rotation="270"] {transform:rotate(270deg) translateX(-100%)}

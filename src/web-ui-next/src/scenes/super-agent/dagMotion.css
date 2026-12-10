@@ -1,0 +1,11 @@
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-flint-reduced-motion="reduce"]) [data-dag-node][data-new] {
+    animation: dag-card-enter var(--flint-spring-bouncy-duration) var(--flint-spring-bouncy);
+  }
+  :root:not([data-flint-reduced-motion="reduce"]) [data-slot="dag-previous-status"] {
+    display: inline-flex;
+    animation: dag-status-leave var(--flint-spring-snappy-duration) var(--flint-spring-snappy) both;
+  }
+}
+@keyframes dag-card-enter { from { opacity: 0; transform: translateY(6px); } }
+@keyframes dag-status-leave { to { opacity: 0; transform: translateY(-2px); } }

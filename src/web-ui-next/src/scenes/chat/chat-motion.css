@@ -1,0 +1,9 @@
+/* No animated heights or virtualizer transforms. Static final layout is also
+   the reduced-motion and cold-start layout. */
+[data-slot="chat-transcript"] [data-slot="collapsible"] { position: relative; }
+[data-slot="chat-transcript"] .flint-disclosure-panel[data-ending-style] {
+  position: absolute;
+  inset-inline: 0;
+  pointer-events: none;
+}
+[data-chat-drop="true"] { outline: 2px solid var(--flint-accent); outline-offset: -2px; }

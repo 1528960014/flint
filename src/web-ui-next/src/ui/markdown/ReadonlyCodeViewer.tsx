@@ -1,7 +1,7 @@
+import { CopyCodeButton } from './CopyCodeButton';
 import './shikiTheme.css';
-import { Check, Copy, FileCode2 } from 'lucide-react';
+import { FileCode2 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { Button } from '../primitives/Button';
 import { cn } from '../primitives/cn';
 import {
   highlightCodeToTokens,
@@ -29,7 +29,6 @@ export function ReadonlyCodeViewer({
   className,
 }: ReadonlyCodeViewerProps) {
   const [highlightedLines, setHighlightedLines] = useState<HighlightedLine[] | null>(null);
-  const [copied, setCopied] = useState(false);
 
   const resolvedLang = useMemo(
     () => normalizeShikiLanguage(language) ?? inferLanguageFromFilePath(filePath),
@@ -55,14 +54,6 @@ export function ReadonlyCodeViewer({
     };
   }, [content, resolvedLang]);
 
-  const handleCopy = (): void => {
-    if (typeof navigator !== 'undefined' && navigator.clipboard) {
-      void navigator.clipboard.writeText(content).catch(() => {});
-    }
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
-  };
-
   return (
     <div className={cn('flex h-full min-h-0 flex-col bg-code-bg text-text', className)}>
       <div className="flex items-center justify-between gap-2 border-b-[length:var(--flint-hairline)] border-border bg-surface px-3 py-2 text-xs">
@@ -77,13 +68,10 @@ export function ReadonlyCodeViewer({
             </span>
           ) : null}
         </div>
-        <Button variant="ghost" size="sm" onClick={handleCopy} className="h-6 shrink-0 px-2 text-[11px]">
-          {copied ? <Check className="h-3 w-3 text-success" /> : <Copy className="h-3 w-3" />}
-          <span>{copied ? '已复制' : '复制'}</span>
-        </Button>
+        <CopyCodeButton source={content} label="复制" />
       </div>
 
-      <div className="min-h-0 flex-1 overflow-auto font-mono text-[12px] leading-[1.6]">
+      <div tabIndex={0} role="region" aria-label="文件正文" className="markdown-x-scroll flint-focus-inset min-h-0 flex-1 overflow-auto font-mono text-[12px] leading-[1.6]">
         <table className="w-full border-collapse">
           <tbody>
             {rawLines.map((plain, idx) => {
@@ -96,7 +84,7 @@ export function ReadonlyCodeViewer({
                   data-line={lineNo}
                   className={cn(isHighlighted && 'bg-selection/80')}
                 >
-                  <td className="w-12 select-none border-r-[length:var(--flint-hairline)] border-code-border pr-2.5 text-right align-top text-[11px] text-text-muted/70">
+                  <td className="w-12 select-none border-r-[length:var(--flint-hairline)] border-code-border pr-2.5 text-right align-top text-[11px] text-text-muted">
                     {lineNo}
                   </td>
                   <td className="whitespace-pre px-3 align-top">

@@ -14,6 +14,7 @@ export type ContentRef =
   | { kind: 'diff-preview'; workspaceId: string; path: string; staged?: boolean; diffText?: string }
   | { kind: 'file'; workspaceId: string; path: string; line?: number }
   | { kind: 'diff'; workspaceId: string; path: string; staged?: boolean }
+  | { kind: 'visual'; ownerId: string; workspaceId: string; sessionId: string; turnId: string; itemId: string; uri?: string; receiptId?: string; title?: string }
   | { kind: 'terminal'; terminalId: string }
   | { kind: 'git'; workspaceId: string }
   | { kind: 'super-agent' }

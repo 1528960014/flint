@@ -1,8 +1,9 @@
 import { Check, Minus, Plus } from 'lucide-react';
-import { useState } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { MotionProvider, SharedElement } from '@/ui/motion';
 import type { GitStatusSnapshot } from '@/daemon-sdk/types/git';
 import type { SelectedGitChange } from '@/domains/stores/engineeringSceneStore';
-import { Button, cn } from '@/ui';
+import { Textarea, Button, cn } from '@/ui';
 
 export interface GitChangesPanelProps {
   status: GitStatusSnapshot;
@@ -16,6 +17,7 @@ export interface GitChangesPanelProps {
 
 interface ChangeRowProps {
   path: string;
+  projection?: string;
   badge: string;
   badgeTone: 'success' | 'warning' | 'info';
   active: boolean;
@@ -26,8 +28,15 @@ interface ChangeRowProps {
   onAction: () => void;
 }
 
+function RowSurface({ projection, children, ...props }: {
+  projection?: string; children: ReactNode; className: string; 'data-git-change-row': string;
+}) {
+  return projection ? <SharedElement layout="position" layoutId={projection} {...props}>{children}</SharedElement>
+    : <div {...props}>{children}</div>;
+}
+
 function ChangeRow({
-  path,
+  path, projection,
   badge,
   badgeTone,
   active,
@@ -38,7 +47,7 @@ function ChangeRow({
   onAction,
 }: ChangeRowProps) {
   return (
-    <div
+    <RowSurface projection={projection}
       data-git-change-row={path}
       className={cn(
         'group flex items-center gap-1.5 rounded-md px-2 py-1 text-xs transition-colors',
@@ -47,6 +56,7 @@ function ChangeRow({
     >
       <button
         type="button"
+        aria-pressed={active}
         onClick={onSelect}
         className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
         title={path}
@@ -66,14 +76,15 @@ function ChangeRow({
       <button
         type="button"
         disabled={disabled}
+        data-git-row-action
         aria-label={actionLabel}
         title={actionLabel}
         onClick={onAction}
-        className="rounded p-1 text-text-muted hover:bg-surface hover:text-text disabled:opacity-40 cursor-pointer"
+        className="flint-focus-inset grid size-6 shrink-0 place-items-center rounded text-text-muted hover:bg-surface hover:text-text disabled:opacity-40 cursor-pointer"
       >
         {actionIcon === 'stage' ? <Plus className="h-3 w-3" /> : <Minus className="h-3 w-3" />}
       </button>
-    </div>
+    </RowSurface>
   );
 }
 
@@ -89,6 +100,32 @@ export function GitChangesPanel({
   const [commitMessage, setCommitMessage] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
+  const scope = useId();
+  const panel = useRef<HTMLDivElement>(null);
+  const pending = useRef<{ path: string; target: string; control: Element } | null>(null);
+  const total = status.staged.length + status.unstaged.length + status.untracked.length;
+  const staged = new Set(status.staged.map(f => f.path));
+  const working = new Set([...status.unstaged.map(f => f.path), ...status.untracked]);
+  // Partially staged paths are distinct actors; skip bulk layout projection.
+  const projection = (path: string, group: string) => total <= 80
+    ? JSON.stringify([scope, path, staged.has(path) && working.has(path) ? group : 'file']) : undefined;
+  const transfer = (path: string, stage: boolean) => {
+    const control = document.activeElement;
+    if (control && panel.current?.contains(control)) pending.current = { path, target: stage ? 'staged' : 'working', control };
+    (stage ? onStageFiles : onUnstageFiles)([path]);
+  };
+  useLayoutEffect(() => {
+    const next = pending.current;
+    if (!next || busy) return;
+    pending.current = null;
+    const active = document.activeElement;
+    if (active !== document.body && active !== next.control) return;
+    const group = next.target === 'staged' ? '[data-git-group="staged"]' : '[data-git-group]:not([data-git-group="staged"])';
+    const row = Array.from(panel.current?.querySelectorAll<HTMLElement>(group + ' [data-git-change-row]') ?? [])
+      .find(el => el.dataset.gitChangeRow === next.path);
+    row?.querySelector<HTMLElement>('[data-git-row-action]')?.focus({ preventScroll: true });
+  }, [status, busy]);
+
   const canCommit = status.staged.length > 0 && commitMessage.trim().length > 0 && !busy && !submitting;
 
   const handleCommit = async () => {
@@ -97,6 +134,8 @@ export function GitChangesPanel({
     try {
       await onCommit(commitMessage.trim());
       setCommitMessage('');
+    } catch {
+      // runGitOp exposes the daemon error; keep the draft for retry.
     } finally {
       setSubmitting(false);
     }
@@ -111,15 +150,15 @@ export function GitChangesPanel({
     );
 
   return (
-    <div data-git-changes-panel="true" className="flex min-h-0 flex-1 flex-col">
+    <MotionProvider features="max"><div ref={panel} data-git-changes-panel="true" className="flex min-h-0 flex-1 flex-col">
       <div className="border-b-[length:var(--flint-hairline)] border-border p-2.5">
-        <textarea
+        <Textarea
           value={commitMessage}
           onChange={e => setCommitMessage(e.target.value)}
           placeholder="输入提交信息…"
           aria-label="Commit 提交信息"
           rows={2}
-          className="w-full resize-none rounded-lg border border-border bg-canvas px-2.5 py-1.5 text-xs text-text placeholder:text-text-muted/70 focus:border-accent focus:outline-none"
+          className="resize-none text-xs"
         />
         <div className="mt-2 flex items-center justify-between gap-2">
           <span className="text-[11px] text-text-muted">已暂存 {status.staged.length} 个文件</span>
@@ -155,12 +194,12 @@ export function GitChangesPanel({
             ) : null}
           </div>
           {status.staged.length === 0 ? (
-            <div className="px-2 py-1 text-[11px] text-text-muted/70">暂无已暂存变更</div>
+            <div className="px-2 py-1 text-[11px] text-text-muted">暂无已暂存变更</div>
           ) : (
             <div className="space-y-0.5">
               {status.staged.map(file => (
                 <ChangeRow
-                  key={`staged:${file.path}`}
+                  key={`staged:${file.path}`} projection={projection(file.path, 'staged')}
                   path={file.path}
                   badge={file.status.slice(0, 1) || 'M'}
                   badgeTone="success"
@@ -169,7 +208,7 @@ export function GitChangesPanel({
                   actionIcon="unstage"
                   disabled={busy}
                   onSelect={() => onSelectFile({ path: file.path, staged: true })}
-                  onAction={() => onUnstageFiles([file.path])}
+                  onAction={() => transfer(file.path, false)}
                 />
               ))}
             </div>
@@ -194,12 +233,12 @@ export function GitChangesPanel({
             ) : null}
           </div>
           {status.unstaged.length === 0 ? (
-            <div className="px-2 py-1 text-[11px] text-text-muted/70">工作区干净</div>
+            <div className="px-2 py-1 text-[11px] text-text-muted">工作区干净</div>
           ) : (
             <div className="space-y-0.5">
               {status.unstaged.map(file => (
                 <ChangeRow
-                  key={`unstaged:${file.path}`}
+                  key={`unstaged:${file.path}`} projection={projection(file.path, 'unstaged')}
                   path={file.path}
                   badge={file.status.slice(0, 1) || 'M'}
                   badgeTone="warning"
@@ -208,7 +247,7 @@ export function GitChangesPanel({
                   actionIcon="stage"
                   disabled={busy}
                   onSelect={() => onSelectFile({ path: file.path, staged: false })}
-                  onAction={() => onStageFiles([file.path])}
+                  onAction={() => transfer(file.path, true)}
                 />
               ))}
             </div>
@@ -233,12 +272,12 @@ export function GitChangesPanel({
             ) : null}
           </div>
           {status.untracked.length === 0 ? (
-            <div className="px-2 py-1 text-[11px] text-text-muted/70">无未追踪文件</div>
+            <div className="px-2 py-1 text-[11px] text-text-muted">无未追踪文件</div>
           ) : (
             <div className="space-y-0.5">
               {status.untracked.map(path => (
                 <ChangeRow
-                  key={`untracked:${path}`}
+                  key={`untracked:${path}`} projection={projection(path, 'untracked')}
                   path={path}
                   badge="?"
                   badgeTone="info"
@@ -247,13 +286,13 @@ export function GitChangesPanel({
                   actionIcon="stage"
                   disabled={busy}
                   onSelect={() => onSelectFile({ path, staged: false, untracked: true })}
-                  onAction={() => onStageFiles([path])}
+                  onAction={() => transfer(path, true)}
                 />
               ))}
             </div>
           )}
         </section>
       </div>
-    </div>
+    </div></MotionProvider>
   );
 }

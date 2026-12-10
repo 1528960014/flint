@@ -1,6 +1,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { daemonSdk } from '@/daemon-sdk';
 import type { ContentRef } from '@/domains/contracts/layout';
 import {
   useOrchestrationStore,
@@ -96,7 +97,18 @@ describe('SuperAgentScene interactions', () => {
     const cancelMission = vi.fn().mockResolvedValue(undefined);
     const launchWorkflowDraft = vi.fn().mockResolvedValue(undefined);
     const discardWorkflowDraft = vi.fn().mockResolvedValue(undefined);
-    const dispatchMission = vi.fn().mockResolvedValue(undefined);
+    const dispatchMission = vi.spyOn(daemonSdk.superAgent, 'dispatchMission').mockResolvedValue({
+      missionId: 'm-new', title: 'Phase 3B 注册接线', status: 'planned', leadAssistantId: 'coder-1',
+    });
+    vi.spyOn(daemonSdk.chat, 'getModelConfigs').mockResolvedValue([]);
+    vi.spyOn(daemonSdk.superAgent, 'getOverview').mockResolvedValue({
+      missions: [], workers: [], alerts: [], approvals: [], delegations: [],
+    });
+    vi.spyOn(daemonSdk.rpc, 'invoke').mockImplementation(async <T,>(command: string) => {
+      if (command !== 'flint_super_agent_overview') throw new Error(command);
+      const { missions, workers } = useOrchestrationStore.getState();
+      return { missions, workers, delegations: [] } as T;
+    });
     const bindDaemonEvents = vi.fn().mockReturnValue(() => {});
 
     useOrchestrationStore.setState({
@@ -132,6 +144,7 @@ describe('SuperAgentScene interactions', () => {
           leadAssistantId: 'coder-1',
           kind: 'squad',
           dependsOnMissionIds: [],
+          workspacePath: 'C:/repo/flint',
           artifacts: [{ title: 'SuperAgentScene.tsx', path: 'src/scenes/super-agent/SuperAgentScene.tsx' }],
         },
       ],
@@ -179,7 +192,6 @@ describe('SuperAgentScene interactions', () => {
       cancelMission,
       launchWorkflowDraft,
       discardWorkflowDraft,
-      dispatchMission,
       bindDaemonEvents,
     });
 
@@ -198,6 +210,12 @@ describe('SuperAgentScene interactions', () => {
     expect(refreshSuperAgent).toHaveBeenCalledTimes(1);
     expect(container.textContent).toContain('Flint Chief');
     expect(container.textContent).toContain('Coder');
+    const switchTab = async (label: string) => {
+      await act(async () => {
+        Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(b => b.textContent?.includes(label))!.click();
+      });
+    };
+    await switchTab('审批与告警中心');
     expect(container.textContent).toContain('合入 Track D2 变更');
     expect(container.textContent).toContain('Verifier 心跳超时');
 
@@ -209,6 +227,8 @@ describe('SuperAgentScene interactions', () => {
 
     await act(async () => {
       snoozeBtn?.click();
+    });
+    await act(async () => {
       dismissBtn?.click();
       patrolBtn?.click();
     });
@@ -236,6 +256,7 @@ describe('SuperAgentScene interactions', () => {
     expect(resolveApproval).toHaveBeenCalledWith('apr-1', 'reject', '请补充单测');
 
     // 3. Click DAG node -> inspect -> click artifact preview & cancel mission
+    await switchTab('作战画布');
     const dagNode = container.querySelector<HTMLButtonElement>('[data-dag-node="m1"]');
     await act(async () => {
       dagNode?.click();

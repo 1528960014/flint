@@ -1,7 +1,7 @@
 export interface SuperAgentMissionSummary {
   missionId: string;
   title: string;
-  status: 'planned' | 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
+  status: 'planned' | 'needs_approval' | 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
   leadAssistantId: string;
   kind?: 'solo' | 'squad';
   summary?: string;
@@ -48,11 +48,23 @@ export interface SuperAgentOverviewSnapshot {
   chiefConfig?: Record<string, unknown>;
 }
 
+export interface DispatchMissionRequest {
+  leadAssistantId: string;
+  title: string;
+  summary?: string;
+  doneMeans?: string;
+  kind?: 'solo' | 'squad';
+  sessionPolicy?: 'auto' | 'reuse' | 'new';
+  workspacePath?: string;
+  projectWorkspaceId?: string;
+  dependsOnMissionIds?: string[];
+}
+
 export interface BackgroundJobSummary {
   jobId: string;
   title: string;
-  status: 'running' | 'completed' | 'failed' | 'cancelled';
+  status: string;
   exitCode?: number | null;
-  startedAt?: number;
-  finishedAt?: number | null;
+  startedAt?: number | string;
+  finishedAt?: number | string | null;
 }

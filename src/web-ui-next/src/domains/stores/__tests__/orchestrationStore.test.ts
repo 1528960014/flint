@@ -101,146 +101,120 @@ describe('orchestrationStore', () => {
     expect(state.bgJobs).toHaveLength(1);
   });
 
-  it('dispatches missions, resolves approvals, dismisses/snoozes alerts, cancels missions, and launches drafts', async () => {
-    const rpcSpy = vi.spyOn(daemonSdk.rpc, 'invoke').mockResolvedValue({});
-    const cancelSpy = vi.spyOn(daemonSdk.superAgent, 'cancelMission').mockResolvedValue();
-    const dismissSpy = vi.spyOn(daemonSdk.superAgent, 'dismissAlert').mockResolvedValue();
-    const patrolSpy = vi.spyOn(daemonSdk.superAgent, 'runPatrol').mockResolvedValue({});
-    vi.spyOn(daemonSdk.superAgent, 'getOverview').mockResolvedValue({
-      missions: [{ missionId: 'm1', title: 'Task 1', status: 'running', leadAssistantId: 'a1' }],
-      workers: [],
-      approvals: [{ id: 'apr-1', title: 'Review', summary: 'Diff', status: 'pending' }],
-      alerts: [
-        { alertId: 'alt-1', kind: 'stalled_worker', title: 'Stalled', detail: 'Check', severity: 'warning' },
-        { alertId: 'alt-2', kind: 'cross_assistant_conflict', title: 'Conflict', detail: 'Overlap', severity: 'danger' },
-      ],
+  it('uses native mutation results and rehydrates rather than inventing ledger state', async () => {
+    const state = useOrchestrationStore.getState();
+    const mission = { id: 'm1', title: 'Audit', status: 'running', leadAssistantId: 'a1', kind: 'solo' };
+    const overview = { missions: [mission], workers: [], pendingApprovals: [], activeAlerts: [] };
+    const commands: Record<string, unknown> = {
+      flint_super_agent_dispatch_mission: { mission, workers: [] },
+      flint_super_agent_resolve_approvals: { results: [{ approvalId: 'ap1', status: 'conflict_returned', message: 'Conflict on main' }] },
+      flint_super_agent_dismiss_alert: { updated: false },
+      flint_super_agent_discard_workflow_draft: { discarded: false },
+      flint_super_agent_cancel_mission: { cancelledMissionIds: ['m1'] },
+      flint_super_agent_launch_workflow_draft: { draft: { id: 'd1' }, missions: [mission] },
+      flint_super_agent_run_patrol: { surfacedAlerts: [] },
+      flint_super_agent_overview: overview,
+      flint_bg_job_list: [{ id: 'j1', title: 'Tests', status: 'running', startedAt: '2026-01-01T00:00:00Z' }],
+    };
+    const rpc = vi.spyOn(daemonSdk.rpc, 'invoke').mockImplementation(async cmd => {
+      if (!(cmd in commands)) throw new Error(cmd);
+      return commands[cmd];
     });
-    vi.spyOn(daemonSdk.superAgent, 'listBackgroundJobs').mockResolvedValue([]);
+    const toast = vi.fn();
+    domainEventBus.on('toast:push', toast);
+    await state.dispatchMission({ leadAssistantId: 'a1', title: ' Audit ', sessionPolicy: 'reuse' });
+    expect(rpc).toHaveBeenCalledWith('flint_super_agent_dispatch_mission',
+      { request: expect.objectContaining({ callerTier: 'chief', title: 'Audit', leadAssistantId: 'a1', sessionPolicy: 'reuse' }) },
+      expect.objectContaining({ idempotent: false }));
+    expect(toast).toHaveBeenCalledTimes(1);
+    expect(useOrchestrationStore.getState().bgJobs[0]?.jobId).toBe('j1');
 
-    await useOrchestrationStore.getState().refreshSuperAgent();
-
-    const toasts: string[] = [];
-    domainEventBus.on('toast:push', t => toasts.push(t.title));
-
-    await useOrchestrationStore.getState().dispatchMission({
-      leadAssistantId: 'a1',
-      title: 'Run Audits',
-      doneMeans: 'Zero lint errors',
-      sessionPolicy: 'reuse',
-    });
-    expect(rpcSpy).toHaveBeenCalledWith(
-      'flint_super_agent_dispatch_mission',
-      expect.objectContaining({
-        callerTier: 'chief',
-        leadAssistantId: 'a1',
-        title: 'Run Audits',
-        sessionPolicy: 'reuse',
-      }),
-      expect.objectContaining({ idempotent: false }),
-    );
-    expect(toasts).toContain('已派发任务');
-
-    await useOrchestrationStore.getState().resolveApproval('apr-1', 'approve', 'Looks clean');
-    expect(rpcSpy).toHaveBeenCalledWith(
-      'flint_super_agent_resolve_approvals',
-      { approvalIds: ['apr-1'], decision: 'approve', note: 'Looks clean' },
-      expect.any(Object),
-    );
-
-    await useOrchestrationStore.getState().dismissAlert('alt-1');
-    expect(dismissSpy).toHaveBeenCalledWith('alt-1');
-    expect(useOrchestrationStore.getState().alerts.map(a => a.alertId)).toEqual(['alt-2']);
-
-    await useOrchestrationStore.getState().dismissAlert('alt-2', 900);
-    expect(rpcSpy).toHaveBeenCalledWith(
-      'flint_super_agent_dismiss_alert',
-      { alertId: 'alt-2', snoozeSecs: 900 },
-      expect.any(Object),
-    );
-    expect(useOrchestrationStore.getState().alerts).toHaveLength(0);
-
-    await useOrchestrationStore.getState().cancelMission('m1', 'superseded');
-    expect(cancelSpy).toHaveBeenCalledWith('m1', 'superseded');
+    commands.flint_super_agent_dispatch_mission = {};
+    await expect(state.dispatchMission({ leadAssistantId: 'a1', title: 'No result' })).rejects.toThrow('mission id');
+    expect(toast).toHaveBeenCalledTimes(1);
+    await expect(state.resolveApproval('ap1', 'approve', ' Review ')).rejects.toThrow('Conflict on main');
+    expect(rpc).toHaveBeenCalledWith('flint_super_agent_resolve_approvals',
+      { request: { approvalIds: ['ap1'], decision: 'approve', note: 'Review' } }, expect.anything());
+    commands.flint_super_agent_resolve_approvals = { results: [{ approvalId: 'ap1', status: 'approved' }] };
+    await state.resolveApproval('ap1', 'approve');
+    await expect(state.dismissAlert('alt-1', 900)).rejects.toThrow('not updated');
+    expect(rpc).toHaveBeenCalledWith('flint_super_agent_dismiss_alert',
+      { request: { alertId: 'alt-1', snoozeSecs: 900 } }, expect.anything());
+    await expect(state.discardWorkflowDraft('d1')).rejects.toThrow('not discarded');
+    mission.status = 'cancelled';
+    await state.cancelMission('m1', 'superseded');
     expect(useOrchestrationStore.getState().missions[0]?.status).toBe('cancelled');
-
-    await useOrchestrationStore.getState().launchWorkflowDraft('draft-1');
-    expect(rpcSpy).toHaveBeenCalledWith(
-      'flint_super_agent_launch_workflow_draft',
-      { draftId: 'draft-1' },
-      expect.any(Object),
-    );
-
-    await useOrchestrationStore.getState().runPatrol();
-    expect(patrolSpy).toHaveBeenCalledTimes(1);
+    await state.launchWorkflowDraft('d1');
+    await state.runPatrol();
+    expect(rpc).toHaveBeenCalledWith('flint_super_agent_run_patrol', undefined, expect.objectContaining({ idempotent: false }));
   });
 
-  it('manages Sparks runtime, PiP window controls, Skills, Assistants/ACP, and MCP servers', async () => {
-    vi.spyOn(daemonSdk.sparks, 'list').mockResolvedValue([
-      { sparkId: 'sp-1', name: 'Pomodoro', description: 'Focus timer', pinned: true },
-      { sparkId: 'sp-2', name: 'JSON Lab', description: 'Formatter' },
-    ]);
-    const openPipSpy = vi.spyOn(daemonSdk.sparks, 'openPip').mockResolvedValue();
-    const snapPipSpy = vi.spyOn(daemonSdk.sparks, 'snapPip').mockResolvedValue();
-    const closePipSpy = vi.spyOn(daemonSdk.sparks, 'closePip').mockResolvedValue();
-    vi.spyOn(daemonSdk.workspace, 'getAssistants').mockResolvedValue([
-      { id: 'ast-1', name: 'Researcher', rootPath: '/ast/1', kind: 'assistant' },
-    ]);
-    vi.spyOn(daemonSdk.acp, 'getAuthStatus').mockResolvedValue({
-      authenticated: true,
-      activeAccountId: 'acc-1',
-      accounts: [{ id: 'acc-1', email: 'dev@flint.local', active: true }],
+  it('projects worker membership, scoped skill policy and current MCP state from native RPCs', async () => {
+    let running = ['sp1'];
+    const policy = { globallyDisabledUserSkillKeys: [] as string[], globallyDisabledProjectSkillKeys: [] as string[] };
+    const server = { id: 's1', name: 'Adapter', transport: 'stdio', enabled: true, status: 'Uninitialized', startSupported: true };
+    const rpc = vi.spyOn(daemonSdk.rpc, 'invoke').mockImplementation(async (cmd, args) => {
+      const req = args?.request as Record<string, unknown>;
+      switch (cmd) {
+        case 'flint_spark_list': return [{ id: 'sp1', name: 'Timer', version: 2, updated_at: 42 }, { id: 'sp2', name: 'Notes' }];
+        case 'flint_spark_worker':
+          if (req.op === 'listRunning') return running;
+          if (req.op === 'restart') return { sparkId: req.sparkId }; // best effort; not a live worker
+          if (req.op === 'stop') { running = []; return null; }
+          throw new Error('Invalid worker op');
+        case 'flint_spark_pip_open':
+          if (args?.appId !== 'sp2') throw new Error('Invalid Spark PiP app id');
+          return null;
+        case 'flint_spark_pip_snap':
+        case 'flint_spark_pip_close': return null;
+        case 'get_skill_configs': return [{ key: 'project:lint', name: 'Lint', level: 'project', path: '/repo/skills/lint' }];
+        case 'get_global_skill_settings': return policy;
+        case 'set_global_skill_disabled': policy.globallyDisabledProjectSkillKeys = ['project:lint']; return policy;
+        case 'get_mcp_servers': return [server];
+        case 'toggle_mcp_server': return { ...server, enabled: req.enabled, status: 'Stopped' };
+        case 'start_mcp_server': return null;
+        case 'get_mcp_server': return { ...server, status: 'Failed', statusMessage: 'Transport closed' };
+        default: throw new Error(cmd);
+      }
     });
+    vi.spyOn(daemonSdk.workspace, 'getAssistants').mockResolvedValue([]);
+    vi.spyOn(daemonSdk.acp, 'getAuthStatus').mockRejectedValue(new Error('Auth unavailable'));
+    const state = useOrchestrationStore.getState();
+    const current = useOrchestrationStore.getState;
+    await state.refreshSparks();
+    expect(current().sparks[0]).toMatchObject({ sparkId: 'sp1', version: '2', updatedAt: 42, status: 'running' });
+    await expect(state.startSpark('sp2')).rejects.toThrow('did not start');
+    expect(current().sparks[1]?.status).toBe('idle');
+    running.push('sp2');
+    await state.startSpark('sp2');
+    expect(current().sparks[1]?.status).toBe('running');
+    await state.stopSpark('sp1');
+    expect(current().sparks[0]?.status).toBe('idle');
+    await expect(state.openSparkPip('bad-id')).rejects.toThrow();
+    expect(current().activePipSparkId).toBeNull();
+    await state.openSparkPip('sp2', { width: 380 });
+    expect(rpc).toHaveBeenCalledWith('flint_spark_pip_open', { appId: 'sp2', width: 380 }, expect.objectContaining({ hostLocal: true }));
+    expect(current().sparks[1]?.pipOpen).toBe(true);
+    await state.snapSparkPip('tl');
+    expect(current().pipCorner).toBe('tl');
+    await state.closeSparkPip();
+    expect(current().activePipSparkId).toBeNull();
 
-    vi.spyOn(daemonSdk.rpc, 'invoke').mockImplementation(async (command: string) => {
-      if (command === 'flint_spark_worker') return ['sp-1'];
-      if (command === 'get_skill_configs') {
-        return [{ key: 'user:lint-check', name: 'Lint Check', description: 'Static checks', level: 'user' }];
-      }
-      if (command === 'get_global_skill_settings') {
-        return { globallyDisabledUserSkillKeys: [], globallyDisabledProjectSkillKeys: [] };
-      }
-      if (command === 'get_mcp_servers') {
-        return [{ id: 'mcp-1', name: 'Flint Orchestration', serverType: 'stdio', enabled: true, status: 'Connected', toolCount: 12 }];
-      }
-      return {};
-    });
-
-    await useOrchestrationStore.getState().refreshSparks();
-    expect(useOrchestrationStore.getState().sparks[0]?.status).toBe('running');
-    expect(useOrchestrationStore.getState().sparks[1]?.status).toBe('idle');
-
-    await useOrchestrationStore.getState().startSpark('sp-2');
-    expect(useOrchestrationStore.getState().sparks[1]?.status).toBe('running');
-    await useOrchestrationStore.getState().stopSpark('sp-1');
-    expect(useOrchestrationStore.getState().sparks[0]?.status).toBe('idle');
-
-    await useOrchestrationStore.getState().openSparkPip('sp-2', { width: 380, height: 480 });
-    expect(openPipSpy).toHaveBeenCalledWith('sp-2', { width: 380, height: 480 });
-    expect(useOrchestrationStore.getState().activePipSparkId).toBe('sp-2');
-
-    await useOrchestrationStore.getState().snapSparkPip('tr');
-    expect(snapPipSpy).toHaveBeenCalledWith('tr');
-    expect(useOrchestrationStore.getState().pipCorner).toBe('tr');
-
-    await useOrchestrationStore.getState().closeSparkPip();
-    expect(closePipSpy).toHaveBeenCalledTimes(1);
-    expect(useOrchestrationStore.getState().activePipSparkId).toBeNull();
-
-    await useOrchestrationStore.getState().refreshExtensions({ workspaceId: 'ws-1' });
-    expect(useOrchestrationStore.getState().skills).toHaveLength(1);
-    expect(useOrchestrationStore.getState().mcpServers).toHaveLength(1);
-    expect(useOrchestrationStore.getState().assistants).toHaveLength(1);
-    expect(useOrchestrationStore.getState().acpAuth?.authenticated).toBe(true);
-
-    await useOrchestrationStore.getState().toggleSkill('user:lint-check', true, { workspaceId: 'ws-1' });
-    expect(useOrchestrationStore.getState().skills[0]?.disabled).toBe(true);
-
-    await useOrchestrationStore.getState().toggleMcpServer('mcp-1', false);
-    expect(useOrchestrationStore.getState().mcpServers[0]?.enabled).toBe(false);
-    expect(useOrchestrationStore.getState().mcpServers[0]?.status).toBe('Stopped');
-
-    await useOrchestrationStore.getState().controlMcpServer('mcp-1', 'start');
-    expect(useOrchestrationStore.getState().mcpServers[0]?.status).toBe('Connected');
+    const scope = { workspaceId: 'ws1', workspacePath: '/repo' };
+    await state.refreshExtensions(scope);
+    expect(current().extensionsError).toBe('Auth unavailable');
+    expect(current().skills[0]?.disabled).toBe(false);
+    await state.toggleSkill('project:lint', true, scope);
+    expect(current().skills[0]?.disabled).toBe(true);
+    expect(rpc).toHaveBeenCalledWith('set_global_skill_disabled',
+      { request: { ...scope, disabled: true, skillKey: 'project:lint' } }, expect.anything());
+    await state.controlMcpServer('s1', 'start');
+    expect(current().mcpServers[0]).toMatchObject({ status: 'Failed', statusMessage: 'Transport closed' });
+    await state.toggleMcpServer('s1', false);
+    expect(current().mcpServers[0]).toMatchObject({ enabled: false, status: 'Stopped' });
+    await state.refreshExtensions();
+    expect(rpc).toHaveBeenLastCalledWith('get_mcp_servers', undefined, expect.anything());
+    expect(rpc).toHaveBeenCalledWith('get_skill_configs', { request: scope }, expect.anything());
   });
 
   it('binds daemon events with reference counting and handles spark-pip events incrementally', () => {
@@ -267,7 +241,8 @@ describe('orchestrationStore', () => {
     const unbindA = useOrchestrationStore.getState().bindDaemonEvents();
     const unbindB = useOrchestrationStore.getState().bindDaemonEvents();
 
-    listeners.get('flint://spark-pip-changed')?.({ sparkId: 'sp-1' });
+    listeners.get('flint://spark-pip-changed')?.({ appId: 'sp-1', corner: 'tl', visible: true });
+    expect(useOrchestrationStore.getState().pipCorner).toBe('tl');
     expect(useOrchestrationStore.getState().activePipSparkId).toBe('sp-1');
     expect(useOrchestrationStore.getState().sparks[0]?.pipOpen).toBe(true);
 

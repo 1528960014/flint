@@ -9,16 +9,21 @@ export interface DaemonStatusEventPayload {
   state: DaemonConnectionState;
   detail: string | null;
   attempt: number;
+  quitting?: boolean;
 }
 
 export interface DaemonReadyEventPayload {
   protocolVersion: number;
   pid: number;
   commands?: string[];
+  maxRequestBytes?: number;
 }
 
 export interface EventStreamLaggedPayload {
   dropped?: number;
+  droppedCount?: number;
+  limitBytes?: number;
+  inFlightRequests?: number;
   reason?: string;
   sessionId?: string;
 }
@@ -39,6 +44,8 @@ export interface RpcCallOptions {
   /** True for idempotent reads eligible for bounded wait queue during starting/recovering. */
   idempotent?: boolean;
   quiet?: boolean;
+  /** Electron main handles this command without consulting the sidecar. */
+  hostLocal?: boolean;
 }
 
 export type DaemonErrorKind =

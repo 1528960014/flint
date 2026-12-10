@@ -1,7 +1,7 @@
 import { FolderGit2, Plus, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import type { GitWorktreeInfo } from '@/daemon-sdk/types/git';
-import { Button, Input, Switch } from '@/ui';
+import { Card, Badge, Button, Input, Switch } from '@/ui';
 
 export interface GitWorktreesPanelProps {
   worktrees: readonly GitWorktreeInfo[];
@@ -27,6 +27,8 @@ export function GitWorktreesPanel({
     try {
       await onAddWorktree(trimmed, createBranch);
       setBranch('');
+    } catch {
+      // runGitOp exposes the daemon error; keep the draft for retry.
     } finally {
       setCreating(false);
     }
@@ -72,10 +74,10 @@ export function GitWorktreesPanel({
           <div className="px-2 py-4 text-center text-xs text-text-muted">暂无 Worktree 记录</div>
         ) : (
           worktrees.map(wt => (
-            <div
+            <Card variant="outlined"
               key={wt.path}
               data-git-worktree={wt.path}
-              className="flex items-start justify-between gap-2 rounded-lg border border-border bg-surface p-2.5 text-xs"
+              className="flex items-start justify-between gap-2 p-2.5 text-xs"
             >
               <div className="min-w-0 flex-1 space-y-1">
                 <div className="flex items-center gap-1.5">
@@ -84,21 +86,21 @@ export function GitWorktreesPanel({
                     {wt.branch || '(detached)'}
                   </span>
                   {wt.isMain ? (
-                    <span className="rounded bg-info/15 px-1.5 py-0.5 text-[10px] font-medium text-info">
+                    <Badge tone="info">
                       主工作区
-                    </span>
+                    </Badge>
                   ) : null}
-                  {wt.bare ? (
-                    <span className="rounded bg-surface-elevated px-1.5 py-0.5 text-[10px] text-text-muted">
-                      bare
-                    </span>
+                  {wt.isLocked || wt.isPrunable || wt.bare ? (
+                    <Badge>
+                      {wt.isLocked ? 'locked' : wt.isPrunable ? 'prunable' : 'bare'}
+                    </Badge>
                   ) : null}
                 </div>
                 <div className="truncate font-mono text-[11px] text-text-muted" title={wt.path}>
                   {wt.path}
                 </div>
                 {wt.head ? (
-                  <div className="font-mono text-[10px] text-text-muted/75">
+                  <div className="font-mono text-[10px] text-text-muted">
                     HEAD {wt.head.slice(0, 8)}
                   </div>
                 ) : null}
@@ -108,16 +110,16 @@ export function GitWorktreesPanel({
                 <Button
                   variant="ghost"
                   size="icon"
-                  disabled={busy}
+                  disabled={busy || wt.isLocked}
                   aria-label={`移除 Worktree ${wt.path}`}
                   title="移除 Worktree"
-                  onClick={() => void onRemoveWorktree(wt.path, false)}
-                  className="h-7 w-7 shrink-0 text-danger hover:bg-danger/10"
+                  onClick={() => void onRemoveWorktree(wt.path, false).catch(() => { /* shown by GitScene */ })}
+                  className="h-7 w-7 shrink-0 text-danger hover:bg-danger/5"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </Button>
               ) : null}
-            </div>
+            </Card>
           ))
         )}
       </div>

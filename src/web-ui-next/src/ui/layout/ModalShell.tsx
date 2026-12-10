@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { ControlScope } from '../feedback/OverflowHint';
 import { cn } from '../primitives/cn';
 import { Dialog, DialogContent } from '../primitives/Dialog';
 
@@ -7,6 +8,7 @@ export interface ModalShellProps {
   onOpenChange: (open: boolean) => void;
   canClose?: () => boolean;
   sidebar?: ReactNode;
+  sidebarLabel?: string;
   children: ReactNode;
   className?: string;
 }
@@ -20,6 +22,7 @@ export function ModalShell({
   onOpenChange,
   canClose,
   sidebar,
+  sidebarLabel,
   children,
   className,
 }: ModalShellProps) {
@@ -27,16 +30,18 @@ export function ModalShell({
     <Dialog open={open} onOpenChange={onOpenChange} canClose={canClose}>
       <DialogContent
         className={cn(
-          'flex h-[calc(100vh-96px)] w-[min(1060px,calc(100vw-64px))] max-w-none max-h-none overflow-hidden rounded-[16px] bg-surface-elevated p-0 shadow-[0_24px_80px_rgba(0,0,0,0.48),inset_0_1px_0_color-mix(in_srgb,var(--flint-text)_8%,transparent)]',
+          'flex h-[calc(100vh-96px)] w-[min(1060px,calc(100vw-64px))] max-w-none max-h-none overflow-hidden rounded-[16px] bg-surface-elevated p-0 shadow-modal max-[580px]:h-[calc(100dvh-32px)] max-[580px]:w-full max-[580px]:flex-col',
           className,
         )}
       >
-        {sidebar ? (
-          <nav className="flex w-[236px] shrink-0 flex-col bg-sidebar border-r-[length:var(--flint-hairline)] border-border p-3 overflow-y-auto max-[760px]:w-[180px]">
-            {sidebar}
-          </nav>
-        ) : null}
-        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto p-6">{children}</div>
+        <ControlScope>
+          {sidebar ? (
+            <nav data-slot="modal-shell-nav" aria-label={sidebarLabel} className="flex min-w-0 [overflow-wrap:anywhere] w-[236px] shrink-0 flex-col bg-sidebar border-r-[length:var(--flint-hairline)] border-border p-3 overflow-y-auto max-[760px]:w-[180px] max-[580px]:max-h-[38%] max-[580px]:w-full max-[580px]:border-r-0 max-[580px]:border-b-[length:var(--flint-hairline)] max-[580px]:p-2">
+              {sidebar}
+            </nav>
+          ) : null}
+          <div data-slot="modal-shell-body" className="[overflow-wrap:anywhere] min-h-0 min-w-0 flex-1 overflow-y-auto p-6 max-[580px]:p-4">{children}</div>
+        </ControlScope>
       </DialogContent>
     </Dialog>
   );

@@ -32,6 +32,7 @@ function createMockXtermEnv(options: { webglThrows?: boolean } = {}) {
       rows = 24;
       options: Record<string, unknown> = {};
       private readonly rec: MockTerminalRecord;
+      private readonly addons: Array<XtermFitAddonLike | XtermWebglAddonLike> = [];
       private dataCb: ((d: string) => void) | null = null;
 
       constructor(opts?: Record<string, unknown>) {
@@ -53,9 +54,10 @@ function createMockXtermEnv(options: { webglThrows?: boolean } = {}) {
       loadAddon(addon: XtermFitAddonLike | XtermWebglAddonLike): void {
         const maybeBind = addon as { _bindRec?: (r: MockTerminalRecord) => void };
         maybeBind._bindRec?.(this.rec);
+        this.addons.push(addon);
       }
-      write(data: string): void {
-        this.rec.writes.push(data);
+      write(data: string, parsed?: () => void): void {
+        this.rec.writes.push(data); parsed?.();
       }
       clear(): void {
         this.rec.writes.length = 0;
@@ -70,6 +72,7 @@ function createMockXtermEnv(options: { webglThrows?: boolean } = {}) {
       }
       dispose(): void {
         this.rec.disposed = true;
+        for (const addon of this.addons) addon.dispose();
       }
     }
 
@@ -115,6 +118,20 @@ function createMockXtermEnv(options: { webglThrows?: boolean } = {}) {
   return { loader, terminals };
 }
 
+function mockTerminalBus() {
+  const handlers = new Map<string, (payload: unknown) => void>();
+  vi.spyOn(daemonEventStream, 'listen').mockImplementation((name, listener) => {
+    handlers.set(name, listener);
+    return () => { handlers.delete(name); };
+  });
+  return { handlers, emit: (name: string, payload: unknown) => handlers.get(name)?.(payload) };
+}
+
+function page(id: string, data = '', nextOffset = data.length, cursor = nextOffset) {
+  return { sessionId: id, data, nextOffset, cursor, historySize: cursor,
+    events: [{ data, cols: 80, rows: 24 }], truncated: false, cols: 80, rows: 24 };
+}
+
 describe('TerminalInstanceManager & TerminalScene', () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -141,17 +158,12 @@ describe('TerminalInstanceManager & TerminalScene', () => {
     const env = createMockXtermEnv();
     __setXtermLoaderForTest(env.loader);
 
-    const daemonBus: { listener: ((payload: unknown) => void) | null } = { listener: null };
-    const unsubSpy = vi.fn(() => {
-      daemonBus.listener = null;
-    });
-    vi.spyOn(daemonEventStream, 'listen').mockImplementation((_ev, listener) => {
-      daemonBus.listener = listener;
-      return unsubSpy;
-    });
-    vi.spyOn(daemonRpc, 'invoke').mockImplementation(async cmd => {
-      if (cmd === 'terminal_get_history') return { data: '' };
-      return undefined;
+    const bus = mockTerminalBus();
+    let output = '';
+    vi.spyOn(daemonRpc, 'invoke').mockImplementation(async (_cmd, args) => {
+      const id = String(args?.sessionId);
+      const text = id === 't1' ? output : '';
+      return page(id, text.slice(Number(args?.afterOffset ?? 0)), text.length);
     });
 
     const mgr = new TerminalInstanceManager();
@@ -164,11 +176,15 @@ describe('TerminalInstanceManager & TerminalScene', () => {
     expect(mgr.getRendererMode('t1')).toBe('webgl');
 
     // Stream data to t1, then switch to t2, keep streaming to t1 while hidden
-    daemonBus.listener?.({ type: 'Data', payload: { session_id: 't1', data: 'line-1\r\n' } });
+    output += 'line-1\r\n';
+    bus.emit('terminal_event', { type: 'Data', payload: { session_id: 't1', data: output } });
+    await vi.waitFor(() => expect(env.terminals[0]?.writes).toEqual(['line-1\r\n']));
+    bus.emit('terminal-output', { terminal_id: 't1' }); // duplicate notification, not duplicate bytes
     mgr.detach('t1');
     await mgr.attach('t2', viewport);
     await Promise.resolve();
-    daemonBus.listener?.({ type: 'Data', payload: { session_id: 't1', data: 'line-2-background\r\n' } });
+    output += 'line-2-background\r\n';
+    bus.emit('terminal-output', { terminal_id: 't1' });
 
     // Re-attach t1: same xterm instance, zero buffer loss
     mgr.detach('t2');
@@ -193,16 +209,113 @@ describe('TerminalInstanceManager & TerminalScene', () => {
     expect(env.terminals[1]?.webglDisposed).toBe(true);
     expect(mgr.getActiveCount()).toBe(0);
     expect(mgr.hasDaemonSubscription()).toBe(false);
-    expect(unsubSpy).toHaveBeenCalledTimes(1);
+    expect(bus.handlers.size).toBe(0);
 
     viewport.remove();
+  });
+
+  it.each(['detach', 'dispose', 'disposeAll', 'closed'] as const)(
+    'does not resurrect an instance when %s arrives during lazy import', async kind => {
+      const bus = mockTerminalBus();
+      const env = createMockXtermEnv();
+      let finish!: (modules: LoadedXtermModules) => void;
+      __setXtermLoaderForTest(() => new Promise(resolve => { finish = resolve; }));
+      const mgr = new TerminalInstanceManager();
+      const notify = vi.fn();
+      const viewport = document.createElement('div');
+      const attach = mgr.attach('t', viewport, { onRendererMode: notify });
+      if (kind === 'closed') bus.emit('terminal-closed', { terminal_id: 't' });
+      else if (kind === 'disposeAll') mgr.disposeAll();
+      else mgr[kind]('t');
+      finish(await env.loader());
+      await attach;
+      expect([viewport.childElementCount, mgr.getActiveCount(), bus.handlers.size, env.terminals.length]).toEqual([0, 0, 0, 0]);
+      expect(notify).not.toHaveBeenCalled();
+    },
+  );
+
+  it('cannot steal focus or input if a cold selection is retired across the task yield', async () => {
+    const bus = mockTerminalBus(), env = createMockXtermEnv(), mgr = new TerminalInstanceManager();
+    __setXtermLoaderForTest(env.loader);
+    const original = Object.getOwnPropertyDescriptor(window, 'scheduler');
+    let entered!: () => void, resume!: () => void;
+    const inGap = new Promise<void>(resolve => { entered = resolve; });
+    const gate = new Promise<void>(resolve => { resume = resolve; });
+    Object.defineProperty(window, 'scheduler', { configurable: true, value: { yield: () => { entered(); return gate; } } });
+    try {
+      const opening = mgr.attach('old', container);
+      await inGap;
+      mgr.detach('old');
+      resume(); await opening;
+      expect(env.terminals).toHaveLength(0);
+      expect(container.childElementCount).toBe(0);
+      expect(bus.handlers.size).toBe(0);
+    } finally {
+      resume(); mgr.disposeAll();
+      if (original) Object.defineProperty(window, 'scheduler', original); else Reflect.deleteProperty(window, 'scheduler');
+    }
+  });
+
+  it('late import cannot replace the newly selected tab', async () => {
+    mockTerminalBus();
+    const env = createMockXtermEnv();
+    let finish!: (modules: LoadedXtermModules) => void;
+    __setXtermLoaderForTest(vi.fn(env.loader).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; })));
+    vi.spyOn(daemonRpc, 'invoke').mockResolvedValue(page('b'));
+    const mgr = new TerminalInstanceManager(), viewport = document.createElement('div');
+    const a = mgr.attach('a', viewport);
+    await mgr.attach('b', viewport);
+    finish(await env.loader());
+    await a;
+    expect(viewport.firstElementChild?.getAttribute('data-xterm-host')).toBe('b');
+    expect(env.terminals.length).toBe(1);
+    mgr.disposeAll();
+  });
+
+  it('releases subscriptions on failed import and can attach again', async () => {
+    const bus = mockTerminalBus();
+    const env = createMockXtermEnv();
+    __setXtermLoaderForTest(vi.fn(env.loader).mockRejectedValueOnce(new Error('load failed')));
+    vi.spyOn(daemonRpc, 'invoke').mockResolvedValue(page('t'));
+    const mgr = new TerminalInstanceManager();
+    await expect(mgr.attach('t', container)).rejects.toThrow('load failed');
+    expect(bus.handlers.size).toBe(0);
+    await mgr.attach('t', container);
+    expect(mgr.has('t')).toBe(true);
+    mgr.disposeAll();
+  });
+
+  it('serializes output notifications during history load; no writes after remote close', async () => {
+    const env = createMockXtermEnv();
+    __setXtermLoaderForTest(env.loader);
+    const bus = mockTerminalBus();
+    let finish!: (r: ReturnType<typeof page>) => void;
+    const read = vi.spyOn(daemonSdk.terminal, 'getHistoryPage')
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce(page('t', 'B', 4, 5))
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const mgr = new TerminalInstanceManager();
+    await mgr.attach('t', container);
+    bus.emit('terminal-output', { terminal_id: 't' });
+    bus.emit('terminal-output', { terminal_id: 't' });
+    expect(read).toHaveBeenCalledTimes(1);
+    finish(page('t', '界', 3));
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(3));
+    expect(read.mock.calls.map(call => call[1])).toEqual([undefined, 3, 4]);
+    expect(env.terminals[0]?.writes).toEqual(['界', 'B']);
+    bus.emit('terminal-closed', { terminal_id: 't' });
+    finish(page('t', 'C', 5));
+    await Promise.resolve();
+    expect(env.terminals[0]?.writes).toEqual(['界', 'B']);
+    expect(env.terminals[0]?.disposed).toBe(true);
+    expect(bus.handlers.size).toBe(0);
   });
 
   it('gracefully falls back to DOM renderer when WebglAddon construction throws', async () => {
     const env = createMockXtermEnv({ webglThrows: true });
     __setXtermLoaderForTest(env.loader);
     vi.spyOn(daemonEventStream, 'listen').mockReturnValue(() => {});
-    vi.spyOn(daemonRpc, 'invoke').mockResolvedValue({ data: '' });
+    vi.spyOn(daemonRpc, 'invoke').mockResolvedValue(page('t-fallback'));
 
     const mgr = new TerminalInstanceManager();
     const viewport = document.createElement('div');
@@ -211,6 +324,31 @@ describe('TerminalInstanceManager & TerminalScene', () => {
 
     expect(mgr.getRendererMode('t-fallback')).toBe('dom');
     mgr.disposeAll();
+  });
+
+  it('surfaces create, interrupt and close errors without losing a running renderer', async () => {
+    const env = createMockXtermEnv();
+    __setXtermLoaderForTest(env.loader);
+    mockTerminalBus();
+    vi.spyOn(daemonSdk.terminal, 'getShells').mockResolvedValue([]);
+    vi.spyOn(daemonSdk.terminal, 'list').mockResolvedValue([{
+      id: 't', title: 'PTY', cwd: '/repo', shell: 'Bash', cols: 80, rows: 24, alive: true,
+    }]);
+    vi.spyOn(daemonSdk.terminal, 'getHistoryPage').mockResolvedValue(page('t'));
+    vi.spyOn(daemonSdk.terminal, 'create').mockRejectedValue(new Error('create failed'));
+    vi.spyOn(daemonSdk.terminal, 'interrupt').mockRejectedValue(new Error('signal failed'));
+    vi.spyOn(daemonSdk.terminal, 'close').mockRejectedValue(new Error('close failed'));
+    await act(async () => { root.render(<TerminalScene sessionId={null} workspaceId="ws" />); });
+    await act(async () => { await vi.waitFor(() => expect(container.querySelector('[data-xterm-host="t"]')).not.toBeNull()); });
+    for (const [label, error] of [['新建终端', 'create failed'], ['中断', 'signal failed']]) {
+      const button = [...container.querySelectorAll('button')].find(b => b.textContent?.includes(label!));
+      await act(async () => { button!.click(); });
+      expect(container.textContent).toContain(error);
+    }
+    await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="关闭终端 PTY"]')!.click(); });
+    expect(container.textContent).toContain('close failed');
+    expect(container.querySelector('[data-xterm-host="t"]')).not.toBeNull();
+    expect(env.terminals[0]?.disposed).toBe(false);
   });
 
   it('renders TerminalScene, creates/closes terminal tabs, and forwards interrupt', async () => {
@@ -239,6 +377,7 @@ describe('TerminalInstanceManager & TerminalScene', () => {
       createBtn?.click();
     });
 
+    await act(async () => { await vi.waitFor(() => expect(container.querySelector('[data-xterm-host="term-new"]')).not.toBeNull()); });
     expect(container.querySelector('[data-terminal-tab="term-new"]')).not.toBeNull();
     expect(container.querySelector('[data-terminal-viewport="term-new"]')).not.toBeNull();
 
@@ -253,6 +392,6 @@ describe('TerminalInstanceManager & TerminalScene', () => {
       closeBtn?.click();
     });
     expect(rpcSpy).toHaveBeenCalledWith('terminal_close', { sessionId: 'term-new' }, expect.any(Object));
-    expect(terminalInstanceManager.has('term-new')).toBe(false);
+    expect(env.terminals[0]?.disposed).toBe(true);
   });
 });

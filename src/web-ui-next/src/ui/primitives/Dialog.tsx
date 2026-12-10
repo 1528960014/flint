@@ -1,104 +1,54 @@
-import { Dialog as BaseDialog } from '@base-ui/react/dialog';
-import type { ComponentPropsWithoutRef, ReactNode } from 'react';
-import { cn } from './cn';
+import { Dialog as Base } from '@base-ui/react/dialog';
+import { forwardRef, useContext, useRef, type ComponentPropsWithRef, type ReactNode } from 'react';
+import { composing } from './keyboard';
+import { DialogSurface, type SurfaceProps } from './DialogSurface';
+import { DialogActions, DialogPresentation, OverlayPresentation } from './DialogSurface.scope';
+import { partClass } from './styles';
 
 export interface DialogProps {
   open?: boolean;
   defaultOpen?: boolean;
   onOpenChange?: (open: boolean) => void;
-  /** Optional close guard (e.g. unsaved settings draft prompt or IME composition). */
+  /** Optional close guard (e.g. an unsaved draft). */
   canClose?: () => boolean;
   children: ReactNode;
 }
 
-export function Dialog({
-  open,
-  defaultOpen,
-  onOpenChange,
-  canClose,
-  children,
-}: DialogProps) {
-  const handleOpenChange: ComponentPropsWithoutRef<typeof BaseDialog.Root>['onOpenChange'] = (
-    nextOpen,
-    eventDetails,
-  ) => {
-    if (!nextOpen) {
-      const nativeEvent = eventDetails.event as KeyboardEvent | undefined;
-      if (nativeEvent && 'isComposing' in nativeEvent && nativeEvent.isComposing) {
-        eventDetails.cancel();
-        return;
-      }
-      if (canClose && !canClose()) {
-        eventDetails.cancel();
-        return;
-      }
+export function Dialog({ canClose, onOpenChange, children, ...props }: DialogProps) {
+  const presentation = useContext(OverlayPresentation);
+  const actions = useRef<Base.Root.Actions>(null);
+  return <Base.Root actionsRef={actions} {...props} onOpenChange={(open, details) => {
+    if (!open && (composing(details.event) || (canClose && !canClose()))) {
+      details.cancel();
+      return;
     }
-    onOpenChange?.(nextOpen);
-  };
-
-  return (
-    <BaseDialog.Root open={open} defaultOpen={defaultOpen} onOpenChange={handleOpenChange}>
-      {children}
-    </BaseDialog.Root>
-  );
+    onOpenChange?.(open);
+  }}><OverlayPresentation.Provider value={null}><DialogPresentation.Provider value={presentation}>
+    <DialogActions.Provider value={actions}>{children}</DialogActions.Provider>
+  </DialogPresentation.Provider></OverlayPresentation.Provider></Base.Root>;
 }
 
-export const DialogTrigger = BaseDialog.Trigger;
-export const DialogClose = BaseDialog.Close;
-
-export interface DialogContentProps {
-  children: ReactNode;
-  className?: string;
-  backdropClassName?: string;
+export type DialogTriggerProps<Payload = unknown> = ComponentPropsWithRef<typeof Base.Trigger<Payload>>;
+export function DialogTrigger<Payload = unknown>({ className, ...props }: DialogTriggerProps<Payload>) {
+  return <Base.Trigger<Payload> data-slot="dialog-trigger" className={partClass('flint-focus', className)} {...props} />;
 }
 
-export function DialogContent({
-  children,
-  className,
-  backdropClassName,
-}: DialogContentProps) {
-  return (
-    <BaseDialog.Portal>
-      <BaseDialog.Backdrop
-        className={cn(
-          'fixed inset-0 z-50 bg-[var(--flint-scrim)] backdrop-blur-[2px] animate-[flint-fade-in_var(--flint-duration-normal)_var(--flint-ease-standard)]',
-          backdropClassName,
-        )}
-      />
-      <BaseDialog.Viewport className="fixed inset-0 z-50 flex items-center justify-center p-4">
-        <BaseDialog.Popup
-          className={cn(
-            'relative max-h-[calc(100vh-64px)] w-full max-w-lg rounded-2xl bg-surface-elevated text-text border-[length:var(--flint-hairline)] border-border shadow-2xl outline-none animate-[flint-modal-enter_var(--flint-duration-modal)_var(--flint-ease-standard)]',
-            className,
-          )}
-        >
-          {children}
-        </BaseDialog.Popup>
-      </BaseDialog.Viewport>
-    </BaseDialog.Portal>
-  );
+export type DialogCloseProps = ComponentPropsWithRef<typeof Base.Close>;
+export const DialogClose: typeof Base.Close = forwardRef<HTMLButtonElement, DialogCloseProps>(function DialogClose({ className, ...props }, ref) {
+  return <Base.Close data-slot="dialog-close" ref={ref} className={partClass('flint-focus', className)} {...props} />;
+});
+
+export interface DialogContentProps extends SurfaceProps { children: ReactNode; className?: string }
+export function DialogContent(props: DialogContentProps) {
+  return <DialogSurface kind="dialog" {...props} />;
 }
 
-export function DialogTitle({
-  className,
-  ...props
-}: ComponentPropsWithoutRef<typeof BaseDialog.Title>) {
-  return (
-    <BaseDialog.Title
-      className={cn('text-base font-semibold text-text leading-tight', className)}
-      {...props}
-    />
-  );
+export type DialogTitleProps = ComponentPropsWithRef<typeof Base.Title>;
+export function DialogTitle({ className, ...props }: DialogTitleProps) {
+  return <Base.Title data-slot="dialog-title" className={partClass('text-base font-semibold leading-tight text-text', className)} {...props} />;
 }
 
-export function DialogDescription({
-  className,
-  ...props
-}: ComponentPropsWithoutRef<typeof BaseDialog.Description>) {
-  return (
-    <BaseDialog.Description
-      className={cn('text-sm text-text-muted', className)}
-      {...props}
-    />
-  );
+export type DialogDescriptionProps = ComponentPropsWithRef<typeof Base.Description>;
+export function DialogDescription({ className, ...props }: DialogDescriptionProps) {
+  return <Base.Description data-slot="dialog-description" className={partClass('text-sm text-text-muted', className)} {...props} />;
 }

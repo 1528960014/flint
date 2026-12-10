@@ -148,6 +148,33 @@ describe('daemon-sdk transport reliability & domain clients', () => {
     events.detach();
   });
 
+  it('can probe liveness after disconnection without permitting writes', async () => {
+    const { bridge } = createMockBridge(async () => ({ pong: true }));
+    const events = new DaemonEventStream({ getBridge: () => bridge, initialState: 'disconnected' });
+    const rpc = new DaemonRpcClient({ getBridge: () => bridge, eventStream: events });
+    await expect(createDaemonSdk(rpc, events).system.ping()).resolves.toMatchObject({ pong: true });
+    await expect(rpc.invoke('write_file_content')).rejects.toMatchObject({ kind: 'DISCONNECTED' });
+    rpc.dispose();
+  });
+
+  it('keeps status/lag listeners until the last owner releases and preserves wire fields', () => {
+    const { bridge, emitHostEvent } = createMockBridge(async () => {});
+    const events = new DaemonEventStream({ getBridge: () => bridge });
+    const release1 = events.attach();
+    const release2 = events.attach();
+    const lag = vi.fn();
+    events.onLagged(lag);
+    release1();
+    release1();
+    emitHostEvent('flint://event-stream-lagged', { droppedCount: 17, reason: 'broadcast_lag' });
+    expect(lag).toHaveBeenCalledWith({ droppedCount: 17, dropped: 17, reason: 'broadcast_lag' });
+    emitHostEvent('flint://daemon-status', { state: 'stopped', attempt: 0, quitting: true });
+    expect(events.getLastStatusDetail()?.quitting).toBe(true);
+    release2();
+    emitHostEvent('flint://event-stream-lagged', { dropped: 1 });
+    expect(lag).toHaveBeenCalledTimes(1);
+  });
+
   it('enforces AbortSignal cancellation and request timeout', async () => {
     const neverResolving = vi.fn(() => new Promise(() => {}));
     const { bridge } = createMockBridge(neverResolving);
@@ -174,6 +201,8 @@ describe('daemon-sdk transport reliability & domain clients', () => {
     expect(notFound).toBeInstanceOf(DaemonSdkError);
     expect(notFound.kind).toBe('METHOD_NOT_FOUND');
     expect(notFound.quiet).toBe(false);
+    expect(notFound.message).toBe('Method not found');
+    expect(normalizeDaemonError('read_file_content', new Error("flint-daemon response for 'read_file_content' exceeded maximum line size (123 bytes)")).kind).toBe('OVERSIZED_FRAME');
 
     const quietCfg = normalizeDaemonError('get_config', new Error('Config path not found: app.foo'));
     expect(quietCfg.kind).toBe('RPC_ERROR');
@@ -199,7 +228,7 @@ describe('daemon-sdk transport reliability & domain clients', () => {
               { eventName: 'agentic://text-chunk', payload: { text: 'hello' }, cursor: 14 },
               { eventName: 'agentic://text-chunk', payload: { text: ' world' }, cursor: 15 },
             ],
-            interactionSnapshot: { sessionId: 'sess-1', pendingPermissions: [] },
+            interactionSnapshot: { sessionId: 'sess-1', permissions: { revision: 0, requests: [] } },
           };
         }
         return { kind: 'snapshotRequired', reason: 'journal_evicted' };
@@ -235,10 +264,49 @@ describe('daemon-sdk transport reliability & domain clients', () => {
     expect(appliedSnapshots).toEqual(['sess-1']);
   });
 
+  it('maps raw Spark metadata and compiled_html; opens a host-local PiP with appId even when daemon readiness is lost', async () => {
+    const wire = { id: 'timer', name: 'Timer', display_name: 'Focus', version: 3, updated_at: 77 };
+    const calls: Array<{ cmd: string; args: unknown }> = [];
+    let fail = false;
+    const { bridge } = createMockBridge(async (cmd, args) => {
+      calls.push({ cmd, args });
+      if (cmd === 'flint_spark_list') return fail ? { sparks: [] } : [wire];
+      if (cmd === 'flint_spark_get') return { ...wire, compiled_html: '<main>Timer</main>' };
+      if (cmd === 'flint_spark_pip_open' && !fail) return null;
+      throw new Error('Window did not load');
+    });
+    const events = new DaemonEventStream({ getBridge: () => bridge, initialState: 'ready' });
+    const rpc = new DaemonRpcClient({ getBridge: () => bridge, eventStream: events });
+    const sdk = createDaemonSdk(rpc, events);
+    try {
+      expect(await sdk.sparks.list()).toMatchObject([{ id: 'timer', sparkId: 'timer', name: 'Focus', version: '3', updatedAt: 77 }]);
+      expect(await sdk.sparks.get({ appId: 'timer' })).toMatchObject({ sparkId: 'timer', compiledHtml: '<main>Timer</main>' });
+      expect(calls.at(-1)).toEqual({ cmd: 'flint_spark_get', args: { appId: 'timer' } });
+      fail = true;
+      await expect(sdk.sparks.list()).rejects.toThrow('expected an array');
+      const offlineEvents = new DaemonEventStream({ getBridge: () => bridge, initialState: 'disconnected' });
+      const offlineRpc = new DaemonRpcClient({ getBridge: () => bridge, eventStream: offlineEvents });
+      try {
+        const offline = createDaemonSdk(offlineRpc, offlineEvents);
+        await expect(offline.sparks.openPip('timer')).rejects.toThrow('Window did not load');
+        fail = false;
+        await offline.sparks.openPip('timer');
+        expect(calls.at(-1)).toEqual({ cmd: 'flint_spark_pip_open', args: { appId: 'timer' } });
+      } finally {
+        offlineRpc.dispose();
+      }
+    } finally {
+      rpc.dispose();
+    }
+  });
+
   it('wires all 10 domain clients with expected command names and request wrappers', async () => {
     const calls: Array<{ cmd: string; args?: unknown }> = [];
     const { bridge } = createMockBridge(async (cmd, args) => {
       calls.push({ cmd, args });
+      if (cmd === 'list_sessions') return [];
+      if (cmd === 'flint_spark_get') return { id: 'spark-demo', compiled_html: '<main></main>' };
+      if (cmd === 'flint_super_agent_overview') return { missions: [], workers: [], pendingApprovals: [], activeAlerts: [] };
       if (cmd === 'daemon_ping') return { pong: true };
       return {};
     });
@@ -255,7 +323,7 @@ describe('daemon-sdk transport reliability & domain clients', () => {
     await sdk.git.isRepository('/repo');
     await sdk.terminal.list();
     await sdk.superAgent.getOverview();
-    await sdk.sparks.get('spark-demo');
+    await sdk.sparks.get({ appId: 'spark-demo' });
 
     expect(calls.map(c => c.cmd)).toEqual([
       'daemon_ping',
@@ -272,7 +340,7 @@ describe('daemon-sdk transport reliability & domain clients', () => {
     expect(calls[1]?.args).toEqual({
       request: { path: 'app.language', skipRetryOnNotFound: true },
     });
-    expect(calls[9]?.args).toEqual({ request: { sparkId: 'spark-demo' } });
+    expect(calls[9]?.args).toEqual({ appId: 'spark-demo' });
 
     rpc.dispose();
   });
@@ -309,12 +377,12 @@ describe('daemon-sdk transport reliability & domain clients', () => {
 
     const turnRes = await sdk.chat.startTurn({
       sessionId: 'sess-real',
-      content: '你好 Flint',
-      clientTurnId: 'opt-123',
+      userInput: '你好 Flint',
+      turnId: 'opt-123',
       workspacePath: '/repo/flint',
-      mode: 'agent',
+      agentType: 'agent',
     });
-    expect(turnRes).toEqual({ sessionId: 'sess-real', turnId: 'opt-123', queued: undefined });
+    expect(turnRes).toEqual({ success: true, message: 'Dialog turn started (flint-kernel)' });
     expect(calls[0]?.args).toMatchObject({
       request: {
         sessionId: 'sess-real',
@@ -329,7 +397,7 @@ describe('daemon-sdk transport reliability & domain clients', () => {
       sessionId: 'sess-real',
       requestId: 'req-1',
       approved: true,
-      scope: 'workspace',
+      always: true,
     });
     expect(calls[1]?.args).toMatchObject({ request: { requestId: 'req-1', always: true } });
 
@@ -346,7 +414,7 @@ describe('daemon-sdk transport reliability & domain clients', () => {
       request: { sessionName: '架构评审', config: { modelName: 'glm-5' } },
     });
 
-    const hits = await sdk.sessions.searchContent('命中');
+    const { hits } = await sdk.sessions.searchContent('命中');
     expect(hits).toHaveLength(1);
     expect(hits[0]).toMatchObject({
       sessionId: 'sess-real',
@@ -373,6 +441,7 @@ describe('daemon-sdk transport reliability & domain clients', () => {
           conflicts: [],
         };
       }
+      if (cmd === 'git_add_files') return { success: true, error: null, output: '', data: {}, duration: 1 };
       if (cmd === 'git_get_commits') {
         return [
           {

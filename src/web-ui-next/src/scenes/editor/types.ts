@@ -4,6 +4,7 @@ export interface EditorSceneProps {
   sessionId: string | null;
   workspaceId?: string | null;
   workspacePath?: string | null;
+  workspaceKind?: 'project' | 'assistant' | 'remote';
   onOpenPreview?: (contentRef: ContentRef) => void;
   className?: string;
 }
@@ -16,6 +17,7 @@ export interface MonacoTextModel {
   getValue(): string;
   setValue(value: string): void;
   getLanguageId?(): string;
+  updateOptions?(options: Record<string, unknown>): void;
   dispose(): void;
 }
 
@@ -23,6 +25,8 @@ export interface MonacoCodeEditor {
   getValue(): string;
   setValue(value: string): void;
   getModel(): MonacoTextModel | null;
+  saveViewState?(): unknown;
+  restoreViewState?(state: unknown): void;
   setModel(model: MonacoTextModel | null): void;
   onDidChangeModelContent(listener: () => void): MonacoDisposable;
   addCommand(keybinding: number, handler: () => void): string | null;
@@ -33,6 +37,7 @@ export interface MonacoCodeEditor {
 }
 
 export interface MonacoDiffEditor {
+  updateOptions?(options: Record<string, unknown>): void;
   setModel(model: { original: MonacoTextModel; modified: MonacoTextModel } | null): void;
   getModifiedEditor(): MonacoCodeEditor;
   layout(): void;

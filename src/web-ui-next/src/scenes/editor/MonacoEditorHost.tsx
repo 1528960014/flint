@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { ErrorCard, Skeleton } from '@/ui';
+import { editorOptions, watchEngineOptions } from '@/domains/parity-extras/enginePreferences';
+import { Button, ErrorCard, Skeleton } from '@/ui';
 import {
   FLINT_MONACO_THEME_NAME,
   applyFlintMonacoTheme,
@@ -16,6 +17,8 @@ import type {
 
 export interface MonacoEditorHostProps {
   filePath: string;
+  instanceId?: number;
+  viewStates?: Map<number, unknown>;
   value: string;
   originalValue?: string | null;
   diffMode: boolean;
@@ -24,7 +27,7 @@ export interface MonacoEditorHostProps {
 }
 
 export function MonacoEditorHost({
-  filePath,
+  filePath, instanceId, viewStates,
   value,
   originalValue,
   diffMode,
@@ -42,7 +45,9 @@ export function MonacoEditorHost({
   const initialValueRef = useRef(value);
   const initialOriginalRef = useRef(originalValue ?? '');
 
+  const [preferenceError, setPreferenceError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [attempt, retry] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -65,6 +70,7 @@ export function MonacoEditorHost({
 
   useEffect(() => {
     let cancelled = false;
+    let stopPreferences: (()=>void) | undefined;
     let monacoMod: MonacoModule | null = null;
     let changeSub: MonacoDisposable | null = null;
     let resizeObserver: ResizeObserver | null = null;
@@ -83,11 +89,9 @@ export function MonacoEditorHost({
           theme: FLINT_MONACO_THEME_NAME,
           automaticLayout: false,
           minimap: { enabled: false },
-          fontSize: 13,
-          lineHeight: 20,
-          tabSize: 2,
+          ...editorOptions(),
           scrollBeyondLastLine: false,
-          smoothScrolling: true,
+          smoothScrolling: false,
           padding: { top: 10, bottom: 10 },
         };
 
@@ -129,6 +133,16 @@ export function MonacoEditorHost({
           });
         }
 
+        const restored = instanceId === undefined ? undefined : viewStates?.get(instanceId);
+        if (restored) (codeEditorRef.current ?? diffEditorRef.current?.getModifiedEditor())?.restoreViewState?.(restored);
+        stopPreferences = watchEngineOptions('editor', options => {
+          const editor = codeEditorRef.current ?? diffEditorRef.current?.getModifiedEditor();
+          editor?.updateOptions(options);
+          diffEditorRef.current?.updateOptions?.(options);
+          for (const model of [originalModelRef.current, modifiedModelRef.current])
+            model?.updateOptions?.({tabSize:options.tabSize, insertSpaces:options.insertSpaces});
+          setPreferenceError('');
+        }, err => setPreferenceError(String(err)));
         if (typeof ResizeObserver !== 'undefined') {
           resizeObserver = new ResizeObserver(() => {
             codeEditorRef.current?.layout();
@@ -158,9 +172,12 @@ export function MonacoEditorHost({
 
     return () => {
       cancelled = true;
+      stopPreferences?.();
       changeSub?.dispose();
       resizeObserver?.disconnect();
       themeObserver?.disconnect();
+      const saved = (codeEditorRef.current ?? diffEditorRef.current?.getModifiedEditor())?.saveViewState?.();
+      if (saved && instanceId !== undefined) viewStates?.set(instanceId, saved);
       if (diffEditorRef.current) {
         diffEditorRef.current.setModel(null);
         diffEditorRef.current.dispose();
@@ -176,7 +193,7 @@ export function MonacoEditorHost({
       modifiedModelRef.current?.dispose();
       modifiedModelRef.current = null;
     };
-  }, [diffMode, filePath, language]);
+  }, [diffMode, filePath, language, instanceId, viewStates, attempt]);
 
   // Sync external value updates into active Monaco model without feedback loops.
   useEffect(() => {
@@ -210,9 +227,10 @@ export function MonacoEditorHost({
       }}
       className="relative min-h-0 flex-1 overflow-hidden bg-code-bg"
     >
+      {preferenceError && <p role="status" className="text-xs text-warning">编辑器显示偏好未加载：{preferenceError}</p>}
       {loadError ? (
         <div className="p-4">
-          <ErrorCard title="Monaco 编辑器加载失败" detail={loadError} />
+          <ErrorCard title="Monaco 编辑器加载失败" detail={loadError} action={<Button size="sm" onClick={() => retry(n => n + 1)}>重试</Button>} />
         </div>
       ) : null}
 

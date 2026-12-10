@@ -31,6 +31,7 @@ export interface ToolBufferPatch {
 }
 
 export interface DrainedStreamBatch {
+  itemOrder?: string[];
   textUpdates: TextBufferEntry[];
   toolUpdates: ToolBufferPatch[];
 }
@@ -59,6 +60,7 @@ export function buildToolMergeKey(parts: {
 export class StreamBufferPool {
   private readonly maxTextEntries: number;
   private readonly textBuffers = new Map<string, TextBufferEntry>();
+  private readonly dirtyOrder = new Set<string>();
   private readonly dirtyTextIds = new Set<string>();
   private readonly dirtyToolPatches = new Map<string, ToolBufferPatch>();
 
@@ -75,6 +77,7 @@ export class StreamBufferPool {
     delta: string;
     now?: number;
   }): TextBufferEntry {
+    this.dirtyOrder.add(input.itemId);
     const timestamp = input.now ?? Date.now();
     const existing = this.textBuffers.get(input.itemId);
     if (existing) {
@@ -107,6 +110,7 @@ export class StreamBufferPool {
   markTextStatus(itemId: string, status: ChatItemStatus, now = Date.now()): boolean {
     const existing = this.textBuffers.get(itemId);
     if (!existing) return false;
+    this.dirtyOrder.add(itemId);
     existing.status = status;
     existing.updatedAt = now;
     // Strip any dangling trailing CR on finalization.
@@ -124,6 +128,7 @@ export class StreamBufferPool {
       attemptId: patch.attemptId,
       toolCallId: patch.toolCallId,
     });
+    this.dirtyOrder.add(patch.itemId);
     const prev = this.dirtyToolPatches.get(mergeKey);
     const merged: ToolBufferPatch = {
       ...(prev ?? {}),
@@ -160,7 +165,9 @@ export class StreamBufferPool {
     const toolUpdates = Array.from(this.dirtyToolPatches.values());
     this.dirtyToolPatches.clear();
 
-    return { textUpdates, toolUpdates };
+    const itemOrder = Array.from(this.dirtyOrder);
+    this.dirtyOrder.clear();
+    return { textUpdates, toolUpdates, itemOrder };
   }
 
   getBufferedText(itemId: string): string | undefined {
@@ -184,12 +191,14 @@ export class StreamBufferPool {
     for (const [itemId, entry] of this.textBuffers.entries()) {
       if (entry.sessionId === sessionId && entry.roundId === roundId) {
         this.textBuffers.delete(itemId);
+        this.dirtyOrder.delete(itemId);
         this.dirtyTextIds.delete(itemId);
         evicted += 1;
       }
     }
     for (const [key, patch] of this.dirtyToolPatches.entries()) {
       if (patch.sessionId === sessionId && patch.roundId === roundId) {
+        this.dirtyOrder.delete(patch.itemId);
         this.dirtyToolPatches.delete(key);
         evicted += 1;
       }
@@ -202,12 +211,14 @@ export class StreamBufferPool {
     for (const [itemId, entry] of this.textBuffers.entries()) {
       if (entry.sessionId === sessionId && entry.turnId === turnId) {
         this.textBuffers.delete(itemId);
+        this.dirtyOrder.delete(itemId);
         this.dirtyTextIds.delete(itemId);
         evicted += 1;
       }
     }
     for (const [key, patch] of this.dirtyToolPatches.entries()) {
       if (patch.sessionId === sessionId && patch.turnId === turnId) {
+        this.dirtyOrder.delete(patch.itemId);
         this.dirtyToolPatches.delete(key);
         evicted += 1;
       }
@@ -230,11 +241,13 @@ export class StreamBufferPool {
     for (const [itemId, entry] of this.textBuffers.entries()) {
       if (entry.sessionId === sessionId) {
         this.textBuffers.delete(itemId);
+        this.dirtyOrder.delete(itemId);
         this.dirtyTextIds.delete(itemId);
       }
     }
     for (const [key, patch] of this.dirtyToolPatches.entries()) {
       if (patch.sessionId === sessionId) {
+        this.dirtyOrder.delete(patch.itemId);
         this.dirtyToolPatches.delete(key);
       }
     }
@@ -242,6 +255,7 @@ export class StreamBufferPool {
 
   clearAll(): void {
     this.textBuffers.clear();
+    this.dirtyOrder.clear();
     this.dirtyTextIds.clear();
     this.dirtyToolPatches.clear();
   }
@@ -259,6 +273,7 @@ export class StreamBufferPool {
     for (const itemId of this.textBuffers.keys()) {
       if (this.textBuffers.size <= this.maxTextEntries) return;
       this.textBuffers.delete(itemId);
+      this.dirtyOrder.delete(itemId);
       this.dirtyTextIds.delete(itemId);
     }
   }

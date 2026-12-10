@@ -4,9 +4,11 @@ import {
   type SessionMetadata,
 } from '@/daemon-sdk';
 
+import { isEmptyNewSession, isInternalSession } from '../sessionVisibility';
+
 export function parseSessionStateChangedPayload(
   payload: Record<string, unknown> | undefined,
-): { sessionId: string; state: SessionLifecycleState } | null {
+): { sessionId: string; state: SessionLifecycleState; workspaceId?: string } | null {
   if (!payload) return null;
   const sessionId =
     typeof payload.sessionId === 'string'
@@ -15,7 +17,8 @@ export function parseSessionStateChangedPayload(
         ? payload.session_id
         : '';
   const state = normalizeSessionLifecycleState(payload.newState ?? payload.state);
-  return sessionId && state ? { sessionId, state } : null;
+  const workspace = payload.workspaceId ?? payload.workspace_id;
+  return sessionId && state ? { sessionId, state, workspaceId: typeof workspace === 'string' ? workspace : undefined } : null;
 }
 
 const PINNED_SESSIONS_STORAGE_KEY = 'flint.ui-next.pinnedSessionIds';
@@ -60,6 +63,7 @@ export function rebuildSessionBuckets(
     const isPinned = Boolean(session.pinned || localPins.has(session.sessionId));
     const entry: SessionMetadata = { ...session, pinned: isPinned };
     normalized[entry.sessionId] = entry;
+    if (isInternalSession(entry)) continue;
     if (entry.archived || entry.state === 'archived') archived.push(entry);
     else if (isPinned) pinned.push(entry);
     else unpinned.push(entry);
@@ -77,17 +81,23 @@ export function rebuildSessionBuckets(
   };
 }
 
+/** Prefer a real conversation on startup; keep the newest blank when it is all there is. */
+export function defaultSessionId(buckets: ReturnType<typeof rebuildSessionBuckets>): string | null {
+  return buckets.pinnedIds[0] ?? buckets.unpinnedIds.find(id => !isEmptyNewSession(buckets.sessionsById[id]!))
+    ?? buckets.unpinnedIds[0] ?? null;
+}
+
 export function matchesSessionWorkspace(
   session: SessionMetadata,
   workspacePath: string | null,
   workspaceId: string | null,
 ): boolean {
   if (!workspacePath && !workspaceId) return true;
-  if (workspaceId && session.workspaceId) {
-    return session.workspaceId === workspaceId;
-  }
-  if (workspacePath && session.workspacePath) {
-    return session.workspacePath.toLowerCase() === workspacePath.toLowerCase();
-  }
-  return true;
+  const ids = Boolean(workspaceId && session.workspaceId);
+  const paths = Boolean(workspacePath && session.workspacePath);
+  const key = (path: string) => /^[a-z]:[\\/]/i.test(path)
+    ? path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+    : path.replace(/\/+$/, '');
+  return (ids || paths) && (!ids || session.workspaceId === workspaceId) &&
+    (!paths || key(session.workspacePath!) === key(workspacePath!));
 }

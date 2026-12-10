@@ -1,36 +1,79 @@
 @import "tailwindcss";
 @import "./fonts.css";
 @import "./motion.css";
+@import "../ui/motion/desktop-motion.css";
 
 /*
  * Default CSS custom properties bridge seamlessly from preload bootstrap vars
  * (--openbitfun-color-*) before React mounts, eliminating cold-start flicker.
  */
 :root {
-  --flint-canvas: var(--openbitfun-color-surface-canvas, #1e1d1b);
-  --flint-sidebar: var(--openbitfun-color-surface-chrome, #171614);
-  --flint-surface: var(--openbitfun-color-surface-panel, #23221f);
-  --flint-surface-elevated: var(--openbitfun-color-surface-raised, #282724);
-  --flint-text: var(--openbitfun-color-content-primary, #eceae6);
-  --flint-text-muted: var(--openbitfun-color-content-muted, #aba69e);
-  --flint-border: #32302c;
-  --flint-border-strong: #635e57;
-  --flint-accent: var(--openbitfun-color-accent-default, #e89b52);
-  --flint-accent-fg: #1e140a;
-  --flint-msg-surface: var(--openbitfun-color-surface-scene, #1e1d1b);
-  --flint-user-msg-surface: #2f2c29;
-  --flint-code-bg: #171614;
-  --flint-code-border: #32302c;
-  --flint-term-bg: #171614;
-  --flint-term-fg: #eceae6;
-  --flint-selection: #3b3228;
-  --flint-success: #73dc99;
-  --flint-warning: #ebb96a;
-  --flint-danger: #f28c86;
-  --flint-info: #8eb8fa;
+  color-scheme: dark;
+  --flint-canvas: var(--openbitfun-color-surface-canvas, light-dark(#ffffff, #181818));
+  --flint-sidebar: var(--openbitfun-color-surface-chrome, light-dark(#f1f2f6, #141414));
+  --flint-surface: var(--openbitfun-color-surface-panel, light-dark(#f7f8fb, #1d1d1f));
+  --flint-surface-elevated: var(--openbitfun-color-surface-raised, light-dark(#ffffff, #242426));
+  --flint-text: var(--openbitfun-color-content-primary, light-dark(#18181b, #ededed));
+  --flint-text-muted: var(--openbitfun-color-content-muted, light-dark(#525866, #a0a0a7));
+  --flint-border: light-dark(#0f172a12, #ffffff12);
+  --flint-border-strong: light-dark(#0f172a2e, #ffffff2e);
+  --flint-accent: var(--openbitfun-color-accent-default, light-dark(#394ba6, #a3b3eb));
+  --flint-accent-fg: light-dark(#ffffff, #151928);
+  --flint-msg-surface: var(--openbitfun-color-surface-scene, light-dark(#ffffff, #181818));
+  --flint-user-msg-surface: light-dark(#eff1f8, #24252a);
+  --flint-code-bg: light-dark(#f6f7fa, #111111);
+  --flint-code-border: light-dark(#0f172a12, #ffffff12);
+  --flint-term-bg: light-dark(#f8f9fc, #111111);
+  --flint-term-fg: light-dark(#18181b, #ededed);
+  --flint-selection: light-dark(#e4e9f7, #2b2d36);
+  --flint-success: light-dark(#24603f, #8ac9a4);
+  --flint-warning: light-dark(#795011, #dbb682);
+  --flint-danger: light-dark(#a33143, #ec9b9f);
+  --flint-info: light-dark(#26579d, #99bbe8);
 
+  /* Decoration can be translucent; marks that communicate a control's
+     shape/state by themselves and keyboard focus use contrasting ink. */
   --flint-hairline: 1px;
-  --flint-scrim: color-mix(in srgb, var(--flint-canvas) 72%, transparent);
+  --flint-control-mark: var(--flint-text-muted);
+  --flint-focus: var(--flint-accent);
+  --flint-control-edge: rgb(255 255 255 / 10%);
+  --flint-control-hover: rgb(255 255 255 / 18%);
+  --flint-hover-wash: rgb(255 255 255 / 5%);
+  --flint-hover: color-mix(in srgb, var(--flint-text) 5%, var(--flint-surface));
+  --flint-field: var(--flint-surface);
+  --flint-pill: color-mix(in srgb, var(--flint-text) 1%, var(--flint-surface-elevated));
+  --flint-shadow-control: inset 0 1px 0 rgb(255 255 255 / 4%), 0 1px 2px rgb(0 0 0 / 12%);
+  --flint-shadow-popup: 0 2px 5px rgb(0 0 0 / 16%), 0 8px 28px rgb(0 0 0 / 24%);
+  --flint-shadow-modal: 0 4px 12px rgb(0 0 0 / 16%), 0 18px 60px rgb(0 0 0 / 36%);
+  --flint-scrim: rgb(8 9 12 / 54%);
+  --flint-frame-gap: 2px;
+  --flint-frame-radius: 6px;
+  --flint-frame-shadow: none;
+  --flint-chrome-tint: 0%;
+}
+
+:root:where([data-color-scheme="light"], :not([data-color-scheme])[data-openbitfun-appearance-mode="light"]) {
+  color-scheme: light;
+  --flint-control-edge: rgb(15 23 42 / 11%);
+  --flint-control-hover: rgb(15 23 42 / 18%);
+  --flint-hover-wash: rgb(15 23 42 / 4%);
+  --flint-field: color-mix(in srgb, var(--flint-surface) 68%, var(--flint-canvas));
+  --flint-pill: var(--flint-surface-elevated);
+  --flint-shadow-control: 0 1px 2px rgb(15 23 42 / 5%);
+  --flint-shadow-popup: 0 2px 4px rgb(15 23 42 / 4%), 0 8px 24px rgb(15 23 42 / 9%);
+  --flint-shadow-modal: 0 4px 12px rgb(15 23 42 / 6%), 0 18px 64px rgb(15 23 42 / 16%);
+  --flint-scrim: rgb(30 37 54 / 20%);
+  --flint-frame-gap: 7px;
+  --flint-frame-radius: 12px;
+  --flint-frame-shadow: 0 1px 2px rgb(15 23 42 / 4%), 0 4px 16px rgb(15 23 42 / 5%);
+  --flint-chrome-tint: 4%;
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --flint-control-edge: var(--flint-control-mark);
+    --flint-control-hover: var(--flint-focus);
+  }
 }
 
 @media (min-resolution: 2dppx) {
@@ -48,6 +91,17 @@
   --color-text-muted: var(--flint-text-muted);
   --color-border: var(--flint-border);
   --color-border-strong: var(--flint-border-strong);
+  --color-control-edge: var(--flint-control-edge);
+  --color-control-hover: var(--flint-control-hover);
+  --color-control-mark: var(--flint-control-mark);
+  --color-field: var(--flint-field);
+  --color-pill: var(--flint-pill);
+  --color-hover-wash: var(--flint-hover-wash);
+  --shadow-control: var(--flint-shadow-control);
+  --color-hover: var(--flint-hover);
+  --color-focus: var(--flint-focus);
+  --shadow-popup: var(--flint-shadow-popup);
+  --shadow-modal: var(--flint-shadow-modal);
   --color-accent: var(--flint-accent);
   --color-accent-fg: var(--flint-accent-fg);
   --color-msg-surface: var(--flint-msg-surface);
@@ -62,8 +116,48 @@
   --color-danger: var(--flint-danger);
   --color-info: var(--flint-info);
 
+  --text-meta: var(--flint-type-meta);
+  --text-meta--line-height: var(--flint-line-meta);
+  --text-label: var(--flint-type-label);
+  --text-label--line-height: var(--flint-line-meta);
+  --text-control: var(--flint-type-control);
+  --text-control--line-height: var(--flint-line-control);
+  --text-body: var(--flint-type-body);
+  --text-body--line-height: var(--flint-line-body);
+  --text-section: var(--flint-type-section);
+  --text-section--line-height: var(--flint-line-section);
+  --text-title: var(--flint-type-title);
+  --text-title--line-height: var(--flint-line-title);
+  --text-kpi: var(--flint-type-kpi);
+  --text-kpi--line-height: var(--flint-line-kpi);
+
   --font-sans: var(--flint-font-sans);
   --font-mono: var(--flint-font-mono);
+}
+
+/* Tailwind's stock transition-colors includes outline-color. Across the
+   workbench, keyboard focus is an immediate signal, not a hover animation. */
+@layer utilities {
+  .transition-colors {
+    transition-property: color, background-color, border-color, text-decoration-color, fill, stroke;
+  }
+}
+
+@layer components {
+  .flint-focus:focus-visible,
+  .flint-focus-within:has(:focus-visible) {
+    outline: 2px solid var(--flint-focus);
+    outline-offset: 2px;
+  }
+  .flint-focus-inset:focus-visible {
+    outline: 2px solid var(--flint-focus);
+    outline-offset: -2px;
+  }
+  @media (forced-colors: active) {
+    .flint-focus:focus-visible,
+    .flint-focus-within:has(:focus-visible),
+    .flint-focus-inset:focus-visible { outline-color: Highlight; }
+  }
 }
 
 @layer base {
@@ -83,5 +177,68 @@
   ::selection {
     background-color: var(--flint-selection);
     color: var(--flint-text);
+  }
+}
+
+/* A space owns a tint, never its text ink. Derived properties are computed
+   again on each .flint-space boundary: a nested assistant can override the
+   colour without mutating :root, the skin projector, or a sibling space. */
+:root, .flint-space {
+  --flint-space-wash: color-mix(in srgb, var(--flint-space-accent, var(--flint-accent)) 6%, var(--flint-canvas));
+  --flint-space-chrome: color-mix(in srgb, var(--flint-space-accent, var(--flint-accent)) var(--flint-chrome-tint), var(--flint-sidebar));
+  --flint-space-panel: color-mix(in srgb, var(--flint-space-accent, var(--flint-accent)) 5%, var(--flint-surface));
+  --flint-space-gradient: linear-gradient(126deg, var(--flint-space-wash), var(--flint-canvas) 56%);
+  --flint-space-sidebar-gradient: linear-gradient(160deg, var(--flint-space-chrome), var(--flint-sidebar) 70%);
+  --flint-space-highlight: linear-gradient(135deg, var(--flint-space-panel), var(--flint-surface) 75%);
+  --flint-space-halo: 0 4px 16px color-mix(in srgb, var(--flint-space-accent, var(--flint-accent)) 16%, transparent);
+  --flint-space-glass: var(--flint-surface-elevated);
+  --flint-space-backdrop: none;
+  --flint-match-ground: color-mix(in srgb, var(--flint-accent) 10%, var(--flint-selection));
+  --flint-match-ink: var(--flint-text);
+}
+
+@supports (backdrop-filter: blur(1px)) {
+  :root, .flint-space {
+    --flint-space-glass: color-mix(in srgb, var(--flint-surface-elevated) 96%, transparent);
+    --flint-space-backdrop: blur(8px);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  :root, .flint-space {
+    --flint-space-gradient: none;
+    --flint-space-sidebar-gradient: none;
+    --flint-space-highlight: none;
+    --flint-space-glass: var(--flint-surface-elevated);
+    --flint-space-backdrop: none;
+    --flint-space-halo: none;
+  }
+}
+
+/* Scope materials to explicit consumers. A canvas has no layer of blur.
+   Glass is reserved for small foregrounds (e.g. a tooltip or command bar). */
+@layer components {
+  .flint-space { text-autospace: no-autospace; }
+  .flint-space-canvas { background-color: var(--flint-canvas); background-image: var(--flint-space-gradient); }
+  .flint-space-rail { background-color: var(--flint-sidebar); background-image: var(--flint-space-sidebar-gradient); }
+  .flint-space-glass { background-color: var(--flint-space-glass); backdrop-filter: var(--flint-space-backdrop); }
+  .flint-scene-page {
+    width: 100%;
+    max-width: var(--flint-page-max);
+    margin-inline: auto;
+    padding: var(--flint-gap-4);
+    display: flex;
+    flex-direction: column;
+    gap: var(--flint-gap-4);
+  }
+  @media (min-width: 48rem) { .flint-scene-page { padding: var(--flint-gap-6); } }
+  .flint-scene-kicker {
+    display: flex;
+    align-items: center;
+    gap: var(--flint-gap-2);
+    margin-block-end: var(--flint-gap-1);
+    font: 500 var(--flint-type-meta) / var(--flint-line-meta) var(--flint-font-mono);
+    letter-spacing: .08em;
+    color: var(--flint-text-muted);
   }
 }

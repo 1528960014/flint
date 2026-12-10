@@ -1,16 +1,23 @@
 import type { ComponentType } from 'react';
 
-export type SceneId =
-  | 'chat'
-  | 'settings'
-  | 'search'
-  | 'editor'
-  | 'git'
-  | 'terminal'
-  | 'super-agent'
-  | 'sparks';
+import type { WorkspaceKind } from '@/daemon-sdk/types/workspace';
+import type { ContentRef } from './layout';
+import type { PrimarySceneId } from './primaryScenes';
+
+export type SceneId = PrimarySceneId | 'settings' | 'search';
+
+export interface PrimarySceneProps {
+  sessionId: string | null;
+  workspaceId?: string | null;
+  workspacePath?: string | null;
+  workspaceKind?: WorkspaceKind;
+  onOpenPreview?: (ref: ContentRef) => void;
+  isActive?: boolean;
+}
 
 export type SettingsTabId =
+  | keyof typeof import('./extraSettings').legacySettings
+  | (typeof import('./extraSettings').surfaceSettings)[number][0]
   | 'general'
   | 'appearance'
   | 'models'
@@ -38,7 +45,7 @@ export interface SceneModuleEntry<Props = Record<string, unknown>> {
 
 export interface AppShellSnapshot {
   activeSpaceId: string | null;
-  activeScene: SceneId;
+  activeScene: PrimarySceneId;
   sidebarOpen: boolean;
   sidebarWidth: number;
   settingsOpen: boolean;

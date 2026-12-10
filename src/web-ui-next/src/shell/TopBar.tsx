@@ -1,45 +1,71 @@
 import {
+  Copy,
+  Minimize,
+  Minus,
   PanelLeft,
   PanelLeftClose,
   PanelRight,
   Search,
   Settings,
+  Square,
+  X,
 } from 'lucide-react';
-import type { ReactNode } from 'react';
+import type { ReactNode, Ref } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import type { SceneId } from '@/domains/contracts/navigation';
+import { PRIMARY_SCENES } from '@/domains/contracts/primaryScenes';
 import { useAppShellStore } from '@/domains/stores/appShellStore';
 import { useSessionCatalogStore } from '@/domains/stores/sessionCatalogStore';
 import { useWorkbenchLayoutStore } from '@/domains/stores/workbenchLayoutStore';
 import { selectActiveWorkspace, useWorkspaceStore } from '@/domains/stores/workspaceStore';
-import { Button, Tooltip } from '@/ui';
-
-const SCENE_LABELS: Readonly<Record<SceneId, string>> = {
-  chat: '对话',
-  editor: '编辑器',
-  git: 'Git',
-  terminal: '终端',
-  'super-agent': 'Super Agent',
-  sparks: 'Sparks',
-  settings: '设置',
-  search: '全局搜索',
-};
+import { Badge, Kbd, Separator, Button, cn, Dialog, DialogContent, DialogDescription, DialogTitle, Tooltip } from '@/ui';
+import { useWindowLifecycle } from './useWindowLifecycle';
 
 export interface TopBarProps {
   rightSlot?: ReactNode;
+  sidebarExpanded?: boolean;
+  sidebarPeeking?: boolean;
+  sidebarToggleRef?: Ref<HTMLButtonElement>;
+  onToggleSidebar?: () => void;
+  onRevealPreview?: () => void;
 }
 
-export function TopBar({ rightSlot }: TopBarProps) {
-  const { sidebarOpen, activeScene, toggleSidebar, setSearchOpen, openSettings } =
-    useAppShellStore(
-      useShallow(s => ({
-        sidebarOpen: s.sidebarOpen,
-        activeScene: s.activeScene,
-        toggleSidebar: s.toggleSidebar,
-        setSearchOpen: s.setSearchOpen,
-        openSettings: s.openSettings,
-      })),
-    );
+function CaptionButton({ label, onClick, children, close }: {
+  label: string;
+  onClick: () => void;
+  children: ReactNode;
+  close?: boolean;
+}) {
+  return (
+    <Button
+      variant="ghost"
+      size="icon"
+      aria-label={label}
+      title={label}
+      onClick={onClick}
+      className={cn('h-full w-11 rounded-none', close && 'hover:bg-danger/5 hover:text-danger')}
+    >
+      {children}
+    </Button>
+  );
+}
+
+export function TopBar({ rightSlot, sidebarExpanded, sidebarPeeking, sidebarToggleRef, onToggleSidebar, onRevealPreview }: TopBarProps) {
+  const { platform, control, chooseCloseAction } = useWindowLifecycle();
+  const showCaptionButtons = platform === 'win32' || platform === 'linux';
+  const {
+    sidebarOpen, activeScene, windowMaximized, windowFullscreen,
+    toggleSidebar, setSearchOpen, openSettings,
+  } = useAppShellStore(
+    useShallow(s => ({
+      sidebarOpen: s.sidebarOpen,
+      windowMaximized: s.windowMaximized,
+      windowFullscreen: s.windowFullscreen,
+      activeScene: s.activeScene,
+      toggleSidebar: s.toggleSidebar,
+      setSearchOpen: s.setSearchOpen,
+      openSettings: s.openSettings,
+    })),
+  );
 
   const activeWorkspace = useWorkspaceStore(selectActiveWorkspace);
   const { activeSessionId, sessionsById } = useSessionCatalogStore(
@@ -55,20 +81,32 @@ export function TopBar({ rightSlot }: TopBarProps) {
     })),
   );
 
+  const expanded = sidebarExpanded ?? sidebarOpen;
   const activeSession = activeSessionId ? sessionsById[activeSessionId] : undefined;
 
   return (
-    <header className="flex h-11 shrink-0 items-center justify-between gap-3 border-b-[length:var(--flint-hairline)] border-border bg-sidebar px-3 select-none">
+    <header
+      className={cn(
+        'flex h-11 shrink-0 items-center justify-between gap-3 border-b-[length:var(--flint-hairline)] border-border bg-sidebar px-3 select-none',
+        platform && '[-webkit-app-region:drag]',
+        // Electron hiddenInset draws the real traffic lights at (14, 14).
+        platform === 'darwin' && !windowFullscreen && 'pl-20',
+        showCaptionButtons && 'pr-0',
+      )}
+    >
       <div className="flex min-w-0 items-center gap-2">
-        <Tooltip content={sidebarOpen ? '折叠侧栏 (Ctrl+B)' : '展开侧栏 (Ctrl+B)'} side="bottom">
+        <Tooltip content={sidebarPeeking ? '固定侧栏 (Ctrl+B)' : expanded ? '折叠侧栏 (Ctrl+B)' : '展开侧栏 (Ctrl+B)'} side="bottom">
           <Button
             variant="ghost"
             size="icon"
-            aria-label={sidebarOpen ? '折叠侧栏' : '展开侧栏'}
-            onClick={toggleSidebar}
-            className="h-7 w-7"
+            ref={sidebarToggleRef}
+            aria-label={sidebarPeeking ? '固定侧栏' : expanded ? '折叠侧栏' : '展开侧栏'}
+            aria-controls="flint-sidebar"
+            aria-expanded={expanded || !!sidebarPeeking}
+            onClick={onToggleSidebar ?? toggleSidebar}
+            className="size-8 shrink-0 rounded-md border-0 [-webkit-app-region:no-drag]"
           >
-            {sidebarOpen ? (
+            {expanded ? (
               <PanelLeftClose className="h-4 w-4" />
             ) : (
               <PanelLeft className="h-4 w-4" />
@@ -82,41 +120,40 @@ export function TopBar({ rightSlot }: TopBarProps) {
           </span>
           {activeScene === 'chat' && activeSession ? (
             <>
-              <span className="text-text-muted">/</span>
+              <Separator orientation="vertical" className="h-3.5" />
               <span className="truncate text-text-muted">{activeSession.title || '未命名会话'}</span>
             </>
           ) : (
-            <span
+            <Badge
               data-topbar-scene={activeScene}
-              className="rounded bg-surface px-1.5 py-0.5 text-[11px] font-medium text-text-muted"
+              className="shrink-0"
             >
-              {SCENE_LABELS[activeScene] ?? activeScene}
-            </span>
+              {PRIMARY_SCENES.find(scene => scene.id === activeScene)?.label}
+            </Badge>
           )}
         </div>
       </div>
 
-      <div className="flex shrink-0 items-center gap-1.5">
-        <button
-          type="button"
-          aria-label="打开全局搜索"
+      <div className="flex h-full shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]">
+        <Button size="sm" variant="ghost"
+          aria-keyshortcuts="Control+k Meta+k"
+          data-shell-entry="search" aria-label="打开全局搜索"
           onClick={() => setSearchOpen(true)}
-          className="inline-flex h-7 items-center gap-2 rounded-lg border border-border bg-surface px-2.5 text-xs text-text-muted transition-colors hover:border-border-strong hover:text-text cursor-pointer"
+          className="gap-2 border-0"
         >
           <Search className="h-3.5 w-3.5" />
           <span className="hidden sm:inline">快速搜索…</span>
-          <kbd className="rounded border border-border bg-canvas px-1 font-mono text-[10px]">
-            Ctrl+K
-          </kbd>
-        </button>
+          <Kbd>{platform === 'darwin' ? '⌘ K' : 'Ctrl+K'}</Kbd>
+        </Button>
 
         {secondaryVisible ? (
-          <Tooltip content="关闭右侧预览槽位 (Ctrl+\)" side="bottom">
+          <Tooltip content={onRevealPreview ? '查看只读预览' : '关闭右侧预览槽位'} side="bottom">
             <Button
-              variant="secondary"
+              variant="ghost"
               size="icon"
-              aria-label="关闭右侧预览槽位"
-              onClick={closeSecondaryPane}
+              data-preview-toggle
+              aria-label={onRevealPreview ? '查看只读预览' : '关闭右侧预览槽位'}
+              onClick={onRevealPreview ?? closeSecondaryPane}
               className="h-7 w-7"
             >
               <PanelRight className="h-3.5 w-3.5 text-accent" />
@@ -130,14 +167,51 @@ export function TopBar({ rightSlot }: TopBarProps) {
           <Button
             variant="ghost"
             size="icon"
-            aria-label="打开设置"
+            data-shell-entry="settings" aria-label="打开设置"
             onClick={() => openSettings()}
             className="h-7 w-7"
           >
             <Settings className="h-4 w-4" />
           </Button>
         </Tooltip>
+
+        {showCaptionButtons && (
+          <div role="group" aria-label="窗口控件" className="ml-1 flex h-full items-center">
+            <CaptionButton label="最小化窗口" onClick={() => void control('minimize')}>
+              <Minus size={14} />
+            </CaptionButton>
+            {windowFullscreen ? (
+              <CaptionButton label="退出全屏" onClick={() => void control('exitFullscreen')}>
+                <Minimize size={14} />
+              </CaptionButton>
+            ) : (
+              <CaptionButton
+                label={windowMaximized ? '还原窗口' : '最大化窗口'}
+                onClick={() => void control('toggleMaximize')}
+              >
+                {windowMaximized ? <Copy size={14} /> : <Square size={14} />}
+              </CaptionButton>
+            )}
+            <CaptionButton label="关闭窗口" close onClick={() => void control('close')}>
+              <X size={16} />
+            </CaptionButton>
+          </div>
+        )}
       </div>
+
+      {chooseCloseAction && (
+        <Dialog open onOpenChange={open => { if (!open) chooseCloseAction(null); }}>
+          <DialogContent className="max-w-md p-5">
+            <DialogTitle>关闭 Flint 窗口</DialogTitle>
+            <DialogDescription className="mt-2">要将 Flint 最小化到托盘，还是退出应用？</DialogDescription>
+            <div className="mt-4 flex justify-end gap-2">
+              <Button size="sm" onClick={() => chooseCloseAction(null)}>取消</Button>
+              <Button size="sm" onClick={() => chooseCloseAction('hide')}>最小化到托盘</Button>
+              <Button size="sm" variant="danger" onClick={() => chooseCloseAction('quit')}>退出应用</Button>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
     </header>
   );
 }

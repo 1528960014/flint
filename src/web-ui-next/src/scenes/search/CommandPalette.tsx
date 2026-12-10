@@ -1,5 +1,5 @@
 import {
-  Command,
+  Command as CommandIcon,
   Compass,
   FolderKanban,
   MessageSquare,
@@ -7,22 +7,29 @@ import {
   Search,
   Settings,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppShellStore } from '@/domains/stores/appShellStore';
+import { createWorkspaceChat } from '@/domains/createWorkspaceChat';
+import { isListedSession } from '@/domains/sessionVisibility';
+import { useChatInteractionStore } from '@/domains/stores/chatInteractionStore';
+import { sessionInSearchScope } from '@/domains/sessionContentSearch';
 import { useSessionCatalogStore } from '@/domains/stores/sessionCatalogStore';
 import { useSettingsConfigStore } from '@/domains/stores/settingsConfigStore';
 import { useWorkbenchLayoutStore } from '@/domains/stores/workbenchLayoutStore';
 import { useWorkspaceStore } from '@/domains/stores/workspaceStore';
-import { FLINT_OBSIDIAN_ID, FLINT_PAPER_ID } from '@/tokens';
-import { Dialog, DialogContent, DialogDescription, DialogTitle, ScrollArea } from '@/ui';
+import { FLINT_OBSIDIAN_ID, FLINT_PAPER_ID, spaceThemeStyle } from '@/tokens';
+import { Button, EmptyState, ErrorCard, Skeleton, Dialog, DialogContent, DialogDescription, DialogTitle, Command, CommandEmpty, CommandInput, CommandItem, CommandList, Kbd, Separator } from '@/ui';
 import {
   buildPaletteCatalog,
   CATEGORY_LABELS,
+  contentHitItems,
   filterPaletteItems,
   type PaletteCommandItem,
   type PaletteItemCategory,
 } from './commandCatalog';
+import { literalMatch, MatchText } from './MatchText';
+import { useSessionContentSearch } from './useSessionContentSearch';
 
 const CATEGORY_ORDER: readonly PaletteItemCategory[] = [
   'session',
@@ -30,10 +37,13 @@ const CATEGORY_ORDER: readonly PaletteItemCategory[] = [
   'scene',
   'command',
   'settings',
+  'content',
 ];
 
 function renderCategoryIcon(category: PaletteItemCategory): ReactNode {
   switch (category) {
+    case 'content':
+      return <Search className="h-3.5 w-3.5 text-accent" />;
     case 'session':
       return <MessageSquare className="h-3.5 w-3.5 text-text-muted" />;
     case 'workspace':
@@ -43,20 +53,38 @@ function renderCategoryIcon(category: PaletteItemCategory): ReactNode {
     case 'settings':
       return <Settings className="h-3.5 w-3.5 text-text-muted" />;
     case 'command':
-      return <Command className="h-3.5 w-3.5 text-accent" />;
+      return <CommandIcon className="h-3.5 w-3.5 text-accent" />;
   }
 }
+
+const asEntry = (item: PaletteCommandItem) => ({ ...item, label:item.title });
+const ResultRow = memo(function ResultRow({ item, pattern }: {
+  item: ReturnType<typeof asEntry>; pattern: RegExp | null;
+}) {
+  return <CommandItem entry={item} data-command-id={item.id}
+    className="relative gap-3 py-2 ps-3 data-[highlighted]:before:absolute data-[highlighted]:before:inset-y-2 data-[highlighted]:before:start-0 data-[highlighted]:before:w-0.5 data-[highlighted]:before:rounded-full data-[highlighted]:before:bg-focus">
+    {renderCategoryIcon(item.category)}
+    <div className="min-w-0 flex-1">
+      <div className="flex items-center gap-1.5 font-medium"><span className="min-w-0 break-words">{pattern ? <MatchText text={item.title} pattern={pattern} /> : item.title}</span>
+        {item.pinned && <Pin aria-hidden size={12} className="shrink-0 text-accent" />}</div>
+      {item.subtitle && <div className="line-clamp-2 break-words text-label text-text-muted" title={item.subtitle}>{pattern ? <MatchText text={item.subtitle} pattern={pattern} /> : item.subtitle}</div>}
+    </div>
+    {item.shortcut && <Kbd>{item.shortcut}</Kbd>}
+  </CommandItem>;
+});
 
 export interface CommandPaletteProps {
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  onToggleSidebar?: () => void;
   onCreateSession?: () => Promise<void> | void;
 }
 
 export function CommandPalette({
   open: controlledOpen,
   onOpenChange,
-  onCreateSession,
+  onCreateSession = createWorkspaceChat,
+  onToggleSidebar,
 }: CommandPaletteProps) {
   const { searchOpen, setActiveScene, setSearchOpen, openSettings, toggleSidebar } = useAppShellStore(
     useShallow(s => ({
@@ -68,7 +96,7 @@ export function CommandPalette({
     })),
   );
 
-  const { sessionsById, pinnedIds, unpinnedIds, activeSessionId, selectSession, createSession } =
+  const { sessionsById, pinnedIds, unpinnedIds, activeSessionId, selectSession } =
     useSessionCatalogStore(
       useShallow(s => ({
         sessionsById: s.sessionsById,
@@ -76,7 +104,6 @@ export function CommandPalette({
         unpinnedIds: s.unpinnedIds,
         activeSessionId: s.activeSessionId,
         selectSession: s.selectSession,
-        createSession: s.createSession,
       })),
     );
 
@@ -95,25 +122,34 @@ export function CommandPalette({
     })),
   );
 
-  const { resolvedMode, selectSkin, setAppearancePreference } = useSettingsConfigStore(
+  const { resolvedMode, selectSkin, customSkins } = useSettingsConfigStore(
     useShallow(s => ({
       resolvedMode: s.resolvedMode,
       selectSkin: s.selectSkin,
-      setAppearancePreference: s.setAppearancePreference,
+      customSkins: s.customSkinsById,
     })),
   );
 
   const isOpen = controlledOpen ?? searchOpen;
   const [query, setQuery] = useState('');
-  const [selectedIndex, setSelectedIndex] = useState(0);
+  const pattern = useMemo(() => literalMatch(query), [query]);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
+  const workspacePath = activeWorkspaceId ? workspacesById[activeWorkspaceId]?.rootPath : undefined;
+  const scope = useMemo(() => activeWorkspaceId?.trim() && workspacePath?.trim()
+    ? { workspaceId: activeWorkspaceId, workspacePath } : null, [activeWorkspaceId, workspacePath]);
+  const content = useSessionContentSearch(isOpen ? query.trim() : '', scope);
+
+  const drafts = useChatInteractionStore(s => s.draftsBySession);
+  const activity = useSessionCatalogStore(s => s.activityBySessionId);
   const orderedSessions = useMemo(() => {
     const ids = [...pinnedIds, ...unpinnedIds];
     return ids
       .map(id => sessionsById[id])
-      .filter((item): item is NonNullable<typeof item> => Boolean(item));
-  }, [pinnedIds, unpinnedIds, sessionsById]);
+      .filter((item): item is NonNullable<typeof item> => !!item && isListedSession(item, activeSessionId, drafts[item.sessionId], activity[item.sessionId]?.state) && (scope
+        ? sessionInSearchScope(item, scope, workspacesById)
+        : !activeWorkspaceId && !item.workspaceId && !item.workspacePath));
+  }, [pinnedIds, unpinnedIds, sessionsById, activeWorkspaceId, scope, workspacesById, activeSessionId, drafts, activity]);
 
   const workspaces = useMemo(() => Object.values(workspacesById), [workspacesById]);
 
@@ -125,57 +161,38 @@ export function CommandPalette({
         activeSessionId,
         activeWorkspaceId,
         secondaryVisible,
-        resolvedMode,
-      }),
-    [orderedSessions, workspaces, activeSessionId, activeWorkspaceId, secondaryVisible, resolvedMode],
+        resolvedMode, customSkins,
+      }).map(asEntry),
+    [orderedSessions, workspaces, activeSessionId, activeWorkspaceId, secondaryVisible, resolvedMode, customSkins],
   );
 
-  const filteredItems = useMemo(() => filterPaletteItems(allItems, query), [allItems, query]);
+  const filteredItems = useMemo(() => [
+    ...filterPaletteItems(allItems, query),
+    ...contentHitItems(content.hits).map(asEntry),
+  ], [allItems, query, content.hits]);
 
-  const groupedSections = useMemo(() => {
-    const groups: Array<{
-      category: PaletteItemCategory;
-      label: string;
-      entries: Array<{ item: PaletteCommandItem; flatIndex: number }>;
-    }> = [];
-    let flatIndex = 0;
-
-    for (const category of CATEGORY_ORDER) {
-      const matched = filteredItems.filter(item => item.category === category);
-      if (matched.length === 0) continue;
-      groups.push({
-        category,
-        label: CATEGORY_LABELS[category],
-        entries: matched.map(item => ({ item, flatIndex: flatIndex++ })),
-      });
-    }
-    return groups;
-  }, [filteredItems]);
-
-  const flatVisibleItems = useMemo(
-    () => groupedSections.flatMap(section => section.entries.map(entry => entry.item)),
-    [groupedSections],
-  );
-
-  const clampedIndex =
-    flatVisibleItems.length === 0 ? 0 : Math.min(selectedIndex, flatVisibleItems.length - 1);
-
-  useEffect(() => {
-    if (!isOpen) return;
-    setQuery('');
-    setSelectedIndex(0);
-    const frame = requestAnimationFrame(() => {
-      inputRef.current?.focus();
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [isOpen]);
+  // Keep the catalog's scored order within each group; remote snippet hits
+  // have already matched even when the query isn't in their display label.
+  const sections = useMemo(() => CATEGORY_ORDER.map(category => ({
+    category, entries: filteredItems.filter(item => item.category === category),
+  })).filter(section => section.entries.length > 0), [filteredItems]);
+  const entries = useMemo(() => sections.flatMap(section => section.entries), [sections]);
+  useEffect(() => { if (!isOpen) setQuery(''); }, [isOpen]);
 
   const closePalette = () => {
+    content.cancel();
     setSearchOpen(false);
     onOpenChange?.(false);
   };
 
   const executeItem = async (item: PaletteCommandItem) => {
+    if (item.action.kind === 'open-content-hit') {
+      if (await content.openHit(item.action.sessionId,item.action.turnId,item.action.turnIndex)) {
+        closePalette();
+        setActiveScene('chat');
+      }
+      return;
+    }
     closePalette();
     switch (item.action.kind) {
       case 'select-session':
@@ -183,7 +200,7 @@ export function CommandPalette({
         setActiveScene('chat');
         return;
       case 'switch-workspace':
-        await switchWorkspace(item.action.workspaceId).catch(() => undefined);
+        await switchWorkspace(item.action.workspaceId);
         return;
       case 'switch-scene':
         setActiveScene(item.action.scene);
@@ -192,20 +209,17 @@ export function CommandPalette({
         openSettings(item.action.tab);
         return;
       case 'new-session':
-        if (onCreateSession) {
-          await onCreateSession();
-        } else {
-          const activeWs = activeWorkspaceId ? workspacesById[activeWorkspaceId] : undefined;
-          await createSession({ workspacePath: activeWs?.rootPath }).catch(() => undefined);
-        }
+        await onCreateSession();
         return;
       case 'toggle-sidebar':
-        toggleSidebar();
+        (onToggleSidebar ?? toggleSidebar)();
+        return;
+      case 'select-skin':
+        await selectSkin(item.action.skinId);
         return;
       case 'toggle-skin-mode': {
         const nextMode = resolvedMode === 'dark' ? 'light' : 'dark';
         const nextSkin = nextMode === 'light' ? FLINT_PAPER_ID : FLINT_OBSIDIAN_ID;
-        await setAppearancePreference(nextMode);
         await selectSkin(nextSkin);
         return;
       }
@@ -215,127 +229,64 @@ export function CommandPalette({
     }
   };
 
-  const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.nativeEvent.isComposing) return;
-    if (flatVisibleItems.length === 0) return;
-
-    if (event.key === 'ArrowDown') {
-      event.preventDefault();
-      setSelectedIndex(prev => (prev + 1) % flatVisibleItems.length);
-    } else if (event.key === 'ArrowUp') {
-      event.preventDefault();
-      setSelectedIndex(prev => (prev - 1 + flatVisibleItems.length) % flatVisibleItems.length);
-    } else if (event.key === 'Home') {
-      event.preventDefault();
-      setSelectedIndex(0);
-    } else if (event.key === 'End') {
-      event.preventDefault();
-      setSelectedIndex(flatVisibleItems.length - 1);
-    } else if (event.key === 'Enter') {
-      event.preventDefault();
-      const target = flatVisibleItems[clampedIndex];
-      if (target) {
-        void executeItem(target);
-      }
-    }
+  const run = (item: PaletteCommandItem) => {
+    void executeItem(item).catch(error => {
+      if (error instanceof Error && error.name === 'AbortError') return;
+      useAppShellStore.getState().pushToast({
+        tone: 'danger', title: '命令未执行', description: error instanceof Error ? error.message : String(error),
+      });
+    });
   };
 
   return (
     <Dialog
       open={isOpen}
       onOpenChange={nextOpen => {
+        if (!nextOpen) content.cancel();
         setSearchOpen(nextOpen);
         onOpenChange?.(nextOpen);
       }}
     >
-      <DialogContent className="flex max-h-[540px] w-[min(640px,calc(100vw-32px))] max-w-none flex-col overflow-hidden p-0">
+      <DialogContent data-scene="search" initialFocus={inputRef}
+        style={spaceThemeStyle(activeWorkspaceId, activeWorkspaceId && workspacesById[activeWorkspaceId]?.metadata?.spaceColor)}
+        className="flint-space flint-space-glass flex max-h-[min(34rem,calc(100dvh-2rem))] w-[min(40rem,calc(100vw-2rem))] max-w-none flex-col overflow-hidden rounded-[var(--flint-radius-modal)] bg-[var(--flint-space-glass)] p-0">
         <DialogTitle className="sr-only">全局命令面板</DialogTitle>
         <DialogDescription className="sr-only">
-          搜索会话、切换工作区、直达设置页或执行快捷命令
+          搜索当前工作区的会话及内容、切换工作区、直达设置页或执行快捷命令
         </DialogDescription>
 
-        <div className="flex items-center gap-2.5 border-b-[length:var(--flint-hairline)] border-border px-3.5 py-2.5">
-          <Search className="h-4 w-4 shrink-0 text-text-muted" />
-          <input
-            ref={inputRef}
-            type="text"
-            aria-label="搜索会话、工作区或命令"
-            value={query}
-            onChange={e => {
-              setQuery(e.target.value);
-              setSelectedIndex(0);
-            }}
-            onKeyDown={handleKeyDown}
-            placeholder="搜索会话、工作区、设置页或命令…"
-            className="h-7 w-full bg-transparent text-sm text-text placeholder:text-text-muted/70 outline-none"
-          />
-          <kbd className="shrink-0 rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-[10px] text-text-muted">
-            ESC
-          </kbd>
-        </div>
-
-        <ScrollArea className="min-h-0 flex-1" viewportClassName="max-h-[420px] p-2">
-          {groupedSections.length === 0 ? (
-            <div className="py-10 text-center text-xs text-text-muted">
-              未找到匹配「{query}」的会话或命令
-            </div>
-          ) : (
-            <div role="listbox" aria-label="命令结果" className="space-y-3">
-              {groupedSections.map(section => (
-                <div key={section.category} className="space-y-1">
-                  <div className="px-2.5 text-[11px] font-medium text-text-muted">
-                    {section.label}
-                  </div>
-                  {section.entries.map(({ item, flatIndex }) => {
-                    const isSelected = flatIndex === clampedIndex;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        role="option"
-                        aria-selected={isSelected}
-                        onMouseEnter={() => setSelectedIndex(flatIndex)}
-                        onClick={() => {
-                          void executeItem(item);
-                        }}
-                        className={`flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left transition-colors cursor-pointer ${
-                          isSelected
-                            ? 'bg-selection text-text'
-                            : 'text-text hover:bg-surface'
-                        }`}
-                      >
-                        <div className="flex min-w-0 items-center gap-2.5">
-                          <span className="shrink-0">{renderCategoryIcon(item.category)}</span>
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5 truncate text-sm font-medium">
-                              <span className="truncate">{item.title}</span>
-                              {item.pinned ? (
-                                <Pin className="h-3 w-3 shrink-0 text-accent" />
-                              ) : null}
-                            </div>
-                            {item.subtitle ? (
-                              <div className="truncate text-xs text-text-muted">{item.subtitle}</div>
-                            ) : null}
-                          </div>
-                        </div>
-                        {item.shortcut ? (
-                          <kbd className="shrink-0 rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-[10px] text-text-muted">
-                            {item.shortcut}
-                          </kbd>
-                        ) : null}
-                      </button>
-                    );
-                  })}
-                </div>
-              ))}
-            </div>
-          )}
-        </ScrollArea>
-
-        <div className="flex items-center justify-between border-t-[length:var(--flint-hairline)] border-border bg-surface/60 px-3.5 py-1.5 text-[11px] text-text-muted">
-          <span>↑↓ 选择 · Enter 执行</span>
-          <span>共 {flatVisibleItems.length} 项</span>
-        </div>
+        <Command prefiltered items={entries} query={query} onQueryChange={setQuery}
+          onExecute={id => { const item = entries.find(entry => entry.id === id); if (item) run(item); }}
+          className="flex min-h-0 flex-col gap-0 bg-transparent p-0">
+          <div className="flex shrink-0 items-center gap-3 px-4 py-3">
+            <Search aria-hidden size={16} className="shrink-0 text-text-muted" />
+            <CommandInput ref={inputRef} aria-label="搜索会话、工作区或命令"
+              placeholder="搜索会话内容、工作区、设置页或命令…" className="min-w-0 border-0 bg-transparent px-1" />
+            <Kbd>Esc</Kbd>
+          </div>
+          <Separator />
+          {content.pending && <div role="status" aria-busy="true" className="flex items-center gap-3 px-4 py-2 text-label text-text-muted">
+            正在搜索会话内容…<Skeleton className="h-2 w-16" />
+          </div>}
+          {content.error && <ErrorCard title="会话内容暂不可用" detail={content.error} className="mx-2"
+            action={<Button size="sm" onClick={() => { inputRef.current?.focus(); content.retry(); }}>重新搜索</Button>} />}
+          {content.truncated && <p role="status" className="px-4 py-2 text-xs text-text-muted">仅显示部分内容命中，请缩小搜索范围。</p>}
+          {!content.pending && !content.error && <CommandEmpty className="max-h-48 overflow-auto">
+            <EmptyState kind="no-match" title={`未找到匹配「${query}」的会话或命令`} description="试试会话名、工作区名或设置项。" />
+          </CommandEmpty>}
+          <CommandList aria-label="搜索结果" className="min-h-0 max-h-96 space-y-2 overflow-auto overscroll-contain scroll-py-2 px-2">
+            {sections.map(({ category, entries: group }) => <div key={category} role="group" aria-label={CATEGORY_LABELS[category]}>
+              <div aria-hidden className="px-2.5 pt-3 pb-1 text-xs font-medium text-text-muted">{CATEGORY_LABELS[category]}</div>
+              {group.map(item => <ResultRow key={item.id} item={item}
+                pattern={pattern && (pattern.test(item.title) || pattern.test(item.subtitle ?? '')) ? pattern : null} />)}
+            </div>)}
+          </CommandList>
+          <Separator />
+          <footer className="flex shrink-0 items-center justify-between gap-2 bg-surface px-4 py-2 text-xs text-text-muted">
+            <span className="flex items-center gap-1.5"><Kbd>↑↓</Kbd> 选择 <Kbd>Enter</Kbd> 执行</span>
+            <span className="tabular-nums">共{entries.length}项</span>
+          </footer>
+        </Command>
       </DialogContent>
     </Dialog>
   );

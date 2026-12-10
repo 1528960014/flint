@@ -1,17 +1,21 @@
-import type { SessionMetadata } from '@/daemon-sdk/types/session';
+import type { SessionMetadata, SessionSearchHit } from '@/daemon-sdk/types/session';
+import { BUILTIN_SKINS, compactUiLabel } from '@/tokens';
 import type { WorkspaceInfo } from '@/daemon-sdk/types/workspace';
-import type { SceneId, SettingsTabId } from '@/domains/contracts/navigation';
+import { PRIMARY_SCENES, type PrimarySceneId } from '@/domains/contracts/primaryScenes';
+import type { SettingsTabId } from '@/domains/contracts/navigation';
 
-export type PaletteItemCategory = 'session' | 'workspace' | 'scene' | 'settings' | 'command';
+export type PaletteItemCategory = 'content' | 'session' | 'workspace' | 'scene' | 'settings' | 'command';
 
 export type PaletteAction =
   | { kind: 'select-session'; sessionId: string }
+  | { kind: 'open-content-hit'; sessionId: string; turnId?:string; turnIndex?:number }
   | { kind: 'switch-workspace'; workspaceId: string }
-  | { kind: 'switch-scene'; scene: SceneId }
+  | { kind: 'switch-scene'; scene: PrimarySceneId }
   | { kind: 'open-settings'; tab: SettingsTabId }
   | { kind: 'new-session' }
   | { kind: 'toggle-sidebar' }
   | { kind: 'toggle-skin-mode' }
+  | { kind: 'select-skin'; skinId: string }
   | { kind: 'close-preview' };
 
 export interface PaletteCommandItem {
@@ -32,51 +36,10 @@ export interface BuildPaletteCatalogInput {
   activeWorkspaceId: string | null;
   secondaryVisible: boolean;
   resolvedMode: 'light' | 'dark';
+  customSkins?: Readonly<Record<string, { name: string }>>;
 }
 
-const SCENE_DESTINATIONS: ReadonlyArray<{
-  scene: SceneId;
-  title: string;
-  subtitle: string;
-  keywords: string[];
-}> = [
-  {
-    scene: 'chat',
-    title: '场景 · 对话 (Chat)',
-    subtitle: '返回 AI 对话工作区',
-    keywords: ['scene', 'chat', '对话', '聊天'],
-  },
-  {
-    scene: 'editor',
-    title: '场景 · 代码编辑器 (Monaco)',
-    subtitle: '浏览工作区文件树、编辑代码与对比 Diff',
-    keywords: ['scene', 'editor', 'monaco', 'code', 'file', '编辑器', '代码', '文件'],
-  },
-  {
-    scene: 'git',
-    title: '场景 · Git 与 Worktree',
-    subtitle: '暂存变更、提交代码、切换分支与管理 Worktree',
-    keywords: ['scene', 'git', 'worktree', 'branch', 'commit', 'diff', '分支', '暂存'],
-  },
-  {
-    scene: 'terminal',
-    title: '场景 · 交互式终端 (xterm)',
-    subtitle: '多标签 PTY 终端与 WebGL/DOM 自适应渲染',
-    keywords: ['scene', 'terminal', 'shell', 'pty', 'xterm', '终端', '命令行'],
-  },
-  {
-    scene: 'super-agent',
-    title: '场景 · Super Agent 工作台',
-    subtitle: '任务编排 DAG、待审批队列与主动巡检告警',
-    keywords: ['scene', 'super-agent', 'orchestration', 'chief', 'approval', 'dag', '编排', '审批'],
-  },
-  {
-    scene: 'sparks',
-    title: '场景 · Sparks 与扩展能力',
-    subtitle: 'Spark 迷你应用、Skills 与 MCP/助手管理',
-    keywords: ['scene', 'sparks', 'skills', 'mcp', 'miniapp', '技能', '扩展'],
-  },
-];
+import { legacySettings, surfaceSettings } from '@/domains/contracts/extraSettings';
 
 const SETTINGS_DESTINATIONS: ReadonlyArray<{
   tab: SettingsTabId;
@@ -84,23 +47,30 @@ const SETTINGS_DESTINATIONS: ReadonlyArray<{
   subtitle: string;
   keywords: string[];
 }> = [
+  ...surfaceSettings.map(([tab,label,subtitle]) => ({tab,title:'设置 · ' + label,subtitle,keywords:[tab,label,subtitle]})),
   {
     tab: 'appearance',
     title: '设置 · 外观与皮肤',
-    subtitle: '21-Role 皮肤切换、JSON 导入与中文字体锁重',
+    subtitle: '21-Role皮肤切换、JSON导入与中文字体锁重',
     keywords: ['settings', 'appearance', 'skin', 'theme', 'font', '外观', '皮肤', '主题', '字体'],
   },
   {
     tab: 'general',
     title: '设置 · 通用与语言',
-    subtitle: '语言 i18n、Enter 发送偏好与侧栏设置',
+    subtitle: '语言i18n、Enter发送偏好与侧栏设置',
     keywords: ['settings', 'general', 'language', 'i18n', 'locale', '通用', '语言'],
   },
   {
     tab: 'models',
     title: '设置 · 模型与供应商',
-    subtitle: '默认对话模型、供应商 API 与 ACP 账号',
+    subtitle: '默认对话模型、供应商API与ACP账号',
     keywords: ['settings', 'models', 'provider', 'ai', 'acp', '模型', '供应商'],
+  },
+  {
+    tab: 'acp',
+    title: '设置 · 引擎与工具',
+    subtitle: '查看ACP、浏览器和语音引擎',
+    keywords: ['settings', 'acp', 'engine', '引擎', '工具'],
   },
   {
     tab: 'shortcuts',
@@ -111,10 +81,21 @@ const SETTINGS_DESTINATIONS: ReadonlyArray<{
   {
     tab: 'about',
     title: '设置 · 关于与双轨状态',
-    subtitle: '查看 web-ui-next 轨道与运行时信息',
+    subtitle: '查看web-ui-next轨道与运行时信息',
     keywords: ['settings', 'about', 'track', 'version', '关于', '双轨'],
   },
 ];
+
+export function contentHitItems(hits: readonly SessionSearchHit[]): PaletteCommandItem[] {
+  return hits.map((hit, index) => ({
+    id: `content:${hit.sessionId}:${index}`,
+    category: 'content',
+    title: hit.title,
+    subtitle: hit.snippet,
+    keywords: [],
+    action: { kind: 'open-content-hit', sessionId: hit.sessionId, turnId:hit.turnId, turnIndex:hit.turnIndex },
+  }));
+}
 
 export function buildPaletteCatalog(input: BuildPaletteCatalogInput): PaletteCommandItem[] {
   const items: PaletteCommandItem[] = [];
@@ -147,14 +128,14 @@ export function buildPaletteCatalog(input: BuildPaletteCatalogInput): PaletteCom
     });
   }
 
-  for (const dest of SCENE_DESTINATIONS) {
+  for (const dest of PRIMARY_SCENES) {
     items.push({
-      id: `scene:${dest.scene}`,
+      id: `scene:${dest.id}`,
       category: 'scene',
-      title: dest.title,
-      subtitle: dest.subtitle,
-      keywords: dest.keywords,
-      action: { kind: 'switch-scene', scene: dest.scene },
+      title: compactUiLabel(dest.title),
+      subtitle: compactUiLabel(dest.subtitle),
+      keywords: [dest.title, ...dest.keywords],
+      action: { kind: 'switch-scene', scene: dest.id },
     });
   }
 
@@ -162,9 +143,9 @@ export function buildPaletteCatalog(input: BuildPaletteCatalogInput): PaletteCom
     items.push({
       id: `settings:${dest.tab}`,
       category: 'settings',
-      title: dest.title,
-      subtitle: dest.subtitle,
-      keywords: dest.keywords,
+      title: compactUiLabel(dest.title),
+      subtitle: compactUiLabel(dest.subtitle),
+      keywords: [dest.title, ...dest.keywords, ...Object.entries(legacySettings).filter(([, tab]) => tab === dest.tab).map(([id]) => id)],
       shortcut: dest.tab === 'appearance' ? 'Ctrl+,' : undefined,
       action: { kind: 'open-settings', tab: dest.tab },
     });
@@ -193,11 +174,19 @@ export function buildPaletteCatalog(input: BuildPaletteCatalogInput): PaletteCom
       id: 'command:toggle-skin-mode',
       category: 'command',
       title: input.resolvedMode === 'dark' ? '切换至浅色皮肤 (Flint Paper)' : '切换至深色皮肤 (Flint Obsidian)',
-      subtitle: '即时切换内置明暗皮肤并投影 CSS 令牌',
+      subtitle: '即时切换内置明暗皮肤并投影CSS令牌',
       keywords: ['theme', 'skin', 'dark', 'light', 'paper', 'obsidian', '皮肤', '深色', '浅色'],
       action: { kind: 'toggle-skin-mode' },
     },
   );
+
+  for (const [skinId, skin] of Object.entries({ ...BUILTIN_SKINS, ...input.customSkins })) {
+    items.push({
+      id: `skin:${skinId}`, category: 'command', title: `使用皮肤 · ${skin.name}`,
+      keywords: ['skin', 'theme', '切皮肤', '换肤', '主题', skinId, skin.name],
+      action: { kind: 'select-skin', skinId },
+    });
+  }
 
   if (input.secondaryVisible) {
     items.push({
@@ -236,14 +225,14 @@ function scoreItem(item: PaletteCommandItem, normalizedQuery: string): number {
   return qi === normalizedQuery.length ? 15 : 0;
 }
 
-export function filterPaletteItems(
-  items: readonly PaletteCommandItem[],
+export function filterPaletteItems<T extends PaletteCommandItem>(
+  items: readonly T[],
   query: string,
-): PaletteCommandItem[] {
+): T[] {
   const normalized = query.trim().toLowerCase();
   if (!normalized) return [...items];
 
-  const scored: Array<{ item: PaletteCommandItem; score: number }> = [];
+  const scored: Array<{ item: T; score: number }> = [];
   for (const item of items) {
     const score = scoreItem(item, normalized);
     if (score > 0) {
@@ -256,6 +245,7 @@ export function filterPaletteItems(
 
 export const CATEGORY_LABELS: Readonly<Record<PaletteItemCategory, string>> = {
   session: '会话',
+  content: '会话内容命中',
   workspace: '工作区',
   scene: '场景切换',
   settings: '设置直达',

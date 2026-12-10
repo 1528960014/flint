@@ -1,9 +1,11 @@
+import { reportOrchestrationError } from '@/domains/stores/orchestrationStore';
 import { useMemo, useState } from 'react';
+import { McpTools } from './McpTools';
 import { Bot, Cpu, Info, Play, RotateCw, Server, Square } from 'lucide-react';
 import type { AcpAuthStatus } from '@/daemon-sdk/types/acp';
 import type { WorkspaceInfo } from '@/daemon-sdk/types/workspace';
 import type { McpServerItemView } from '@/domains/stores/orchestrationStore';
-import {
+import { Card, Badge,
   Button,
   cn,
   Dialog,
@@ -14,6 +16,8 @@ import {
   EmptyState,
   Switch,
 } from '@/ui';
+
+const online = (status: string) => ['connected', 'healthy'].includes(status.toLowerCase());
 
 export interface AssistantsMcpPanelProps {
   assistants: readonly WorkspaceInfo[];
@@ -42,6 +46,8 @@ export function AssistantsMcpPanel({
     setBusyId(serverId);
     try {
       await fn();
+    } catch (error) {
+      reportOrchestrationError(error);
     } finally {
       setBusyId(null);
     }
@@ -53,22 +59,14 @@ export function AssistantsMcpPanel({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-sm font-semibold text-text">
             <Bot className="h-4 w-4 text-accent" />
-            <span>助理与 ACP 运行时 ({assistants.length})</span>
+            <span>助理与ACP运行时 ({assistants.length})</span>
           </div>
           <div className="flex items-center gap-2 text-xs">
-            <span
-              className={cn(
-                'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px]',
-                acpAuth?.authenticated
-                  ? 'border-success/35 bg-success/15 text-success'
-                  : 'border-border bg-surface text-text-muted',
-              )}
-            >
-              <Cpu className="h-3 w-3" />
-              {acpAuth?.authenticated ? 'ACP 已认证' : 'ACP 未登录'}
-            </span>
+            <Badge tone={acpAuth?.authenticated ? 'success' : 'neutral'} icon={<Cpu />}>
+              {!acpAuth ? 'ACP状态未知' : acpAuth.authenticated ? 'ACP已认证' : 'ACP未登录'}
+            </Badge>
             {acpAuth?.accounts.length ? (
-              <span className="text-text-muted">{acpAuth.accounts.length} 个账号</span>
+              <span className="text-text-muted">{acpAuth.accounts.length}个账号</span>
             ) : null}
           </div>
         </div>
@@ -77,23 +75,23 @@ export function AssistantsMcpPanel({
           <EmptyState
             icon={<Bot className="h-5 w-5" />}
             title="暂无独立助理工作区"
-            description="在侧栏创建或切换 L1 助理工作区后，其元数据将只读展示于此。"
+            description="在侧栏创建或切换L1助理工作区后，其元数据将只读展示于此。"
           />
         ) : (
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
             {assistants.map(ast => (
-              <div
+              <Card variant="outlined"
                 key={ast.id}
-                className="rounded-xl border border-border bg-surface p-3 space-y-1"
+                className="p-3 space-y-1"
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="truncate text-xs font-semibold text-text">{ast.name}</span>
-                  <span className="rounded bg-canvas px-1.5 py-0.5 text-[10px] text-text-muted">
+                  <Badge>
                     只读
-                  </span>
+                  </Badge>
                 </div>
-                <p className="truncate font-mono text-[11px] text-text-muted">{ast.rootPath}</p>
-              </div>
+                <p className="truncate font-mono text-meta text-text-muted">{ast.rootPath}</p>
+              </Card>
             ))}
           </div>
         )}
@@ -102,20 +100,20 @@ export function AssistantsMcpPanel({
       <section className="space-y-2.5">
         <div className="flex items-center gap-2 text-sm font-semibold text-text">
           <Server className="h-4 w-4 text-info" />
-          <span>MCP 服务管理 ({mcpServers.length})</span>
+          <span>MCP服务管理 ({mcpServers.length})</span>
         </div>
 
         {mcpServers.length === 0 ? (
           <EmptyState
             icon={<Server className="h-5 w-5" />}
-            title="暂无已配置 MCP 服务"
-            description="可在设置页配置 mcp.json，随后在此启停与检查工具连接状态。"
+            title="暂无已配置MCP服务"
+            description="此宿主未返回MCP服务；配置服务后可在此管理连接与查看工具。"
           />
         ) : (
-          <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-surface">
+          <Card variant="outlined" className="divide-y divide-border overflow-hidden">
             {mcpServers.map(server => {
-              const isConnected = server.status.toLowerCase() === 'connected';
-              const isBusy = busyId === server.serverId;
+              const isConnected = online(server.status);
+              const isBusy = busyId !== null;
               return (
                 <div
                   key={server.serverId}
@@ -131,13 +129,14 @@ export function AssistantsMcpPanel({
                         )}
                       />
                       <span className="truncate text-sm font-medium text-text">{server.name}</span>
-                      <span className="rounded bg-canvas px-1.5 py-0.5 text-[10px] font-mono text-text-muted">
+                      <Badge className="font-mono">
                         {server.transport}
-                      </span>
-                      <span className="rounded bg-canvas px-1.5 py-0.5 text-[10px] text-text-muted">
-                        {server.status} · {server.toolCount} tools
-                      </span>
+                      </Badge>
+                      <Badge>
+                        {server.status}{server.toolCount != null && ' · ' + server.toolCount + ' tools'}
+                      </Badge>
                     </div>
+                    {server.startDisabledReason && <p className="text-xs text-text-muted">{server.startDisabledReason}</p>}
                     {server.statusMessage ? (
                       <p className="truncate text-xs text-text-muted">{server.statusMessage}</p>
                     ) : null}
@@ -158,7 +157,8 @@ export function AssistantsMcpPanel({
                       <Button
                         size="sm"
                         variant="secondary"
-                        disabled={isBusy || !server.enabled}
+                        disabled={isBusy || !server.enabled || Boolean(server.startDisabledReason)}
+                        title={server.startDisabledReason}
                         onClick={() => void runMcpAction(server.serverId, () => onControlMcp(server.serverId, 'start'))}
                       >
                         <Play className="h-3 w-3" />
@@ -169,10 +169,11 @@ export function AssistantsMcpPanel({
                       size="sm"
                       variant="ghost"
                       aria-label={`重启 ${server.name}`}
-                      disabled={isBusy || !server.enabled}
+                      disabled={isBusy || !server.enabled || Boolean(server.startDisabledReason)}
+                        title={server.startDisabledReason}
                       onClick={() => void runMcpAction(server.serverId, () => onControlMcp(server.serverId, 'restart'))}
                     >
-                      <RotateCw className="h-3.5 w-3.5" />
+                      <RotateCw className="h-3.5 w-3.5" />重连
                     </Button>
                     <Button
                       size="sm"
@@ -183,7 +184,7 @@ export function AssistantsMcpPanel({
                       <Info className="h-3.5 w-3.5" />
                     </Button>
                     <Switch
-                      ariaLabel={`启用 MCP 服务 ${server.name}`}
+                      ariaLabel={`启用MCP服务 ${server.name}`}
                       checked={server.enabled}
                       disabled={isBusy}
                       onCheckedChange={checked =>
@@ -194,7 +195,7 @@ export function AssistantsMcpPanel({
                 </div>
               );
             })}
-          </div>
+          </Card>
         )}
       </section>
 
@@ -206,14 +207,15 @@ export function AssistantsMcpPanel({
               <DialogDescription>
                 ID: {detailMcp.serverId} · Transport: {detailMcp.transport}
               </DialogDescription>
-              <div className="space-y-1.5 rounded-lg border border-border bg-surface p-3 text-xs">
+              <Card variant="outlined" className="space-y-1.5 p-3 text-xs">
                 <div>运行状态：{detailMcp.status}</div>
                 <div>启用开关：{detailMcp.enabled ? '已启用' : '已禁用'}</div>
-                <div>可用工具数：{detailMcp.toolCount}</div>
+                {detailMcp.toolCount != null && <div>可用工具数：{detailMcp.toolCount}</div>}
                 {detailMcp.statusMessage ? (
                   <p className="text-text-muted break-words">信息：{detailMcp.statusMessage}</p>
                 ) : null}
-              </div>
+              </Card>
+              <McpTools key={detailMcp.serverId} id={detailMcp.serverId} connected={online(detailMcp.status)} />
               <div className="flex justify-end">
                 <DialogClose render={<Button size="sm" variant="secondary">关闭</Button>} />
               </div>

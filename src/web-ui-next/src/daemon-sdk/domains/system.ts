@@ -41,38 +41,38 @@ export function createSystemDomain(rpc: DaemonRpcClient = daemonRpc) {
       return rpc.invoke<void>(
         'reveal_in_explorer',
         { path: targetPath },
-        { timeoutTier: 'fast', idempotent: false },
+        { hostLocal: true, timeoutTier: 'fast', idempotent: false },
       );
     },
     getMainWindowState(signal?: AbortSignal): Promise<MainWindowStateSnapshot> {
       return rpc.invoke<MainWindowStateSnapshot>('get_main_window_state', undefined, {
-        timeoutTier: 'fast',
+        hostLocal: true, timeoutTier: 'fast',
         idempotent: true,
         signal,
       });
     },
     toggleFullscreen(isFullscreen?: boolean): Promise<MainWindowStateSnapshot> {
       return rpc.invoke<MainWindowStateSnapshot>(
-        'toggle_main_window_fullscreen',
+        isFullscreen === undefined ? 'toggle_main_window_fullscreen' : 'set_main_window_fullscreen',
         isFullscreen === undefined ? undefined : { isFullscreen },
-        { timeoutTier: 'fast', idempotent: false },
+        { hostLocal: true, timeoutTier: 'fast', idempotent: false },
       );
     },
-    openDevtools(): Promise<void> {
-      return rpc.invoke<void>('debug_open_devtools', undefined, {
-        timeoutTier: 'fast',
+    openDevtools(): Promise<boolean> {
+      return rpc.invoke<boolean>('debug_open_devtools', undefined, {
+        hostLocal: true, timeoutTier: 'fast',
         idempotent: false,
       });
     },
     restartApp(): Promise<void> {
       return rpc.invoke<void>('restart_app', undefined, {
-        timeoutTier: 'fast',
+        hostLocal: true, timeoutTier: 'fast',
         idempotent: false,
       });
     },
     quitApp(): Promise<void> {
       return rpc.invoke<void>('quit_app', undefined, {
-        timeoutTier: 'fast',
+        hostLocal: true, timeoutTier: 'fast',
         idempotent: false,
       });
     },

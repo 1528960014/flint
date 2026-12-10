@@ -6,6 +6,28 @@
   --flint-duration-modal: 220ms;
 }
 
+/* Positional step response of src/ui/motion/presets.ts. CSS is a one-shot
+   fallback, not a velocity-preserving replacement for a live spring. */
+:root {
+  --flint-spring-snappy-duration: 210ms;
+  --flint-spring-snappy: var(--flint-ease-snappy);
+  --flint-spring-bouncy-duration: 350ms;
+  --flint-spring-bouncy: var(--flint-ease-snappy);
+  --flint-spring-gentle-duration: 420ms;
+  --flint-spring-gentle: var(--flint-ease-standard);
+  --flint-spring-layout-duration: 280ms;
+  --flint-spring-layout: var(--flint-ease-standard);
+}
+
+@supports (animation-timing-function: linear(0, 1)) {
+  :root {
+    --flint-spring-snappy: linear(0, 0.061, 0.194, 0.352, 0.504, 0.637, 0.746, 0.83, 0.892, 0.936, 0.966, 0.985, 0.997, 1.003, 1.006, 1.007, 1);
+    --flint-spring-bouncy: linear(0, 0.085, 0.27, 0.48, 0.671, 0.823, 0.93, 0.998, 1.034, 1.048, 1.048, 1.041, 1.031, 1.021, 1.012, 1.006, 1);
+    --flint-spring-gentle: linear(0, 0.06, 0.193, 0.347, 0.496, 0.626, 0.732, 0.815, 0.877, 0.922, 0.953, 0.973, 0.987, 0.995, 1, 1.002, 1);
+    --flint-spring-layout: linear(0, 0.061, 0.197, 0.355, 0.507, 0.64, 0.748, 0.832, 0.893, 0.937, 0.966, 0.985, 0.996, 1.002, 1.005, 1.006, 1);
+  }
+}
+
 @keyframes flint-fade-in {
   from {
     opacity: 0;
@@ -37,8 +59,29 @@
   }
 }
 
+:root[data-flint-reduced-motion="reduce"] {
+  --flint-spring-snappy-duration: 0ms;
+  --flint-spring-bouncy-duration: 0ms;
+  --flint-spring-gentle-duration: 0ms;
+  --flint-spring-layout-duration: 0ms;
+  --flint-duration-fast: 0ms;
+  --flint-duration-normal: 0ms;
+  --flint-duration-modal: 0ms;
+}
+:root[data-flint-reduced-motion="reduce"] *,
+:root[data-flint-reduced-motion="reduce"] *::before,
+:root[data-flint-reduced-motion="reduce"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
 @media (prefers-reduced-motion: reduce) {
   :root {
+    --flint-spring-snappy-duration: 0ms;
+    --flint-spring-bouncy-duration: 0ms;
+    --flint-spring-gentle-duration: 0ms;
+    --flint-spring-layout-duration: 0ms;
     --flint-duration-fast: 0ms;
     --flint-duration-normal: 0ms;
     --flint-duration-modal: 0ms;

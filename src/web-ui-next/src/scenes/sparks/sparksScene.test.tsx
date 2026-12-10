@@ -24,27 +24,23 @@ describe('SparksScene runtime, PiP controls, and Tabs management', () => {
     });
     container.remove();
     useOrchestrationStore.getState().reset();
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
   it('filters sparks, controls runtime & PiP window, and switches Skills / Assistants-MCP tabs', async () => {
+    const openSparkPip = vi.fn().mockResolvedValue({ label: 'spark-pip', kind: 'spark-pip', visible: true });
+    const snapSparkPip = vi.fn().mockResolvedValue(true);
+    const closeSparkPip = vi.fn().mockResolvedValue(true);
+    vi.stubGlobal('__FLINT_DESKTOP_HOST__', { host: 'electron',
+      transport: { listen: () => () => {}, invoke: async () => ({ skills: [], importOperationsVersion: 3 }) },
+      window: {openAuxiliaryWindow:openSparkPip, snapWindowToCorner:snapSparkPip, closeWindowByLabel:closeSparkPip,
+        listOpenWindows:async () => [{ label:'spark-pip', kind:'spark-pip', visible:true }]},
+    });
     const refreshSparks = vi.fn().mockResolvedValue(undefined);
     const refreshExtensions = vi.fn().mockResolvedValue(undefined);
     const startSpark = vi.fn().mockResolvedValue(undefined);
     const stopSpark = vi.fn().mockResolvedValue(undefined);
-    const openSparkPip = vi.fn().mockImplementation(async (sparkId: string) => {
-      useOrchestrationStore.setState(s => ({
-        activePipSparkId: sparkId,
-        sparks: s.sparks.map(sp => ({ ...sp, pipOpen: sp.sparkId === sparkId })),
-      }));
-    });
-    const snapSparkPip = vi.fn().mockResolvedValue(undefined);
-    const closeSparkPip = vi.fn().mockImplementation(async () => {
-      useOrchestrationStore.setState(s => ({
-        activePipSparkId: null,
-        sparks: s.sparks.map(sp => ({ ...sp, pipOpen: false })),
-      }));
-    });
     const toggleSkill = vi.fn().mockResolvedValue(undefined);
     const toggleMcpServer = vi.fn().mockResolvedValue(undefined);
     const controlMcpServer = vi.fn().mockResolvedValue(undefined);
@@ -85,9 +81,11 @@ describe('SparksScene runtime, PiP controls, and Tabs management', () => {
         { id: 'ast-1', name: 'Architect', rootPath: 'C:/flint/ast-1', kind: 'assistant' },
       ],
       acpAuth: {
-        authenticated: true,
+        authenticated: true, status: 'signed_in', flow: null, authKind: 'google_oauth',
+        adcAvailable: false, backendAvailable: true, checkedAt: '2026-06-01T00:00:00Z', cachedGoogleEmails: [],
         activeAccountId: 'acc-1',
-        accounts: [{ id: 'acc-1', email: 'dev@flint.local', active: true }],
+        accounts: [{ id: 'acc-1', email: 'dev@flint.local', active: true, authKind: 'google_oauth',
+          displayName: null, geminiDir: null, lastVerifiedAt: null }],
       },
       mcpServers: [
         {
@@ -103,9 +101,6 @@ describe('SparksScene runtime, PiP controls, and Tabs management', () => {
       refreshExtensions,
       startSpark,
       stopSpark,
-      openSparkPip,
-      snapSparkPip,
-      closeSparkPip,
       toggleSkill,
       toggleMcpServer,
       controlMcpServer,
@@ -139,26 +134,28 @@ describe('SparksScene runtime, PiP controls, and Tabs management', () => {
       runBtn?.click();
       previewBtn?.click();
     });
-    expect(startSpark).toHaveBeenCalledWith('sp-json');
+    expect(startSpark).toHaveBeenCalledWith('sp-json', 'C:/repo/flint');
     expect(openedPreviews[0]).toEqual({ kind: 'spark', sparkId: 'sp-json' });
 
     const timerCard = container.querySelector('[data-spark-card="sp-timer"]')!;
-    const pipBtn = Array.from(timerCard.querySelectorAll('button')).find(b => b.textContent?.includes('独立 PiP'));
+    const pipBtn = Array.from(timerCard.querySelectorAll('button')).find(b => b.textContent?.includes('独立PiP'));
     await act(async () => {
       pipBtn?.click();
     });
-    expect(openSparkPip).toHaveBeenCalledWith('sp-timer');
+    expect(openSparkPip).toHaveBeenCalledWith(expect.objectContaining({
+      label: 'spark-pip', url: 'spark://sp-timer.localhost/?surface=pip', alwaysOnTop: true,
+    }));
 
     // Active PiP banner appears -> snap corner -> close PiP
     const pipBanner = container.querySelector('[data-testid="active-pip-banner"]')!;
     expect(pipBanner).toBeTruthy();
     const snapTrBtn = Array.from(pipBanner.querySelectorAll('button')).find(b => b.textContent?.includes('贴边·右上'));
-    const closePipBtn = Array.from(pipBanner.querySelectorAll('button')).find(b => b.textContent?.includes('关闭 PiP'));
+    const closePipBtn = Array.from(pipBanner.querySelectorAll('button')).find(b => b.textContent?.includes('关闭PiP'));
     await act(async () => {
       snapTrBtn?.click();
       closePipBtn?.click();
     });
-    expect(snapSparkPip).toHaveBeenCalledWith('tr');
+    expect(snapSparkPip).toHaveBeenCalledWith('spark-pip', 'tr');
     expect(closeSparkPip).toHaveBeenCalledTimes(1);
 
     // 2. Filter by running status
@@ -166,7 +163,11 @@ describe('SparksScene runtime, PiP controls, and Tabs management', () => {
     await act(async () => {
       runningFilterBtn?.click();
     });
-    expect(container.querySelectorAll('[data-spark-card]')).toHaveLength(1);
+    // The removed face may still be fading; it must leave the interactive list immediately.
+    const visibleRows = container.querySelectorAll('li:not([inert]) > [data-spark-card]');
+    expect([...visibleRows].map(row => row.getAttribute('data-spark-card'))).toEqual(['sp-timer']);
+    expect(jsonCard.isConnected ? jsonCard.closest('li')?.hasAttribute('inert') : true).toBe(true);
+    expect(container.querySelector('[data-spark-card="sp-timer"]')).toBe(timerCard);
 
     // 3. Switch to Skills tab & toggle Switch
     const skillsTab = Array.from(container.querySelectorAll('[role="tab"]')).find(el =>
@@ -188,13 +189,13 @@ describe('SparksScene runtime, PiP controls, and Tabs management', () => {
 
     // 4. Switch to Assistants & MCP tab -> verify ACP badge, stop MCP, toggle Switch
     const mcpTab = Array.from(container.querySelectorAll('[role="tab"]')).find(el =>
-      el.textContent?.includes('助理与 MCP'),
+      el.textContent?.includes('助理与MCP'),
     ) as HTMLElement | undefined;
     await act(async () => {
       mcpTab?.click();
     });
     expect(container.textContent).toContain('Architect');
-    expect(container.textContent).toContain('ACP 已认证');
+    expect(container.textContent).toContain('ACP已认证');
 
     const mcpRow = container.querySelector('[data-mcp-row="flint-orch"]')!;
     const stopMcpBtn = Array.from(mcpRow.querySelectorAll('button')).find(b => b.textContent?.includes('停止'));

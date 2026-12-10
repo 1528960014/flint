@@ -69,6 +69,7 @@
 }
 
 :root {
+  font-size: var(--flint-font-size-base, 16px);
   --flint-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Flint Platform Chinese", "Segoe UI", system-ui, sans-serif;
   --flint-font-control: var(--flint-font-sans);
   --flint-font-mono: ui-monospace, "Fira Code", SFMono-Regular, "SF Mono", Menlo, Consolas, "Flint Platform Chinese", monospace;
@@ -82,4 +83,37 @@
 :root:lang(zh-TW) {
   --flint-font-sans: "HarmonyOS Sans TC", "Noto Sans TC", "PingFang TC", "Flint Platform Chinese", system-ui, sans-serif;
   --flint-font-control: var(--flint-font-sans);
+}
+
+/* Desktop rhythm at a 16px reference root. rem keeps the user's font scale,
+   including the compact Chinese preset, in charge of all six scenes. */
+:root {
+  --flint-gap-1: .25rem;
+  --flint-gap-2: .5rem;
+  --flint-gap-3: .75rem;
+  --flint-gap-4: 1rem;
+  --flint-gap-6: 1.5rem;
+  --flint-gap-8: 2rem;
+  --flint-radius-mark: .25rem;
+  --flint-radius-compact: .375rem;
+  --flint-radius-control: .5rem;
+  --flint-radius-card: .75rem;
+  --flint-radius-modal: 1rem;
+  --flint-page-max: 80rem;
+  --flint-type-meta: .6875rem;
+  --flint-type-label: .75rem;
+  --flint-type-control: .8125rem;
+  --flint-type-body: .875rem;
+  --flint-type-section: 1rem;
+  --flint-type-title: 1.25rem;
+  --flint-type-kpi: 1.5rem;
+  --flint-line-meta: 1rem;
+  --flint-line-control: 1.25rem;
+  --flint-line-body: 1.375rem;
+  --flint-line-section: 1.5rem;
+  --flint-line-title: 1.75rem;
+  --flint-line-kpi: 2rem;
+  --flint-weight-body: 400;
+  --flint-weight-control: 500;
+  --flint-weight-title: 600;
 }

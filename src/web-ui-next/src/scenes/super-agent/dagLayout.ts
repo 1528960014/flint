@@ -1,4 +1,5 @@
 import type { MissionNodeView, WorkflowDraftView } from '@/domains/stores/orchestrationStore';
+import { connector, inlet, outlet } from './canvasGeometry';
 import type { DagEdgeLayout, DagGraphLayout, DagNodeLayout } from './types';
 
 interface RawDagItem {
@@ -128,12 +129,7 @@ function computeLayeredGraph(items: readonly RawDagItem[]): DagGraphLayout {
       if (depId === item.id) continue;
       const source = nodeById.get(depId);
       if (!source) continue;
-      const x1 = source.x + source.width;
-      const y1 = source.y + source.height / 2;
-      const x2 = target.x;
-      const y2 = target.y + target.height / 2;
-      const dx = Math.max(28, Math.abs(x2 - x1) * 0.45);
-      const pathD = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+      const { pathD } = connector(outlet(source), inlet(target));
       edges.push({
         id: `${source.id}->${target.id}`,
         fromId: source.id,

@@ -1,7 +1,7 @@
 import { Check, GitBranch, Plus } from 'lucide-react';
 import { useState } from 'react';
 import type { GitBranchInfo } from '@/daemon-sdk/types/git';
-import { Button, Input, cn } from '@/ui';
+import { Badge, Button, Input, cn } from '@/ui';
 
 export interface GitBranchesPanelProps {
   branches: readonly GitBranchInfo[];
@@ -28,6 +28,8 @@ export function GitBranchesPanel({
       await onCreateBranch(trimmed, baseBranch.trim() || undefined);
       setNewBranchName('');
       setBaseBranch('');
+    } catch {
+      // runGitOp exposes the daemon error; keep the draft for retry.
     } finally {
       setCreating(false);
     }
@@ -87,10 +89,10 @@ export function GitBranchesPanel({
                   <GitBranch className="h-3.5 w-3.5 shrink-0 text-accent" />
                   <span className="truncate font-mono font-medium text-text">{branch.name}</span>
                   {branch.current ? (
-                    <span className="inline-flex items-center gap-0.5 rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-medium text-accent">
+                    <Badge tone="accent">
                       <Check className="h-2.5 w-2.5" />
                       当前
-                    </span>
+                    </Badge>
                   ) : null}
                 </div>
                 {branch.remote || branch.ahead || branch.behind ? (

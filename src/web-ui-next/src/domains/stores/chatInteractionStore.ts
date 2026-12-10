@@ -1,10 +1,13 @@
 import { create } from 'zustand';
 import { subscribeWithSelector } from 'zustand/middleware';
-import type { ModelConfigSummary } from '@/daemon-sdk/types/chat';
+import type { KernelPermissionMode, ModelConfigSummary } from '@/daemon-sdk/types/chat';
+import type { AcpPermissionOption } from '@/daemon-sdk/types/acp';
 import type { ChatInteractionActions, SessionComposerDraft } from '../contracts/chat';
 
 export interface PendingPermissionItem {
   requestId: string;
+  /** Present only for agent-advertised ACP choices. */
+  acpOptions?: AcpPermissionOption[];
   sessionId: string;
   turnId?: string;
   toolName: string;
@@ -18,8 +21,7 @@ export interface PendingPermissionItem {
 export interface PendingQuestionItem {
   questionId: string;
   sessionId: string;
-  prompt: string;
-  options?: string[];
+  questions: Array<{ question: string; options: string[]; multiSelect: boolean }>;
   createdAt: number;
 }
 
@@ -28,7 +30,11 @@ export interface RewindConfirmationTarget {
   turnId: string;
   checkpointId?: string;
   turnPreview?: string;
-  filesChanged?: number;
+  targetTurnIndex: number;
+  workspacePath: string;
+  workspaceId?: string;
+  canRestoreFiles: boolean;
+  canRewindConversation: boolean;
 }
 
 export interface ChatInteractionState extends ChatInteractionActions {
@@ -45,13 +51,14 @@ export interface ChatInteractionState extends ChatInteractionActions {
   addDraftAttachment(sessionId: string, filePath: string): void;
   removeDraftAttachment(sessionId: string, filePath: string): void;
   setSessionModeOverride(sessionId: string, mode: string | undefined): void;
-  setSessionPermissionMode(sessionId: string, permissionMode: string | undefined): void;
+  setSessionPermissionMode(sessionId: string, permissionMode: KernelPermissionMode | undefined): void;
   setSessionReasoningEffort(sessionId: string, reasoningEffort: string | undefined): void;
   setAvailableModels(models: ModelConfigSummary[]): void;
   setModelsLoading(loading: boolean): void;
   enqueuePermission(item: PendingPermissionItem): void;
   removePermission(requestId: string): void;
   syncSessionPermissions(sessionId: string, items: PendingPermissionItem[]): void;
+  syncSessionQuestions(sessionId: string, items: PendingQuestionItem[]): void;
   enqueueQuestion(item: PendingQuestionItem): void;
   removeQuestion(questionId: string): void;
   openRewindDialog(target: RewindConfirmationTarget): void;
@@ -237,7 +244,8 @@ export const useChatInteractionStore = create<ChatInteractionState>()(
 
         for (const id of state.permissionOrder) {
           const existing = state.pendingPermissionsById[id];
-          if (existing && existing.sessionId !== sessionId) {
+          // The kernel interaction snapshot does not own pending ACP options.
+          if (existing && (existing.sessionId !== sessionId || existing.acpOptions)) {
             nextMap[id] = existing;
             nextOrder.push(id);
           }
@@ -249,6 +257,22 @@ export const useChatInteractionStore = create<ChatInteractionState>()(
           }
         }
         return { pendingPermissionsById: nextMap, permissionOrder: nextOrder };
+      });
+    },
+
+    syncSessionQuestions(sessionId, items) {
+      set(state => {
+        const next = { ...state.pendingQuestionsById };
+        const order = state.questionOrder.filter(id => {
+          if (next[id]?.sessionId !== sessionId) return true;
+          delete next[id];
+          return false;
+        });
+        for (const item of items) {
+          if (!next[item.questionId]) order.push(item.questionId);
+          next[item.questionId] = item;
+        }
+        return { pendingQuestionsById: next, questionOrder: order };
       });
     },
 

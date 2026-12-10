@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { subscribeWithSelector } from 'zustand/middleware';
 import { daemonSdk, type AcpAuthStatus, type ModelConfigSummary } from '@/daemon-sdk';
+import { persistModelEnabled, persistProvider, readProviderSummaries, type ProviderConfigEntry } from './modelConfigPersistence';
 import { domainEventBus } from '@/domains/events/domainEventBus';
 import {
   BUILTIN_SKINS,
@@ -37,12 +38,7 @@ export type {
   SupportedLocale,
 };
 
-export interface ProviderConfigEntry {
-  provider: string;
-  baseUrl: string;
-  apiKey: string;
-  enabled: boolean;
-}
+export type { ProviderConfigEntry } from './modelConfigPersistence';
 
 export interface ImportedSkinResult {
   skinId: string;
@@ -73,7 +69,6 @@ export interface SettingsConfigStoreState {
   acpAuthStatus: AcpAuthStatus | null;
   uiTrack: 'next' | 'legacy';
   dirtySections: Record<string, boolean>;
-  rawConfig: Record<string, unknown>;
   loading: boolean;
   saving: boolean;
   error: string | null;
@@ -103,7 +98,7 @@ function buildDefaultState(fromBootstrap: boolean) {
     ? readBootstrapAppearanceSnapshot()
     : { id: FLINT_OBSIDIAN_ID, mode: 'dark' as AppearanceMode, locale: 'zh-CN' };
   return {
-    skinId: BUILTIN_SKINS[snap.id] ? snap.id : FLINT_OBSIDIAN_ID,
+    skinId: Object.hasOwn(BUILTIN_SKINS, snap.id) ? snap.id : (snap.mode === 'light' ? 'flint-paper' : FLINT_OBSIDIAN_ID),
     appearancePreference: snap.mode as AppearancePreference,
     resolvedMode: snap.mode,
     customSkinsById: fromBootstrap ? readLocalCustomSkins() : ({} as Record<string, FlintSkin>),
@@ -119,7 +114,6 @@ function buildDefaultState(fromBootstrap: boolean) {
     acpAuthStatus: null as AcpAuthStatus | null,
     uiTrack: 'next' as const,
     dirtySections: {} as Record<string, boolean>,
-    rawConfig: {} as Record<string, unknown>,
     loading: false,
     saving: false,
     error: null as string | null,
@@ -135,7 +129,7 @@ export const useSettingsConfigStore = create<SettingsConfigStoreState>()(
       set({ loading: true, error: null });
       try {
         const [allConfig, lang, models, acpStatus] = await Promise.all([
-          daemonSdk.config.getAll(signal).catch(() => ({}) as Record<string, unknown>),
+          daemonSdk.config.getAll(signal),
           daemonSdk.config.getCurrentLanguage(signal).catch(() => get().locale),
           daemonSdk.chat.getModelConfigs(signal).catch(() => [] as ModelConfigSummary[]),
           daemonSdk.acp.getAuthStatus(signal).catch(() => null as AcpAuthStatus | null),
@@ -156,13 +150,13 @@ export const useSettingsConfigStore = create<SettingsConfigStoreState>()(
               ? appearance.selection.trim()
               : cur.skinId;
         const skinId =
-          BUILTIN_SKINS[rawSkinChoice] || cur.customSkinsById[rawSkinChoice]
+          Object.hasOwn(BUILTIN_SKINS, rawSkinChoice) || Object.hasOwn(cur.customSkinsById, rawSkinChoice)
             ? rawSkinChoice
             : cur.skinId;
         const appearancePreference: AppearancePreference =
           appearance.mode === 'light' || appearance.mode === 'dark' || appearance.mode === 'system'
             ? appearance.mode
-            : cur.appearancePreference;
+            : appearance.selection === 'system' ? 'system' : cur.appearancePreference;
         const rawPreset = typography.fontPreset ?? appearance.fontPreset;
         const fontPreset: FontPresetId =
           rawPreset === 'harmony' || rawPreset === 'system' || rawPreset === 'editorial'
@@ -184,10 +178,10 @@ export const useSettingsConfigStore = create<SettingsConfigStoreState>()(
         const sendOnEnter =
           typeof chatCfg.sendOnEnter === 'boolean' ? chatCfg.sendOnEnter : cur.sendOnEnter;
         const defaultModelId =
-          typeof ai.defaultModelId === 'string'
-            ? ai.defaultModelId
-            : typeof defaultModels.primary === 'string'
-              ? defaultModels.primary
+          typeof defaultModels.primary === 'string'
+            ? defaultModels.primary
+            : typeof ai.defaultModelId === 'string'
+              ? ai.defaultModelId
               : (models.find(m => m.enabled !== false)?.id ?? cur.defaultModelId);
 
         const activeSkin = resolveSkinById(skinId, cur.customSkinsById);
@@ -200,7 +194,7 @@ export const useSettingsConfigStore = create<SettingsConfigStoreState>()(
         }
 
         set({
-          rawConfig: allConfig,
+          providersById: readProviderSummaries(ai.providers),
           skinId,
           appearancePreference,
           resolvedMode,
@@ -225,10 +219,16 @@ export const useSettingsConfigStore = create<SettingsConfigStoreState>()(
     async selectSkin(skinId: string, persist = true) {
       const state = get();
       const skin = resolveSkinById(skinId, state.customSkinsById);
-      const resolvedMode = computeTargetMode(skin, state.appearancePreference);
+      // Picking a swatch should actually show its advertised colors, even if the
+      // previously selected skin was in the opposite mode.
+      const resolvedMode = skin.appearance;
       projectSkinToDocument(skin, resolvedMode);
-      set({ skinId, resolvedMode, importError: null });
-      if (persist) await persistConfigSafe('appearance.skinId', skinId);
+      set({ skinId, appearancePreference: resolvedMode, resolvedMode, importError: null });
+      if (persist) {
+        await persistConfigSafe('appearance.skinId', skinId);
+        await persistConfigSafe('appearance.mode', resolvedMode);
+        await persistConfigSafe('appearance.selection', resolvedMode === 'light' ? 'flint-paper' : FLINT_OBSIDIAN_ID);
+      }
     },
 
     async setAppearancePreference(pref: AppearancePreference, persist = true) {
@@ -237,7 +237,10 @@ export const useSettingsConfigStore = create<SettingsConfigStoreState>()(
       const resolvedMode = computeTargetMode(skin, pref);
       projectSkinToDocument(skin, resolvedMode);
       set({ appearancePreference: pref, resolvedMode });
-      if (persist) await persistConfigSafe('appearance.mode', pref);
+      if (persist) {
+        await persistConfigSafe('appearance.mode', pref);
+        await persistConfigSafe('appearance.selection', pref === 'system' ? 'system' : resolvedMode === 'light' ? 'flint-paper' : FLINT_OBSIDIAN_ID);
+      }
     },
 
     async importSkinJson(jsonText: string, fallbackName = 'Imported Skin') {
@@ -297,7 +300,10 @@ export const useSettingsConfigStore = create<SettingsConfigStoreState>()(
         document.documentElement.lang = locale;
       }
       set({ locale });
-      if (persist) await daemonSdk.config.setI18nConfig(locale).catch(() => undefined);
+      if (persist) await daemonSdk.config.setI18nConfig(locale).catch(error => {
+        set({ error: error instanceof Error ? error.message : String(error) });
+        domainEventBus.emit('toast:push', { tone: 'warning', title: '未能保存语言设置' });
+      });
     },
 
     async setReducedMotion(pref: ReducedMotionPreference, persist = true) {
@@ -314,26 +320,32 @@ export const useSettingsConfigStore = create<SettingsConfigStoreState>()(
     },
 
     async setDefaultModel(modelId: string, persist = true) {
-      set({ defaultModelId: modelId });
-      if (persist) await persistConfigSafe('ai.defaultModelId', modelId);
+      try {
+        if (persist) await daemonSdk.config.set({ path: 'ai.default_models.primary', value: modelId });
+        set({ defaultModelId: modelId, error: null });
+      } catch (error) {
+        set({ error: error instanceof Error ? error.message : String(error) });
+      }
     },
 
     async toggleModelEnabled(modelId: string, enabled: boolean) {
-      set(state => ({
-        modelConfigs: state.modelConfigs.map(m => (m.id === modelId ? { ...m, enabled } : m)),
-      }));
-      await persistConfigSafe(`ai.models.${modelId}.enabled`, enabled);
+      try {
+        await persistModelEnabled(modelId, enabled);
+        set(state => ({
+          modelConfigs: state.modelConfigs.map(m => (m.id === modelId ? { ...m, enabled } : m)),
+          error: null,
+        }));
+      } catch (error) {
+        set({ error: error instanceof Error ? error.message : String(error) });
+      }
     },
 
     async saveProviderConfig(entry: ProviderConfigEntry) {
       set({ saving: true, error: null });
       try {
-        await daemonSdk.config.set({
-          path: `ai.providers.${entry.provider}`,
-          value: { baseUrl: entry.baseUrl, apiKey: entry.apiKey, enabled: entry.enabled },
-        });
+        await persistProvider(entry);
         set(state => ({
-          providersById: { ...state.providersById, [entry.provider]: entry },
+          providersById: { ...state.providersById, [entry.provider]: { ...entry, apiKey: '' } },
           saving: false,
         }));
         get().setSectionDirty('models', false);

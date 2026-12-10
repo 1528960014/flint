@@ -3,6 +3,8 @@ import { useEffect, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useEngineeringSceneStore } from '@/domains/stores/engineeringSceneStore';
 import { Button, EmptyState, ErrorCard, cn } from '@/ui';
+import { LargeDiffViewer } from './LargeDiffViewer';
+import { isLargeDiff } from './diffIndex';
 import { UnifiedDiffViewer } from '@/ui/markdown';
 import { GitBranchesPanel } from './GitBranchesPanel';
 import { GitChangesPanel } from './GitChangesPanel';
@@ -71,6 +73,7 @@ export function GitScene({
     ? status.staged.length + status.unstaged.length + status.untracked.length
     : 0;
 
+  const large = !!repoState?.selectedDiff && isLargeDiff(repoState.selectedDiff);
   return (
     <div
       data-scene="git"
@@ -103,6 +106,7 @@ export function GitScene({
               data-git-tab={tab.id}
               variant={activeTab === tab.id ? 'secondary' : 'ghost'}
               size="sm"
+              aria-pressed={activeTab === tab.id}
               onClick={() => setActiveTab(tab.id)}
               className="h-7 px-2.5 text-xs"
             >
@@ -112,22 +116,26 @@ export function GitScene({
           <Button
             variant="ghost"
             size="icon"
+            disabled={repoState?.loading || repoState?.busy}
             onClick={() => void refreshGit(workspacePath)}
             title="刷新 Git 状态"
             className="h-7 w-7"
           >
-            <RefreshCw className={cn('h-3.5 w-3.5', repoState?.loading && 'animate-spin')} />
+            <RefreshCw className="h-3.5 w-3.5" />
           </Button>
         </div>
       </header>
 
       {repoState?.error ? (
         <div className="shrink-0 p-2.5">
-          <ErrorCard title="Git 操作异常" detail={repoState.error} />
+          <ErrorCard title="Git 操作异常" detail={repoState.error}
+            action={<Button size="sm" onClick={() => void (repoState.selectedFile
+              ? selectGitFile(workspacePath, repoState.selectedFile) : refreshGit(workspacePath))}>
+              {repoState.selectedFile ? '重读当前差异' : '刷新状态'}</Button>} />
         </div>
       ) : null}
 
-      {repoState && !repoState.loading && !repoState.isRepo ? (
+      {repoState && !repoState.loading && !repoState.error && !repoState.isRepo ? (
         <div className="flex flex-1 items-center justify-center p-6">
           <EmptyState
             icon={<FolderGit2 className="h-6 w-6" />}
@@ -139,14 +147,16 @@ export function GitScene({
       ) : (
         <div className="flex min-h-0 flex-1 overflow-hidden">
           <div className="flex h-full w-80 shrink-0 flex-col border-r-[length:var(--flint-hairline)] border-border bg-sidebar">
-            {activeTab === 'changes' && status ? (
+            {!status && (!repoState || repoState.loading) ? (
+              <p role="status" className="m-auto text-xs text-text-muted">正在读取仓库状态…</p>
+            ) : activeTab === 'changes' && status ? (
               <GitChangesPanel
                 status={status}
                 busy={Boolean(repoState?.busy)}
                 selectedFile={repoState?.selectedFile ?? null}
                 onSelectFile={file => void selectGitFile(workspacePath, file)}
-                onStageFiles={files => void stageFiles(workspacePath, files)}
-                onUnstageFiles={files => void unstageFiles(workspacePath, files)}
+                onStageFiles={files => void stageFiles(workspacePath, files).catch(() => {})}
+                onUnstageFiles={files => void unstageFiles(workspacePath, files).catch(() => {})}
                 onCommit={msg => commitChanges(workspacePath, msg)}
               />
             ) : activeTab === 'branches' ? (
@@ -167,7 +177,7 @@ export function GitScene({
               />
             ) : (
               <div className="flex flex-1 items-center justify-center text-xs text-text-muted">
-                正在读取仓库状态…
+                {repoState?.error ? '未能取得仓库状态' : '正在读取仓库状态…'}
               </div>
             )}
           </div>
@@ -180,6 +190,8 @@ export function GitScene({
                     <Button
                       variant="ghost"
                       size="sm"
+                      disabled={repoState.diffLoading || !repoState.selectedDiff || large}
+                      title={large ? '大 Diff 在当前分块视图中审阅，右槽仅支持小型差异。' : undefined}
                       onClick={() => {
                         const sel = repoState.selectedFile;
                         if (!sel) return;
@@ -194,22 +206,25 @@ export function GitScene({
                       className="h-6 px-2 text-[11px]"
                     >
                       <Eye className="h-3 w-3" />
-                      <span>在右侧槽位打开</span>
+                      <span>{large ? '大 Diff · 当前视图审阅' : '在右侧槽位打开'}</span>
                     </Button>
                   </div>
                 ) : null}
 
                 {repoState.diffLoading ? (
-                  <div className="flex flex-1 items-center justify-center text-xs text-text-muted">
+                  <div role="status" className="flex flex-1 items-center justify-center text-xs text-text-muted">
                     正在加载 Diff…
                   </div>
+                ) : large ? (
+                  <LargeDiffViewer key={JSON.stringify([workspacePath, repoState.selectedFile.path, repoState.selectedFile.staged])}
+                    filePath={repoState.selectedFile.path} diffText={repoState.selectedDiff} />
                 ) : repoState.selectedDiff ? (
                   <UnifiedDiffViewer
                     filePath={repoState.selectedFile.path}
                     diffText={repoState.selectedDiff}
                     className="min-h-0 flex-1"
                   />
-                ) : (
+                ) : repoState.error ? null : (
                   <div className="flex flex-1 items-center justify-center p-6">
                     <EmptyState
                       icon={<GitCompareArrows className="h-6 w-6" />}

@@ -1,0 +1,9 @@
+{
+  "extends": "../../../tsconfig.json",
+  "include": [
+    "../../../src/vite-env.d.ts",
+    "../../../src/scenes/super-agent", "../../../src/scenes/editor", "../../../src/scenes/git",
+    "../../../src/scenes/terminal", "../../../src/scenes/remote-workspaces",
+    "../../../src/scenes/desktop-surfaces", "./*.tsx"
+  ]
+}

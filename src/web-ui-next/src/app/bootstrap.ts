@@ -1,5 +1,7 @@
-import { createElement, lazy, Suspense, type ComponentType } from 'react';
+import { createElement, lazy, Suspense } from 'react';
 import { daemonEventStream, daemonSdk, hasDesktopHostBridge } from '@/daemon-sdk';
+import type { PrimarySceneProps, SceneModuleEntry } from '@/domains/contracts/navigation';
+import { PRIMARY_SCENES, type PrimarySceneId } from '@/domains/contracts/primaryScenes';
 import { chatStreamCoordinator } from '@/domains/chat-engine';
 import { domainEventBus } from '@/domains/events/domainEventBus';
 import { attachAppShellEventBridge, useAppShellStore } from '@/domains/stores/appShellStore';
@@ -16,6 +18,9 @@ import {
 } from '@/domains/stores/workbenchLayoutStore';
 import { selectActiveWorkspace, useWorkspaceStore } from '@/domains/stores/workspaceStore';
 import { registerPreviewRenderer, registerScene } from '@/shell';
+import { VisualPane } from './lazyVisualPane';
+import { binaryDocument, documentKind } from '@/domains/contracts/documentRoute';
+import { ErrorCard } from '@/ui';
 import {
   BUILTIN_SKINS,
   FLINT_OBSIDIAN_SKIN,
@@ -25,6 +30,8 @@ import {
   type AppearanceMode,
 } from '@/tokens';
 
+const HtmlPreview = lazy(() => import('@/scenes/parity-extras/HtmlPreviewPanel').then(m=>({default:m.HtmlPreviewPanel})));
+const BinaryPreview = lazy(() => import('./DocumentView').then(m => ({ default: m.BinaryPreview })));
 const LazyReadonlyFileDiffPane = lazy(() =>
   import('@/scenes/chat/ReadonlyFileDiffPane').then(mod => ({
     default: mod.ReadonlyFileDiffPane,
@@ -38,41 +45,23 @@ export interface BootstrapRuntimeHandle {
   dispose: () => void;
 }
 
-export function registerDefaultMvpScenes(): () => void {
-  const toScene = <T,>(component: T) => ({
-    default: component as unknown as ComponentType<Record<string, unknown>>,
-  });
+const sceneLoaders = {
+  operations: () => import('@/scenes/parity-extras/OperationsScene'),
+  home: () => import('@/scenes/home'),
+  assistants: () => import('@/scenes/assistants'),
+  memory: () => import('@/scenes/memory'),
+  chat: () => import('./ChatSurface'),
+  editor: () => import('@/scenes/editor'),
+  git: () => import('@/scenes/git'),
+  terminal: () => import('@/scenes/terminal'),
+  'super-agent': () => import('@/scenes/super-agent').then(m => ({ default: m.SuperAgentScene })),
+  sparks: () => import('@/scenes/sparks').then(m => ({ default: m.SparksScene })),
+} satisfies Record<PrimarySceneId, SceneModuleEntry<PrimarySceneProps>['load']>;
 
-  registerScene<Record<string, unknown>>({
-    id: 'chat',
-    label: '对话',
-    load: () => import('@/scenes/chat').then(mod => toScene(mod.ChatScene)),
-  });
-  registerScene<Record<string, unknown>>({
-    id: 'editor',
-    label: '编辑器',
-    load: () => import('@/scenes/editor').then(mod => toScene(mod.EditorScene)),
-  });
-  registerScene<Record<string, unknown>>({
-    id: 'git',
-    label: 'Git',
-    load: () => import('@/scenes/git').then(mod => toScene(mod.GitScene)),
-  });
-  registerScene<Record<string, unknown>>({
-    id: 'terminal',
-    label: '终端',
-    load: () => import('@/scenes/terminal').then(mod => toScene(mod.TerminalScene)),
-  });
-  registerScene<Record<string, unknown>>({
-    id: 'super-agent',
-    label: 'Super Agent',
-    load: () => import('@/scenes/super-agent').then(mod => toScene(mod.SuperAgentScene)),
-  });
-  registerScene<Record<string, unknown>>({
-    id: 'sparks',
-    label: 'Sparks',
-    load: () => import('@/scenes/sparks').then(mod => toScene(mod.SparksScene)),
-  });
+export function registerDefaultMvpScenes(): () => void {
+  for (const { id, label } of PRIMARY_SCENES) {
+    registerScene<PrimarySceneProps>({ id, label, load: sceneLoaders[id] });
+  }
 
   const renderPreviewPane = (
     slot: Parameters<Parameters<typeof registerPreviewRenderer>[1]>[0],
@@ -104,6 +93,23 @@ export function registerDefaultMvpScenes(): () => void {
             }
           : ref;
     const activeWorkspace = selectActiveWorkspace(useWorkspaceStore.getState());
+    if (!activeWorkspace || normalizedRef.workspaceId !== activeWorkspace.id) {
+      return createElement(ErrorCard, { title: '预览所属工作区已切换，请重新打开文件。' });
+    }
+    if (activeWorkspace.kind === 'remote' && !(normalizedRef.kind === 'diff-preview' && normalizedRef.diffText !== undefined)) {
+      return createElement(ErrorCard, { title: '此工作区暂不支持读取远程文件或 Git 差异', detail: '请使用 SSH 工作区的连接专用文件浏览器，不会读取本机同名路径。' });
+    }
+    if (normalizedRef.kind === 'file-preview' && documentKind(normalizedRef.path) === 'html') {
+      return createElement(Suspense, {fallback:'正在准备隔离预览…'}, createElement(HtmlPreview, {
+        key:slot.resourceId, path:normalizedRef.path, workspaceId:normalizedRef.workspaceId,
+      }));
+    }
+    if (normalizedRef.kind === 'file-preview' && binaryDocument(documentKind(normalizedRef.path))) {
+      return createElement(Suspense, {fallback: '正在加载只读预览…'}, createElement(BinaryPreview, {
+        key: slot.resourceId, path: normalizedRef.path, workspaceId: normalizedRef.workspaceId,
+        onClose: () => useWorkbenchLayoutStore.getState().closeSecondaryPane(),
+      }));
+    }
     return createElement(
       Suspense,
       {
@@ -114,19 +120,23 @@ export function registerDefaultMvpScenes(): () => void {
         ),
       },
       createElement(LazyReadonlyFileDiffPane, {
+        key: slot.resourceId,
         contentRef: normalizedRef,
-        workspacePath: activeWorkspace?.rootPath ?? null,
+        workspacePath: activeWorkspace.rootPath,
         onClose: () => useWorkbenchLayoutStore.getState().closeSecondaryPane(),
       }),
     );
   };
 
+  const unregVisual = registerPreviewRenderer('visual', ({contentRef}) => contentRef?.kind === 'visual'
+    ? createElement(Suspense, {fallback:'正在打开图表…'},createElement(VisualPane,{target:contentRef,placement:'right'})) : null);
   const unregFilePreview = registerPreviewRenderer('file-preview', renderPreviewPane);
   const unregDiffPreview = registerPreviewRenderer('diff-preview', renderPreviewPane);
   const unregFile = registerPreviewRenderer('file', renderPreviewPane);
   const unregDiff = registerPreviewRenderer('diff', renderPreviewPane);
 
   return () => {
+    unregVisual();
     unregFilePreview();
     unregDiffPreview();
     unregFile();
@@ -169,6 +179,10 @@ export async function hydrateDesktopSessionData(signal?: AbortSignal): Promise<v
 
   if (signal?.aborted) return;
   const activeWs = selectActiveWorkspace(useWorkspaceStore.getState());
+  if (!activeWs) {
+    useSessionCatalogStore.getState().reset();
+    return;
+  }
   await useSessionCatalogStore
     .getState()
     .loadSessions({
@@ -186,11 +200,17 @@ export function initializeNextAppBootstrap(): BootstrapRuntimeHandle {
   }
 
   const initialSkin =
-    BUILTIN_SKINS[snapshot.id] ??
+    (Object.hasOwn(BUILTIN_SKINS, snapshot.id) ? BUILTIN_SKINS[snapshot.id] : undefined) ??
     (snapshot.mode === 'light' ? FLINT_PAPER_SKIN : FLINT_OBSIDIAN_SKIN);
   projectSkinToDocument(initialSkin, snapshot.mode);
 
   const unregisterScenes = registerDefaultMvpScenes();
+  const systemMode = typeof window === 'undefined' ? undefined : window.matchMedia?.('(prefers-color-scheme: light)');
+  const followSystem = () => {
+    const settings = useSettingsConfigStore.getState();
+    if (settings.appearancePreference === 'system') void settings.setAppearancePreference('system', false);
+  };
+  systemMode?.addEventListener('change', followSystem);
 
   const hostAttached = hasDesktopHostBridge();
   const detachDaemonEvents = hostAttached ? daemonEventStream.attach() : () => {};
@@ -211,6 +231,18 @@ export function initializeNextAppBootstrap(): BootstrapRuntimeHandle {
       })
       .catch(() => undefined);
   });
+
+  // There is no workspace:activated payload when the final workspace is closed.
+  // Do not leave its transcript, preview, or directory filter on an unbound shell.
+  const unsubWorkspaceClosed = useWorkspaceStore.subscribe(
+    state => state.activeWorkspaceId,
+    (nextId, prevId) => {
+      if (nextId !== null || prevId === null) return;
+      useAppShellStore.getState().setActiveSpace(null);
+      useSessionCatalogStore.getState().reset();
+      useWorkbenchLayoutStore.getState().reset();
+    },
+  );
 
   const unsubSessionSelected = domainEventBus.on('session:selected', payload => {
     chatStreamCoordinator.evictInactiveSessions(payload.sessionId);
@@ -234,6 +266,7 @@ export function initializeNextAppBootstrap(): BootstrapRuntimeHandle {
     hostAttached,
     dispose: () => {
       controller.abort();
+      unsubWorkspaceClosed();
       unsubWorkspaceActivated();
       unsubSessionSelected();
       unsubSessionDeleted();
@@ -242,6 +275,7 @@ export function initializeNextAppBootstrap(): BootstrapRuntimeHandle {
       detachSessionCatalog();
       detachAppShell();
       detachDaemonEvents();
+      systemMode?.removeEventListener('change', followSystem);
       unregisterScenes();
     },
   };

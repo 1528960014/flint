@@ -97,7 +97,7 @@ const loadingLangPromises = new Map<SupportedShikiLang, Promise<void>>();
 export function normalizeShikiLanguage(raw?: string | null): SupportedShikiLang | null {
   if (!raw) return null;
   const cleaned = raw.trim().toLowerCase().replace(/^language-/, '');
-  return LANG_ALIASES[cleaned] ?? null;
+  return Object.hasOwn(LANG_ALIASES, cleaned) ? LANG_ALIASES[cleaned]! : null;
 }
 
 export function inferLanguageFromFilePath(filePath?: string | null): SupportedShikiLang | null {

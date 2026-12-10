@@ -1,3 +1,5 @@
+import type { TurnQueueItem } from '@/daemon-sdk/types/chat';
+import type { AcpPermissionOption } from '@/daemon-sdk/types/acp';
 import type { ChatItemKind, ChatItemStatus } from '../contracts/chat';
 import type { PendingPermissionItem } from '../stores/chatInteractionStore';
 import type { ToolBufferPatch } from './streamBufferPool';
@@ -26,6 +28,26 @@ export function readNum(rec: PayloadRecord | null, ...keys: string[]): number | 
     if (typeof val === 'number' && Number.isFinite(val)) return val;
   }
   return undefined;
+}
+
+export function parseAcpPermission(payload: PayloadRecord): PendingPermissionItem | null {
+  const event = asRecord(payload.value) ?? payload;
+  const permissionId = readStr(event, 'permissionId');
+  const sessionId = readStr(event, 'sessionId');
+  if (!permissionId || !sessionId || !Array.isArray(event.options)) return null;
+  const acpOptions = event.options.flatMap((raw): AcpPermissionOption[] => {
+    const option = asRecord(raw);
+    const optionId = readStr(option, 'optionId');
+    const name = readStr(option, 'name');
+    const kind = option?.kind;
+    if (!optionId || !name || (kind !== 'allow_once' && kind !== 'allow_always' &&
+      kind !== 'reject_once' && kind !== 'reject_always')) return [];
+    return [{ optionId, name, kind }];
+  });
+  return {
+    sessionId, requestId: permissionId, acpOptions, createdAt: Date.now(),
+    toolName: readStr(asRecord(event.toolCall), 'title', 'toolCallId') ?? 'ACP',
+  };
 }
 
 export function parseToolStatus(raw: string | undefined): ChatItemStatus {
@@ -156,7 +178,7 @@ export function parseToolEventPayload(
     status,
     text,
     toolInput,
-    toolOutput,
+    toolOutput: toolOutput ?? (typeof toolEvt.percentage === 'number' ? { percentage: toolEvt.percentage } : undefined),
     durationMs,
     updatedAt: now,
   };
@@ -168,7 +190,8 @@ export function parsePermissionRecord(
 ): PendingPermissionItem | null {
   const requestId = readStr(raw, 'requestId', 'request_id', 'confirmationId', 'id');
   const sessionId = readStr(raw, 'sessionId', 'session_id') ?? fallbackSessionId;
-  const toolName = readStr(raw, 'toolName', 'tool_name', 'name') ?? 'tool';
+  const display = asRecord(raw.displayMetadata);
+  const toolName = readStr(raw, 'toolName', 'tool_name', 'name') ?? readStr(display, 'toolName') ?? 'tool';
   if (!requestId || !sessionId) return null;
 
   const rawRisk = readStr(raw, 'riskLevel', 'risk_level');
@@ -180,10 +203,66 @@ export function parsePermissionRecord(
     sessionId,
     turnId: readStr(raw, 'turnId', 'turn_id'),
     toolName,
-    description: readStr(raw, 'description', 'reason', 'message'),
+    description: readStr(raw, 'description', 'reason', 'message') ?? readStr(display, 'description'),
     commandPreview: readStr(raw, 'commandPreview', 'command', 'command_preview'),
     filePath: readStr(raw, 'filePath', 'file_path', 'path'),
     riskLevel,
-    createdAt: readNum(raw, 'createdAt', 'created_at') ?? Date.now(),
+    createdAt: readNum(raw, 'createdAtMs', 'createdAt', 'created_at') ?? Date.now(),
   };
+}
+
+/** null: this snapshot does not own the list; []: authoritative empty list. */
+export function parseSessionPermissions(snapshot: unknown, sessionId: string): PendingPermissionItem[] | null {
+  const rec = asRecord(snapshot);
+  if (!rec || (rec.sessionId !== undefined && rec.sessionId !== sessionId)) return null;
+  const requests = asRecord(rec.permissions)?.requests ?? rec.pendingPermissions;
+  if (!Array.isArray(requests)) return null;
+  return requests.flatMap(raw => {
+    const record = asRecord(raw);
+    const item = record && parsePermissionRecord(record, sessionId);
+    return item?.sessionId === sessionId ? [item] : [];
+  });
+}
+
+export function eventWatermark(payload: PayloadRecord) {
+  const streamId = readStr(payload, '__openbitfunRuntimeStreamId', 'streamId', 'stream_id');
+  const cursor = readNum(payload, '__openbitfunRuntimeEventCursor', 'cursor', 'seq');
+  return streamId && cursor !== undefined && Number.isSafeInteger(cursor) && cursor >= 0
+    ? { streamId, cursor } : null;
+}
+
+export function isFlintQueueItem(value: unknown): value is TurnQueueItem {
+  const rec = asRecord(value);
+  return !!(rec && readStr(rec, 'id') && readStr(rec, 'sessionId') &&
+    typeof rec.content === 'string' && typeof rec.createdAt === 'string' &&
+    typeof rec.status === 'string' && (rec.mode === 'queue' || rec.mode === 'steer'));
+}
+
+export function parseUserQuestion(raw: PayloadRecord, owner?: string): import('../stores/chatInteractionStore').PendingQuestionItem | null {
+  const sessionId = readStr(raw, 'sessionId', 'session_id') ?? owner;
+  const questionId = readStr(raw, 'toolId', 'tool_id', 'callId');
+  if (!sessionId || (owner && owner !== sessionId) || !questionId || !Array.isArray(raw.questions)) return null;
+  const questions = raw.questions.map(value => {
+    const q = asRecord(value);
+    if (!q || typeof q.question !== 'string' || !q.question.trim()) return null;
+    const options = Array.isArray(q.options) ? q.options.flatMap(option => {
+      const label = readStr(asRecord(option), 'label');
+      return label ? [label] : [];
+    }) : [];
+    return { question: q.question, options, multiSelect: (q.multiSelect ?? q.multi_select) === true };
+  });
+  // Keep the original indexes: filtering out a malformed row would address the wrong question.
+  if (!questions.length || questions.some(q => q === null)) return null;
+  return { sessionId, questionId, questions: questions.filter(q => q !== null),
+    createdAt: readNum(raw, 'registeredAtMs', 'registered_at_ms') ?? Date.now() };
+}
+
+export function terminalTurnStatus(eventName: string) {
+  switch (eventName) {
+    case 'agentic://dialog-turn-completed': return 'completed';
+    case 'agentic://dialog-turn-cancelled': return 'cancelled';
+    case 'agentic://dialog-turn-failed': return 'failed';
+    case 'agentic://dialog-turn-interrupted': return 'interrupted';
+    default: return null;
+  }
 }

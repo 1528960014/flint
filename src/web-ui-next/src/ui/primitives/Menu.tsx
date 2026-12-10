@@ -1,57 +1,39 @@
-import { Menu as BaseMenu } from '@base-ui/react/menu';
-import type { ComponentPropsWithoutRef, ReactNode } from 'react';
-import { cn } from './cn';
+import { surfaceRender } from './DialogSurface.motion';
+import { Menu as Base } from '@base-ui/react/menu';
+import type { ComponentPropsWithRef, ReactNode } from 'react';
+import { divider, menuPopup, menuRow, partClass } from './styles';
 
-export const Menu = BaseMenu.Root;
-export const MenuTrigger = BaseMenu.Trigger;
+export const Menu = Base.Root;
+export type MenuProps<Payload = unknown> = Base.Root.Props<Payload>;
 
-export interface MenuContentProps {
+export type MenuTriggerProps<Payload = unknown> = ComponentPropsWithRef<typeof Base.Trigger<Payload>>;
+export function MenuTrigger<Payload = unknown>({ className, ...props }: MenuTriggerProps<Payload>) {
+  return <Base.Trigger<Payload> data-slot="menu-trigger" className={partClass('flint-focus', className)} {...props} />;
+}
+
+export interface MenuContentProps extends ComponentPropsWithRef<typeof Base.Popup> {
   children: ReactNode;
   className?: string;
   sideOffset?: number;
   align?: 'start' | 'center' | 'end';
 }
 
-export function MenuContent({
-  children,
-  className,
-  sideOffset = 4,
-  align = 'start',
-}: MenuContentProps) {
+export function MenuContent({ className, sideOffset = 4, align = 'start', render, ...props }: MenuContentProps) {
   return (
-    <BaseMenu.Portal>
-      <BaseMenu.Positioner sideOffset={sideOffset} align={align} className="z-50">
-        <BaseMenu.Popup
-          className={cn(
-            'min-w-[168px] rounded-xl bg-surface-elevated text-text border-[length:var(--flint-hairline)] border-border shadow-xl p-1 outline-none animate-[flint-popover-enter_var(--flint-duration-fast)_var(--flint-ease-snappy)]',
-            className,
-          )}
-        >
-          {children}
-        </BaseMenu.Popup>
-      </BaseMenu.Positioner>
-    </BaseMenu.Portal>
+    <Base.Portal>
+      <Base.Positioner data-slot="menu-positioner" sideOffset={sideOffset} align={align} className="z-50">
+        <Base.Popup render={surfaceRender('menu', render)} data-slot="menu-content" className={partClass(menuPopup + ' animate-none', className)} {...props} />
+      </Base.Positioner>
+    </Base.Portal>
   );
 }
 
-export function MenuItem({
-  className,
-  ...props
-}: ComponentPropsWithoutRef<typeof BaseMenu.Item>) {
-  return (
-    <BaseMenu.Item
-      className={cn(
-        'flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm text-text select-none outline-none cursor-pointer data-[highlighted]:bg-surface data-[disabled]:opacity-40 data-[disabled]:pointer-events-none',
-        className,
-      )}
-      {...props}
-    />
-  );
+export type MenuItemProps = ComponentPropsWithRef<typeof Base.Item>;
+export function MenuItem({ className, ...props }: MenuItemProps) {
+  return <Base.Item data-slot="menu-item" className={partClass(menuRow, className)} {...props} />;
 }
 
-export function MenuSeparator({
-  className,
-  ...props
-}: ComponentPropsWithoutRef<typeof BaseMenu.Separator>) {
-  return <BaseMenu.Separator className={cn('my-1 h-px bg-border', className)} {...props} />;
+export type MenuSeparatorProps = ComponentPropsWithRef<typeof Base.Separator>;
+export function MenuSeparator({ className, ...props }: MenuSeparatorProps) {
+  return <Base.Separator data-slot="menu-separator" className={partClass(divider, className)} {...props} />;
 }

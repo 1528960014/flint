@@ -78,6 +78,18 @@ describe('workbenchLayoutStore', () => {
     expect(useWorkbenchLayoutStore.getState().secondaryVisible).toBe(true);
   });
 
+  it('never reopens a different session’s content for a remembered split', () => {
+    const store = useWorkbenchLayoutStore.getState();
+    for (const id of ['one', 'two']) {
+      store.focusSessionInPrimary(id, 'ws');
+      store.openInSecondaryPane({ kind: 'file-preview', workspaceId: 'ws', path: id });
+    }
+    store.focusSessionInPrimary('one', 'ws');
+    expect(useWorkbenchLayoutStore.getState().secondaryVisible).toBe(false);
+    store.setSessionPaneMode('ws::one', 'split');
+    expect(useWorkbenchLayoutStore.getState().secondaryVisible).toBe(false);
+  });
+
   it('replaces secondary preview in place, toggles same preview closed, and supports Wave 2 easel grid', () => {
     const store = useWorkbenchLayoutStore.getState();
     const refA: ContentRef = { kind: 'file-preview', workspaceId: 'ws-1', path: 'a.ts' };

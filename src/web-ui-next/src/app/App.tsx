@@ -1,5 +1,8 @@
+import { SceneSlotsContext } from '@/domains/contracts/sceneSlots';
+import { slots } from './sceneSlots';
+import { VisualPane } from './lazyVisualPane';
 import { Suspense, useCallback, useEffect } from 'react';
-import { useShallow } from 'zustand/react/shallow';
+import { hasDesktopHostBridge } from '@/daemon-sdk';
 import type { ContentRef } from '@/domains/contracts/layout';
 import { useAppShellStore } from '@/domains/stores/appShellStore';
 import { useSessionCatalogStore } from '@/domains/stores/sessionCatalogStore';
@@ -16,14 +19,10 @@ export interface AppProps {
 
 export function App({ disableShortcuts = false }: AppProps) {
   const activeScene = useAppShellStore(s => s.activeScene);
-  const setActiveScene = useAppShellStore(s => s.setActiveScene);
   const activeWorkspace = useWorkspaceStore(selectActiveWorkspace);
-  const { activeSessionId, createSession } = useSessionCatalogStore(
-    useShallow(s => ({
-      activeSessionId: s.activeSessionId,
-      createSession: s.createSession,
-    })),
-  );
+  const activeSessionId = useSessionCatalogStore(s => s.activeSessionId);
+  const unresolvedWorkspace = useWorkspaceStore(s => s.activeWorkspaceId
+    ? !s.workspacesById[s.activeWorkspaceId] : hasDesktopHostBridge() && (!s.initialized || !!s.error));
   const openInSecondaryPane = useWorkbenchLayoutStore(s => s.openInSecondaryPane);
   const focusSessionInPrimary = useWorkbenchLayoutStore(s => s.focusSessionInPrimary);
 
@@ -46,21 +45,6 @@ export function App({ disableShortcuts = false }: AppProps) {
     [openInSecondaryPane],
   );
 
-  const handleCreateSession = useCallback(async () => {
-    setActiveScene('chat');
-    await createSession({
-      workspacePath: activeWorkspace?.rootPath,
-      workspaceId: activeWorkspace?.id,
-      assistantId: activeWorkspace?.assistantId,
-    }).catch(() => undefined);
-  }, [
-    activeWorkspace?.assistantId,
-    activeWorkspace?.id,
-    activeWorkspace?.rootPath,
-    createSession,
-    setActiveScene,
-  ]);
-
   const handleRetryDaemon = useCallback(() => {
     void hydrateDesktopSessionData();
   }, []);
@@ -69,11 +53,18 @@ export function App({ disableShortcuts = false }: AppProps) {
 
   return (
     <div data-flint-ui-next="ready" className="h-full w-full overflow-hidden bg-canvas text-text">
-      <AppShell
+      <SceneSlotsContext.Provider value={slots}><AppShell
         disableShortcuts={disableShortcuts}
-        onCreateSession={handleCreateSession}
         onRetryDaemon={handleRetryDaemon}
-        renderPrimary={() => {
+        renderPrimary={slot => {
+          if (activeScene === 'chat' && slot?.contentRef?.kind === 'visual') return <Suspense fallback="正在打开图表…"><VisualPane target={slot.contentRef} placement="main" /></Suspense>;
+          if (unresolvedWorkspace && activeScene !== 'home' && activeScene !== 'assistants') {
+            return <EmptyState title="工作区上下文尚未就绪" description="未加载本机数据。请选择已打开的工作区或重试连接。" />;
+          }
+          if (activeWorkspace?.kind === 'remote' && ['git', 'terminal', 'sparks', 'super-agent'].includes(activeScene)) {
+            // These tools, workers and mission worktrees use host-local paths.
+            return <EmptyState title="此场景暂不支持远程工作区" description="此操作需要在工作区所在主机执行，不会改用本机路径。" />;
+          }
           if (!ActiveSceneComponent) {
             return (
               <div className="flex flex-1 items-center justify-center p-8">
@@ -97,12 +88,13 @@ export function App({ disableShortcuts = false }: AppProps) {
                 sessionId={activeSessionId}
                 workspaceId={activeWorkspace?.id ?? null}
                 workspacePath={activeWorkspace?.rootPath ?? null}
+                workspaceKind={activeWorkspace?.kind}
                 onOpenPreview={handleOpenPreview}
               />
             </Suspense>
           );
         }}
-      />
+      /></SceneSlotsContext.Provider>
     </div>
   );
 }

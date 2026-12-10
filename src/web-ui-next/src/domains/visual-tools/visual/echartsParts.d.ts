@@ -1,0 +1,20 @@
+// ECharts 6.0 public installer types for its untyped, pure JS subpaths.
+declare module 'echarts/lib/chart/line/install.js' { export const install: typeof import('echarts/charts').LineChart; }
+declare module 'echarts/lib/chart/bar/install.js' { export const install: typeof import('echarts/charts').BarChart; }
+declare module 'echarts/lib/chart/pie/install.js' { export const install: typeof import('echarts/charts').PieChart; }
+declare module 'echarts/lib/chart/scatter/install.js' { export const install: typeof import('echarts/charts').ScatterChart; }
+declare module 'echarts/lib/chart/funnel/install.js' { export const install: typeof import('echarts/charts').FunnelChart; }
+declare module 'echarts/lib/chart/sankey/install.js' { export const install: typeof import('echarts/charts').SankeyChart; }
+declare module 'echarts/lib/chart/boxplot/install.js' { export const install: typeof import('echarts/charts').BoxplotChart; }
+declare module 'echarts/lib/chart/heatmap/install.js' { export const install: typeof import('echarts/charts').HeatmapChart; }
+declare module 'echarts/lib/chart/custom/install.js' { export const install: typeof import('echarts/charts').CustomChart; }
+declare module 'echarts/lib/component/grid/install.js' { export const install: typeof import('echarts/components').GridComponent; }
+declare module 'echarts/lib/component/aria/install.js' { export const install: typeof import('echarts/components').AriaComponent; }
+declare module 'echarts/lib/component/tooltip/install.js' { export const install: typeof import('echarts/components').TooltipComponent; }
+declare module 'echarts/lib/component/legend/install.js' { export const install: typeof import('echarts/components').LegendComponent; }
+declare module 'echarts/lib/component/title/install.js' { export const install: typeof import('echarts/components').TitleComponent; }
+declare module 'echarts/lib/component/visualMap/install.js' { export const install: typeof import('echarts/components').VisualMapComponent; }
+declare module 'echarts/lib/component/marker/installMarkLine.js' { export const install: typeof import('echarts/components').MarkLineComponent; }
+declare module 'echarts/lib/component/marker/installMarkArea.js' { export const install: typeof import('echarts/components').MarkAreaComponent; }
+declare module 'echarts/lib/component/marker/installMarkPoint.js' { export const install: typeof import('echarts/components').MarkPointComponent; }
+declare module 'echarts/lib/component/dataZoom/installDataZoomInside.js' { export const install: typeof import('echarts/components').DataZoomInsideComponent; }

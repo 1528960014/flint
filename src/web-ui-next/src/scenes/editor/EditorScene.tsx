@@ -1,6 +1,12 @@
+import { Suspense } from 'react';
+import { useWorkbenchFiles } from '@/domains/parity-extras/workbenchFiles';
+import { selectActiveWorkspace, useWorkspaceStore } from '@/domains/stores/workspaceStore';
+import { documentKind } from '@/domains/contracts/documentRoute';
+import { useSceneSlots } from '@/domains/contracts/sceneSlots';
 import { FileCode2, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
+import { fileInWorkspace } from '@/domains/stores/engineeringSceneHelpers';
 import { useEngineeringSceneStore } from '@/domains/stores/engineeringSceneStore';
 import { Button, EmptyState, ErrorCard, cn } from '@/ui';
 import { inferMonacoLanguage } from './adapters/monacoLazy';
@@ -10,14 +16,22 @@ import { MonacoEditorHost } from './MonacoEditorHost';
 import type { EditorSceneProps } from './types';
 
 export function EditorScene({
+  sessionId,
   workspaceId,
   workspacePath,
+  workspaceKind,
   onOpenPreview,
   className,
 }: EditorSceneProps) {
+  const { document: DocumentView } = useSceneSlots();
   const [treeVisible, setTreeVisible] = useState(true);
+  const scope = useMemo(() => ({ workspaceId: workspaceId ?? undefined, workspacePath: workspacePath ?? undefined }), [workspaceId, workspacePath]);
 
+  const workspace = useWorkspaceStore(selectActiveWorkspace);
+  const binding = useWorkbenchFiles(workspace, workspaceId, workspacePath);
+  const { owner } = binding;
   const {
+    editorSuspended, directoryOwner,
     directoryCache,
     expandedDirs,
     loadingDirs,
@@ -35,6 +49,7 @@ export function EditorScene({
     toggleFileDiffMode,
   } = useEngineeringSceneStore(
     useShallow(s => ({
+      editorSuspended: s.editorSuspended, directoryOwner: s.directoryOwner,
       directoryCache: s.directoryCache,
       expandedDirs: s.expandedDirs,
       loadingDirs: s.loadingDirs,
@@ -54,45 +69,53 @@ export function EditorScene({
   );
 
   useEffect(() => {
-    if (!workspacePath) return;
+    if (!workspacePath || editorSuspended || !owner) return;
     const controller = new AbortController();
-    void loadDirectory(workspacePath, false, controller.signal);
+    void loadDirectory(workspacePath, false, controller.signal, scope, owner);
     return () => controller.abort();
-  }, [loadDirectory, workspacePath]);
+  }, [loadDirectory, workspacePath, scope, editorSuspended, owner]);
 
-  const dirtyFiles = useMemo(() => {
-    const set = new Set<string>();
-    for (const [path, file] of Object.entries(openFiles)) {
-      if (file.dirty) set.add(path);
-    }
-    return set;
-  }, [openFiles]);
-
-  const activeFile = activeFilePath ? openFiles[activeFilePath] : undefined;
+  const ownedPaths = useMemo(() => openFileOrder.filter(path =>
+    openFiles[path] && fileInWorkspace(openFiles[path], workspaceId, workspacePath)),
+  [openFileOrder, openFiles, workspaceId, workspacePath]);
+  const viewStates = useRef(new Map<number, unknown>());
+  useEffect(() => {
+    const live = new Set(ownedPaths.map(path => openFiles[path]!.instanceId));
+    for (const id of viewStates.current.keys()) if (!live.has(id)) viewStates.current.delete(id);
+  }, [ownedPaths, openFiles]);
+  const dirtyFiles = useMemo(() => new Set(ownedPaths.filter(path => openFiles[path]?.dirty)), [ownedPaths, openFiles]);
+  const activeFile = activeFilePath && ownedPaths.includes(activeFilePath) ? openFiles[activeFilePath] : undefined;
 
   const handleSelectFile = useCallback(
     (filePath: string) => {
-      void openFile(filePath, workspacePath);
+      if (owner) void openFile(filePath, workspacePath, undefined, workspaceId, owner);
     },
-    [openFile, workspacePath],
+    [openFile, workspacePath, workspaceId, owner],
   );
 
+  const selectTab = (path: string, instanceId: number) => {
+    const file = useEngineeringSceneStore.getState().openFiles[path];
+    if (file?.instanceId !== instanceId) return;
+    if (!file.loaded && !file.loading) handleSelectFile(path);
+    else setActiveFile(path, instanceId);
+  };
+
   const handleSaveActive = useCallback(() => {
-    if (activeFilePath) void saveFile(activeFilePath);
-  }, [activeFilePath, saveFile]);
+    if (activeFile?.loaded) void saveFile(activeFile.path, activeFile.instanceId);
+  }, [activeFile, saveFile]);
 
   const handleToggleDiff = useCallback(() => {
-    if (activeFilePath) void toggleFileDiffMode(activeFilePath, workspacePath);
-  }, [activeFilePath, toggleFileDiffMode, workspacePath]);
+    if (activeFile?.loaded) void toggleFileDiffMode(activeFile.path, workspaceKind === 'remote' ? null : workspacePath, activeFile.instanceId);
+  }, [activeFile, toggleFileDiffMode, workspacePath, workspaceKind]);
 
   const handlePreviewActive = useCallback(() => {
-    if (!onOpenPreview || !activeFilePath) return;
+    if (!onOpenPreview || !activeFile) return;
     onOpenPreview({
       kind: 'file-preview',
       workspaceId: workspaceId ?? '',
-      path: activeFilePath,
+      path: activeFile.path,
     });
-  }, [activeFilePath, onOpenPreview, workspaceId]);
+  }, [activeFile, onOpenPreview, workspaceId]);
 
   if (!workspacePath) {
     return (
@@ -110,6 +133,8 @@ export function EditorScene({
     );
   }
 
+  if (!owner) return <div data-scene="editor"><ErrorCard title="文件服务不可用" detail={binding.error} /></div>;
+
   return (
     <div
       data-scene="editor"
@@ -118,14 +143,14 @@ export function EditorScene({
       {treeVisible ? (
         <FileTreePanel
           rootPath={workspacePath}
-          directoryCache={directoryCache}
+          directoryCache={directoryOwner === owner.key ? directoryCache : {}}
           expandedDirs={expandedDirs}
           loadingDirs={loadingDirs}
-          activeFilePath={activeFilePath}
+          activeFilePath={activeFile?.path ?? null}
           dirtyFiles={dirtyFiles}
-          onToggleDir={dir => void toggleDirectory(dir)}
+          onToggleDir={dir => void toggleDirectory(dir, scope, owner)}
           onSelectFile={handleSelectFile}
-          onRefresh={() => void loadDirectory(workspacePath, true)}
+          onRefresh={() => void loadDirectory(workspacePath, true, undefined, scope, owner)}
         />
       ) : null}
 
@@ -142,10 +167,10 @@ export function EditorScene({
           </Button>
           <div className="min-w-0 flex-1">
             <EditorTabBar
-              openFileOrder={openFileOrder}
+              openFileOrder={ownedPaths}
               openFiles={openFiles}
-              activeFilePath={activeFilePath}
-              onSelectTab={setActiveFile}
+              activeFilePath={activeFile?.path ?? null}
+              onSelectTab={selectTab}
               onCloseTab={closeFile}
               onSaveActive={handleSaveActive}
               onToggleDiff={handleToggleDiff}
@@ -156,31 +181,39 @@ export function EditorScene({
 
         {fileTreeError ? (
           <div className="shrink-0 p-2">
-            <ErrorCard title="文件树读取失败" detail={fileTreeError} />
+            <ErrorCard title="文件树读取失败" detail={fileTreeError} action={<Button size="sm"
+              onClick={() => void loadDirectory(workspacePath, true, undefined, scope, owner)}>刷新文件树</Button>} />
           </div>
         ) : null}
 
         {activeFile?.error ? (
           <div className="shrink-0 p-2">
-            <ErrorCard title={`文件异常: ${activeFile.name}`} detail={activeFile.error} />
+            <ErrorCard title={`文件异常: ${activeFile.name}`} detail={activeFile.error}
+              action={!activeFile.loaded ? <Button size="sm" onClick={() => handleSelectFile(activeFile.path)}>重读文件</Button> : undefined} />
           </div>
         ) : null}
 
         {activeFile ? (
           activeFile.loading ? (
-            <div className="flex flex-1 items-center justify-center text-xs text-text-muted">
+            <div role="status" className="flex flex-1 items-center justify-center text-xs text-text-muted">
               正在读取 {activeFile.name}…
             </div>
-          ) : (
+          ) : activeFile.loaded && DocumentView && !['code', 'html'].includes(documentKind(activeFile.path)) ? (
+            <Suspense fallback={<p role="status">正在打开文档…</p>}>
+              <DocumentView key={activeFile.instanceId} file={activeFile} sessionId={sessionId} />
+            </Suspense>
+          ) : activeFile.loaded ? (
             <MonacoEditorHost
+              key={activeFile.instanceId}
+              instanceId={activeFile.instanceId} viewStates={viewStates.current}
               filePath={activeFile.path}
               value={activeFile.content}
               originalValue={activeFile.originalContent}
               diffMode={activeFile.diffMode}
-              onChange={next => updateFileDraft(activeFile.path, next)}
+              onChange={next => updateFileDraft(activeFile.path, next, activeFile.instanceId)}
               onSave={handleSaveActive}
             />
-          )
+          ) : null
         ) : (
           <div className="flex flex-1 items-center justify-center p-6">
             <EmptyState
@@ -195,7 +228,7 @@ export function EditorScene({
         <footer className="flex h-6 shrink-0 items-center justify-between border-t-[length:var(--flint-hairline)] border-border bg-surface px-3 text-[11px] text-text-muted">
           <span className="truncate font-mono">{activeFile?.path ?? workspacePath}</span>
           <div className="flex shrink-0 items-center gap-3">
-            {activeFile ? (
+            {activeFile?.loaded ? (
               <>
                 <span>{inferMonacoLanguage(activeFile.path)}</span>
                 <span>{activeFile.diffMode ? 'Diff 对比' : '编辑模式'}</span>

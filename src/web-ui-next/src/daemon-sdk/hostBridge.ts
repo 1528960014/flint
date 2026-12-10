@@ -30,6 +30,12 @@ export function hasDesktopHostBridge(): boolean {
   return getDesktopHostBridge() !== null;
 }
 
+/** The desktop-card preload also advertises native controls, but is not the main window. */
+export function getMainWindowBridge(): DesktopHostBridge | null {
+  const host = getDesktopHostBridge();
+  return host?.window?.label === 'main' && host.window.supportsNativeControls ? host : null;
+}
+
 export function requireDesktopHostBridge(command = 'host'): DesktopHostBridge {
   const bridge = getDesktopHostBridge();
   if (!bridge) {

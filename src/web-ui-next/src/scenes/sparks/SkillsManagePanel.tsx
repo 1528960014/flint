@@ -1,7 +1,10 @@
-import { useMemo, useState } from 'react';
+import { reportOrchestrationError } from '@/domains/stores/orchestrationStore';
+import { SkillMarketPanel } from './SkillMarketPanel';
+import { canRemove, readInventory, removeSkill, type Inventory, type SkillReceipt } from './skillMarket';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BookOpen, Info, Search } from 'lucide-react';
 import type { SkillItemView } from '@/domains/stores/orchestrationStore';
-import {
+import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogTitle, AlertDialogCancel, AlertDialogAction, ToggleGroup, ToggleGroupItem, Card, Badge,
   Button,
   Dialog,
   DialogClose,
@@ -15,12 +18,42 @@ import {
 
 export interface SkillsManagePanelProps {
   skills: readonly SkillItemView[];
+  workspaceId?: string | null;
+  workspacePath?: string | null;
+  onChanged: () => Promise<void>;
   onToggleSkill: (skillKey: string, disabled: boolean) => Promise<void>;
 }
 
 type LevelFilter = 'all' | 'user' | 'project';
 
-export function SkillsManagePanel({ skills, onToggleSkill }: SkillsManagePanelProps) {
+export function SkillsManagePanel({ skills, onToggleSkill, workspaceId, workspacePath, onChanged }: SkillsManagePanelProps) {
+  const scope = useMemo(() => ({ workspaceId, workspacePath }), [workspaceId, workspacePath]);
+  const [inventory, setInventory] = useState<Inventory | null>(null);
+  const [review, setReview] = useState<SkillReceipt | null>(null);
+  const [error, setError] = useState('');
+  const pending = useRef<AbortController | null>(null);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const refreshCurrentScope = async () => {
+    if (mounted.current) await onChanged();
+  };
+  const reload = useCallback(async () => {
+    pending.current?.abort();
+    const ctrl = new AbortController();
+    pending.current = ctrl;
+    setInventory(null); setError('');
+    try {
+      const next = await readInventory(scope, ctrl.signal);
+      if (!ctrl.signal.aborted) setInventory(next);
+    } catch (err) {
+      if (!ctrl.signal.aborted) { setError(String(err)); throw err; }
+    }
+  }, [scope]);
+  useEffect(() => {
+    void reload().catch(() => {});
+    return () => pending.current?.abort();
+  }, [skills, reload]);
+  const receiptByKey = useMemo(() => new Map(inventory?.skills.map(s => [s.key, s])), [inventory]);
   const [query, setQuery] = useState('');
   const [level, setLevel] = useState<LevelFilter>('all');
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -48,6 +81,8 @@ export function SkillsManagePanel({ skills, onToggleSkill }: SkillsManagePanelPr
     setBusyKey(skill.key);
     try {
       await onToggleSkill(skill.key, !checked);
+    } catch (error) {
+      reportOrchestrationError(error);
     } finally {
       setBusyKey(null);
     }
@@ -55,8 +90,11 @@ export function SkillsManagePanel({ skills, onToggleSkill }: SkillsManagePanelPr
 
   return (
     <div data-testid="skills-manage-panel" className="space-y-4">
+      <SkillMarketPanel scope={scope} inventory={inventory} onChanged={async () => { await refreshCurrentScope(); if (mounted.current) await reload(); }} />
+      {error && !review && <p role="alert" className="text-xs text-danger">{error}</p>}
+      <h2 className="text-sm font-semibold">本机与当前项目的技能</h2>
       <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="relative min-w-[220px] flex-1 max-w-sm">
+        <div className="relative min-w-0 flex-1 basis-48 max-w-sm">
           <Search className="pointer-events-none absolute left-2.5 top-2 h-4 w-4 text-text-muted" />
           <Input
             aria-label="搜索技能"
@@ -67,34 +105,29 @@ export function SkillsManagePanel({ skills, onToggleSkill }: SkillsManagePanelPr
           />
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <ToggleGroup aria-label="筛选技能作用域" value={[level]} className="flex-wrap"
+          onValueChange={([next]) => { if (next) setLevel(next as LevelFilter); }}>
           {([
             ['all', '全部'],
             ['user', '用户级'],
             ['project', '项目级'],
           ] as const).map(([val, label]) => (
-            <Button
-              key={val}
-              size="sm"
-              variant={level === val ? 'secondary' : 'ghost'}
-              onClick={() => setLevel(val)}
-            >
-              {label}
-            </Button>
+            <ToggleGroupItem key={val} value={val} className="text-xs">{label}</ToggleGroupItem>
           ))}
-        </div>
+        </ToggleGroup>
       </div>
 
       {filtered.length === 0 ? (
         <EmptyState
           icon={<BookOpen className="h-6 w-6" />}
           title="未找到技能配置"
-          description="当前作用域下暂无可用 Skills，可检查用户目录或项目 .skills 目录。"
+          description="没有返回匹配记录。请核对筛选条件、用户目录或项目 .flint/skills目录。"
         />
       ) : (
-        <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-surface">
-          {filtered.map(skill => (
-            <div
+        <Card variant="outlined" className="divide-y divide-border overflow-hidden">
+          {filtered.map(skill => {
+            const receipt = receiptByKey.get(skill.key);
+            return <div
               key={skill.key}
               data-skill-row={skill.key}
               className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
@@ -102,18 +135,19 @@ export function SkillsManagePanel({ skills, onToggleSkill }: SkillsManagePanelPr
               <div className="min-w-0 flex-1 space-y-0.5">
                 <div className="flex items-center gap-2">
                   <span className="truncate text-sm font-medium text-text">{skill.name}</span>
-                  <span className="rounded bg-canvas px-1.5 py-0.5 text-[10px] text-text-muted">
+                  <Badge>
                     {skill.level === 'project' ? '项目级' : '用户级'}
-                  </span>
+                  </Badge>
                   {skill.disabled ? (
-                    <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[10px] text-warning">
+                    <Badge tone="warning">
                       已禁用
-                    </span>
+                    </Badge>
                   ) : null}
                 </div>
                 <p className="truncate text-xs text-text-muted">
                   {skill.description || skill.key}
                 </p>
+                {receipt?.sourceLabel && <p className="text-xs text-text-muted">来源：{receipt.sourceLabel}</p>}
               </div>
 
               <div className="flex shrink-0 items-center gap-2.5">
@@ -125,17 +159,38 @@ export function SkillsManagePanel({ skills, onToggleSkill }: SkillsManagePanelPr
                 >
                   <Info className="h-3.5 w-3.5" />
                 </Button>
+                {canRemove(receipt, inventory?.safeRemoval === true) &&
+                  <Button size="sm" variant="ghost" disabled={!!busyKey} onClick={() => {
+                    setError(''); setReview(receipt);
+                  }}>卸载</Button>}
                 <Switch
                   ariaLabel={`启用技能 ${skill.name}`}
                   checked={!skill.disabled}
-                  disabled={busyKey === skill.key}
+                  disabled={!!busyKey}
                   onCheckedChange={checked => void handleToggle(skill, checked)}
                 />
               </div>
-            </div>
-          ))}
-        </div>
+            </div>;
+          })}
+        </Card>
       )}
+
+      <AlertDialog open={!!review} busy={!!busyKey} onOpenChange={open => { if (!open && !busyKey) setReview(null); }}>
+        <AlertDialogContent className="space-y-3 p-5"><AlertDialogTitle>卸载已登记的技能？</AlertDialogTitle>
+          <AlertDialogDescription>{review?.name} · {review?.level} · {review?.key}</AlertDialogDescription>
+          <p className="break-all text-xs">来源：{review?.installationId || review?.sourceLabel}。将删除此安装目录，不能撤销。</p>
+          {error && <p role="alert">{error}</p>}
+          <div className="flex justify-end gap-2">
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogAction closeOnSuccess={false} variant="danger" disabled={!review || !!busyKey} onConfirm={async () => {
+              if (!review) return;
+              setBusyKey(review.key); setError('');
+              try { await removeSkill(review, scope); setReview(null); await refreshCurrentScope(); }
+              catch (err) { setError(String(err)); } finally { setBusyKey(null); }
+            }}>确认卸载</AlertDialogAction>
+          </div>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <Dialog open={Boolean(inspected)} onOpenChange={open => !open && setInspectKey(null)}>
         <DialogContent className="p-5 space-y-3">
@@ -145,14 +200,14 @@ export function SkillsManagePanel({ skills, onToggleSkill }: SkillsManagePanelPr
               <DialogDescription>
                 Key: {inspected.key} · 作用域 {inspected.level}
               </DialogDescription>
-              <div className="space-y-2 rounded-lg border border-border bg-surface p-3 text-xs">
+              <Card variant="outlined" className="space-y-2 p-3 text-xs">
                 <p className="text-text">{inspected.description || '无描述信息'}</p>
                 {inspected.sourcePath ? (
-                  <p className="font-mono text-[11px] text-text-muted break-all">
+                  <p className="font-mono text-meta text-text-muted break-all">
                     路径：{inspected.sourcePath}
                   </p>
                 ) : null}
-              </div>
+              </Card>
               <div className="flex justify-end">
                 <DialogClose render={<Button size="sm" variant="secondary">关闭</Button>} />
               </div>

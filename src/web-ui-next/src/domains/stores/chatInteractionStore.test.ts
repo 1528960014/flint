@@ -56,8 +56,7 @@ describe('chatInteractionStore', () => {
     store.openRewindDialog({
       sessionId: 's1',
       turnId: 'turn-3',
-      checkpointId: 'cp-3',
-      filesChanged: 2,
+      checkpointId: 'cp-3', targetTurnIndex: 3, workspacePath: '/work', canRestoreFiles: true, canRewindConversation: true,
     });
     expect(useChatInteractionStore.getState().rewindTarget?.turnId).toBe('turn-3');
 

@@ -7,7 +7,7 @@ export interface ConfigChangedEventPayload {
 export interface I18nConfigSnapshot {
   currentLanguage: string;
   fallbackLanguage: string;
-  supportedLanguages?: string[];
+  autoDetect: boolean;
 }
 
 export interface GetConfigRequest {

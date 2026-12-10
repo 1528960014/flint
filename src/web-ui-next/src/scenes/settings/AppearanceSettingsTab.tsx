@@ -1,5 +1,6 @@
+import { useAppearancePreview } from './useAppearancePreview';
 import { Palette, Trash2, Upload } from 'lucide-react';
-import { useMemo, useState, type ChangeEvent } from 'react';
+import { memo, useMemo, useState, type ChangeEvent } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
   useSettingsConfigStore,
@@ -8,8 +9,8 @@ import {
   type FontSizeScale,
   type ReducedMotionPreference,
 } from '@/domains/stores/settingsConfigStore';
-import { BUILTIN_SKINS, resolveSkinColors, type FlintSkin } from '@/tokens';
-import { Button, ErrorCard, Select, Switch } from '@/ui';
+import { BUILTIN_SKINS, resolveSkinColors, resolveSkinMode, type FlintSkin } from '@/tokens';
+import { SurfaceGlowCard, Badge, Card, Textarea, Button, ErrorCard, Select, Switch } from '@/ui';
 
 const APPEARANCE_OPTIONS = [
   { value: 'system', label: '跟随系统' },
@@ -52,7 +53,7 @@ function SkinPreviewCard({
   onSelect: () => void;
   onRemove?: () => void;
 }) {
-  const previewColors = resolveSkinColors(skin, skin.variants?.[resolvedMode] ? resolvedMode : skin.appearance);
+  const previewColors = useMemo(() => resolveSkinColors(skin, resolveSkinMode(skin, resolvedMode)), [skin, resolvedMode]);
   const swatches = [
     previewColors.canvas,
     previewColors.sidebar,
@@ -62,57 +63,29 @@ function SkinPreviewCard({
   ];
 
   return (
-    <div
-      className={`group flex flex-col gap-2.5 rounded-xl border p-3 transition-colors ${
-        active
-          ? 'border-accent bg-surface-elevated'
-          : 'border-border bg-surface hover:border-border-strong'
-      }`}
+    <SurfaceGlowCard
+      className={`flex items-start gap-2 p-3 ${active ? 'border-accent bg-surface-elevated' : 'border-border bg-surface hover:border-border-strong'}`}
     >
-      <div className="flex items-center justify-between gap-2">
-        <button
-          type="button"
-          onClick={onSelect}
-          className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer focus-visible:outline-none"
-        >
-          <Palette className="h-3.5 w-3.5 shrink-0 text-accent" />
-          <span className="truncate text-sm font-medium text-text">{skin.name}</span>
-        </button>
-        <span className="rounded-md bg-canvas px-1.5 py-0.5 text-[11px] text-text-muted">
-          {builtin ? '内置' : '自定义'}
+      <button type="button" onClick={onSelect} data-skin-id={id} aria-label={'预览 ' + skin.name}
+        aria-pressed={active} className="flint-focus grid min-w-0 flex-1 cursor-pointer gap-2 text-start">
+        <span className="flex min-h-6 items-center gap-2">
+          <Palette aria-hidden className="size-3.5 shrink-0 text-accent" />
+          <span className="min-w-0 flex-1 break-words text-sm font-medium text-text">{skin.name}</span>
+          <Badge tone={active ? 'accent' : 'neutral'}>{active ? '已选 · ' : ''}{builtin ? '内置' : '自定义'}</Badge>
         </span>
-        {!builtin && onRemove ? (
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label={`移除皮肤 ${skin.name}`}
-            onClick={onRemove}
-            className="h-6 w-6 text-text-muted hover:text-danger"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-          </Button>
-        ) : null}
-      </div>
-
-      <button
-        type="button"
-        onClick={onSelect}
-        data-skin-id={id}
-        className="flex items-center gap-1.5 cursor-pointer focus-visible:outline-none"
-      >
-        {swatches.map((color, idx) => (
-          <span
-            key={idx}
-            style={{ backgroundColor: color }}
-            className="h-4 flex-1 rounded-md border border-border"
-          />
-        ))}
+        <span aria-hidden className="flex items-center gap-1.5">
+          {swatches.map((color, idx) => <span key={idx} style={{ backgroundColor:color }}
+            className="h-4 flex-1 rounded-md border border-border" />)}
+        </span>
       </button>
-    </div>
+      {!builtin && onRemove && <Button variant="ghost" size="icon" aria-label={`移除皮肤 ${skin.name}`}
+        onClick={onRemove} className="size-6 text-text-muted hover:text-danger"><Trash2 size={14} /></Button>}
+    </SurfaceGlowCard>
   );
 }
 
-export function AppearanceSettingsTab() {
+export const AppearanceSettingsTab = memo(function AppearanceSettingsTab() {
+  const preview = useAppearancePreview();
   const {
     skinId,
     appearancePreference,
@@ -125,8 +98,6 @@ export function AppearanceSettingsTab() {
     importError,
     selectSkin,
     setAppearancePreference,
-    importSkinJson,
-    removeCustomSkin,
     clearImportError,
     setFontPreferences,
     setReducedMotion,
@@ -143,8 +114,6 @@ export function AppearanceSettingsTab() {
       importError: s.importError,
       selectSkin: s.selectSkin,
       setAppearancePreference: s.setAppearancePreference,
-      importSkinJson: s.importSkinJson,
-      removeCustomSkin: s.removeCustomSkin,
       clearImportError: s.clearImportError,
       setFontPreferences: s.setFontPreferences,
       setReducedMotion: s.setReducedMotion,
@@ -159,34 +128,35 @@ export function AppearanceSettingsTab() {
     [customSkinsById],
   );
   const [jsonInput, setJsonInput] = useState('');
+  const [parseError, setParseError] = useState('');
   const [importNotice, setImportNotice] = useState<string | null>(null);
 
   const handleImportJson = async () => {
     const trimmed = jsonInput.trim();
     if (!trimmed) return;
-    setImportNotice(null);
+    setImportNotice(null); setParseError('');
     try {
-      const result = await importSkinJson(trimmed);
-      setImportNotice(`已导入并应用「${result.skin.name}」(${result.format})`);
+      const result = await preview.importJson(trimmed);
+      setImportNotice(`已预览「${result.skin.name}」(${result.format})`);
       setJsonInput('');
-    } catch {
-      // importError is stored in settingsConfigStore.
+    } catch (err) {
+      setParseError(String(err));
     }
   };
 
   const handleFileUpload = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
-    const text = await file.text();
+    const input = event.currentTarget;
     const fallbackName = file.name.replace(/\.json$/i, '');
-    setImportNotice(null);
+    setImportNotice(null); setParseError('');
     try {
-      const result = await importSkinJson(text, fallbackName);
-      setImportNotice(`已从文件导入「${result.skin.name}」(${result.format})`);
-    } catch {
-      // Handled by store.
+      const result = await preview.importJson(await file.text(), fallbackName);
+      setImportNotice(`正在预览「${result.skin.name}」(${result.format})`);
+    } catch (err) {
+      setParseError(String(err));
     } finally {
-      event.target.value = '';
+      input.value = '';
     }
   };
 
@@ -195,12 +165,18 @@ export function AppearanceSettingsTab() {
       <header className="space-y-1">
         <h2 className="text-base font-semibold text-text">外观与皮肤</h2>
         <p className="text-xs text-text-muted">
-          21-Role JSON 皮肤系统，兼容 flint / t3 / vscode 主题并单向投影至 Tailwind v4 令牌。
+          选择皮肤、字体和动效。预览只在当前窗口生效，保存后保留。
         </p>
       </header>
 
-      <section className="space-y-3">
-        <div className="flex items-center justify-between gap-4 rounded-xl border border-border bg-surface px-4 py-3">
+      <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 rounded-lg bg-surface-elevated py-2 text-xs">
+        <span role="status" className="mr-auto">{preview.error || preview.feedback || (preview.dirty ? '正在预览 · 尚未保存' : '选择皮肤以实时预览')}</span>
+        <Button size="sm" variant="ghost" disabled={!preview.dirty || preview.saving}
+          onClick={() => { preview.discard(); setImportNotice(null); }}>撤销预览</Button>
+        <Button size="sm" disabled={!preview.dirty || preview.saving} onClick={() => void preview.save()}>保存外观</Button>
+      </div>
+      <fieldset disabled={preview.saving} className="min-w-0 space-y-5"><section className="space-y-3">
+        <Card variant="outlined" className="flex items-center justify-between gap-4 px-4 py-3">
           <div>
             <div className="text-sm font-medium text-text">明暗外观模式</div>
             <div className="text-xs text-text-muted">
@@ -212,10 +188,10 @@ export function AppearanceSettingsTab() {
             value={appearancePreference}
             options={APPEARANCE_OPTIONS}
             onValueChange={val => {
-              void setAppearancePreference(val as AppearancePreference);
+              preview.begin(); void setAppearancePreference(val as AppearancePreference, false);
             }}
           />
-        </div>
+        </Card>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           {skins.map(item => (
@@ -227,13 +203,13 @@ export function AppearanceSettingsTab() {
               active={item.id === skinId}
               resolvedMode={resolvedMode}
               onSelect={() => {
-                void selectSkin(item.id);
+                preview.begin(); void selectSkin(item.id, false);
               }}
               onRemove={
                 item.builtin
                   ? undefined
                   : () => {
-                      void removeCustomSkin(item.id);
+                      void preview.remove(item.id);
                     }
               }
             />
@@ -241,15 +217,15 @@ export function AppearanceSettingsTab() {
         </div>
       </section>
 
-      <section className="space-y-3 rounded-xl border border-border bg-surface p-4">
+      <Card render={<section />} variant="outlined" className="space-y-3 p-4">
         <div className="flex items-center justify-between gap-2">
           <div>
-            <h3 className="text-sm font-medium text-text">导入皮肤 JSON</h3>
+            <h3 className="text-sm font-medium text-text">导入皮肤JSON</h3>
             <p className="text-xs text-text-muted">
-              支持 flint.skin v1、T3 皮肤及 VS Code 主题 JSON（自动执行 CSS 安全消毒）。
+              支持Flint、T3和VS Code主题。先预览，再保存。
             </p>
           </div>
-          <label className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-border bg-surface-elevated px-2.5 text-xs font-medium text-text hover:border-border-strong">
+          <label className="flint-focus-within inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-border bg-surface-elevated px-2.5 text-xs font-medium text-text hover:border-border-strong">
             <Upload className="h-3.5 w-3.5" />
             <span>选择文件</span>
             <input
@@ -263,8 +239,8 @@ export function AppearanceSettingsTab() {
           </label>
         </div>
 
-        <textarea
-          aria-label="皮肤 JSON 内容"
+        <Textarea
+          aria-label="皮肤JSON内容"
           rows={4}
           value={jsonInput}
           onChange={e => {
@@ -272,10 +248,10 @@ export function AppearanceSettingsTab() {
             setJsonInput(e.target.value);
           }}
           placeholder='粘贴 {"schema":"flint.skin","version":1,"name":"...","appearance":"dark","colors":{...}}'
-          className="w-full rounded-lg border border-border bg-canvas px-3 py-2 font-mono text-xs text-text placeholder:text-text-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
+          className="font-mono text-xs"
         />
 
-        {importError ? <ErrorCard title="皮肤导入失败" detail={importError} /> : null}
+        {(parseError || importError) && <ErrorCard title="皮肤导入失败" detail={parseError || importError || ''} />}
         {importNotice ? <p className="text-xs text-success">{importNotice}</p> : null}
 
         <div className="flex justify-end">
@@ -290,38 +266,38 @@ export function AppearanceSettingsTab() {
             校验并应用皮肤
           </Button>
         </div>
-      </section>
+      </Card>
 
-      <section className="space-y-3 rounded-xl border border-border bg-surface p-4">
+      <Card render={<section />} variant="outlined" className="space-y-3 p-4">
         <h3 className="text-sm font-medium text-text">字体排版与动效</h3>
 
         <div className="flex items-center justify-between gap-4">
           <div>
             <div className="text-sm text-text">界面字体族</div>
-            <div className="text-xs text-text-muted">默认使用 HarmonyOS Sans SC 基线校准</div>
+            <div className="text-xs text-text-muted">默认使用HarmonyOS Sans SC基线校准</div>
           </div>
           <Select
             ariaLabel="界面字体族"
             value={fontPreset}
             options={FONT_PRESET_OPTIONS}
             onValueChange={val => {
-              void setFontPreferences({ fontPreset: val as FontPresetId });
+              preview.begin(); void setFontPreferences({ fontPreset: val as FontPresetId }, false);
             }}
           />
         </div>
 
         <div className="flex items-center justify-between gap-4 border-t border-border pt-3">
           <div>
-            <div className="text-sm text-text">中文字体字重锁重（CJK Weight Lock）</div>
+            <div className="text-sm text-text">中文字体字重锁重</div>
             <div className="text-xs text-text-muted">
-              防止暗色模式下中文发虚与 Windows 伪粗体发糊
+              固定中文字重，减少暗色下的虚边。
             </div>
           </div>
           <Switch
             ariaLabel="中文字体字重锁重"
             checked={cjkWeightLock}
             onCheckedChange={checked => {
-              void setFontPreferences({ cjkWeightLock: checked });
+              preview.begin(); void setFontPreferences({ cjkWeightLock: checked }, false);
             }}
           />
         </div>
@@ -336,7 +312,7 @@ export function AppearanceSettingsTab() {
             value={fontSizeScale}
             options={FONT_SCALE_OPTIONS}
             onValueChange={val => {
-              void setFontPreferences({ fontSizeScale: val as FontSizeScale });
+              preview.begin(); void setFontPreferences({ fontSizeScale: val as FontSizeScale }, false);
             }}
           />
         </div>
@@ -344,18 +320,18 @@ export function AppearanceSettingsTab() {
         <div className="flex items-center justify-between gap-4 border-t border-border pt-3">
           <div>
             <div className="text-sm text-text">动效偏好</div>
-            <div className="text-xs text-text-muted">尊重 prefers-reduced-motion 无障碍设置</div>
+            <div className="text-xs text-text-muted">尊重prefers-reduced-motion无障碍设置</div>
           </div>
           <Select
             ariaLabel="动效偏好"
             value={reducedMotion}
             options={MOTION_OPTIONS}
             onValueChange={val => {
-              void setReducedMotion(val as ReducedMotionPreference);
+              preview.begin(); void setReducedMotion(val as ReducedMotionPreference, false);
             }}
           />
         </div>
-      </section>
+      </Card></fieldset>
     </div>
   );
-}
+});

@@ -1,4 +1,6 @@
-import { Eraser, Plus, SquareTerminal, StopCircle, X } from 'lucide-react';
+import { useId } from 'react';
+import { SpringPill } from '@/ui/motion';
+import { Eraser, PanelBottomClose, PanelBottomOpen, Plus, SquareTerminal, StopCircle, X } from 'lucide-react';
 import type { TerminalSessionSummary, TerminalShellInfo } from '@/daemon-sdk/types/terminal';
 import { Button, cn } from '@/ui';
 
@@ -13,6 +15,7 @@ export interface TerminalTabBarProps {
   onClose: (terminalId: string) => void;
   onInterrupt: (terminalId: string) => void;
   onClear: (terminalId: string) => void;
+  panel?: { id: string; expanded: boolean; toggle: () => void };
 }
 
 export function TerminalTabBar({
@@ -25,8 +28,9 @@ export function TerminalTabBar({
   onCreate,
   onClose,
   onInterrupt,
-  onClear,
+  onClear, panel,
 }: TerminalTabBarProps) {
+  const pill = useId();
   const defaultShell = shells.find(s => s.isDefault)?.name ?? shells[0]?.name;
 
   return (
@@ -44,16 +48,22 @@ export function TerminalTabBar({
               key={id}
               data-terminal-tab={id}
               className={cn(
-                'flex h-7 max-w-[180px] shrink-0 items-center gap-1.5 rounded-md border px-2 text-xs transition-colors',
+                'relative isolate flex h-7 max-w-[180px] shrink-0 items-center gap-1.5 rounded-md border px-2 text-xs transition-colors',
                 isActive
-                  ? 'border-border-strong bg-canvas text-text font-medium'
+                  ? 'border-border-strong text-text font-medium'
                   : 'border-transparent text-text-muted hover:bg-surface-elevated hover:text-text',
               )}
             >
+              <SpringPill active={isActive} layoutId={pill} className="bg-canvas" />
               <button
-                type="button"
+                type="button" aria-pressed={isActive}
                 onClick={() => onSelect(id)}
-                className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-left cursor-pointer"
+                onKeyDown={e => {
+                  if (e.nativeEvent.isComposing || (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft')) return;
+                  const next = terminalOrder[(terminalOrder.indexOf(id) + (e.key === 'ArrowRight' ? 1 : -1) + terminalOrder.length) % terminalOrder.length];
+                  if (next) { e.preventDefault(); onSelect(next); }
+                }}
+                className="flint-focus-inset flex min-h-6 min-w-0 flex-1 items-center gap-1.5 truncate text-left cursor-pointer"
                 title={`${term.title} (${term.cwd || term.shell})`}
               >
                 <span
@@ -69,7 +79,7 @@ export function TerminalTabBar({
                 type="button"
                 aria-label={`关闭终端 ${term.title}`}
                 onClick={() => onClose(id)}
-                className="rounded p-0.5 text-text-muted opacity-75 hover:bg-surface-elevated hover:text-text hover:opacity-100 cursor-pointer"
+                className="flint-focus-inset grid size-6 shrink-0 place-items-center rounded text-text-muted hover:bg-surface-elevated hover:text-text hover:opacity-100 cursor-pointer"
               >
                 <X className="h-3 w-3" />
               </button>
@@ -92,6 +102,10 @@ export function TerminalTabBar({
 
       {activeTerminalId ? (
         <div className="flex shrink-0 items-center gap-1">
+          {panel && <Button variant="ghost" size="icon" className="size-7" aria-controls={panel.id} aria-expanded={panel.expanded}
+            aria-label={panel.expanded ? '收起终端面板' : '展开终端面板'} onClick={panel.toggle}>
+            {panel.expanded ? <PanelBottomClose size={15} /> : <PanelBottomOpen size={15} />}
+          </Button>}
           <Button
             variant="ghost"
             size="sm"

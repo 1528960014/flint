@@ -1,3 +1,4 @@
+import { FLINT_OBSIDIAN_COLORS as fallback } from '@/tokens/skin/builtinSkins';
 import type { MonacoModule, MonacoThemeData } from '../types';
 
 export const FLINT_MONACO_THEME_NAME = 'flint-21-role';
@@ -87,18 +88,18 @@ function isDarkHex(hex: string): boolean {
 const stripHash = (hex: string): string => hex.replace(/^#/, '');
 
 export function buildFlintMonacoTheme(): MonacoThemeData {
-  const canvas = normalizeHex(readCssVar('--flint-code-bg', '#171614'), '#171614');
-  const surface = normalizeHex(readCssVar('--flint-surface', '#23221f'), '#23221f');
-  const surfaceElevated = normalizeHex(readCssVar('--flint-surface-elevated', '#282724'), '#282724');
-  const text = normalizeHex(readCssVar('--flint-text', '#eceae6'), '#eceae6');
-  const textMuted = normalizeHex(readCssVar('--flint-text-muted', '#aba69e'), '#aba69e');
-  const border = normalizeHex(readCssVar('--flint-border', '#32302c'), '#32302c');
-  const accent = normalizeHex(readCssVar('--flint-accent', '#e89b52'), '#e89b52');
-  const selection = normalizeHex(readCssVar('--flint-selection', '#3b3228'), '#3b3228');
-  const success = normalizeHex(readCssVar('--flint-success', '#73dc99'), '#73dc99');
-  const warning = normalizeHex(readCssVar('--flint-warning', '#ebb96a'), '#ebb96a');
-  const danger = normalizeHex(readCssVar('--flint-danger', '#f28c86'), '#f28c86');
-  const info = normalizeHex(readCssVar('--flint-info', '#8eb8fa'), '#8eb8fa');
+  const canvas = normalizeHex(readCssVar('--flint-code-bg', fallback.codeBackground), fallback.codeBackground);
+  const surface = normalizeHex(readCssVar('--flint-surface', fallback.surface), fallback.surface);
+  const surfaceElevated = normalizeHex(readCssVar('--flint-surface-elevated', fallback.surfaceElevated), fallback.surfaceElevated);
+  const text = normalizeHex(readCssVar('--flint-text', fallback.text), fallback.text);
+  const textMuted = normalizeHex(readCssVar('--flint-text-muted', fallback.textMuted), fallback.textMuted);
+  const border = normalizeHex(readCssVar('--flint-border', fallback.border), fallback.border);
+  const accent = normalizeHex(readCssVar('--flint-accent', fallback.accent), fallback.accent);
+  const selection = normalizeHex(readCssVar('--flint-selection', fallback.selection), fallback.selection);
+  const success = normalizeHex(readCssVar('--flint-success', fallback.success), fallback.success);
+  const warning = normalizeHex(readCssVar('--flint-warning', fallback.warning), fallback.warning);
+  const danger = normalizeHex(readCssVar('--flint-danger', fallback.danger), fallback.danger);
+  const info = normalizeHex(readCssVar('--flint-info', fallback.info), fallback.info);
 
   const dark = isDarkHex(canvas);
   return {
@@ -171,7 +172,7 @@ export function loadMonaco(): Promise<MonacoModule> {
       const mod = raw as unknown as MonacoModule;
       applyFlintMonacoTheme(mod);
       return mod;
-    });
+    }).catch(err => { cachedMonacoPromise = null; throw err; });
   }
   return cachedMonacoPromise;
 }

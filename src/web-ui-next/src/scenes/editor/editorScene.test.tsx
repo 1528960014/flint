@@ -9,6 +9,12 @@ import {
   inferMonacoLanguage,
 } from './adapters/monacoLazy';
 import { EditorScene } from './EditorScene';
+import { answerDraftGuard, useDraftGuardPrompt } from '@/domains/draftGuard';
+import { useWorkspaceStore } from '@/domains/stores/workspaceStore';
+function activate(id: string) {
+  useWorkspaceStore.getState().upsertWorkspaceLocal({ id, rootPath: '/repo', name: id, kind: 'project' });
+  useWorkspaceStore.setState({ activeWorkspaceId: id });
+}
 import type { MonacoCodeEditor, MonacoDiffEditor, MonacoModule, MonacoTextModel } from './types';
 
 function createMockMonaco() {
@@ -19,6 +25,7 @@ function createMockMonaco() {
   const setTheme = vi.fn();
   const disposeCode = vi.fn();
   const disposeDiff = vi.fn();
+  const saveViewState = vi.fn<() => unknown>(), restoreViewState = vi.fn();
   const createDiffEditorSpy = vi.fn();
 
   const makeModel = (initial: string): MonacoTextModel => {
@@ -41,7 +48,7 @@ function createMockMonaco() {
         currentValue = next;
         model?.setValue(next);
       },
-      getModel: () => model,
+      getModel: () => model, saveViewState, restoreViewState,
       setModel: next => {
         model = next;
       },
@@ -93,7 +100,7 @@ function createMockMonaco() {
     setTheme,
     disposeCode,
     disposeDiff,
-    createDiffEditorSpy,
+    createDiffEditorSpy, saveViewState, restoreViewState,
     triggerEdit(next: string) {
       currentValue = next;
       changeListener?.();
@@ -131,6 +138,69 @@ describe('EditorScene & monacoLazy adapter', () => {
     expect(inferMonacoLanguage('/repo/unknown.xyz')).toBe('plaintext');
   });
 
+  it('only shows owned tabs; a failed read has no editable model or save action until retry succeeds', async () => {
+    activate('mine');
+    const file = '/repo/a.ts';
+    const mockMonaco = createMockMonaco();
+    __setMonacoLoaderForTest(async () => mockMonaco.mod);
+    vi.spyOn(daemonSdk.workspace, 'listDirectoryChildren').mockResolvedValue({
+      path: '/repo', entries: [{ name: 'a.ts', path: file, isDirectory: false }], total: 1, hasMore: false,
+    });
+    const read = vi.spyOn(daemonSdk.workspace, 'readFileContent')
+      .mockResolvedValueOnce({ path: '/repo/foreign.ts', content: 'foreign' })
+      .mockRejectedValueOnce(new Error('access denied'))
+      .mockResolvedValueOnce({ path: file, content: '' });
+    const write = vi.spyOn(daemonSdk.workspace, 'writeFileContent');
+    await useEngineeringSceneStore.getState().openFile('/repo/foreign.ts', '/repo', undefined, 'other');
+    await act(async () => { root.render(<EditorScene sessionId={null} workspaceId="mine" workspacePath="/repo" />); });
+    expect(container.querySelector('[data-editor-tab]')).toBeNull();
+    expect(container.querySelector('[data-monaco-host]')).toBeNull();
+    await act(async () => { container.querySelector<HTMLButtonElement>('[data-tree-entry="/repo/a.ts"]')!.click(); });
+    expect(read).toHaveBeenLastCalledWith(file, { workspaceId: 'mine', workspacePath: '/repo' }, undefined);
+    expect(container.textContent).toContain('access denied');
+    expect(container.querySelector('[data-monaco-host]')).toBeNull();
+    expect(container.querySelector<HTMLButtonElement>('button[title*="Ctrl+S"]')?.disabled).toBe(true);
+    expect(write).not.toHaveBeenCalled();
+    await act(async () => { container.querySelector<HTMLButtonElement>('[data-tree-entry="/repo/a.ts"]')!.click(); });
+    expect(container.querySelector('[data-monaco-host]')).not.toBeNull();
+  });
+
+  it('keeps the right draft and cursor across same-name tabs, keyboard reorder and cancelled close', async () => {
+    activate('twins');
+    const mock = createMockMonaco();
+    __setMonacoLoaderForTest(async () => mock.mod);
+    const a = '/repo/one/index.ts', b = '/repo/two/index.ts';
+    vi.spyOn(daemonSdk.workspace, 'listDirectoryChildren').mockImplementation(async path => {
+      const entries = path === '/repo' ? ['one', 'two'].map(name => ({ name, path: path + '/' + name, isDirectory: true }))
+        : [{ name: 'index.ts', path: path + '/index.ts', isDirectory: false }];
+      return { path, entries, total: entries.length, hasMore: false };
+    });
+    vi.spyOn(daemonSdk.workspace, 'readFileContent').mockImplementation(async path => ({ path, content: path }));
+    const click = (selector: string) => act(async () => { container.querySelector<HTMLButtonElement>(selector)!.click(); });
+    const tree = (path: string) => click('[data-tree-entry="' + path + '"]');
+    await act(async () => { root.render(<EditorScene sessionId={null} workspaceId="twins" workspacePath="/repo" />); });
+    await tree('/repo/one'); await tree(a);
+    await act(async () => { useEngineeringSceneStore.getState().updateFileDraft(a, 'unsaved A'); });
+    mock.saveViewState.mockReturnValueOnce({ line: 4, column: 7 }).mockReturnValueOnce({ line: 1, column: 1 });
+    await tree('/repo/two'); await tree(b);
+    await click('[data-editor-tab] button[aria-label="' + a + '"]');
+    expect(mock.restoreViewState).toHaveBeenLastCalledWith({ line: 4, column: 7 });
+    const tab = container.querySelector<HTMLButtonElement>('[data-editor-tab] button[aria-label="' + a + '"]')!;
+    await act(async () => {
+      tab.focus(); tab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', altKey: true, bubbles: true }));
+    });
+    expect(Array.from(container.querySelectorAll<HTMLElement>('[data-editor-tab]'), el => el.dataset.editorTab)).toEqual([b, a]);
+    expect(document.activeElement).toBe(tab);
+    await click('[aria-label="关闭 ' + a + '"]');
+    const prompt = useDraftGuardPrompt.getState().prompt!;
+    expect(prompt.paths).toEqual([a]);
+    await act(async () => answerDraftGuard(prompt.id, 'cancel'));
+    const { openFiles, activeFilePath } = useEngineeringSceneStore.getState();
+    expect(activeFilePath).toBe(a);
+    expect(openFiles[a]).toMatchObject({ content: 'unsaved A', dirty: true });
+    expect(openFiles[b]).toMatchObject({ content: b, dirty: false });
+  });
+
   it('browses & filters workspace tree, lazily mounts Monaco with 21-role theme, edits, saves on Ctrl+S, and toggles Diff mode', async () => {
     const mockMonaco = createMockMonaco();
     __setMonacoLoaderForTest(async () => mockMonaco.mod);
@@ -151,6 +221,7 @@ describe('EditorScene & monacoLazy adapter', () => {
     });
     const writeSpy = vi.spyOn(daemonSdk.workspace, 'writeFileContent').mockResolvedValueOnce(undefined);
     vi.spyOn(daemonRpc, 'invoke').mockResolvedValueOnce('export const a = 0;\n');
+    activate('ws-1');
     const onOpenPreview = vi.fn();
 
     await act(async () => {
@@ -186,7 +257,7 @@ describe('EditorScene & monacoLazy adapter', () => {
     await act(async () => {
       mockMonaco.triggerSaveCommand();
     });
-    expect(writeSpy).toHaveBeenCalledWith('/repo/index.ts', 'export const a = 2;\n');
+    expect(writeSpy).toHaveBeenCalledWith('/repo/index.ts', 'export const a = 2;\n', { workspaceId: 'ws-1', workspacePath: '/repo' });
     expect(container.querySelector('[data-dirty-indicator="true"]')).toBeNull();
 
     // Toggle Diff mode

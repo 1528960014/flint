@@ -1,3 +1,5 @@
+import { retainVisualHistory } from './visualHistory';
+import { restoreStreamEntities } from '../chat-engine/restoreStreamEntities';
 import { create } from 'zustand';
 import { subscribeWithSelector } from 'zustand/middleware';
 import type { TurnCheckpointInfo, TurnQueueItem } from '@/daemon-sdk/types/chat';
@@ -7,7 +9,6 @@ import {
   createEmptySessionSlice,
   phaseFromTurnStatus,
   purgeSessionTurnIds,
-  reduceRestoredSessionView,
   reduceStreamBatch,
 } from '../chat-engine/turnReducer';
 import type {
@@ -48,24 +49,27 @@ export interface ChatStreamState extends ChatStreamActions {
     status?: NormalizedTurn['status'];
     now?: number;
   }): void;
+  ensureRound(sessionId: string, turnId: string, roundId: string): void;
   applyStreamBatch(batch: DrainedStreamBatch): void;
   setTurnStatus(
     sessionId: string,
     turnId: string,
     status: NormalizedTurn['status'],
     errorMessage?: string,
+    finalText?: string,
   ): void;
   setSessionPhase(sessionId: string, phase: SessionStreamSlice['phase']): void;
   setSessionUsage(sessionId: string, usage: SessionUsageSummary): void;
   setSessionQueue(sessionId: string, queue: TurnQueueItem[]): void;
-  setSessionCheckpoints(sessionId: string, checkpoints: TurnCheckpointInfo[]): void;
-  applyRestoredView(view: RestoredSessionView): void;
+  setSessionCheckpoints(sessionId: string, checkpoints: TurnCheckpointInfo[], conversationOnlyRewind?: boolean): void;
+  retireTurns(sessionId: string, retired: string[], checkpointBoundary?: number): void;
+  applyRestoredView(view: RestoredSessionView): boolean;
   truncateAfterTurn(sessionId: string, targetTurnId: string): void;
   resetAll(): void;
 }
 
 export const useChatStreamStore = create<ChatStreamState>()(
-  subscribeWithSelector(set => ({
+  subscribeWithSelector((set, get) => ({
     sessionsById: {},
     turnsById: {},
     roundsById: {},
@@ -196,13 +200,25 @@ export const useChatStreamStore = create<ChatStreamState>()(
       });
     },
 
+    ensureRound(sessionId, turnId, roundId) {
+      if (!get().turnsById[turnId]) get().ensureTurn({ sessionId, turnId });
+      set(state => {
+        const turn = state.turnsById[turnId];
+        if (!turn || turn.sessionId !== sessionId || turn.roundIds.includes(roundId)) return state;
+        return {
+          turnsById: { ...state.turnsById, [turnId]: { ...turn, roundIds: [...turn.roundIds, roundId] } },
+          roundsById: { ...state.roundsById, [roundId]: { roundId, turnId, itemIds: [], status: 'streaming' } },
+        };
+      });
+    },
+
     applyStreamBatch(batch) {
       if (batch.textUpdates.length === 0 && batch.toolUpdates.length === 0) return;
       set(state => reduceStreamBatch(state, batch));
     },
 
-    setTurnStatus(sessionId, turnId, status, errorMessage) {
-      set(state => reduceTurnStatusChange(state, sessionId, turnId, status, errorMessage));
+    setTurnStatus(sessionId, turnId, status, errorMessage, finalText) {
+      set(state => reduceTurnStatusChange(state, sessionId, turnId, status, errorMessage, finalText));
     },
 
     setSessionPhase(sessionId, phase) {
@@ -233,21 +249,47 @@ export const useChatStreamStore = create<ChatStreamState>()(
       });
     },
 
-    setSessionCheckpoints(sessionId, checkpoints) {
+    setSessionCheckpoints(sessionId, checkpoints, conversationOnlyRewind = false) {
       set(state => {
         const slice = state.sessionsById[sessionId] ?? createEmptySessionSlice(sessionId);
         return {
-          sessionsById: { ...state.sessionsById, [sessionId]: { ...slice, checkpoints } },
+          sessionsById: { ...state.sessionsById, [sessionId]: { ...slice, checkpoints, conversationOnlyRewind } },
         };
       });
     },
 
     applyRestoredView(view) {
+      const current = get().sessionsById[view.sessionId];
+      const cursor = view.runtimeEventSnapshot?.cursor ?? view.cursor;
+      const streamId = view.runtimeEventSnapshot?.streamId ?? view.streamId;
+      if (current?.streamId && current.streamId === streamId && cursor !== undefined && cursor < current.cursor) {
+        get().setSessionLoading(view.sessionId, false);
+        return false;
+      }
+      const restored = restoreStreamEntities(get(), view);
+      retainVisualHistory(view, restored.turnsById);
       set(state => ({
-        ...reduceRestoredSessionView(state, view),
+        ...restored,
         loadingBySession: { ...state.loadingBySession, [view.sessionId]: false },
         errorBySession: { ...state.errorBySession, [view.sessionId]: null },
       }));
+      return true;
+    },
+
+    retireTurns(sessionId, ids, checkpointBoundary) {
+      set(state => {
+        const slice = state.sessionsById[sessionId];
+        if (!slice) return state;
+        const retired = new Set(ids);
+        return {
+          ...purgeSessionTurnIds(state, slice.turnIds.filter(id => retired.has(id))),
+          sessionsById: { ...state.sessionsById, [sessionId]: {
+            ...slice, phase: 'idle', turnIds: slice.turnIds.filter(id => !retired.has(id)),
+            checkpoints: slice.checkpoints.filter(cp => !retired.has(cp.turnId) &&
+              (checkpointBoundary === undefined || cp.turnIndex < checkpointBoundary)),
+          } },
+        };
+      });
     },
 
     truncateAfterTurn(sessionId, targetTurnId) {

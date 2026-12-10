@@ -61,6 +61,7 @@ export function projectSkinToDocument(
   const root = doc.documentElement;
   root.setAttribute('data-flint-skin', skin.name);
   root.setAttribute('data-color-scheme', mode);
+  root.style.colorScheme = mode;
   root.setAttribute('data-openbitfun-appearance-mode', mode);
 
   for (const role of SKIN_ROLES) {

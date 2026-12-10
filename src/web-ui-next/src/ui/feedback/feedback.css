@@ -1,0 +1,29 @@
+[data-slot="checkbox-mark"] path { stroke-dasharray: 24; }
+[data-slot="checkbox-indicator"][data-unchecked] [data-slot="checkbox-mark"] path { stroke-dashoffset: 24; }
+
+/* Static first. Both preference switches stop an in-flight decoration. */
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-flint-reduced-motion="reduce"]) [data-slot="busy-mark"][data-running] {
+    animation: flint-busy-turn 1s linear infinite;
+  }
+  :root:not([data-flint-reduced-motion="reduce"]) .flint-error-mark {
+    animation: flint-error-nudge var(--flint-spring-snappy-duration) var(--flint-spring-snappy);
+  }
+  :root:not([data-flint-reduced-motion="reduce"]) [data-slot="checkbox-indicator"] {
+    transition: opacity var(--flint-spring-snappy-duration) var(--flint-spring-snappy);
+  }
+  :root:not([data-flint-reduced-motion="reduce"]) [data-slot="checkbox-indicator"][data-starting-style] [data-slot="checkbox-mark"] path { stroke-dashoffset: 24; }
+  :root:not([data-flint-reduced-motion="reduce"]) [data-slot="checkbox-mark"] path {
+    transition: stroke-dashoffset var(--flint-spring-snappy-duration) var(--flint-spring-snappy);
+  }
+  :root:not([data-flint-reduced-motion="reduce"]) [data-slot="skeleton-mask"],
+  :root:not([data-flint-reduced-motion="reduce"]) [data-slot="skeleton-content"] {
+    transition: opacity var(--flint-spring-gentle-duration) var(--flint-spring-gentle);
+  }
+}
+@keyframes flint-error-nudge {
+  0%, 100% { transform: translateX(0); }
+  30% { transform: translateX(-2px); }
+  70% { transform: translateX(2px); }
+}
+@keyframes flint-busy-turn { to { transform: rotate(1turn); } }

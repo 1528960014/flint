@@ -1,3 +1,4 @@
+import { normalizeStandaloneChunk } from '../chat-engine/newlineNormalizer';
 import type {
   NormalizedChatItem,
   NormalizedRound,
@@ -63,6 +64,7 @@ export function reduceTurnStatusChange(
   turnId: string,
   status: NormalizedTurn['status'],
   errorMessage?: string,
+  finalText?: string,
 ): Partial<NormalizedChatEntities & { errorBySession: Record<string, string | null> }> {
   const slice = state.sessionsById[sessionId] ?? createEmptySessionSlice(sessionId);
   const turn = state.turnsById[turnId];
@@ -86,6 +88,31 @@ export function reduceTurnStatusChange(
         const item = nextItems[itemId];
         if (item && item.status === 'streaming') {
           nextItems[itemId] = { ...item, status: resolvedStatus, updatedAt: Date.now() };
+        }
+      }
+    }
+    // kernel.rs may deliver the answer only on completion. It describes the
+    // final model round, not another delta and not the turn's thinking/tools.
+    if (status === 'completed' && finalText) {
+      const roundId = updatedRoundIds.at(-1) ?? `${turnId}:r0`;
+      const round = nextRounds[roundId] ?? { turnId, roundId, status: 'completed', itemIds: [] };
+      const texts = round.itemIds.map(id => nextItems[id]).filter(item => item?.kind === 'assistant_text');
+      const last = texts.at(-1);
+      const answer = normalizeStandaloneChunk(finalText);
+      if (!last) {
+        const itemId = `${roundId}:assistant_text`;
+        const now = Date.now();
+        nextItems[itemId] = { itemId, turnId, roundId, kind: 'assistant_text', text: answer,
+          status: 'completed', createdAt: now, updatedAt: now };
+        nextRounds[roundId] = { ...round, itemIds: [...round.itemIds, itemId] };
+        if (!updatedRoundIds.includes(roundId)) updatedRoundIds = [...updatedRoundIds, roundId];
+      } else {
+        const painted = texts.map(item => item?.text ?? '').join('');
+        if (!painted.startsWith(answer)) {
+          const prefix = painted.slice(0, painted.length - last.text.length);
+          // Preserve distinct earlier segments, including tool-interleaved ones.
+          const text = answer.startsWith(prefix) ? answer.slice(prefix.length) : answer;
+          nextItems[last.itemId] = { ...last, text, updatedAt: Date.now() };
         }
       }
     }
@@ -117,7 +144,7 @@ export function reduceTurnStatusChange(
   return {
     sessionsById: {
       ...state.sessionsById,
-      [sessionId]: { ...slice, phase: phaseFromTurnStatus(status) },
+      [sessionId]: { ...slice, phase: slice.turnIds.at(-1) === turnId ? phaseFromTurnStatus(status) : slice.phase },
     },
     turnsById: turn
       ? {

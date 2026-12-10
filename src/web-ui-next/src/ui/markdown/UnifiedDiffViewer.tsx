@@ -1,7 +1,7 @@
+import { CopyCodeButton } from './CopyCodeButton';
 import './shikiTheme.css';
-import { Check, Copy, GitCompareArrows } from 'lucide-react';
+import { GitCompareArrows } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { Button } from '../primitives/Button';
 import { cn } from '../primitives/cn';
 import {
   highlightCodeToTokens,
@@ -25,15 +25,16 @@ export function UnifiedDiffViewer({
   diffText,
   className,
 }: UnifiedDiffViewerProps) {
-  const [copied, setCopied] = useState(false);
-  const [codeTokensByRow, setCodeTokensByRow] = useState<Map<number, HighlightedLine> | null>(null);
+  const [highlight, setHighlight] = useState<{ source: string; lang: string; rows: Map<number, HighlightedLine> } | null>(null);
 
   const parsed = useMemo(() => parseUnifiedDiff(diffText), [diffText]);
   const inferredLang = useMemo(() => inferLanguageFromFilePath(filePath), [filePath]);
 
+  const codeTokensByRow = highlight?.source === diffText && highlight.lang === inferredLang ? highlight.rows : null;
+
   useEffect(() => {
     if (!inferredLang || parsed.rows.length === 0) {
-      setCodeTokensByRow(null);
+      setHighlight(null);
       return;
     }
     const codeIndices: number[] = [];
@@ -45,7 +46,7 @@ export function UnifiedDiffViewer({
       }
     });
     if (codeLines.length === 0) {
-      setCodeTokensByRow(null);
+      setHighlight(null);
       return;
     }
 
@@ -58,42 +59,31 @@ export function UnifiedDiffViewer({
           const lineTokens = result[i];
           if (lineTokens) map.set(rowIdx, lineTokens);
         });
-        setCodeTokensByRow(map);
+        setHighlight({ source: diffText, lang: inferredLang, rows: map });
       })
       .catch(() => {
-        if (!cancelled) setCodeTokensByRow(null);
+        if (!cancelled) setHighlight(null);
       });
     return () => {
       cancelled = true;
     };
-  }, [inferredLang, parsed.rows]);
-
-  const handleCopy = (): void => {
-    if (typeof navigator !== 'undefined' && navigator.clipboard) {
-      void navigator.clipboard.writeText(diffText).catch(() => {});
-    }
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
-  };
+  }, [diffText, inferredLang, parsed.rows]);
 
   return (
-    <div className={cn('flex h-full min-h-0 flex-col bg-code-bg text-text', className)}>
+    <div data-slot="unified-diff" className={cn('flex h-full min-h-0 min-w-0 flex-col bg-code-bg text-text', className)}>
       <div className="flex items-center justify-between gap-2 border-b-[length:var(--flint-hairline)] border-border bg-surface px-3 py-2 text-xs">
         <div className="flex min-w-0 items-center gap-2">
           <GitCompareArrows className="h-3.5 w-3.5 shrink-0 text-accent" />
           <span className="truncate font-mono text-text" title={filePath ?? 'Unified Diff'}>
             {filePath ?? 'Unified Diff'}
           </span>
-          <span className="shrink-0 font-mono text-[11px] text-success">+{parsed.additions}</span>
-          <span className="shrink-0 font-mono text-[11px] text-danger">-{parsed.deletions}</span>
+          <span className="shrink-0 font-mono text-[11px] text-[color:var(--diff-plus)]">+{parsed.additions}</span>
+          <span className="shrink-0 font-mono text-[11px] text-[color:var(--diff-minus)]">-{parsed.deletions}</span>
         </div>
-        <Button variant="ghost" size="sm" onClick={handleCopy} className="h-6 shrink-0 px-2 text-[11px]">
-          {copied ? <Check className="h-3 w-3 text-success" /> : <Copy className="h-3 w-3" />}
-          <span>{copied ? '已复制' : '复制 Diff'}</span>
-        </Button>
+        <CopyCodeButton source={diffText} label="复制 Diff" />
       </div>
 
-      <div className="min-h-0 flex-1 overflow-auto font-mono text-[12px] leading-[1.6]">
+      <div tabIndex={0} role="region" aria-label="差异行" className="markdown-x-scroll flint-focus-inset min-h-0 flex-1 overflow-auto font-mono text-[12px] leading-[1.6]">
         <table className="w-full border-collapse">
           <tbody>
             {parsed.rows.map((row, idx) => {
@@ -103,23 +93,23 @@ export function UnifiedDiffViewer({
                   key={idx}
                   data-diff-kind={row.kind}
                   className={cn(
-                    row.kind === 'add' && 'bg-success/12',
-                    row.kind === 'del' && 'bg-danger/12',
-                    row.kind === 'hunk' && 'bg-info/10 text-info',
+                    row.kind === 'add' && 'bg-success/10',
+                    row.kind === 'del' && 'bg-danger/10',
+                    row.kind === 'hunk' && 'bg-info/5 text-info',
                     row.kind === 'meta' && 'bg-surface/60 text-text-muted',
                   )}
                 >
-                  <td className="w-10 select-none border-r-[length:var(--flint-hairline)] border-code-border px-1.5 text-right text-[11px] text-text-muted/65">
+                  <td className="w-10 select-none border-r-[length:var(--flint-hairline)] border-code-border px-1.5 text-right text-[11px] text-text-muted">
                     {row.oldLine ?? ''}
                   </td>
-                  <td className="w-10 select-none border-r-[length:var(--flint-hairline)] border-code-border px-1.5 text-right text-[11px] text-text-muted/65">
+                  <td className="w-10 select-none border-r-[length:var(--flint-hairline)] border-code-border px-1.5 text-right text-[11px] text-text-muted">
                     {row.newLine ?? ''}
                   </td>
                   <td
                     className={cn(
                       'w-5 select-none text-center font-semibold',
-                      row.kind === 'add' && 'text-success',
-                      row.kind === 'del' && 'text-danger',
+                      row.kind === 'add' && 'text-[color:var(--diff-plus)]',
+                      row.kind === 'del' && 'text-[color:var(--diff-minus)]',
                     )}
                   >
                     {row.prefix}
@@ -127,7 +117,7 @@ export function UnifiedDiffViewer({
                   <td className="whitespace-pre pr-3">
                     {tokens
                       ? tokens.map((tok, tokIdx) => (
-                          <span key={tokIdx} style={{ color: tok.color }}>
+                          <span key={tokIdx} style={{ color: tok.color ? `color-mix(in srgb, var(--flint-text) 76%, ${tok.color})` : undefined }}>
                             {tok.content}
                           </span>
                         ))

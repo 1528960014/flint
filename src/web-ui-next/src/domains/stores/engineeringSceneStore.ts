@@ -1,17 +1,24 @@
+import type { WorkbenchFiles } from '../contracts/fileExecution';
+import { binaryDocument, documentKind } from '../contracts/documentRoute';
+import { tabParticipants, retireTab } from './documentBindings';
 import { create } from 'zustand';
 import { subscribeWithSelector } from 'zustand/middleware';
 import { daemonEventStream, daemonSdk } from '@/daemon-sdk';
+import { bindEditorDrafts, requestDraftGuard, type EditorDraftPort, type EditorScope } from '@/domains/draftGuard';
 import type {
   CreateTerminalRequest,
   DirectoryEntryNode,
   GitBranchInfo,
   GitWorktreeInfo,
+  TerminalHistoryPage,
   TerminalSessionSummary,
   TerminalShellInfo,
+  WorkspaceFileScope,
 } from '@/daemon-sdk';
 import {
   EMPTY_REPO,
   errMsg,
+  fileInWorkspace,
   fileNameOf,
   parseTerminalEvent,
   relPath,
@@ -25,6 +32,8 @@ import {
 export type { NormalizedTerminalEvent, OpenEditorFile, RepoGitState, SelectedGitChange };
 
 export interface EngineeringSceneStoreState {
+  editorSuspended: boolean;
+  directoryOwner: string | null;
   directoryCache: Record<string, DirectoryEntryNode[]>;
   expandedDirs: Record<string, boolean>;
   loadingDirs: Record<string, boolean>;
@@ -33,20 +42,21 @@ export interface EngineeringSceneStoreState {
   openFileOrder: string[];
   activeFilePath: string | null;
   gitByRepo: Record<string, RepoGitState>;
+  terminalWorkspaceId: string | null;
   terminalsById: Record<string, TerminalSessionSummary>;
   terminalOrder: string[];
   activeTerminalId: string | null;
   terminalShells: TerminalShellInfo[];
   terminalLoading: boolean;
   terminalError: string | null;
-  loadDirectory: (dirPath: string, force?: boolean, signal?: AbortSignal) => Promise<DirectoryEntryNode[]>;
-  toggleDirectory: (dirPath: string) => Promise<void>;
-  openFile: (filePath: string, workspacePath?: string | null, signal?: AbortSignal) => Promise<void>;
-  setActiveFile: (filePath: string | null) => void;
-  updateFileDraft: (filePath: string, content: string) => void;
-  saveFile: (filePath: string) => Promise<void>;
-  closeFile: (filePath: string) => void;
-  toggleFileDiffMode: (filePath: string, repoPath?: string | null) => Promise<void>;
+  loadDirectory: (dirPath: string, force?: boolean, signal?: AbortSignal, scope?: WorkspaceFileScope, owner?: WorkbenchFiles) => Promise<DirectoryEntryNode[]>;
+  toggleDirectory: (dirPath: string, scope?: WorkspaceFileScope, owner?: WorkbenchFiles) => Promise<void>;
+  openFile: (filePath: string, workspacePath?: string | null, signal?: AbortSignal, workspaceId?: string | null, owner?: WorkbenchFiles) => Promise<void>;
+  setActiveFile: (filePath: string | null, instanceId?: number) => void;
+  updateFileDraft: (filePath: string, content: string, instanceId?: number) => void;
+  saveFile: (filePath: string, instanceId?: number) => Promise<boolean>;
+  closeFile: (filePath: string, instanceId?: number) => Promise<boolean>;
+  toggleFileDiffMode: (filePath: string, repoPath?: string | null, instanceId?: number) => Promise<void>;
   refreshGit: (repoPath: string, signal?: AbortSignal) => Promise<void>;
   selectGitFile: (repoPath: string, file: SelectedGitChange | null, signal?: AbortSignal) => Promise<void>;
   stageFiles: (repoPath: string, files: string[]) => Promise<void>;
@@ -63,11 +73,14 @@ export interface EngineeringSceneStoreState {
   resizeTerminal: (terminalId: string, cols: number, rows: number) => Promise<void>;
   closeTerminal: (terminalId: string) => Promise<void>;
   interruptTerminal: (terminalId: string) => Promise<void>;
+  getTerminalHistoryPage: (id: string, after?: number, signal?: AbortSignal) => Promise<TerminalHistoryPage>;
   getTerminalHistory: (terminalId: string) => Promise<string>;
   reset: () => void;
 }
 
 const INITIAL_DATA = {
+  editorSuspended: false,
+  directoryOwner: null as string | null,
   directoryCache: {} as Record<string, DirectoryEntryNode[]>,
   expandedDirs: {} as Record<string, boolean>,
   loadingDirs: {} as Record<string, boolean>,
@@ -76,6 +89,7 @@ const INITIAL_DATA = {
   openFileOrder: [] as string[],
   activeFilePath: null as string | null,
   gitByRepo: {} as Record<string, RepoGitState>,
+  terminalWorkspaceId: null as string | null,
   terminalsById: {} as Record<string, TerminalSessionSummary>,
   terminalOrder: [] as string[],
   activeTerminalId: null as string | null,
@@ -84,14 +98,101 @@ const INITIAL_DATA = {
   terminalError: null as string | null,
 };
 
+let editorPort!: EditorDraftPort;
+
 export const useEngineeringSceneStore = create<EngineeringSceneStoreState>()(
   subscribeWithSelector((set, get) => {
-    const patchFile = (filePath: string, patch: Partial<OpenEditorFile>) =>
-      set(s =>
-        s.openFiles[filePath]
-          ? { openFiles: { ...s.openFiles, [filePath]: { ...s.openFiles[filePath], ...patch } } }
-          : s,
-      );
+    let nextFileId = 0;
+    let terminalRead = 0;
+    let detachedScope: EditorScope | null = null;
+    const writes = new Map<number, Promise<boolean>>();
+    const directories = new Map<string, symbol>();
+    const diffRequests = new Map<number, symbol>();
+    const live = (file: OpenEditorFile) => {
+      const current = get().openFiles[file.path];
+      return current?.instanceId === file.instanceId ? current : undefined;
+    };
+    const patchFile = (file: OpenEditorFile, patch: Partial<OpenEditorFile>) => {
+      const current = live(file);
+      if (current) set(s => ({ openFiles: { ...s.openFiles, [file.path]: { ...current, ...patch } } }));
+    };
+    const removeFiles = (paths: Set<string>) => {
+      const { openFileOrder, activeFilePath, openFiles } = get();
+      const order = openFileOrder.filter(path => !paths.has(path));
+      const files = { ...openFiles };
+      for (const path of paths) {
+        const file = files[path];
+        if (file) { diffRequests.delete(file.instanceId); retireTab(file.instanceId); }
+        delete files[path];
+      }
+      return {
+        openFiles: files,
+        openFileOrder: order,
+        activeFilePath: activeFilePath && paths.has(activeFilePath) ? (order.at(-1) ?? null) : activeFilePath,
+      };
+    };
+
+    editorPort = {
+      files: () => get().openFiles,
+      save: path => get().saveFile(path),
+      pendingWrite: path => {
+        const file = get().openFiles[path];
+        return file ? writes.get(file.instanceId) ?? (file.saving ? tabParticipants.get(file.instanceId)?.save() : undefined) : undefined;
+      },
+      discard(paths) {
+        for (const path of paths) {
+          const id = get().openFiles[path]?.instanceId;
+          if (id !== undefined) tabParticipants.get(id)?.discard();
+        }
+        const files = { ...get().openFiles };
+        for (const path of paths) {
+          const file = files[path];
+          if (file?.dirty) files[path] = { ...file, content: file.savedContent, dirty: false, error: null, revision: file.revision + 1 };
+        }
+        set({ openFiles: files });
+      },
+      detach(scope, leavingActive) {
+        const before = get();
+        const affected = Object.values(before.openFiles).filter(scope);
+        if (detachedScope || affected.some(f => f.dirty || f.saving)) return null;
+        const removed = new Set(affected.map(f => f.path));
+        // Keep just the departing owner (and its detached tab slots) reserved.
+        // Closing a background workspace must not freeze the active editor.
+        const lease: EditorScope = file => scope(file) || removed.has(file.path);
+        detachedScope = lease;
+        if (leavingActive) directories.clear();
+        const remaining = removeFiles(removed);
+        if (leavingActive || removed.size) set({
+          ...remaining,
+          editorSuspended: leavingActive,
+          ...(leavingActive && { directoryCache: {}, expandedDirs: {}, loadingDirs: {}, fileTreeError: null }),
+        });
+        return committed => {
+          if (detachedScope !== lease) return;
+          detachedScope = null;
+          if (committed) {
+            if (leavingActive) set({ editorSuspended: false });
+            return;
+          }
+          if (!removed.size && !leavingActive) return;
+          const latest = get();
+          const restored = { ...latest.openFiles };
+          for (const file of affected) {
+            // A restored tab is a new incarnation, never a target of the old read.
+            restored[file.path] = { ...file, instanceId: ++nextFileId, loading: false };
+          }
+          const order = before.openFileOrder.filter(path => restored[path]);
+          const active = latest.activeFilePath === remaining.activeFilePath ? before.activeFilePath : latest.activeFilePath;
+          set({
+            editorSuspended: false, openFiles: restored,
+            openFileOrder: [...order, ...latest.openFileOrder.filter(path => !order.includes(path))],
+            activeFilePath: active && restored[active] ? active : latest.activeFilePath,
+            ...(leavingActive && { directoryCache: before.directoryCache, expandedDirs: before.expandedDirs, fileTreeError: before.fileTreeError }),
+          });
+        };
+      },
+    };
+    const gitDiffReads = new Map<string, AbortController>();
     const patchRepo = (repoPath: string, patch: Partial<RepoGitState>) =>
       set(s => ({
         gitByRepo: {
@@ -122,116 +223,185 @@ export const useEngineeringSceneStore = create<EngineeringSceneStoreState>()(
     return {
       ...INITIAL_DATA,
 
-      async loadDirectory(dirPath, force = false, signal) {
-        if (!dirPath) return [];
+      async loadDirectory(dirPath, force = false, signal, scope, owner) {
+        if (!dirPath || signal?.aborted || get().editorSuspended) return [];
+        try { owner?.assertCurrent(); } catch (e) { set({ fileTreeError: errMsg(e) }); return []; }
+        if (get().directoryOwner !== (owner?.key ?? null)) {
+          directories.clear();
+          set({ directoryOwner: owner?.key ?? null, directoryCache: {}, loadingDirs: {}, expandedDirs: {} });
+        }
         const cached = get().directoryCache[dirPath];
         if (!force && cached) return cached;
+        const token = Symbol();
+        directories.set(dirPath, token);
+        const current = () => directories.get(dirPath) === token;
+        const stop = () => {
+          if (!current()) return;
+          directories.delete(dirPath);
+          set(s => ({ loadingDirs: clearLoadingDir(dirPath, s.loadingDirs) }));
+        };
+        signal?.addEventListener('abort', stop, { once: true });
         set(s => ({ loadingDirs: { ...s.loadingDirs, [dirPath]: true }, fileTreeError: null }));
         try {
-          const page = await daemonSdk.workspace.listDirectoryChildren(dirPath, { offset: 0, limit: 500 }, signal);
-          if (signal?.aborted) return [];
-          const entries = sortDirectoryEntries(page.entries ?? []);
-          set(s => ({
-            directoryCache: { ...s.directoryCache, [dirPath]: entries },
-            loadingDirs: clearLoadingDir(dirPath, s.loadingDirs),
-          }));
+          const nodes: DirectoryEntryNode[] = [];
+          let offset = 0;
+          for (;;) {
+            const page = await daemonSdk.workspace.listDirectoryChildren(dirPath, { ...scope, offset, limit: 500 }, signal);
+            owner?.assertCurrent();
+            if (!current() || signal?.aborted) return [];
+            nodes.push(...page.entries);
+            if (!page.hasMore) break;
+            if (page.nextOffset === undefined || page.nextOffset <= offset) throw new Error('Directory pagination did not advance');
+            offset = page.nextOffset;
+          }
+          const entries = sortDirectoryEntries(nodes);
+          set(s => ({ directoryCache: { ...s.directoryCache, [dirPath]: entries } }));
           return entries;
         } catch (err) {
-          if (!signal?.aborted) {
-            set(s => ({ loadingDirs: clearLoadingDir(dirPath, s.loadingDirs), fileTreeError: errMsg(err) }));
-          }
-          return [];
+          if (current() && !signal?.aborted) set({ fileTreeError: errMsg(err) });
+          return get().directoryCache[dirPath] ?? [];
+        } finally {
+          signal?.removeEventListener('abort', stop);
+          stop();
         }
       },
 
-      async toggleDirectory(dirPath) {
-        const nextExpanded = !get().expandedDirs[dirPath];
-        set(s => ({ expandedDirs: { ...s.expandedDirs, [dirPath]: nextExpanded } }));
-        if (nextExpanded && !get().directoryCache[dirPath]) await get().loadDirectory(dirPath);
+      async toggleDirectory(dirPath, scope, owner) {
+        if (get().editorSuspended) return;
+        const expanded = !get().expandedDirs[dirPath];
+        set(s => ({ expandedDirs: { ...s.expandedDirs, [dirPath]: expanded } }));
+        if (expanded && !get().directoryCache[dirPath]) await get().loadDirectory(dirPath, false, undefined, scope, owner);
       },
 
-      async openFile(filePath, workspacePath, signal) {
+      async openFile(filePath, workspacePath, signal, workspaceId, owner) {
+        if (!filePath || signal?.aborted || get().editorSuspended) return;
+        if (detachedScope?.({ path: filePath, workspaceId: workspaceId ?? null, workspacePath: workspacePath ?? null })) return;
         const existing = get().openFiles[filePath];
-        if (existing && !existing.error) return set({ activeFilePath: filePath });
+        try { owner?.assertCurrent(); } catch (e) { set({ fileTreeError: errMsg(e) }); return; }
+        const sameOwner = existing?.owner?.key === owner?.key &&
+          ((!workspacePath && !workspaceId) || (existing && fileInWorkspace(existing, workspaceId, workspacePath)));
+        if (existing && sameOwner && (existing.loaded || existing.loading || existing.dirty || existing.saving)) {
+          // A save error is not a reason to reread and overwrite this buffer.
+          set({ activeFilePath: filePath });
+          return;
+        }
+        if (existing && (existing.dirty || existing.saving)) {
+          set({ fileTreeError: 'A different workspace still owns an unsaved draft at this path.' });
+          return;
+        }
+        if (existing) retireTab(existing.instanceId);
+        const file: OpenEditorFile = {
+          owner, path: filePath, name: fileNameOf(filePath), instanceId: ++nextFileId, revision: 0,
+          workspacePath: workspacePath ?? null, workspaceId: workspaceId ?? null,
+          content: '', savedContent: '', loaded: false, dirty: false, loading: true,
+          saving: false, error: null, diffMode: false, originalContent: null,
+        };
         set(s => ({
           activeFilePath: filePath,
-          openFileOrder: s.openFileOrder.includes(filePath) ? s.openFileOrder : [...s.openFileOrder, filePath],
-          openFiles: {
-            ...s.openFiles,
-            [filePath]: {
-              path: filePath,
-              name: fileNameOf(filePath),
-              content: existing?.content ?? '',
-              savedContent: existing?.savedContent ?? '',
-              dirty: false,
-              loading: true,
-              saving: false,
-              error: null,
-              diffMode: false,
-              originalContent: null,
-            },
-          },
+          openFileOrder: existing ? s.openFileOrder : [...s.openFileOrder, filePath],
+          openFiles: { ...s.openFiles, [filePath]: file },
         }));
+        if (binaryDocument(documentKind(filePath))) {
+          patchFile(file, { loading: false, loaded: true });
+          return; // PDF and images never pass through the text reader or writer.
+        }
+        const abort = () => patchFile(file, { loading: false });
+        signal?.addEventListener('abort', abort, { once: true });
         try {
-          const res = await daemonSdk.workspace.readFileContent(
-            filePath,
-            workspacePath ? { workspacePath } : undefined,
-            signal,
-          );
-          if (!signal?.aborted) {
-            patchFile(filePath, { content: res.content, savedContent: res.content, dirty: false, loading: false, error: null });
-          }
+          const options = workspacePath || workspaceId ? { workspacePath: workspacePath ?? undefined, workspaceId: workspaceId ?? undefined } : undefined;
+          const result = await daemonSdk.workspace.readFileContent(filePath, options, signal);
+          if (signal?.aborted) return;
+          owner?.assertCurrent();
+          if (result.truncated || typeof result.content !== 'string') throw new Error('Incomplete file content; editing is disabled.');
+          patchFile(file, { content: result.content, savedContent: result.content, loaded: true, loading: false });
         } catch (err) {
-          if (!signal?.aborted) patchFile(filePath, { loading: false, error: errMsg(err) });
+          if (!signal?.aborted) patchFile(file, { loading: false, error: errMsg(err) });
+        } finally {
+          signal?.removeEventListener('abort', abort);
+          if (signal?.aborted) abort();
         }
       },
 
-      setActiveFile: filePath => set({ activeFilePath: filePath }),
-
-      updateFileDraft(filePath, content) {
-        const cur = get().openFiles[filePath];
-        if (cur) patchFile(filePath, { content, dirty: content !== cur.savedContent, error: null });
+      setActiveFile(filePath, instanceId) {
+        if (filePath && instanceId !== undefined && get().openFiles[filePath]?.instanceId !== instanceId) return;
+        if (!get().editorSuspended && (!filePath || get().openFiles[filePath])) set({ activeFilePath: filePath });
       },
 
-      async saveFile(filePath) {
-        const cur = get().openFiles[filePath];
-        if (!cur || cur.saving) return;
-        patchFile(filePath, { saving: true, error: null });
-        try {
-          await daemonSdk.workspace.writeFileContent(filePath, cur.content);
-          const latest = get().openFiles[filePath];
-          if (latest) patchFile(filePath, { savedContent: cur.content, dirty: latest.content !== cur.content, saving: false, error: null });
-        } catch (err) {
-          patchFile(filePath, { saving: false, error: errMsg(err) });
+      updateFileDraft(filePath, content, instanceId) {
+        const file = get().openFiles[filePath];
+        if (!file?.loaded || binaryDocument(documentKind(filePath)) || (instanceId !== undefined && instanceId !== file.instanceId) || content === file.content) return;
+        patchFile(file, { content, dirty: content !== file.savedContent, error: null, revision: file.revision + 1 });
+      },
+
+      async saveFile(filePath, instanceId) {
+        const file = get().openFiles[filePath];
+        if (!file?.loaded || (instanceId !== undefined && instanceId !== file.instanceId)) return false;
+        const participant = tabParticipants.get(file.instanceId);
+        if (participant) return participant.save();
+        if (binaryDocument(documentKind(filePath))) return false;
+        const pending = writes.get(file.instanceId);
+        if (pending) {
+          // Join an identical write. A second explicit save of a newer draft
+          // writes next only if that exact revision is still current.
+          if (!await pending || live(file)?.revision !== file.revision) return false;
+          return get().saveFile(filePath, file.instanceId);
         }
-      },
-
-      closeFile(filePath) {
-        set(s => {
-          const openFileOrder = s.openFileOrder.filter(p => p !== filePath);
-          const openFiles = { ...s.openFiles };
-          delete openFiles[filePath];
-          return {
-            openFiles,
-            openFileOrder,
-            activeFilePath: s.activeFilePath === filePath ? (openFileOrder[openFileOrder.length - 1] ?? null) : s.activeFilePath,
-          };
-        });
-      },
-
-      async toggleFileDiffMode(filePath, repoPath) {
-        const cur = get().openFiles[filePath];
-        if (!cur) return;
-        if (cur.diffMode) return patchFile(filePath, { diffMode: false });
-        let originalContent = cur.savedContent;
-        if (repoPath) {
+        if (!file.dirty) return true;
+        const write = Promise.resolve().then(async () => {
           try {
-            originalContent = await daemonSdk.git.getFileContent(repoPath, relPath(filePath, repoPath), 'HEAD');
-          } catch {
-            originalContent = cur.savedContent;
+            if (!live(file)) return false;
+            file.owner?.assertCurrent();
+            await daemonSdk.workspace.writeFileContent(filePath, file.content, {
+              workspaceId: file.workspaceId ?? undefined, workspacePath: file.workspacePath ?? undefined,
+            });
+            file.owner?.assertCurrent();
+            const latest = live(file);
+            if (!latest) return false;
+            patchFile(file, { savedContent: file.content, dirty: latest.content !== file.content, saving: false, error: null });
+            return true;
+          } catch (err) {
+            patchFile(file, { saving: false, error: errMsg(err) });
+            return false;
+          } finally {
+            writes.delete(file.instanceId);
           }
+        });
+        writes.set(file.instanceId, write);
+        patchFile(file, { saving: true, error: null });
+        return await write && live(file)?.revision === file.revision && !live(file)?.dirty;
+      },
+
+      async closeFile(filePath, instanceId) {
+        const file = get().openFiles[filePath];
+        if (!file || (instanceId !== undefined && file.instanceId !== instanceId) || get().editorSuspended) return false;
+        if (!await requestDraftGuard([filePath])) return false;
+        // The guard yields even on a clean tab. Recheck the live incarnation
+        // directly before deleting, never use permission from an older close.
+        const current = live(file);
+        if (!current || current.dirty || current.saving || get().editorSuspended) return false;
+        set(removeFiles(new Set([filePath])));
+        return true;
+      },
+
+      async toggleFileDiffMode(filePath, repoPath, instanceId) {
+        const file = get().openFiles[filePath];
+        if (!file?.loaded || (instanceId !== undefined && instanceId !== file.instanceId)) return;
+        if (file.diffMode) {
+          diffRequests.delete(file.instanceId);
+          return patchFile(file, { diffMode: false });
         }
-        patchFile(filePath, { diffMode: true, originalContent });
+        patchFile(file, { diffMode: true, originalContent: file.savedContent });
+        if (!repoPath) return;
+        const token = Symbol();
+        diffRequests.set(file.instanceId, token);
+        try {
+          const originalContent = await daemonSdk.git.getFileContent(repoPath, relPath(filePath, repoPath), 'HEAD');
+          if (diffRequests.get(file.instanceId) === token && live(file)?.diffMode) patchFile(file, { originalContent });
+        } catch {
+          // Non-repository/new files already show the saved baseline.
+        } finally {
+          if (diffRequests.get(file.instanceId) === token) diffRequests.delete(file.instanceId);
+        }
       },
 
       async refreshGit(repoPath, signal) {
@@ -261,21 +431,35 @@ export const useEngineeringSceneStore = create<EngineeringSceneStoreState>()(
       },
 
       async selectGitFile(repoPath, file, signal) {
+        if (signal?.aborted) return;
+        gitDiffReads.get(repoPath)?.abort();
+        gitDiffReads.delete(repoPath);
         if (!file) return patchRepo(repoPath, { selectedFile: null, selectedDiff: '', diffLoading: false });
-        patchRepo(repoPath, { selectedFile: file, diffLoading: true, error: null });
+
+        const read = new AbortController();
+        gitDiffReads.set(repoPath, read);
+        const cancel = () => read.abort();
+        signal?.addEventListener('abort', cancel, { once: true });
+        patchRepo(repoPath, { selectedFile: file, selectedDiff: '', diffLoading: true, error: null });
         try {
           let diff: string;
           if (file.untracked) {
             const fullPath = `${repoPath.replace(/[\\/]+$/, '')}/${file.path.replace(/^[/\\]+/, '')}`;
-            const { content } = await daemonSdk.workspace.readFileContent(fullPath, { workspacePath: repoPath }, signal);
+            const { content } = await daemonSdk.workspace.readFileContent(fullPath, { workspacePath: repoPath }, read.signal);
             const lines = content.split(/\r?\n/);
             diff = `--- /dev/null\n+++ b/${file.path}\n@@ -0,0 +1,${lines.length} @@\n${lines.map(l => `+${l}`).join('\n')}`;
           } else {
-            diff = await daemonSdk.git.getDiff(repoPath, { filePath: file.path, staged: file.staged }, signal);
+            diff = await daemonSdk.git.getDiff(repoPath, { filePath: file.path, staged: file.staged, reviewSafe: true }, read.signal);
           }
-          if (!signal?.aborted) patchRepo(repoPath, { selectedFile: file, selectedDiff: diff, diffLoading: false });
+          if (!read.signal.aborted) patchRepo(repoPath, { selectedDiff: diff });
         } catch (err) {
-          if (!signal?.aborted) patchRepo(repoPath, { diffLoading: false, error: errMsg(err) });
+          if (!read.signal.aborted) patchRepo(repoPath, { error: errMsg(err) });
+        } finally {
+          signal?.removeEventListener('abort', cancel);
+          if (gitDiffReads.get(repoPath) === read) {
+            gitDiffReads.delete(repoPath);
+            patchRepo(repoPath, { diffLoading: false });
+          }
         }
       },
 
@@ -285,7 +469,7 @@ export const useEngineeringSceneStore = create<EngineeringSceneStoreState>()(
         message.trim()
           ? runGitOp(repoPath, async () => {
               await daemonSdk.git.commit(repoPath, message.trim());
-              patchRepo(repoPath, { selectedFile: null, selectedDiff: '' });
+              await get().selectGitFile(repoPath, null);
             }, true).then(() => {})
           : Promise.resolve(),
       checkoutBranch: (repoPath, branchName) => runGitOp(repoPath, () => daemonSdk.git.checkoutBranch(repoPath, branchName)).then(() => {}),
@@ -294,15 +478,24 @@ export const useEngineeringSceneStore = create<EngineeringSceneStoreState>()(
       removeWorktree: (repoPath, worktreePath, force = false) => runGitOp(repoPath, () => daemonSdk.git.removeWorktree(repoPath, worktreePath, force), true).then(() => {}),
 
       async loadTerminals(workspaceId, signal) {
-        set({ terminalLoading: true, terminalError: null });
+        const seq = ++terminalRead;
+        const owner = workspaceId ?? null;
+        const current = () => seq === terminalRead && !signal?.aborted;
+        set(s => ({ terminalWorkspaceId: owner, terminalLoading: !!owner, terminalError: null,
+          ...(owner !== s.terminalWorkspaceId || !owner ? { terminalsById: {}, activeTerminalId: null, terminalOrder: [], terminalShells: [] } : {}),
+        }));
+        if (!owner) return; // terminal_list with no owner returns every workspace's terminals.
         try {
           const [shells, sessions] = await Promise.all([
             daemonSdk.terminal.getShells(signal).catch(() => [] as TerminalShellInfo[]),
             daemonSdk.terminal.list(workspaceId ?? undefined, signal),
           ]);
-          if (signal?.aborted) return;
+          if (!current()) return;
           const terminalsById: Record<string, TerminalSessionSummary> = {};
-          const terminalOrder = sessions.map(item => ((terminalsById[item.id] = item), item.id));
+          for (const item of sessions) {
+            if (item.id && (!item.workspaceId || item.workspaceId === owner)) terminalsById[item.id] = item;
+          }
+          const terminalOrder = Object.keys(terminalsById);
           set(s => ({
             terminalShells: shells,
             terminalsById,
@@ -311,13 +504,17 @@ export const useEngineeringSceneStore = create<EngineeringSceneStoreState>()(
             terminalLoading: false,
           }));
         } catch (err) {
-          if (!signal?.aborted) set({ terminalLoading: false, terminalError: errMsg(err) });
+          if (current()) set({ terminalLoading: false, terminalError: errMsg(err) });
         }
       },
 
       async createTerminal(request) {
+        const owner = request.workspaceId;
+        if (!owner || owner !== get().terminalWorkspaceId) throw new Error('终端所属工作区已切换');
         set({ terminalError: null });
         const created = await daemonSdk.terminal.create(request);
+        if (!created.id || (created.workspaceId && created.workspaceId !== owner)) throw new Error('终端创建结果与工作区不符');
+        if (owner !== get().terminalWorkspaceId) return created;
         set(s => ({
           terminalsById: { ...s.terminalsById, [created.id]: created },
           terminalOrder: s.terminalOrder.includes(created.id) ? s.terminalOrder : [...s.terminalOrder, created.id],
@@ -334,38 +531,66 @@ export const useEngineeringSceneStore = create<EngineeringSceneStoreState>()(
       },
       async closeTerminal(terminalId) {
         await daemonSdk.terminal.close(terminalId);
-        set(s => {
-          const terminalsById = { ...s.terminalsById };
-          delete terminalsById[terminalId];
-          const terminalOrder = s.terminalOrder.filter(id => id !== terminalId);
-          return {
-            terminalsById,
-            terminalOrder,
-            activeTerminalId: s.activeTerminalId === terminalId ? (terminalOrder[terminalOrder.length - 1] ?? null) : s.activeTerminalId,
-          };
-        });
+        set(s => withoutTerminal(s, terminalId));
       },
       interruptTerminal: terminalId => daemonSdk.terminal.interrupt(terminalId),
+      getTerminalHistoryPage: (id, after, signal) => daemonSdk.terminal.getHistoryPage(id, after, signal),
       getTerminalHistory: terminalId => daemonSdk.terminal.getHistory(terminalId),
-      reset: () => set({ ...INITIAL_DATA }),
+      reset() {
+        for (const file of Object.values(get().openFiles)) retireTab(file.instanceId);
+        terminalRead++;
+        for (const read of gitDiffReads.values()) read.abort();
+        gitDiffReads.clear();
+        directories.clear();
+        diffRequests.clear();
+        set({ ...INITIAL_DATA });
+      },
     };
   }),
 );
 
+function withoutTerminal(s: EngineeringSceneStoreState, id: string) {
+  if (!s.terminalsById[id]) return s;
+  const terminalsById = { ...s.terminalsById };
+  delete terminalsById[id];
+  const terminalOrder = s.terminalOrder.filter(other => other !== id);
+  return {
+    terminalsById, terminalOrder,
+    activeTerminalId: s.activeTerminalId === id ? terminalOrder.at(-1) ?? null : s.activeTerminalId,
+  };
+}
+
+export function reportTerminalError(err: unknown) {
+  useEngineeringSceneStore.setState({ terminalError: errMsg(err) });
+}
+
+// Bind after Zustand has published the initial state: a workspace RPC may already be pending.
+bindEditorDrafts(editorPort);
+
 export function subscribeEngineeringTerminalEvents(
   listener: (event: NormalizedTerminalEvent) => void,
 ): () => void {
-  return daemonEventStream.listen<unknown>('terminal_event', raw => {
-    const parsed = parseTerminalEvent(raw);
-    if (!parsed) return;
-    if (parsed.type === 'exit' || parsed.type === 'title' || parsed.type === 'cwd') {
+  const deliver = (parsed: NormalizedTerminalEvent) => {
+    const id = parsed.terminalId;
+    if (parsed.type === 'closed') {
+      useEngineeringSceneStore.setState(s => withoutTerminal(s, id));
+    } else if (parsed.type !== 'data' && parsed.type !== 'output') {
       useEngineeringSceneStore.setState(s => {
-        const cur = s.terminalsById[parsed.terminalId];
+        const cur = s.terminalsById[id];
         if (!cur) return s;
-        const next = parsed.type === 'exit' ? { ...cur, alive: false } : parsed.type === 'title' ? { ...cur, title: parsed.title } : { ...cur, cwd: parsed.cwd };
-        return { terminalsById: { ...s.terminalsById, [parsed.terminalId]: next } };
+        const patch = parsed.type === 'exit' ? { alive: false }
+          : parsed.type === 'title' ? { title: parsed.title }
+          : parsed.type === 'cwd' ? { cwd: parsed.cwd } : { cols: parsed.cols, rows: parsed.rows };
+        return { terminalsById: { ...s.terminalsById, [id]: { ...cur, ...patch } } };
       });
     }
     listener(parsed);
+  };
+  const offOutput = daemonSdk.terminal.onOutput(terminalId => deliver({ type: 'output', terminalId }));
+  const offClosed = daemonSdk.terminal.onClosed(terminalId => deliver({ type: 'closed', terminalId }));
+  const offEvent = daemonEventStream.listen<unknown>('terminal_event', raw => {
+    const parsed = parseTerminalEvent(raw);
+    if (parsed) deliver(parsed);
   });
+  return () => { offEvent(); offClosed(); offOutput(); };
 }

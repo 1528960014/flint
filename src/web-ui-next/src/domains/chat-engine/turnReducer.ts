@@ -1,3 +1,5 @@
+import { parseContextUsage } from './contextUsage';
+import { parseToolInput } from './streamEventParsers';
 import type { RestoredSessionView } from '@/daemon-sdk/types/session';
 import type {
   NormalizedChatItem,
@@ -179,6 +181,22 @@ export function reduceStreamBatch(
     };
   }
 
+  // Tool and text updates are buffered separately. Only order the newly
+  // appended suffix; never move a card already painted in a previous frame.
+  if (batch.itemOrder && batch.textUpdates.length && batch.toolUpdates.length) {
+    const byRound = new Map<string, string[]>();
+    for (const id of batch.itemOrder) {
+      const roundId = nextItems[id]?.roundId;
+      if (!roundId || state.itemsById[id]) continue;
+      const suffix = byRound.get(roundId) ?? [];
+      suffix.push(id); byRound.set(roundId, suffix);
+    }
+    for (const [rid, suffix] of byRound) {
+      const round = nextRounds[rid]!;
+      nextRounds[rid] = { ...round, itemIds: [...(state.roundsById[rid]?.itemIds ?? []), ...suffix] };
+    }
+  }
+
   return {
     sessionsById: nextSessions,
     turnsById: nextTurns,
@@ -284,9 +302,10 @@ export function reduceRestoredSessionView(
             '',
           toolCallId:
             readStr(rawItem, 'toolCallId', 'tool_call_id', 'callId') ?? readStr(toolCallRec, 'id'),
-          toolName: readStr(rawItem, 'toolName', 'tool_name', 'name'),
+          toolName: readStr(rawItem, 'effectiveToolName', 'effective_tool_name', 'toolName', 'tool_name', 'name') ??
+            readStr(toolCallRec, 'name', 'toolName', 'tool_name'),
           toolInput:
-            asRecord(rawItem.toolInput ?? rawItem.input ?? rawItem.args ?? toolCallRec?.input) ??
+            parseToolInput(rawItem.toolInput ?? rawItem.input ?? rawItem.args ?? toolCallRec?.input ?? toolCallRec?.arguments) ??
             undefined,
           toolOutput:
             rawItem.toolOutput ??
@@ -376,6 +395,7 @@ export function reduceRestoredSessionView(
         streamId: view.streamId ?? prevSlice.streamId,
         cursor: typeof view.cursor === 'number' ? view.cursor : prevSlice.cursor,
         turnIds,
+        usage: parseContextUsage(view.currentContextUsage) ?? prevSlice.usage,
         phase: 'idle',
       },
     },

@@ -24,15 +24,16 @@ export function createConfigDomain(rpc: DaemonRpcClient = daemonRpc) {
         { timeoutTier: 'standard', idempotent: true, signal },
       );
     },
-    set(request: SetConfigRequest): Promise<void> {
-      return rpc.invoke<void>(
+    async set(request: SetConfigRequest): Promise<void> {
+      await rpc.invoke<string>(
         'set_config',
         { request },
         { timeoutTier: 'standard', idempotent: false },
       );
     },
-    reset(path?: string): Promise<void> {
-      return rpc.invoke<void>(
+    async reset(path?: string): Promise<void> {
+      if (path !== undefined && !path.trim()) throw new Error('Empty config reset path');
+      await rpc.invoke<string>(
         'reset_config',
         path ? { request: { path } } : undefined,
         { timeoutTier: 'standard', idempotent: false },
@@ -58,8 +59,8 @@ export function createConfigDomain(rpc: DaemonRpcClient = daemonRpc) {
         signal,
       });
     },
-    setI18nConfig(language: string): Promise<void> {
-      return rpc.invoke<void>(
+    async setI18nConfig(language: string): Promise<void> {
+      await rpc.invoke<string>(
         'i18n_set_config',
         { request: { currentLanguage: language } },
         { timeoutTier: 'standard', idempotent: false },

@@ -1,0 +1,135 @@
+/* Static first. Geometry, text contrast and semantics are independent of
+   whether either reduced-motion preference is set. */
+@layer components {
+  [data-slot="text-shimmer-light"] {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    user-select: none;
+    opacity: 0;
+  }
+
+  [data-slot="border-beam-track"] {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+
+  .flint-sliding-pill {
+    top: 0;
+    left: 0;
+    width: var(--active-tab-width);
+    height: var(--active-tab-height);
+    transform: translate(var(--active-tab-left), var(--active-tab-top));
+  }
+
+  [data-slot="tabs-trigger"][data-active] { background-color: var(--flint-surface-elevated); }
+
+  [data-slot="tabs-list"]:has(> .flint-sliding-pill) [data-slot="tabs-trigger"][data-active] {
+    background-color: transparent;
+  }
+
+  /* The tint only changes the card edge, never its text or child targets. */
+  .flint-card-highlight::after {
+    content: "";
+    pointer-events: none;
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    border: 1px solid color-mix(in srgb, var(--flint-text) 5%, transparent);
+    opacity: 0;
+  }
+
+  .flint-card-highlight:not([data-interactive="false"]):focus-within::after {
+    opacity: 1;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .flint-card-highlight[data-interactive="true"]:hover::after,
+    .flint-card-highlight:not([data-interactive="false"]):has(:any-link, button:enabled, [role="button"]):hover::after {
+      opacity: 1;
+    }
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    :root:not([data-flint-reduced-motion="reduce"]) {
+      .flint-enter[data-variant="surface"] { animation: flint-fade-in var(--flint-duration-normal) var(--flint-ease-standard); }
+      .flint-enter[data-variant="popover"] { animation: flint-popover-enter var(--flint-spring-snappy-duration) var(--flint-spring-snappy); }
+      .flint-enter[data-variant="modal"] { animation: flint-modal-enter var(--flint-spring-bouncy-duration) var(--flint-spring-bouncy); }
+
+      .flint-disclosure-panel {
+        /* Base controls layout/mounting. Reserve the final size once instead
+           of relaying out the conversation on every animation frame. */
+        transition: opacity var(--flint-duration-fast) var(--flint-ease-standard),
+          transform var(--flint-spring-snappy-duration) var(--flint-spring-snappy);
+      }
+
+      .flint-disclosure-panel:is([data-starting-style], [data-ending-style]) {
+        opacity: 0;
+        transform: translateY(-3px);
+      }
+
+      .flint-sliding-pill {
+        /* The legacy indicator snaps to its final size; SpringPill can also
+           project size across distinct items, without stretching tab text. */
+        transition: transform var(--flint-spring-snappy-duration) var(--flint-spring-snappy);
+      }
+
+      .flint-card-highlight::after { transition: opacity var(--flint-duration-fast) var(--flint-ease-snappy); }
+
+      [data-slot="text-shimmer-light"][data-running] {
+        color: var(--flint-text);
+        mask-image: linear-gradient(105deg, transparent 25%, currentColor 50%, transparent 75%);
+        animation: flint-label-sweep 1200ms ease-in-out 2;
+      }
+
+      [data-slot="text-shimmer-light"][data-running] > [data-slot="text-shimmer-ink"] {
+        /* Counter-translate the copy so the glyphs stay registered to the
+           real label while the narrow mask travels over them. */
+        display: block;
+        animation: flint-label-register 1200ms ease-in-out 2;
+      }
+
+      /* Move only the narrow gradient inside a stationary border mask. */
+      [data-slot="border-beam"]:focus-within > [data-slot="border-beam-track"] {
+        border-radius: inherit;
+        padding: var(--flint-hairline);
+        mask: linear-gradient(currentColor 0 0) content-box, linear-gradient(currentColor 0 0);
+        mask-composite: exclude;
+        overflow: hidden;
+      }
+
+      [data-slot="border-beam"]:focus-within > [data-slot="border-beam-track"]::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        background: linear-gradient(110deg, transparent 25%, var(--flint-accent) 50%, transparent 75%);
+        opacity: 0;
+        animation: flint-edge-sweep 360ms ease-out 1;
+      }
+    }
+  }
+
+  @media (forced-colors: active) {
+    [data-slot="text-shimmer-light"], [data-slot="border-beam-track"] { visibility: hidden; }
+    .flint-sliding-pill { outline: 1px solid Highlight; }
+    [data-slot="slider-thumb"], [data-slot="checkbox-indicator"] { color: ButtonText; }
+  }
+}
+
+@keyframes flint-label-sweep {
+  from { transform: translateX(-100%); opacity: 0; }
+  15%, 80% { opacity: .7; }
+  to { transform: translateX(100%); opacity: 0; }
+}
+
+@keyframes flint-label-register {
+  from { transform: translateX(100%); }
+  to { transform: translateX(-100%); }
+}
+
+@keyframes flint-edge-sweep {
+  from { transform: translateX(-100%); opacity: 0; }
+  25%, 70% { opacity: .6; }
+  to { transform: translateX(100%); opacity: 0; }
+}

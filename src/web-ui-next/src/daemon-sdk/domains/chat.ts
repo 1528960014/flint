@@ -4,128 +4,56 @@ import type {
   PermissionDecisionRequest,
   StartDialogTurnRequest,
   StartDialogTurnResponse,
-  TurnCheckpointInfo,
-  TurnQueueItem,
+  CheckpointScope, CheckpointList, ScopedRewindRequest, RewindResult,
+  TurnQueueItem, TurnControlResult, ChatModelCatalog, ModelSelectionResult, ModeSelectionResult, PermissionModeResult, KernelPermissionMode,
   UserQuestionAnswerRequest,
 } from '../types/chat';
 
 export function createChatDomain(rpc: DaemonRpcClient = daemonRpc) {
   return {
-    async startTurn(request: StartDialogTurnRequest): Promise<StartDialogTurnResponse> {
-      const turnId = request.turnId ?? request.clientTurnId;
-      const payload = {
-        ...request,
-        userInput: request.userInput ?? request.content,
-        ...(request.originalUserInput ? { originalUserInput: request.originalUserInput } : {}),
-        ...(turnId ? { turnId } : {}),
-        ...(request.mode ? { agentType: request.mode } : {}),
-      };
-      const raw = await rpc.invoke<Record<string, unknown>>(
-        'start_dialog_turn',
-        { request: payload },
-        { timeoutTier: 'long', idempotent: false },
-      );
-      const resolvedTurnId =
-        typeof raw?.turnId === 'string' && raw.turnId.length > 0
-          ? raw.turnId
-          : typeof raw?.turn_id === 'string' && raw.turn_id.length > 0
-            ? raw.turn_id
-            : (turnId ?? '');
-      return {
-        sessionId: typeof raw?.sessionId === 'string' ? raw.sessionId : request.sessionId,
-        turnId: resolvedTurnId,
-        queued: typeof raw?.queued === 'boolean' ? raw.queued : undefined,
-      };
+    startTurn(request: StartDialogTurnRequest): Promise<StartDialogTurnResponse> {
+      return rpc.invoke('start_dialog_turn', { request }, { timeoutTier: 'long', idempotent: false });
     },
-    cancelTurn(sessionId: string, turnId?: string): Promise<void> {
-      return rpc.invoke<void>(
-        'cancel_dialog_turn',
-        { sessionId, ...(turnId ? { turnId } : {}) },
-        { timeoutTier: 'standard', idempotent: false },
-      );
+    cancelTurn(sessionId: string, dialogTurnId: string): Promise<TurnControlResult> {
+      return rpc.invoke('cancel_dialog_turn', { sessionId, dialogTurnId }, { timeoutTier: 'standard', idempotent: false });
     },
-    interruptTurn(sessionId: string): Promise<void> {
-      return rpc.invoke<void>(
-        'interrupt_dialog_turn',
-        { sessionId },
-        { timeoutTier: 'standard', idempotent: false },
-      );
+    interruptTurn(sessionId: string, dialogTurnId: string): Promise<TurnControlResult> {
+      return rpc.invoke('interrupt_dialog_turn', { sessionId, dialogTurnId }, { timeoutTier: 'standard', idempotent: false });
     },
-    steerTurn(sessionId: string, content: string): Promise<void> {
-      return rpc.invoke<void>(
-        'steer_dialog_turn',
-        { sessionId, content },
-        { timeoutTier: 'standard', idempotent: false },
-      );
+    cancelSession(sessionId: string): Promise<{ cancelled: boolean; dialogTurnId: string | null }> {
+      return rpc.invoke('cancel_session', { sessionId }, { timeoutTier: 'standard', idempotent: false });
     },
-    enqueueOrSteer(
-      sessionId: string,
-      content: string,
-      mode: 'queue' | 'steer' = 'queue',
-    ): Promise<TurnQueueItem> {
-      return rpc.invoke<TurnQueueItem>(
-        'flint_turn_enqueue_or_steer',
-        { sessionId, content, mode },
-        { timeoutTier: 'standard', idempotent: false },
-      );
+    steerTurn(sessionId: string, content: string, options?: { workspacePath?: string; workspaceId?: string;
+      remoteConnectionId?: string; imageContexts?: Record<string, unknown>[] }): Promise<{ success: boolean; steeringId: string }> {
+      return rpc.invoke('steer_dialog_turn', { sessionId, content, ...options }, { timeoutTier: 'standard', idempotent: false });
     },
-    async listTurnQueue(sessionId: string, signal?: AbortSignal): Promise<TurnQueueItem[]> {
-      const raw = await rpc.invoke<unknown>(
-        'flint_turn_queue_list',
-        { sessionId },
-        { timeoutTier: 'fast', idempotent: true, signal },
-      );
-      if (Array.isArray(raw)) return raw as TurnQueueItem[];
-      const rec = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
-      return Array.isArray(rec?.items)
-        ? (rec.items as TurnQueueItem[])
-        : Array.isArray(rec?.queue)
-          ? (rec.queue as TurnQueueItem[])
-          : [];
+    enqueueOrSteer(sessionId: string, content: string, mode: 'queue' | 'steer' = 'queue',
+      options?: Pick<TurnQueueItem, 'workspaceId' | 'workspacePath' | 'imageContexts' | 'origin' | 'composerDraft'>): Promise<TurnQueueItem> {
+      return rpc.invoke('flint_turn_enqueue_or_steer', { sessionId, content, mode, ...options }, { timeoutTier: 'standard', idempotent: false });
     },
-    compactSession(sessionId: string): Promise<void> {
-      return rpc.invoke<void>(
-        'compact_session',
-        { sessionId },
-        { timeoutTier: 'heavy', idempotent: false },
-      );
+    listTurnQueue(sessionId: string, signal?: AbortSignal): Promise<TurnQueueItem[]> {
+      return rpc.invoke('flint_turn_queue_list', { sessionId }, { timeoutTier: 'fast', idempotent: true, signal });
     },
-    confirmTool(request: PermissionDecisionRequest): Promise<void> {
-      const command = request.approved ? 'confirm_tool_execution' : 'reject_tool_execution';
-      const always = request.scope === 'workspace' || request.scope === 'session';
-      return rpc.invoke<void>(
-        command,
-        { request: { ...request, always } },
-        { timeoutTier: 'standard', idempotent: false },
-      );
+    compactSession(sessionId: string, options?: { turnId?: string; workspacePath?: string; workspaceId?: string; remoteConnectionId?: string }):
+      Promise<{ success: boolean; message: string; alreadyApplied: boolean; turnId: string }> {
+      return rpc.invoke('compact_session', { sessionId, ...options }, { timeoutTier: 'heavy', idempotent: false });
     },
-    answerUserQuestion(request: UserQuestionAnswerRequest): Promise<void> {
-      return rpc.invoke<void>(
-        'start_user_question_interaction',
-        { request },
-        { timeoutTier: 'standard', idempotent: false },
-      );
+    confirmTool({ approved, ...request }: PermissionDecisionRequest): Promise<{ success: boolean; resolved: boolean; requestId: string }> {
+      return rpc.invoke(approved ? 'confirm_tool_execution' : 'reject_tool_execution',
+        { request }, { timeoutTier: 'standard', idempotent: false });
     },
-    async getCheckpoints(sessionId: string, signal?: AbortSignal): Promise<TurnCheckpointInfo[]> {
-      const raw = await rpc.invoke<unknown>(
-        'get_turn_checkpoints',
-        { sessionId },
-        { timeoutTier: 'standard', idempotent: true, signal },
-      );
-      if (Array.isArray(raw)) return raw as TurnCheckpointInfo[];
-      const rec = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
-      return Array.isArray(rec?.checkpoints)
-        ? (rec.checkpoints as TurnCheckpointInfo[])
-        : Array.isArray(rec?.items)
-          ? (rec.items as TurnCheckpointInfo[])
-          : [];
+    answerUserQuestion(request: UserQuestionAnswerRequest): Promise<{ success: boolean; resolved: boolean; toolId: string }> {
+      return rpc.invoke('submit_user_answer', { request }, { timeoutTier: 'standard', idempotent: false });
     },
-    rewindToTurn(sessionId: string, turnId: string): Promise<void> {
-      return rpc.invoke<void>(
-        'rewind_session_to_turn',
-        { sessionId, turnId },
-        { timeoutTier: 'heavy', idempotent: false },
-      );
+    getCheckpoints(request: CheckpointScope, signal?: AbortSignal): Promise<CheckpointList> {
+      return rpc.invoke('get_turn_checkpoints', { request }, { timeoutTier: 'standard', idempotent: true, signal });
+    },
+    rewindToTurn({ targetTurnIndex, rewindMode, ...scope }: ScopedRewindRequest): Promise<RewindResult> {
+      // Public bridge DTO (not the internal RewindRequest).
+      return rpc.invoke('rewind_session_to_turn', { request: {
+        ...scope, expectedStorageTurnIndex: targetTurnIndex,
+        workspaceScope: rewindMode === 'conversation_only' ? 'conversation' : 'conversationAndWorkspace',
+      } }, { timeoutTier: 'heavy', idempotent: false });
     },
     async getModelConfigs(signal?: AbortSignal): Promise<ModelConfigSummary[]> {
       const raw = await rpc.invoke<unknown[]>('get_model_configs', undefined, {
@@ -163,26 +91,17 @@ export function createChatDomain(rpc: DaemonRpcClient = daemonRpc) {
         })
         .filter(m => m.id.length > 0);
     },
-    getModelCatalog(signal?: AbortSignal): Promise<Record<string, unknown>> {
-      return rpc.invoke<Record<string, unknown>>('get_ai_model_catalog', undefined, {
-        timeoutTier: 'standard',
-        idempotent: true,
-        signal,
-      });
+    getModelCatalog(signal?: AbortSignal): Promise<ChatModelCatalog> {
+      return rpc.invoke('get_ai_model_catalog', undefined, { timeoutTier: 'standard', idempotent: true, signal });
     },
-    updateSessionModel(sessionId: string, modelId: string): Promise<void> {
-      return rpc.invoke<void>(
-        'update_session_model_selection',
-        { sessionId, modelId },
-        { timeoutTier: 'standard', idempotent: false },
-      );
+    updateSessionModel(sessionId: string, modelId: string, options?: { reasoningPreset?: string | null; routingMode?: string }): Promise<ModelSelectionResult> {
+      return rpc.invoke('update_session_model_selection', { sessionId, selection: { modelId, ...options } }, { timeoutTier: 'standard', idempotent: false });
     },
-    updateSessionMode(sessionId: string, mode: string): Promise<void> {
-      return rpc.invoke<void>(
-        'update_session_mode',
-        { sessionId, modeId: mode },
-        { timeoutTier: 'standard', idempotent: false },
-      );
+    updateSessionMode(sessionId: string, modeId: string): Promise<ModeSelectionResult> {
+      return rpc.invoke('update_session_mode', { sessionId, modeId }, { timeoutTier: 'standard', idempotent: false });
+    },
+    setPermissionMode(sessionId: string, mode: KernelPermissionMode | null, scope?: { workspaceId?: string; workspacePath?: string }): Promise<PermissionModeResult> {
+      return rpc.invoke('set_session_permission_mode', { sessionId, mode, ...scope }, { timeoutTier: 'standard', idempotent: false });
     },
   };
 }

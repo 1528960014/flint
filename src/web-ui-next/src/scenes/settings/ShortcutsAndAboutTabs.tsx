@@ -1,3 +1,6 @@
+import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell, Kbd, Card, Badge } from '@/ui';
+import { daemonSdk } from '@/daemon-sdk';
+import { RuntimeReadout } from './RuntimeReadout';
 import { Info, Keyboard, Layers } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppShellStore } from '@/domains/stores/appShellStore';
@@ -23,7 +26,7 @@ const SHORTCUT_ROWS: readonly ShortcutRow[] = [
   {
     id: 'settings',
     action: '打开设置浮层',
-    description: '弹出 Kettu 居中设置浮层（外观、语言、模型与双轨状态）',
+    description: '弹出Kettu居中设置浮层（外观、语言、模型与双轨状态）',
     keys: ['Ctrl / ⌘', ','],
   },
   {
@@ -41,13 +44,13 @@ const SHORTCUT_ROWS: readonly ShortcutRow[] = [
   {
     id: 'close-preview',
     action: '关闭右侧只读预览槽位',
-    description: '折叠当前右侧文件 / Diff 预览并恢复单栏对话视图',
+    description: '折叠当前右侧文件 / Diff预览并恢复单栏对话视图',
     keys: ['Ctrl / ⌘', '\\'],
   },
   {
     id: 'escape',
     action: '退出浮层',
-    description: '安全退出设置浮层或命令面板（尊重 IME 组合输入与脏草稿守卫）',
+    description: '安全退出设置浮层或命令面板（尊重IME组合输入与脏草稿守卫）',
     keys: ['Esc'],
   },
 ];
@@ -58,33 +61,24 @@ export function ShortcutsSettingsTab() {
       <header className="space-y-1">
         <h2 className="text-base font-semibold text-text">快捷键</h2>
         <p className="text-xs text-text-muted">
-          桌面端全局键盘快捷键均支持 macOS (⌘) 与 Windows/Linux (Ctrl) 自动适配。
+          桌面端全局键盘快捷键均支持macOS (⌘) 与Windows/Linux (Ctrl) 自动适配。
         </p>
       </header>
 
-      <div className="divide-y divide-border rounded-xl border border-border bg-surface">
-        {SHORTCUT_ROWS.map(row => (
-          <div key={row.id} className="flex items-center justify-between gap-4 px-4 py-3">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 text-sm font-medium text-text">
-                <Keyboard className="h-3.5 w-3.5 text-text-muted" />
-                <span>{row.action}</span>
-              </div>
-              <p className="mt-0.5 text-xs text-text-muted">{row.description}</p>
-            </div>
-            <div className="flex shrink-0 items-center gap-1">
-              {row.keys.map(key => (
-                <kbd
-                  key={key}
-                  className="rounded-md border border-border-strong/60 bg-canvas px-2 py-0.5 font-mono text-[11px] text-text"
-                >
-                  {key}
-                </kbd>
-              ))}
-            </div>
-          </div>
-        ))}
-      </div>
+      <Card variant="outlined" className="overflow-hidden">
+        <Table aria-label="桌面快捷键" density="comfortable">
+          <TableHeader><TableRow><TableHead>操作</TableHead><TableHead className="text-end">组合键</TableHead></TableRow></TableHeader>
+          <TableBody>{SHORTCUT_ROWS.map(row => <TableRow key={row.id}>
+            <TableHead scope="row" className="py-3 font-normal">
+              <span className="flex items-center gap-2 text-sm font-medium text-text"><Keyboard aria-hidden size={14} />{row.action}</span>
+              <span className="mt-1 block">{row.description}</span>
+            </TableHead>
+            <TableCell className="text-end"><span className="inline-flex whitespace-nowrap gap-1">
+              {row.keys.map(key => <Kbd key={key}>{key}</Kbd>)}
+            </span></TableCell>
+          </TableRow>)}</TableBody>
+        </Table>
+      </Card>
     </div>
   );
 }
@@ -111,26 +105,28 @@ export function AboutSettingsTab() {
   return (
     <div className="space-y-6">
       <header className="space-y-1">
-        <h2 className="text-base font-semibold text-text">关于与 UI 双轨状态</h2>
+        <h2 className="text-base font-semibold text-text">关于与UI双轨状态</h2>
         <p className="text-xs text-text-muted">
-          Flint Desktop 下一代平行前端（web-ui-next）运行时与双轨切流信息。
+          Flint Desktop下一代平行前端（web-ui-next）运行时与双轨切流信息。
         </p>
       </header>
 
-      <section className="space-y-3 rounded-xl border border-border bg-surface p-4">
+      <RuntimeReadout title="应用版本" read={daemonSdk.system.getAppVersion}>{version =>
+        <p className="font-mono">{typeof version === 'string' && version.trim() ? version : '宿主未返回版本'}</p>}</RuntimeReadout>
+      <Card render={<section />} variant="outlined" className="space-y-3 p-4">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <Layers className="h-4 w-4 text-accent" />
             <div>
               <div className="text-sm font-semibold text-text">当前渲染轨道</div>
               <div className="text-xs text-text-muted">
-                Electron + flint-daemon 专属（零 @tauri-apps 依赖 · 零 SCSS）
+                Electron + flint-daemon专属（零 @tauri-apps依赖 · 零SCSS）
               </div>
             </div>
           </div>
-          <span className="rounded-full border border-accent/40 bg-accent/15 px-2.5 py-0.5 font-mono text-xs font-medium text-accent">
+          <Badge tone="accent" className="font-mono">
             {uiTrack === 'next' ? 'web-ui-next (Wave 1)' : 'legacy'}
-          </span>
+          </Badge>
         </div>
 
         <dl className="grid grid-cols-2 gap-2 rounded-lg border border-border bg-canvas/70 p-3 text-xs">
@@ -142,18 +138,18 @@ export function AboutSettingsTab() {
           </dd>
           <dt className="text-text-muted">语言 / 字体</dt>
           <dd className="text-right font-mono text-text">
-            {locale} · {fontPreset} {cjkWeightLock ? '(CJK 锁重)' : ''}
+            {locale} · {fontPreset} {cjkWeightLock ? '(CJK锁重)' : ''}
           </dd>
-          <dt className="text-text-muted">Daemon 连接态</dt>
+          <dt className="text-text-muted">Daemon连接态</dt>
           <dd className="text-right font-mono text-text">{daemonState}</dd>
           <dt className="text-text-muted">运行平台 / 场景</dt>
           <dd className="text-right font-mono text-text">
             {platform} / {activeScene}
           </dd>
         </dl>
-      </section>
+      </Card>
 
-      <section className="flex items-start gap-2.5 rounded-xl border border-border bg-surface/60 px-4 py-3 text-xs text-text-muted">
+      <Card render={<section />} variant="outlined" className="flex items-start gap-2.5 px-4 py-3 text-xs text-text-muted">
         <Info className="mt-0.5 h-4 w-4 shrink-0 text-info" />
         <p className="leading-relaxed">
           可通过启动参数 <code className="font-mono text-text">--ui-next</code> /{' '}
@@ -161,7 +157,7 @@ export function AboutSettingsTab() {
           <code className="font-mono text-text">FLINT_UI_NEXT=1</code> 在新旧前端之间随时安全切换，双方完全共享同一份{' '}
           <code className="font-mono text-text">flint-daemon</code> 数据目录。
         </p>
-      </section>
+      </Card>
     </div>
   );
 }

@@ -31,6 +31,37 @@ describe('GitScene', () => {
     vi.restoreAllMocks();
   });
 
+  it('renders daemon rejections and keeps commit, branch and worktree drafts for retry', async () => {
+    vi.spyOn(daemonSdk.git, 'isRepository').mockResolvedValue(true);
+    vi.spyOn(daemonSdk.git, 'getStatus').mockResolvedValue({
+      branch: 'main', ahead: 0, behind: 0, staged: [{ path: 'a', staged: true, status: 'M' }], unstaged: [], untracked: [],
+    });
+    vi.spyOn(daemonSdk.git, 'getBranches').mockResolvedValue([]);
+    vi.spyOn(daemonSdk.git, 'listWorktrees').mockResolvedValue([{ path: '/wt', isMain: false }]);
+    vi.spyOn(daemonSdk.git, 'commit').mockRejectedValue(new Error('commit failed'));
+    vi.spyOn(daemonSdk.git, 'createBranch').mockRejectedValue(new Error('branch failed'));
+    vi.spyOn(daemonSdk.git, 'addWorktree').mockRejectedValue(new Error('add failed'));
+    vi.spyOn(daemonSdk.git, 'removeWorktree').mockRejectedValue(new Error('remove failed'));
+    await act(async () => { root.render(<GitScene sessionId={null} workspacePath="/repo" />); });
+    for (const [tab, inputLabel, buttonText, error] of [
+      ['changes', 'Commit 提交信息', '提交', 'commit failed'],
+      ['branches', '新分支名称', '创建', 'branch failed'],
+      ['worktrees', 'Worktree 分支名', '新建', 'add failed'],
+    ] as const) {
+      await act(async () => { container.querySelector<HTMLButtonElement>('[data-git-tab="' + tab + '"]')!.click(); });
+      const input = container.querySelector<HTMLInputElement | HTMLTextAreaElement>('[aria-label="' + inputLabel + '"]')!;
+      await act(async () => { setInputValue(input, 'keep-me'); });
+      const button = [...container.querySelectorAll('button')].find(b => b.textContent?.trim() === buttonText)!;
+      await act(async () => { button.click(); });
+      expect(container.textContent).toContain(error);
+      expect(input.value).toBe('keep-me');
+      expect(button.disabled).toBe(false);
+    }
+    await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="移除 Worktree /wt"]')!.click(); });
+    expect(container.textContent).toContain('remove failed');
+    expect(container.querySelector('[data-git-worktree="/wt"]')).not.toBeNull();
+  });
+
   it('renders grouped changes, stages/unstages, commits, previews inline UnifiedDiffViewer, switches branches, and manages worktrees', async () => {
     vi.spyOn(daemonSdk.git, 'isRepository').mockResolvedValue(true);
     vi.spyOn(daemonSdk.git, 'getStatus').mockResolvedValue({
@@ -52,8 +83,9 @@ describe('GitScene', () => {
     vi.spyOn(daemonSdk.git, 'getDiff').mockResolvedValue(
       '--- a/src/unstaged.ts\n+++ b/src/unstaged.ts\n@@ -1,1 +1,1 @@\n-old\n+new\n',
     );
-    const rpcSpy = vi.spyOn(daemonRpc, 'invoke').mockResolvedValue({ path: '/repo-wt2', branch: 'wt/new', head: '000' });
-    const commitSpy = vi.spyOn(daemonSdk.git, 'commit').mockResolvedValue(undefined);
+    const rpcSpy = vi.spyOn(daemonRpc, 'invoke').mockImplementation(async cmd => cmd === 'git_add_worktree'
+      ? { path: '/repo-wt2', branch: 'wt/new', head: '000' } : { success: true, error: null, output: '', data: {}, duration: 1 });
+    const commitSpy = vi.spyOn(daemonSdk.git, 'commit').mockResolvedValue({ success: true, error: null, output: '', data: {}, duration: 1 });
     const onOpenPreview = vi.fn();
 
     await act(async () => {

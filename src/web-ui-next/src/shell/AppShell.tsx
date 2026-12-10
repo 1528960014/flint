@@ -1,14 +1,27 @@
-import { Suspense, type ReactNode } from 'react';
+import './shell-motion.css';
+import { memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
+import { X } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
+import { hasDesktopHostBridge } from '@/daemon-sdk';
+import { observeAssistantDirectory } from '@/domains/assistantDirectory';
+import { useWorkspaceStore } from '@/domains/stores/workspaceStore';
 import type { PaneSlot } from '@/domains/contracts/layout';
 import { useAppShellStore } from '@/domains/stores/appShellStore';
 import { useWorkbenchLayoutStore } from '@/domains/stores/workbenchLayoutStore';
-import { ConnectionBanner, EmptyState, SplitPane } from '@/ui';
-import { RightPreviewSlot } from './RightPreviewSlot';
+import { Button, Sheet, SheetClose, SheetContent, SheetTitle, ToastProvider, ToastViewport, ConnectionBanner, EmptyState, MotionProvider, SharedElement } from '@/ui';
+import { DraftGuardDialog } from './DraftGuardDialog';
+import { ControlScope } from '@/ui/feedback/OverflowHint';
+import { DesktopRail, type Peek } from './DesktopRail';
+import { ShellOverlay } from './ShellOverlay';
+import { PreviewFace, WorkbenchPanes } from './WorkbenchPanes';
 import { getLazySceneComponent } from './sceneRegistry';
 import { useGlobalShortcuts } from './shortcuts';
 import { Sidebar } from './Sidebar';
+import { useShellPanes } from './useShellPanes';
 import { TopBar } from './TopBar';
+import { useDraftUnloadGuard } from './useDraftUnloadGuard';
+
+const ShellBar = memo(TopBar);
 
 export interface AppShellProps {
   /** Primary workspace content (e.g. ChatScene wired by Phase 2B App.tsx). */
@@ -27,7 +40,23 @@ export interface AppShellProps {
   disableShortcuts?: boolean;
 }
 
-export function AppShell({
+export function AppShell(props: AppShellProps) {
+  return (
+    <ControlScope><MotionProvider features="max"><ShellContents {...props} /></MotionProvider></ControlScope>
+  );
+}
+
+// Keep LazyMotion above store subscriptions. Its context value otherwise
+// invalidates every motion host when only a shell pane or overlay changes.
+const ShellNotices = memo(function ShellNotices() {
+  const toasts = useAppShellStore(s => s.toasts);
+  const notices = useMemo(() => toasts.map(({ durationMs, ...notice }) => ({ ...notice, timeoutMs: durationMs })), [toasts]);
+  return <ToastProvider notices={notices} limit={5} onDismiss={useAppShellStore.getState().dismissToast}>
+    <ToastViewport label="工作台通知" closeLabel="关闭通知" />
+  </ToastProvider>;
+});
+
+function ShellContents({
   children,
   renderPrimary,
   renderPreview,
@@ -37,41 +66,52 @@ export function AppShell({
   disableShortcuts = false,
 }: AppShellProps) {
   const {
-    activeScene,
+    activeScene, sidebarOpen, sidebarWidth,
     settingsOpen,
     searchOpen,
     daemonState,
     daemonDetail,
     connectionBannerDismissed,
-    toasts,
-    dismissToast,
   } = useAppShellStore(
     useShallow(s => ({
-      activeScene: s.activeScene,
+      activeScene: s.activeScene, sidebarOpen: s.sidebarOpen, sidebarWidth: s.sidebarWidth,
       settingsOpen: s.settingsOpen,
       searchOpen: s.searchOpen,
       daemonState: s.daemonState,
       daemonDetail: s.daemonDetail,
       connectionBannerDismissed: s.connectionBannerDismissed,
-      toasts: s.toasts,
-      dismissToast: s.dismissToast,
     })),
   );
 
-  const { primarySlot, secondaryVisible, secondaryWidth } = useWorkbenchLayoutStore(
+  const { primarySlot, secondarySlot, secondaryVisible, secondaryWidth } = useWorkbenchLayoutStore(
     useShallow(s => ({
-      primarySlot: s.panesById.primary,
+      primarySlot: s.panesById.primary, secondarySlot: s.panesById.secondary,
       secondaryVisible: s.secondaryVisible,
       secondaryWidth: s.secondaryWidth,
     })),
   );
 
-  useGlobalShortcuts({ onNewSession: onCreateSession, enabled: !disableShortcuts });
+  const initialized = useWorkspaceStore(s => s.initialized);
+  useEffect(() => {
+    if (initialized && hasDesktopHostBridge()) return observeAssistantDirectory();
+  }, [initialized]);
+
+  const panes = useShellPanes(sidebarWidth, secondaryWidth, secondaryVisible, secondarySlot, settingsOpen || searchOpen);
+  const layoutId = useId();
+  const workspace = useWorkspaceStore(s => s.activeWorkspaceId);
+  const [peek, setPeek] = useState<Peek>(null);
+  const peekBlocked = settingsOpen || searchOpen || panes.previewSheet;
+  useLayoutEffect(() => {
+    if (sidebarOpen || peekBlocked || panes.compactRail) setPeek(null);
+  }, [sidebarOpen, peekBlocked, panes.compactRail]);
+  useDraftUnloadGuard();
+  useGlobalShortcuts({ onNewSession: onCreateSession, onToggleSidebar: panes.toggleRail, enabled: !disableShortcuts });
 
   const RegisteredScene =
     !children && !renderPrimary ? getLazySceneComponent(activeScene) : null;
 
-  const primaryContent = renderPrimary ? (
+  // Shell-only changes (peek, menus, toasts, preview) must not render the entire active scene.
+  const primaryContent = useMemo(() => renderPrimary ? (
     renderPrimary(primarySlot)
   ) : children ? (
     children
@@ -89,19 +129,24 @@ export function AppShell({
     <div className="flex flex-1 items-center justify-center p-8">
       <EmptyState
         title="主工作区已就绪"
-        description="点击左侧会话或按 Ctrl+K 搜索命令；Phase 2B 注册 ChatScene 后将自动挂载于此。"
+        description="选择左侧场景，或按 Ctrl+K 搜索命令。"
       />
     </div>
-  );
-
-  const LazySettingsOverlay = settingsOpen ? getLazySceneComponent('settings') : null;
-  const LazySearchOverlay = searchOpen ? getLazySceneComponent('search') : null;
+  ), [renderPrimary, primarySlot, children, RegisteredScene]);
+  const { setRailSheet, setPreviewSheet } = panes;
+  const closeRailSheet = useCallback(() => setRailSheet(false), [setRailSheet]);
+  const showPreview = useCallback(() => setPreviewSheet(true), [setPreviewSheet]);
 
   return (
     <div
       data-flint-shell="ready"
       className="flex h-full w-full flex-col overflow-hidden bg-canvas text-text"
     >
+      <ShellBar rightSlot={topBarRightSlot} sidebarExpanded={panes.compactRail ? panes.railSheet : sidebarOpen}
+        sidebarPeeking={!sidebarOpen && !panes.compactRail && !peekBlocked && !!peek} sidebarToggleRef={panes.railToggle}
+        onToggleSidebar={panes.toggleRail}
+        onRevealPreview={panes.compactPreview && secondaryVisible ? showPreview : undefined} />
+
       {daemonState !== 'ready' && !connectionBannerDismissed ? (
         <ConnectionBanner
           state={daemonState}
@@ -110,49 +155,40 @@ export function AppShell({
         />
       ) : null}
 
-      <TopBar rightSlot={topBarRightSlot} />
-
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        <Sidebar onCreateSession={onCreateSession} />
-        <SplitPane
-          primary={primaryContent}
-          secondary={<RightPreviewSlot renderContent={renderPreview} />}
-          secondaryVisible={secondaryVisible}
-          secondaryWidth={secondaryWidth}
-        />
+      <div ref={panes.row} className="flex min-h-0 flex-1 overflow-hidden">
+        {panes.compactRail ? (
+          <Sheet open={panes.railSheet} onOpenChange={panes.setRailSheet}>
+            <SheetContent keepMounted side="start" finalFocus={panes.railToggle} className="flex max-w-full flex-col bg-sidebar" style={{ width: sidebarWidth }}>
+              <div className="flex items-center justify-between px-3 pt-2">
+                <SheetTitle>工作台导航</SheetTitle>
+                <SheetClose render={<Button size="icon" variant="ghost" aria-label="收起导航" />}><X size={16} /></SheetClose>
+              </div>
+              <Sidebar inSheet interactive={panes.railSheet} onCreateSession={onCreateSession} onNavigate={closeRailSheet} />
+            </SheetContent>
+          </Sheet>
+        ) : <DesktopRail fixed={sidebarOpen} width={sidebarWidth} blocked={!sidebarOpen && peekBlocked} peek={peek}
+          setPeek={setPeek} toggle={panes.railToggle} onCreateSession={onCreateSession} />}
+        <SharedElement ref={panes.workArea} layout="position" layoutId={layoutId} className="flex min-h-0 min-w-0 flex-1">
+          <WorkbenchPanes key={workspace} scene={activeScene} primary={primaryContent} slot={secondarySlot}
+            renderPreview={renderPreview} visible={secondaryVisible} compact={panes.compactPreview} width={secondaryWidth} />
+        </SharedElement>
+        {panes.compactPreview && <Sheet open={panes.previewSheet && secondaryVisible} onOpenChange={open => {
+          panes.setPreviewSheet(open);
+          if (!open) useWorkbenchLayoutStore.getState().closeSecondaryPane();
+        }}>
+          <SheetContent finalFocus={panes.origin} className="flex min-w-0 flex-col bg-surface">
+            <SheetTitle className="sr-only">只读预览</SheetTitle><PreviewFace key={workspace} slot={secondarySlot} renderPreview={renderPreview} />
+          </SheetContent>
+        </Sheet>}
       </div>
 
-      {LazySettingsOverlay ? (
-        <Suspense fallback={null}>
-          <LazySettingsOverlay />
-        </Suspense>
-      ) : null}
-      {LazySearchOverlay ? (
-        <Suspense fallback={null}>
-          <LazySearchOverlay onCreateSession={onCreateSession} />
-        </Suspense>
-      ) : null}
+      <ShellOverlay name="settings" open={settingsOpen} superseded={searchOpen} dismiss={useAppShellStore.getState().closeSettings} />
+      <ShellOverlay name="search" open={searchOpen} superseded={settingsOpen}
+        dismiss={() => useAppShellStore.getState().setSearchOpen(false)} onCreateSession={onCreateSession} onToggleSidebar={panes.toggleRail} />
 
-      {toasts.length > 0 ? (
-        <div
-          aria-live="polite"
-          className="pointer-events-none fixed right-4 bottom-4 z-50 flex flex-col gap-2"
-        >
-          {toasts.map(toast => (
-            <button
-              key={toast.id}
-              type="button"
-              onClick={() => dismissToast(toast.id)}
-              className="pointer-events-auto min-w-[240px] max-w-sm rounded-xl border border-border bg-surface-elevated px-3.5 py-2.5 text-left shadow-xl cursor-pointer"
-            >
-              <div className="text-xs font-semibold text-text">{toast.title}</div>
-              {toast.description ? (
-                <div className="mt-0.5 text-[11px] text-text-muted">{toast.description}</div>
-              ) : null}
-            </button>
-          ))}
-        </div>
-      ) : null}
+      <DraftGuardDialog />
+
+      <ShellNotices />
     </div>
   );
 }

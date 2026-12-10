@@ -1,0 +1,18 @@
+/* Only the passive, frameless renderer has this root. The settings panel
+   never changes the main document's canvas, focus, or draggable regions. */
+html:has([data-slot="desktop-card-window"]),
+html:has([data-slot="desktop-card-window"]) > body,
+#root:has([data-slot="desktop-card-window"]) {
+  background: transparent;
+}
+
+[data-slot="desktop-card-window"],
+[data-slot="desktop-card-actions"],
+[data-slot="desktop-card-window"] :is(button, input, label, details, iframe),
+[data-slot="desktop-card-menu"] {
+  -webkit-app-region: no-drag;
+}
+
+[data-slot="desktop-card-header"] {
+  -webkit-app-region: drag;
+}

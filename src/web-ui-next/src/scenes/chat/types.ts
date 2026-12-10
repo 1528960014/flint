@@ -12,6 +12,7 @@ export type ReadonlyPreviewContentRef = Extract<
 export interface ChatSceneProps {
   sessionId: string | null;
   workspaceId?: string | null;
+  workspaceKind?: import('@/daemon-sdk/types/workspace').WorkspaceKind;
   workspacePath?: string | null;
   onOpenPreview?: (contentRef: ContentRef) => void;
   onSessionCreated?: (sessionId: string) => void;

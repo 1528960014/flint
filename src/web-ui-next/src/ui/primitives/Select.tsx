@@ -1,7 +1,9 @@
 import { Select as BaseSelect } from '@base-ui/react/select';
 import { Check, ChevronDown } from 'lucide-react';
-import type { ReactNode } from 'react';
+import type { AriaAttributes, ReactNode, Ref } from 'react';
+import { Button } from './Button';
 import { cn } from './cn';
+import { menuPopup, menuRow } from './styles';
 
 export interface SelectOption {
   value: string;
@@ -9,73 +11,54 @@ export interface SelectOption {
   disabled?: boolean;
 }
 
-export interface SelectProps {
+export interface SelectProps extends Pick<AriaAttributes, 'aria-invalid' | 'aria-describedby' | 'aria-labelledby' | 'aria-busy'> {
   value?: string;
   defaultValue?: string;
   onValueChange?: (value: string) => void;
   options: readonly SelectOption[];
   placeholder?: string;
+  emptyLabel?: string;
+  loading?: boolean;
   disabled?: boolean;
   className?: string;
   ariaLabel?: string;
+  ref?: Ref<HTMLButtonElement>;
 }
 
-export function Select({
-  value,
-  defaultValue,
-  onValueChange,
-  options,
-  placeholder = 'Select…',
-  disabled = false,
-  className,
-  ariaLabel,
-}: SelectProps) {
-  return (
-    <BaseSelect.Root
-      value={value}
-      defaultValue={defaultValue}
-      disabled={disabled}
-      onValueChange={next => {
-        if (typeof next === 'string') {
-          onValueChange?.(next);
-        }
-      }}
-    >
-      <BaseSelect.Trigger
-        aria-label={ariaLabel}
-        className={cn(
-          'inline-flex h-8 min-w-[140px] items-center justify-between gap-2 rounded-lg bg-surface px-3 text-sm text-text border border-border hover:border-border-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 disabled:opacity-50 cursor-pointer',
-          className,
-        )}
-      >
-        <BaseSelect.Value placeholder={placeholder} />
-        <BaseSelect.Icon>
-          <ChevronDown className="h-3.5 w-3.5 text-text-muted" />
-        </BaseSelect.Icon>
-      </BaseSelect.Trigger>
-      <BaseSelect.Portal>
-        <BaseSelect.Positioner sideOffset={4} className="z-50">
-          <BaseSelect.Popup className="min-w-[var(--anchor-width)] rounded-xl bg-surface-elevated text-text border-[length:var(--flint-hairline)] border-border shadow-xl p-1 outline-none">
-            <BaseSelect.List>
-              {options.map(option => (
-                <BaseSelect.Item
-                  key={option.value}
-                  value={option.value}
-                  disabled={option.disabled}
-                  className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-sm text-text select-none outline-none cursor-pointer data-[highlighted]:bg-surface data-[disabled]:opacity-40"
-                >
-                  <BaseSelect.ItemText>{option.label}</BaseSelect.ItemText>
-                  <BaseSelect.ItemIndicator>
-                    <Check className="h-3.5 w-3.5 text-accent" />
-                  </BaseSelect.ItemIndicator>
-                </BaseSelect.Item>
-              ))}
-            </BaseSelect.List>
-          </BaseSelect.Popup>
-        </BaseSelect.Positioner>
-      </BaseSelect.Portal>
-    </BaseSelect.Root>
-  );
+export function Select({ value, defaultValue, onValueChange, options, placeholder = 'Select…',
+  emptyLabel = '暂无可选项', loading = false, disabled = false, className, ariaLabel, ref, ...aria }: SelectProps) {
+  const empty = !options.length;
+  const prompt = loading && empty ? '正在读取选项…' : empty ? emptyLabel : placeholder;
+  const labelFor = (v: unknown) => v == null ? prompt : options.find(o => o.value === v)?.label ?? '原选项已不可用';
+  return <BaseSelect.Root items={options} value={value} defaultValue={defaultValue} disabled={disabled || loading || empty}
+    onValueChange={next => { if (typeof next === 'string') onValueChange?.(next); }}>
+    <BaseSelect.Trigger data-slot="select-trigger" ref={ref} aria-label={ariaLabel} {...aria}
+      className={cn('min-w-[min(8.75rem,100%)] justify-between [&_[data-slot=button-label]]:w-full', className)}
+      render={(attributes, state) => <Button {...attributes} loading={loading}
+        faceClassName="bg-field shadow-none transition-[background-color,border-color,box-shadow] group-focus-visible/button:border-accent/60 group-focus-visible/button:ring-2 group-focus-visible/button:ring-accent/25 group-aria-invalid/button:border-danger"
+        overflowLabel={labelFor(state.value)} />}>
+      <BaseSelect.Value data-slot="select-value" data-overflow-label="" className="min-w-0 truncate text-start">
+        {labelFor}
+      </BaseSelect.Value>
+      <BaseSelect.Icon data-slot="select-icon" aria-hidden className="shrink-0">
+        <ChevronDown className="size-3.5 text-text-muted" />
+      </BaseSelect.Icon>
+    </BaseSelect.Trigger>
+    <BaseSelect.Portal>
+      <BaseSelect.Positioner data-slot="select-positioner" sideOffset={4} className="z-50">
+        <BaseSelect.Popup data-slot="select-content" className={cn(menuPopup, 'min-w-[min(var(--anchor-width),var(--available-width))]')}>
+          <BaseSelect.List data-slot="select-list">{options.map(option =>
+            <BaseSelect.Item data-slot="select-item" key={option.value} value={option.value} disabled={option.disabled}
+              className={cn(menuRow, 'justify-between active:bg-selection data-[disabled]:line-through')}>
+              <BaseSelect.ItemText data-slot="select-item-text" className="min-w-0 [overflow-wrap:anywhere]">{option.label}</BaseSelect.ItemText>
+              <BaseSelect.ItemIndicator data-slot="select-item-indicator" aria-hidden className="shrink-0">
+                <Check className="size-3.5 text-accent" />
+              </BaseSelect.ItemIndicator>
+            </BaseSelect.Item>)}</BaseSelect.List>
+        </BaseSelect.Popup>
+      </BaseSelect.Positioner>
+    </BaseSelect.Portal>
+  </BaseSelect.Root>;
 }
 
 export type SelectChildren = ReactNode;

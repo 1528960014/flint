@@ -72,6 +72,59 @@ describe('Shell layer, sceneRegistry and global shortcuts', () => {
     expect(resolvePreviewRenderer('file-preview')).toBeUndefined();
   });
 
+  it('keeps navigation and window chrome mounted when a lazy scene fails', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    registerScene({ id: 'editor', label: 'Editor', load: async () => { throw new Error('missing chunk'); } });
+    registerScene({ id: 'git', label: 'Git', load: async () => ({ default: () => <div>git-ready</div> }) });
+    useAppShellStore.getState().setActiveScene('editor');
+    useAppShellStore.getState().setDaemonConnection('recovering');
+    await act(async () => { root.render(<TooltipProvider><AppShell /></TooltipProvider>); });
+    await waitForInAct(() => container.textContent?.includes('missing chunk') ?? false);
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('missing chunk');
+    // Even the connection banner must stay below the native title bar.
+    expect(container.querySelector('[data-flint-shell]')?.firstElementChild?.tagName).toBe('HEADER');
+    const git = container.querySelector<HTMLButtonElement>('[data-scene-nav="git"]');
+    expect(git).not.toBeNull();
+    await act(async () => git!.click());
+    await waitForInAct(() => container.textContent?.includes('git-ready') ?? false);
+    expect(container.textContent).toContain('git-ready');
+    // A previous scene can finish its visual exit, but it is not an alert
+    // or a focus destination in the active scene, and it must be released.
+    expect(container.querySelector('[data-slot="scene-stage"] > :not([inert]) [role="alert"]')).toBeNull();
+    await waitForInAct(() => !container.textContent?.includes('missing chunk'));
+    expect(container.textContent).not.toContain('missing chunk');
+  });
+
+  it('keeps the keyed session and its focus through pinning, insertion and adjacent removal', async () => {
+    document.documentElement.dataset.flintReducedMotion = 'reduce';
+    try {
+      const catalog = useSessionCatalogStore.getState();
+      for (const [i, id] of ['first', 'last'].entries()) {
+        catalog.upsertSession({ sessionId: id, title: id, createdAt: i, updatedAt: i });
+      }
+      await act(async () => root.render(<TooltipProvider><AppShell><main /></AppShell></TooltipProvider>));
+      const row = (id: string) => container.querySelector<HTMLButtonElement>('[data-session-id="' + id + '"] > button');
+      const first = row('first')!;
+      await act(async () => { first.focus(); catalog.togglePinSession('first'); });
+      expect(row('first')).toBe(first);
+      expect(document.activeElement).toBe(first);
+      await act(async () => catalog.upsertSession({ sessionId: 'next', title: 'Next', createdAt: 3, updatedAt: 3 }));
+      expect(Array.from(container.querySelectorAll<HTMLElement>('[data-session-id]')).map(el => el.dataset.sessionId))
+        .toEqual(['first', 'next', 'last']);
+      const neighbor = row('next');
+      // A catalog refresh can remove a row without a local menu event.
+      await act(async () => useSessionCatalogStore.setState(s => {
+        const sessionsById = { ...s.sessionsById }; delete sessionsById.first;
+        return { sessionsById, pinnedIds: [] };
+      }));
+      expect(container.querySelector('[data-session-id="first"]:not([inert] *)')).toBeNull();
+      expect(row('next')).toBe(neighbor);
+      expect(document.activeElement).toBe(neighbor);
+    } finally {
+      await act(async () => { document.documentElement.removeAttribute('data-flint-reduced-motion'); });
+    }
+  });
+
   it('matches global shortcuts and ignores IME composition events', () => {
     expect(matchGlobalShortcut(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }))).toBe(
       'toggle-search',
@@ -128,6 +181,11 @@ describe('Shell layer, sceneRegistry and global shortcuts', () => {
     expect(container.textContent).toContain('Track B Shell');
     expect(container.querySelector('[data-testid="preview-body"]')).toBeNull();
 
+    const sidebarToggle = container.querySelector('button[aria-label="折叠侧栏"]')!;
+    const sidebarId = sidebarToggle.getAttribute('aria-controls')!;
+    expect(sidebarToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(document.getElementById(sidebarId)?.tagName).toBe('ASIDE');
+
     // Open right read-only preview slot
     await act(async () => {
       useWorkbenchLayoutStore.getState().openInSecondaryPane({
@@ -146,6 +204,12 @@ describe('Shell layer, sceneRegistry and global shortcuts', () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', ctrlKey: true }));
     });
     expect(useAppShellStore.getState().sidebarOpen).toBe(false);
+    expect(sidebarToggle.getAttribute('aria-expanded')).toBe('false');
+    const target = document.getElementById(sidebarId)!;
+    expect(document.querySelectorAll('#' + sidebarId)).toHaveLength(1);
+    expect(target.closest('[inert][aria-hidden=true]')).not.toBeNull();
+    await waitForInAct(() => !!target.closest('[hidden]'));
+    expect(target.closest('[hidden]')).not.toBeNull();
 
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }));

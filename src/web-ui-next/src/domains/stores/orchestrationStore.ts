@@ -7,8 +7,10 @@ import {
   type HostWindowCorner,
   type SparkSummary,
   type SuperAgentMissionSummary,
+  type SuperAgentOverviewSnapshot,
   type WorkspaceInfo,
 } from '@/daemon-sdk';
+import { sharedSubscription } from '../sharedSubscription';
 import { domainEventBus } from '@/domains/events/domainEventBus';
 
 export type MissionStatus = SuperAgentMissionSummary['status'];
@@ -53,15 +55,15 @@ export interface WorkflowDraftView {
   status: 'draft' | 'launched' | 'discarded'; steps: WorkflowDraftStepView[]; workspacePath?: string;
 }
 export interface SparkItemView {
-  sparkId: string; name: string; description: string; version?: string; origin?: string;
-  pinned: boolean; status: 'running' | 'idle' | 'error'; pipOpen: boolean; updatedAt?: number;
+  sparkId: string; name: string; icon?: string; description: string; version?: string; origin?: string;
+  workerDisabledReason?: string; pinned: boolean; status: 'running' | 'idle' | 'error'; pipOpen: boolean; updatedAt?: number;
 }
 export interface SkillItemView {
   key: string; name: string; description: string; level: 'user' | 'project'; disabled: boolean; sourcePath?: string;
 }
 export interface McpServerItemView {
   serverId: string; name: string; transport: string; enabled: boolean;
-  status: string; toolCount: number; statusMessage?: string;
+  status: string; toolCount?: number; statusMessage?: string; startDisabledReason?: string;
 }
 export interface DispatchMissionInput {
   leadAssistantId: string; title: string; summary?: string; doneMeans?: string; kind?: 'solo' | 'squad';
@@ -70,6 +72,7 @@ export interface DispatchMissionInput {
 export interface WorkspaceScopeInput { workspaceId?: string | null; workspacePath?: string | null }
 
 export interface OrchestrationData {
+  overview: SuperAgentOverviewSnapshot | null;
   chiefConfig: ChiefConfigView | null; profiles: AssistantProfileView[]; missions: MissionNodeView[];
   workers: WorkerNodeView[]; approvals: UnifiedApprovalView[]; alerts: ProactiveAlertView[];
   workflowDrafts: WorkflowDraftView[]; bgJobs: BackgroundJobSummary[];
@@ -90,7 +93,7 @@ export interface OrchestrationStoreState extends OrchestrationData {
   runPatrol: () => Promise<void>;
   dismissAlert: (alertId: string, snoozeSecs?: number) => Promise<void>;
   refreshSparks: (signal?: AbortSignal) => Promise<void>;
-  startSpark: (sparkId: string) => Promise<void>;
+  startSpark: (sparkId: string, workspacePath?: string) => Promise<void>;
   stopSpark: (sparkId: string) => Promise<void>;
   openSparkPip: (sparkId: string, options?: { width?: number; height?: number }) => Promise<void>;
   snapSparkPip: (corner: HostWindowCorner) => Promise<void>;
@@ -99,7 +102,7 @@ export interface OrchestrationStoreState extends OrchestrationData {
   toggleSkill: (skillKey: string, disabled: boolean, scope?: WorkspaceScopeInput) => Promise<void>;
   toggleMcpServer: (serverId: string, enabled: boolean) => Promise<void>;
   controlMcpServer: (serverId: string, action: 'start' | 'stop' | 'restart') => Promise<void>;
-  bindDaemonEvents: () => () => void;
+  bindDaemonEvents: (group?: 'overview' | 'extensions') => () => void;
   reset: () => void;
 }
 
@@ -111,14 +114,9 @@ const num = (v: unknown, fb = 0): number => (typeof v === 'number' ? v : fb);
 const strArr = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
 const tsVal = (v: unknown): number | string | undefined => (typeof v === 'number' || typeof v === 'string' ? v : undefined);
 const errMsg = (err: unknown): string => (err instanceof Error ? err.message : String(err));
-const scopeArgs = (s?: WorkspaceScopeInput): Rec => ({
-  ...(s?.workspaceId ? { workspaceId: s.workspaceId } : {}),
-  ...(s?.workspacePath ? { workspacePath: s.workspacePath } : {}),
-});
-const rpcRead = <T>(cmd: string, args?: Rec, signal?: AbortSignal, timeoutTier: 'fast' | 'standard' = 'standard') =>
-  daemonSdk.rpc.invoke<T>(cmd, args, { timeoutTier, idempotent: true, signal });
-const rpcWrite = <T = unknown>(cmd: string, args?: Rec, timeoutTier: 'fast' | 'standard' | 'heavy' = 'standard') =>
-  daemonSdk.rpc.invoke<T>(cmd, args, { timeoutTier, idempotent: false });
+export function reportOrchestrationError(error: unknown) {
+  domainEventBus.emit('toast:push', { title: '操作失败', description: errMsg(error), tone: 'danger' });
+}
 
 const toChief = (raw: unknown): ChiefConfigView | null => {
   const r = rec(raw);
@@ -159,21 +157,26 @@ const toDraft = (raw: unknown): WorkflowDraftView => {
     : [];
   return { draftId: str(r.draftId, str(r.id)), title: str(r.title, 'Workflow Draft'), summary: str(r.summary), source: str(r.source, 'chief'), status: r.status === 'launched' || r.status === 'discarded' ? r.status : 'draft', steps, workspacePath: optStr(r.workspacePath) };
 };
-const toSpark = (raw: SparkSummary | Rec, runningIds: Set<string>, pipId: string | null): SparkItemView => {
-  const r = rec(raw); const sparkId = str(r.sparkId, str(r.id));
-  return { sparkId, name: str(r.name, str(r.title, sparkId || 'Untitled Spark')), description: str(r.description), version: optStr(r.version), origin: optStr(r.origin), pinned: Boolean(r.pinned), status: runningIds.has(sparkId) ? 'running' : 'idle', pipOpen: pipId === sparkId, updatedAt: typeof r.updatedAt === 'number' ? r.updatedAt : undefined };
-};
+const toSpark = (sp: SparkSummary, runningIds: Set<string> | null, pipId: string | null): SparkItemView => ({
+  sparkId: sp.id, name: sp.name, icon: sp.icon, description: sp.description ?? '', version: sp.version,
+  origin: sp.origin, pinned: sp.pinned === true, updatedAt: sp.updatedAt,
+  workerDisabledReason: sp.runtimeProfile?.toLowerCase() === 'market_strict'
+    ? 'Isolated Sparks cannot start a worker.' : undefined,
+  status: !runningIds ? 'error' : runningIds.has(sp.id) ? 'running' : 'idle',
+  pipOpen: pipId === sp.id,
+});
 const toSkill = (raw: unknown, disabledSet: Set<string>): SkillItemView => {
   const r = rec(raw); const key = str(r.key, str(r.name));
-  return { key, name: str(r.name, key), description: str(r.description), level: r.level === 'project' ? 'project' : 'user', disabled: typeof r.disabled === 'boolean' ? r.disabled : disabledSet.has(key), sourcePath: optStr(r.path) ?? optStr(r.sourcePath) };
+  return { key, name: str(r.name, key), description: str(r.description), level: r.level === 'project' ? 'project' : 'user', disabled: disabledSet.has(key), sourcePath: optStr(r.path) ?? optStr(r.sourcePath) };
 };
 const toMcp = (raw: unknown): McpServerItemView => {
   const r = rec(raw);
-  return { serverId: str(r.id, str(r.serverId)), name: str(r.name, str(r.id)), transport: str(r.serverType, str(r.transport, 'stdio')), enabled: typeof r.enabled === 'boolean' ? r.enabled : true, status: str(r.status, 'Stopped'), toolCount: num(r.toolCount, Array.isArray(r.tools) ? r.tools.length : 0), statusMessage: optStr(r.statusMessage) };
+  return { serverId: str(r.id, str(r.serverId)), name: str(r.name, str(r.id)), transport: str(r.transport, str(r.serverType)), enabled: typeof r.enabled === 'boolean' ? r.enabled : true, status: str(r.status, 'Unknown'), toolCount: typeof r.toolCount === 'number' ? r.toolCount : undefined,
+    startDisabledReason: r.startSupported === false ? str(r.startDisabledReason, 'Unsupported transport') : undefined, statusMessage: optStr(r.statusMessage) };
 };
 
 const INITIAL_DATA: OrchestrationData = {
-  chiefConfig: null, profiles: [], missions: [], workers: [], approvals: [], alerts: [], workflowDrafts: [], bgJobs: [],
+  overview: null, chiefConfig: null, profiles: [], missions: [], workers: [], approvals: [], alerts: [], workflowDrafts: [], bgJobs: [],
   superAgentLoading: false, superAgentError: null, lastUpdatedAt: null,
   sparks: [], activePipSparkId: null, pipCorner: 'br', sparksLoading: false, sparksError: null,
   skills: [], mcpServers: [], assistants: [], acpAuth: null, extensionsLoading: false, extensionsError: null,
@@ -182,8 +185,58 @@ const INITIAL_DATA: OrchestrationData = {
 let overviewSeq = 0;
 let sparksSeq = 0;
 let extSeq = 0;
-let activeEventBindings = 0;
-let sharedUnbind: (() => void) | null = null;
+let extensionScope: WorkspaceScopeInput | undefined;
+const retainOverviewEvents = sharedSubscription(() => {
+  const c = new AbortController();
+  const refresh = () => void useOrchestrationStore.getState().refreshSuperAgent(c.signal);
+  const off = ['flint://super-agent-updated', 'flint://chief-alert', 'flint://worker-updated', 'flint://bg-job-updated']
+    .map(event => daemonSdk.events.listen(event, refresh));
+  let last = daemonSdk.events.getConnectionState();
+  off.push(daemonSdk.events.onLagged(refresh), daemonSdk.events.onStateChange(state => {
+    if (state === 'ready' && last !== state) refresh();
+    if (state !== 'ready') {
+      overviewSeq++;
+      useOrchestrationStore.setState({ overview: null, superAgentLoading: false, superAgentError: '守护进程未连接。' });
+    }
+    last = state;
+  }));
+  return () => { c.abort(); off.forEach(stop => stop()); };
+});
+
+const retainExtensionEvents = sharedSubscription(() => {
+  const refreshMap: Array<[string, () => Promise<void>]> = [
+    ['flint://sparks-changed', () => useOrchestrationStore.getState().refreshSparks()],
+    ['spark-worker-restarted', () => useOrchestrationStore.getState().refreshSparks()],
+    ['spark-worker-stopped', () => useOrchestrationStore.getState().refreshSparks()],
+    ['mcp://status-changed', () => useOrchestrationStore.getState().refreshExtensions()],
+    ['mcp://servers-changed', () => useOrchestrationStore.getState().refreshExtensions()],
+    ['extensions://skills-changed', () => useOrchestrationStore.getState().refreshExtensions()],
+    ['acp://client-status-changed', () => useOrchestrationStore.getState().refreshExtensions()],
+  ];
+  const cleanups = [
+    ...refreshMap.map(([ev, fn]) => daemonSdk.events.listen(ev, () => void fn())),
+    daemonSdk.events.listen<Rec | null>('flint://spark-pip-changed', payload => {
+      const sparkId = payload?.visible === false ? null : optStr(payload?.appId) ?? null;
+      const corner = payload?.corner;
+      useOrchestrationStore.setState(s => ({ activePipSparkId: sparkId,
+        pipCorner: corner === 'tl' || corner === 'tr' || corner === 'bl' || corner === 'br' ? corner : s.pipCorner,
+        sparks: s.sparks.map(sp => ({ ...sp, pipOpen: sp.sparkId === sparkId })) }));
+    }),
+    daemonSdk.events.listen('spark-pip-closed', () => {
+      useOrchestrationStore.setState(s => ({ activePipSparkId: null, sparks: s.sparks.map(sp => ({ ...sp, pipOpen: false })) }));
+    }),
+  ];
+  return () => cleanups.forEach(stop => stop());
+});
+
+async function confirmWorker(sparkId: string, expected: boolean) {
+  // Read the pool itself, not the restart acknowledgement or a possibly superseded catalog refresh.
+  const ids = new Set(await daemonSdk.sparks.listRunning());
+  useOrchestrationStore.setState(s => ({
+    sparks: s.sparks.map(sp => ({ ...sp, status: ids.has(sp.sparkId) ? 'running' : 'idle' })),
+  }));
+  if (ids.has(sparkId) !== expected) throw new Error(expected ? 'Spark worker did not start' : 'Spark worker is still running');
+}
 
 export const useOrchestrationStore = create<OrchestrationStoreState>()(
   subscribeWithSelector((set, get) => ({
@@ -194,7 +247,8 @@ export const useOrchestrationStore = create<OrchestrationStoreState>()(
       try {
         const [rawOverview, bgJobs] = await Promise.all([
           daemonSdk.superAgent.getOverview(signal),
-          daemonSdk.superAgent.listBackgroundJobs(undefined, signal).catch(() => [] as BackgroundJobSummary[]),
+          daemonSdk.superAgent.listBackgroundJobs(undefined, signal).then(jobs => ({ jobs, error: null }),
+            error => ({ jobs: get().bgJobs, error: errMsg(error) })),
         ]);
         if (signal?.aborted || seq !== overviewSeq) return;
         const ov = rec(rawOverview);
@@ -203,21 +257,23 @@ export const useOrchestrationStore = create<OrchestrationStoreState>()(
         const rawApprovals = Array.isArray(ov.pendingApprovals) ? ov.pendingApprovals : ov.approvals;
         const rawAlerts = Array.isArray(ov.activeAlerts) ? ov.activeAlerts : ov.alerts;
         set({
-          chiefConfig: toChief(ov.chiefConfig),
+          overview: rawOverview, chiefConfig: toChief(ov.chiefConfig),
           profiles: Array.isArray(ov.profiles) ? ov.profiles.map(p => toProfile(p, busyIds)) : [],
           missions, workers: Array.isArray(ov.workers) ? ov.workers.map(toWorker) : [],
           approvals: Array.isArray(rawApprovals) ? rawApprovals.map(toApproval) : [],
           alerts: Array.isArray(rawAlerts) ? rawAlerts.map(toAlert) : [],
           workflowDrafts: Array.isArray(ov.workflowDrafts) ? ov.workflowDrafts.map(toDraft) : [],
-          bgJobs, superAgentLoading: false, superAgentError: null, lastUpdatedAt: Date.now(),
+          bgJobs: bgJobs.jobs, superAgentLoading: false, superAgentError: bgJobs.error, lastUpdatedAt: Date.now(),
         });
       } catch (err) {
-        if (!signal?.aborted && seq === overviewSeq) set({ superAgentLoading: false, superAgentError: errMsg(err) });
+        if (!signal?.aborted && seq === overviewSeq) set({ overview: null, superAgentError: errMsg(err) });
+      } finally {
+        if (seq === overviewSeq) set({ superAgentLoading: false });
       }
     },
     async dispatchMission(input) {
-      await rpcWrite('flint_super_agent_dispatch_mission', {
-        callerTier: 'chief', leadAssistantId: input.leadAssistantId, title: input.title.trim(),
+      await daemonSdk.superAgent.dispatchMission({
+        leadAssistantId: input.leadAssistantId, title: input.title.trim(),
         summary: input.summary?.trim() || undefined, doneMeans: input.doneMeans?.trim() || undefined,
         kind: input.kind ?? 'solo', sessionPolicy: input.sessionPolicy ?? 'auto',
         workspacePath: input.workspacePath ?? undefined, projectWorkspaceId: input.projectWorkspaceId ?? undefined,
@@ -228,65 +284,60 @@ export const useOrchestrationStore = create<OrchestrationStoreState>()(
     },
     async cancelMission(missionId, reason) {
       await daemonSdk.superAgent.cancelMission(missionId, reason);
-      set(s => ({ missions: s.missions.map(m => (m.missionId === missionId ? { ...m, status: 'cancelled' } : m)) }));
+      await get().refreshSuperAgent();
     },
     async launchWorkflowDraft(draftId) {
-      await rpcWrite('flint_super_agent_launch_workflow_draft', { draftId });
-      set(s => ({ workflowDrafts: s.workflowDrafts.map(d => (d.draftId === draftId ? { ...d, status: 'launched' } : d)) }));
+      await daemonSdk.superAgent.launchWorkflowDraft(draftId);
       await get().refreshSuperAgent();
     },
     async discardWorkflowDraft(draftId) {
-      await rpcWrite('flint_super_agent_discard_workflow_draft', { draftId });
-      set(s => ({ workflowDrafts: s.workflowDrafts.filter(d => d.draftId !== draftId) }));
+      await daemonSdk.superAgent.discardWorkflowDraft(draftId);
+      await get().refreshSuperAgent();
     },
     async resolveApproval(approvalId, decision, note) {
-      await rpcWrite('flint_super_agent_resolve_approvals', {
-        approvalIds: [approvalId], decision, ...(note?.trim() ? { note: note.trim() } : {}),
-      });
-      set(s => ({
-        approvals: s.approvals.map(a => (a.approvalId === approvalId ? { ...a, status: decision === 'approve' ? 'approved' : 'rejected' } : a)),
-      }));
-      await get().refreshSuperAgent();
+      try {
+        await daemonSdk.superAgent.resolveApproval(approvalId, decision, note);
+      } finally {
+        // A conflict can change the ledger even though the approval was not applied.
+        await get().refreshSuperAgent();
+      }
     },
     async runPatrol() {
       await daemonSdk.superAgent.runPatrol();
       await get().refreshSuperAgent();
     },
     async dismissAlert(alertId, snoozeSecs) {
-      if (typeof snoozeSecs === 'number' && snoozeSecs > 0) {
-        await rpcWrite('flint_super_agent_dismiss_alert', { alertId, snoozeSecs });
-      } else {
-        await daemonSdk.superAgent.dismissAlert(alertId);
-      }
-      set(s => ({ alerts: s.alerts.filter(a => a.alertId !== alertId) }));
+      await daemonSdk.superAgent.dismissAlert(alertId, snoozeSecs);
+      await get().refreshSuperAgent();
     },
     async refreshSparks(signal) {
       const seq = ++sparksSeq;
       set({ sparksLoading: true, sparksError: null });
       try {
-        const [rawSparks, runningRaw] = await Promise.all([
+        const [rows, workers] = await Promise.all([
           daemonSdk.sparks.list(signal),
-          rpcRead<unknown[]>('flint_spark_worker', { op: 'listRunning' }, signal, 'fast').catch(() => [] as unknown[]),
+          daemonSdk.sparks.listRunning(signal).then(ids => ({ ids: new Set(ids), error: null }),
+            err => ({ ids: null, error: errMsg(err) })),
         ]);
         if (signal?.aborted || seq !== sparksSeq) return;
-        const runningIds = new Set<string>(
-          Array.isArray(runningRaw)
-            ? runningRaw.map(x => (typeof x === 'string' ? x : str(rec(x).sparkId, str(rec(x).id)))).filter(Boolean)
-            : [],
-        );
-        const pipId = get().activePipSparkId;
-        set({ sparks: Array.isArray(rawSparks) ? rawSparks.map(sp => toSpark(sp, runningIds, pipId)) : [], sparksLoading: false, sparksError: null });
+        set({ sparks: rows.map(sp => toSpark(sp, workers.ids, get().activePipSparkId)),
+          sparksError: workers.error });
       } catch (err) {
-        if (!signal?.aborted && seq === sparksSeq) set({ sparksLoading: false, sparksError: errMsg(err) });
+        if (!signal?.aborted && seq === sparksSeq) set({ sparksError: errMsg(err) });
+      } finally {
+        if (seq === sparksSeq) set({ sparksLoading: false });
       }
     },
-    async startSpark(sparkId) {
-      await rpcWrite('flint_spark_worker', { op: 'start', sparkId });
-      set(s => ({ sparks: s.sparks.map(sp => (sp.sparkId === sparkId ? { ...sp, status: 'running' } : sp)) }));
+    async startSpark(sparkId, workspacePath) {
+      const reason = get().sparks.find(sp => sp.sparkId === sparkId)?.workerDisabledReason;
+      if (reason) throw new Error(reason);
+      // restart is best-effort (even when no worker process could be spawned).
+      await daemonSdk.sparks.restartWorker(sparkId, workspacePath);
+      await confirmWorker(sparkId, true);
     },
     async stopSpark(sparkId) {
-      await rpcWrite('flint_spark_worker', { op: 'stop', sparkId });
-      set(s => ({ sparks: s.sparks.map(sp => (sp.sparkId === sparkId ? { ...sp, status: 'idle' } : sp)) }));
+      await daemonSdk.sparks.stopWorker(sparkId);
+      await confirmWorker(sparkId, false);
     },
     async openSparkPip(sparkId, options) {
       await daemonSdk.sparks.openPip(sparkId, options);
@@ -300,81 +351,54 @@ export const useOrchestrationStore = create<OrchestrationStoreState>()(
       await daemonSdk.sparks.closePip();
       set(s => ({ activePipSparkId: null, sparks: s.sparks.map(sp => ({ ...sp, pipOpen: false })) }));
     },
-    async refreshExtensions(scope, signal) {
+    async refreshExtensions(scope = extensionScope, signal) {
       const seq = ++extSeq;
-      set({ extensionsLoading: true, extensionsError: null });
-      const wsArgs = scopeArgs(scope);
-      const [skillsRes, disabledRes, mcpRes, assistantsRes, acpRes] = await Promise.allSettled([
-        rpcRead<unknown[]>('get_skill_configs', wsArgs, signal),
-        rpcRead<Rec>('get_global_skill_settings', wsArgs, signal, 'fast'),
-        rpcRead<unknown[]>('get_mcp_servers', undefined, signal),
+      const changed = scope?.workspaceId !== extensionScope?.workspaceId || scope?.workspacePath !== extensionScope?.workspacePath;
+      extensionScope = scope;
+      set({ extensionsLoading: true, extensionsError: null, ...(changed ? { skills: [] } : {}) });
+      const [skills, mcp, assistants, acp] = await Promise.allSettled([
+        daemonSdk.extensions.listSkills(scope, signal),
+        daemonSdk.extensions.listMcpServers(signal),
         daemonSdk.workspace.getAssistants(signal),
         daemonSdk.acp.getAuthStatus(signal),
       ]);
-      if (signal?.aborted || seq !== extSeq) return;
-      const disabledSet = new Set<string>(
-        disabledRes.status === 'fulfilled'
-          ? [...strArr(rec(disabledRes.value).globallyDisabledUserSkillKeys), ...strArr(rec(disabledRes.value).globallyDisabledProjectSkillKeys)]
-          : [],
-      );
+      if (seq !== extSeq) return;
+      if (signal?.aborted) { set({ extensionsLoading: false }); return; }
+      const errors = [skills, mcp, assistants, acp].flatMap(r => r.status === 'rejected' ? [errMsg(r.reason)] : []);
       set({
-        skills: skillsRes.status === 'fulfilled' && Array.isArray(skillsRes.value) ? skillsRes.value.map(x => toSkill(x, disabledSet)) : get().skills,
-        mcpServers: mcpRes.status === 'fulfilled' && Array.isArray(mcpRes.value) ? mcpRes.value.map(toMcp) : get().mcpServers,
-        assistants: assistantsRes.status === 'fulfilled' ? assistantsRes.value : get().assistants,
-        acpAuth: acpRes.status === 'fulfilled' ? acpRes.value : get().acpAuth,
-        extensionsLoading: false, extensionsError: null,
+        skills: skills.status === 'fulfilled' ? skills.value.skills.map(x => toSkill(x, skills.value.disabled)) : [],
+        mcpServers: mcp.status === 'fulfilled' ? mcp.value.map(toMcp) : [],
+        assistants: assistants.status === 'fulfilled' ? assistants.value : [],
+        acpAuth: acp.status === 'fulfilled' ? acp.value : null,
+        extensionsLoading: false, extensionsError: errors.length ? errors.join('; ') : null,
       });
     },
-    async toggleSkill(skillKey, disabled, scope) {
-      await rpcWrite('set_global_skill_disabled', { skillKey, disabled, ...scopeArgs(scope) });
-      set(s => ({ skills: s.skills.map(sk => (sk.key === skillKey ? { ...sk, disabled } : sk)) }));
+    async toggleSkill(skillKey, disabled, scope = extensionScope) {
+      const keys = await daemonSdk.extensions.setSkillDisabled(skillKey, disabled, scope);
+      if (scope?.workspaceId === extensionScope?.workspaceId && scope?.workspacePath === extensionScope?.workspacePath) {
+        set(s => ({ skills: s.skills.map(sk => ({ ...sk, disabled: keys.has(sk.key) })) }));
+      }
+      if (keys.has(skillKey) !== disabled) throw new Error('Skill change not confirmed');
     },
     async toggleMcpServer(serverId, enabled) {
-      await rpcWrite('toggle_mcp_server', { serverId, enabled });
-      set(s => ({ mcpServers: s.mcpServers.map(m => (m.serverId === serverId ? { ...m, enabled, status: enabled ? m.status : 'Stopped' } : m)) }));
+      const info = toMcp(await daemonSdk.extensions.toggleMcpServer(serverId, enabled));
+      set(s => ({ mcpServers: s.mcpServers.map(m => m.serverId === serverId ? info : m) }));
     },
     async controlMcpServer(serverId, action) {
-      await rpcWrite(`${action}_mcp_server`, { serverId }, 'heavy');
-      set(s => ({ mcpServers: s.mcpServers.map(m => (m.serverId === serverId ? { ...m, status: action === 'stop' ? 'Stopped' : 'Connected' } : m)) }));
+      const server = get().mcpServers.find(m => m.serverId === serverId);
+      if (action !== 'stop' && server?.startDisabledReason) throw new Error(server.startDisabledReason);
+      const info = toMcp(await daemonSdk.extensions.controlMcpServer(serverId, action));
+      set(s => ({ mcpServers: s.mcpServers.map(m => m.serverId === serverId ? info : m) }));
     },
-    bindDaemonEvents() {
-      activeEventBindings += 1;
-      if (!sharedUnbind) {
-        const refreshMap: Array<[string, () => Promise<void>]> = [
-          ['flint://super-agent-updated', () => get().refreshSuperAgent()],
-          ['flint://chief-alert', () => get().refreshSuperAgent()],
-          ['flint://worker-updated', () => get().refreshSuperAgent()],
-          ['flint://bg-job-updated', () => get().refreshSuperAgent()],
-          ['flint://sparks-changed', () => get().refreshSparks()],
-          ['mcp://servers-changed', () => get().refreshExtensions()],
-          ['extensions://skills-changed', () => get().refreshExtensions()],
-          ['acp://client-status-changed', () => get().refreshExtensions()],
-        ];
-        const cleanups = [
-          ...refreshMap.map(([ev, fn]) => daemonSdk.events.listen(ev, () => void fn())),
-          daemonSdk.events.listen<Rec>('flint://spark-pip-changed', payload => {
-            const sparkId = optStr(payload?.sparkId) ?? null;
-            set(s => ({ activePipSparkId: sparkId, sparks: s.sparks.map(sp => ({ ...sp, pipOpen: Boolean(sparkId && sp.sparkId === sparkId) })) }));
-          }),
-          daemonSdk.events.listen('spark-pip-closed', () => {
-            set(s => ({ activePipSparkId: null, sparks: s.sparks.map(sp => ({ ...sp, pipOpen: false })) }));
-          }),
-        ];
-        sharedUnbind = () => {
-          while (cleanups.length > 0) cleanups.pop()?.();
-          sharedUnbind = null;
-        };
-      }
-      let released = false;
-      return () => {
-        if (released) return;
-        released = true;
-        activeEventBindings = Math.max(0, activeEventBindings - 1);
-        if (activeEventBindings === 0) sharedUnbind?.();
-      };
+    bindDaemonEvents(group) {
+      if (group === 'overview') return retainOverviewEvents();
+      if (group === 'extensions') return retainExtensionEvents();
+      const offOverview = retainOverviewEvents();
+      const offExtensions = retainExtensionEvents();
+      return () => { offOverview(); offExtensions(); };
     },
     reset() {
-      overviewSeq += 1; sparksSeq += 1; extSeq += 1;
+      overviewSeq += 1; sparksSeq += 1; extSeq += 1; extensionScope = undefined;
       // Preserve live daemon event bindings held by mounted SuperAgent/Sparks scenes;
       // only reset store data and bump sequence counters to discard stale in-flight loads.
       set({ ...INITIAL_DATA });

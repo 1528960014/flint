@@ -1,5 +1,5 @@
 import { ShieldAlert } from 'lucide-react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   respondToPermission,
   type PermissionUserDecision,
@@ -8,7 +8,8 @@ import {
   useChatInteractionStore,
   type PendingPermissionItem,
 } from '@/domains/stores/chatInteractionStore';
-import { Button } from '@/ui';
+import { useChatStreamStore } from '@/domains/stores/chatStreamStore';
+import { Card, Button } from '@/ui';
 
 export interface PermissionApprovalBarProps {
   sessionId: string;
@@ -17,6 +18,7 @@ export interface PermissionApprovalBarProps {
 export function PermissionApprovalBar({ sessionId }: PermissionApprovalBarProps) {
   const permissionOrder = useChatInteractionStore(state => state.permissionOrder);
   const pendingPermissionsById = useChatInteractionStore(state => state.pendingPermissionsById);
+  const inflight = useRef(new Set<string>());
   const [submittingId, setSubmittingId] = useState<string | null>(null);
 
   const activePermission: PendingPermissionItem | null = (() => {
@@ -34,10 +36,13 @@ export function PermissionApprovalBar({ sessionId }: PermissionApprovalBarProps)
   const isBusy = submittingId === activePermission.requestId;
 
   const handleDecision = (decision: PermissionUserDecision): void => {
+    if (inflight.current.has(activePermission.requestId)) return;
+    inflight.current.add(activePermission.requestId);
     setSubmittingId(activePermission.requestId);
     void respondToPermission(activePermission, decision)
-      .catch(() => {})
+      .catch(error => useChatStreamStore.getState().setSessionError(sessionId, String(error)))
       .finally(() => {
+        inflight.current.delete(activePermission.requestId);
         setSubmittingId(prev => (prev === activePermission.requestId ? null : prev));
       });
   };
@@ -48,14 +53,15 @@ export function PermissionApprovalBar({ sessionId }: PermissionApprovalBarProps)
       aria-label="工具执行权限审批"
       className="mx-auto mb-2 w-full max-w-3xl px-5"
     >
-      <div className="rounded-xl border border-warning/40 bg-warning/10 p-3 text-xs text-text shadow-sm">
-        <div className="flex items-start justify-between gap-3">
+      <Card variant="outlined" className="border-warning/40 bg-warning/5 p-3 text-xs text-text shadow-sm">
+        <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex min-w-0 items-start gap-2">
             <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
             <div className="min-w-0 space-y-1">
               <div className="font-medium text-text">
                 需要确认执行工具：<span className="font-mono text-accent">{activePermission.toolName}</span>
               </div>
+              {activePermission.riskLevel && <span className="text-warning">风险：{activePermission.riskLevel}</span>}
               {activePermission.description ? (
                 <p className="m-0 text-text-muted">{activePermission.description}</p>
               ) : null}
@@ -67,7 +73,14 @@ export function PermissionApprovalBar({ sessionId }: PermissionApprovalBarProps)
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            {activePermission.acpOptions ? activePermission.acpOptions.map(option => (
+              <Button key={option.optionId} size="sm" disabled={isBusy}
+                variant={option.kind.startsWith('reject_') ? 'danger' : 'secondary'}
+                onClick={() => handleDecision({ optionId: option.optionId })}>
+                {option.name}
+              </Button>
+            )) : <>
             <Button
               variant="danger"
               size="sm"
@@ -92,9 +105,10 @@ export function PermissionApprovalBar({ sessionId }: PermissionApprovalBarProps)
             >
               Allow Once
             </Button>
+            </>}
           </div>
         </div>
-      </div>
+      </Card>
     </div>
   );
 }

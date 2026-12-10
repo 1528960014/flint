@@ -1,0 +1,16 @@
+/* Base commits panel layout and owns focus/mounting. Move only its face. */
+@layer components {
+  @media (prefers-reduced-motion: no-preference) {
+    :root:not([data-flint-reduced-motion="reduce"]) .flint-disclosure-panel[data-slot] {
+      transition: opacity var(--flint-spring-snappy-duration) var(--flint-spring-snappy),
+        transform var(--flint-spring-snappy-duration) var(--flint-spring-snappy);
+    }
+    :root:not([data-flint-reduced-motion="reduce"]) .flint-disclosure-panel[data-slot][data-starting-style] {
+      transform: translateY(-4px);
+    }
+    :root:not([data-flint-reduced-motion="reduce"]) .flint-disclosure-panel[data-slot][data-ending-style] {
+      transform: translateY(-1px);
+      transition-duration: calc(var(--flint-spring-snappy-duration) / 1.5);
+    }
+  }
+}

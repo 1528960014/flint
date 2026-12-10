@@ -1,11 +1,14 @@
+import { useWorkspaceStore } from '@/domains/stores/workspaceStore';
+import { spaceThemeStyle } from '@/tokens';
 import { useEffect, useState } from 'react';
 import { RefreshCw, Sparkles } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { useOrchestrationStore } from '@/domains/stores/orchestrationStore';
-import {
+import { SlidingPill,
   Button,
   cn,
   ErrorCard,
+  EmptyState,
   ScrollArea,
   Tabs,
   TabsList,
@@ -14,10 +17,17 @@ import {
 } from '@/ui';
 import { AssistantsMcpPanel } from './AssistantsMcpPanel';
 import { SkillsManagePanel } from './SkillsManagePanel';
+import { useSparkPip } from './useSparkPip';
 import { SparkRuntimeGrid } from './SparkRuntimeGrid';
 import type { SparksSceneProps, SparksTabId } from './types';
 
-export function SparksScene({
+export function SparksScene(props: SparksSceneProps) {
+  if (props.workspaceKind === 'remote') return <EmptyState title="远程工作区不支持本机扩展管理"
+    description="不会将SSH路径传给本机的Spark Worker、安装程序或窗口宿主。" />;
+  return <LocalSparksScene {...props} />;
+}
+
+function LocalSparksScene({
   workspaceId,
   workspacePath,
   onOpenPreview,
@@ -25,8 +35,6 @@ export function SparksScene({
 }: SparksSceneProps) {
   const {
     sparks,
-    activePipSparkId,
-    pipCorner,
     sparksLoading,
     sparksError,
     skills,
@@ -38,9 +46,6 @@ export function SparksScene({
     refreshSparks,
     startSpark,
     stopSpark,
-    openSparkPip,
-    snapSparkPip,
-    closeSparkPip,
     refreshExtensions,
     toggleSkill,
     toggleMcpServer,
@@ -49,8 +54,6 @@ export function SparksScene({
   } = useOrchestrationStore(
     useShallow(s => ({
       sparks: s.sparks,
-      activePipSparkId: s.activePipSparkId,
-      pipCorner: s.pipCorner,
       sparksLoading: s.sparksLoading,
       sparksError: s.sparksError,
       skills: s.skills,
@@ -62,9 +65,6 @@ export function SparksScene({
       refreshSparks: s.refreshSparks,
       startSpark: s.startSpark,
       stopSpark: s.stopSpark,
-      openSparkPip: s.openSparkPip,
-      snapSparkPip: s.snapSparkPip,
-      closeSparkPip: s.closeSparkPip,
       refreshExtensions: s.refreshExtensions,
       toggleSkill: s.toggleSkill,
       toggleMcpServer: s.toggleMcpServer,
@@ -73,13 +73,16 @@ export function SparksScene({
     })),
   );
 
+  const space = useWorkspaceStore(state => workspaceId ? state.workspacesById[workspaceId] : undefined);
+  const { pip, open, snap, close } = useSparkPip();
   const [activeTab, setActiveTab] = useState<SparksTabId>('sparks');
+  const [skillsVisited, setSkillsVisited] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
     void refreshSparks(controller.signal);
     void refreshExtensions({ workspaceId, workspacePath }, controller.signal);
-    const unbind = bindDaemonEvents();
+    const unbind = bindDaemonEvents('extensions');
     return () => {
       controller.abort();
       unbind();
@@ -87,7 +90,7 @@ export function SparksScene({
   }, [workspaceId, workspacePath, refreshSparks, refreshExtensions, bindDaemonEvents]);
 
   const loading = sparksLoading || extensionsLoading;
-  const error = sparksError ?? extensionsError;
+  const error = activeTab === 'sparks' ? sparksError : extensionsError;
 
   const handleRefreshAll = () => {
     void refreshSparks();
@@ -96,42 +99,44 @@ export function SparksScene({
 
   return (
     <div
-      data-scene="sparks"
-      className={cn('flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-canvas text-text', className)}
+      data-scene="sparks" style={spaceThemeStyle(workspaceId, space?.metadata?.spaceColor)}
+      className={cn('flex h-full min-h-0 flex-1 flex-col overflow-hidden flint-space flint-space-canvas text-text', className)}
     >
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-surface/40 px-5 py-4">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-4">
         <div className="flex items-center gap-2.5">
-          <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-accent/15 text-accent">
+          <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-accent/5 text-accent">
             <Sparkles className="h-4 w-4" />
           </span>
           <div>
-            <h1 className="text-base font-semibold text-text">Sparks 与扩展能力中心</h1>
+            <h1 className="text-title font-semibold text-text">Sparks与扩展能力中心</h1>
             <p className="text-xs text-text-muted">
-              {sparks.length} 个 Spark · {skills.length} 个技能 · {mcpServers.length} 个 MCP 服务
+              {sparks.length}个Spark · {skills.length}个技能 · {mcpServers.length}个MCP服务
             </p>
           </div>
         </div>
 
         <Button size="sm" variant="ghost" disabled={loading} onClick={handleRefreshAll}>
-          <RefreshCw className={cn('h-3.5 w-3.5', loading && 'animate-spin')} />
+          <RefreshCw className="h-3.5 w-3.5" />
           刷新
         </Button>
       </header>
 
       <Tabs
         value={activeTab}
-        onValueChange={val => setActiveTab(val as SparksTabId)}
+        onValueChange={val => { setActiveTab(val as SparksTabId); if (val === 'skills') setSkillsVisited(true); }}
         className="flex min-h-0 flex-1 flex-col overflow-hidden"
       >
         <div className="border-b border-border px-5 py-2.5">
-          <TabsList>
-            <TabsTrigger value="sparks">Spark 运行时 ({sparks.length})</TabsTrigger>
+          <TabsList aria-label="扩展能力分组" className="max-w-full flex-wrap">
+            <SlidingPill />
+            <TabsTrigger value="sparks">Spark运行时 ({sparks.length})</TabsTrigger>
             <TabsTrigger value="skills">技能管理 ({skills.length})</TabsTrigger>
-            <TabsTrigger value="assistants-mcp">助理与 MCP ({mcpServers.length})</TabsTrigger>
+            <TabsTrigger value="assistants-mcp">助理与MCP ({mcpServers.length})</TabsTrigger>
           </TabsList>
         </div>
 
-        <ScrollArea className="min-h-0 flex-1" viewportClassName="p-5 space-y-4">
+        <ScrollArea className="min-h-0 flex-1" viewportClassName="space-y-4 p-5 [&_input.flint-focus:focus-visible]:outline-offset-[-4px]">
+          {loading && <p role="status" className="text-xs text-text-muted">正在读取扩展状态…</p>}
           {error ? (
             <ErrorCard
               title="扩展状态加载异常"
@@ -144,27 +149,31 @@ export function SparksScene({
             />
           ) : null}
 
-          <TabsPanel value="sparks">
-            <SparkRuntimeGrid
-              sparks={sparks}
-              activePipSparkId={activePipSparkId}
-              pipCorner={pipCorner}
-              onStart={startSpark}
+          <TabsPanel value="sparks" keepMounted>
+            <SparkRuntimeGrid key={workspaceId}
+              sparks={sparks} loading={sparksLoading} failed={!!sparksError}
+              activePipSparkId={pip?.id ?? null}
+              pipCorner={pip?.corner ?? 'br'}
+              onChanged={refreshSparks}
+              onStart={workspacePath ? id => startSpark(id, workspacePath) : startSpark}
               onStop={stopSpark}
-              onOpenPip={openSparkPip}
-              onSnapPip={snapSparkPip}
-              onClosePip={closeSparkPip}
+              onOpenPip={id => open(id, sparks.find(s => s.sparkId === id)?.name ?? id)}
+              onSnapPip={snap}
+              onClosePip={close}
               onOpenPreview={onOpenPreview}
             />
           </TabsPanel>
 
-          <TabsPanel value="skills">
-            <SkillsManagePanel
+          <TabsPanel value="skills" keepMounted>
+            {skillsVisited && <SkillsManagePanel
+              key={JSON.stringify([workspaceId, workspacePath])}
+              workspaceId={workspaceId} workspacePath={workspacePath}
+              onChanged={() => refreshExtensions({ workspaceId, workspacePath })}
               skills={skills}
               onToggleSkill={(key, disabled) =>
                 toggleSkill(key, disabled, { workspaceId, workspacePath })
               }
-            />
+            />}
           </TabsPanel>
 
           <TabsPanel value="assistants-mcp">

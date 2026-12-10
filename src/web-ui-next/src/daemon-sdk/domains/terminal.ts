@@ -1,6 +1,8 @@
+import { daemonEventStream, type DaemonEventStream } from '../eventStream';
 import { daemonRpc, type DaemonRpcClient } from '../rpcClient';
 import type {
   CreateTerminalRequest,
+  TerminalHistoryPage,
   TerminalSessionSummary,
   TerminalShellInfo,
 } from '../types/terminal';
@@ -21,11 +23,34 @@ function normalizeTerminalSession(raw: unknown): TerminalSessionSummary {
     shell: str(r.shell) ?? str(r.shellType) ?? 'shell',
     cols: num(r.cols) ?? 80,
     rows: num(r.rows) ?? 24,
-    alive: typeof r.alive === 'boolean' ? r.alive : st !== 'exited' && st !== 'closed',
+    workspaceId: str(r.workspaceId),
+    initialCwd: str(r.initialCwd),
+    pid: r.pid === null ? null : num(r.pid),
+    status: str(r.status),
+    connectionId: str(r.connectionId),
+    source: str(r.source),
+    alive: typeof r.alive === 'boolean' ? r.alive : !['exited', 'closed', 'stopped'].includes(st),
   };
 }
 
-export function createTerminalDomain(rpc: DaemonRpcClient = daemonRpc) {
+export function createTerminalDomain(
+  rpc: DaemonRpcClient = daemonRpc,
+  events: DaemonEventStream = daemonEventStream,
+) {
+  const getHistoryPage = (sessionId: string, afterOffset?: number, signal?: AbortSignal) =>
+    rpc.invoke<TerminalHistoryPage>(
+      'terminal_get_history',
+      { sessionId, ...(afterOffset !== undefined ? { afterOffset } : {}) },
+      { timeoutTier: 'fast', idempotent: true, quiet: true, signal },
+    );
+
+  // These replay channels are notifications, not inline PTY data. The latter
+  // is carried by terminal_event/Data; replay readers use the byte offset.
+  const listenForId = (name: 'terminal-output' | 'terminal-closed', listener: (id: string) => void) =>
+    events.listen<unknown>(name, raw => {
+      const id = str(rec(raw).terminal_id);
+      if (id) listener(id);
+    });
   return {
     getShells(signal?: AbortSignal): Promise<TerminalShellInfo[]> {
       return rpc.invoke<TerminalShellInfo[]>('terminal_get_shells', undefined, {
@@ -57,7 +82,13 @@ export function createTerminalDomain(rpc: DaemonRpcClient = daemonRpc) {
         'terminal_create',
         {
           request: {
+            sessionId: request.sessionId,
             workspaceId: request.workspaceId ?? undefined,
+            hostWorkspaceTarget: request.hostWorkspaceTarget,
+            connectionId: request.connectionId,
+            shellId: request.shellId,
+            env: request.env,
+            source: request.source,
             name: request.title,
             workingDirectory: request.cwd,
             shellType: request.shell,
@@ -97,16 +128,16 @@ export function createTerminalDomain(rpc: DaemonRpcClient = daemonRpc) {
         { timeoutTier: 'fast', idempotent: false },
       );
     },
+    onOutput: (listener: (id: string) => void) => listenForId('terminal-output', listener),
+    onClosed: (listener: (id: string) => void) => listenForId('terminal-closed', listener),
+    getHistoryPage,
+    // Retain the text-only convenience for callers that do not replay by cursor.
     async getHistory(
       sessionId: string,
       afterOffset?: number,
       signal?: AbortSignal,
     ): Promise<string> {
-      const res = await rpc.invoke<{ data?: string }>(
-        'terminal_get_history',
-        { sessionId, ...(afterOffset !== undefined ? { afterOffset } : {}) },
-        { timeoutTier: 'fast', idempotent: true, quiet: true, signal },
-      );
+      const res = await getHistoryPage(sessionId, afterOffset, signal);
       return typeof res?.data === 'string' ? res.data : '';
     },
   };

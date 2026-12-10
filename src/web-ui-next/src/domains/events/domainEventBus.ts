@@ -6,6 +6,7 @@ export interface DomainEventMap {
   'session:selected': { sessionId: string; workspaceId?: string };
   'session:created': { sessionId: string; workspaceId?: string };
   'session:deleted': { sessionId: string };
+  'session:historyRestored': { sessionId: string };
   'workbench:openContent': {
     paneId?: PaneId;
     contentRef: ContentRef;

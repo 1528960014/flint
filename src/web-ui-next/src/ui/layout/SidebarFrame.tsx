@@ -1,7 +1,9 @@
 import type { ReactNode } from 'react';
+import { ControlScope } from '../feedback/OverflowHint';
 import { cn } from '../primitives/cn';
 
 export interface SidebarFrameProps {
+  id?: string;
   header?: ReactNode;
   children: ReactNode;
   footer?: ReactNode;
@@ -11,6 +13,7 @@ export interface SidebarFrameProps {
 }
 
 export function SidebarFrame({
+  id,
   header,
   children,
   footer,
@@ -19,24 +22,26 @@ export function SidebarFrame({
   className,
 }: SidebarFrameProps) {
   if (collapsed) {
-    return null;
+    // Keep the disclosure target addressable, without hidden focus targets or open menu portals.
+    return <aside data-slot="sidebar-frame" id={id} hidden />;
   }
 
   return (
-    <aside
+    <ControlScope><aside data-slot="sidebar-frame"
+      id={id}
       style={{ width }}
       className={cn(
-        'flex h-full shrink-0 flex-col bg-sidebar text-text border-r-[length:var(--flint-hairline)] border-border select-none',
+        'flex h-full min-h-0 min-w-0 max-w-full shrink-0 [overflow-wrap:anywhere] flex-col overflow-y-auto bg-sidebar text-text border-r-[length:var(--flint-hairline)] border-border select-none',
         className,
       )}
     >
-      {header ? <div className="shrink-0">{header}</div> : null}
-      <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
+      {header ? <div data-slot="sidebar-header" className="shrink-0">{header}</div> : null}
+      <div data-slot="sidebar-body" className="min-h-16 flex-1 overflow-y-auto">{children}</div>
       {footer ? (
-        <div className="shrink-0 border-t-[length:var(--flint-hairline)] border-border">
+        <div data-slot="sidebar-footer" className="shrink-0 border-t-[length:var(--flint-hairline)] border-border">
           {footer}
         </div>
       ) : null}
-    </aside>
+    </aside></ControlScope>
   );
 }

@@ -1,0 +1,29 @@
+@keyframes flint-paragraph-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-flint-reduced-motion="reduce"]) .markdown-paragraph-in,
+  :root:not([data-flint-reduced-motion="reduce"]) [data-copy-result="copied"] svg {
+    animation: flint-paragraph-in var(--flint-spring-gentle-duration) var(--flint-spring-gentle);
+  }
+}
+
+/* Local covers move with content; the scroll shadows stay with the scrollport.
+   No scroll listener, paint loop, overlay hit target or per-token measurement. */
+.markdown-x-scroll {
+  --md-edge: color-mix(in srgb, var(--flint-text) 18%, transparent);
+  background:
+    linear-gradient(to right, var(--flint-code-bg) 55%, transparent) left center / 26px 100% local no-repeat,
+    linear-gradient(to left, var(--flint-code-bg) 55%, transparent) right center / 26px 100% local no-repeat,
+    linear-gradient(to right, var(--md-edge), transparent) left center / 10px 100% scroll no-repeat,
+    linear-gradient(to left, var(--md-edge), transparent) right center / 10px 100% scroll no-repeat;
+  background-color: var(--flint-code-bg);
+}
+
+[data-slot="unified-diff"] {
+  --diff-plus: color-mix(in srgb, var(--flint-text) 76%, var(--flint-success));
+  --diff-minus: color-mix(in srgb, var(--flint-text) 76%, var(--flint-danger));
+  --diff-subtle: color-mix(in srgb, var(--flint-text) 76%, var(--flint-text-muted));
+}
+[data-slot="unified-diff"] [data-diff-kind] td:nth-child(-n+2),
+[data-slot="unified-diff"] :is([data-diff-kind="hunk"], [data-diff-kind="meta"]) {
+  color: var(--diff-subtle);
+}

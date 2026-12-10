@@ -109,7 +109,7 @@ function createInitialState(): Omit<
 > {
   return {
     activeSpaceId: null,
-    activeScene: 'chat',
+    activeScene: 'home',
     sidebarOpen: readStoredSidebarOpen(),
     sidebarWidth: readStoredSidebarWidth(),
     settingsOpen: false,
@@ -132,6 +132,8 @@ export const useAppShellStore = create<AppShellStoreState>()(
     ...createInitialState(),
 
     setActiveScene(scene: SceneId) {
+      if (scene === 'settings') return get().openSettings();
+      if (scene === 'search') return get().setSearchOpen(true);
       if (get().activeScene === scene) return;
       set({ activeScene: scene });
     },
@@ -235,7 +237,7 @@ export const useAppShellStore = create<AppShellStoreState>()(
       toastSequence = 0;
       set({
         activeSpaceId: null,
-        activeScene: 'chat',
+        activeScene: 'home',
         sidebarOpen: true,
         sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
         settingsOpen: false,

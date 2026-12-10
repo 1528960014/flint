@@ -40,7 +40,7 @@ export function analyzeCodeFences(markdown: string): CodeFenceAnalysis {
     } else {
       const trimmed = line.trim();
       if (
-        trimmed.length >= openMarkerLen &&
+        /^ {0,3}\S/.test(line) && trimmed.length >= openMarkerLen &&
         [...trimmed].every(ch => ch === openMarkerChar)
       ) {
         openMarkerChar = null;
@@ -67,4 +67,17 @@ export function shouldRunShikiHighlight(options: {
 }): boolean {
   if (!options.streaming) return true;
   return options.fenceClosed;
+}
+
+// The AST already stripped list/quote prefixes and excluded a real closer
+// from its code value. A fence-looking last line inside code still counts as
+// a code line. No render-order counters to confuse indented and fenced code.
+export function renderedFenceClosed(source: string, renderedCode: string): boolean {
+  const lines = source.split(/\r\n?|\n/);
+  const opener = /^ {0,3}(`{3,}|~{3,})/.exec(lines[0] ?? '')?.[1];
+  if (!opener) return true;
+  const last = /(`+|~+)[ \t]*$/.exec(lines.at(-1) ?? '')?.[1];
+  if (!last || last[0] !== opener[0] || last.length < opener.length) return false;
+  const codeLines = renderedCode ? renderedCode.replace(/\n$/, '').split('\n').length : 0;
+  return lines.length >= codeLines + 2;
 }

@@ -1,0 +1,55 @@
+import { daemonSdk } from '@/daemon-sdk';
+import type { WorkspaceScopeInput } from '@/domains/stores/orchestrationStore';
+
+export type InstallLevel = 'user' | 'project';
+export interface SkillReceipt {
+  key: string; level: InstallLevel; name: string; sourceSlot: string; sourceLabel?: string;
+  isBuiltin: boolean; installationId?: string; installationSource?: string; importOrigin?: { importId: string };
+}
+export interface Inventory { skills: SkillReceipt[]; safeRemoval: boolean }
+export interface MarketItem { installId: string; name: string; source: string; description: string; marketName?: string }
+export interface MarketResults { skills: MarketItem[]; sourceErrors: string[] }
+
+function scopeArgs(scope: WorkspaceScopeInput) {
+  return {
+    ...(scope.workspacePath ? { workspacePath: scope.workspacePath } : {}),
+    ...(scope.workspaceId ? { workspaceId: scope.workspaceId } : {}),
+  };
+}
+export async function readInventory(scope: WorkspaceScopeInput, signal?: AbortSignal): Promise<Inventory> {
+  const res = await daemonSdk.rpc.invoke<{ skills: SkillReceipt[]; importOperationsVersion?: number } | SkillReceipt[]>(
+    'get_skill_configs', { request: { ...scopeArgs(scope), includeDiagnostics: true } }, { idempotent: true, signal });
+  const skills = Array.isArray(res) ? res : res?.skills;
+  if (!Array.isArray(skills) || !skills.every(s => typeof s?.key === 'string')) throw new Error('安装清单无效');
+  return { skills, safeRemoval: !Array.isArray(res) && (res.importOperationsVersion ?? 0) >= 3 };
+}
+
+export async function searchMarket(query: string, signal?: AbortSignal): Promise<MarketResults> {
+  const results = await daemonSdk.rpc.invoke<MarketResults>(query.trim() ? 'search_skill_market' : 'list_skill_market',
+    { request: { query: query.trim(), limit: 36, includeDiagnostics: true } }, { idempotent: true, timeoutTier: 'heavy', signal });
+  if (!Array.isArray(results?.skills) || !results.skills.every(s => typeof s?.installId === 'string' && typeof s.name === 'string') ||
+      !Array.isArray(results.sourceErrors) || !results.sourceErrors.every(s => typeof s === 'string')) throw new Error('市场返回了无效的搜索结果');
+  return results;
+}
+export const qualifiedId = (id: string) => /^(?:skillhub|skills-sh):[^#]+#.+$/.test(id);
+export function canRemove(row: SkillReceipt | undefined, safeRemoval: boolean): row is SkillReceipt {
+  return !!row && safeRemoval && row.isBuiltin === false && row.sourceSlot === 'openbitfun' &&
+    !!(row.installationId || row.importOrigin?.importId);
+}
+export async function installSkill(item: MarketItem, level: InstallLevel, scope: WorkspaceScopeInput) {
+  if (!qualifiedId(item.installId)) throw new Error('缺少可验证的市场来源，不能安装');
+  if (level === 'project' && !(scope.workspaceId || scope.workspacePath)) throw new Error('未选择目标项目');
+  const receipt = await daemonSdk.rpc.invoke<{ package: string; level: string; installedSkills: string[] }>('download_skill_market',
+    { request: { packageId: item.installId, level, ...(level === 'project' ? scopeArgs(scope) : {}) } }, { timeoutTier: 'long' });
+  if (receipt?.package !== item.installId || receipt.level !== level || !Array.isArray(receipt.installedSkills) ||
+      !receipt.installedSkills.length) throw new Error('未收到目标技能的安装回执，请刷新清单核实');
+}
+export async function removeSkill(target: SkillReceipt, scope: WorkspaceScopeInput) {
+  // Do not let an old confirmation remove a replacement with the same display key.
+  const latest = await readInventory(scope);
+  const row = latest.skills.find(s => s.key === target.key);
+  if (!canRemove(row, latest.safeRemoval) || row.level !== target.level || row.installationId !== target.installationId ||
+      row.importOrigin?.importId !== target.importOrigin?.importId) throw new Error('安装来源已变化，请刷新后重新审阅');
+  await daemonSdk.rpc.invoke('delete_skill', { request: { ...scopeArgs(scope), skillKey: row.key,
+    ...(row.importOrigin ? { expectedImportId: row.importOrigin.importId } : {}) } }, { timeoutTier: 'heavy' });
+}
