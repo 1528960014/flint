@@ -37,6 +37,23 @@ Use the workspace tools directly to inspect, search, edit, and verify code or fi
 - Specialized capabilities (Memory 2.0, Spark, Subagents, Super-Agent, Skills, WebFetch, MCP) are registered as deferred tools: inspect them with `GetToolSpec` and invoke via `CallDeferredTool`.
 Verify your changes before reporting completion, and keep final replies concise and factual.";
 
+/// Both the standard and read-only research view must use the host-selected
+/// assistant workspace, even when the session cwd is an unrelated project.
+pub(super) fn memory2_config(cfg: &flint_kernel::KernelConfig) -> Memory2ExtensionConfig {
+    let value = |key: &str| {
+        cfg.metadata
+            .get(key)
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty())
+    };
+    let mut config = Memory2ExtensionConfig::for_workspace(cfg.workdir.clone());
+    config.assistant_id = value("assistant_id").map(str::to_owned);
+    config.assistant_root = value("assistant_root").map(std::path::PathBuf::from);
+    config.is_assistant_workspace =
+        value("is_assistant_workspace").is_some_and(|v| v.eq_ignore_ascii_case("true"));
+    config
+}
+
 #[derive(Clone, Default)]
 pub struct StandardPresetOptions {
     pub model_catalog: Option<Arc<dyn ModelCatalogPort>>,
@@ -117,23 +134,7 @@ impl HarnessPreset for StandardPreset {
     fn build_extensions(&self, session: &KernelSession) -> Vec<Arc<dyn KernelExtension>> {
         let cfg = session.config();
         let workdir = cfg.workdir.clone();
-        let mut memory_cfg = Memory2ExtensionConfig::for_workspace(workdir.clone());
-        if let Some(aid) = cfg
-            .metadata
-            .get("assistant_id")
-            .map(String::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            memory_cfg.assistant_id = Some(aid.to_string());
-        }
-        if cfg
-            .metadata
-            .get("is_assistant_workspace")
-            .is_some_and(|v| v.eq_ignore_ascii_case("true"))
-        {
-            memory_cfg.is_assistant_workspace = true;
-        }
+        let memory_cfg = memory2_config(cfg);
         let inject_chief = self.options.inject_chief_context
             || cfg
                 .metadata
@@ -195,6 +196,26 @@ mod tests {
     };
     use serde_json::json;
     use tokio_util::sync::CancellationToken;
+
+    #[test]
+    fn memory2_preset_metadata_keeps_real_assistant_root_separate_from_cwd() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = KernelConfig::default();
+        cfg.workdir = dir.path().join("project");
+        let actual = dir.path().join("persona").join("workspace");
+        cfg.metadata
+            .insert("assistant_id".into(), "local_fixture".into());
+        cfg.metadata
+            .insert("assistant_root".into(), actual.to_str().unwrap().into());
+        let memory = memory2_config(&cfg); // shared by standard (including code) and research
+        assert_eq!(memory.workspace_root.as_ref(), Some(&cfg.workdir));
+        assert_eq!(memory.assistant_id.as_deref(), Some("local_fixture"));
+        assert_eq!(memory.assistant_root.as_deref(), Some(actual.as_path()));
+        assert!(!memory.is_assistant_workspace);
+
+        cfg.metadata.insert("assistant_root".into(), "  ".into());
+        assert_eq!(memory2_config(&cfg).assistant_root, None);
+    }
 
     #[tokio::test]
     async fn standard_preset_mounts_eager_deferred_and_native_flint_extensions() {

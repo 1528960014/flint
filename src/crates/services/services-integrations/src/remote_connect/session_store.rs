@@ -12,6 +12,8 @@
 //! Format: base64(nonce || ciphertext) where the plaintext is a JSON
 //! payload `{ token, user_id, master_key_b64, relay_url }`.
 
+mod revocations;
+
 use anyhow::{anyhow, Result};
 use std::path::PathBuf;
 use std::sync::{OnceLock, RwLock};
@@ -34,7 +36,26 @@ pub fn set_session_store_directory_for_test(path: PathBuf) {
 #[cfg(test)]
 thread_local! { static TEST_STORE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) }; }
 
+tokio::task_local! { static FIXTURE_DIRECTORY: PathBuf; }
+
+pub(super) fn fixture_directory() -> Option<PathBuf> {
+    FIXTURE_DIRECTORY.try_with(Clone::clone).ok()
+}
+
+/// Isolate a daemon/API fixture without changing the process-wide home used
+/// by other concurrently running hosts. Spawned workers must opt in explicitly.
+#[doc(hidden)]
+pub async fn with_session_store_directory_for_test<F: std::future::Future>(
+    path: PathBuf,
+    test: F,
+) -> F::Output {
+    FIXTURE_DIRECTORY.scope(path, test).await
+}
+
 fn session_store_directory() -> Result<PathBuf> {
+    if let Some(path) = fixture_directory() {
+        return Ok(path);
+    }
     #[cfg(test)]
     if let Some(dir) = TEST_STORE.with(|dir| dir.borrow().clone()) {
         return Ok(dir);
@@ -158,7 +179,7 @@ pub async fn save_issued_session(
 ) -> Result<()> {
     let previous = {
         let _guard = state_lock()?;
-        let previous = load_session_detailed()?;
+        let previous = load_restorable_locked()?;
         write_record(&LoadedSession {
             token: session.token.clone(),
             user_id: session.user_id.clone(),
@@ -180,7 +201,12 @@ async fn revoke_saved_tokens(
     saved: LoadedSession,
     host_token: Option<&str>,
     new_token: Option<&str>,
-) {
+) -> bool {
+    if super::account::persisted_relay_requires_migration(&saved.relay_url) {
+        log::warn!("Not replaying saved credentials to a retired Relay deployment");
+        return false;
+    }
+    let mut confirmed = true;
     let now = chrono::Utc::now().timestamp();
     let tokens = std::iter::once(saved.token).chain(
         saved
@@ -196,15 +222,17 @@ async fn revoke_saved_tokens(
         }
         let credential = AccountSession::new(token, saved.user_id.clone(), saved.master_key);
         if let Err(error) = client.revoke_token(&saved.relay_url, &credential).await {
+            confirmed = false;
             log::warn!("Failed to revoke previous device credential: {error}");
         }
     }
+    confirmed
 }
 
 /// AuthOk can arrive long after issuance and after another host rotated the token.
 pub fn record_authenticated_device(token: &str, device_id: &str) -> Result<bool> {
     let _guard = state_lock()?;
-    if let Some(mut saved) = load_session_detailed()? {
+    if let Some(mut saved) = load_restorable_locked()? {
         if saved.token == token && saved.device_id.as_deref() != Some(device_id) {
             saved.device_id = Some(device_id.to_owned());
             write_record(&saved)?;
@@ -273,7 +301,7 @@ fn replace_renewed_session(
     issued_at: i64,
 ) -> Result<Option<LoadedSession>> {
     let _guard = state_lock()?;
-    let mut current = load_session_detailed()?;
+    let mut current = load_restorable_locked()?;
     if let Some(saved) = current.as_mut().filter(|saved| saved.token == previous) {
         // A supported older host may still be using the previous token. Keep
         // its encrypted revocation handle through logout or account switch.
@@ -340,6 +368,29 @@ pub fn load_session() -> Result<Option<(String, String, [u8; 32], String)>> {
 
 /// Load and decrypt the session, including optional account-bound `device_id`.
 pub fn load_session_detailed() -> Result<Option<LoadedSession>> {
+    if !session_file_path()?.try_exists()? {
+        return Ok(None);
+    }
+    let _guard = state_lock()?;
+    load_restorable_locked()
+}
+
+// Read the record and its logout tombstone in one snapshot. A concurrent
+// delivery may remove both files after confirmation, never just the tombstone
+// between our two reads.
+fn load_restorable_locked() -> Result<Option<LoadedSession>> {
+    let Some(saved) = load_stored_session()? else {
+        return Ok(None);
+    };
+    // A crash after staging but before unlinking must not make the session
+    // recoverable, including while another host is delivering the outbox.
+    if revocations::is_pending(&saved)? {
+        return Ok(None);
+    }
+    Ok(Some(saved))
+}
+
+fn load_stored_session() -> Result<Option<LoadedSession>> {
     crate::remote_persistence::read_current_account_session(
         &session_store_directory()?,
         &crate::remote_persistence::MachineBinding::current(),
@@ -348,49 +399,86 @@ pub fn load_session_detailed() -> Result<Option<LoadedSession>> {
 
 /// Atomically retire the saved credential before network revocation. A racing
 /// renewal then either appears in this record or discards its own candidate.
-fn take_session_for_logout(
-    active: Option<&(AccountSession, String)>,
-) -> Result<Option<LoadedSession>> {
+fn retire_saved(active: Option<&(AccountSession, String)>, revoke: bool) -> Result<()> {
     let _guard = state_lock()?;
-    let Some(saved) = load_session_detailed()? else {
-        return Ok(None);
+    let (saved, unreadable) = match load_stored_session() {
+        Ok(record) => (record, false),
+        // Explicit logout must also disable local recovery of a damaged record.
+        Err(_) if revoke || active.is_none() => (None, true),
+        Err(error) => return Err(error),
     };
-    if active.is_some_and(|(session, relay)| !saved.same_device(session, relay)) {
-        return Ok(None);
+    // A stale host can own an earlier rotation of the same device. It cannot
+    // sign out a newer, unrelated login installed by another host.
+    let retiring = saved
+        .as_ref()
+        .filter(|record| active.is_none_or(|(session, relay)| record.same_device(session, relay)));
+    let staged = if revoke {
+        revocations::stage(retiring, active)
+    } else {
+        Ok(())
+    };
+    // Even a damaged/full outbox must not turn local logout into a restorable
+    // sign-in. Fail explicitly if the local unlink itself fails.
+    if retiring.is_some() || unreadable {
+        std::fs::remove_file(session_file_path()?)?;
     }
-    std::fs::remove_file(session_file_path()?)?;
-    Ok(Some(saved))
+    if let Err(error) = staged {
+        log::warn!("Could not stage Relay revocation: {error}");
+        return Err(RevocationUnconfirmed.into());
+    }
+    if unreadable {
+        return Err(RevocationUnconfirmed.into());
+    }
+    Ok(())
 }
 
-pub async fn logout_session(active: Option<(AccountSession, String)>, revoke: bool) {
-    let saved = match take_session_for_logout(active.as_ref()) {
-        Ok(saved) => saved,
-        Err(error) => {
-            log::warn!("Failed to clear saved device credential: {error}");
-            None
-        }
+#[derive(Debug, PartialEq, Eq)]
+pub enum LogoutOutcome {
+    LocalOnly,
+    NoCredential,
+    Revoked,
+}
+
+/// Only returned once local recovery has been disabled.
+#[derive(Debug, thiserror::Error)]
+#[error("Signed out locally; the Relay did not confirm remote credential revocation")]
+pub struct RevocationUnconfirmed;
+
+pub async fn logout_session(
+    active: Option<(AccountSession, String)>,
+    revoke: bool,
+) -> Result<LogoutOutcome> {
+    if let Some((session, _)) = &active {
+        session.retire_device_transports().await;
+    }
+    let local = retire_saved(active.as_ref(), revoke);
+    let unknown = match local {
+        Ok(()) => false,
+        Err(error) if error.is::<RevocationUnconfirmed>() => true,
+        Err(error) => return Err(error.context("Could not retire local Relay session")),
     };
     if !revoke {
-        return;
+        return Ok(LogoutOutcome::LocalOnly);
     }
-    if let Some(saved) = saved {
-        revoke_saved_tokens(
-            saved,
-            active.as_ref().map(|(session, _)| session.token.as_str()),
-            None,
-        )
-        .await;
+    let outcome = retry_pending_revocations().await?;
+    if unknown {
+        return Err(RevocationUnconfirmed.into());
     }
-    if let Some((session, relay)) = active {
-        if let Err(error) = AccountClient::new().revoke_token(&relay, &session).await {
-            log::warn!("Failed to revoke active device credential: {error}");
-        }
-    }
+    Ok(outcome)
+}
+
+/// Retry only the logout POST. Never publish an account, mint a token, open a
+/// socket or hand the revocation envelope to the session restore path.
+pub async fn retry_pending_revocations() -> Result<LogoutOutcome> {
+    revocations::retry().await.map_err(|error| {
+        log::warn!("Relay revocation not confirmed: {error}");
+        anyhow::Error::new(RevocationUnconfirmed)
+    })
 }
 
 pub fn clear_rejected_session(token: &str) -> Result<()> {
     let _guard = state_lock()?;
-    if load_session_detailed()?.is_some_and(|saved| saved.token == token) {
+    if load_restorable_locked()?.is_some_and(|saved| saved.token == token) {
         std::fs::remove_file(session_file_path()?)?;
     }
     Ok(())
@@ -562,10 +650,9 @@ mod renewal_tests {
             .unwrap();
         }
         let other = AccountSession::new("different".into(), "me".into(), [3; 32]);
-        assert!(take_session_for_logout(Some(&(other, relay.clone())))
-            .unwrap()
-            .is_none());
+        retire_saved(Some(&(other, relay.clone())), false).unwrap();
         let saved = load_session_detailed().unwrap().unwrap();
+        assert_eq!(saved.token, "current", "unrelated credential was retired");
         assert_eq!(saved.superseded_tokens.len(), 1);
         assert_eq!(saved.superseded_tokens[0].token, "second");
 
@@ -599,7 +686,10 @@ mod renewal_tests {
         });
         let stale = AccountSession::new("second".into(), "me".into(), [2; 32]);
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            logout_session(Some((stale, relay)), true).await;
+            assert_eq!(
+                logout_session(Some((stale, relay)), true).await.unwrap(),
+                LogoutOutcome::Revoked
+            );
             assert_eq!(server.await.unwrap(), ["Bearer current", "Bearer second"]);
         })
         .await
@@ -614,6 +704,158 @@ mod renewal_tests {
         .unwrap()
         .is_none());
         TEST_STORE.with(|dir| *dir.borrow_mut() = None);
+    }
+
+    #[tokio::test]
+    async fn unconfirmed_logout_clears_recovery_without_claiming_revocation() {
+        let temp = tempfile::tempdir().unwrap();
+        TEST_STORE.with(|dir| *dir.borrow_mut() = Some(temp.path().to_owned()));
+        // A legacy plaintext endpoint cannot receive the token, even for revocation.
+        save_session("old", "me", &[3; 32], "http://lan.invalid").unwrap();
+        let error = logout_session(None, true).await.unwrap_err();
+        assert!(error.is::<RevocationUnconfirmed>());
+        assert!(load_session_detailed().unwrap().is_none());
+        save_session("active", "me", &[3; 32], "http://lan.invalid").unwrap();
+        assert_eq!(
+            logout_session(None, false).await.unwrap(),
+            LogoutOutcome::LocalOnly
+        );
+        assert!(load_session_detailed().unwrap().is_none());
+        TEST_STORE.with(|dir| *dir.borrow_mut() = None);
+    }
+
+    #[tokio::test]
+    async fn revocation_retries_only_logout_and_preserves_the_next_account() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let root = tempfile::tempdir().unwrap();
+        with_session_store_directory_for_test(root.path().into(), async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let relay = format!("http://{}", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                for status in ["403 Forbidden", "204 No Content"] {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let mut socket = BufReader::new(socket);
+                    let mut headers = String::new();
+                    while !headers.ends_with("\r\n\r\n") {
+                        assert!(socket.read_line(&mut headers).await.unwrap() > 0);
+                    }
+                    assert!(headers.starts_with("POST /api/auth/logout "));
+                    assert!(headers
+                        .to_ascii_lowercase()
+                        .contains("authorization: bearer old-device\r\n"));
+                    socket
+                        .get_mut()
+                        .write_all(
+                            format!(
+                        "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                            .as_bytes(),
+                        )
+                        .await
+                        .unwrap();
+                }
+            });
+            save_session("old-device", "old-user", &[1; 32], &relay).unwrap();
+            assert!(logout_session(None, true)
+                .await
+                .unwrap_err()
+                .is::<RevocationUnconfirmed>());
+            assert!(load_session().unwrap().is_none());
+            assert!(!session_file_path().unwrap().exists());
+            let outbox = root.path().join("pending_revocations.enc");
+            let bytes = std::fs::read(&outbox).unwrap();
+            assert!(!bytes
+                .windows(b"old-device".len())
+                .any(|part| part == b"old-device"));
+            // A revocation envelope cannot be used as an account-session record,
+            // even with the original install's login key.
+            let another = tempfile::tempdir().unwrap();
+            std::fs::copy(&outbox, another.path().join("account_session.enc")).unwrap();
+            std::fs::copy(
+                root.path().join("account_session.key"),
+                another.path().join("account_session.key"),
+            )
+            .unwrap();
+            assert!(crate::remote_persistence::read_current_account_session(
+                another.path(),
+                &crate::remote_persistence::MachineBinding::current()
+            )
+            .is_err());
+
+            save_session("new-device", "new-user", &[2; 32], &relay).unwrap();
+            assert_eq!(
+                retry_pending_revocations().await.unwrap(),
+                LogoutOutcome::Revoked
+            );
+            assert_eq!(
+                load_session_detailed().unwrap().unwrap().token,
+                "new-device"
+            );
+            assert!(!outbox.exists());
+            assert_eq!(
+                retry_pending_revocations().await.unwrap(),
+                LogoutOutcome::NoCredential
+            );
+            server.await.unwrap();
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn stale_logout_does_not_remove_or_revoke_a_different_account() {
+        let temp = tempfile::tempdir().unwrap();
+        with_session_store_directory_for_test(temp.path().into(), async {
+            let relay = "http://unsupported.invalid";
+            save_session("new-device", "new-user", &[2; 32], relay).unwrap();
+            let old = AccountSession::new("old-device".into(), "old-user".into(), [1; 32]);
+            assert!(logout_session(Some((old, relay.into())), true)
+                .await
+                .unwrap_err()
+                .is::<RevocationUnconfirmed>());
+            assert_eq!(
+                load_session_detailed().unwrap().unwrap().token,
+                "new-device"
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn damaged_outbox_does_not_preserve_a_login_or_claim_revocation() {
+        let temp = tempfile::tempdir().unwrap();
+        with_session_store_directory_for_test(temp.path().into(), async {
+            save_session("device", "me", &[2; 32], "http://127.0.0.1:1").unwrap();
+            std::fs::write(temp.path().join("pending_revocations.enc"), b"invalid").unwrap();
+            assert!(logout_session(None, true)
+                .await
+                .unwrap_err()
+                .is::<RevocationUnconfirmed>());
+            assert!(!session_file_path().unwrap().exists());
+            assert!(load_session_detailed().unwrap().is_none());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn staged_logout_cannot_restore_in_the_crash_window_before_unlink() {
+        let root = tempfile::tempdir().unwrap();
+        with_session_store_directory_for_test(root.path().into(), async {
+            save_session("old-device", "old-user", &[1; 32], "http://old-lan.invalid").unwrap();
+            {
+                let _guard = state_lock().unwrap();
+                let saved = load_stored_session().unwrap().unwrap();
+                revocations::stage(Some(&saved), None).unwrap();
+            }
+            assert!(session_file_path().unwrap().exists());
+            assert!(load_session_detailed().unwrap().is_none());
+            assert!(retry_pending_revocations()
+                .await
+                .unwrap_err()
+                .is::<RevocationUnconfirmed>());
+            assert!(!session_file_path().unwrap().exists());
+            assert!(root.path().join("pending_revocations.enc").exists());
+        })
+        .await;
     }
 
     #[test]
@@ -640,7 +882,7 @@ mod renewal_tests {
             replace_renewed_session("old", "stale", id, 9999).unwrap(),
             Some(renewed)
         );
-        take_session_for_logout(None).unwrap();
+        retire_saved(None, false).unwrap();
         assert!(replace_renewed_session("new", "stale", id, 9999)
             .unwrap()
             .is_none());

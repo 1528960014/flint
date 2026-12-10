@@ -225,9 +225,15 @@ fn workspace_open_owner_gates_before_open_and_guards_snapshot_by_kind() {
     assert!(helper.contains("WorkspaceKind::Remote"));
     assert!(helper.contains("initialize_snapshot_manager_for_workspace"));
 
-    let bot_router = include_str!("../../../../service/remote_connect/bot/command_router.rs");
-    assert!(bot_router.contains("select_workspace_with_runtime_ownership"));
-    assert!(!bot_router.contains("initialize_snapshot_manager_for_workspace"));
+    let runtime = include_str!("../../../../service_agent_runtime.rs");
+    let (_, select) = runtime
+        .split_once("async fn select_workspace(&self, workspace_id:")
+        .expect("remote workspace selection entry");
+    let (select, _) = select
+        .split_once("async fn open_workspace(")
+        .expect("end of remote selection entry");
+    assert!(select.contains(".select_workspace_with_runtime_ownership(&service, workspace_id)"));
+    assert!(!select.contains("initialize_snapshot_manager_for_workspace"));
 }
 
 #[cfg(feature = "remote-workspace")]

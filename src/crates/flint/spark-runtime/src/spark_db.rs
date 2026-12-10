@@ -133,10 +133,14 @@ pub enum SparkDbError {
     InvalidPath(String),
 }
 
+// Both first-open/migration and use are serialized by this Spark's slot.
+// The registry mutex is never held while waiting on a slot or touching disk.
+type ConnectionSlot = Arc<Mutex<Option<Connection>>>;
+
 pub struct SparkDbManager {
     root: PathBuf,
     limits: SparkDbLimits,
-    connections: Mutex<HashMap<String, Arc<Mutex<Connection>>>>,
+    connections: Mutex<HashMap<String, ConnectionSlot>>,
 }
 
 impl SparkDbManager {
@@ -169,19 +173,7 @@ impl SparkDbManager {
 
     /// Open (or return) the Spark database and apply connection PRAGMAs.
     pub fn open(&self, spark_id: &str) -> Result<(), SparkDbError> {
-        if !validate_spark_id(spark_id) {
-            return Err(SparkDbError::InvalidSparkId(spark_id.to_string()));
-        }
-        let mut connections = self
-            .connections
-            .lock()
-            .map_err(|_| SparkDbError::LockPoisoned)?;
-        if connections.contains_key(spark_id) {
-            return Ok(());
-        }
-        let connection = Arc::new(Mutex::new(self.open_connection(spark_id)?));
-        connections.insert(spark_id.to_string(), connection);
-        Ok(())
+        self.with_connection(spark_id, |_| Ok(()))
     }
 
     pub fn execute(
@@ -192,10 +184,9 @@ impl SparkDbManager {
     ) -> Result<usize, SparkDbError> {
         validate_sql(sql)?;
         let values = self.convert_params(params)?;
-        let connection = self.connection(spark_id)?;
-        let guard = connection.lock().map_err(|_| SparkDbError::LockPoisoned)?;
-        let changed = guard.execute(sql, rusqlite::params_from_iter(values.iter()))?;
-        Ok(changed)
+        self.with_connection(spark_id, |connection| {
+            Ok(connection.execute(sql, rusqlite::params_from_iter(values.iter()))?)
+        })
     }
 
     pub fn query(
@@ -206,9 +197,9 @@ impl SparkDbManager {
     ) -> Result<SparkQueryResult, SparkDbError> {
         validate_sql(sql)?;
         let values = self.convert_params(params)?;
-        let connection = self.connection(spark_id)?;
-        let guard = connection.lock().map_err(|_| SparkDbError::LockPoisoned)?;
-        query_on_connection(&guard, sql, &values, self.limits)
+        self.with_connection(spark_id, |connection| {
+            query_on_connection(connection, sql, &values, self.limits)
+        })
     }
 
     /// Run a closure inside `BEGIN IMMEDIATE`/`COMMIT`. A closure error rolls the
@@ -216,51 +207,52 @@ impl SparkDbManager {
     ///
     /// The closure holds this Spark's connection mutex. Use
     /// [`SparkTransaction::execute`] / [`SparkTransaction::query`] inside it;
-    /// calling back into this manager's `execute` or `query` for the same Spark
-    /// deadlocks.
+    /// re-entering the manager for the same Spark (including close) deadlocks.
     pub fn transaction<T>(
         &self,
         spark_id: &str,
         run: impl FnOnce(&SparkTransaction<'_, '_>) -> Result<T, SparkDbError>,
     ) -> Result<T, SparkDbError> {
-        let connection = self.connection(spark_id)?;
-        let mut guard = connection.lock().map_err(|_| SparkDbError::LockPoisoned)?;
-        let transaction =
-            guard.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let result = {
-            let wrapper = SparkTransaction {
+        self.with_connection(spark_id, |connection| {
+            let transaction =
+                connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let result = run(&SparkTransaction {
                 transaction: &transaction,
                 limits: self.limits,
-            };
-            run(&wrapper)
-        };
-        match result {
-            Ok(value) => {
-                transaction.commit()?;
-                Ok(value)
-            }
-            Err(error) => {
-                let _ = transaction.rollback();
-                Err(error)
-            }
-        }
+            })?;
+            transaction.commit()?;
+            Ok(result)
+        })
     }
 
     pub fn close(&self, spark_id: &str) -> Result<(), SparkDbError> {
-        let mut connections = self
+        let slot = self
             .connections
             .lock()
-            .map_err(|_| SparkDbError::LockPoisoned)?;
-        connections.remove(spark_id);
+            .map_err(|_| SparkDbError::LockPoisoned)?
+            .get(spark_id)
+            .cloned();
+        if let Some(slot) = slot {
+            // Closing can also recover a connection poisoned by a panicking transaction.
+            let mut current = slot.lock().unwrap_or_else(|e| e.into_inner());
+            *current = None;
+            slot.clear_poison();
+            self.retire_empty_slot(spark_id, &slot)?;
+        }
         Ok(())
     }
 
     pub fn close_all(&self) -> Result<(), SparkDbError> {
-        let mut connections = self
+        let ids: Vec<_> = self
             .connections
             .lock()
-            .map_err(|_| SparkDbError::LockPoisoned)?;
-        connections.clear();
+            .map_err(|_| SparkDbError::LockPoisoned)?
+            .keys()
+            .cloned()
+            .collect();
+        for id in ids {
+            self.close(&id)?;
+        }
         Ok(())
     }
 
@@ -306,20 +298,46 @@ impl SparkDbManager {
         Ok(ids)
     }
 
-    fn connection(&self, spark_id: &str) -> Result<Arc<Mutex<Connection>>, SparkDbError> {
+    fn with_connection<T>(
+        &self,
+        spark_id: &str,
+        run: impl FnOnce(&mut Connection) -> Result<T, SparkDbError>,
+    ) -> Result<T, SparkDbError> {
         if !validate_spark_id(spark_id) {
             return Err(SparkDbError::InvalidSparkId(spark_id.to_string()));
         }
-        let mut connections = self
+        let slot = {
+            let mut slots = self
+                .connections
+                .lock()
+                .map_err(|_| SparkDbError::LockPoisoned)?;
+            Arc::clone(slots.entry(spark_id.to_owned()).or_default())
+        };
+        let mut current = slot.lock().map_err(|_| SparkDbError::LockPoisoned)?;
+        let connection = match current.as_mut() {
+            Some(connection) => connection,
+            None => match self.open_connection(spark_id) {
+                Ok(connection) => current.insert(connection),
+                Err(error) => {
+                    self.retire_empty_slot(spark_id, &slot)?;
+                    return Err(error);
+                }
+            },
+        };
+        run(connection)
+    }
+
+    // Caller holds the empty slot. A waiter that already cloned it must not
+    // race a second gate for the same id after a close or failed open.
+    fn retire_empty_slot(&self, spark_id: &str, slot: &ConnectionSlot) -> Result<(), SparkDbError> {
+        let mut slots = self
             .connections
             .lock()
             .map_err(|_| SparkDbError::LockPoisoned)?;
-        if let Some(connection) = connections.get(spark_id) {
-            return Ok(Arc::clone(connection));
+        if Arc::strong_count(slot) == 2 {
+            slots.remove(spark_id);
         }
-        let connection = Arc::new(Mutex::new(self.open_connection(spark_id)?));
-        connections.insert(spark_id.to_string(), Arc::clone(&connection));
-        Ok(connection)
+        Ok(())
     }
 
     fn open_connection(&self, spark_id: &str) -> Result<Connection, SparkDbError> {
@@ -843,6 +861,79 @@ mod legacy_tests {
         assert!(db.query(ID, "SELECT * FROM existing", &[]).is_ok());
         assert_eq!(fs::read(dir.join(LEGACY_FILE)).unwrap(), LEGACY.as_bytes());
         assert!(db.query(ID, "DELETE FROM items", &[]).is_err());
+    }
+
+    #[test]
+    fn concurrent_first_open_migrates_once_and_keeps_every_insert() {
+        let root = tempdir().unwrap();
+        let dir = root.path().join(ID);
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join(LEGACY_FILE), LEGACY).unwrap();
+        let db = SparkDbManager::new(root.path().into());
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for id in 2..10 {
+                let (db, start) = (&db, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    db.execute(
+                        ID,
+                        "INSERT INTO items (id) VALUES (?)",
+                        &[SparkSqlValue::Integer(id)],
+                    )
+                    .unwrap();
+                });
+            }
+        });
+        db.close(ID).unwrap();
+        let expected: Vec<_> = (1..10).map(|id| vec![SparkSqlValue::Integer(id)]).collect();
+        assert_eq!(
+            db.query(ID, "SELECT id FROM items ORDER BY id", &[])
+                .unwrap()
+                .rows,
+            expected
+        );
+    }
+
+    #[test]
+    fn blocked_migration_does_not_block_another_sparks_first_open() {
+        let root = tempdir().unwrap();
+        let dir = root.path().join(ID);
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join(LEGACY_FILE), LEGACY).unwrap();
+        let blocker = Connection::open(dir.join("spark.db")).unwrap();
+        blocker
+            .execute_batch("PRAGMA journal_mode=WAL; BEGIN IMMEDIATE")
+            .unwrap();
+        let db = SparkDbManager::with_limits(
+            root.path().into(),
+            SparkDbLimits {
+                busy_timeout_ms: 30000,
+                ..SparkDbLimits::default()
+            },
+        );
+        std::thread::scope(|scope| {
+            let opening = scope.spawn(|| db.open(ID));
+            // Backup publication happens inside first-open before the SQLite
+            // migration transaction tries to acquire our write lock.
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while !dir.join(LEGACY_BACKUP).exists() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "migration never reached backup"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let (done, ready) = std::sync::mpsc::channel();
+            let db = &db;
+            scope.spawn(move || done.send(db.open("other")).unwrap());
+            let other = ready.recv_timeout(Duration::from_secs(10));
+            blocker.execute_batch("ROLLBACK").unwrap();
+            other
+                .expect("unrelated first-open waited on migration")
+                .unwrap();
+            opening.join().unwrap().unwrap();
+        });
     }
 
     #[test]

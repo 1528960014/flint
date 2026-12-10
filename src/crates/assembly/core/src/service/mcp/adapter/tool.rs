@@ -327,9 +327,9 @@ impl Default for MCPToolAdapter {
 #[cfg(test)]
 mod tests {
     use super::{
-        dynamic_mcp_permission_intent, MCPToolContextPolicy, MCPWorkspaceToolRoute, ToolExposure,
-        MCP_TOOL_DEFAULT_EXPOSURE,
+        dynamic_mcp_permission_intent, MCPToolContextPolicy, ToolExposure, MCP_TOOL_DEFAULT_EXPOSURE,
     };
+    use crate::service::mcp::adapter::MCPWorkspaceToolRoute;
 
     #[test]
     fn external_mcp_routes_are_workspace_scoped_and_remote_fail_closed() {

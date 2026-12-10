@@ -6,7 +6,7 @@
 //! keyword-only whenever embeddings are disabled or unavailable, and the
 //! caller reports why.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::sqlite_index::KeywordHit;
 use crate::text::cosine_similarity;
@@ -43,7 +43,32 @@ impl Default for HybridOptions {
     }
 }
 
+/// Independent ranked lanes. Priors are applied only to actual lexical/semantic
+/// matches; an unrelated evergreen must never be injected on a miss.
+pub(crate) struct Ranked<T> {
+    pub general: Vec<T>,
+    pub rules: Vec<T>,
+    pub context: Vec<T>,
+}
+
+impl<T> Default for Ranked<T> {
+    fn default() -> Self {
+        Self {
+            general: vec![],
+            rules: vec![],
+            context: vec![],
+        }
+    }
+}
+
+impl<T> Ranked<T> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &T> {
+        self.general.iter().chain(&self.rules).chain(&self.context)
+    }
+}
+
 struct Accumulator {
+    lane_score: f32,
     entry: MemoryEntry,
     keyword_score: Option<f32>,
     keyword_rank: Option<usize>,
@@ -60,38 +85,79 @@ pub fn fuse(
     vectors: &HashMap<String, Vec<f32>>,
     options: &HybridOptions,
 ) -> Vec<MemorySearchHit> {
+    fuse_ranked(
+        Ranked {
+            general: keyword,
+            ..Ranked::default()
+        },
+        Ranked {
+            general: semantic,
+            ..Ranked::default()
+        },
+        vectors,
+        options,
+    )
+}
+
+pub(crate) fn fuse_ranked(
+    keyword: Ranked<KeywordHit>,
+    semantic: Ranked<SemanticCandidate>,
+    vectors: &HashMap<String, Vec<f32>>,
+    options: &HybridOptions,
+) -> Vec<MemorySearchHit> {
     if options.limit == 0 {
         return Vec::new();
     }
-    let has_keyword = !keyword.is_empty();
-    let has_semantic = !semantic.is_empty();
+    let rule_ids: HashSet<_> = keyword
+        .rules
+        .iter()
+        .map(|h| h.entry.id.clone())
+        .chain(semantic.rules.iter().map(|h| h.entry.id.clone()))
+        .collect();
+    let use_rrf = (keyword.iter().next().is_some() && semantic.iter().next().is_some())
+        || !keyword.rules.is_empty()
+        || !keyword.context.is_empty()
+        || !semantic.rules.is_empty()
+        || !semantic.context.is_empty();
     let mut candidates: HashMap<String, Accumulator> = HashMap::new();
-    for hit in keyword {
-        let id = hit.entry.id.clone();
-        let slot = candidates.entry(id).or_insert_with(|| Accumulator {
-            entry: hit.entry.clone(),
-            keyword_score: None,
-            keyword_rank: None,
-            semantic_similarity: None,
-            semantic_rank: None,
-        });
-        slot.keyword_score = Some(hit.score);
-        slot.keyword_rank = Some(hit.rank);
+    let empty = |entry: MemoryEntry| Accumulator {
+        entry,
+        lane_score: 0.,
+        keyword_score: None,
+        keyword_rank: None,
+        semantic_similarity: None,
+        semantic_rank: None,
+    };
+    // Relative weights, not unconditional pins. The same entry earns evidence
+    // from each matching list and is deduplicated before MMR.
+    for (lane, weight) in [
+        (keyword.general, 1.0),
+        (keyword.rules, 0.75),
+        (keyword.context, 0.35),
+    ] {
+        for hit in lane {
+            let slot = candidates
+                .entry(hit.entry.id.clone())
+                .or_insert_with(|| empty(hit.entry));
+            slot.keyword_score.get_or_insert(hit.score);
+            slot.keyword_rank.get_or_insert(hit.rank);
+            slot.lane_score += weight * options.keyword_weight / (options.rrf_k + hit.rank as f32);
+        }
     }
-    for candidate in semantic {
-        let id = candidate.entry.id.clone();
-        let slot = candidates.entry(id).or_insert_with(|| Accumulator {
-            entry: candidate.entry.clone(),
-            keyword_score: None,
-            keyword_rank: None,
-            semantic_similarity: None,
-            semantic_rank: None,
-        });
-        slot.semantic_similarity = Some(candidate.similarity.clamp(-1.0, 1.0));
-        slot.semantic_rank = Some(candidate.rank);
+    for (lane, weight) in [
+        (semantic.general, 1.0),
+        (semantic.rules, 0.75),
+        (semantic.context, 0.35),
+    ] {
+        for hit in lane {
+            let slot = candidates
+                .entry(hit.entry.id.clone())
+                .or_insert_with(|| empty(hit.entry));
+            slot.semantic_similarity.get_or_insert(hit.similarity);
+            slot.semantic_rank.get_or_insert(hit.rank);
+            slot.lane_score += weight * options.semantic_weight / (options.rrf_k + hit.rank as f32);
+        }
     }
-
-    let use_rrf = has_keyword && has_semantic;
     let mut scored: Vec<(
         MemoryEntry,
         f32,
@@ -109,14 +175,7 @@ pub fn fuse(
                 (None, None) => MemoryMatchKind::Keyword,
             };
             let score = if use_rrf {
-                let mut score = 0.0f32;
-                if let Some(rank) = slot.keyword_rank {
-                    score += options.keyword_weight / (options.rrf_k + rank as f32);
-                }
-                if let Some(rank) = slot.semantic_rank {
-                    score += options.semantic_weight / (options.rrf_k + rank as f32);
-                }
-                score
+                slot.lane_score
             } else if let Some(score) = slot.keyword_score {
                 score
             } else {
@@ -173,11 +232,17 @@ pub fn fuse(
         .collect();
 
     let mut selected: Vec<MemorySearchHit> = Vec::new();
-    let mut selected_vectors: Vec<Vec<f32>> = Vec::new();
+    let mut selected_vectors: Vec<&[f32]> = Vec::new();
+    let mut needs_rule = !rule_ids.is_empty();
     while !pool.is_empty() && selected.len() < options.limit {
         let mut best_index = 0usize;
         let mut best_value = f32::NEG_INFINITY;
         for (index, (entry, relevance, ..)) in pool.iter().enumerate() {
+            // Reserve one slot for the best actually matched hard constraint.
+            // Diversity and a crowded general/project lane cannot evict them all.
+            if needs_rule && selected.len() + 1 == options.limit && !rule_ids.contains(&entry.id) {
+                continue;
+            }
             let redundancy = selected_vectors
                 .iter()
                 .map(|vector| {
@@ -196,8 +261,9 @@ pub fn fuse(
         let (entry, relevance, matched_by, keyword_rank, semantic_rank, similarity) =
             pool.remove(best_index);
         if let Some(vector) = vectors.get(&entry.id) {
-            selected_vectors.push(vector.clone());
+            selected_vectors.push(vector);
         }
+        needs_rule &= !rule_ids.contains(&entry.id);
         selected.push(MemorySearchHit {
             entry,
             score: relevance,

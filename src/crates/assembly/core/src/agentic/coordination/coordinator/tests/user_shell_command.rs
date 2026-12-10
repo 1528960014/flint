@@ -274,7 +274,7 @@ async fn user_shell_command_auto_approves_ask_but_preserves_project_denies() {
     crate::service::workspace::legacy_compat::register_local_fixture_blocking(workspace.path());
     let permission_path = workspace
         .path()
-        .join(".openbitfun")
+        .join(openbitfun_core_types::product_identity::hidden_data_directory())
         .join("config")
         .join("tool_permissions.json");
     tokio::fs::create_dir_all(permission_path.parent().expect("permission parent"))
@@ -287,7 +287,12 @@ async fn user_shell_command_auto_approves_ask_but_preserves_project_denies() {
     .await
     .expect("write project permission rule");
 
-    let (coordinator, session_manager) = test_persistent_user_shell_coordinator();
+    let call_count = Arc::new(AtomicUsize::new(0));
+    let (coordinator, session_manager) =
+        test_persistent_user_shell_coordinator_with_tool(Arc::new(TestExecCommandTool {
+            call_count: Some(call_count.clone()),
+            ..Default::default()
+        }));
     let session = session_manager
         .create_session(
             "Denied shell turn".to_string(),
@@ -331,6 +336,7 @@ async fn user_shell_command_auto_approves_ask_but_preserves_project_denies() {
         .and_then(|tool| tool.tool_result.as_ref())
         .expect("permission denial tool result");
     assert_eq!(tool_result.result["category"], "permission_denied");
+    assert_eq!(call_count.load(Ordering::SeqCst), 0);
     let events = coordinator.event_queue.dequeue_batch(100).await;
     assert!(events.iter().any(|envelope| matches!(
         &envelope.event,

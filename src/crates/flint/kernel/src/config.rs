@@ -294,10 +294,22 @@ pub struct HooksConfig {
     pub post_turn: Vec<HookSpec>,
 }
 
+/// Display labels of the selected catalog binding, frozen when the runtime applies it.
+#[derive(Clone, Debug, Default)]
+pub struct ModelUsageLabels {
+    pub provider_name: Option<String>,
+    pub channel_name: Option<String>,
+    pub group: Option<String>,
+    /// Stable provider-instance id, if the catalog distinguishes same-named groups.
+    pub provider_instance_id: Option<String>,
+}
+
 /// Full runtime configuration loaded from `<session>/config.json` or injected by Flint Desktop.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FreehandConfig {
+    #[serde(skip)]
+    pub usage_labels: ModelUsageLabels,
     pub model: String,
     pub api_base: String,
     /// Optional explicit full endpoint URL (if set, used directly instead of appending `/responses` etc.).
@@ -454,6 +466,7 @@ impl Default for FreehandConfig {
             permission_policy: BashPermissionPolicy::Smart,
             shell_executable: None,
             hooks: HooksConfig::default(),
+            usage_labels: ModelUsageLabels::default(),
             metadata: HashMap::new(),
         }
     }

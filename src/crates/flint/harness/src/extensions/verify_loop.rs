@@ -1,78 +1,168 @@
-//! `VerifyLoopExtension` — automated post-turn verification gate for `VerifyPreset`.
-//!
-//! Hooks into `flint-kernel`'s `after_tool_call` and `after_turn` lifecycle points:
-//! - Tracks whether workspace files were modified during the current turn.
-//! - If explicit verification commands are configured (via `KernelConfig.metadata["verify_commands"]`
-//!   or the `ConfigureVerifyChecks` tool), executes them through `WorkspacePort::exec_command`
-//!   before allowing the turn to settle; failures return `AfterTurnDecision::ContinueWithFeedback`
-//!   with exit code + output tail so the agent fixes them autonomously.
-//! - If no explicit commands were configured but files were modified without a subsequent
-//!   `ExecCommand` run, prompts the agent once to run relevant tests/checks before settling.
-//! - Bounded by `max_rounds` (default 3) so loops always terminate cleanly.
+//! Settlement gate for VerifyPreset. A shell exit is evidence only for an
+//! identified check on the observed workspace generation; a reminder is not proof.
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use serde::Serialize;
 use serde_json::{json, Value};
-use tokio_util::sync::CancellationToken;
 
+use flint_kernel::extension::AfterTurnContext;
+use flint_kernel::shell::{classify_command_safety, CommandSafety};
 use flint_kernel::{
-    AfterTurnDecision, BeforeTurnInput, ExecCommandRequest, ExtensionMountCtx, KernelExtension,
-    KernelTool, ToolCtx, ToolError, ToolExposure, ToolOutput, ToolUpdateSink, WorkspacePort,
+    AfterTurnDecision, BeforeTurnInput, ExtensionMountCtx, KernelExtension, KernelTool, ToolCtx,
+    ToolError, ToolExposure, ToolOutput, ToolUpdateSink,
 };
 
 pub const CONFIGURE_VERIFY_CHECKS_TOOL: &str = "ConfigureVerifyChecks";
 const DEFAULT_MAX_VERIFY_ROUNDS: usize = 3;
-const DEFAULT_CHECK_TIMEOUT_SECS: u64 = 120;
 
-#[derive(Default)]
-struct VerifyState {
-    commands: RwLock<Vec<String>>,
-    workspace: RwLock<Option<Arc<dyn WorkspacePort>>>,
-    max_rounds: AtomicUsize,
-    rounds_used: AtomicUsize,
-    mutated_since_check: AtomicBool,
+/// The exact registered command is the check ID, not a guess based on a tool name,
+/// substring of a command, or the model's description of what it ran.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckEvidence {
+    check_id: String,
+    generation: u64,
+    exit_code: Option<i64>,
+    timed_out: bool,
+    cancelled: bool,
+    tool_error: bool,
+    output_ref: String,
+    // If the tool supplied no archive (e.g. an approval denial), the persisted
+    // call-id reference resolves to this bounded output, even with a no-op event sink.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    inline_output: Option<String>,
 }
 
-impl VerifyState {
-    fn new(initial_commands: Vec<String>, max_rounds: usize) -> Self {
+impl CheckEvidence {
+    fn from_output(command: &str, generation: u64, call_id: &str, out: &ToolOutput) -> Self {
+        let data = out.structured_result.as_ref();
+        let field = |key: &str| data.and_then(|v| v.get(key));
         Self {
-            commands: RwLock::new(initial_commands),
-            workspace: RwLock::new(None),
-            max_rounds: AtomicUsize::new(max_rounds.max(1)),
-            rounds_used: AtomicUsize::new(0),
-            mutated_since_check: AtomicBool::new(false),
+            check_id: command.to_owned(),
+            generation,
+            exit_code: field("exit_code").and_then(Value::as_i64),
+            timed_out: field("timed_out").and_then(Value::as_bool) == Some(true),
+            cancelled: field("cancelled").and_then(Value::as_bool) == Some(true),
+            tool_error: out.is_error,
+            output_ref: out
+                .output_path
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| format!("tool-call:{call_id}")),
+            inline_output: out
+                .output_path
+                .is_none()
+                .then(|| tail_chars(&out.content_for_llm, 3000)),
         }
     }
 
-    fn commands(&self) -> Vec<String> {
-        self.commands
-            .read()
-            .map(|g| g.clone())
-            .unwrap_or_default()
+    fn passed_for(&self, command: &str, generation: u64) -> bool {
+        self.check_id == command
+            && self.generation == generation
+            && self.exit_code == Some(0)
+            && !self.timed_out
+            && !self.cancelled
+            && !self.tool_error
+    }
+}
+
+struct VerifyState {
+    commands: Vec<String>,
+    max_rounds: usize,
+    retries_used: usize,
+    generation: u64,
+    // Initially there are no observed edits. After an edit or failure only a
+    // complete suite for the latest generation can restore this watermark.
+    clean_generation: Option<u64>,
+    active_check: Option<String>,
+    last_checks: Vec<CheckEvidence>,
+}
+
+impl VerifyState {
+    fn set_commands(&mut self, commands: Vec<String>) {
+        self.commands = commands
+            .into_iter()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .collect();
     }
 
-    fn set_commands(&self, cmds: Vec<String>) {
-        if let Ok(mut g) = self.commands.write() {
-            *g = cmds
-                .into_iter()
-                .map(|c| c.trim().to_string())
-                .filter(|c| !c.is_empty())
-                .collect();
+    fn observed_mutation(&mut self) {
+        self.generation += 1;
+    }
+
+    fn unverified(&mut self, reason: &str) -> AfterTurnDecision {
+        self.clean_generation = None;
+        if self.retries_used >= self.max_rounds {
+            return AfterTurnDecision::Blocked(format!(
+                "VerifyLoop: generation {} unverified after {} repair rounds. {reason}",
+                self.generation, self.retries_used
+            ));
+        }
+        self.retries_used += 1;
+        AfterTurnDecision::ContinueWithFeedback(format!(
+            "[VerifyLoop check {}/{} FAILED, generation {}]\n{reason}",
+            self.retries_used, self.max_rounds, self.generation
+        ))
+    }
+
+    fn without_checks(&mut self) -> AfterTurnDecision {
+        if self.clean_generation == Some(self.generation) {
+            AfterTurnDecision::Settle
+        } else {
+            self.unverified("No check is registered for these changes. Register the relevant test, build or lint command with ConfigureVerifyChecks so it can run on the latest files.")
+        }
+    }
+
+    fn suite_is_current(&self) -> bool {
+        !self.commands.is_empty()
+            && self.last_checks.len() == self.commands.len()
+            && self
+                .last_checks
+                .iter()
+                .zip(&self.commands)
+                .all(|(proof, command)| proof.passed_for(command, self.generation))
+    }
+
+    fn finish_suite(
+        &mut self,
+        checks: Vec<CheckEvidence>,
+        diagnostics: &[String],
+    ) -> AfterTurnDecision {
+        self.last_checks = checks;
+        if self.suite_is_current() {
+            self.clean_generation = Some(self.generation);
+            AfterTurnDecision::Settle
+        } else if diagnostics.is_empty() {
+            self.unverified(
+                "Check plan or workspace generation changed during verification. Verify again.",
+            )
+        } else {
+            self.unverified(&diagnostics.join("\n\n"))
         }
     }
 }
 
 pub struct VerifyLoopExtension {
-    state: Arc<VerifyState>,
+    state: Arc<Mutex<VerifyState>>,
 }
 
 impl VerifyLoopExtension {
     pub fn new(initial_commands: Vec<String>, max_rounds: usize) -> Self {
+        let mut state = VerifyState {
+            commands: Vec::new(),
+            max_rounds: max_rounds.clamp(1, 8),
+            retries_used: 0,
+            generation: 0,
+            clean_generation: Some(0),
+            active_check: None,
+            last_checks: Vec::new(),
+        };
+        state.set_commands(initial_commands);
         Self {
-            state: Arc::new(VerifyState::new(initial_commands, max_rounds)),
+            state: Arc::new(Mutex::new(state)),
         }
     }
 
@@ -83,16 +173,9 @@ impl VerifyLoopExtension {
 
 fn parse_verify_commands_metadata(raw: &str) -> Vec<String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Vec::new();
-    }
     if trimmed.starts_with('[') {
         if let Ok(parsed) = serde_json::from_str::<Vec<String>>(trimmed) {
-            return parsed
-                .into_iter()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect();
+            return parsed;
         }
     }
     trimmed
@@ -108,8 +191,7 @@ fn tail_chars(s: &str, max_chars: usize) -> String {
     if total <= max_chars {
         return s.to_string();
     }
-    let skip = total - max_chars;
-    let tail: String = s.chars().skip(skip).collect();
+    let tail: String = s.chars().skip(total - max_chars).collect();
     format!("...[truncated]\n{tail}")
 }
 
@@ -120,26 +202,21 @@ impl KernelExtension for VerifyLoopExtension {
     }
 
     async fn on_mount(&self, ctx: &ExtensionMountCtx<'_>) -> Result<(), String> {
-        if let Ok(mut ws) = self.state.workspace.write() {
-            *ws = Some(Arc::clone(&ctx.ports.workspace));
-        }
+        let mut state = self.state.lock().expect("verify state");
         if let Some(raw) = ctx.config.metadata.get("verify_commands") {
             let cmds = parse_verify_commands_metadata(raw);
             if !cmds.is_empty() {
-                self.state.set_commands(cmds);
+                state.set_commands(cmds);
             }
         }
-        if let Some(raw_max) = ctx
+        if let Some(max) = ctx
             .config
             .metadata
             .get("verify_max_rounds")
             .and_then(|s| s.parse::<usize>().ok())
         {
-            self.state
-                .max_rounds
-                .store(raw_max.clamp(1, 8), Ordering::Relaxed);
+            state.max_rounds = max.clamp(1, 8);
         }
-
         ctx.register_tool(Arc::new(ConfigureVerifyChecksTool {
             state: Arc::clone(&self.state),
         }));
@@ -147,111 +224,154 @@ impl KernelExtension for VerifyLoopExtension {
     }
 
     async fn before_turn(&self, _input: &mut BeforeTurnInput) {
-        self.state.rounds_used.store(0, Ordering::Relaxed);
-        self.state
-            .mutated_since_check
-            .store(false, Ordering::Relaxed);
+        // A new user turn resets the repair budget, not an outstanding verification obligation.
+        self.state.lock().expect("verify state").retries_used = 0;
     }
 
     async fn after_tool_call(
         &self,
         tool_name: &str,
-        _call_id: &str,
-        _args: &Value,
+        call_id: &str,
+        args: &Value,
         output: &mut ToolOutput,
     ) {
-        if output.is_error {
+        self.after_tool_execution(tool_name, call_id, args, false, output)
+            .await;
+    }
+
+    async fn after_tool_execution(
+        &self,
+        tool_name: &str,
+        call_id: &str,
+        args: &Value,
+        may_write_files: bool,
+        output: &mut ToolOutput,
+    ) {
+        let mut state = self.state.lock().expect("verify state");
+        if state.active_check.as_deref() == Some(call_id) {
             return;
         }
-        match tool_name {
-            "Edit" | "Write" | "Delete" | "RunCode" => {
-                self.state
-                    .mutated_since_check
-                    .store(true, Ordering::Relaxed);
-            }
-            "ExecCommand" | "bash" => {
-                self.state
-                    .mutated_since_check
-                    .store(false, Ordering::Relaxed);
-            }
-            _ => {}
+        let may_have_edited = may_write_files
+            || match tool_name {
+                // Even an error after a write attempt may leave partial changes.
+                "Edit" | "Write" | "Delete" => true,
+                // Native RunCode has no direct filesystem access; its nested tool invocations
+                // re-enter this hook. Don't count read-only programs as workspace mutations.
+                "RunCode" => {
+                    !output.is_error
+                        && output
+                            .structured_result
+                            .as_ref()
+                            .and_then(|v| v.get("subtoolNames"))
+                            .and_then(Value::as_array)
+                            .is_none()
+                }
+                // An opaque shell may have written files even if its last command failed.
+                "ExecCommand" | "bash" => args
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .is_none_or(|cmd| classify_command_safety(cmd) != CommandSafety::SafeReadOnly),
+                _ => false,
+            };
+        if may_have_edited {
+            state.observed_mutation();
         }
     }
 
-    async fn after_turn(
-        &self,
-        _turn_id: &str,
-        _reply_text: &str,
-        _round_index: u64,
-    ) -> AfterTurnDecision {
-        let max_rounds = self.state.max_rounds.load(Ordering::Relaxed);
-        let used = self.state.rounds_used.load(Ordering::Relaxed);
-        if used >= max_rounds {
-            return AfterTurnDecision::Settle;
+    fn validate_settlement(&self) -> Result<(), String> {
+        let state = self.state.lock().expect("verify state");
+        if state.clean_generation == Some(state.generation)
+            && (state.commands.is_empty() || state.suite_is_current())
+        {
+            Ok(())
+        } else {
+            Err(format!(
+                "VerifyLoop: generation {} unverified; files or checks changed before settlement",
+                state.generation
+            ))
         }
+    }
 
-        let cmds = self.state.commands();
-        if !cmds.is_empty() {
-            let ws_opt = self.state.workspace.read().ok().and_then(|g| g.clone());
-            let Some(ws) = ws_opt else {
-                return AfterTurnDecision::Settle;
-            };
-            let mut failures = Vec::new();
-            for cmd in &cmds {
-                let res = ws
-                    .exec_command(
-                        ExecCommandRequest {
-                            command: cmd.clone(),
-                            workdir: ws.root_path().to_path_buf(),
-                            timeout_s: DEFAULT_CHECK_TIMEOUT_SECS,
-                            env: HashMap::new(),
-                            output_path: None,
-                            output_max_chars: 16_000,
-                            shell_override: None,
-                        },
-                        CancellationToken::new(),
-                    )
-                    .await;
-                match res {
-                    Ok(out) if out.exit_code == 0 && !out.killed_by_timeout && !out.cancelled => {}
-                    Ok(out) => {
-                        failures.push(format!(
-                            "Command `{cmd}` failed (exit={}, timed_out={}):\n{}",
-                            out.exit_code,
-                            out.killed_by_timeout,
-                            tail_chars(&out.formatted_output, 3000)
-                        ));
-                    }
-                    Err(err) => {
-                        failures.push(format!("Command `{cmd}` error: {err}"));
-                    }
+    // Compatibility for context-less hook callers. Never fabricate a token, bypass
+    // permission checks or silently pass a configured suite when no runner is available.
+    async fn after_turn(&self, _: &str, _: &str, _: u64) -> AfterTurnDecision {
+        let mut state = self.state.lock().expect("verify state");
+        if state.commands.is_empty() {
+            state.without_checks()
+        } else {
+            state.clean_generation = None;
+            AfterTurnDecision::Blocked(
+                "VerifyLoop: unverified (no live turn execution context)".into(),
+            )
+        }
+    }
+
+    async fn after_turn_with_context(&self, ctx: &mut AfterTurnContext<'_>) -> AfterTurnDecision {
+        let (commands, generation) = {
+            let mut state = self.state.lock().expect("verify state");
+            if state.commands.is_empty() {
+                return state.without_checks();
+            }
+            // From this point a cancellation, failed check or plan change cannot expose an old green.
+            state.clean_generation = None;
+            (state.commands.clone(), state.generation)
+        };
+        let Some(shell) = ["ExecCommand", "bash"]
+            .into_iter()
+            .find(|name| ctx.has_tool(name))
+        else {
+            return AfterTurnDecision::Blocked(
+                "VerifyLoop: unverified (no registered shell tool)".into(),
+            );
+        };
+        let mut checks = Vec::with_capacity(commands.len());
+        let mut diagnostics = Vec::new();
+        for command in &commands {
+            if ctx.cancel.is_cancelled() {
+                break;
+            }
+            let call_id = format!("verify_{}", uuid::Uuid::new_v4().simple());
+            self.state.lock().expect("verify state").active_check = Some(call_id.clone());
+            let cancel = ctx.cancel;
+            let input = json!({
+                "command": command, "description": format!("Verify generation {generation}: {command}"),
+            });
+            let result = ctx
+                .invoke_exact(self.id(), shell, &call_id, input, |out| {
+                    let mut proof = CheckEvidence::from_output(command, generation, &call_id, out);
+                    proof.cancelled |= cancel.is_cancelled();
+                    proof
+                })
+                .await;
+            self.state.lock().expect("verify state").active_check = None;
+            let (out, proof) = match result {
+                Ok(committed) => committed,
+                Err(error) => {
+                    self.state.lock().expect("verify state").last_checks = checks;
+                    return AfterTurnDecision::Blocked(error);
                 }
+            };
+            if !proof.passed_for(command, generation) {
+                diagnostics.push(format!(
+                    "Check `{command}` failed (exit={:?}, timeout={}, cancelled={}, output={}):\n{}",
+                    proof.exit_code, proof.timed_out, proof.cancelled, proof.output_ref,
+                    tail_chars(&out.content_for_llm, 3000),
+                ));
             }
-            if failures.is_empty() {
-                return AfterTurnDecision::Settle;
-            }
-            let next_round = self.state.rounds_used.fetch_add(1, Ordering::Relaxed) + 1;
-            return AfterTurnDecision::ContinueWithFeedback(format!(
-                "[VerifyLoop check {next_round}/{max_rounds} FAILED]\n{}\n\nPlease diagnose and fix the failure(s), then provide your updated summary.",
-                failures.join("\n\n")
-            ));
+            checks.push(proof);
         }
-
-        // No explicit check commands configured: if workspace files were mutated without a
-        // subsequent shell/test check, nudge the model once to verify its changes.
-        if self.state.mutated_since_check.swap(false, Ordering::Relaxed) {
-            let next_round = self.state.rounds_used.fetch_add(1, Ordering::Relaxed) + 1;
-            return AfterTurnDecision::ContinueWithFeedback(format!(
-                "[VerifyLoop check {next_round}/{max_rounds}] Files were modified without a subsequent verification command. Run the relevant build, test, or lint check via `ExecCommand` (or configure automated commands with `ConfigureVerifyChecks`) and confirm the result before finishing."
-            ));
+        let mut state = self.state.lock().expect("verify state");
+        if ctx.cancel.is_cancelled() {
+            state.last_checks = checks;
+            AfterTurnDecision::Blocked("VerifyLoop: verification cancelled".into())
+        } else {
+            state.finish_suite(checks, &diagnostics)
         }
-
-        AfterTurnDecision::Settle
     }
 }
 
 struct ConfigureVerifyChecksTool {
-    state: Arc<VerifyState>,
+    state: Arc<Mutex<VerifyState>>,
 }
 
 #[async_trait]
@@ -261,7 +381,7 @@ impl KernelTool for ConfigureVerifyChecksTool {
     }
 
     fn description(&self) -> String {
-        "Inspect or set the automated shell verification commands that VerifyLoop executes before a turn is allowed to settle.".to_string()
+        "Inspect the last check evidence or register the relevant shell checks for this workspace. After edits VerifyLoop requires registered checks to pass on the latest files.".to_owned()
     }
 
     fn input_schema(&self) -> Value {
@@ -286,8 +406,8 @@ impl KernelTool for ConfigureVerifyChecksTool {
         ToolExposure::Eager
     }
 
-    fn concurrency_safe(&self, _input: &Value) -> bool {
-        true
+    fn concurrency_safe(&self, input: &Value) -> bool {
+        input.get("commands").is_none() && input.get("max_rounds").is_none()
     }
 
     async fn execute(
@@ -296,34 +416,26 @@ impl KernelTool for ConfigureVerifyChecksTool {
         _ctx: &ToolCtx,
         _on_update: ToolUpdateSink,
     ) -> Result<ToolOutput, ToolError> {
+        let mut state = self.state.lock().expect("verify state");
         if let Some(arr) = input.get("commands").and_then(Value::as_array) {
-            let cmds: Vec<String> = arr
-                .iter()
-                .filter_map(Value::as_str)
-                .map(ToString::to_string)
-                .collect();
-            self.state.set_commands(cmds);
+            state.set_commands(
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(ToString::to_string)
+                    .collect(),
+            );
         }
-        if let Some(max_r) = input.get("max_rounds").and_then(Value::as_u64) {
-            self.state
-                .max_rounds
-                .store((max_r as usize).clamp(1, 8), Ordering::Relaxed);
+        if let Some(max) = input.get("max_rounds").and_then(Value::as_u64) {
+            state.max_rounds = max.clamp(1, 8) as usize;
         }
-        let active = self.state.commands();
-        let max_rounds = self.state.max_rounds.load(Ordering::Relaxed);
+        let report = json!({
+            "commands": state.commands, "maxRounds": state.max_rounds,
+            "generation": state.generation, "lastChecks": state.last_checks,
+        });
         Ok(ToolOutput {
-            content_for_llm: format!(
-                "Active verify commands ({}, max_rounds={max_rounds}): {:?}",
-                active.len(),
-                active
-            ),
-            structured_result: Some(json!({
-                "commands": active,
-                "maxRounds": max_rounds,
-            })),
-            images: Vec::new(),
-            output_path: None,
-            is_error: false,
+            content_for_llm: report.to_string(),
+            structured_result: Some(report),
+            ..ToolOutput::default()
         })
     }
 }
@@ -331,51 +443,96 @@ impl KernelTool for ConfigureVerifyChecksTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flint_kernel::{
-        ExtensionRuntime, HostPorts, KernelConfig, ScopeId, ToolRegistry,
-    };
+
+    fn exit_zero() -> ToolOutput {
+        ToolOutput {
+            structured_result: Some(
+                json!({"exit_code": 0, "timed_out": false, "cancelled": false}),
+            ),
+            output_path: Some("outputs/check.txt".into()),
+            ..ToolOutput::default()
+        }
+    }
+
+    #[test]
+    fn verify_loop_receipt_needs_the_declared_check_current_generation_and_real_exit() {
+        let out = exit_zero();
+        let proof = CheckEvidence::from_output("test a", 7, "c", &out);
+        assert!(proof.passed_for("test a", 7));
+        assert!(!proof.passed_for("test b", 7));
+        assert!(!proof.passed_for("test a", 8));
+        assert!(proof.output_ref.ends_with("check.txt"));
+        let denied = CheckEvidence::from_output(
+            "test a",
+            7,
+            "denied",
+            &ToolOutput::error("permission denied"),
+        );
+        assert_eq!(denied.output_ref, "tool-call:denied");
+        assert_eq!(denied.inline_output.as_deref(), Some("permission denied"));
+        for result in [
+            Value::Null,
+            json!({"exit_code": 1}),
+            json!({"exit_code": 0, "timed_out": true}),
+            json!({"exit_code": 0, "cancelled": true}),
+        ] {
+            let mut out = exit_zero();
+            out.structured_result = Some(result);
+            assert!(!CheckEvidence::from_output("test a", 7, "c", &out).passed_for("test a", 7));
+        }
+    }
 
     #[tokio::test]
-    async fn verify_loop_retries_on_failure_and_settles_on_success_or_cap() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut cfg = KernelConfig::default();
-        cfg.workdir = dir.path().to_path_buf();
-        let ports = HostPorts::local_default(dir.path());
-        let tools = ToolRegistry::new();
-        let runtime = ExtensionRuntime::new();
-        let scope = ScopeId::new();
-
-        let fail_cmd = if cfg!(windows) {
-            "exit /b 1".to_string()
-        } else {
-            "exit 1".to_string()
+    async fn read_only_ptc_is_neutral_but_a_nested_custom_writer_invalidates_even_on_error() {
+        let ext = VerifyLoopExtension::default_config();
+        let mut wrapper = ToolOutput {
+            structured_result: Some(json!({"subtoolNames": ["Read", "Grep"]})),
+            ..ToolOutput::default()
         };
-        let ext = Arc::new(VerifyLoopExtension::new(vec![fail_cmd], 2));
-        let sdir = dir.path().to_path_buf();
-        runtime
-            .mount(scope, ext, &tools, "s1", &sdir, &cfg, &ports)
-            .await
-            .unwrap();
-
-        assert!(tools.get(CONFIGURE_VERIFY_CHECKS_TOOL).is_some());
-
-        // Round 1 & 2: failing check forces ContinueWithFeedback
-        match runtime.run_after_turn("t1", "done", 1).await {
-            AfterTurnDecision::ContinueWithFeedback(fb) => {
-                assert!(fb.contains("VerifyLoop check 1/2 FAILED"));
-            }
-            AfterTurnDecision::Settle => panic!("expected retry feedback on round 1"),
-        }
-        match runtime.run_after_turn("t1", "done", 2).await {
-            AfterTurnDecision::ContinueWithFeedback(fb) => {
-                assert!(fb.contains("VerifyLoop check 2/2 FAILED"));
-            }
-            AfterTurnDecision::Settle => panic!("expected retry feedback on round 2"),
-        }
-        // Round 3: max_rounds (2) reached -> Settle cleanly
+        ext.after_tool_call("RunCode", "r", &json!({}), &mut wrapper)
+            .await;
         assert!(matches!(
-            runtime.run_after_turn("t1", "done", 3).await,
+            ext.after_turn("t", "", 1).await,
             AfterTurnDecision::Settle
         ));
+
+        let mut failed = ToolOutput::error("failed after writing");
+        ext.after_tool_execution("CustomGenerator", "r:ptc:2", &json!({}), true, &mut failed)
+            .await;
+        ext.after_tool_call("RunCode", "r", &json!({}), &mut failed)
+            .await;
+        assert!(matches!(
+            ext.after_turn("t", "", 2).await,
+            AfterTurnDecision::ContinueWithFeedback(_)
+        ));
+    }
+
+    #[test]
+    fn verify_loop_budget_never_substitutes_for_a_fresh_complete_suite() {
+        let ext = VerifyLoopExtension::new(vec!["check A".into(), "check B".into()], 1);
+        let mut s = ext.state.lock().unwrap();
+        let suite = |gen| {
+            ["check A", "check B"]
+                .map(|cmd| CheckEvidence::from_output(cmd, gen, cmd, &exit_zero()))
+                .into()
+        };
+        s.observed_mutation();
+        assert!(matches!(
+            s.finish_suite(suite(0), &[]),
+            AfterTurnDecision::ContinueWithFeedback(_)
+        ));
+        let partial = vec![CheckEvidence::from_output("check A", 1, "c", &exit_zero())];
+        assert!(matches!(
+            s.finish_suite(partial, &[]),
+            AfterTurnDecision::Blocked(_)
+        ));
+        // A real successful retest, including on the final repair round, is allowed.
+        assert!(matches!(
+            s.finish_suite(suite(1), &[]),
+            AfterTurnDecision::Settle
+        ));
+        s.observed_mutation();
+        s.set_commands(vec![]);
+        assert!(matches!(s.without_checks(), AfterTurnDecision::Blocked(_)));
     }
 }

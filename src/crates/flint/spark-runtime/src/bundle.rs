@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use zip::read::ZipArchive;
 use zip::write::SimpleFileOptions;
@@ -222,24 +222,8 @@ impl SparkBundleExporter {
                 ),
             });
         }
-        let canonical_source =
-            request
-                .source_dir
-                .canonicalize()
-                .map_err(|source| SparkBundleError::Io {
-                    path: request.source_dir.display().to_string(),
-                    source,
-                })?;
-        let absolute_archive = if request.archive_path.is_absolute() {
-            request.archive_path.clone()
-        } else {
-            std::env::current_dir()
-                .map_err(|source| SparkBundleError::Io {
-                    path: request.archive_path.display().to_string(),
-                    source,
-                })?
-                .join(&request.archive_path)
-        };
+        let (canonical_source, _) = checked_bundle_path(&request.source_dir)?;
+        let (absolute_archive, _) = checked_bundle_path(&request.archive_path)?;
         if absolute_archive.starts_with(&canonical_source) {
             return Err(SparkBundleError::Validation(vec![SparkBundleIssue::new(
                 SparkBundleIssueCode::InvalidPath,
@@ -269,7 +253,7 @@ impl SparkBundleExporter {
         }
         let mut warnings = Vec::new();
         if fs::symlink_metadata(&request.archive_path)
-            .map(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink())
+            .map(|metadata| metadata.is_dir() && !crate::snapshots::snapshot_is_link(&metadata))
             .unwrap_or(false)
         {
             return Err(SparkBundleError::Validation(vec![SparkBundleIssue::new(
@@ -278,9 +262,8 @@ impl SparkBundleExporter {
                 "the archive path is a directory",
             )]));
         }
-        let stripped_paths =
-            collect_export_source(&request.source_dir, &self.limits, &mut warnings)?;
-        let files = read_export_files(&request.source_dir, &self.limits, &mut warnings)?;
+        let mut stripped_paths = Vec::new();
+        let files = read_export_files(&canonical_source, &self.limits, &mut warnings, &mut stripped_paths)?;
         let file_sizes: BTreeMap<String, u64> = files
             .iter()
             .map(|(path, bytes)| (path.clone(), bytes.len() as u64))
@@ -327,7 +310,7 @@ impl SparkBundleExporter {
             .with_file_name(format!(".spark-export-{}.tmp", uuid::Uuid::new_v4()));
         let result: Result<SparkBundleExportResult, SparkBundleError> =
             (|| -> Result<SparkBundleExportResult, SparkBundleError> {
-                let file = fs::File::create(&temp).map_err(|source| SparkBundleError::Io {
+                let file = fs::File::create_new(&temp).map_err(|source| SparkBundleError::Io {
                     path: temp.display().to_string(),
                     source,
                 })?;
@@ -422,23 +405,52 @@ impl SparkBundleImporter {
     }
 
     pub fn inspect(&self, archive_path: &Path) -> Result<SparkImportReview, SparkBundleError> {
-        let metadata = fs::metadata(archive_path).map_err(|source| SparkBundleError::Io {
-            path: archive_path.display().to_string(),
+        self.inspect_bytes(archive_path, &self.read_archive_bytes(archive_path)?)
+    }
+
+    /// Hash, inspect and extract the same bounded bytes even if the selected
+    /// archive is replaced or edited in place.
+    pub fn read_archive_bytes(&self, path: &Path) -> Result<Vec<u8>, SparkBundleError> {
+        let io = |source| SparkBundleError::Io {
+            path: path.display().to_string(),
             source,
-        })?;
-        if metadata.len() > self.limits.max_archive_bytes {
+        };
+        if !checked_bundle_path(path)?.1.is_some_and(|m| m.is_file()) {
             return Err(SparkBundleError::Validation(vec![SparkBundleIssue::new(
-                SparkBundleIssueCode::SizeLimit,
-                Some(archive_path.display().to_string()),
-                "archive exceeds its size limit",
+                SparkBundleIssueCode::InvalidPath, None, "choose a regular archive file",
             )]));
         }
-        let archive_sha256 = sha256_file(archive_path)?;
-        let file = fs::File::open(archive_path).map_err(|source| SparkBundleError::Io {
-            path: archive_path.display().to_string(),
-            source,
-        })?;
-        let mut archive = ZipArchive::new(file)?;
+        let file = fs::File::open(path).map_err(io)?;
+        let metadata = file.metadata().map_err(io)?;
+        if !metadata.is_file() || metadata.len() > self.limits.max_archive_bytes {
+            return Err(SparkBundleError::Validation(vec![SparkBundleIssue::new(
+                SparkBundleIssueCode::SizeLimit, None, "invalid archive file or size",
+            )]));
+        }
+        let mut bytes = Vec::new();
+        file.take(self.limits.max_archive_bytes.saturating_add(1))
+            .read_to_end(&mut bytes).map_err(io)?;
+        self.check_archive_size(&bytes)?;
+        Ok(bytes)
+    }
+
+    fn check_archive_size(&self, bytes: &[u8]) -> Result<(), SparkBundleError> {
+        if bytes.len() as u64 > self.limits.max_archive_bytes {
+            return Err(SparkBundleError::Validation(vec![SparkBundleIssue::new(
+                SparkBundleIssueCode::SizeLimit, None, "archive exceeds its size limit",
+            )]));
+        }
+        Ok(())
+    }
+
+    pub fn inspect_bytes(
+        &self,
+        archive_path: &Path,
+        bytes: &[u8],
+    ) -> Result<SparkImportReview, SparkBundleError> {
+        self.check_archive_size(bytes)?;
+        let archive_sha256 = hex::encode(Sha256::digest(bytes));
+        let mut archive = ZipArchive::new(std::io::Cursor::new(bytes))?;
         let maximum_entries = self.limits.max_files.saturating_mul(2).saturating_add(64);
         if archive.len() > maximum_entries {
             return Err(SparkBundleError::Validation(vec![SparkBundleIssue::new(
@@ -687,33 +699,18 @@ impl SparkBundleImporter {
             &mut review_warnings,
         )?;
         let archive_path = Path::new(&review.archive_path);
-        let archive_metadata =
-            fs::metadata(archive_path).map_err(|source| SparkBundleError::Io {
-                path: review.archive_path.clone(),
-                source,
-            })?;
-        if archive_metadata.len() > self.limits.max_archive_bytes {
-            return Err(SparkBundleError::Validation(vec![SparkBundleIssue::new(
-                SparkBundleIssueCode::SizeLimit,
-                Some(review.archive_path.clone()),
-                "archive exceeds its size limit",
-            )]));
-        }
-        let mut archive_file =
-            fs::File::open(archive_path).map_err(|source| SparkBundleError::Io {
-                path: review.archive_path.clone(),
-                source,
-            })?;
-        let actual_hash = sha256_reader(&mut archive_file, archive_path)?;
+        let archive_bytes = self.read_archive_bytes(archive_path)?;
+        let actual_hash = hex::encode(Sha256::digest(&archive_bytes));
         if actual_hash != review.archive_sha256 {
             return Err(SparkBundleError::HashMismatch {
                 expected: review.archive_sha256.clone(),
                 actual: actual_hash,
             });
         }
+        checked_bundle_path(destination)?;
         match fs::symlink_metadata(destination) {
             Ok(metadata) => {
-                if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                if crate::snapshots::snapshot_is_link(&metadata) || !metadata.is_dir() {
                     return Err(SparkBundleError::DestinationNotEmpty(
                         destination.display().to_string(),
                     ));
@@ -752,13 +749,7 @@ impl SparkBundleImporter {
             source,
         })?;
         let result: Result<SparkImportResult, SparkBundleError> = (|| {
-            archive_file
-                .seek(SeekFrom::Start(0))
-                .map_err(|source| SparkBundleError::Io {
-                    path: review.archive_path.clone(),
-                    source,
-                })?;
-            let mut archive = ZipArchive::new(archive_file)?;
+            let mut archive = ZipArchive::new(std::io::Cursor::new(archive_bytes))?;
             let mut installed = Vec::new();
             if review.files.len() > self.limits.max_files {
                 return Err(SparkBundleError::Validation(vec![SparkBundleIssue::new(
@@ -881,7 +872,7 @@ impl SparkBundleImporter {
             write_install_file(&staging, MANIFEST_NAME, &manifest_bytes, 0o100644)?;
             match fs::symlink_metadata(destination) {
                 Ok(metadata) => {
-                    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                    if crate::snapshots::snapshot_is_link(&metadata) || !metadata.is_dir() {
                         return Err(SparkBundleError::DestinationNotEmpty(
                             destination.display().to_string(),
                         ));
@@ -931,99 +922,32 @@ impl SparkBundleImporter {
     }
 }
 
-fn collect_export_source(
-    root: &Path,
-    limits: &SparkBundleLimits,
-    warnings: &mut Vec<String>,
-) -> Result<Vec<String>, SparkBundleError> {
-    let mut stripped = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(directory) = stack.pop() {
-        let entries = match fs::read_dir(&directory) {
-            Ok(entries) => entries,
-            Err(source) => {
-                return Err(SparkBundleError::Io {
-                    path: directory.display().to_string(),
-                    source,
-                })
-            }
-        };
-        let mut entries = entries
-            .collect::<Result<Vec<_>, std::io::Error>>()
-            .map_err(|source| SparkBundleError::Io {
-                path: directory.display().to_string(),
-                source,
-            })?;
-        entries.sort_by_key(|entry| entry.file_name());
-        for entry in entries {
-            let path = entry.path();
-            let relative_path = match path.strip_prefix(root) {
-                Ok(relative) => relative,
-                Err(_) => continue,
-            };
-            let Some(relative) = relative_path.to_str() else {
-                return Err(SparkBundleError::Validation(vec![SparkBundleIssue::new(
-                    SparkBundleIssueCode::InvalidPath,
-                    Some(relative_path.to_string_lossy().replace('\\', "/")),
-                    "source path is not valid UTF-8",
-                )]));
-            };
-            let relative = relative.replace('\\', "/");
-            let metadata = match fs::symlink_metadata(&path) {
-                Ok(metadata) => metadata,
-                Err(source) => {
-                    return Err(SparkBundleError::Io {
-                        path: path.display().to_string(),
-                        source,
-                    })
-                }
-            };
-            if metadata.file_type().is_symlink() {
-                warnings.push(format!("skipped symlink: {relative}"));
-                continue;
-            }
-            if metadata.is_dir() {
-                if is_user_data_path(&relative) {
-                    stripped.push(relative);
-                } else {
-                    stack.push(path);
-                }
-                continue;
-            }
-            if is_user_data_path(&relative) || relative.eq_ignore_ascii_case(MANIFEST_NAME) {
-                stripped.push(relative);
-                continue;
-            }
-            if !is_safe_spark_relative_path(&relative) || is_windows_reserved_path(&relative) {
-                return Err(SparkBundleError::Validation(vec![SparkBundleIssue::new(
-                    SparkBundleIssueCode::InvalidPath,
-                    Some(relative),
-                    "source path cannot be represented in a portable bundle",
-                )]));
-            }
-            if metadata.len() > limits.max_file_bytes {
-                return Err(SparkBundleError::Validation(vec![SparkBundleIssue::new(
-                    SparkBundleIssueCode::SizeLimit,
-                    Some(relative),
-                    "source file exceeds the per-file limit",
-                )]));
-            }
-        }
-    }
-    Ok(stripped)
+fn checked_bundle_path(path: &Path) -> Result<(PathBuf, Option<fs::Metadata>), SparkBundleError> {
+    crate::snapshots::inspect_snapshot_path(path).map_err(|err| {
+        SparkBundleError::Validation(vec![SparkBundleIssue::new(
+            SparkBundleIssueCode::InvalidPath, Some(path.display().to_string()), err.to_string(),
+        )])
+    })
 }
 
 fn read_export_files(
     root: &Path,
     limits: &SparkBundleLimits,
     warnings: &mut Vec<String>,
+    stripped: &mut Vec<String>,
 ) -> Result<BTreeMap<String, Vec<u8>>, SparkBundleError> {
     let mut files = BTreeMap::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut total = 0u64;
     let mut stack = vec![root.to_path_buf()];
     while let Some(directory) = stack.pop() {
-        let mut entries = fs::read_dir(&directory)
+        let (actual, _) = checked_bundle_path(&directory)?;
+        if actual != directory || !actual.starts_with(root) {
+            return Err(SparkBundleError::Validation(vec![SparkBundleIssue::new(
+                SparkBundleIssueCode::InvalidPath, None, "source directory changed during export",
+            )]));
+        }
+        let mut entries = fs::read_dir(&actual)
             .map_err(|source| SparkBundleError::Io {
                 path: directory.display().to_string(),
                 source,
@@ -1057,16 +981,20 @@ fn read_export_files(
                     })
                 }
             };
-            if metadata.file_type().is_symlink() {
+            if crate::snapshots::snapshot_is_link(&metadata) || !(metadata.is_file() || metadata.is_dir()) {
+                warnings.push(format!("skipped non-regular source: {relative}"));
                 continue;
             }
             if metadata.is_dir() {
                 if !is_user_data_path(&relative) {
                     stack.push(path);
+                } else {
+                    stripped.push(relative);
                 }
                 continue;
             }
             if is_user_data_path(&relative) || relative.eq_ignore_ascii_case(MANIFEST_NAME) {
+                stripped.push(relative);
                 continue;
             }
             if !is_safe_spark_relative_path(&relative) || is_windows_reserved_path(&relative) {
@@ -1104,7 +1032,16 @@ fn read_export_files(
                     "source file exceeds the per-file limit",
                 )]));
             }
-            let bytes = fs::read(&path).map_err(|source| SparkBundleError::Io {
+            let (actual, meta) = checked_bundle_path(&path)?;
+            if actual != path || !actual.starts_with(root) || !meta.is_some_and(|m| m.is_file()) {
+                return Err(SparkBundleError::Validation(vec![SparkBundleIssue::new(
+                    SparkBundleIssueCode::InvalidPath, Some(relative), "source file changed during export",
+                )]));
+            }
+            let mut bytes = Vec::new();
+            fs::File::open(&actual)
+                .and_then(|file| file.take(limits.max_file_bytes.saturating_add(1)).read_to_end(&mut bytes))
+                .map_err(|source| SparkBundleError::Io {
                 path: path.display().to_string(),
                 source,
             })?;
@@ -1371,7 +1308,7 @@ fn write_install_file(
         current.push(component);
         match fs::symlink_metadata(&current) {
             Ok(metadata) => {
-                if !metadata.is_dir() || metadata.file_type().is_symlink() {
+                if !metadata.is_dir() || crate::snapshots::snapshot_is_link(&metadata) {
                     return Err(SparkBundleError::Validation(vec![SparkBundleIssue::new(
                         SparkBundleIssueCode::InvalidPath,
                         Some(relative.to_string()),
@@ -1398,7 +1335,7 @@ fn write_install_file(
         target.push(component);
     }
     if let Ok(metadata) = fs::symlink_metadata(&target) {
-        if metadata.file_type().is_symlink() {
+        if crate::snapshots::snapshot_is_link(&metadata) {
             fs::remove_file(&target).map_err(|source| SparkBundleError::Io {
                 path: target.display().to_string(),
                 source,
@@ -1448,31 +1385,9 @@ fn apply_install_mode(path: &Path, mode: u32) -> std::io::Result<()> {
 }
 
 fn replace_file(temp: &Path, target: &Path) -> std::io::Result<()> {
-    match fs::rename(temp, target) {
-        Ok(()) => Ok(()),
-        Err(_) if target.exists() => {
-            let parent = target.parent().ok_or_else(|| {
-                std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing target parent")
-            })?;
-            let backup = parent.join(format!(".spark-install-{}.bak", uuid::Uuid::new_v4()));
-            if let Err(error) = fs::rename(target, &backup) {
-                let _ = fs::remove_file(temp);
-                return Err(error);
-            }
-            match fs::rename(temp, target) {
-                Ok(()) => {
-                    let _ = fs::remove_file(&backup);
-                    Ok(())
-                }
-                Err(error) => {
-                    let _ = fs::rename(&backup, target);
-                    let _ = fs::remove_file(temp);
-                    Err(error)
-                }
-            }
-        }
-        Err(error) => Err(error),
-    }
+    // A sharing violation is a publication failure, not a reason to move
+    // the user's current file out of the way.
+    fs::rename(temp, target)
 }
 
 fn sha256_file(path: &Path) -> Result<String, SparkBundleError> {

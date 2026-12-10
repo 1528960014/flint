@@ -146,11 +146,24 @@ pub enum ToolCallDecision {
     RewriteArgs(Value),
 }
 
+/// Live turn capability for settlement gates. Tools invoked here use the session's
+/// registry, hook/permission pipeline, command environment and cancellation token.
+pub struct AfterTurnContext<'a> {
+    pub turn_id: &'a str,
+    pub reply_text: &'a str,
+    pub round_index: u64,
+    pub cancel: &'a tokio_util::sync::CancellationToken,
+    pub(crate) session: &'a mut crate::engine::KernelSession,
+    pub(crate) persistence_error: Option<String>,
+}
+
 /// Decision returned by `after_turn` (enables VerifyLoop / Goal checks before settling).
 #[derive(Debug, Clone)]
 pub enum AfterTurnDecision {
     Settle,
     ContinueWithFeedback(String),
+    /// The gate could not establish success. Do not run follow-ups or report completion.
+    Blocked(String),
 }
 
 /// Unified extension trait implementing the 9 kernel lifecycle hooks.
@@ -202,6 +215,19 @@ pub trait KernelExtension: Send + Sync {
     ) {
     }
 
+    /// Context-aware form of the same hook, with the file-write capability of the
+    /// actual authorized input (including custom and nested tools).
+    async fn after_tool_execution(
+        &self,
+        tool_name: &str,
+        call_id: &str,
+        args: &Value,
+        _may_write_files: bool,
+        output: &mut ToolOutput,
+    ) {
+        self.after_tool_call(tool_name, call_id, args, output).await;
+    }
+
     /// 8. Called when the model finishes without tool calls; may require another loop round.
     async fn after_turn(
         &self,
@@ -210,6 +236,18 @@ pub trait KernelExtension: Send + Sync {
         _round_index: u64,
     ) -> AfterTurnDecision {
         AfterTurnDecision::Settle
+    }
+
+    /// Context-aware settlement hook. Existing extensions need not acquire a tool capability.
+    async fn after_turn_with_context(&self, ctx: &mut AfterTurnContext<'_>) -> AfterTurnDecision {
+        self.after_turn(ctx.turn_id, ctx.reply_text, ctx.round_index)
+            .await
+    }
+
+    /// Last, non-executing check after all asynchronous settlement hooks. A later
+    /// hook can change files or the check plan; it cannot settle using stale proof.
+    fn validate_settlement(&self) -> Result<(), String> {
+        Ok(())
     }
 
     /// 9. Called after `SessionTree::switch_branch` moves `active_leaf_id`.
@@ -226,11 +264,18 @@ struct MountedExtension {
 pub struct ExtensionRuntime {
     extensions: Arc<RwLock<Vec<MountedExtension>>>,
     prompt_fragments: PromptFragmentRegistry,
+    // Shared by nested PTC and outer calls. A failed wrapper must not hide a
+    // successful write by one of its children from the next batch boundary.
+    workspace_generation: Arc<AtomicU64>,
 }
 
 impl ExtensionRuntime {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn workspace_generation(&self) -> u64 {
+        self.workspace_generation.load(Ordering::Relaxed)
     }
 
     pub fn prompt_fragments(&self) -> &PromptFragmentRegistry {
@@ -379,8 +424,24 @@ impl ExtensionRuntime {
         args: &Value,
         output: &mut ToolOutput,
     ) {
+        self.run_after_tool_execution(tool_name, call_id, args, false, output)
+            .await;
+    }
+
+    pub(crate) async fn run_after_tool_execution(
+        &self,
+        tool_name: &str,
+        call_id: &str,
+        args: &Value,
+        may_write_files: bool,
+        output: &mut ToolOutput,
+    ) {
+        if may_write_files && !output.is_error {
+            self.workspace_generation.fetch_add(1, Ordering::Relaxed);
+        }
         for ext in self.snapshot() {
-            ext.after_tool_call(tool_name, call_id, args, output).await;
+            ext.after_tool_execution(tool_name, call_id, args, may_write_files, output)
+                .await;
         }
     }
 
@@ -390,10 +451,37 @@ impl ExtensionRuntime {
         reply_text: &str,
         round_index: u64,
     ) -> AfterTurnDecision {
-        for ext in self.snapshot() {
-            match ext.after_turn(turn_id, reply_text, round_index).await {
-                AfterTurnDecision::Settle => {}
-                cont @ AfterTurnDecision::ContinueWithFeedback(_) => return cont,
+        let mounted = self.snapshot();
+        for ext in &mounted {
+            let decision = ext.after_turn(turn_id, reply_text, round_index).await;
+            if !matches!(decision, AfterTurnDecision::Settle) {
+                return decision;
+            }
+        }
+        Self::confirmed_settlement(&mounted)
+    }
+
+    pub(crate) async fn run_after_turn_with_context(
+        &self,
+        ctx: &mut AfterTurnContext<'_>,
+    ) -> AfterTurnDecision {
+        let mounted = self.snapshot();
+        for ext in &mounted {
+            let decision = ext.after_turn_with_context(ctx).await;
+            if ctx.persistence_error.is_some()
+                || ctx.cancel.is_cancelled()
+                || !matches!(decision, AfterTurnDecision::Settle)
+            {
+                return decision;
+            }
+        }
+        Self::confirmed_settlement(&mounted)
+    }
+
+    fn confirmed_settlement(mounted: &[Arc<dyn KernelExtension>]) -> AfterTurnDecision {
+        for ext in mounted {
+            if let Err(reason) = ext.validate_settlement() {
+                return AfterTurnDecision::Blocked(reason);
             }
         }
         AfterTurnDecision::Settle

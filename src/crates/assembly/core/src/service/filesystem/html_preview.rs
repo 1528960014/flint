@@ -14,9 +14,16 @@ pub async fn resolve_html_preview_source(
             "HTML preview workspace ID is required",
         ));
     }
-    let (target, provider) = crate::service::remote_connect::resolve_scoped_file_target_with_identity(
-        file_path, None, Some(workspace_id), None, None,
-    ).await.map_err(HtmlPreviewError::unavailable)?;
+    let (target, provider) =
+        crate::service::remote_connect::resolve_scoped_file_target_with_identity(
+            file_path,
+            None,
+            Some(workspace_id),
+            None,
+            None,
+        )
+        .await
+        .map_err(HtmlPreviewError::unavailable)?;
     HtmlPreviewSource::new(target, &format!("{workspace_id}:{provider}")).await
 }
 
@@ -135,5 +142,56 @@ mod tests {
                 .code,
             HtmlPreviewErrorCode::Forbidden
         );
+    }
+
+    #[cfg(all(not(feature = "agent-runtime"), not(feature = "ssh-remote")))]
+    #[tokio::test]
+    async fn slim_preview_does_not_read_local_bytes_for_an_ssh_workspace() {
+        use crate::service::workspace::legacy_compat::{
+            register_local_fixture, register_remote_fixture,
+        };
+
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("index.html"), b"local only").unwrap();
+        let local = register_local_fixture(directory.path(), None).await;
+        // On Unix the roots collide exactly. A Windows drive path is not a POSIX
+        // root; still give the remote request the existing controller file.
+        let remote_root = if cfg!(windows) {
+            "/offline-preview".into()
+        } else {
+            local.root_path.to_string_lossy().into_owned()
+        };
+        let remote =
+            register_remote_fixture(&remote_root, "offline-preview-ssh", "preview.example").await;
+        let mut request = HtmlPreviewResourceRequest {
+            workspace_id: remote.id,
+            file_path: local
+                .root_path
+                .join("index.html")
+                .to_string_lossy()
+                .into_owned(),
+            resource_path: None,
+            metadata_only: false,
+            offset: 0,
+            expected_source: None,
+            expected_revision: None,
+        };
+        let error = html_preview_read_resource(request.clone())
+            .await
+            .into_result()
+            .unwrap_err();
+        assert_eq!(error.code, HtmlPreviewErrorCode::Unavailable);
+        assert!(
+            error.message.contains("offline-preview-ssh"),
+            "{}",
+            error.message
+        );
+
+        request.workspace_id = local.id;
+        let file = html_preview_read_resource(request)
+            .await
+            .into_result()
+            .unwrap();
+        assert_eq!(BASE64.decode(file.content_base64).unwrap(), b"local only");
     }
 }

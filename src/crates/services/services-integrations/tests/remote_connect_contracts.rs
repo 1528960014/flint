@@ -1597,7 +1597,7 @@ async fn remote_connect_dialog_runtime_owns_restore_prewarm_and_submit_order() {
 #[tokio::test]
 async fn remote_connect_dialog_runtime_preserves_remote_workspace_identity() {
     let host = RecordingDialogHost::new(false, None).with_remote_binding(
-        "/home/wsp/project",
+        "/home/fixture-user/project",
         "ssh-1",
         "dev-host",
     );
@@ -1623,8 +1623,8 @@ async fn remote_connect_dialog_runtime_preserves_remote_workspace_identity() {
             "ensure_tracker:session-1",
             "resolve_workspace:session-1",
             "session_exists:session-1",
-            "restore:session-1:/home/wsp/project:ssh-1:dev-host",
-            "prewarm:session-1:/home/wsp/project",
+            "restore:session-1:/home/fixture-user/project:ssh-1:dev-host",
+            "prewarm:session-1:/home/fixture-user/project",
             "submit:session-1",
         ]
     );
@@ -1634,7 +1634,7 @@ async fn remote_connect_dialog_runtime_preserves_remote_workspace_identity() {
         .binding_workspace
         .as_ref()
         .expect("binding workspace should be preserved");
-    assert_eq!(binding.workspace_path, "/home/wsp/project");
+    assert_eq!(binding.workspace_path, "/home/fixture-user/project");
     assert_eq!(binding.remote_connection_id.as_deref(), Some("ssh-1"));
     assert_eq!(binding.remote_ssh_host.as_deref(), Some("dev-host"));
 }
@@ -1682,7 +1682,7 @@ async fn remote_connect_dialog_runtime_preserves_explicit_turn_without_restore()
     );
 
     let submitted = host.submitted();
-    assert_eq!(submitted.resolved_agent_type, "Cowork");
+    assert_eq!(submitted.resolved_agent_type, "Standard");
     assert_eq!(submitted.turn_id, "turn-bot");
     assert_eq!(submitted.policy.source, RemoteConnectSubmissionSource::Bot);
 }
@@ -2705,17 +2705,13 @@ fn remote_connect_session_create_contract_preserves_workspace_binding() {
 
 #[test]
 fn remote_connect_agent_type_mapping_preserves_current_mobile_aliases() {
-    assert_eq!(resolve_remote_agent_type(Some("code")), "Standard");
-    assert_eq!(resolve_remote_agent_type(Some("Standard")), "Standard");
-    assert_eq!(resolve_remote_agent_type(Some("Standard")), "Standard");
-    assert_eq!(resolve_remote_agent_type(Some("balanced")), "Standard");
-    assert_eq!(resolve_remote_agent_type(Some("standard")), "Standard");
-    assert_eq!(resolve_remote_agent_type(Some("minimal")), "Minimal");
-    assert_eq!(resolve_remote_agent_type(Some("MINIMAL")), "Minimal");
-    assert_eq!(resolve_remote_agent_type(Some("ultimate")), "Ultimate");
-    assert_eq!(resolve_remote_agent_type(Some("Ultimate")), "Ultimate");
-    assert_eq!(resolve_remote_agent_type(Some("cowork")), "Cowork");
-    assert_eq!(resolve_remote_agent_type(Some("Cowork")), "Cowork");
+    // Old mobile wire values remain accepted by the unified built-in harness.
+    for legacy in [
+        "code", "Standard", "standard", "balanced", "minimal", "MINIMAL",
+        "ultimate", "Ultimate", "cowork", "Cowork", "Claw", "Agentic",
+    ] {
+        assert_eq!(resolve_remote_agent_type(Some(legacy)), "Standard", "{legacy}");
+    }
     assert_eq!(
         resolve_remote_agent_type(Some("PaperWriting")),
         "PaperWriting"

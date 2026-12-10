@@ -1,15 +1,18 @@
-//! Generic JSON file store with best-effort atomic writes.
+//! Generic JSON file store with synced, same-directory atomic publication.
 //!
 //! This module owns reusable local JSON file IO. Product/session code should
 //! keep schema decisions outside this module and use it only for file-level
 //! read/write behavior.
+
+#[cfg(windows)]
+mod windows_security;
 
 use fs2::FileExt;
 use log::{debug, warn};
 use serde::{de::DeserializeOwned, Serialize};
 use std::collections::HashMap;
 use std::fs::OpenOptions;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -21,9 +24,64 @@ const JSON_WRITE_RETRY_BASE_DELAY_MS: u64 = 30;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AtomicWritePolicy {
-    BestEffortReplace,
-    StrictReplace,
+    Replace,
     CreateNew,
+}
+
+/// Owns only an exclusively created staging file, never the destination.
+struct StagedJsonFile {
+    path: PathBuf,
+    published: bool,
+}
+
+impl Drop for StagedJsonFile {
+    fn drop(&mut self) {
+        if !self.published {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+impl StagedJsonFile {
+    fn create_synced(
+        previous: Option<&Path>,
+        path: PathBuf,
+        write: impl FnOnce(&mut std::fs::File) -> io::Result<()>,
+        sync: fn(&std::fs::File) -> io::Result<()>,
+    ) -> io::Result<Self> {
+        let mut options = OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(windows)]
+        if previous.is_some() {
+            windows_security::configure_stage(&mut options);
+        }
+        #[cfg(unix)]
+        if let Some(target) = previous {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            match std::fs::metadata(target) {
+                Ok(metadata) => {
+                    options.mode(metadata.permissions().mode() & 0o777);
+                }
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        let mut file = options.open(&path)?;
+        let staged = Self {
+            path,
+            published: false,
+        };
+        let result = (|| {
+            #[cfg(windows)]
+            if let Some(target) = previous {
+                windows_security::preserve_target_dacl(target, &file)?;
+            }
+            write(&mut file)?;
+            sync(&file)
+        })();
+        drop(file);
+        result.map(|()| staged)
+    }
 }
 
 static JSON_FILE_WRITE_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = OnceLock::new();
@@ -252,8 +310,7 @@ impl JsonFileStore {
         path: &Path,
         value: &T,
     ) -> Result<(), JsonFileStoreError> {
-        self.write_atomic_with_policy(path, value, AtomicWritePolicy::BestEffortReplace)
-            .await
+        self.write_atomic_strict(path, value).await
     }
 
     /// Writes JSON using a same-volume atomic replacement and never deletes or
@@ -263,22 +320,13 @@ impl JsonFileStore {
         path: &Path,
         value: &T,
     ) -> Result<(), JsonFileStoreError> {
-        self.write_atomic_with_policy(path, value, AtomicWritePolicy::StrictReplace)
+        self.write_bytes_atomic_strict(path, Self::serialize(value)?)
             .await
     }
 
-    async fn write_atomic_with_policy<T: Serialize>(
-        &self,
-        path: &Path,
-        value: &T,
-        policy: AtomicWritePolicy,
-    ) -> Result<(), JsonFileStoreError> {
-        // Compact serialization: pretty output is 30-50% larger and hot files
-        // (turn context snapshots) are rewritten on every message append.
-        let json =
-            serde_json::to_vec(value).map_err(|source| JsonFileStoreError::Serialize { source })?;
-        self.write_bytes_atomic_with_policy(path, json, policy)
-            .await
+    fn serialize<T: Serialize>(value: &T) -> Result<Vec<u8>, JsonFileStoreError> {
+        // Compact serialization: pretty output is 30-50% larger on hot paths.
+        serde_json::to_vec(value).map_err(|source| JsonFileStoreError::Serialize { source })
     }
 
     /// Atomically replace a plain UTF-8 text file using the same locking and
@@ -290,12 +338,7 @@ impl JsonFileStore {
         path: &Path,
         text: &str,
     ) -> Result<(), JsonFileStoreError> {
-        self.write_bytes_atomic_with_policy(
-            path,
-            text.as_bytes().to_vec(),
-            AtomicWritePolicy::BestEffortReplace,
-        )
-        .await
+        self.write_text_atomic_strict(path, text).await
     }
 
     /// Atomically replace a UTF-8 text file without falling back to a direct
@@ -305,12 +348,8 @@ impl JsonFileStore {
         path: &Path,
         text: &str,
     ) -> Result<(), JsonFileStoreError> {
-        self.write_bytes_atomic_with_policy(
-            path,
-            text.as_bytes().to_vec(),
-            AtomicWritePolicy::StrictReplace,
-        )
-        .await
+        self.write_bytes_atomic_strict(path, text.as_bytes().to_vec())
+            .await
     }
 
     /// Publish binary runtime artifacts with the same strict atomic replacement
@@ -320,8 +359,10 @@ impl JsonFileStore {
         path: &Path,
         bytes: Vec<u8>,
     ) -> Result<(), JsonFileStoreError> {
-        self.write_bytes_atomic_with_policy(path, bytes, AtomicWritePolicy::StrictReplace)
-            .await
+        self.write_file_atomic(path, AtomicWritePolicy::Replace, move |file| {
+            file.write_all(&bytes)
+        })
+        .await
     }
 
     /// Copy an existing file to a strictly atomically published destination
@@ -331,6 +372,21 @@ impl JsonFileStore {
         source: &Path,
         path: &Path,
     ) -> Result<(), JsonFileStoreError> {
+        let source = source.to_owned();
+        self.write_file_atomic(path, AtomicWritePolicy::Replace, move |output| {
+            let mut input = std::fs::File::open(source)?;
+            io::copy(&mut input, output)?;
+            output.set_permissions(input.metadata()?.permissions())
+        })
+        .await
+    }
+
+    async fn write_file_atomic(
+        &self,
+        path: &Path,
+        policy: AtomicWritePolicy,
+        write: impl FnOnce(&mut std::fs::File) -> io::Result<()> + Send + 'static,
+    ) -> Result<(), JsonFileStoreError> {
         let parent = path
             .parent()
             .ok_or_else(|| JsonFileStoreError::NoParentDirectory {
@@ -341,13 +397,48 @@ impl JsonFileStore {
             .map_err(|source| JsonFileStoreError::CreateParent { source })?;
         let lock = Self::get_file_write_lock(path).await;
         let _lock_guard = lock.lock().await;
-        let tmp_path = Self::build_temp_json_path(path, 0)?;
-        fs::copy(source, &tmp_path)
-            .await
-            .map_err(|source| JsonFileStoreError::WriteTemp { source })?;
-        Self::replace_file_from_temp_strict(path, &tmp_path)
-            .await
-            .map_err(|source| JsonFileStoreError::Replace { source })
+        let tmp_path = Self::build_temp_json_path(path)?;
+        // Sync this handle before publishing. A short write, sync failure or
+        // cancelled staging task cannot touch the previously committed bytes.
+        let previous = (policy == AtomicWritePolicy::Replace).then(|| path.to_owned());
+        let mut staged = tokio::task::spawn_blocking(move || {
+            StagedJsonFile::create_synced(
+                previous.as_deref(),
+                tmp_path,
+                write,
+                std::fs::File::sync_all,
+            )
+        })
+        .await
+        .map_err(io::Error::other)
+        .and_then(|result| result)
+        .map_err(|source| JsonFileStoreError::WriteTemp { source })?;
+        let mut attempt = 0;
+        loop {
+            let result = match policy {
+                AtomicWritePolicy::Replace => {
+                    Self::replace_file_from_temp_strict(path, &staged.path).await
+                }
+                AtomicWritePolicy::CreateNew => {
+                    Self::publish_file_from_temp_new(path, &staged.path).await
+                }
+            };
+            match result {
+                Ok(()) => {
+                    staged.published = true;
+                    return Ok(());
+                }
+                Err(error)
+                    if policy == AtomicWritePolicy::Replace
+                        && attempt < JSON_WRITE_MAX_RETRIES
+                        && Self::is_retryable_write_error(&error) =>
+                {
+                    tokio::time::sleep(Self::retry_delay(attempt)).await;
+                    attempt += 1;
+                }
+                Err(source) => return Err(JsonFileStoreError::Replace { source }),
+            }
+        }
     }
 
     /// Atomically publish a new UTF-8 text file, failing without changing the
@@ -357,98 +448,11 @@ impl JsonFileStore {
         path: &Path,
         text: &str,
     ) -> Result<(), JsonFileStoreError> {
-        self.write_bytes_atomic_with_policy(
-            path,
-            text.as_bytes().to_vec(),
-            AtomicWritePolicy::CreateNew,
-        )
-        .await
-    }
-
-    async fn write_bytes_atomic_with_policy(
-        &self,
-        path: &Path,
-        bytes: Vec<u8>,
-        policy: AtomicWritePolicy,
-    ) -> Result<(), JsonFileStoreError> {
-        let parent = path
-            .parent()
-            .ok_or_else(|| JsonFileStoreError::NoParentDirectory {
-                path: path.to_path_buf(),
-            })?;
-
-        fs::create_dir_all(parent)
-            .await
-            .map_err(|source| JsonFileStoreError::CreateParent { source })?;
-
-        let lock = Self::get_file_write_lock(path).await;
-        let _lock_guard = lock.lock().await;
-
-        let mut last_replace_error: Option<std::io::Error> = None;
-
-        for attempt in 0..=JSON_WRITE_MAX_RETRIES {
-            let tmp_path = Self::build_temp_json_path(path, attempt)?;
-            if let Err(source) = fs::write(&tmp_path, &bytes).await {
-                return Err(JsonFileStoreError::WriteTemp { source });
-            }
-
-            let replacement = match policy {
-                AtomicWritePolicy::BestEffortReplace => {
-                    Self::replace_file_from_temp(path, &tmp_path).await
-                }
-                AtomicWritePolicy::StrictReplace => {
-                    Self::replace_file_from_temp_strict(path, &tmp_path).await
-                }
-                AtomicWritePolicy::CreateNew => {
-                    Self::publish_file_from_temp_new(path, &tmp_path).await
-                }
-            };
-            match replacement {
-                Ok(()) => return Ok(()),
-                Err(error) => {
-                    let should_retry = policy != AtomicWritePolicy::CreateNew
-                        && Self::is_retryable_write_error(&error)
-                        && attempt < JSON_WRITE_MAX_RETRIES;
-                    last_replace_error = Some(error);
-                    let _ = fs::remove_file(&tmp_path).await;
-
-                    if should_retry {
-                        tokio::time::sleep(Self::retry_delay(attempt)).await;
-                        continue;
-                    }
-
-                    break;
-                }
-            }
-        }
-
-        if let Some(error) = last_replace_error {
-            // On Windows, external scanners/file indexers may temporarily hold a
-            // non-shareable handle, making delete/rename fail with
-            // PermissionDenied. Fallback to direct write to avoid losing session
-            // persistence while keeping best-effort atomic behavior.
-            if policy == AtomicWritePolicy::BestEffortReplace
-                && error.kind() == ErrorKind::PermissionDenied
-            {
-                warn!(
-                    "Atomic JSON replace permission denied for {}, fallback to direct overwrite",
-                    path.display()
-                );
-                fs::write(path, &bytes).await.map_err(|source| {
-                    JsonFileStoreError::FallbackOverwrite {
-                        path: path.to_path_buf(),
-                        source,
-                    }
-                })?;
-                return Ok(());
-            }
-
-            return Err(JsonFileStoreError::Replace { source: error });
-        }
-
-        Err(JsonFileStoreError::ReplaceUnknown {
-            path: path.to_path_buf(),
+        let bytes = text.as_bytes().to_owned();
+        self.write_file_atomic(path, AtomicWritePolicy::CreateNew, move |file| {
+            file.write_all(&bytes)
         })
+        .await
     }
 
     async fn get_file_write_lock(path: &Path) -> Arc<Mutex<()>> {
@@ -507,45 +511,22 @@ impl JsonFileStore {
         .map_err(|source| JsonFileStoreError::CrossProcessLockTask { source })?
     }
 
-    fn build_temp_json_path(path: &Path, attempt: usize) -> Result<PathBuf, JsonFileStoreError> {
+    fn build_temp_json_path(path: &Path) -> Result<PathBuf, JsonFileStoreError> {
         let parent = path
             .parent()
             .ok_or_else(|| JsonFileStoreError::NoParentDirectory {
                 path: path.to_path_buf(),
             })?;
 
-        let file_name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().to_string())
-            .unwrap_or_else(|| "data.json".to_string());
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let temp_name = format!(
-            ".{}.{}.{}.{}.tmp",
-            file_name,
-            std::process::id(),
-            nonce,
-            attempt
-        );
+        let temp_name = format!(".flint-json-{}-{nonce}-{seq}.tmp", std::process::id());
         Ok(parent.join(temp_name))
-    }
-
-    async fn replace_file_from_temp(target_path: &Path, tmp_path: &Path) -> std::io::Result<()> {
-        if let Ok(()) = fs::rename(tmp_path, target_path).await {
-            return Ok(());
-        }
-
-        if target_path.exists() {
-            match fs::remove_file(target_path).await {
-                Ok(()) => {}
-                Err(error) if error.kind() == ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
-            }
-        }
-
-        fs::rename(tmp_path, target_path).await
     }
 
     async fn publish_file_from_temp_new(
@@ -573,30 +554,21 @@ impl JsonFileStore {
     ) -> std::io::Result<()> {
         use windows::core::PCWSTR;
         use windows::Win32::Storage::FileSystem::{
-            MoveFileExW, ReplaceFileW, MOVEFILE_WRITE_THROUGH, REPLACEFILE_WRITE_THROUGH,
+            MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
         };
 
         let temp = Self::windows_extended_path(tmp_path)?;
         let target = Self::windows_extended_path(target_path)?;
-        let result = unsafe {
-            if target_path.exists() {
-                ReplaceFileW(
-                    PCWSTR(target.as_ptr()),
-                    PCWSTR(temp.as_ptr()),
-                    PCWSTR::null(),
-                    REPLACEFILE_WRITE_THROUGH,
-                    None,
-                    None,
-                )
-            } else {
-                MoveFileExW(
-                    PCWSTR(temp.as_ptr()),
-                    PCWSTR(target.as_ptr()),
-                    MOVEFILE_WRITE_THROUGH,
-                )
-            }
-        };
-        result.map_err(|error| std::io::Error::other(error.to_string()))
+        // One same-volume rename for both create and replace; no delete window.
+        unsafe {
+            MoveFileExW(
+                PCWSTR(temp.as_ptr()),
+                PCWSTR(target.as_ptr()),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        }
+        // MoveFileExW returns HRESULT_FROM_WIN32(GetLastError()) via windows-rs.
+        .map_err(|error| io::Error::from_raw_os_error(error.code().0 & 0xffff))
     }
 
     #[cfg(windows)]
@@ -636,6 +608,10 @@ impl JsonFileStore {
     }
 
     fn is_retryable_write_error(error: &std::io::Error) -> bool {
+        #[cfg(windows)]
+        if matches!(error.raw_os_error(), Some(32 | 33)) {
+            return true; // ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION
+        }
         matches!(
             error.kind(),
             ErrorKind::PermissionDenied
@@ -656,6 +632,116 @@ impl JsonFileStore {
 #[cfg(test)]
 mod tests {
     use super::JsonFileStore;
+
+    #[tokio::test]
+    async fn strict_staging_failure_never_publishes_partial_output() {
+        use std::io::{self, Write};
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("turn.json");
+        let old = br#"{"committed":true}"#;
+        std::fs::write(&target, old).unwrap();
+
+        let result = JsonFileStore
+            .write_file_atomic(&target, super::AtomicWritePolicy::Replace, |file| {
+                file.write_all(b"partial")?;
+                Err(io::Error::other("injected staging failure"))
+            })
+            .await;
+
+        assert!(matches!(
+            result,
+            Err(super::JsonFileStoreError::WriteTemp { .. })
+        ));
+        assert_eq!(std::fs::read(&target).unwrap(), old);
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn default_session_writers_never_overwrite_through_a_deny_delete_handle() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("turn.json");
+        std::fs::write(&path, b"42").unwrap();
+        let _reader = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(&path)
+            .unwrap();
+        JsonFileStore
+            .write_atomic(&path, &7)
+            .await
+            .expect_err("cannot replace");
+        assert_eq!(std::fs::read(&path).unwrap(), b"42");
+        JsonFileStore
+            .write_text_atomic(&path, "8")
+            .await
+            .expect_err("cannot replace");
+        assert_eq!(std::fs::read(&path).unwrap(), b"42");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn default_session_writers_keep_private_mode_on_replacement() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("turn.json");
+        std::fs::write(&path, b"42").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
+        JsonFileStore.write_atomic(&path, &7).await.unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"7");
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o400
+        );
+        JsonFileStore.write_text_atomic(&path, "8").await.unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"8");
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o400
+        );
+    }
+
+    #[test]
+    fn failed_final_sync_discards_even_a_fully_written_stage() {
+        use std::io::{self, Write};
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join("stage");
+        let result = super::StagedJsonFile::create_synced(
+            Some(&dir.path().join("authority.json")),
+            tmp.clone(),
+            |file| file.write_all(b"complete"),
+            |file| {
+                assert_eq!(file.metadata()?.len(), 8);
+                Err(io::Error::other("injected sync_all failure"))
+            },
+        );
+        assert!(result.is_err());
+        assert!(!tmp.exists());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn strict_json_retries_transient_sharing_conflict() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("turn.json");
+        std::fs::write(&target, b"0").unwrap();
+        // Permit direct writes but not atomic replacement.
+        let reader = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(&target)
+            .unwrap();
+        let (write, ()) = tokio::join!(JsonFileStore.write_atomic_strict(&target, &1), async {
+            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+            assert_eq!(std::fs::read(&target).unwrap(), b"0");
+            drop(reader);
+        });
+        write.unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"1");
+    }
 
     #[tokio::test]
     async fn strict_replace_failure_preserves_the_existing_target() {

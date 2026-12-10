@@ -8,7 +8,6 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBe
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 const SEARCH_INDEX_FILE_NAME: &str = "product-search-v1.sqlite";
 const SEARCH_INDEX_SCHEMA_VERSION: i64 = 1;
@@ -215,39 +214,37 @@ fn open_connection(path: &Path) -> SessionSearchIndexResult<Connection> {
     })?;
     fs::create_dir_all(parent).map_err(backend_error)?;
     let mut connection = Connection::open(path).map_err(backend_error)?;
-    connection
-        .busy_timeout(Duration::from_secs(5))
-        .map_err(backend_error)?;
-    connection
-        .execute_batch(
-            r#"
-            PRAGMA journal_mode = WAL;
-            PRAGMA foreign_keys = ON;
-            PRAGMA synchronous = NORMAL;
-            "#,
-        )
-        .map_err(backend_error)?;
+    crate::sqlite_open::configure_wal(&connection).map_err(backend_error)?;
     initialize_schema(&mut connection)?;
     Ok(connection)
 }
 
+fn schema_version(connection: &Connection) -> SessionSearchIndexResult<i64> {
+    connection
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(backend_error)
+}
+
 fn initialize_schema(connection: &mut Connection) -> SessionSearchIndexResult<()> {
-    let schema_version = connection
-        .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
-        .map_err(backend_error)?;
-    if schema_version == SEARCH_INDEX_SCHEMA_VERSION {
+    if schema_version(connection)? == SEARCH_INDEX_SCHEMA_VERSION {
         return Ok(());
-    }
-    if schema_version != 0 {
-        return Err(SessionSearchIndexError::UnsupportedSchema {
-            found: schema_version,
-            expected: SEARCH_INDEX_SCHEMA_VERSION,
-        });
     }
 
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(backend_error)?;
+    // The initial read is only a fast path: another opener may have completed
+    // the migration while this connection was waiting for the writer lock.
+    match schema_version(&transaction)? {
+        SEARCH_INDEX_SCHEMA_VERSION => return Ok(()),
+        0 => {}
+        found => {
+            return Err(SessionSearchIndexError::UnsupportedSchema {
+                found,
+                expected: SEARCH_INDEX_SCHEMA_VERSION,
+            })
+        }
+    }
     transaction
         .execute_batch(
             r#"
@@ -900,6 +897,31 @@ fn backend_error(error: impl std::fmt::Display) -> SessionSearchIndexError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_cold_opens_share_one_completed_schema() {
+        use std::sync::Barrier;
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(SEARCH_INDEX_FILE_NAME);
+        let start = Barrier::new(8);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    start.wait();
+                    let connection = open_connection(&path).unwrap();
+                    assert_eq!(
+                        schema_version(&connection).unwrap(),
+                        SEARCH_INDEX_SCHEMA_VERSION
+                    );
+                    let count: i64 = connection
+                        .query_row("SELECT count(*) FROM turn_fts", [], |r| r.get(0))
+                        .unwrap();
+                    assert_eq!(count, 0);
+                });
+            }
+        });
+    }
 
     fn session(
         id: &str,

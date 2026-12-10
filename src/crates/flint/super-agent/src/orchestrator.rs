@@ -19,7 +19,8 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::memory_bridge::ChiefMemoryBridge;
-use crate::store::{require_non_empty, SuperAgentStore};
+use crate::store::write_scope::Repository;
+use crate::store::{require_non_empty, ActivityReceipt, StallSnapshot, SuperAgentStore};
 use crate::types::{
     build_chief_orchestration_prompt, builtin_subagent_templates, item_claim_key,
     normalize_reasoning_effort, normalize_service_tier, now_rfc3339, resolve_effective_fast_mode,
@@ -551,6 +552,17 @@ impl SuperAgentCoordinator {
         self.store.begin_worker(worker_id, &EXECUTION_EPOCH)
     }
 
+    /// Persist the time of observed turn activity, never the time of an idle poll.
+    /// A throttled, no-longer-running, or foreign-epoch run returns no receipt.
+    pub fn record_worker_activity(
+        &self,
+        worker_id: &str,
+        observed_at: DateTime<Utc>,
+    ) -> Result<Option<ActivityReceipt>> {
+        self.store
+            .record_worker_activity(worker_id, &EXECUTION_EPOCH, observed_at)
+    }
+
     pub fn runtime_finished(&self, worker_id: &str) -> Result<()> {
         self.store
             .mark_runtime_finished(worker_id, &EXECUTION_EPOCH)?;
@@ -647,45 +659,34 @@ impl SuperAgentCoordinator {
     }
 
     pub async fn overview(&self) -> Result<SuperAgentOverview> {
+        self.overview_for(None).await
+    }
+
+    pub async fn overview_for(&self, mission_id: Option<String>) -> Result<SuperAgentOverview> {
         let store = self.store.clone();
         let (
             chief_config,
             pool_stats,
             profiles,
-            missions,
-            workers,
-            delegations,
+            runs,
             workflow_drafts,
-            pending_approvals,
-            active_alerts,
-            active_threads,
             recent_timeline,
         ) = tokio::task::spawn_blocking(move || -> Result<_> {
             let chief_config = store.get_chief_config()?;
             let pool_stats = store.global_pool_stats()?;
             let profiles = store.list_assistant_profiles()?;
-            // The ledger has no archive state: retain terminal runs for diagnosis.
-            let missions = store.list_missions(true)?;
-            let workers = store.list_workers(true)?;
-            let delegations = store.list_delegations()?;
+            let runs = store.overview_runs(mission_id.as_deref())?;
             let workflow_drafts = store.list_workflow_drafts(Some(WorkflowDraftStatus::Draft))?;
-            let mut pending_approvals = store.list_approvals(Some(ApprovalStatus::Pending))?;
-            pending_approvals.extend(store.list_approvals(Some(ApprovalStatus::Applying))?);
-            pending_approvals.extend(store.list_approvals(Some(ApprovalStatus::NeedsReview))?);
-            let active_alerts = store.list_alerts(Some(ProactiveAlertStatus::Active))?;
-            let active_threads = store.list_active_threads(false)?;
-            let recent_timeline = store.list_timeline(false, 40)?;
+            let mut recent_timeline = store.list_timeline(false, 20)?;
+            for entry in &mut recent_timeline {
+                crate::store::preview(&mut entry.summary, 256);
+            }
             Ok((
                 chief_config,
                 pool_stats,
                 profiles,
-                missions,
-                workers,
-                delegations,
+                runs,
                 workflow_drafts,
-                pending_approvals,
-                active_alerts,
-                active_threads,
                 recent_timeline,
             ))
         })
@@ -698,13 +699,14 @@ impl SuperAgentCoordinator {
             templates: builtin_subagent_templates(),
             pool_stats,
             profiles,
-            missions,
-            workers,
-            delegations,
+            missions: runs.missions,
+            workers: runs.workers,
+            delegations: runs.delegations,
+            history_totals: Some(runs.totals),
             workflow_drafts,
-            pending_approvals,
-            active_alerts,
-            active_threads,
+            pending_approvals: runs.pending_approvals,
+            active_alerts: runs.active_alerts,
+            active_threads: runs.active_threads,
             recent_timeline,
             vector_config,
         })
@@ -745,7 +747,8 @@ impl SuperAgentCoordinator {
 
         let selected_tpls = resolve_templates(&templates, kind, &req.template_ids);
         if caller != AgentTier::Chief && selected_tpls.iter().any(|tpl| tpl.uses_worktree) {
-            require_git_workspace(req.workspace_path.as_deref())?;
+            require_git_workspace(req.workspace_path.as_deref())?
+                .paths(&req.allowed_paths, &req.forbidden_paths)?;
         }
 
         let now = now_rfc3339();
@@ -1001,9 +1004,6 @@ impl SuperAgentCoordinator {
             .cloned()
             .ok_or_else(|| anyhow!("Unknown subagent template: {}", req.template_id))?;
 
-        if tpl.uses_worktree {
-            require_git_workspace(mission.workspace_path.as_deref())?;
-        }
         let is_verify_layer = tpl.id == "verifier" || tpl.id == "researcher";
         let layer = u32::from(is_verify_layer);
         let now = now_rfc3339();
@@ -1026,6 +1026,10 @@ impl SuperAgentCoordinator {
                     ..Default::default()
                 }),
         };
+        if tpl.uses_worktree {
+            require_git_workspace(mission.workspace_path.as_deref())?
+                .scope(&inherited)?;
+        }
         if inherited.readonly && !tpl.readonly && mission.delegated_by_chief {
             bail!("Cannot add a write worker to a read-only delegation");
         }
@@ -1111,28 +1115,44 @@ impl SuperAgentCoordinator {
         Ok(())
     }
 
+    // Only owned data crosses a synchronous ledger phase. No SQLite connection
+    // or blocking thread is held across host merge or async memory calls.
+    async fn ledger_phase<T: Send + 'static>(
+        &self,
+        job: impl FnOnce(&Self) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let coordinator = self.clone();
+        crate::store::run_blocking(move || job(&coordinator)).await
+    }
+
     pub async fn record_worker_handoff(
         &self,
         mut handoff: WorkerHandoff,
         assistant_workspace: Option<&Path>,
     ) -> Result<ApprovalItem> {
-        let mut worker = self
-            .store
-            .get_worker(&handoff.worker_id)?
-            .ok_or_else(|| anyhow!("Worker not found: {}", handoff.worker_id))?;
-        if !worker.status.is_active_execution() {
-            bail!(
-                "Worker {} cannot deliver a handoff in state {}",
-                worker.id,
-                worker.status.as_str()
-            );
-        }
-        let mission = self
-            .store
-            .get_mission(&worker.mission_id)?
-            .ok_or_else(|| anyhow!("Mission not found: {}", worker.mission_id))?;
+        let worker_id = handoff.worker_id.clone();
+        let (mut worker, mission) = self
+            .ledger_phase(move |coord| {
+                let worker = coord
+                    .store
+                    .get_worker(&worker_id)?
+                    .ok_or_else(|| anyhow!("Worker not found: {worker_id}"))?;
+                if !worker.status.is_active_execution() {
+                    bail!(
+                        "Worker {} cannot deliver a handoff in state {}",
+                        worker.id,
+                        worker.status.as_str()
+                    );
+                }
+                let mission = coord
+                    .store
+                    .get_mission(&worker.mission_id)?
+                    .ok_or_else(|| anyhow!("Mission not found: {}", worker.mission_id))?;
+                Ok((worker, mission))
+            })
+            .await?;
 
-        handoff.mission_id = mission.id.clone();
+        handoff.mission_id = mission.id;
         handoff.lead_assistant_id = worker.lead_assistant_id.clone();
         if handoff.engine.trim().is_empty() {
             handoff.engine = worker.engine.clone();
@@ -1154,9 +1174,7 @@ impl SuperAgentCoordinator {
         }
         handoff.outcome = Some(outcome);
 
-        let now = now_rfc3339();
-        worker.handoff = Some(handoff.clone());
-        worker.updated_at = now.clone();
+        worker.updated_at = now_rfc3339();
 
         let mut merge_review = None;
         let mut review_error = None;
@@ -1165,7 +1183,7 @@ impl SuperAgentCoordinator {
                 .merger
                 .capture_review(&merge_request(
                     &worker,
-                    mission.workspace_path.clone(),
+                    mission.workspace_path,
                     String::new(),
                     None,
                 ))
@@ -1177,6 +1195,48 @@ impl SuperAgentCoordinator {
                 }
             }
         }
+        let (approval, handoff) = self
+            .ledger_phase(move |coord| {
+                let approval =
+                    coord.settle_handoff(worker, &handoff, outcome, merge_review, review_error)?;
+                Ok((approval, handoff))
+            })
+            .await?;
+        if let Some(ws) = assistant_workspace {
+            if let Err(error) = self.memory.persist_handoff_to_assistant(ws, &handoff).await {
+                log::warn!(
+                    "super_agent: failed to write L0 handoff {} to L1 memory: {error}",
+                    handoff.worker_id
+                );
+            }
+        }
+
+        if let Some(suggestion) = handoff
+            .suggest_cross_assistant
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+        {
+            let item_id = approval.item_id.clone();
+            self.ledger_phase(move |coord| {
+                coord.record_handoff_suggestion(&handoff, item_id, &suggestion)
+            })
+            .await?;
+        }
+        Ok(approval)
+    }
+
+    fn settle_handoff(
+        &self,
+        mut worker: WorkerRunRecord,
+        handoff: &WorkerHandoff,
+        outcome: HandoffOutcome,
+        merge_review: Option<MergeReview>,
+        review_error: Option<String>,
+    ) -> Result<ApprovalItem> {
+        let now = worker.updated_at.clone();
+        worker.handoff = Some(handoff.clone());
         let approval = match outcome {
             HandoffOutcome::Succeeded => {
                 worker.status = WorkerRunStatus::ReadyForApproval;
@@ -1189,7 +1249,7 @@ impl SuperAgentCoordinator {
                 ApprovalItem {
                     id: format!("apr_{}", Uuid::new_v4().simple()),
                     item_id: worker.item_id.clone(),
-                    mission_id: mission.id.clone(),
+                    mission_id: handoff.mission_id.clone(),
                     worker_id: Some(worker.id.clone()),
                     lead_assistant_id: worker.lead_assistant_id.clone(),
                     kind,
@@ -1222,7 +1282,7 @@ impl SuperAgentCoordinator {
                 ApprovalItem {
                     id: format!("apr_{}", Uuid::new_v4().simple()),
                     item_id: worker.item_id.clone(),
-                    mission_id: mission.id.clone(),
+                    mission_id: handoff.mission_id.clone(),
                     worker_id: Some(worker.id.clone()),
                     lead_assistant_id: worker.lead_assistant_id.clone(),
                     kind: ApprovalKind::Escalation,
@@ -1256,12 +1316,12 @@ impl SuperAgentCoordinator {
             bail!("Worker {} already settled its handoff", worker.id);
         }
         if outcome != HandoffOutcome::Succeeded {
-            if let Ok(Some(updated_mission)) = self.store.get_mission(&mission.id) {
+            if let Ok(Some(updated_mission)) = self.store.get_mission(&handoff.mission_id) {
                 if matches!(
                     updated_mission.status,
                     MissionStatus::Failed | MissionStatus::Cancelled
                 ) {
-                    self.cascade_blocked_downstream(&mission.id, &handoff.summary);
+                    self.cascade_blocked_downstream(&handoff.mission_id, &handoff.summary);
                 }
             }
         }
@@ -1273,7 +1333,7 @@ impl SuperAgentCoordinator {
             );
         }
         if outcome != HandoffOutcome::Succeeded {
-            if let Err(error) = self.memory.apply_handoff_to_profile(&handoff) {
+            if let Err(error) = self.memory.apply_handoff_to_profile(handoff) {
                 log::warn!(
                     "super_agent: failed to update profile for worker {}: {error}",
                     worker.id
@@ -1288,52 +1348,43 @@ impl SuperAgentCoordinator {
                 worker.item_id.clone(),
             );
         }
-        if let Some(ws) = assistant_workspace {
-            if let Err(error) = self.memory.persist_handoff_to_assistant(ws, &handoff).await {
-                log::warn!(
-                    "super_agent: failed to write L0 handoff {} to L1 memory: {error}",
-                    worker.id
-                );
-            }
-        }
-
-        // If an L1 assistant emitted a cross-assistant follow-up hint, surface it as a
-        // Chief proactive alert (never allow L1 -> L1 direct delegation).
-        if let Some(suggestion) = handoff
-            .suggest_cross_assistant
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let cfg = self.store.get_chief_config()?;
-            let now_dt = Utc::now();
-            let alert = ProactiveAlert {
-                id: format!("alt_{}", Uuid::new_v4().simple()),
-                kind: ProactiveAlertKind::CrossDomainSuggestion,
-                dedup_key: format!("suggest:{}:{}", worker.id, suggestion),
-                severity: "info".to_string(),
-                title: format!(
-                    "Cross-assistant follow-up suggested by {}",
-                    worker.lead_assistant_id
-                ),
-                summary: suggestion.to_string(),
-                related_assistant_ids: vec![worker.lead_assistant_id.clone()],
-                related_item_ids: worker.item_id.clone().into_iter().collect(),
-                requires_user_approval: true,
-                draft_action: Some(json!({
-                    "action": "delegate_followup",
-                    "fromAssistantId": worker.lead_assistant_id,
-                    "suggestion": suggestion,
-                })),
-                status: ProactiveAlertStatus::Active,
-                created_at: now_dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-                cooldown_until: (now_dt + Duration::seconds(cfg.patrol_cooldown_secs))
-                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-            };
-            let _ = self.store.upsert_proactive_alert(&alert)?;
-        }
-
         Ok(approval)
+    }
+
+    // Surface the follow-up as a Chief alert, never a direct L1 -> L1 delegation.
+    fn record_handoff_suggestion(
+        &self,
+        handoff: &WorkerHandoff,
+        item_id: Option<String>,
+        suggestion: &str,
+    ) -> Result<()> {
+        let cfg = self.store.get_chief_config()?;
+        let now_dt = Utc::now();
+        let alert = ProactiveAlert {
+            id: format!("alt_{}", Uuid::new_v4().simple()),
+            kind: ProactiveAlertKind::CrossDomainSuggestion,
+            dedup_key: format!("suggest:{}:{}", handoff.worker_id, suggestion),
+            severity: "info".to_string(),
+            title: format!(
+                "Cross-assistant follow-up suggested by {}",
+                handoff.lead_assistant_id
+            ),
+            summary: suggestion.to_string(),
+            related_assistant_ids: vec![handoff.lead_assistant_id.clone()],
+            related_item_ids: item_id.into_iter().collect(),
+            requires_user_approval: true,
+            draft_action: Some(json!({
+                "action": "delegate_followup",
+                "fromAssistantId": handoff.lead_assistant_id,
+                "suggestion": suggestion,
+            })),
+            status: ProactiveAlertStatus::Active,
+            created_at: now_dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            cooldown_until: (now_dt + Duration::seconds(cfg.patrol_cooldown_secs))
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        };
+        self.store.upsert_proactive_alert(&alert)?;
+        Ok(())
     }
 
     // -----------------------------------------------------------------------
@@ -1351,47 +1402,63 @@ impl SuperAgentCoordinator {
         note: Option<&str>,
     ) -> Result<BatchApprovalResult> {
         let mut batch = BatchApprovalResult::default();
-        let cfg = self.store.get_chief_config()?;
+        let cfg = self
+            .ledger_phase(|coord| coord.store.get_chief_config())
+            .await?;
 
         for approval_id in approval_ids {
-            let Some(mut approval) = self.store.get_approval(approval_id)? else {
-                batch.failed_count += 1;
-                batch.results.push(ApprovalResolutionItem {
-                    approval_id: approval_id.clone(),
-                    status: ApprovalStatus::Pending,
-                    message: format!("Approval not found: {approval_id}"),
-                    conflicting_files: Vec::new(),
-                    rebase_worker_id: None,
-                });
-                continue;
-            };
+            let id = approval_id.clone();
+            let claim = self
+                .ledger_phase(move |coord| {
+                    let Some(approval) = coord.store.get_approval(&id)? else {
+                        return Ok(Err(ApprovalResolutionItem {
+                            message: format!("Approval not found: {id}"),
+                            approval_id: id,
+                            status: ApprovalStatus::Pending,
+                            conflicting_files: Vec::new(),
+                            rebase_worker_id: None,
+                        }));
+                    };
 
-            let worker = match approval.worker_id.as_deref() {
-                Some(id) => self.store.get_worker(id)?,
-                None => None,
+                    let worker = match approval.worker_id.as_deref() {
+                        Some(id) => coord.store.get_worker(id)?,
+                        None => None,
+                    };
+                    let request = if let Some(w) = worker.as_ref().filter(|w| w.uses_worktree) {
+                        Some(merge_request(
+                            w,
+                            coord.store
+                                .get_mission(&w.mission_id)?
+                                .and_then(|m| m.workspace_path),
+                            approval.id.clone(),
+                            approval.merge_review.clone(),
+                        ))
+                    } else {
+                        None
+                    };
+                    if !coord.store.claim_approval(&id, &EXECUTION_EPOCH)? {
+                        return Ok(Err(ApprovalResolutionItem {
+                            status: coord
+                                .store
+                                .get_approval(&id)?
+                                .map_or(approval.status, |a| a.status),
+                            approval_id: approval.id,
+                            message: "Approval is not available: already claimed, resolved, or the worker has not exited".into(),
+                            conflicting_files: Vec::new(),
+                            rebase_worker_id: None,
+                        }));
+                    }
+                    Ok(Ok((approval, worker, request)))
+                })
+                .await?;
+            let (mut approval, worker, request) = match claim {
+                Ok(claimed) => claimed,
+                Err(unavailable) => {
+                    batch.failed_count += 1;
+                    batch.results.push(unavailable);
+                    continue;
+                }
             };
-            let request = if let Some(w) = worker.as_ref().filter(|w| w.uses_worktree) {
-                Some(merge_request(
-                    w,
-                    self.store
-                        .get_mission(&w.mission_id)?
-                        .and_then(|m| m.workspace_path),
-                    approval.id.clone(),
-                    approval.merge_review.clone(),
-                ))
-            } else {
-                None
-            };
-            if !self.store.claim_approval(approval_id, &EXECUTION_EPOCH)? {
-                batch.failed_count += 1;
-                batch.results.push(ApprovalResolutionItem {
-                    status: self.store.get_approval(approval_id)?.map_or(approval.status, |a| a.status),
-                    approval_id: approval.id,
-                    message: "Approval is not available: already claimed, resolved, or the worker has not exited".into(),
-                    conflicting_files: Vec::new(), rebase_worker_id: None,
-                });
-                continue;
-            }
             let mut worker_status = None;
             let mut retry = None;
             let mut escalation = None;
@@ -1454,11 +1521,16 @@ impl SuperAgentCoordinator {
                             approval.status = ApprovalStatus::Approved;
                             approval.git_result = git_result;
                             if let Some(req) = request.as_ref() {
-                                self.store.checkpoint_merge(
-                                    &approval.id,
-                                    &EXECUTION_EPOCH,
-                                    approval.git_result.as_deref(),
-                                )?;
+                                let id = approval.id.clone();
+                                let oid = approval.git_result.clone();
+                                self.ledger_phase(move |coord| {
+                                    coord.store.checkpoint_merge(
+                                        &id,
+                                        &EXECUTION_EPOCH,
+                                        oid.as_deref(),
+                                    )
+                                })
+                                .await?;
                                 approval.claim_cleanup = Some(if req.claim_key.is_some() {
                                     match self.merger.release_merged_claim(req).await {
                                         Ok(()) => "Released".into(),
@@ -1558,76 +1630,101 @@ impl SuperAgentCoordinator {
                 (ApprovalStatus::Approved, Some(note)) => format!("{note}\n{message}"),
                 _ => message.clone(),
             });
-            self.store.finish_approval(
-                &approval,
-                worker_status,
-                retry.as_ref(),
-                escalation.as_ref(),
-            )?;
-            if approval.status == ApprovalStatus::Rejected {
-                if let Ok(Some(updated_mission)) = self.store.get_mission(&approval.mission_id) {
-                    if matches!(
-                        updated_mission.status,
-                        MissionStatus::Failed | MissionStatus::Cancelled
-                    ) {
-                        self.cascade_blocked_downstream(&approval.mission_id, &message);
-                    }
-                }
-            }
-            self.schedule();
-            if let Some(w) = &worker {
-                match approval.status {
-                    ApprovalStatus::Approved => {
-                        if let Some(handoff) = &w.handoff {
-                            let _ = self.memory.apply_handoff_to_profile(handoff);
+            let note = note.map(str::to_owned);
+            let result = self
+                .ledger_phase(move |coord| {
+                    coord.store.finish_approval(
+                        &approval,
+                        worker_status,
+                        retry.as_ref(),
+                        escalation.as_ref(),
+                    )?;
+                    if approval.status == ApprovalStatus::Rejected {
+                        if let Ok(Some(updated_mission)) =
+                            coord.store.get_mission(&approval.mission_id)
+                        {
+                            if matches!(
+                                updated_mission.status,
+                                MissionStatus::Failed | MissionStatus::Cancelled
+                            ) {
+                                coord.cascade_blocked_downstream(&approval.mission_id, &message);
+                            }
                         }
-                        let _ = self.memory.record_structured_event(
-                            &w.lead_assistant_id,
-                            DigestCategory::MissionOutcome,
-                            &format!("Approved: {}", w.title),
-                            approval.decision_note.as_deref().unwrap_or(&message),
-                            vec!["approved".into(), w.engine.clone(), w.template_id.clone()],
-                            w.item_id.clone(),
+                    }
+                    coord.schedule();
+                    if let Some(w) = &worker {
+                        coord.record_approval_outcome(
+                            w,
+                            &approval,
+                            &message,
+                            note.as_deref(),
+                            &files,
                         );
                     }
-                    ApprovalStatus::Rejected => {
-                        let _ = self.memory.apply_handoff_to_profile(&WorkerHandoff {
-                            worker_id: w.id.clone(),
-                            mission_id: w.mission_id.clone(),
-                            lead_assistant_id: w.lead_assistant_id.clone(),
-                            engine: w.engine.clone(),
-                            outcome: Some(HandoffOutcome::Rejected),
-                            summary: message.clone(),
-                            diff_stats: approval.diff_stats.clone(),
-                            pitfalls: note
-                                .map(|n| vec![format!("Rejected: {n}")])
-                                .unwrap_or_default(),
-                            ..Default::default()
-                        });
-                    }
-                    ApprovalStatus::ConflictReturned => {
-                        let _ = self.memory.record_structured_event(
-                            &w.lead_assistant_id,
-                            DigestCategory::Conflict,
-                            &format!("Merge conflict returned: {}", approval.title),
-                            &format!("{message} [files: {}]", files.join(", ")),
-                            vec!["merge-conflict".into()],
-                            w.item_id.clone(),
-                        );
-                    }
-                    _ => {}
-                }
-            }
-            batch.results.push(ApprovalResolutionItem {
-                approval_id: approval.id,
-                status: approval.status,
-                message,
-                conflicting_files: files,
-                rebase_worker_id: retry.map(|w| w.id),
-            });
+                    Ok(ApprovalResolutionItem {
+                        approval_id: approval.id,
+                        status: approval.status,
+                        message,
+                        conflicting_files: files,
+                        rebase_worker_id: retry.map(|w| w.id),
+                    })
+                })
+                .await?;
+            batch.results.push(result);
         }
 
         Ok(batch)
+    }
+
+    fn record_approval_outcome(
+        &self,
+        w: &WorkerRunRecord,
+        approval: &ApprovalItem,
+        message: &str,
+        note: Option<&str>,
+        files: &[String],
+    ) {
+        match approval.status {
+            ApprovalStatus::Approved => {
+                if let Some(handoff) = &w.handoff {
+                    let _ = self.memory.apply_handoff_to_profile(handoff);
+                }
+                let _ = self.memory.record_structured_event(
+                    &w.lead_assistant_id,
+                    DigestCategory::MissionOutcome,
+                    &format!("Approved: {}", w.title),
+                    approval.decision_note.as_deref().unwrap_or(message),
+                    vec!["approved".into(), w.engine.clone(), w.template_id.clone()],
+                    w.item_id.clone(),
+                );
+            }
+            ApprovalStatus::Rejected => {
+                let _ = self.memory.apply_handoff_to_profile(&WorkerHandoff {
+                    worker_id: w.id.clone(),
+                    mission_id: w.mission_id.clone(),
+                    lead_assistant_id: w.lead_assistant_id.clone(),
+                    engine: w.engine.clone(),
+                    outcome: Some(HandoffOutcome::Rejected),
+                    summary: message.to_owned(),
+                    diff_stats: approval.diff_stats.clone(),
+                    pitfalls: note
+                        .map(|n| vec![format!("Rejected: {n}")])
+                        .unwrap_or_default(),
+                    ..Default::default()
+                });
+            }
+            ApprovalStatus::ConflictReturned => {
+                let _ = self.memory.record_structured_event(
+                    &w.lead_assistant_id,
+                    DigestCategory::Conflict,
+                    &format!("Merge conflict returned: {}", approval.title),
+                    &format!("{message} [files: {}]", files.join(", ")),
+                    vec!["merge-conflict".into()],
+                    w.item_id.clone(),
+                );
+            }
+            _ => {}
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -1711,7 +1808,7 @@ impl SuperAgentCoordinator {
 
     /// Runs a side-effect-free proactive patrol across all L1 assistants and L0 workers.
     /// Surfaces deduplicated alerts for:
-    /// 1. Cross-assistant overlapping file/path scopes
+    /// 1. Overlapping write scopes of workers eligible to run together
     /// 2. Stalled workers past `stall_threshold_secs`
     /// 3. Multiple pending approvals ready for one-shot batch review
     pub fn run_chief_patrol(&self) -> Result<Vec<ProactiveAlert>> {
@@ -1758,90 +1855,60 @@ impl SuperAgentCoordinator {
             }
         }
 
-        // 0b. Auto-close stale alerts & conflict threads whose underlying tasks have settled
-        let auto_resolved = self.reconcile_stale_alerts_and_conflicts()?;
-
-        // 1. Cross-assistant overlapping file scope detection
-        let mut path_owners: HashMap<_, Vec<&WorkerRunRecord>> = HashMap::new();
-        let mut roots = HashMap::new();
         let active_missions = self.store.list_missions(false)?;
+        let write_conflicts = self.store.write_conflicts()?;
+        // Reconcile and surface against the same preflight, including when the
+        // new conflict set is empty. Do not run Git a second time during patrol.
+        let auto_resolved =
+            self.reconcile_with_write_conflicts(Some(write_conflicts.keys().cloned().collect()))?;
+
+        // 1. Write reservations contend by repository, even under the same lead.
         let active_mission_map: HashMap<&str, &MissionRecord> =
             active_missions.iter().map(|m| (m.id.as_str(), m)).collect();
-        for mission in &active_missions {
-            if let Some(path) = &mission.workspace_path {
-                if let Ok(root) = repository_root(Path::new(path)) {
-                    roots.insert(mission.id.clone(), root);
-                }
-            }
-        }
-        for w in &workers {
-            if !w.uses_worktree || w.status.is_terminal() {
-                continue;
-            }
-            let Some(root) = roots.get(&w.mission_id) else {
-                continue;
+        for (key, conflict) in write_conflicts {
+            let [a, b] = &conflict.workers;
+            let path = conflict.path;
+            let mut leads = vec![a.lead_assistant_id.clone(), b.lead_assistant_id.clone()];
+            leads.sort();
+            leads.dedup();
+            let mut items: Vec<_> = [a, b].iter().filter_map(|w| w.item_id.clone()).collect();
+            items.sort();
+            items.dedup();
+            let reason = format!(
+                "Workers {} ({}) and {} ({}) both request write access to {path} in repository {}. Their write scopes cannot be reserved together.",
+                a.id, a.lead_assistant_id, b.id, b.lead_assistant_id, conflict.repository.display()
+            );
+            self.store.upsert_active_thread(&ActiveThreadEntry {
+                id: write_conflict_thread_id(&key),
+                title: format!("Overlapping write scope on {path}"),
+                assistant_ids: leads.clone(),
+                item_ids: items.clone(),
+                status: ActiveThreadStatus::Conflict,
+                conflict_note: Some(reason.clone()),
+                updated_at: now_str.clone(),
+            })?;
+            let alert = ProactiveAlert {
+                id: format!("alt_{}", Uuid::new_v4().simple()),
+                kind: ProactiveAlertKind::CrossAssistantConflict,
+                dedup_key: format!("conflict:{key}"),
+                severity: "warning".into(),
+                title: format!("Worker write overlap on {path}"),
+                summary: reason,
+                related_assistant_ids: leads,
+                related_item_ids: items,
+                requires_user_approval: true,
+                draft_action: Some(json!({
+                    "action": "align_scope",
+                    "path": path,
+                    "repository": conflict.repository.display().to_string(),
+                    "workerIds": [a.id, b.id],
+                })),
+                status: ProactiveAlertStatus::Active,
+                created_at: now_str.clone(),
+                cooldown_until: cooldown_until.clone(),
             };
-            for path in &w.mandate.allowed_paths {
-                let norm = path.trim().replace('\\', "/");
-                let norm = if cfg!(windows) {
-                    norm.to_ascii_lowercase()
-                } else {
-                    norm
-                };
-                if !norm.is_empty() {
-                    path_owners.entry((root, norm)).or_default().push(w);
-                }
-            }
-        }
-        for ((root, path), group) in path_owners {
-            let key = format!("{root:?}:{path}");
-            let distinct_leads: HashSet<&str> =
-                group.iter().map(|w| w.lead_assistant_id.as_str()).collect();
-            if distinct_leads.len() > 1 {
-                let mut lead_list: Vec<String> =
-                    distinct_leads.into_iter().map(String::from).collect();
-                lead_list.sort();
-                let item_ids: Vec<String> =
-                    group.iter().filter_map(|w| w.item_id.clone()).collect();
-
-                let thread = ActiveThreadEntry {
-                    id: write_conflict_thread_id(&key),
-                    title: format!("Overlapping write scope on {path}"),
-                    assistant_ids: lead_list.clone(),
-                    item_ids: item_ids.clone(),
-                    status: ActiveThreadStatus::Conflict,
-                    conflict_note: Some(format!(
-                        "Multiple lead assistants ({}) have active write workers targeting {path}",
-                        lead_list.join(", ")
-                    )),
-                    updated_at: now_str.clone(),
-                };
-                self.store.upsert_active_thread(&thread)?;
-
-                let alert = ProactiveAlert {
-                    id: format!("alt_{}", Uuid::new_v4().simple()),
-                    kind: ProactiveAlertKind::CrossAssistantConflict,
-                    dedup_key: format!("conflict:{key}:{}", lead_list.join("+")),
-                    severity: "warning".to_string(),
-                    title: format!("Cross-assistant write overlap on {path}"),
-                    summary: format!(
-                        "Assistants {} both have active worktree workers modifying {path}. Align scopes or let the serial Merge Queue handle rebase.",
-                        lead_list.join(" & ")
-                    ),
-                    related_assistant_ids: lead_list,
-                    related_item_ids: item_ids,
-                    requires_user_approval: true,
-                    draft_action: Some(json!({
-                        "action": "align_scope",
-                        "path": path,
-                    })),
-                    status: ProactiveAlertStatus::Active,
-                    created_at: now_str.clone(),
-                    cooldown_until: cooldown_until.clone(),
-                };
-                if let Some(created) = self.store.upsert_proactive_alert(&alert)? {
-                    surfaced.push(created);
-                }
+            if let Some(created) = self.store.upsert_proactive_alert(&alert)? {
+                surfaced.push(created);
             }
         }
 
@@ -1971,7 +2038,10 @@ impl SuperAgentCoordinator {
                         created_at: now_str.clone(),
                         cooldown_until: cooldown_until.clone(),
                     };
-                    if let Some(created) = self.store.upsert_proactive_alert(&alert)? {
+                    if let Some(created) = self
+                        .store
+                        .upsert_alert_if_current(&alert, Some(StallSnapshot::Worker(w)))?
+                    {
                         surfaced.push(created);
                     }
                 }
@@ -2012,7 +2082,10 @@ impl SuperAgentCoordinator {
                         created_at: now_str.clone(),
                         cooldown_until: cooldown_until.clone(),
                     };
-                    if let Some(created) = self.store.upsert_alert_if_current(&alert, Some(d))? {
+                    if let Some(created) = self
+                        .store
+                        .upsert_alert_if_current(&alert, Some(StallSnapshot::Delegation(d)))?
+                    {
                         surfaced.push(created);
                     }
                 }
@@ -2114,6 +2187,10 @@ impl SuperAgentCoordinator {
     /// and resolves `conflict` threads in `active_threads` once their underlying
     /// delegation/worker settled or directory concurrency dropped back to `<= 1`.
     pub fn reconcile_stale_alerts_and_conflicts(&self) -> Result<usize> {
+        self.reconcile_with_write_conflicts(None)
+    }
+
+    fn reconcile_with_write_conflicts(&self, write_keys: Option<HashSet<String>>) -> Result<usize> {
         let active_alerts = self.store.list_alerts(Some(ProactiveAlertStatus::Active))?;
         let active_threads = self.store.list_active_threads(false)?;
 
@@ -2146,10 +2223,12 @@ impl SuperAgentCoordinator {
         }) || active_threads
             .iter()
             .any(|t| t.status == ActiveThreadStatus::Conflict && t.id.starts_with("thr_conflict_"));
-        let active_write_conflicts = if needs_write_conflicts {
-            self.active_write_conflict_keys(&active_missions, &workers)
-        } else {
-            HashSet::new()
+        let active_write_conflicts = match write_keys {
+            Some(keys) => keys,
+            None if needs_write_conflicts => self.store.write_conflicts()?
+                .into_keys()
+                .collect(),
+            None => HashSet::new(),
         };
         let active_write_thread_ids: HashSet<String> = active_write_conflicts
             .iter()
@@ -2329,50 +2408,6 @@ impl SuperAgentCoordinator {
         conflicts
     }
 
-    fn active_write_conflict_keys(
-        &self,
-        active_missions: &[MissionRecord],
-        workers: &[WorkerRunRecord],
-    ) -> HashSet<String> {
-        let mut roots = HashMap::new();
-        for mission in active_missions {
-            if let Some(path) = &mission.workspace_path {
-                if let Ok(root) = repository_root(Path::new(path)) {
-                    roots.insert(mission.id.clone(), root);
-                }
-            }
-        }
-        let mut path_owners: HashMap<(&std::path::PathBuf, String), HashSet<&str>> = HashMap::new();
-        for w in workers {
-            if !w.uses_worktree || w.status.is_terminal() {
-                continue;
-            }
-            let Some(root) = roots.get(&w.mission_id) else {
-                continue;
-            };
-            for path in &w.mandate.allowed_paths {
-                let norm = path.trim().replace('\\', "/");
-                let norm = if cfg!(windows) {
-                    norm.to_ascii_lowercase()
-                } else {
-                    norm
-                };
-                if !norm.is_empty() {
-                    path_owners
-                        .entry((root, norm))
-                        .or_default()
-                        .insert(w.lead_assistant_id.as_str());
-                }
-            }
-        }
-        path_owners
-            .into_iter()
-            .filter_map(|((root, path), leads)| {
-                (leads.len() > 1).then(|| format!("{root:?}:{path}"))
-            })
-            .collect()
-    }
-
     fn resolve_conflict_thread_for_alert_if_idle(&self, alert: &ProactiveAlert) -> Result<usize> {
         if alert.kind != ProactiveAlertKind::CrossAssistantConflict {
             return Ok(0);
@@ -2390,10 +2425,8 @@ impl SuperAgentCoordinator {
                 return Ok(1);
             }
         } else if let Some(write_key) = extract_write_conflict_key(alert) {
-            let workers = self.store.list_workers(false)?;
-            let active_write_conflicts =
-                self.active_write_conflict_keys(&active_missions, &workers);
-            if !active_write_conflicts.contains(&write_key)
+            let active_write_conflicts = self.store.write_conflicts()?;
+            if !active_write_conflicts.contains_key(&write_key)
                 && self
                     .store
                     .resolve_active_thread(&write_conflict_thread_id(&write_key))?
@@ -2520,12 +2553,14 @@ fn extract_dir_conflict_key(alert: &ProactiveAlert) -> Option<String> {
 }
 
 fn extract_write_conflict_key(alert: &ProactiveAlert) -> Option<String> {
-    alert
-        .dedup_key
-        .strip_prefix("conflict:")
-        .and_then(|rest| rest.rsplit_once(':'))
-        .map(|(key, _)| key.to_string())
-        .filter(|k| !k.is_empty())
+    let rest = alert.dedup_key.strip_prefix("conflict:")?;
+    if rest.starts_with("scope:") {
+        return Some(rest.to_owned());
+    }
+    // Legacy alerts ended with a lead list; keep their threads resolvable.
+    rest.rsplit_once(':')
+        .map(|(key, _)| key.to_owned())
+        .filter(|key| !key.is_empty())
 }
 
 fn merge_request(
@@ -2547,20 +2582,6 @@ fn merge_request(
         project_workspace_path: workspace,
         review,
     }
-}
-
-fn repository_root(path: &Path) -> Result<std::path::PathBuf> {
-    let output = flint_host_paths::create_command("git")
-        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .current_dir(path)
-        .output()?;
-    if !output.status.success() {
-        bail!("Cannot resolve Git repository for {}", path.display());
-    }
-    Ok(
-        Path::new(std::str::from_utf8(&output.stdout)?.trim_end_matches(['\r', '\n']))
-            .canonicalize()?,
-    )
 }
 
 fn resolve_templates(
@@ -2601,7 +2622,7 @@ fn is_second_layer_template(tpl: &SubagentTemplate, idx: usize, kind: MissionKin
     kind == MissionKind::Squad && idx > 0 && (tpl.id == "verifier" || tpl.id == "researcher")
 }
 
-fn require_git_workspace(workspace_path: Option<&str>) -> Result<()> {
+fn require_git_workspace(workspace_path: Option<&str>) -> Result<Repository> {
     let Some(path) = workspace_path.map(str::trim).filter(|p| !p.is_empty()) else {
         bail!("写任务需要明确的项目路径，请先打开并选择 Git 项目 / Select a Git project before dispatching a write task");
     };
@@ -2609,14 +2630,7 @@ fn require_git_workspace(workspace_path: Option<&str>) -> Result<()> {
     if !root.is_absolute() || !root.is_dir() {
         bail!("写任务的项目目录不存在 / Write-task project directory does not exist: {path}");
     }
-    let result = flint_host_paths::create_command("git")
-        .args(["rev-parse", "--is-inside-work-tree"])
-        .current_dir(root)
-        .output()?;
-    if !result.status.success() || String::from_utf8_lossy(&result.stdout).trim() != "true" {
-        bail!("写任务需要有效的 Git 工作区 / Write tasks require a valid Git worktree: {path}");
-    }
-    Ok(())
+    Repository::discover(path)
 }
 
 fn normalize_and_validate_draft_steps(
@@ -2770,3 +2784,6 @@ pub fn build_live_chief_context_prompt() -> Option<String> {
         Some(prompt)
     }
 }
+
+#[cfg(test)]
+mod async_db_tests;

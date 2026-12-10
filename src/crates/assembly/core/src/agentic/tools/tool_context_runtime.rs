@@ -1074,7 +1074,7 @@ mod context_facts_tests {
     #[test]
     fn tool_context_facts_use_normalized_remote_workspace_identity() {
         let session_identity = workspace_session_identity(
-            "/home/wsp//projects/test/",
+            "/home/devuser//projects/test/",
             Some("conn-1"),
             Some("ssh.dev"),
         )
@@ -1086,7 +1086,7 @@ mod context_facts_tests {
             dialog_turn_id: None,
             workspace: Some(WorkspaceBinding::new_remote(
                 Some("workspace-remote".to_string()),
-                PathBuf::from("/home/wsp//projects/test/"),
+                PathBuf::from("/home/devuser//projects/test/"),
                 "conn-1".to_string(),
                 "Dev SSH".to_string(),
                 session_identity,
@@ -1105,7 +1105,7 @@ mod context_facts_tests {
         assert_eq!(facts.workspace_kind, Some(ToolWorkspaceKind::Remote));
         assert_eq!(
             facts.workspace_root.as_deref(),
-            Some("/home/wsp/projects/test")
+            Some("/home/devuser/projects/test")
         );
 
         let value = serde_json::to_value(&facts).expect("serialize remote context facts");
@@ -1278,7 +1278,7 @@ mod path_resolution_tests {
 
     #[test]
     fn workspace_path_resolution_rejects_absolute_paths_outside_remote_workspace() {
-        let context = remote_context("/home/wsp/projects/test", None);
+        let context = remote_context("/home/devuser/projects/test", None);
 
         let err = context
             .resolve_workspace_tool_path("/tmp/pr_body.md")
@@ -1346,7 +1346,7 @@ mod path_resolution_tests {
     fn current_session_uri_resolves_against_remote_mirror_session_root() {
         let runtime_root = PathBuf::from("/runtime/remote-mirror");
         let mut context =
-            remote_context("/home/wsp/projects/test", Some("workspace-123".to_string()));
+            remote_context("/home/devuser/projects/test", Some("workspace-123".to_string()));
         context.session_id = Some("session-remote".to_string());
         context.custom_data.insert(
             "__openbitfun_test_runtime_root".to_string(),
@@ -1386,7 +1386,7 @@ mod path_resolution_tests {
 
     #[test]
     fn remote_runtime_artifact_reference_uses_runtime_uri_scope() {
-        let context = remote_context("/home/wsp/projects/test", Some("workspace-123".to_string()));
+        let context = remote_context("/home/devuser/projects/test", Some("workspace-123".to_string()));
 
         let reference = context
             .build_runtime_artifact_reference(r"plans\demo.plan.md")
@@ -1400,7 +1400,7 @@ mod path_resolution_tests {
 
     #[test]
     fn runtime_uri_resolution_rejects_different_workspace_scope() {
-        let context = remote_context("/home/wsp/projects/test", Some("workspace-123".to_string()));
+        let context = remote_context("/home/devuser/projects/test", Some("workspace-123".to_string()));
 
         let err = context
             .resolve_tool_path("openbitfun://runtime/workspace-456/plans/demo.plan.md")
@@ -1426,10 +1426,10 @@ mod path_resolution_tests {
 
     #[test]
     fn workspace_absolute_detection_uses_remote_posix_semantics() {
-        let context = remote_context("/home/wsp/projects/test", None);
+        let context = remote_context("/home/devuser/projects/test", None);
 
         assert!(
-            context.workspace_path_is_effectively_absolute("/home/wsp/projects/test/src/lib.rs")
+            context.workspace_path_is_effectively_absolute("/home/devuser/projects/test/src/lib.rs")
         );
         assert!(!context.workspace_path_is_effectively_absolute("src/lib.rs"));
     }

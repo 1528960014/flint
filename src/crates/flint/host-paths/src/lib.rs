@@ -4,6 +4,9 @@
 //! `flint-mcp-orchestration`, `flint-channel-sync`, `flint-freehand`, etc.)
 //! completely independent from any host-specific monolithic runtime crate.
 
+#[cfg(feature = "confined-fs")]
+pub mod confined;
+
 use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::process::Command;

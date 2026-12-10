@@ -1,6 +1,8 @@
 //! Flint Items persistence. Each writer owns a short SQLite transaction; SQLite
 //! serializes writers across Desktop, CLI and agent processes.
 
+pub mod attachments;
+
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};

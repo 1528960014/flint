@@ -76,7 +76,7 @@ async fn btw_session_is_ephemeral_and_seeds_forked_listing_baselines() {
         skills: vec![SkillSnapshotEntry {
             name: "interactive-debug".to_string(),
             description: "debug helper".to_string(),
-            location: "C:/Users/wsp/.codex/skills/interactive-debug".to_string(),
+            location: "C:/Users/devuser/.codex/skills/interactive-debug".to_string(),
         }],
         subagents: Vec::new(),
         deferred_tools: None,

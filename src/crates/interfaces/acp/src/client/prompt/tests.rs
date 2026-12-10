@@ -23,13 +23,20 @@ pub(in crate::client) struct Harness {
 
 impl Harness {
     pub(in crate::client) async fn new() -> Self {
+        Self::with_activity(Default::default()).await
+    }
+
+    pub(in crate::client) async fn with_activity(
+        activity: std::sync::Arc<crate::client::manager::activity::ConnectionActivity>,
+    ) -> Self {
         let (client, agent) = tokio::io::duplex(16 * 1024);
         let (client_reader, client_writer) = tokio::io::split(client);
         let (agent_reader, agent_writer) = tokio::io::split(agent);
         let transport = AcpTransport::new(ByteStreams::new(
             client_writer.compat_write(),
             client_reader.compat(),
-        ));
+        ))
+        .with_activity(activity);
         let (ready_tx, ready_rx) = oneshot::channel();
         let connection_task = tokio::spawn(async move {
             Client

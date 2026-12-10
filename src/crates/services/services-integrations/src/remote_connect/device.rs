@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 /// Represents a device's identity used for pairing and account routing.
 pub use crate::remote_persistence::DeviceIdentityRecord as DeviceIdentity;
 
-static CACHED_IDENTITY: Mutex<Option<DeviceIdentity>> = Mutex::new(None);
+static CACHED_IDENTITY: Mutex<Option<(PathBuf, DeviceIdentity)>> = Mutex::new(None);
 
 #[cfg(test)]
 thread_local! {
@@ -24,8 +24,12 @@ thread_local! {
 impl DeviceIdentity {
     /// Load the stable machine identity (persisted), creating it on first use.
     pub fn from_current_machine() -> Result<Self> {
+        let path = identity_file_path()?;
         if let Ok(guard) = CACHED_IDENTITY.lock() {
-            if let Some(cached) = guard.as_ref() {
+            if let Some((_, cached)) = guard
+                .as_ref()
+                .filter(|(cached_path, _)| cached_path == &path)
+            {
                 let mut identity = cached.clone();
                 identity.device_name = get_hostname();
                 identity.mac_address = get_mac_address();
@@ -214,6 +218,9 @@ fn compute_initial_identity() -> DeviceIdentity {
 }
 
 pub(crate) fn identity_file_path() -> Result<PathBuf> {
+    if let Some(dir) = super::session_store::fixture_directory() {
+        return Ok(dir.join("device_identity.json"));
+    }
     #[cfg(test)]
     {
         let override_path = TEST_IDENTITY_PATH.with(|cell| cell.borrow().clone());
@@ -248,9 +255,13 @@ fn remote_control_marker() -> Result<PathBuf> {
 }
 
 pub fn remote_control_allowed() -> Result<bool> {
-    Ok(!remote_control_marker()?
-        .try_exists()
-        .context("read device remote control setting")?)
+    // The directory entry is the opt-out, not its contents or a symlink's
+    // target. Only a missing entry is the legacy opt-in case.
+    match std::fs::symlink_metadata(remote_control_marker()?) {
+        Ok(_) => Ok(false),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(err) => Err(err).context("read device remote control setting"),
+    }
 }
 
 pub fn require_remote_control() -> Result<()> {
@@ -270,7 +281,8 @@ pub fn set_remote_control_allowed(allowed: bool) -> Result<()> {
             Err(err) => return Err(err).context("enable device remote control"),
         }
     } else {
-        crate::remote_persistence::write_private_bytes(&path, b"")?;
+        crate::remote_persistence::write_private_bytes(&path, b"")
+            .context("disable device remote control")?;
     }
     REMOTE_CONTROL_CHANGED.notify_waiters();
     Ok(())
@@ -300,8 +312,8 @@ fn save_persisted(identity: &DeviceIdentity) -> Result<()> {
 }
 
 fn cache_identity(identity: DeviceIdentity) {
-    if let Ok(mut guard) = CACHED_IDENTITY.lock() {
-        *guard = Some(identity);
+    if let (Ok(path), Ok(mut guard)) = (identity_file_path(), CACHED_IDENTITY.lock()) {
+        *guard = Some((path, identity));
     }
 }
 
@@ -327,33 +339,69 @@ mod tests {
 
     static TEST_LOCK: Mutex<()> = Mutex::new(());
 
+    struct IdentityPathOverride(Option<PathBuf>);
+
+    impl IdentityPathOverride {
+        fn set(path: PathBuf) -> Self {
+            Self(TEST_IDENTITY_PATH.with(|cell| cell.replace(Some(path))))
+        }
+    }
+
+    impl Drop for IdentityPathOverride {
+        fn drop(&mut self) {
+            TEST_IDENTITY_PATH.with(|cell| cell.replace(self.0.take()));
+        }
+    }
+
     fn with_temp_identity_path<F: FnOnce()>(f: F) {
         let _guard = TEST_LOCK.lock().unwrap();
-        let path = std::env::temp_dir().join(format!(
-            "openbitfun-device-identity-{}-{}.json",
-            std::process::id(),
-            uuid_like()
-        ));
-        let _ = std::fs::remove_file(&path);
-        TEST_IDENTITY_PATH.with(|cell| *cell.borrow_mut() = Some(path.clone()));
+        // Private writes may restrict the parent directory's permissions.
+        let dir = tempfile::tempdir().unwrap();
+        let _path = IdentityPathOverride::set(dir.path().join("device_identity.json"));
         if let Ok(mut cache) = CACHED_IDENTITY.lock() {
             *cache = None;
         }
         f();
-        let _ = std::fs::remove_file(&path);
-        TEST_IDENTITY_PATH.with(|cell| *cell.borrow_mut() = None);
         if let Ok(mut cache) = CACHED_IDENTITY.lock() {
             *cache = None;
         }
     }
 
-    fn uuid_like() -> String {
-        use std::time::{SystemTime, UNIX_EPOCH};
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        format!("{nanos:x}")
+    #[test]
+    fn remote_control_marker_read_error_is_not_legacy_absence() {
+        let dir = tempfile::tempdir().unwrap();
+        // Invalid on Windows and Unix, even when running as an administrator.
+        let _path = IdentityPathOverride::set(dir.path().join("invalid\0parent/device.json"));
+        let error = remote_control_allowed().unwrap_err();
+        assert_ne!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        assert!(require_remote_control().is_err());
+    }
+
+    #[test]
+    fn remote_control_marker_write_errors_reach_the_caller() {
+        let dir = tempfile::tempdir().unwrap();
+        let _path = IdentityPathOverride::set(dir.path().join("device.json"));
+        let marker = remote_control_marker().unwrap();
+        std::fs::create_dir(&marker).unwrap();
+        let sentinel = marker.join("keep");
+        std::fs::write(&sentinel, b"unchanged").unwrap();
+        for allowed in [false, true] {
+            assert!(set_remote_control_allowed(allowed).is_err());
+            assert!(!remote_control_allowed().unwrap());
+        }
+        assert_eq!(std::fs::read(sentinel).unwrap(), b"unchanged");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_remote_control_marker_is_still_an_opt_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let _path = IdentityPathOverride::set(dir.path().join("device.json"));
+        std::os::unix::fs::symlink("missing", remote_control_marker().unwrap()).unwrap();
+        assert!(!remote_control_allowed().unwrap());
     }
 
     #[test]

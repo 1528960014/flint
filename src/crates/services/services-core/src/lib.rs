@@ -63,6 +63,8 @@ pub mod resource_capacity;
 pub mod routing_state;
 #[cfg(feature = "session-event-format")]
 pub mod session_projection_format;
+#[cfg(any(feature = "coordination-store", feature = "session-search"))]
+pub mod sqlite_open;
 pub mod storage_error;
 #[cfg(feature = "workspace-icons")]
 pub mod workspace_icon_assets;

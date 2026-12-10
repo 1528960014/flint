@@ -99,9 +99,9 @@ impl TestSession {
     }
 
     async fn connect(&self, capabilities: Option<AgentCapabilities>) -> Harness {
-        let agent = Harness::new().await;
         let key = session_client_connection_id("opencode", CHAT);
         let client = test_client_connection(&key);
+        let agent = Harness::with_activity(client.activity.clone()).await;
         *client.connection.write().await = Some(agent.active.connection());
         *client.agent_capabilities.write().await = Some(capabilities.unwrap_or_else(|| {
             AgentCapabilities::new()
@@ -2467,6 +2467,17 @@ async fn cancelled_prompt_retires_session_owned_acp_connection_for_clean_next_tu
                 .await;
             let prompt = first_agent.request().await;
             assert_eq!(prompt["method"], "session/prompt");
+            first_agent.send(json!({"jsonrpc":"2.0", "method":"session/update", "params":{
+                "sessionId":"remote-1", "update":{"sessionUpdate":"tool_call","toolCallId":"bg-1",
+                "title":"background task","status":"in_progress"}
+            }})).await;
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while first_client.activity.active_count() != 1 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("live task should be attached before user_cancel");
             session
                 .service
                 .cancel_agent_session(

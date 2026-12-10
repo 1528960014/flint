@@ -9,6 +9,7 @@
 //! - `Provider` + `ModelHttpPool` + `CallTrace` + `CacheBreak` + `ToolBatchCheckpoint`
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -21,13 +22,14 @@ use tokio::sync::Semaphore;
 use crate::calltrace::{trace_dir_for_session, CallTrace};
 use crate::compaction::{
     serialize_for_summary, summary_prompt_text, effective_threshold, estimate_context_tokens, is_context_overflow,
-    make_usage_checkpoint, prepare_for_request, resolve_settings, SUMMARY_SYSTEM,
+    make_usage_checkpoint, prepare_at_boundary, resolve_settings, summary_item, SUMMARY_SYSTEM,
 };
 use crate::config::{unix_now_secs, KernelConfig, ProviderKind, SessionMeta};
 use crate::extension::{
-    AfterTurnDecision, BeforeTurnInput, ExtensionRuntime, ScopeId, TransformContextInput,
+    AfterTurnContext, AfterTurnDecision, BeforeTurnInput, ExtensionRuntime, ScopeId,
+    TransformContextInput,
 };
-use crate::ports::{ApprovalDecision, HostPorts, KernelEvent, PermissionRequest};
+use crate::ports::{ApprovalDecision, HostPorts, KernelEvent, PermissionIntent, PermissionRequest};
 use crate::pricing::compute_cost_usd;
 use crate::providers::{
     is_non_retryable_code, ExtractedToolCall, ModelError, ModelHttpPool, NormalizedResponse,
@@ -41,6 +43,45 @@ use crate::tool::{
 use crate::transcript::write_json_atomic;
 
 const DEFAULT_MAX_ROUNDS_PER_TURN: u64 = 128;
+
+/// Identifies a *preview*, never a durable message or a tool invocation. A
+/// logical call has a fresh ID even if an overflow retry reuses the round.
+/// Attempts and generations are 1-based within a call. Reconciliation with a
+/// conflicting terminal snapshot can start a new generation in the same attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct StreamPreviewId<'a> {
+    pub session_id: &'a str,
+    pub turn_id: &'a str,
+    pub round_index: u64,
+    pub call_id: uuid::Uuid,
+    pub attempt: u64,
+    pub generation: u64,
+}
+
+/// Presentation only. This allowlist deliberately has no raw provider frames,
+/// tool names, arguments, or execution events. Accepted seals the preview of an
+/// accepted provider response, not a history write or permission to run a tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamPreviewEvent<'a> {
+    Begin,
+    TextDelta(&'a str),
+    ReasoningPartAdded,
+    ReasoningDelta(&'a str),
+    ReasoningPartDone,
+    OutputItemDone,
+    Discard,
+    Accepted,
+}
+
+/// Optional, ordered side channel for hosts with a retractable draft reducer.
+/// Apply each event to its exact ID and return true only if applied (or
+/// enqueued in order). A refused transition fails the call closed. Never apply
+/// late events for a discarded/sealed generation to a newer draft. Append-only
+/// consumers stay on KernelEvent::Stream and receive the winner just once;
+/// a single view must not concatenate the preview and that accepted stream.
+pub trait StreamPreviewSink: Send + Sync {
+    fn preview(&self, id: StreamPreviewId<'_>, event: StreamPreviewEvent<'_>) -> bool;
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KernelTurnOutcome {
@@ -95,6 +136,252 @@ struct BatchCheckpoint {
     provider: ProviderKind,
     calls: Vec<String>,
     completed: Vec<String>,
+    #[serde(skip)]
+    path: Option<PathBuf>,
+}
+
+impl BatchCheckpoint {
+    fn begin(session: &KernelSession, turn_id: &str, calls: Vec<String>) -> Result<Self, String> {
+        // Ephemeral sessions have an in-memory tree, not a state directory in the workspace.
+        let path = session
+            .tree
+            .path()
+            .map(|_| session.session_dir.join(".state").join("tool-batch.json"));
+        if let Some(path) = &path {
+            if path
+                .try_exists()
+                .map_err(|e| format!("Failed to inspect tool batch checkpoint: {e}"))?
+            {
+                return Err(format!(
+                    "Unresolved tool batch checkpoint at {}; refusing to overwrite it",
+                    path.display()
+                ));
+            }
+        }
+        let checkpoint = Self {
+            turn_id: turn_id.to_owned(),
+            provider: session.config.provider,
+            calls,
+            completed: Vec::new(),
+            path,
+        };
+        checkpoint.persist()?;
+        Ok(checkpoint)
+    }
+
+    fn persist(&self) -> Result<(), String> {
+        if let Some(path) = &self.path {
+            write_json_atomic(path, self)
+                .map_err(|error| format!("Failed to write tool batch checkpoint: {error}"))?;
+        }
+        Ok(())
+    }
+
+    fn commit_result(
+        &mut self,
+        tree: &mut SessionTree,
+        call_id: String,
+        text: &str,
+        tool_name: Option<String>,
+        fact_receipt: Option<crate::compaction::FactReceipt>,
+    ) -> Result<(), String> {
+        let wire = Provider::new(self.provider).tool_result(&call_id, text);
+        let hint = tool_name.map(|name| DisplayHint {
+            role: Some("tool".into()),
+            preview: Some(text.chars().take(120).collect()),
+            tool_name: Some(name),
+        });
+        // The tree is the commit record. Never acknowledge an output that
+        // failed to append, even if the tool has already had side effects.
+        tree.append_wire_item_with_receipt(Some(self.turn_id.clone()), self.provider, wire, hint, fact_receipt)
+            .map_err(|error| format!("Failed to persist tool result for {call_id}: {error}"))?;
+        self.acknowledge(call_id)
+    }
+
+    // Only called after the corresponding result has committed to the session tree.
+    fn acknowledge(&mut self, call_id: String) -> Result<(), String> {
+        self.completed.push(call_id);
+        if let Err(err) = self.persist() {
+            self.completed.pop();
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Result<(), String> {
+        if let Some(path) = self.path {
+            std::fs::remove_file(path)
+                .map_err(|e| format!("Failed to clear tool batch checkpoint: {e}"))?;
+        }
+        Ok(())
+    }
+}
+
+/// Only digests survive a batch; large reads, images and tool arguments are not kept twice.
+fn batch_digest(value: &impl Hash) -> u64 {
+    let mut hash = DefaultHasher::new();
+    value.hash(&mut hash);
+    hash.finish()
+}
+
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
+enum BatchObservation {
+    PossibleFileChange,
+    Evidence(u64),
+    Failure(u64),
+}
+
+#[derive(Default)]
+struct TurnBatchTracker {
+    generation: u64,
+    seen: HashSet<BatchObservation>,
+    failures_since_evidence: HashSet<u64>,
+    advised: HashSet<u64>,
+}
+
+impl TurnBatchTracker {
+    fn feedback(&mut self, generation: u64, batch: &[BatchObservation]) -> Option<&'static str> {
+        // The shared epoch can also advance *between* model batches (nested or
+        // background tool execution). Never compare failures across that gap.
+        if self.generation != generation {
+            *self = Self {
+                generation,
+                ..Self::default()
+            };
+        }
+        if batch.contains(&BatchObservation::PossibleFileChange) {
+            // Start a fresh file generation. A sibling failure in a mixed batch
+            // is not necessarily an observation of the *post*-write workspace.
+            *self = Self {
+                generation,
+                ..Self::default()
+            };
+            return None;
+        }
+
+        let mut fresh = false;
+        let mut failures = Vec::new();
+        for observation in batch {
+            fresh |= self.seen.insert(*observation);
+            if let BatchObservation::Failure(key) = observation {
+                failures.push(*key);
+            }
+        }
+        if fresh {
+            self.failures_since_evidence.clear();
+        }
+        // Compare with earlier completed batches, never with a sibling in this one.
+        let stalled = failures
+            .iter()
+            .all(|k| self.failures_since_evidence.contains(k))
+            && failures.iter().any(|k| !self.advised.contains(k));
+        if stalled {
+            self.advised.extend(failures.iter().copied());
+        }
+        self.failures_since_evidence.extend(failures);
+        stalled.then_some("The same tool input produced the same failure without an observed file change or new evidence. Try a different diagnostic, revise the input, or explain what is blocking progress. Tools remain available.")
+    }
+}
+
+// A batched tool cannot publish completion until both commits succeed. Other
+// callers (including nested tools) retain their ordinary event contract.
+enum CompletionDelivery<'a> {
+    Immediate,
+    AfterCommit(&'a mut BatchCompletion),
+}
+
+impl CompletionDelivery<'_> {
+    fn observe_input(&mut self, input: &Value, shell: bool) {
+        if let Self::AfterCommit(batch) = self {
+            // A display description is not part of a shell invocation's identity.
+            batch.input = if shell {
+                let mut args = input.clone();
+                if let Some(fields) = args.as_object_mut() {
+                    fields.remove("description");
+                }
+                batch_digest(&args)
+            } else {
+                batch_digest(input)
+            };
+        }
+    }
+
+    fn deliver(self, ports: &HostPorts, event: KernelEvent) {
+        match self {
+            Self::Immediate => ports.events.emit(event),
+            Self::AfterCommit(batch) => batch.event = Some(event),
+        }
+    }
+}
+
+struct BatchCompletion {
+    input: u64,
+    event: Option<KernelEvent>,
+    fact_receipt: Option<crate::compaction::FactReceipt>,
+}
+
+impl BatchCompletion {
+    fn new(input: &impl Hash) -> Self {
+        Self {
+            input: batch_digest(input),
+            event: None,
+            fact_receipt: None,
+        }
+    }
+
+    fn observation(&self, name: &str, mut output: ToolOutput) -> BatchObservation {
+        // Keep real paths, diagnostics, exit codes and structured evidence. Only
+        // discard envelope noise such as the shell footer's runtime and this
+        // result's own archive reference. Never open the archive for comparison.
+        static FOOTER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"(?m)^\[exit (-?\d+), \d+(?:\.\d+)?s\]\z").unwrap()
+        });
+        let mut text = output
+            .content_for_llm
+            .trim_end_matches(['\r', '\n'])
+            .replace("\r\n", "\n");
+        if let Some(path) = output
+            .output_path
+            .as_deref()
+            .and_then(Path::to_str)
+            .filter(|p| !p.is_empty())
+        {
+            text = text.replace(path, "<output archive>");
+        }
+        let text = FOOTER.replace(&text, "[exit $1]");
+        if let Some(fields) = output
+            .structured_result
+            .as_mut()
+            .and_then(Value::as_object_mut)
+        {
+            for key in ["duration_s", "duration_ms", "wall_time_seconds"] {
+                if fields.get(key).is_some_and(Value::is_number) {
+                    fields.remove(key);
+                }
+            }
+            if fields.get("output").and_then(Value::as_str) == Some(output.content_for_llm.as_str())
+            {
+                fields.remove("output"); // exact duplicate of the normalized text
+            }
+            if let Some(path) = output.output_path.as_deref().and_then(Path::to_str) {
+                if fields.get("output_path").and_then(Value::as_str) == Some(path) {
+                    fields.remove("output_path");
+                }
+            }
+        }
+        let key = batch_digest(&(
+            name,
+            self.input,
+            text,
+            output.structured_result,
+            output.images,
+        ));
+        if output.is_error {
+            BatchObservation::Failure(key)
+        } else {
+            BatchObservation::Evidence(key)
+        }
+    }
 }
 
 #[derive(Hash, Eq, PartialEq)]
@@ -142,6 +429,7 @@ pub struct KernelSession {
     tools: ToolRegistry,
     extensions: ExtensionRuntime,
     ports: HostPorts,
+    stream_preview: Option<Arc<dyn StreamPreviewSink>>,
     http: ModelHttpPool,
     calltrace: Option<CallTrace>,
     request_ends: Vec<usize>,
@@ -221,6 +509,7 @@ impl KernelSession {
             tools: ToolRegistry::new(),
             extensions: ExtensionRuntime::new(),
             ports,
+            stream_preview: None,
             http: ModelHttpPool::default(),
             calltrace,
             request_ends: Vec::new(),
@@ -267,6 +556,7 @@ impl KernelSession {
             tools: ToolRegistry::new(),
             extensions: ExtensionRuntime::new(),
             ports,
+            stream_preview: None,
             http: ModelHttpPool::default(),
             calltrace: None,
             request_ends: Vec::new(),
@@ -343,6 +633,12 @@ impl KernelSession {
         &self.ports
     }
 
+    /// Install a generation-aware foreground preview consumer. With this port
+    /// the ordinary event sink sees only the accepted stream; maintenance is silent.
+    pub fn set_stream_preview_sink(&mut self, sink: Option<Arc<dyn StreamPreviewSink>>) {
+        self.stream_preview = sink;
+    }
+
     pub fn set_base_system_prompt(&mut self, prompt: impl Into<String>) {
         self.base_system_prompt = prompt.into();
     }
@@ -398,7 +694,12 @@ impl KernelSession {
         let new_leaf = self.tree.switch_branch(target_entry_id, branch_summary)?;
         self.request_ends.clear();
         self.prev_cached_tokens = 0;
+        self.compaction_backoff = CompactionBackoff::default();
+        self.meta.compaction_usage = None;
+        self.meta.last_model_usage = None;
         self.extensions.run_on_branch_switch(&new_leaf).await;
+        self.meta.last_context_tokens = self.context_size(&self.tree.active_wire_items(self.config.provider));
+        self.save_meta();
         self.ports.events.emit(KernelEvent::BranchSwitched {
             new_leaf_id: new_leaf.clone(),
         });
@@ -569,6 +870,8 @@ impl KernelSession {
                 )
             });
 
+        // Capture user authorship before extensions prepend notes or rewrite the request.
+        let user_facts = Some(crate::compaction::FactReceipt::submitted(&user_text));
         let mut before_input = BeforeTurnInput {
             session_id: self.session_id.clone(),
             turn_id: turn_id.clone(),
@@ -636,7 +939,7 @@ impl KernelSession {
 
         let provider = Provider::new(self.config.provider);
         let user_wire = provider.user_message(&parts);
-        let _ = self.tree.append_wire_item(
+        let submitted = self.tree.append_wire_item_with_receipt(
             Some(turn_id.clone()),
             self.config.provider,
             user_wire,
@@ -645,13 +948,18 @@ impl KernelSession {
                 preview: Some(before_input.user_text.chars().take(120).collect()),
                 tool_name: None,
             }),
+            user_facts,
         );
 
         let max_rounds = self.config.max_turns.unwrap_or(DEFAULT_MAX_ROUNDS_PER_TURN);
         let mut round_index = 0u64;
         let mut overflow_retry = false;
+        let mut batch_tracker = TurnBatchTracker::default();
 
-        let outcome = loop {
+        let outcome = 'rounds: loop {
+            if let Err(error) = &submitted {
+                break KernelTurnOutcome::Error(format!("Failed to persist user input: {error}"));
+            }
             if cancel.is_cancelled() {
                 break KernelTurnOutcome::Cancelled;
             }
@@ -722,7 +1030,9 @@ impl KernelSession {
             }
 
             let resp = match self
-                .call_model_with_retry(&system_prompt, &wire_items, &wire_tools, cancel.clone(), false)
+                .call_model_with_retry(
+                    &system_prompt, &wire_items, &wire_tools, cancel.clone(), Some((&turn_id, round_index)),
+                )
                 .await
             {
                 Ok(r) => r,
@@ -749,6 +1059,7 @@ impl KernelSession {
 
             overflow_retry = false;
             // Update accounting + CacheBreak telemetry.
+            self.account_model_call(&turn_id, &resp).await;
             self.record_usage(&turn_id, &resp, round_index, &system_prompt, &wire_tools, &wire_items);
 
             let active_provider = Provider::new(self.config.provider);
@@ -756,7 +1067,7 @@ impl KernelSession {
                 active_provider.digest(&resp, self.config.keep_reasoning_items);
 
             for item in new_items {
-                let _ = self.tree.append_wire_item(
+                if let Err(error) = self.tree.append_wire_item(
                     Some(turn_id.clone()),
                     self.config.provider,
                     item,
@@ -765,46 +1076,87 @@ impl KernelSession {
                         preview: Some(reply_text.chars().take(120).collect()),
                         tool_name: None,
                     }),
-                );
+                ) {
+                    // Do not dispatch a partially recorded set of model intents.
+                    break 'rounds KernelTurnOutcome::Error(format!(
+                        "Failed to persist model response: {error}"
+                    ));
+                }
             }
 
             if tool_calls.is_empty() {
                 // Check steering first in case the user sent a redirect during streaming.
-                let steered = self.drain_and_inject_steering(&turn_id);
+                let steered = match self.drain_and_inject_steering(&turn_id) {
+                    Ok(count) => count,
+                    Err(error) => break KernelTurnOutcome::Error(format!("Failed to persist steering: {error}")),
+                };
                 if steered > 0 {
+                    batch_tracker = TurnBatchTracker::default();
                     continue;
                 }
                 // Ask extensions (e.g., VerifyLoop) whether this turn may settle.
-                match self
-                    .extensions
-                    .run_after_turn(&turn_id, &reply_text, round_index)
-                    .await
-                {
+                let extensions = self.extensions.clone();
+                let mut settle = AfterTurnContext {
+                    session: self,
+                    turn_id: &turn_id,
+                    reply_text: &reply_text,
+                    round_index,
+                    cancel: &cancel,
+                    persistence_error: None,
+                };
+                let decision = extensions.run_after_turn_with_context(&mut settle).await;
+                if let Some(error) = settle.persistence_error {
+                    break KernelTurnOutcome::Error(error);
+                }
+                // Cancellation while running the last check must beat a late zero exit.
+                if cancel.is_cancelled() {
+                    break KernelTurnOutcome::Cancelled;
+                }
+                match decision {
                     AfterTurnDecision::Settle => break KernelTurnOutcome::Completed(reply_text),
+                    AfterTurnDecision::Blocked(reason) => break KernelTurnOutcome::Aborted(reason),
                     AfterTurnDecision::ContinueWithFeedback(feedback) => {
-                        let fb_wire = active_provider
-                            .user_message(&[json!({ "type": "input_text", "text": feedback })]);
-                        let _ = self.tree.append_wire_item(
-                            Some(turn_id.clone()),
-                            self.config.provider,
-                            fb_wire,
-                            Some(DisplayHint {
-                                role: Some("user".into()),
-                                preview: Some("[verify-feedback]".into()),
-                                tool_name: None,
-                            }),
-                        );
+                        if let Err(err) =
+                            self.append_turn_feedback(&turn_id, "[verify-feedback]", &feedback)
+                        {
+                            break KernelTurnOutcome::Error(format!(
+                                "Failed to persist verification feedback: {err}"
+                            ));
+                        }
+                        batch_tracker = TurnBatchTracker::default();
                         continue;
                     }
                 }
             }
 
             // Execute tool batch (concurrent read-only / serial mutating) + checkpoint.
-            self.execute_tool_batch(&turn_id, tool_calls, cancel.clone())
-                .await;
-
-            // Drain mid-turn steering right before the next model call.
-            let _ = self.drain_and_inject_steering(&turn_id);
+            let batch = match self
+                .execute_tool_batch(&turn_id, tool_calls, cancel.clone())
+                .await
+            {
+                Ok(observations) => observations,
+                Err(error) => break KernelTurnOutcome::Error(error),
+            };
+            // A redirect is new context; don't attach a stale nudge after it.
+            let steered = match self.drain_and_inject_steering(&turn_id) {
+                Ok(count) => count,
+                Err(error) => break KernelTurnOutcome::Error(format!("Failed to persist steering: {error}")),
+            };
+            if steered > 0 {
+                batch_tracker = TurnBatchTracker::default();
+            } else if !cancel.is_cancelled() {
+                if let Some(feedback) =
+                    batch_tracker.feedback(self.extensions.workspace_generation(), &batch)
+                {
+                    if let Err(error) =
+                        self.append_turn_feedback(&turn_id, "[batch-feedback]", feedback)
+                    {
+                        break KernelTurnOutcome::Error(format!(
+                            "Failed to persist batch feedback: {error}"
+                        ));
+                    }
+                }
+            }
         };
 
         self.meta.status = outcome.status_str().to_string();
@@ -845,7 +1197,28 @@ impl KernelSession {
         outcome
     }
 
-    fn drain_and_inject_steering(&mut self, turn_id: &str) -> usize {
+    fn append_turn_feedback(
+        &mut self,
+        turn_id: &str,
+        label: &str,
+        feedback: &str,
+    ) -> Result<(), KernelError> {
+        let wire = Provider::new(self.config.provider)
+            .user_message(&[json!({ "type": "input_text", "text": feedback })]);
+        self.tree.append_wire_item(
+            Some(turn_id.to_owned()),
+            self.config.provider,
+            wire,
+            Some(DisplayHint {
+                role: Some("user".into()),
+                preview: Some(label.to_owned()),
+                tool_name: None,
+            }),
+        )?;
+        Ok(())
+    }
+
+    fn drain_and_inject_steering(&mut self, turn_id: &str) -> Result<usize, KernelError> {
         let items = self.queue.drain_steering();
         let count = items.len();
         let provider = Provider::new(self.config.provider);
@@ -853,22 +1226,21 @@ impl KernelSession {
             let mut parts = vec![json!({ "type": "input_text", "text": item.text })];
             parts.extend(item.images);
             let wire = provider.user_message(&parts);
-            let _ = self.tree.append_wire_item(
-                Some(turn_id.to_string()),
-                self.config.provider,
-                wire,
+            self.tree.append_wire_item_with_receipt(
+                Some(turn_id.to_string()), self.config.provider, wire,
                 Some(DisplayHint {
                     role: Some("user".into()),
                     preview: Some(item.text.chars().take(120).collect()),
                     tool_name: None,
                 }),
-            );
+                Some(crate::compaction::FactReceipt::submitted(&item.text)),
+            )?;
             self.ports.events.emit(KernelEvent::SteeringInjected {
                 steering_id: item.id,
                 text: item.text,
             });
         }
-        count
+        Ok(count)
     }
 
     async fn execute_tool_batch(
@@ -876,17 +1248,15 @@ impl KernelSession {
         turn_id: &str,
         calls: Vec<ExtractedToolCall>,
         cancel: tokio_util::sync::CancellationToken,
-    ) {
-        let cp_path = self.session_dir.join(".state").join("tool-batch.json");
-        let mut checkpoint = BatchCheckpoint {
-            turn_id: turn_id.to_string(),
-            provider: self.config.provider,
-            calls: calls.iter().map(|c| c.call_id.clone()).collect(),
-            completed: Vec::new(),
-        };
-        let _ = write_json_atomic(&cp_path, &checkpoint);
+    ) -> Result<Vec<BatchObservation>, String> {
+        let mut checkpoint = BatchCheckpoint::begin(
+            self,
+            turn_id,
+            calls.iter().map(|c| c.call_id.clone()).collect(),
+        )?;
+        let generation = self.extensions.workspace_generation();
+        let mut observations = Vec::with_capacity(calls.len());
 
-        let provider = Provider::new(self.config.provider);
         let max_conc = self.config.max_concurrent_tools.max(1);
         let cfg_arc = Arc::new(self.config.clone());
 
@@ -896,13 +1266,13 @@ impl KernelSession {
         while idx < calls.len() {
             if cancel.is_cancelled() {
                 for rem in &calls[idx..] {
-                    let wire = provider.tool_result(&rem.call_id, "[harness] cancelled before execution");
-                    let _ = self.tree.append_wire_item(
-                        Some(turn_id.to_string()),
-                        self.config.provider,
-                        wire,
+                    checkpoint.commit_result(
+                        &mut self.tree,
+                        rem.call_id.clone(),
+                        "[harness] cancelled before execution",
                         None,
-                    );
+                        None,
+                    )?;
                 }
                 break;
             }
@@ -911,13 +1281,14 @@ impl KernelSession {
                 if c.invalid.is_some() {
                     return false;
                 }
-                let parsed = serde_json::from_str::<Value>(&c.arguments).unwrap_or_else(|_| json!({}));
+                let parsed =
+                    serde_json::from_str::<Value>(&c.arguments).unwrap_or_else(|_| json!({}));
                 self.tools
                     .get(&c.name)
                     .is_some_and(|t| t.concurrency_safe(&parsed))
             };
 
-            if is_safe(&calls[idx]) {
+            let results = if is_safe(&calls[idx]) {
                 let start = idx;
                 while idx < calls.len() && is_safe(&calls[idx]) {
                     idx += 1;
@@ -950,55 +1321,47 @@ impl KernelSession {
                         .await
                     }
                 });
-                let results = join_all(futs).await;
-                for (call_id, tool_name, output) in results {
-                    self.meta.tool_calls += 1;
-                    let wire = provider.tool_result(&call_id, &output.content_for_llm);
-                    let _ = self.tree.append_wire_item(
-                        Some(turn_id.to_string()),
-                        self.config.provider,
-                        wire,
-                        Some(DisplayHint {
-                            role: Some("tool".into()),
-                            preview: Some(output.content_for_llm.chars().take(120).collect()),
-                            tool_name: Some(tool_name),
-                        }),
-                    );
-                    checkpoint.completed.push(call_id);
-                    let _ = write_json_atomic(&cp_path, &checkpoint);
-                }
+                join_all(futs).await
             } else {
                 let call = calls[idx].clone();
                 idx += 1;
-                let (call_id, tool_name, output) = run_one_tool_call(
-                    call,
-                    self.tools.clone(),
-                    self.extensions.clone(),
-                    self.ports.clone(),
-                    Arc::clone(&cfg_arc),
-                    self.session_id.clone(),
-                    self.session_dir.clone(),
-                    turn_id.to_string(),
-                    cancel.clone(),
-                )
-                .await;
+                vec![
+                    run_one_tool_call(
+                        call,
+                        self.tools.clone(),
+                        self.extensions.clone(),
+                        self.ports.clone(),
+                        Arc::clone(&cfg_arc),
+                        self.session_id.clone(),
+                        self.session_dir.clone(),
+                        turn_id.to_string(),
+                        cancel.clone(),
+                    )
+                    .await,
+                ]
+            };
+            for (call_id, tool_name, output, mut completion) in results {
+                checkpoint.commit_result(
+                    &mut self.tree,
+                    call_id,
+                    &output.content_for_llm,
+                    Some(tool_name.clone()),
+                    completion.fact_receipt.take(),
+                )?;
                 self.meta.tool_calls += 1;
-                let wire = provider.tool_result(&call_id, &output.content_for_llm);
-                let _ = self.tree.append_wire_item(
-                    Some(turn_id.to_string()),
-                    self.config.provider,
-                    wire,
-                    Some(DisplayHint {
-                        role: Some("tool".into()),
-                        preview: Some(output.content_for_llm.chars().take(120).collect()),
-                        tool_name: Some(tool_name),
-                    }),
-                );
-                checkpoint.completed.push(call_id);
-                let _ = write_json_atomic(&cp_path, &checkpoint);
+                if self.extensions.workspace_generation() == generation {
+                    observations.push(completion.observation(&tool_name, output));
+                }
+                if let Some(event) = completion.event {
+                    self.ports.events.emit(event);
+                }
             }
         }
-        let _ = std::fs::remove_file(&cp_path);
+        checkpoint.finish()?;
+        if self.extensions.workspace_generation() != generation {
+            return Ok(vec![BatchObservation::PossibleFileChange]);
+        }
+        Ok(observations)
     }
 
     fn record_usage(
@@ -1010,7 +1373,6 @@ impl KernelSession {
         wire_tools: &[Value],
         wire_items: &[Value],
     ) {
-        self.account_model_call(resp);
         let measured = resp.usage.input_tokens;
         let context_tokens = if measured > 0 { measured } else {
             estimate_context_tokens(&self.config, system_prompt, wire_tools, wire_items, self.meta.compaction_usage.as_ref())
@@ -1047,6 +1409,11 @@ impl KernelSession {
         }
 
         self.ports.events.emit(KernelEvent::UsageUpdated {
+            model_config_id: self.config.metadata.get("catalog_model_id").cloned(),
+            reported_total_tokens: resp.usage.total_tokens,
+            cached_tokens_available: resp.usage.cached_tokens_available,
+            cache_write_tokens: resp.usage.cache_write_tokens,
+            is_subagent: self.config.metadata.get("is_subagent").is_some_and(|v| v == "true"),
             input_tokens: resp.usage.input_tokens,
             cached_tokens: resp.usage.cached_tokens,
             output_tokens: resp.usage.output_tokens,
@@ -1059,8 +1426,12 @@ impl KernelSession {
         });
     }
 
-    fn account_model_call(&mut self, resp: &NormalizedResponse) {
+    async fn account_model_call(&mut self, turn_id: &str, resp: &NormalizedResponse) {
         self.meta.model_calls += 1;
+        if resp.usage.total_tokens.is_some() {
+            let receipt = crate::ports::ModelCallUsage::new(turn_id, &self.config, resp);
+            self.ports.events.record_model_usage(receipt).await;
+        }
         self.meta.input_tokens += resp.usage.input_tokens;
         self.meta.cached_tokens += resp.usage.cached_tokens;
         self.meta.cache_write_tokens += resp.usage.cache_write_tokens;
@@ -1091,7 +1462,11 @@ impl KernelSession {
             let history_tokens = estimate_context_tokens(&self.config, "", &[], items, None);
             keep = keep.min(history_tokens / 2);
         }
-        let prepared = compaction_cut(items, keep, self.config.provider);
+        let previous_summary = self.tree.active_branch().into_iter().rev().find_map(|e| match &e.kind {
+            SessionEntryKind::Compaction { summary, .. } => Some(summary.as_str()),
+            _ => None,
+        });
+        let prepared = compaction_cut(items, keep, self.config.provider, previous_summary);
         if prepared.is_none() && reason != "manual" { return Ok(false); }
         let id = format!("cmp_{}", uuid::Uuid::new_v4().simple());
         let window = crate::image_budget::ImageBudgetConfig::from_freehand_config(&self.config).effective_context_window();
@@ -1109,21 +1484,21 @@ impl KernelSession {
                 Some(self.tree.retained_tail_anchor(self.config.provider, &prepared.kept)
                     .ok_or("The retained history is not a native transcript boundary")?)
             };
+            let manifest = self.tree.prepare_compaction_manifest(anchor.as_deref())
+                .map_err(|e| e.to_string())?;
             self.ports.events.emit(KernelEvent::CompactionProgress { stage: "summarizing" });
             let directive = self.extensions.run_before_compaction(tokens_before, reason).await;
             let source = if directive.override_summary.is_some() { "extension" } else { "model" };
-            let provider = Provider::new(self.config.provider);
             let summary = if let Some(summary) = directive.override_summary { summary } else {
                 let mut history = prepared.history;
                 history.extend(prepared.split_prefix);
                 let transcript = serialize_for_summary(&history, self.config.provider);
-                self.summarize(&transcript, prepared.previous_summary, directive.custom_guidance.as_deref(), cancel.clone()).await?
+                self.summarize(turn_id, &transcript, prepared.previous_summary, directive.custom_guidance.as_deref(), cancel.clone()).await?
             };
             let summary = summary.trim();
             if summary.is_empty() { return Err("Compaction summarizer returned an empty summary".into()); }
-            let mut next = vec![provider.user_message(&[json!({"type":"input_text", "text":format!(
-                "{}{summary}{}", crate::compaction::SUMMARY_PREFIX, crate::compaction::SUMMARY_SUFFIX
-            )})])];
+            // Price precisely the same native message that cold replay will emit.
+            let mut next = vec![summary_item(self.config.provider, summary, Some(&manifest))];
             next.extend(prepared.kept);
             let prompt = self.effective_system_prompt();
             let tools = self.tools.wire_tool_specs();
@@ -1140,10 +1515,12 @@ impl KernelSession {
                 summary_source: source.to_string(),
             };
             self.extensions.validate_compaction_projection(items)?;
-            self.tree.append(Some(turn_id.to_owned()), SessionEntryKind::Compaction {
-                summary: summary.to_owned(), kept_from_entry_id: anchor, tokens_before, archive_ref: None,
-                receipt: Some(receipt.clone()),
-            }).map_err(|err| err.to_string())?;
+            let cut = SessionEntryKind::Compaction {
+                summary: summary.to_owned(), kept_from_entry_id: anchor, tokens_before,
+                archive_ref: Some(manifest.archive_ref.reference()), receipt: Some(receipt.clone()),
+            };
+            self.tree.append_compaction_with_manifest(Some(turn_id.to_owned()), cut, manifest)
+                .map_err(|err| err.to_string())?;
             self.request_ends.clear();
             self.compaction_backoff = CompactionBackoff::default();
             self.prev_cached_tokens = 0;
@@ -1174,7 +1551,7 @@ impl KernelSession {
 
     /// A provider rejecting the foreground prompt may also reject a one-shot summary.
     /// Carry each checkpoint forward; don't drop the end of a giant user/tool turn.
-    async fn summarize(&mut self, mut remaining: &str, mut previous: String, guidance: Option<&str>,
+    async fn summarize(&mut self, turn_id: &str, mut remaining: &str, mut previous: String, guidance: Option<&str>,
         cancel: tokio_util::sync::CancellationToken) -> Result<String, String> {
         let provider = Provider::new(self.config.provider);
         let budget = crate::image_budget::ImageBudgetConfig::from_freehand_config(&self.config).available_input_tokens();
@@ -1189,7 +1566,7 @@ impl KernelSession {
             if end == 0 && !remaining.is_empty() { return Err("No room for conversation in summary request".into()); }
             let prompt = summary_prompt_text(&remaining[..end], &previous, false) + &guidance;
             let req = [provider.user_message(&[json!({"type":"input_text","text":prompt})])];
-            let resp = match self.call_model_with_retry(SUMMARY_SYSTEM, &req, &[], cancel.clone(), true).await {
+            let resp = match self.call_model_with_retry(SUMMARY_SYSTEM, &req, &[], cancel.clone(), None).await {
                 Ok(resp) => resp,
                 Err(KernelCallError::Cancelled) => return Err("cancelled by user".into()),
                 Err(KernelCallError::Model(e)) if end > 1 && is_context_overflow(&e) => {
@@ -1198,7 +1575,7 @@ impl KernelSession {
                 }
                 Err(KernelCallError::Model(e)) => return Err(e.to_string()),
             };
-            self.account_model_call(&resp);
+            self.account_model_call(turn_id, &resp).await;
             if resp.status != crate::providers::ResponseStatus::Completed || resp.refusal.is_some() {
                 return Err("Compaction summarizer did not complete".into());
             }
@@ -1216,8 +1593,9 @@ impl KernelSession {
         items: &[Value],
         tools: &[Value],
         cancel: tokio_util::sync::CancellationToken,
-        maintenance: bool,
+        round: Option<(&str, u64)>,
     ) -> Result<NormalizedResponse, KernelCallError> {
+        let maintenance = round.is_none();
         let maintenance_config = maintenance.then(|| {
             let mut cfg = self.config.clone();
             if !matches!(
@@ -1263,25 +1641,25 @@ impl KernelSession {
         let mut stream_retries = 0;
         let mut waited_s = 0.0;
         let mut summary_ends = Vec::new();
-        let mut replay = crate::providers::StreamReplay::default();
+        // This journal cannot outlive the model call. Only its accepted response
+        // reaches digest/history and execute_tool_batch; prior rounds stay sealed.
+        let mut replay = crate::providers::StreamReplay::new(
+            self.ports.events.as_ref(), &self.session_id, round, cfg.stream_max_retries > 0,
+            self.stream_preview.as_deref(),
+        );
 
         loop {
             if cancel.is_cancelled() {
                 return Err(KernelCallError::Cancelled);
             }
             let attempt_cancel = cancel.child_token();
-            let mut divergent = false;
-            replay.rewind();
-            let events = Arc::clone(&self.ports.events);
+            replay.rewind().map_err(|e| KernelCallError::Model(ModelError::new(0, e.to_string())))?;
+            let mut replay_error = None;
             let mut on_stream = |ev| {
-                if !maintenance && !divergent {
-                    match replay.next(ev) {
-                        Ok(Some(ev)) => events.emit(KernelEvent::Stream(ev)),
-                        Ok(None) => {}
-                        Err(()) => {
-                            divergent = true;
-                            attempt_cancel.cancel();
-                        }
+                if replay_error.is_none() {
+                    if let Err(err) = replay.next(ev) {
+                        replay_error = Some(err);
+                        attempt_cancel.cancel();
                     }
                 }
             };
@@ -1318,16 +1696,30 @@ impl KernelSession {
                 on_stream: &mut on_stream,
             };
 
-            let result = provider.send_with_pool(&mut ctx, &mut self.http).await;
+            let remaining = cfg.retry_budget_s.map(|b| (b - waited_s).max(0.0));
+            let admission = provider.send_with_cooldown(
+                &mut ctx, &mut self.http, remaining, retry_backoff(request_retries),
+            ).await;
+            // Retry.wait_s remains the advertised minimum; these counters record
+            // time actually spent in shared admission, including jitter/extensions.
+            if !admission.waited.is_zero() {
+                self.meta.throttle_waits += 1;
+                self.meta.throttle_wait_s += admission.waited.as_secs_f64();
+                waited_s += admission.waited.as_secs_f64();
+            }
+            let result = admission.result;
             if cancel.is_cancelled() {
                 return Err(KernelCallError::Cancelled);
             }
-            if divergent || (result.is_ok() && !replay.caught_up()) {
-                return Err(KernelCallError::Model(ModelError::new(0,
-                    "retried stream differs from already displayed output; partial reply discarded, no tools run")));
+            if let Some(err) = replay_error {
+                return Err(KernelCallError::Model(ModelError::new(0, err.to_string())));
             }
             let (mut error, hint, stream, retryable) = match result {
-                Ok(resp) => return Ok(resp),
+                Ok(resp) => {
+                    replay.accept(|| provider.digest(&resp, cfg.keep_reasoning_items).2)
+                        .map_err(|err| KernelCallError::Model(ModelError::new(0, err.to_string())))?;
+                    return Ok(resp);
+                }
                 Err(ProviderError::Cancelled) => return Err(KernelCallError::Cancelled),
                 Err(ProviderError::RequestEncoding(msg)) => {
                     return Err(KernelCallError::Model(ModelError::new(0, msg)))
@@ -1367,6 +1759,8 @@ impl KernelSession {
                     (ModelError::new(0, msg), None, true, true)
                 }
             };
+            replay.discard_attempt()
+                .map_err(|e| KernelCallError::Model(ModelError::new(0, e.to_string())))?;
             error.retried_s = waited_s;
             let (retries, limit, layer) = if stream {
                 (
@@ -1381,7 +1775,8 @@ impl KernelSession {
                     "request",
                 )
             };
-            if !retryable
+            if admission.blocked_locally
+                || !retryable
                 || *retries >= limit
                 || is_non_retryable_code(error.code.as_deref())
                 || is_context_overflow(&error)
@@ -1389,7 +1784,7 @@ impl KernelSession {
                 return Err(KernelCallError::Model(error));
             }
             let wait_s =
-                hint.unwrap_or_else(|| (0.25 * 2f64.powi((*retries).min(6) as i32)).min(15.0));
+                hint.unwrap_or_else(|| retry_backoff(*retries));
             // Never panic on an out-of-range Retry-After, or shorten a server
             // delay to fit the budget and then hammer the same overloaded route.
             let deadline = Duration::try_from_secs_f64(wait_s)
@@ -1411,6 +1806,11 @@ impl KernelSession {
                 max_retries: Some(limit),
                 layer: layer.into(),
             });
+            if error.status == 429 {
+                // The shared gate owns the complete wait (floor + per-sender jitter);
+                // sleeping here as well would double-charge this call's retry budget.
+                continue;
+            }
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => return Err(KernelCallError::Cancelled),
@@ -1430,6 +1830,7 @@ fn compaction_cut(
     items: &[Value],
     keep: u64,
     provider: ProviderKind,
+    previous_summary: Option<&str>,
 ) -> Option<crate::compaction::PreparedCompaction> {
     let result = |item: &Value| {
         item["role"] == "tool"
@@ -1448,7 +1849,7 @@ fn compaction_cut(
         if result(&items[last]) {
             let (history, trailing_users) = items.split_at(last + 1);
             // Only a complete group is consumable (including parallel calls).
-            let mut cut = prepare_for_request(history, keep, provider, true)?;
+            let mut cut = prepare_at_boundary(history, keep, provider, true, previous_summary)?;
             if !cut.kept.is_empty() {
                 return None;
             }
@@ -1456,13 +1857,87 @@ fn compaction_cut(
             return Some(cut);
         }
     }
-    prepare_for_request(items, keep, provider, false)
+    prepare_at_boundary(items, keep, provider, false, previous_summary)
+}
+
+fn retry_backoff(retries: u32) -> f64 {
+    (0.25 * 2f64.powi(retries.min(6) as i32)).min(15.0)
 }
 
 #[derive(Debug)]
 enum KernelCallError {
     Cancelled,
     Model(ModelError),
+}
+
+impl AfterTurnContext<'_> {
+    pub fn has_tool(&self, name: &str) -> bool {
+        self.session.tools.get(name).is_some()
+    }
+
+    /// Run an extension check as a journalled single-call batch. Store its genuine
+    /// caller and proof as extension entries, not invented assistant/tool messages.
+    /// No check may execute before both intents land, or publish success before its proof.
+    pub async fn invoke_exact<R: Serialize>(
+        &mut self,
+        owner: &str,
+        tool: &str,
+        call_id: &str,
+        input: Value,
+        receipt: impl FnOnce(&ToolOutput) -> R,
+    ) -> Result<(ToolOutput, R), String> {
+        if let Some(error) = &self.persistence_error {
+            return Err(error.clone());
+        }
+        let turn_id = self.turn_id;
+        let session = &mut *self.session;
+        let record = |tree: &mut SessionTree, phase: &str, payload: Value| {
+            tree.append(Some(turn_id.to_owned()), SessionEntryKind::ExtensionState {
+                extension_id: owner.to_owned(),
+                payload: json!({"phase": phase, "tool": tool, "callId": call_id, "data": payload}),
+            }).map_err(|e| format!("Failed to persist verification {phase} for {call_id}: {e}"))
+        };
+        let result = async {
+            record(&mut session.tree, "intent", input.clone())?;
+            let mut journal = BatchCheckpoint::begin(session, turn_id, vec![call_id.to_owned()])?;
+            let mut completion = BatchCompletion::new(&input);
+            let output = invoke_registered_tool_with_completion(
+                tool,
+                tool,
+                call_id,
+                InvocationInput::Exact(input),
+                &session.tools,
+                &session.extensions,
+                &session.ports,
+                &Arc::new(session.config.clone()),
+                &session.session_id,
+                &session.session_dir,
+                turn_id,
+                self.cancel.clone(),
+                CompletionDelivery::AfterCommit(&mut completion),
+            )
+            .await;
+            let proof = receipt(&output);
+            let payload = serde_json::to_value(&proof)
+                .map_err(|e| format!("Failed to encode verification result: {e}"))?;
+            record(&mut session.tree, "result", payload)?;
+            journal.acknowledge(call_id.to_owned())?;
+            journal.finish()?;
+            if let Some(event) = completion.event {
+                session.ports.events.emit(event);
+            }
+            Ok((output, proof))
+        }
+        .await;
+        // A caller cannot turn an I/O error into a retry, nor a later Settle into success.
+        self.persistence_error = result.as_ref().err().cloned();
+        result
+    }
+}
+
+enum InvocationInput {
+    Rewritable(Value),
+    Exact(Value),
 }
 
 /// Execute one registered `KernelTool` by name through the full kernel pipeline:
@@ -1487,31 +1962,82 @@ pub async fn invoke_registered_tool(
     turn_id: &str,
     cancel: tokio_util::sync::CancellationToken,
 ) -> ToolOutput {
+    invoke_registered_tool_with_completion(
+        outer_tool_name,
+        effective_name,
+        call_id,
+        InvocationInput::Rewritable(target_input),
+        tools,
+        extensions,
+        ports,
+        config,
+        session_id,
+        session_dir,
+        turn_id,
+        cancel,
+        CompletionDelivery::Immediate,
+    )
+    .await
+}
+
+// Nested invocations report execution immediately. The session batch instead
+// publishes its own completion only after committing the result and checkpoint.
+#[allow(clippy::too_many_arguments)]
+async fn invoke_registered_tool_with_completion(
+    outer_tool_name: &str,
+    effective_name: &str,
+    call_id: &str,
+    target_input: InvocationInput,
+    tools: &ToolRegistry,
+    extensions: &ExtensionRuntime,
+    ports: &HostPorts,
+    config: &Arc<KernelConfig>,
+    session_id: &str,
+    session_dir: &Path,
+    turn_id: &str,
+    cancel: tokio_util::sync::CancellationToken,
+    mut completion: CompletionDelivery<'_>,
+) -> ToolOutput {
     let started = Instant::now();
     let Some(tool) = tools.get(effective_name) else {
         return ToolOutput::error(format!("[harness] unknown tool: {effective_name}"));
     };
 
     // Hook: before_tool_call (may deny or rewrite args).
-    let input = match extensions
-        .run_before_tool_call(effective_name, call_id, target_input)
-        .await
-    {
+    let (input, exact) = match target_input {
+        InvocationInput::Rewritable(input) => (input, None),
+        InvocationInput::Exact(input) => (input.clone(), Some(input)),
+    };
+    let checked = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Err("turn cancelled".into()),
+        res = extensions.run_before_tool_call(effective_name, call_id, input) => res,
+    };
+    let input = match checked.and_then(|actual| {
+        if exact.as_ref().is_some_and(|expected| expected != &actual) {
+            Err("verification tool arguments were rewritten; no matching evidence".into())
+        } else {
+            Ok(actual)
+        }
+    }) {
         Ok(rewritten) => rewritten,
         Err(reason) => {
             let out = ToolOutput::error(format!("[blocked by hook] {reason}"));
-            ports.events.emit(KernelEvent::ToolCompleted {
-                call_id: call_id.to_string(),
-                tool_name: outer_tool_name.to_string(),
-                effective_tool_name: (outer_tool_name != effective_name)
-                    .then(|| effective_name.to_string()),
-                duration_ms: started.elapsed().as_millis() as u64,
-                result_text: out.content_for_llm.clone(),
-                structured_result: None,
-                output_path: None,
-                blocked: true,
-                is_error: true,
-            });
+            completion.deliver(
+                ports,
+                KernelEvent::ToolCompleted {
+                    call_id: call_id.to_string(),
+                    tool_name: outer_tool_name.to_string(),
+                    effective_tool_name: (outer_tool_name != effective_name)
+                        .then(|| effective_name.to_string()),
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    result_text: out.content_for_llm.clone(),
+                    structured_result: None,
+                    output_path: None,
+                    blocked: true,
+                    is_error: true,
+                },
+            );
             return out;
         }
     };
@@ -1538,31 +2064,48 @@ pub async fn invoke_registered_tool(
 
     // Host PermissionPort check.
     let intents = tool.permission_intents(&input, &ctx);
+    let shell = intents
+        .iter()
+        .any(|i| matches!(i, PermissionIntent::ExecShell { .. }));
+    let may_write_files = intents.iter().any(|i| match i {
+        PermissionIntent::WritePath { .. } | PermissionIntent::DeletePath { .. } => true,
+        PermissionIntent::ExecShell { command, .. } => {
+            crate::shell::classify_command_safety(command)
+                != crate::shell::CommandSafety::SafeReadOnly
+        }
+        _ => false,
+    });
+    completion.observe_input(&input, shell);
     if !intents.is_empty() {
-        let decision = ports
-            .permissions
-            .authorize(PermissionRequest {
-                call_id: call_id.to_string(),
-                tool_name: effective_name.to_string(),
-                description: description.clone(),
-                intents,
-                policy: config.permission_policy,
-            })
-            .await;
+        let authorization = ports.permissions.authorize(PermissionRequest {
+            call_id: call_id.to_string(),
+            tool_name: effective_name.to_string(),
+            description: description.clone(),
+            intents,
+            policy: config.permission_policy,
+        });
+        let decision = tokio::select! {
+            biased;
+            _ = ctx.cancel.cancelled() => ApprovalDecision::Deny("turn cancelled".into()),
+            decision = authorization => decision,
+        };
         if let ApprovalDecision::Deny(reason) = decision {
             let out = ToolOutput::error(format!("[permission denied] {reason}"));
-            ports.events.emit(KernelEvent::ToolCompleted {
-                call_id: call_id.to_string(),
-                tool_name: outer_tool_name.to_string(),
-                effective_tool_name: (outer_tool_name != effective_name)
-                    .then(|| effective_name.to_string()),
-                duration_ms: started.elapsed().as_millis() as u64,
-                result_text: out.content_for_llm.clone(),
-                structured_result: None,
-                output_path: None,
-                blocked: true,
-                is_error: true,
-            });
+            completion.deliver(
+                ports,
+                KernelEvent::ToolCompleted {
+                    call_id: call_id.to_string(),
+                    tool_name: outer_tool_name.to_string(),
+                    effective_tool_name: (outer_tool_name != effective_name)
+                        .then(|| effective_name.to_string()),
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    result_text: out.content_for_llm.clone(),
+                    structured_result: None,
+                    output_path: None,
+                    blocked: true,
+                    is_error: true,
+                },
+            );
             return out;
         }
     }
@@ -1575,21 +2118,30 @@ pub async fn invoke_registered_tool(
 
     // Hook: after_tool_call.
     extensions
-        .run_after_tool_call(effective_name, call_id, &input, &mut output)
+        .run_after_tool_execution(
+            effective_name,
+            call_id,
+            &input,
+            may_write_files,
+            &mut output,
+        )
         .await;
 
-    ports.events.emit(KernelEvent::ToolCompleted {
-        call_id: call_id.to_string(),
-        tool_name: outer_tool_name.to_string(),
-        effective_tool_name: (outer_tool_name != effective_name)
-            .then(|| effective_name.to_string()),
-        duration_ms: started.elapsed().as_millis() as u64,
-        result_text: output.content_for_llm.clone(),
-        structured_result: output.structured_result.clone(),
-        output_path: output.output_path.clone(),
-        blocked: false,
-        is_error: output.is_error,
-    });
+    completion.deliver(
+        ports,
+        KernelEvent::ToolCompleted {
+            call_id: call_id.to_string(),
+            tool_name: outer_tool_name.to_string(),
+            effective_tool_name: (outer_tool_name != effective_name)
+                .then(|| effective_name.to_string()),
+            duration_ms: started.elapsed().as_millis() as u64,
+            result_text: output.content_for_llm.clone(),
+            structured_result: output.structured_result.clone(),
+            output_path: output.output_path.clone(),
+            blocked: false,
+            is_error: output.is_error,
+        },
+    );
 
     output
 }
@@ -1605,11 +2157,16 @@ async fn run_one_tool_call(
     session_dir: PathBuf,
     turn_id: String,
     cancel: tokio_util::sync::CancellationToken,
-) -> (String, String, ToolOutput) {
+) -> (String, String, ToolOutput, BatchCompletion) {
     let started = Instant::now();
     if let Some(reason) = call.invalid {
         let out = ToolOutput::error(format!("[harness] invalid tool call: {reason}"));
-        return (call.call_id, call.name, out);
+        return (
+            call.call_id,
+            call.name,
+            out,
+            BatchCompletion::new(&call.arguments),
+        );
     }
 
     let raw_input: Value = match serde_json::from_str(&call.arguments) {
@@ -1618,14 +2175,19 @@ async fn run_one_tool_call(
             let out = ToolOutput::error(format!(
                 "[harness] failed to parse JSON tool arguments: {err}"
             ));
-            return (call.call_id, call.name, out);
+            return (
+                call.call_id,
+                call.name,
+                out,
+                BatchCompletion::new(&call.arguments),
+            );
         }
     };
 
     // Synthetic deferred-tool schema loader (keeps top-level `tools` cache-immutable).
     if call.name == GET_TOOL_SPEC_NAME {
         let out = tools.handle_get_tool_spec(&raw_input);
-        ports.events.emit(KernelEvent::ToolCompleted {
+        let completion = KernelEvent::ToolCompleted {
             call_id: call.call_id.clone(),
             tool_name: call.name.clone(),
             effective_tool_name: None,
@@ -1635,8 +2197,10 @@ async fn run_one_tool_call(
             output_path: None,
             blocked: false,
             is_error: out.is_error,
-        });
-        return (call.call_id, call.name, out);
+        };
+        let mut batch = BatchCompletion::new(&raw_input);
+        batch.event = Some(completion);
+        return (call.call_id, call.name, out, batch);
     }
 
     // Resolve direct or `CallDeferredTool` target.
@@ -1655,11 +2219,14 @@ async fn run_one_tool_call(
         (call.name.clone(), raw_input)
     };
 
-    let output = invoke_registered_tool(
+    let mut ports = ports;
+    let capture = crate::compaction::ToolFactCapture::install(&mut ports, &session_id, &turn_id);
+    let mut completion = BatchCompletion::new(&target_input);
+    let output = invoke_registered_tool_with_completion(
         &call.name,
         &effective_name,
         &call.call_id,
-        target_input,
+        InvocationInput::Rewritable(target_input),
         &tools,
         &extensions,
         &ports,
@@ -1668,10 +2235,12 @@ async fn run_one_tool_call(
         &session_dir,
         &turn_id,
         cancel,
+        CompletionDelivery::AfterCommit(&mut completion),
     )
     .await;
 
-    (call.call_id, effective_name, output)
+    completion.fact_receipt = capture.finish(&effective_name, &output);
+    (call.call_id, effective_name, output, completion)
 }
 
 #[cfg(test)]
@@ -1948,6 +2517,10 @@ mod tests {
         assert_eq!(session.meta().turn, 2);
     }
 }
+
+#[cfg(test)]
+#[path = "tool_batch_progress_tests.rs"]
+mod tool_batch_progress_tests;
 
 #[cfg(test)]
 #[path = "compaction_tests.rs"]

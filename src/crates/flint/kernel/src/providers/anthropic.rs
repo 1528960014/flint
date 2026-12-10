@@ -25,7 +25,7 @@ use serde_json::{json, Map, Value};
 use crate::pricing::TurnUsage;
 use crate::providers::{
     apply_custom_headers, encode_and_trace,
-    resolve_endpoint_url, ExtractedToolCall,
+    ExtractedToolCall,
     ModelHttpPool, NormalizedResponse, ProviderError, ResponseStatus, SendContext, StreamEvent,
     StreamWatchdog,
 };
@@ -673,10 +673,7 @@ fn normalize_anthropic_message(data: Value, latency_s: f64) -> Result<Normalized
     }
     let u = data.get("usage").unwrap_or(&Value::Null);
     let raw_in = u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
-    let read = u
-        .get("cache_read_input_tokens")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
+    let read = u.get("cache_read_input_tokens").and_then(Value::as_u64);
     let written = u
         .get("cache_creation_input_tokens")
         .and_then(Value::as_u64)
@@ -690,7 +687,8 @@ fn normalize_anthropic_message(data: Value, latency_s: f64) -> Result<Normalized
                     .and_then(Value::as_u64)
                     .unwrap_or(0)
         });
-    let out = u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
+    let out = u.get("output_tokens").and_then(Value::as_u64);
+    let input = raw_in.saturating_add(read.unwrap_or(0)).saturating_add(written);
 
     let stop = stop_reason.as_deref().unwrap_or("");
     let status = if matches!(stop, "max_tokens" | "model_context_window_exceeded") {
@@ -721,10 +719,14 @@ fn normalize_anthropic_message(data: Value, latency_s: f64) -> Result<Normalized
     Ok(NormalizedResponse {
         output: data.get("content").cloned().unwrap_or_else(|| json!([])),
         usage: TurnUsage {
-            input_tokens: raw_in + read + written,
-            cached_tokens: read,
+            total_tokens: (u.get("input_tokens").and_then(Value::as_u64).is_some()
+                || read.is_some() || written > 0 || out.is_some())
+                .then(|| input.saturating_add(out.unwrap_or(0))),
+            cached_tokens_available: read.is_some(),
+            input_tokens: input,
+            cached_tokens: read.unwrap_or(0),
             cache_write_tokens: written,
-            output_tokens: out,
+            output_tokens: out.unwrap_or(0),
             reasoning_tokens: 0,
             reported_cost_usd: None,
         },
@@ -747,18 +749,11 @@ pub async fn send(ctx: &mut SendContext<'_>) -> Result<NormalizedResponse, Provi
         .await
 }
 
-pub(super) async fn send_with_pool(
+async fn post_messages(
     ctx: &mut SendContext<'_>,
     http: &mut ModelHttpPool,
-) -> Result<NormalizedResponse, ProviderError> {
-    let t0 = Instant::now();
-    let api_base = if ctx.cfg.api_base.trim().is_empty() {
-        "https://api.anthropic.com"
-    } else {
-        ctx.cfg.api_base.as_str()
-    };
-    let url = resolve_endpoint_url(ctx.cfg.request_url.as_deref(), api_base, "/v1/messages");
-
+    url: &str,
+) -> Result<(reqwest::Response, usize), ProviderError> {
     let mut params = build_request_params(ctx);
     let msg_count = params
         .get("messages")
@@ -774,10 +769,10 @@ pub(super) async fn send_with_pool(
     let wire_bytes = encode_and_trace(ctx, &mut params, "messages", &points)?;
     drop(params);
 
-    let client = http.client(ctx.cfg, &url)?;
+    let client = http.client(ctx.cfg, url)?;
 
     let mut req = client
-        .post(&url)
+        .post(url)
         .header("Content-Type", "application/json")
         .header("Accept", "text/event-stream, application/json")
         .header("anthropic-version", "2023-06-01");
@@ -787,7 +782,25 @@ pub(super) async fn send_with_pool(
     req = apply_custom_headers(req, ctx.cfg);
     req = req.body(wire_bytes);
 
-    let resp = super::transport::send_http(req, &url, ctx).await?;
+    let resp = super::transport::send_http(req, url, ctx).await?;
+    Ok((resp, msg_count))
+}
+
+pub(super) async fn send_with_pool(
+    ctx: &mut SendContext<'_>,
+    http: &mut ModelHttpPool,
+) -> Result<NormalizedResponse, ProviderError> {
+    let t0 = Instant::now();
+    let url = ctx.cfg.model_endpoint_url();
+    let (resp, msg_count) = super::openai_responses::continuation::post(
+        ctx,
+        http,
+        &url,
+        "messages",
+        None,
+        |ctx, http, url, _| Box::pin(post_messages(ctx, http, url)),
+    )
+    .await?;
     let headers = resp.headers().clone();
     if !super::transport::is_sse(&headers, ctx.cfg.stream) {
         let parsed = super::transport::read_json(resp, ctx).await?;

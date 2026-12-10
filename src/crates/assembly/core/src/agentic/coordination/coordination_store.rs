@@ -6,7 +6,7 @@ use openbitfun_core_types::agent_identity::{canonical_agent_id, HarnessId};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::OnceCell;
 use tokio::task;
 use uuid::Uuid;
@@ -323,7 +323,9 @@ ORDER BY agents.created_at_ms ASC, agents.agent_pk ASC
     ) -> OpenBitFunResult<()> {
         let parent_session_id = parent_session_id.to_string();
         let child_session_id = child_session_id.to_string();
-        let parent_agent_type = parent_agent_type.to_string();
+        // Compare the live identity and the persisted node in the same namespace.
+        // This accepts pre-Standard callers without rewriting historical swarm rows.
+        let parent_agent_type = canonical_agent_id(parent_agent_type).to_owned();
         let child_agent_type = child_agent_type.to_string();
         self.with_connection(move |connection| {
             if !parent_can_delegate {
@@ -1132,18 +1134,7 @@ fn open_connection(db_path: PathBuf) -> OpenBitFunResult<Arc<Mutex<Connection>>>
             db_path.display()
         ))
     })?;
-    connection
-        .busy_timeout(Duration::from_secs(5))
-        .map_err(db_error)?;
-    connection
-        .execute_batch(
-            r#"
-PRAGMA journal_mode = WAL;
-PRAGMA foreign_keys = ON;
-PRAGMA synchronous = NORMAL;
-            "#,
-        )
-        .map_err(db_error)?;
+    openbitfun_services_core::sqlite_open::configure_wal(&connection).map_err(db_error)?;
     initialize_coordination_schema(&connection)?;
     Ok(Arc::new(Mutex::new(connection)))
 }
@@ -1292,18 +1283,12 @@ CREATE TABLE background_tasks (
     created_at_ms INTEGER NOT NULL,
     terminal_at_ms INTEGER
 );
+CREATE INDEX idx_background_tasks_wait ON background_tasks(status, parent_session_id);
 CREATE TABLE swarm_trees (
     root_session_id TEXT PRIMARY KEY,
     created_at_ms INTEGER NOT NULL
 );
-CREATE TABLE swarm_nodes (
-    session_id TEXT PRIMARY KEY,
-    root_session_id TEXT NOT NULL,
-    parent_session_id TEXT,
-    agent_type TEXT NOT NULL,
-    depth INTEGER NOT NULL,
-    created_at_ms INTEGER NOT NULL
-);
+INSERT INTO swarm_trees VALUES ('existing-tree', 123);
 INSERT INTO coordination_sessions VALUES ('parent', 2, 1);
 INSERT INTO agents VALUES (1, 'parent', 'helper', 'child', 2, 'historical', 1);
 INSERT INTO background_tasks VALUES (
@@ -1324,10 +1309,50 @@ PRAGMA user_version = 2;
         assert_eq!(candidates.records.len(), 1);
         assert_eq!(candidates.records[0].bg_task_id, "helper_bg1");
         assert!(candidates.records[0].delivered_at_ms.is_none());
+        let claimed = store
+            .claim_terminal_tasks("parent", &[candidates.records[0].task_pk], "delivery-turn")
+            .await
+            .expect("write both repaired delivery fields");
+        assert_eq!(claimed.len(), 1);
+        assert_eq!(claimed[0].execution_owner_token, "historical-owner");
+        let delivered_at_ms = claimed[0].delivered_at_ms.expect("persisted delivery time");
+        assert_eq!(
+            store
+                .swarm_depth_for_session("missing")
+                .await
+                .expect("read repaired swarm_nodes"),
+            None
+        );
         drop(store);
 
         let connection = Connection::open(&db_path).expect("reopen repaired database");
         initialize_coordination_schema(&connection).expect("repeated repair should be idempotent");
+        let delivery: (u64, String) = connection.query_row(
+            "SELECT delivered_at_ms, delivered_parent_dialog_turn_id FROM background_tasks WHERE task_pk = 1",
+            [], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).unwrap();
+        assert_eq!(delivery, (delivered_at_ms, "delivery-turn".to_string()));
+        let created_at: i64 = connection
+            .query_row(
+                "SELECT created_at_ms FROM swarm_trees WHERE root_session_id = 'existing-tree'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(created_at, 123);
+        let wait_keys: String = connection
+            .query_row(
+                "SELECT group_concat(name, ',') FROM (
+                SELECT name FROM pragma_index_info('idx_background_tasks_wait') ORDER BY seqno
+             )",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            wait_keys,
+            "parent_session_id,delivered_at_ms,status,task_pk"
+        );
         assert!(
             coordination_table_has_column(&connection, "background_tasks", "delivered_at_ms")
                 .expect("inspect delivered_at_ms")
@@ -1550,9 +1575,10 @@ PRAGMA user_version = 2;
         );
         store
             .with_connection(|connection| {
-                for (session_id, expected) in
-                    [("legacy-root", "Ultra"), ("current-root", "Ultimate")]
-                {
+                for (session_id, expected) in [
+                    ("legacy-root", "Ultra"),
+                    ("current-root", HarnessId::Standard.as_str()),
+                ] {
                     let stored_identity: String = connection
                         .query_row(
                             "SELECT agent_type FROM swarm_nodes WHERE session_id = ?1",

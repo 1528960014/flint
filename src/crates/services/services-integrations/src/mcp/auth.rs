@@ -4,16 +4,13 @@
 //! `openbitfun-core` injects the product data directory and maps errors to its
 //! compatibility error type.
 
+use crate::credential_map::CredentialMap;
 use crate::mcp::runtime_error::{
     extract_readable_json_error_detail, MCPAuthErrorCode, MCPAuthErrorDiagnosis,
 };
 use crate::mcp::server::{MCPServerConfig, MCPServerOAuthConfig};
-use aes_gcm::aead::{Aead, KeyInit};
-use aes_gcm::{Aes256Gcm, Nonce};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
-use base64::{engine::general_purpose::STANDARD as B64, Engine};
-use rand::RngCore;
 use rmcp::transport::auth::OAuthState;
 
 #[doc(hidden)]
@@ -25,12 +22,8 @@ pub mod rmcp_compat {
 
 use rmcp_compat::{AuthError, AuthorizationManager, CredentialStore, StoredCredentials};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::path::PathBuf;
 use tokio::net::TcpListener;
-use tokio::sync::Mutex;
-
-const NONCE_LEN: usize = 12;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -81,195 +74,63 @@ pub struct PreparedMCPRemoteOAuthAuthorization {
     pub redirect_uri: String,
 }
 
-#[derive(Serialize, Deserialize, Default)]
-struct VaultFile {
-    entries: HashMap<String, String>,
+const VAULT_NAME: &str = "mcp_oauth_vault.json";
+const KEY_NAME: &str = ".mcp_oauth_vault.key";
+
+fn parse_credentials(bytes: &[u8]) -> Result<StoredCredentials> {
+    serde_json::from_slice(bytes).context("parse stored MCP OAuth credentials")
 }
 
+fn validate_credentials(bytes: &[u8]) -> Result<()> {
+    parse_credentials(bytes).map(drop)
+}
+
+#[derive(Clone)]
 pub struct MCPRemoteOAuthCredentialVault {
-    key_path: PathBuf,
-    vault_path: PathBuf,
-    lock: Mutex<()>,
+    map: CredentialMap,
 }
 
 impl MCPRemoteOAuthCredentialVault {
     pub fn new(data_dir: impl Into<PathBuf>) -> Self {
-        let data_dir = data_dir.into();
         Self {
-            key_path: data_dir.join(".mcp_oauth_vault.key"),
-            vault_path: data_dir.join("mcp_oauth_vault.json"),
-            lock: Mutex::new(()),
+            map: CredentialMap::new(data_dir.into(), KEY_NAME, VAULT_NAME),
         }
-    }
-
-    async fn ensure_key(&self) -> Result<[u8; 32]> {
-        if self.key_path.exists() {
-            let bytes = tokio::fs::read(&self.key_path)
-                .await
-                .context("read MCP OAuth vault key")?;
-            if bytes.len() != 32 {
-                anyhow::bail!("invalid MCP OAuth vault key length");
-            }
-            let mut key = [0u8; 32];
-            key.copy_from_slice(&bytes);
-            return Ok(key);
-        }
-
-        if let Some(parent) = self.key_path.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-
-        let mut key = [0u8; 32];
-        rand::rngs::OsRng.fill_bytes(&mut key);
-        tokio::fs::write(&self.key_path, key.as_slice())
-            .await
-            .context("write MCP OAuth vault key")?;
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ =
-                std::fs::set_permissions(&self.key_path, std::fs::Permissions::from_mode(0o600));
-        }
-
-        Ok(key)
-    }
-
-    fn encrypt_value(key: &[u8; 32], plaintext: &str) -> Result<String> {
-        let cipher = Aes256Gcm::new_from_slice(key).map_err(|e| anyhow::anyhow!("{}", e))?;
-        let mut nonce = [0u8; NONCE_LEN];
-        rand::rngs::OsRng.fill_bytes(&mut nonce);
-        let ciphertext = cipher
-            .encrypt(Nonce::from_slice(&nonce), plaintext.as_bytes())
-            .map_err(|e| anyhow::anyhow!("encrypt: {}", e))?;
-
-        let mut blob = Vec::with_capacity(NONCE_LEN + ciphertext.len());
-        blob.extend_from_slice(&nonce);
-        blob.extend_from_slice(&ciphertext);
-        Ok(B64.encode(blob))
-    }
-
-    fn decrypt_value(key: &[u8; 32], blob_b64: &str) -> Result<String> {
-        let blob = B64
-            .decode(blob_b64)
-            .context("base64 decode MCP OAuth vault entry")?;
-        if blob.len() <= NONCE_LEN {
-            anyhow::bail!("MCP OAuth vault entry too short");
-        }
-
-        let (nonce, ciphertext) = blob.split_at(NONCE_LEN);
-        let cipher = Aes256Gcm::new_from_slice(key).map_err(|e| anyhow::anyhow!("{}", e))?;
-        let plaintext = cipher
-            .decrypt(Nonce::from_slice(nonce), ciphertext)
-            .map_err(|e| anyhow::anyhow!("decrypt: {}", e))?;
-        String::from_utf8(plaintext).context("utf8 decode MCP OAuth vault entry")
     }
 
     pub async fn load(&self, server_id: &str) -> Result<Option<StoredCredentials>> {
-        let _guard = self.lock.lock().await;
-        if !self.key_path.exists() || !self.vault_path.exists() {
-            return Ok(None);
-        }
-
-        let bytes = tokio::fs::read(&self.key_path)
-            .await
-            .context("read MCP OAuth vault key")?;
-        if bytes.len() != 32 {
-            anyhow::bail!("invalid MCP OAuth vault key length");
-        }
-        let mut key = [0u8; 32];
-        key.copy_from_slice(&bytes);
-
-        let body = tokio::fs::read_to_string(&self.vault_path)
-            .await
-            .unwrap_or_default();
-        let file: VaultFile = serde_json::from_str(&body).unwrap_or_default();
-        let Some(entry) = file.entries.get(server_id) else {
-            return Ok(None);
-        };
-
-        let plaintext = match Self::decrypt_value(&key, entry) {
-            Ok(plaintext) => plaintext,
-            Err(error) => {
-                log::warn!(
-                    "Failed to decrypt MCP OAuth credentials for server {}: {}",
-                    server_id,
-                    error
-                );
-                return Ok(None);
-            }
-        };
-
-        Ok(Some(serde_json::from_str(&plaintext)?))
+        self.map
+            .get(server_id)
+            .await?
+            .as_deref()
+            .map(parse_credentials)
+            .transpose()
     }
 
     pub async fn store(&self, server_id: &str, credentials: &StoredCredentials) -> Result<()> {
-        let _guard = self.lock.lock().await;
-        let key = self.ensure_key().await?;
-
-        let mut file: VaultFile = if self.vault_path.exists() {
-            let body = tokio::fs::read_to_string(&self.vault_path)
-                .await
-                .unwrap_or_default();
-            serde_json::from_str(&body).unwrap_or_default()
-        } else {
-            VaultFile::default()
-        };
-
-        let plaintext = serde_json::to_string(credentials)?;
-        let encrypted = Self::encrypt_value(&key, &plaintext)?;
-        file.entries.insert(server_id.to_string(), encrypted);
-
-        if let Some(parent) = self.vault_path.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-
-        tokio::fs::write(&self.vault_path, serde_json::to_string_pretty(&file)?)
+        self.map
+            .set(
+                server_id,
+                &serde_json::to_vec(credentials)?,
+                validate_credentials,
+            )
             .await
-            .context("write MCP OAuth vault")?;
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ =
-                std::fs::set_permissions(&self.vault_path, std::fs::Permissions::from_mode(0o600));
-        }
-
-        Ok(())
     }
 
     pub async fn clear(&self, server_id: &str) -> Result<()> {
-        let _guard = self.lock.lock().await;
-        if !self.vault_path.exists() {
-            return Ok(());
-        }
-
-        let body = tokio::fs::read_to_string(&self.vault_path)
-            .await
-            .unwrap_or_default();
-        let mut file: VaultFile = serde_json::from_str(&body).unwrap_or_default();
-        file.entries.remove(server_id);
-
-        if file.entries.is_empty() {
-            let _ = tokio::fs::remove_file(&self.vault_path).await;
-        } else {
-            tokio::fs::write(&self.vault_path, serde_json::to_string_pretty(&file)?).await?;
-        }
-
-        Ok(())
+        self.map.remove(server_id, validate_credentials).await
     }
 }
 
 #[derive(Clone)]
 pub struct MCPRemoteOAuthCredentialStore {
-    data_dir: PathBuf,
+    vault: MCPRemoteOAuthCredentialVault,
     server_id: String,
 }
 
 impl MCPRemoteOAuthCredentialStore {
     pub fn new(data_dir: impl Into<PathBuf>, server_id: impl Into<String>) -> Self {
         Self {
-            data_dir: data_dir.into(),
+            vault: MCPRemoteOAuthCredentialVault::new(data_dir),
             server_id: server_id.into(),
         }
     }
@@ -278,22 +139,19 @@ impl MCPRemoteOAuthCredentialStore {
 #[async_trait]
 impl CredentialStore for MCPRemoteOAuthCredentialStore {
     async fn load(&self) -> Result<Option<StoredCredentials>, AuthError> {
-        MCPRemoteOAuthCredentialVault::new(self.data_dir.clone())
-            .load(&self.server_id)
+        self.vault.load(&self.server_id)
             .await
             .map_err(|error| AuthError::InternalError(error.to_string()))
     }
 
     async fn save(&self, credentials: StoredCredentials) -> Result<(), AuthError> {
-        MCPRemoteOAuthCredentialVault::new(self.data_dir.clone())
-            .store(&self.server_id, &credentials)
+        self.vault.store(&self.server_id, &credentials)
             .await
             .map_err(|error| AuthError::InternalError(error.to_string()))
     }
 
     async fn clear(&self) -> Result<(), AuthError> {
-        MCPRemoteOAuthCredentialVault::new(self.data_dir.clone())
-            .clear(&self.server_id)
+        self.vault.clear(&self.server_id)
             .await
             .map_err(|error| AuthError::InternalError(error.to_string()))
     }
@@ -638,6 +496,256 @@ pub async fn prepare_remote_oauth_authorization(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{json, Value};
+    use std::fs;
+    use std::io::{Read, Write};
+    use std::path::Path;
+    use std::sync::Arc;
+
+    // Independent legacy vectors: raw 0x55 key, 12-byte nonce followed by
+    // AES-256-GCM ciphertext and tag, standard base64. Plaintexts are
+    // {"client_id":"legacy"} and an authenticated but invalid {} respectively.
+    const LEGACY_KEY: [u8; 32] = [0x55; 32];
+    const LEGACY_ENTRY: &str =
+        "AAAAAAAAAAAAAAAAEl/bXyzxJYhjB2Cr6tvrhdCH4nuUz6eWMkfuXHP/yk6DpUrcPes=";
+    const INVALID_PLAINTEXT_ENTRY: &str = "AQEBAQEBAQEBAQEBlwj98YdGHz1V04zqda+JnG7V";
+
+    fn credentials(id: &str) -> StoredCredentials {
+        StoredCredentials::new(id.to_owned(), None, vec![], None)
+    }
+
+    #[tokio::test]
+    async fn credential_vault_concurrent_independent_stores_keep_every_entry() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let gate = Arc::new(tokio::sync::Barrier::new(16));
+        let mut writers = Vec::new();
+        for i in 0..16 {
+            let gate = gate.clone();
+            let path = if i % 2 == 0 {
+                dir.path().join(".")
+            } else {
+                dir.path().to_owned()
+            };
+            let id = format!("server-{i}");
+            let store = MCPRemoteOAuthCredentialStore::new(path, &id);
+            writers.push(tokio::spawn(async move {
+                gate.wait().await;
+                store.save(credentials(&id)).await
+            }));
+        }
+        for writer in writers {
+            writer.await??;
+        }
+        for i in 0..16 {
+            let id = format!("server-{i}");
+            let store = MCPRemoteOAuthCredentialStore::new(dir.path(), &id);
+            assert_eq!(store.load().await?.unwrap().client_id, id);
+        }
+        Ok(())
+    }
+
+    fn file_bytes(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+        match fs::read(path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    // Check the bytes (including absence) immediately after each failed operation.
+    async fn assert_vault_rejects(dir: &Path, bad_id: &str) -> Result<()> {
+        let vault = MCPRemoteOAuthCredentialVault::new(dir);
+        let snapshot = || -> std::io::Result<_> {
+            Ok((
+                file_bytes(&dir.join(KEY_NAME))?,
+                file_bytes(&dir.join(VAULT_NAME))?,
+            ))
+        };
+        let before = snapshot()?;
+        assert!(vault.load(bad_id).await.is_err());
+        assert_eq!(snapshot()?, before);
+        for id in [bad_id, "other", "absent"] {
+            assert!(vault.store(id, &credentials("replacement")).await.is_err());
+            assert_eq!(snapshot()?, before);
+            assert!(vault.clear(id).await.is_err());
+            assert_eq!(snapshot()?, before);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn credential_vault_corrupt_file_or_key_is_not_rewritten() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join(VAULT_NAME);
+        let key = dir.path().join(KEY_NAME);
+        fs::write(&key, LEGACY_KEY)?;
+        for invalid_wire in [
+            "{".to_owned(),
+            "{}".to_owned(),
+            r#"{"entries":null}"#.to_owned(),
+            r#"{"entries":[]}"#.to_owned(),
+            r#"{"entries":{"bad":5}}"#.to_owned(),
+            format!(r#"{{"entries":{{"bad":"broken","bad":"{LEGACY_ENTRY}"}}}}"#),
+        ] {
+            fs::write(&file, invalid_wire)?;
+            assert_vault_rejects(dir.path(), "bad").await?;
+        }
+
+        fs::write(&file, json!({"entries": {"bad": LEGACY_ENTRY}}).to_string())?;
+        fs::write(&key, [0x22; 32])?; // correct length, cannot authenticate
+        assert_vault_rejects(dir.path(), "bad").await?;
+        fs::write(&key, [0; 31])?;
+        assert_vault_rejects(dir.path(), "bad").await?;
+        fs::remove_file(&key)?;
+        assert_vault_rejects(dir.path(), "bad").await?;
+
+        // Even when the vault is absent, never ignore or replace a broken key.
+        fs::remove_file(&file)?;
+        fs::write(&key, [])?;
+        assert_vault_rejects(dir.path(), "bad").await?;
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn credential_vault_unreadable_but_replaceable_file_is_left_intact() -> Result<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join(VAULT_NAME);
+        let body = json!({"entries": {"old": LEGACY_ENTRY}}).to_string();
+        fs::write(dir.path().join(KEY_NAME), LEGACY_KEY)?;
+        fs::write(&path, &body)?;
+        let vault = MCPRemoteOAuthCredentialVault::new(dir.path());
+        // Deny reads, but permit writes/deletes: treating this as an empty map
+        // would actually be able to destroy the original.
+        let reader = fs::OpenOptions::new().read(true).share_mode(6).open(&path)?;
+        assert!(vault.load("old").await.is_err());
+        assert!(vault.store("new", &credentials("new")).await.is_err());
+        assert!(vault.clear("old").await.is_err());
+        drop(reader);
+        assert_eq!(fs::read(path)?, body.as_bytes());
+        assert_eq!(fs::read(dir.path().join(KEY_NAME))?, LEGACY_KEY);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn credential_vault_non_file_paths_are_not_treated_as_absent() -> Result<()> {
+        for (blocked, other) in [(KEY_NAME, VAULT_NAME), (VAULT_NAME, KEY_NAME)] {
+            let dir = tempfile::tempdir()?;
+            let blocked = dir.path().join(blocked);
+            fs::create_dir(&blocked)?;
+            let vault = MCPRemoteOAuthCredentialVault::new(dir.path());
+            assert!(vault.load("id").await.is_err());
+            assert!(vault.store("id", &credentials("id")).await.is_err());
+            assert!(vault.clear("id").await.is_err());
+            assert!(blocked.is_dir());
+            assert!(file_bytes(&dir.path().join(other))?.is_none());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn credential_vault_reads_one_but_validates_all_before_mutation() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let vault = MCPRemoteOAuthCredentialVault::new(dir.path());
+        fs::write(dir.path().join(KEY_NAME), LEGACY_KEY)?;
+        for bad in [
+            "not base64!",
+            "AA==",
+            "AAAAAAAAAAAAAAAAAAAAAA==",
+            INVALID_PLAINTEXT_ENTRY,
+        ] {
+            fs::write(
+                dir.path().join(VAULT_NAME),
+                json!({"entries": {"other": LEGACY_ENTRY, "bad": bad}}).to_string(),
+            )?;
+            assert_eq!(vault.load("other").await?.unwrap().client_id, "legacy");
+            assert!(vault.load("absent").await?.is_none());
+            assert_vault_rejects(dir.path(), "bad").await?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn credential_vault_retains_legacy_ciphertext_and_unknown_fields() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join(VAULT_NAME);
+        let future = json!({"version": 2, "nested": [true, null]});
+        fs::write(dir.path().join(KEY_NAME), LEGACY_KEY)?;
+        fs::write(
+            &file,
+            json!({"entries": {"old": LEGACY_ENTRY}, "future": future}).to_string(),
+        )?;
+        let vault = MCPRemoteOAuthCredentialVault::new(dir.path());
+        assert_eq!(vault.load("old").await?.unwrap().client_id, "legacy");
+        vault.store("new", &credentials("fresh")).await?;
+        let wire: Value = serde_json::from_slice(&fs::read(&file)?)?;
+        assert_eq!(wire["entries"]["old"], LEGACY_ENTRY);
+        assert_eq!(wire["future"], future);
+        vault.clear("old").await?;
+        vault.clear("new").await?;
+        let wire: Value = serde_json::from_slice(&fs::read(&file)?)?;
+        assert_eq!(wire, json!({"entries": {}, "future": future}));
+        Ok(())
+    }
+
+    const CHILD_DIR: &str = "FLINT_MCP_TEST_CREDENTIAL_WRITER_DIR";
+    const WRITES_PER_CHILD: usize = 6;
+
+    #[tokio::test]
+    #[ignore = "launched by credential_vault_concurrent_processes_keep_every_entry"]
+    async fn credential_vault_process_writer() -> Result<()> {
+        let Some(dir) = std::env::var_os(CHILD_DIR) else {
+            return Ok(());
+        };
+        // Do not start first-use key creation until all writers have been spawned.
+        std::io::stdin().read_exact(&mut [0u8])?;
+        let vault = MCPRemoteOAuthCredentialVault::new(PathBuf::from(dir));
+        for i in 0..WRITES_PER_CHILD {
+            let id = format!("{}-{i}", std::process::id());
+            vault.store(&id, &credentials(&id)).await?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn credential_vault_concurrent_processes_keep_every_entry() -> Result<()> {
+        use openbitfun_services_core::process_manager::create_command;
+        let dir = tempfile::tempdir()?;
+        let exe = std::env::current_exe()?;
+        let mut children = Vec::new();
+        for _ in 0..4 {
+            children.push(
+                create_command(&exe)
+                    .args([
+                        "--exact",
+                        "mcp::auth::tests::credential_vault_process_writer",
+                        "--ignored",
+                        "--nocapture",
+                    ])
+                    .env(CHILD_DIR, dir.path())
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::null())
+                    .spawn()?,
+            );
+        }
+        for child in &mut children {
+            child.stdin.take().unwrap().write_all(&[1])?;
+        }
+        let mut results = Vec::new();
+        for mut child in children {
+            results.push((child.id(), child.wait()?));
+        }
+        let vault = MCPRemoteOAuthCredentialVault::new(dir.path());
+        for (pid, status) in results {
+            assert!(status.success(), "credential writer {pid} failed: {status}");
+            for i in 0..WRITES_PER_CHILD {
+                let id = format!("{pid}-{i}");
+                assert_eq!(vault.load(&id).await?.unwrap().client_id, id);
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn formats_dynamic_registration_errors_into_actionable_guidance() {

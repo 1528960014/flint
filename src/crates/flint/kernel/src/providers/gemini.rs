@@ -409,28 +409,22 @@ fn parse_usage(val: &Value) -> TurnUsage {
     let Some(u) = val.get("usageMetadata").and_then(Value::as_object) else {
         return TurnUsage::default();
     };
-    let input = u
-        .get("promptTokenCount")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let cached = u
-        .get("cachedContentTokenCount")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let candidates = u
-        .get("candidatesTokenCount")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let thoughts = u
-        .get("thoughtsTokenCount")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
+    let count = |key: &str| u.get(key).and_then(Value::as_u64);
+    let input = count("promptTokenCount");
+    let cached = count("cachedContentTokenCount");
+    let candidates = count("candidatesTokenCount");
+    let thoughts = count("thoughtsTokenCount");
+    let output = candidates.unwrap_or(0).saturating_add(thoughts.unwrap_or(0));
     TurnUsage {
-        input_tokens: input,
-        cached_tokens: cached,
+        total_tokens: count("totalTokenCount").or_else(|| {
+            input.or(candidates).or(thoughts).map(|_| input.unwrap_or(0).saturating_add(output))
+        }),
+        cached_tokens_available: cached.is_some(),
+        input_tokens: input.unwrap_or(0),
+        cached_tokens: cached.unwrap_or(0),
         cache_write_tokens: 0,
-        output_tokens: candidates.saturating_add(thoughts),
-        reasoning_tokens: thoughts,
+        output_tokens: output,
+        reasoning_tokens: thoughts.unwrap_or(0),
         reported_cost_usd: None,
     }
 }
@@ -659,24 +653,18 @@ fn build_request_body(ctx: &SendContext<'_>) -> Value {
     Value::Object(body)
 }
 
-pub(crate) async fn send_with_pool(
+async fn post_contents(
     ctx: &mut SendContext<'_>,
     http: &mut ModelHttpPool,
-) -> Result<NormalizedResponse, ProviderError> {
-    let model = ctx.cfg.deployment_model();
-    let url = resolve_gemini_url(
-        ctx.cfg.request_url.as_deref(),
-        &ctx.cfg.api_base,
-        &model,
-        ctx.cfg.stream,
-    );
+    url: &str,
+) -> Result<reqwest::Response, ProviderError> {
     let mut body = build_request_body(ctx);
     let wire_bytes = encode_and_trace(ctx, &mut body, "contents", &[])?;
     drop(body);
 
-    let client = http.client(ctx.cfg, &url)?;
+    let client = http.client(ctx.cfg, url)?;
     let mut req = client
-        .post(&url)
+        .post(url)
         .header("Content-Type", "application/json")
         .header(
             "Accept",
@@ -697,8 +685,24 @@ pub(crate) async fn send_with_pool(
     }
     req = apply_custom_headers(req, ctx.cfg);
 
+    super::transport::send_http(req.body(wire_bytes), url, ctx).await
+}
+
+pub(crate) async fn send_with_pool(
+    ctx: &mut SendContext<'_>,
+    http: &mut ModelHttpPool,
+) -> Result<NormalizedResponse, ProviderError> {
     let started = Instant::now();
-    let resp = super::transport::send_http(req.body(wire_bytes), &url, ctx).await?;
+    let url = ctx.cfg.model_endpoint_url();
+    let resp = super::openai_responses::continuation::post(
+        ctx,
+        http,
+        &url,
+        "contents",
+        None,
+        |ctx, http, url, _| Box::pin(post_contents(ctx, http, url)),
+    )
+    .await?;
     let headers = resp.headers().clone();
     let mut reply = GeminiReply::default();
     if !super::transport::is_sse(&headers, ctx.cfg.stream) {

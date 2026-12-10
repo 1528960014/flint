@@ -614,7 +614,7 @@ mod tests {
     #[tokio::test]
     async fn effective_session_path_returns_remote_sessions_dir() {
         let actual = super::get_effective_session_path(
-            "/home/wsp/projects/test",
+            "/home/devuser/projects/test",
             Some("conn-1"),
             Some("example-host"),
         )
@@ -622,13 +622,13 @@ mod tests {
 
         assert_eq!(
             actual,
-            remote_workspace_session_mirror_dir("example-host", "/home/wsp/projects/test")
+            remote_workspace_session_mirror_dir("example-host", "/home/devuser/projects/test")
         );
     }
 
     #[tokio::test]
     async fn effective_session_path_is_port_scoped_only_for_port_scoped_connections() {
-        let root = "/home/wsp/projects/port-scope";
+        let root = "/home/devuser/projects/port-scope";
         let legacy = remote_workspace_session_mirror_dir("cluster", root);
         // Ids written by released builds keep the legacy session directory.
         for connection_id in ["ssh-root@cluster", "ssh-root@cluster:2201"] {

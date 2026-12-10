@@ -11,8 +11,9 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
+use tokio::time::Instant;
 
 mod turn_history;
 use turn_history::TurnSnapshot;
@@ -64,10 +65,9 @@ pub struct StreamPage {
     /// Older history was evicted from host memory; `has_more=false` then means
     /// "unavailable", not "complete".
     pub truncated: bool,
-    /// Highest live sequence the host's memory budget evicted. Sent only by
-    /// hosts that fence a forward reader behind evicted records with a fresh
-    /// epoch; older hosts omit it, and controllers then infer eviction from
-    /// `truncated` and `oldest_seq`.
+    /// Highest live sequence evicted by the byte or control-count limit.
+    /// Hosts predating the forward-read fence omit it; controllers then infer
+    /// eviction from `truncated` and `oldest_seq`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evicted_through: Option<u64>,
     /// Present only when the host accepted the optional single-Turn read offer.
@@ -161,10 +161,12 @@ struct StreamLog {
     record_index: BTreeMap<String, RecordIndexEntry>,
     bytes: usize,
     truncated: bool,
-    /// Highest live sequence dropped by the memory budget. A forward reader
-    /// whose cursor is below it missed records and must resynchronize.
+    /// A forward cursor below this sequence missed a live event. Replacing a
+    /// record by its newer revision is compaction, not an eviction.
     evicted_through: u64,
     subscribers: HashMap<String, HashMap<Option<String>, Instant>>,
+    /// Last read or lease end, never a producer write or the time at which
+    /// housekeeping noticed an expiry.
     last_activity: Instant,
     turn_snapshots: HashMap<String, TurnSnapshot>,
     /// Snapshot identities participate in tombstones, but must not suppress a
@@ -175,7 +177,14 @@ struct StreamLog {
 impl StreamLog {
     fn prune_subscriptions(&mut self, now: Instant) {
         self.subscribers.retain(|_, leases| {
-            leases.retain(|_, expires| *expires > now);
+            leases.retain(|_, expires| {
+                if *expires <= now {
+                    self.last_activity = self.last_activity.max(*expires);
+                    false
+                } else {
+                    true
+                }
+            });
             !leases.is_empty()
         });
     }
@@ -258,6 +267,9 @@ impl StreamLog {
             for seq in &control[..control.len() - CONTROL_EVENT_LIMIT] {
                 if let Some((_, size)) = self.events.remove(seq) {
                     self.bytes -= size;
+                    // History bodies are intact, but a reader behind this
+                    // control cannot safely apply just the surviving suffix.
+                    self.evicted_through = self.evicted_through.max(*seq);
                 }
             }
         }
@@ -300,7 +312,7 @@ impl StreamLog {
         self.events.keys().next().copied().unwrap_or(self.next_seq)
     }
 
-    /// A forward read resumes after `after`. When the memory budget already
+    /// A forward read resumes after `after`. When a retention limit already
     /// evicted live events past that cursor, returning the remaining suffix
     /// would silently skip them. Like a slow backward reader crossing evicted
     /// history, the stream takes a fresh epoch so the reader announces a gap and
@@ -469,12 +481,40 @@ fn estimate_bytes(value: &Value) -> usize {
     node(value)
 }
 
+type SourceGate = Arc<tokio::sync::Mutex<()>>;
+
+#[derive(Default)]
 struct HubState {
     streams: HashMap<String, StreamLog>,
+    source_gates: HashMap<String, SourceGate>,
     dirty: HashSet<String>,
     /// Devices the relay has reported in presence at least once. Only these
     /// take part in presence; other controllers are governed by their lease.
     presence_participants: HashSet<String>,
+}
+
+impl HubState {
+    fn source_gate(&mut self, stream_id: &str) -> SourceGate {
+        self.source_gates
+            .entry(stream_id.to_owned())
+            .or_default()
+            .clone()
+    }
+
+    fn purge(&mut self, now: Instant) {
+        self.streams.retain(|_, log| {
+            log.prune_subscriptions(now);
+            log.turn_snapshots.retain(|_, snapshot| {
+                now.duration_since(snapshot.last_activity) < STREAM_GRACE
+                    && log.subscribers.contains_key(&snapshot.device)
+            });
+            !log.subscribers.is_empty() || now.duration_since(log.last_activity) < STREAM_GRACE
+        });
+        // A loader or waiter can outlive the log. Lookups and reclamation
+        // share this lock so a reopened stream cannot acquire a second gate.
+        self.source_gates
+            .retain(|_, gate| Arc::strong_count(gate) > 1);
+    }
 }
 
 /// Account-scoped owner of every host stream while account routing is alive.
@@ -483,23 +523,17 @@ struct HubState {
 pub struct HostStreamHub {
     state: Arc<std::sync::Mutex<HubState>>,
     wake: Arc<tokio::sync::Notify>,
-    source_gates: tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     closed: tokio::sync::watch::Sender<bool>,
     workers: std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
 impl HostStreamHub {
     pub fn start(notifier: Arc<dyn HostStreamNotifier>) -> Arc<Self> {
-        let state = Arc::new(std::sync::Mutex::new(HubState {
-            streams: HashMap::new(),
-            dirty: HashSet::new(),
-            presence_participants: HashSet::new(),
-        }));
+        let state = Arc::new(std::sync::Mutex::new(HubState::default()));
         let wake = Arc::new(tokio::sync::Notify::new());
         let hub = Arc::new(Self {
             state: state.clone(),
             wake: wake.clone(),
-            source_gates: Default::default(),
             closed: tokio::sync::watch::channel(false).0,
             workers: std::sync::Mutex::new(Vec::new()),
         });
@@ -548,17 +582,10 @@ impl HostStreamHub {
                     _ = closed.changed() => break,
                     _ = tokio::time::sleep(Duration::from_secs(30)) => {}
                 }
-                let mut state = purge_state.lock().unwrap_or_else(|e| e.into_inner());
-                let now = Instant::now();
-                state.streams.retain(|_, log| {
-                    log.prune_subscriptions(now);
-                    log.turn_snapshots.retain(|_, snapshot| {
-                        now.duration_since(snapshot.last_activity) < STREAM_GRACE
-                            && log.subscribers.contains_key(&snapshot.device)
-                    });
-                    !log.subscribers.is_empty()
-                        || now.duration_since(log.last_activity) < STREAM_GRACE
-                });
+                purge_state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .purge(Instant::now());
             }
         });
         *hub.workers.lock().unwrap_or_else(|e| e.into_inner()) = vec![notify_worker, purge_worker];
@@ -575,11 +602,9 @@ impl HostStreamHub {
         {
             worker.abort();
         }
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .streams
-            .clear();
+        let mut state = self.lock();
+        state.streams.clear();
+        state.purge(Instant::now());
     }
 
     pub fn subscribe_closed(&self) -> tokio::sync::watch::Receiver<bool> {
@@ -615,24 +640,28 @@ impl HostStreamHub {
         state
             .streams
             .entry(stream_id.to_owned())
-            .or_insert_with(StreamLog::new)
-            .last_activity = Instant::now();
+            .or_insert_with(StreamLog::new);
     }
 
-    async fn source_gate(&self, session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
-        self.source_gates
-            .lock()
-            .await
-            .entry(session_id.to_owned())
-            .or_default()
-            .clone()
+    async fn source_gate(&self, session_id: &str) -> SourceGate {
+        self.lock().source_gate(session_id)
+    }
+
+    fn active_source_gate(&self, session_id: &str) -> Option<SourceGate> {
+        let mut state = self.lock();
+        state
+            .streams
+            .contains_key(session_id)
+            .then(|| state.source_gate(session_id))
     }
 
     /// Undo/import invalidate the chronological source. Reusing old backfill
     /// positions would resurrect deleted turns; an epoch fence makes all readers
     /// discard their derived view and request the latest bounded page again.
     pub async fn invalidate_paged_history(&self, session_id: &str) -> bool {
-        let gate = self.source_gate(session_id).await;
+        let Some(gate) = self.active_source_gate(session_id) else {
+            return false;
+        };
         let _source = gate.lock().await;
         let mut state = self.lock();
         let Some(log) = state.streams.get_mut(session_id) else {
@@ -644,13 +673,7 @@ impl HostStreamHub {
         {
             return false;
         }
-        let subscribers = std::mem::take(&mut log.subscribers);
-        let previous = log.epoch;
-        *log = Self::paged_log();
-        if log.epoch == previous {
-            log.epoch = (previous + 1) & JS_MAX_SAFE_INTEGER;
-        }
-        log.subscribers = subscribers;
+        Self::reset_paged_log(log);
         state.dirty.insert(session_id.to_owned());
         drop(state);
         self.wake.notify_one();
@@ -668,6 +691,17 @@ impl HostStreamHub {
             newer_evicted: false,
         });
         log
+    }
+
+    fn reset_paged_log(log: &mut StreamLog) {
+        let mut next = Self::paged_log();
+        if next.epoch == log.epoch {
+            next.epoch = (log.epoch + 1) & JS_MAX_SAFE_INTEGER;
+        }
+        next.subscribers = std::mem::take(&mut log.subscribers);
+        // A source invalidation is not a reader and cannot restart grace.
+        next.last_activity = log.last_activity;
+        *log = next;
     }
 
     /// Materialize only enough source records to answer this backward page.
@@ -693,11 +727,11 @@ impl HostStreamHub {
         let _source = gate.lock().await;
         {
             let mut state = self.lock();
-            state
+            let log = state
                 .streams
                 .entry(request.stream_id.clone())
                 .or_insert_with(Self::paged_log);
-            let log = state.streams.get_mut(&request.stream_id).unwrap();
+            log.last_activity = Instant::now();
             let missing_history = request.after.is_none()
                 && log.history.as_ref().is_some_and(|history| {
                     history.newer_evicted
@@ -709,13 +743,7 @@ impl HostStreamHub {
                         })
                 });
             if missing_history {
-                let subscribers = std::mem::take(&mut log.subscribers);
-                let previous = log.epoch;
-                *log = Self::paged_log();
-                if log.epoch == previous {
-                    log.epoch = (previous + 1) & JS_MAX_SAFE_INTEGER;
-                }
-                log.subscribers = subscribers;
+                Self::reset_paged_log(log);
                 state.dirty.insert(request.stream_id.clone());
                 self.wake.notify_one();
             }
@@ -835,16 +863,16 @@ impl HostStreamHub {
             .streams
             .entry(request.stream_id.clone())
             .or_insert_with(StreamLog::new);
-        log.last_activity = Instant::now();
         if request.subscribe {
             log.subscribe(source_device_id, request.subscription_id.as_deref())?;
         }
+        log.last_activity = Instant::now();
         if log.fence_skipped_forward_read(request) {
             log::warn!(
-                "Fenced host stream reader behind evicted records: stream_id={} after={} oldest_seq={}",
+                "Fenced host stream reader behind evicted events: stream_id={} after={} evicted_through={}",
                 request.stream_id,
                 request.after.unwrap_or_default(),
-                log.oldest()
+                log.evicted_through
             );
             let page = log.read(&request.stream_id, request);
             // Other readers learn the new epoch from the next hint.
@@ -869,7 +897,10 @@ impl HostStreamHub {
         let mut state = self.lock();
         if let Some(log) = state.streams.get_mut(stream_id) {
             if let Some(leases) = log.subscribers.get_mut(source_device_id) {
-                leases.remove(&subscription_id.map(str::to_owned));
+                if let Some(expires) = leases.remove(&subscription_id.map(str::to_owned)) {
+                    // A late unsubscribe must not renew an already expired lease.
+                    log.last_activity = log.last_activity.max(expires.min(Instant::now()));
+                }
                 if leases.is_empty() {
                     log.subscribers.remove(source_device_id);
                 }
@@ -878,7 +909,6 @@ impl HostStreamHub {
                 log.turn_snapshots
                     .retain(|_, snapshot| snapshot.device != source_device_id);
             }
-            log.last_activity = Instant::now();
         }
     }
 
@@ -900,8 +930,14 @@ impl HostStreamHub {
         let went_offline = |device: &str| {
             participants.contains(device) && !online_device_ids.iter().any(|id| id == device)
         };
+        let now = Instant::now();
         for log in state.streams.values_mut() {
+            log.prune_subscriptions(now);
+            let had_readers = !log.subscribers.is_empty();
             log.subscribers.retain(|device, _| !went_offline(device));
+            if had_readers && log.subscribers.is_empty() {
+                log.last_activity = now;
+            }
             log.turn_snapshots
                 .retain(|_, snapshot| !went_offline(&snapshot.device));
         }
@@ -935,7 +971,6 @@ impl HostStreamHub {
                 continue;
             };
             log.append(event, payload);
-            log.last_activity = Instant::now();
             changed.insert(stream_id);
         }
         if !changed.is_empty() {
@@ -977,17 +1012,13 @@ impl HostStreamHub {
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = Result<Vec<Value>>>,
     {
+        let Some(gate) = self.active_source_gate(&session_id) else {
+            return Ok(());
+        };
+        let _source = gate.lock().await;
         if !self.is_active(&session_id) {
             return Ok(());
         }
-        let gate = self
-            .source_gates
-            .lock()
-            .await
-            .entry(session_id.clone())
-            .or_default()
-            .clone();
-        let _source = gate.lock().await;
         let records = load().await?;
         let changed = {
             let mut state = self.lock();
@@ -1083,7 +1114,6 @@ fn diff_records(
     for record in changed {
         log.append("session-record".into(), record);
     }
-    log.last_activity = Instant::now();
     Ok(true)
 }
 
@@ -1146,6 +1176,106 @@ mod tests {
         }
         log.subscribe("controller", Some("fresh")).unwrap();
         assert_eq!(log.subscribers["controller"].len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn producer_traffic_cannot_extend_grace_after_the_last_scoped_reader_leaves() {
+        let hub = HostStreamHub::start(Arc::new(Recorder(Default::default())));
+        let view = |id: &str| StreamReadRequest {
+            subscription_id: Some(id.to_owned()),
+            ..request("s")
+        };
+        hub.read_history("device", &view("one"), history_fixture)
+            .await
+            .unwrap();
+        hub.read("device", &view("two")).unwrap();
+        hub.unsubscribe_scoped("device", "s", Some("one"));
+        tokio::time::advance(STREAM_GRACE).await;
+        hub.lock().purge(Instant::now());
+        assert_eq!(hub.subscriber_count("s"), 1);
+        hub.unsubscribe_scoped("device", "s", Some("two"));
+
+        let tick = Duration::from_secs(1);
+        tokio::time::advance(STREAM_GRACE - tick).await;
+        hub.append("s".into(), "note".into(), Value::Null)
+            .await
+            .unwrap();
+        hub.synchronize_records("s".into(), false, || async {
+            Ok(vec![history_header(101)])
+        })
+        .await
+        .unwrap();
+        assert!(hub.invalidate_paged_history("s").await);
+        hub.unsubscribe_scoped("device", "s", Some("two")); // stale cleanup is not a read
+        hub.lock().purge(Instant::now());
+        assert!(
+            hub.is_active("s"),
+            "reconnect grace starts at the last departure"
+        );
+        tokio::time::advance(tick).await;
+        hub.lock().purge(Instant::now());
+        assert!(!hub.is_active("s"));
+        assert!(hub.lock().source_gates.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn grace_starts_at_presence_departure_or_actual_last_lease_expiry() {
+        let hub = HostStreamHub::start(Arc::new(Recorder(Default::default())));
+        hub.read("machine", &request("visible")).unwrap();
+        hub.retain_online(&["machine".into()]);
+        hub.read("early", &request("hidden")).unwrap();
+
+        tokio::time::advance(STREAM_GRACE).await;
+        hub.read("late", &request("hidden")).unwrap();
+        hub.retain_online(&[]);
+        let offline = Instant::now();
+        let expires = offline + SUBSCRIPTION_LEASE;
+        let tick = Duration::from_secs(1);
+        hub.lock().purge(offline + STREAM_GRACE - tick);
+        assert_eq!(hub.subscriber_count("visible"), 0);
+        assert!(hub.is_active("visible"));
+        hub.lock().purge(offline + STREAM_GRACE);
+        assert!(!hub.is_active("visible"));
+        // Even a delayed sweep must neither end grace at the last read nor
+        // restart it at the time the sweep happens to notice the last expiry.
+        hub.lock().purge(expires + STREAM_GRACE - tick);
+        assert!(hub.is_active("hidden"));
+        assert!(hub.lock().streams["hidden"].subscribers.is_empty());
+        hub.lock().purge(expires + STREAM_GRACE);
+        assert!(!hub.is_active("hidden"));
+    }
+
+    #[tokio::test]
+    async fn expired_streams_reclaim_source_gates_without_splitting_an_inflight_gate() {
+        let hub = HostStreamHub::start(Arc::new(Recorder(Default::default())));
+        assert!(!hub.invalidate_paged_history("never-read").await);
+        assert!(hub.lock().source_gates.is_empty());
+        hub.read_history(
+            "device",
+            &StreamReadRequest {
+                stream_id: "s".into(),
+                ..Default::default()
+            },
+            history_fixture,
+        )
+        .await
+        .unwrap();
+        let gate = hub.source_gate("s").await;
+        let held = gate.lock_owned().await;
+        let expired = hub.lock().streams["s"].last_activity + STREAM_GRACE;
+        hub.lock().purge(expired);
+        assert!(!hub.is_active("s"), "source work is not a lease");
+        let waiter = hub.source_gate("s").await;
+        assert!(
+            waiter.try_lock().is_err(),
+            "reopening must wait for the original gate"
+        );
+        drop(held);
+        hub.lock().purge(expired);
+        assert!(Arc::ptr_eq(&waiter, &hub.source_gate("s").await));
+        drop(waiter);
+        hub.lock().purge(expired);
+        assert!(hub.lock().source_gates.is_empty());
     }
 
     #[tokio::test]
@@ -1852,7 +1982,24 @@ mod tests {
         let page = hub.read("d", &request("terminal-1")).unwrap();
         assert_eq!(page.oldest_seq, 11);
         assert_eq!(page.cursor, (CONTROL_EVENT_LIMIT + 10) as u64);
-        assert!(!page.truncated);
+        assert!(!page.truncated, "no history body was evicted");
+        assert_eq!(page.evicted_through, Some(10));
+        let forward = |after| {
+            hub.read(
+                "d",
+                &StreamReadRequest {
+                    after: Some(after),
+                    epoch: Some(page.epoch),
+                    limit: Some(1),
+                    ..request("terminal-1")
+                },
+            )
+            .unwrap()
+        };
+        let contiguous = forward(10);
+        assert_eq!(contiguous.epoch, page.epoch);
+        assert_eq!(contiguous.events[0].seq, 11);
+        assert_ne!(forward(9).epoch, page.epoch, "an unread control was lost");
         hub.activate("s");
         let big = "y".repeat(4 * 1024 * 1024);
         for index in 0..12 {

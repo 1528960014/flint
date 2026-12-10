@@ -2096,9 +2096,29 @@ pub struct LaunchWorkflowDraftResult {
     pub missions: Vec<MissionRecord>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SuperAgentOverviewRequest {
+    /// On-demand, unabridged run records for this mission (including archived).
+    pub mission_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverviewTotals {
+    /// Unpinned terminal rows per category (0–20). Absent for full mission detail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recent_terminal_window: Option<usize>,
+    pub missions: usize,
+    pub workers: usize,
+    pub delegations: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SuperAgentOverview {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_totals: Option<OverviewTotals>,
     pub chief_config: ChiefConfig,
     pub templates: Vec<SubagentTemplate>,
     pub pool_stats: GlobalPoolStats,

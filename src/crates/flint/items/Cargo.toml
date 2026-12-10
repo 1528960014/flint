@@ -10,6 +10,8 @@ name = "flint_items"
 crate-type = ["rlib"]
 
 [dependencies]
+base64 = { workspace = true }
+tempfile = { workspace = true }
 anyhow = { workspace = true }
 chrono = { workspace = true }
 dunce = { workspace = true }
@@ -27,7 +29,6 @@ default = ["workspace-watch"]
 workspace-watch = ["dep:notify", "dep:tokio"]
 
 [dev-dependencies]
-tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
 [lints]

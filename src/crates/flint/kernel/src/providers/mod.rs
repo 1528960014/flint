@@ -526,6 +526,36 @@ pub struct HttpProxy<'a> {
 }
 
 impl FreehandConfig {
+    /// The same resolved URL is used for dispatch and request attribution. Callers
+    /// persisting/displaying it must strip URL credentials, query and fragment.
+    pub fn model_endpoint_url(&self) -> String {
+        let base = if self.api_base.trim().is_empty() {
+            self.provider.default_api_base()
+        } else {
+            &self.api_base
+        };
+        let explicit = self.request_url.as_deref();
+        match self.provider {
+            ProviderKind::OpenAiChat => resolve_endpoint_url(explicit, base, "/chat/completions"),
+            ProviderKind::OpenAiResponses => resolve_endpoint_url(explicit, base, "/responses"),
+            ProviderKind::Anthropic => resolve_endpoint_url(explicit, base, "/v1/messages"),
+            ProviderKind::GeminiNative =>
+                gemini::resolve_gemini_url(explicit, base, &self.deployment_model(), self.stream),
+        }
+    }
+
+    pub(crate) fn usage_endpoint(&self) -> Option<String> {
+        let mut url = url::Url::parse(&self.model_endpoint_url()).ok()?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return None;
+        }
+        url.set_username("").ok()?;
+        url.set_password(None).ok()?;
+        url.set_query(None);
+        url.set_fragment(None);
+        Some(url.into())
+    }
+
     pub fn http_proxy(&self) -> Option<HttpProxy<'_>> {
         let url = self
             .proxy_url

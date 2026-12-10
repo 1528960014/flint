@@ -1047,10 +1047,13 @@ pub struct DismissAlertResponse {
 pub async fn flint_super_agent_overview(
     app: AppHandle,
     state: State<'_, AppState>,
-    _request: SuperAgentEmptyRequest,
+    request: Option<openbitfun_core::flint_super_agent::SuperAgentOverviewRequest>,
 ) -> Result<SuperAgentOverview, String> {
     let coord = open_coordinator(&app, state.inner()).await?;
-    coord.overview().await.map_err(|e| e.to_string())
+    coord
+        .overview_for(request.and_then(|r| r.mission_id))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

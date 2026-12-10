@@ -338,6 +338,19 @@ impl AcpExecutions {
             .contains_key(session)
     }
 
+    /// An admitted prompt or uncommitted terminal checkpoint owns its turn
+    /// even before the first journal event has published a projection ID.
+    pub(super) fn owns_history_turn(&self, session: &str, turn: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .sessions
+            .get(session)
+            .is_some_and(|e| {
+                (e.running || e.transcript.is_some()) && (e.turn_id.is_empty() || e.turn_id == turn)
+            })
+    }
+
     pub(super) fn is_running(&self, session: &str) -> bool {
         self.0
             .lock()
@@ -623,6 +636,8 @@ pub(in crate::client) mod tests {
             .is_err());
         store.cancel("s", Some("t"), || Ok(())).unwrap();
         assert!(store.snapshot("s").unwrap().running);
+        assert!(store.owns_history_turn("s", "t"));
+        assert!(!store.owns_history_turn("s", "older"));
         assert!(store
             .admit("s", "next", "client", "next", "next", None)
             .is_err());
@@ -671,6 +686,22 @@ pub(in crate::client) mod tests {
         assert!(store
             .submit_prompt("s", Some("next"), |_| panic!("released prompt sent"))
             .is_none());
+    }
+
+    #[test]
+    fn unfinished_checkpoint_owns_its_turn_until_the_transcript_is_saved() {
+        let store = store();
+        let data = super::super::transcript::start_turn("s", "t", 0, "client", "hello", None);
+        store
+            .admit("s", "t", "client", "hello", "hello", Some((data, false)))
+            .unwrap();
+        emit(&store, "agentic://dialog-turn-completed", json!({}));
+        store.finish_turn("s", false);
+        assert!(!store.is_running("s"));
+        assert!(store.owns_history_turn("s", "t"));
+        assert!(!store.owns_history_turn("s", "retired"));
+        store.finish_turn("s", true);
+        assert!(!store.owns_history_turn("s", "t"));
     }
 
     #[test]

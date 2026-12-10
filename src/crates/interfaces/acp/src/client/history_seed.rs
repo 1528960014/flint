@@ -907,7 +907,7 @@ mod tests {
             "tc2",
             "Read",
             json!({
-                "file_path": "C:/repo/src/web-ui/src/services/MermaidService.ts",
+                "file_path": "C:/repo/src/services/MermaidService.ts",
                 "StartLine": 1,
                 "EndLine": 250
             }),
@@ -954,7 +954,7 @@ mod tests {
         round.tool_items.push(make_tool(
             "tc5",
             "Edit",
-            json!({ "file_path": "C:/repo/src/web-ui/src/services/MonacoModelManager.ts" }),
+            json!({ "file_path": "C:/repo/src/services/MonacoModelManager.ts" }),
             Some(ToolResultData {
                 result: json!({ "ok": true }),
                 success: true,

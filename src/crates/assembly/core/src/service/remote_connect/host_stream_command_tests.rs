@@ -222,3 +222,91 @@ async fn scoped_readers_survive_late_cleanup_and_legacy_clients_keep_their_lease
         .unwrap();
     assert_eq!(hub.subscriber_count(HOST_CATALOG_ID), 0);
 }
+
+#[test]
+fn account_socket_distinguishes_online_roles_from_reconnect_ownership() {
+    use super::{relay_client::ConnectionState::*, AccountSocketStatus};
+
+    for role in [true, false] {
+        for (state, online, owned) in [
+            (Connected, Some(role), Some(role)),
+            (Reconnecting, None, Some(role)),
+            (Connecting, None, None),
+            (Standby, None, None),
+            (Disconnected, None, None),
+        ] {
+            let socket = AccountSocketStatus::from_state(state, role);
+            assert_eq!(socket.connected_role(), online);
+            assert_eq!(socket.owned_role(), owned);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_cached_device_id_is_not_an_online_invitation() {
+    let root = tempfile::tempdir().unwrap();
+    super::session_store::with_session_store_directory_for_test(root.path().into(), async {
+        let service = super::RemoteConnectService::new(Default::default()).unwrap();
+        let method = super::ConnectionMethod::OpenBitFunServer;
+        let url = service.prepare_relay(&method).await.unwrap();
+        *service.device_relay_url.write().await = Some(url.clone());
+        *service.authenticated_device_id.write().await =
+            Some("0123456789abcdef0123456789abcdef".into());
+        assert!(!service.device_routing_serves(&url).await);
+        assert!(!service.is_device_connected().await);
+        assert!(service
+            .start(method)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("not online"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn unwired_host_rejects_session_history_without_installing_a_reader() {
+    let hub = start_host_stream_hub(Arc::new(Recorder(Mutex::new(Vec::new()))));
+    let session = "session-without-history-owner";
+    let unavailable = super::SESSION_HISTORY_UNAVAILABLE;
+    assert_eq!(
+        super::handle_host_stream_command_with_source(
+            Some(&hub),
+            "phone",
+            &read(session),
+            super::SessionHistorySource::Unavailable,
+        )
+        .await,
+        Some(RemoteResponse::Error {
+            message: unavailable.into()
+        })
+    );
+    assert!(!hub.is_active(session));
+    assert_eq!(hub.subscriber_count(session), 0);
+    #[cfg(not(feature = "agent-runtime"))]
+    {
+        assert_eq!(
+            handle_host_stream_command(Some(&hub), "phone", &read(session)).await,
+            Some(RemoteResponse::Error {
+                message: unavailable.into()
+            })
+        );
+        assert_eq!(
+            super::synchronize_session_records(&hub, session)
+                .await
+                .unwrap_err(),
+            unavailable
+        );
+        assert_eq!(
+            super::synchronize_session_record_turn(&hub, session, "turn")
+                .await
+                .unwrap_err(),
+            unavailable
+        );
+    }
+    assert!(matches!(
+        handle_host_stream_command(Some(&hub), "phone", &read("terminal-1")).await,
+        Some(RemoteResponse::StreamPage { .. })
+    ));
+    hub.close();
+}

@@ -16,13 +16,17 @@ use std::sync::{Arc, OnceLock};
 
 use super::encryption;
 use openbitfun_services_integrations::remote_connect::{
-    build_remote_image_contexts, cancel_remote_task, generate_remote_initial_sync,
+    build_remote_image_contexts, RemoteConnectSubmissionSource, RemoteDialogSubmitOutcome,
+    RemoteImageContext, RemoteSessionTrackerRegistry,
+};
+#[cfg(feature = "agent-runtime")]
+use openbitfun_services_integrations::remote_connect::{
+    cancel_remote_task, generate_remote_initial_sync,
     handle_remote_command, handle_remote_interaction_command, handle_remote_poll_command,
     handle_remote_session_command, handle_remote_workspace_command,
     handle_remote_workspace_file_command, submit_remote_dialog, RemoteCancelTaskRequest,
-    RemoteCommandRuntimeHost, RemoteConnectSubmissionSource, RemoteDialogSteerOutcome,
+    RemoteCommandRuntimeHost, RemoteDialogSteerOutcome,
     RemoteDialogSteerRequest, RemoteDialogSubmissionPolicy, RemoteDialogSubmissionRequest,
-    RemoteDialogSubmitOutcome, RemoteImageContext, RemoteSessionTrackerRegistry,
 };
 pub use openbitfun_services_integrations::remote_connect::{
     ActiveTurnSnapshot, AssistantEntry, ChatImageAttachment, ChatMessage, ChatMessageItem,

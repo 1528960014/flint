@@ -129,7 +129,10 @@ pub enum SparkFsHostCallPlan {
 impl SparkFsHostCallPlan {
     pub fn path_checks(&self) -> Vec<MiniAppFsHostPathCheck> {
         match self {
-            Self::ReadFile { path, .. } | Self::ReadDir { path } | Self::Stat { path } => {
+            Self::ReadFile { path, .. }
+            | Self::ReadDir { path }
+            | Self::Stat { path }
+            | Self::Access { path } => {
                 vec![MiniAppFsHostPathCheck {
                     path: path.clone(),
                     mode: FsAccessMode::Read,
@@ -168,7 +171,6 @@ impl SparkFsHostCallPlan {
                     denied_prefix: "newPath",
                 },
             ],
-            Self::Access { .. } => Vec::new(),
         }
     }
 }
@@ -199,7 +201,6 @@ pub fn split_host_method(method: &str) -> Option<(&str, &str)> {
 pub fn fs_method_access_mode(name: &str) -> FsAccessMode {
     match name {
         "writeFile" | "mkdir" | "rm" | "appendFile" | "rename" | "copyFile" => FsAccessMode::Write,
-        "access" => FsAccessMode::Unchecked,
         _ => FsAccessMode::Read,
     }
 }
@@ -325,18 +326,30 @@ pub fn plan_shell_host_call(
         )));
     }
 
-    let argv: Option<Vec<String>> = params.get("args").and_then(|v| v.as_array()).map(|a| {
-        a.iter()
-            .filter_map(|x| x.as_str().map(str::to_string))
-            .collect()
-    });
+    let argv: Option<Vec<String>> = params
+        .get("args")
+        .map(|args| {
+            serde_json::from_value(args.clone())
+                .map_err(|_| SparkHostPlanError::parse("expected string arguments"))
+        })
+        .transpose()?;
     let command = params
         .get("command")
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .trim()
         .to_string();
-    if shell_exec_input_is_empty(argv.as_deref(), &command) {
+    // The legacy string is a quoted argv, never input to a shell.
+    let argv = Some(match argv {
+        Some(args) => args,
+        None => shell_words::split(&command)
+            .map_err(|_| SparkHostPlanError::parse("invalid command quoting"))?,
+    });
+    if argv
+        .as_ref()
+        .and_then(|a| a.first())
+        .is_none_or(String::is_empty)
+    {
         return Err(SparkHostPlanError::parse("empty command"));
     }
 
@@ -379,17 +392,15 @@ where
         .any(|scope| resolved_target.starts_with(scope))
 }
 
+/// Compatibility label only. Execution requires a host-resolved program identity.
 pub fn command_basename_for_allowlist(command: &str) -> String {
     let file_name = command
         .rsplit(['/', '\\'])
         .next()
         .filter(|name| !name.is_empty())
         .unwrap_or(command);
-    Path::new(file_name)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or(file_name)
-        .to_lowercase()
+    let lower = file_name.to_lowercase();
+    lower.strip_suffix(".exe").unwrap_or(&lower).to_owned()
 }
 
 pub fn command_basename_allowed(allowlist: &[String], basename: &str) -> bool {
@@ -448,11 +459,11 @@ mod tests {
     }
 
     #[test]
-    fn fs_method_access_mode_preserves_access_bypass_and_default_read_contract() {
+    fn fs_method_access_mode_checks_existence_with_read_permission() {
         assert_eq!(fs_method_access_mode("readFile"), FsAccessMode::Read);
         assert_eq!(fs_method_access_mode("writeFile"), FsAccessMode::Write);
         assert_eq!(fs_method_access_mode("copyFile"), FsAccessMode::Write);
-        assert_eq!(fs_method_access_mode("access"), FsAccessMode::Unchecked);
+        assert_eq!(fs_method_access_mode("access"), FsAccessMode::Read);
         assert_eq!(fs_method_access_mode("unknownMethod"), FsAccessMode::Read);
         assert_eq!(FsAccessMode::Read.policy_key(), Some("read"));
         assert_eq!(FsAccessMode::Write.policy_key(), Some("write"));

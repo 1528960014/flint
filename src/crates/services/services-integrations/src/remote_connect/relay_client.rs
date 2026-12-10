@@ -1,6 +1,7 @@
 //! Account connection owner shared by Desktop, CLI/daemon and bot adapters.
 //! Socket.IO owns framing, heartbeat and RPC acks. This owner supplies account
 //! epochs, bounded delivery, method registration and reconnect policy.
+pub use super::realtime_client::{is_permanent_auth_rejection, PermanentAuthRejection};
 use super::realtime_client::{Incoming, JsonAck, RealtimeConnection, RealtimeSender};
 pub use super::routing_lease::DeviceRoutingPriority;
 use super::routing_lease::{RoutingLease, RoutingLeasePaths};
@@ -145,11 +146,25 @@ struct Reply {
     deadline: Instant,
     source: String,
 }
+struct SocketTask {
+    worker: tokio::task::JoinHandle<()>,
+    driver: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl SocketTask {
+    async fn stop(self) {
+        self.worker.abort();
+        let _ = self.worker.await;
+        drop(self.driver.lock().await);
+    }
+}
+
 struct Owner {
+    rejection: Option<PermanentAuthRejection>,
     epoch: u64,
     state: ConnectionState,
     url: Option<String>,
-    task: Option<tokio::task::JoinHandle<()>>,
+    task: Option<SocketTask>,
     sender: Option<RealtimeSender>,
     replies: HashMap<String, Reply>,
 }
@@ -168,7 +183,10 @@ impl Drop for EpochCleanup {
         }
     }
 }
+pub(super) type RpcDriverLease = Arc<tokio::sync::OwnedRwLockReadGuard<()>>;
+
 pub struct RelayClient {
+    rpc_driver_lease: Option<RpcDriverLease>,
     account_session: Option<super::account::AccountSession>,
     owner: Arc<Mutex<Owner>>,
     events: mpsc::Sender<RelayEvent>,
@@ -196,6 +214,14 @@ impl RelayClient {
         self
     }
 
+    pub(super) fn with_rpc_driver_lease(
+        mut self,
+        lease: tokio::sync::OwnedRwLockReadGuard<()>,
+    ) -> Self {
+        self.rpc_driver_lease = Some(Arc::new(lease));
+        self
+    }
+
     fn with_role(
         machine: bool,
         routing: Option<DeviceRoutingPriority>,
@@ -203,8 +229,10 @@ impl RelayClient {
         let (events, receiver) = mpsc::channel(128);
         (
             Self {
+                rpc_driver_lease: None,
                 account_session: None,
                 owner: Arc::new(Mutex::new(Owner {
+                    rejection: None,
                     epoch: 0,
                     state: ConnectionState::Disconnected,
                     url: None,
@@ -246,7 +274,7 @@ impl RelayClient {
     /// Capture the endpoint; authentication establishes the actual account
     /// socket. No application event is exposed before that handshake finishes.
     pub async fn connect(&self, relay_url: &str) -> Result<()> {
-        let mut url = super::account::validate_relay_base_url(relay_url)?;
+        let mut url = super::account::validate_authenticated_relay_url(relay_url)?;
         let path = url.path().trim_end_matches('/').to_owned();
         url.set_path(&path);
         self.disconnect().await;
@@ -256,23 +284,29 @@ impl RelayClient {
         Ok(())
     }
     pub async fn connect_authenticated(&self, token: &str, _device_name: &str) -> Result<()> {
+        if let Some(session) = self.account_session.as_ref() {
+            session.require_active()?;
+        }
         let (ready, receive) = oneshot::channel();
-        let (epoch, url, lease) = {
+        let (epoch, url, lease, previous) = {
             let mut owner = self.owner.lock().unwrap();
             let url = owner
                 .url
                 .clone()
                 .ok_or_else(|| anyhow!("Relay endpoint is not configured"))?;
-            if let Some(task) = owner.task.take() {
-                task.abort();
-            }
+            owner.rejection = None;
+            let previous = owner.task.take();
             owner.epoch += 1;
             let epoch = owner.epoch;
             owner.sender = None;
             owner.replies.clear();
             let lease = self.routing_lease(&url);
-            (epoch, url, lease)
+            owner.state = ConnectionState::Connecting;
+            (epoch, url, lease, previous)
         };
+        if let Some(task) = previous {
+            task.stop().await;
+        }
         // Reset the previous connection before either independent cold-start
         // dependency begins. The account can fetch a peer key while this
         // socket authenticates, and that fresh key survives initial AuthOk.
@@ -284,7 +318,8 @@ impl RelayClient {
             if owner.epoch != epoch {
                 return Err(anyhow!("Relay authentication superseded"));
             }
-            owner.task = Some(tokio::spawn(Self::run(
+            let driver = Arc::new(tokio::sync::Mutex::new(()));
+            let work = Self::run(
                 self.owner.clone(),
                 self.events.clone(),
                 epoch,
@@ -294,7 +329,23 @@ impl RelayClient {
                 self.account_session.clone(),
                 lease,
                 ready,
-            )));
+                driver.clone(),
+                self.rpc_driver_lease.clone(),
+            );
+            let retired = self.account_session.as_ref().map(|s| s.when_retired());
+            let cleanup = EpochCleanup {
+                owner: self.owner.clone(),
+                epoch,
+            };
+            let worker = tokio::spawn(async move {
+                let _cleanup = cleanup;
+                if let Some(retired) = retired {
+                    tokio::select! { biased; _ = retired => {}, _ = work => {} }
+                } else {
+                    work.await;
+                }
+            });
+            owner.task = Some(SocketTask { worker, driver });
         }
         match tokio::time::timeout(Duration::from_secs(20), receive).await {
             Ok(Ok(result)) => result,
@@ -313,8 +364,7 @@ impl RelayClient {
                     }
                 };
                 if let Some(task) = task {
-                    task.abort();
-                    let _ = task.await;
+                    task.stop().await;
                 }
                 Err(anyhow!("Relay authentication timed out"))
             }
@@ -331,13 +381,9 @@ impl RelayClient {
         // Moved into this task: dropping it releases routing to the next host.
         mut lease: Option<RoutingLease>,
         ready: oneshot::Sender<Result<()>>,
+        driver: Arc<tokio::sync::Mutex<()>>,
+        rpc_driver_lease: Option<RpcDriverLease>,
     ) {
-        // Every exit (including abort/panic) relinquishes this epoch's sender
-        // and reply table. A failed handshake must not leave Connecting forever.
-        let _cleanup = EpochCleanup {
-            owner: owner.clone(),
-            epoch,
-        };
         let mut ready = Some(ready);
         let mut delay = Duration::from_secs(1);
         let mut connected_once = false;
@@ -349,8 +395,16 @@ impl RelayClient {
                     RoutingTurn::Exit => return,
                 }
             }
-            let connection = RealtimeConnection::connect(&url, &token, machine).await;
-            match connection {
+            let connection = RealtimeConnection::connect_owned(
+                &url,
+                &token,
+                machine,
+                driver.clone(),
+                rpc_driver_lease.clone(),
+                Duration::from_secs(15),
+            )
+            .await;
+            let failure = match connection {
                 Ok(mut connection) => {
                     // Invalidate before publishing the socket. Clearing in an
                     // asynchronous AuthOk listener can discard the first RPC's
@@ -400,15 +454,10 @@ impl RelayClient {
                     }
                     delay = Duration::from_secs(1);
                     let mut online = super::message_encoding::OnlinePeers::default();
-                    loop {
+                    let failure = loop {
                         let incoming = match connection.receive().await {
                             Ok(incoming) => incoming,
-                            Err(error) => {
-                                log::warn!(
-                                    "Relay receive loop ended; scheduling reconnect: {error}"
-                                );
-                                break;
-                            }
+                            Err(error) => break error,
                         };
                         if let (Some(session), Incoming::Ephemeral(event)) =
                             (&account_session, &incoming)
@@ -425,17 +474,36 @@ impl RelayClient {
                             connection.close().await;
                             return;
                         }
-                    }
+                    };
                     connection.close().await;
+                    failure
                 }
-                Err(error) => {
-                    if let Some(ready) = ready.take() {
-                        let _ = ready.send(Err(anyhow!("Relay connection failed: {error}")));
+                Err(error) => error,
+            };
+            if let Some(ready) = ready.take() {
+                // Preserve the typed refusal for the initial caller.
+                let _ = ready.send(Err(failure));
+                return;
+            }
+            if let Some(rejection) = failure.downcast_ref::<PermanentAuthRejection>().copied() {
+                {
+                    let mut state = owner.lock().unwrap();
+                    if state.epoch != epoch {
                         return;
                     }
-                    log::warn!("Relay reconnect failed: {error}");
+                    state.rejection = Some(rejection);
+                    state.sender = None;
+                    state.replies.clear();
+                    state.state = ConnectionState::Disconnected;
                 }
+                let _ = events
+                    .send(RelayEvent::AuthError {
+                        message: failure.to_string(),
+                    })
+                    .await;
+                return;
             }
+            log::warn!("Relay connection lost; scheduling reconnect: {failure}");
             {
                 let mut state = owner.lock().unwrap();
                 if state.epoch != epoch {
@@ -658,13 +726,16 @@ impl RelayClient {
         offer_zstd: bool,
         before_send: impl Fn() -> Result<()>,
     ) -> Result<(String, String, bool)> {
-        let sender = self
-            .owner
-            .lock()
-            .unwrap()
-            .sender
-            .clone()
-            .ok_or_else(|| anyhow!("Relay is disconnected; request was not submitted"))?;
+        let sender = {
+            let owner = self.owner.lock().unwrap();
+            if let Some(rejection) = owner.rejection {
+                return Err(rejection.into());
+            }
+            owner
+                .sender
+                .clone()
+                .ok_or_else(|| anyhow!("Relay is disconnected; request was not submitted"))?
+        };
         let result = sender
             .call_with_timeout_guarded(
                 target,
@@ -732,21 +803,21 @@ impl RelayClient {
         let task = {
             let mut state = self.owner.lock().unwrap();
             state.epoch += 1;
+            state.rejection = None;
             state.sender = None;
             state.replies.clear();
             state.state = ConnectionState::Disconnected;
             state.task.take()
         };
         if let Some(task) = task {
-            task.abort();
-            let _ = task.await;
+            task.stop().await;
         }
     }
 }
 impl Drop for RelayClient {
     fn drop(&mut self) {
         if let Some(task) = self.owner.lock().unwrap().task.take() {
-            task.abort();
+            task.worker.abort();
         }
     }
 }
@@ -928,6 +999,7 @@ mod tests {
     #[tokio::test]
     async fn route_waits_for_event_capacity_instead_of_dropping_connection() {
         let owner = Arc::new(Mutex::new(Owner {
+            rejection: None,
             epoch: 1,
             state: ConnectionState::Connected,
             url: None,
@@ -972,6 +1044,7 @@ mod tests {
     #[tokio::test]
     async fn malformed_frames_are_dropped_without_stopping_the_relay_loop() {
         let owner = Arc::new(Mutex::new(Owner {
+            rejection: None,
             epoch: 1,
             state: ConnectionState::Connected,
             url: None,
@@ -1185,6 +1258,85 @@ mod tests {
             result.expect("closed Relay transport must reconnect and refresh device presence");
             server_result.unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn bad_application_event_does_not_disconnect_but_revoked_reconnect_is_terminal() {
+        use futures::{SinkExt, StreamExt};
+        use tokio_tungstenite::{accept_async, tungstenite::Message};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (disconnect, wait) = oneshot::channel();
+        let server = tokio::spawn(async move {
+            let mut wait = Some(wait);
+            for first in [true, false] {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut socket = accept_async(stream).await.unwrap();
+                socket.send(Message::text(r#"0{"sid":"fixture","upgrades":[],"pingInterval":25000,"pingTimeout":5000,"maxPayload":1000000}"#)).await.unwrap();
+                assert!(socket
+                    .next()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .into_text()
+                    .unwrap()
+                    .starts_with("40"));
+                if first {
+                    socket
+                        .send(Message::text(r#"40{"sid":"fixture"}"#))
+                        .await
+                        .unwrap();
+                    // Unknown and incompatible application messages can occur both
+                    // before auth-ok and between otherwise valid events.
+                    for event in [
+                        r#"42["next-version-event",{"opaque":true}]"#,
+                        r#"42["auth-ok",{"userId":"user","deviceId":"controller"}]"#,
+                        r#"42["rpc-request",{}]"#, // missing required ack id
+                        r#"42["ephemeral",{"type":"device-presence","devices":[{"device_id":"p","device_name":"Peer"}]}]"#,
+                    ] {
+                        socket.send(Message::text(event)).await.unwrap();
+                    }
+                    wait.take().unwrap().await.unwrap();
+                    socket.close(None).await.unwrap();
+                } else {
+                    socket
+                        .send(Message::text(
+                            r#"44{"message":"access refused","data":{"code":"TOKEN_REVOKED"}}"#,
+                        ))
+                        .await
+                        .unwrap();
+                    // Let the client close this transport, not vice versa.
+                    let _ = socket.next().await;
+                }
+            }
+            assert!(
+                tokio::time::timeout(Duration::from_secs(2), listener.accept())
+                    .await
+                    .is_err(),
+                "a revoked token attempted a third connection"
+            );
+        });
+
+        let (client, mut events) = RelayClient::new_controller();
+        client.connect(&url).await.unwrap();
+        client
+            .connect_authenticated("fixture", "Controller")
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            assert!(matches!(events.recv().await, Some(RelayEvent::Connected)));
+            assert!(matches!(events.recv().await, Some(RelayEvent::AuthOk { .. })));
+            assert!(matches!(events.recv().await, Some(RelayEvent::DevicePresence { devices }) if devices[0].device_id == "p"));
+            assert_eq!(client.connection_state().await, ConnectionState::Connected);
+            disconnect.send(()).unwrap();
+            assert!(matches!(events.recv().await, Some(RelayEvent::Disconnected)));
+            assert!(matches!(events.recv().await, Some(RelayEvent::AuthError { message }) if message.contains("sign in again")));
+            assert_eq!(client.connection_state().await, ConnectionState::Disconnected);
+            let cached_error = client.request_device("peer", "request", "nonce").await.unwrap_err();
+            assert!(is_permanent_auth_rejection(&cached_error));
+            server.await.unwrap();
+        }).await.expect("terminal refusal was not delivered");
+        client.disconnect().await;
     }
 
     #[test]

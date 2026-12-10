@@ -1,35 +1,11 @@
 # Flint Memory 2.0 host wiring
 
-This module is deliberately **not linked** from `src/crates/assembly/core/src/lib.rs` yet.
-It is a self-contained Rust core slice. Adding the module to the host requires the edits
-below; none of them are applied in this change.
-
-## Enablement
-
-Add one line to `src/crates/assembly/core/src/lib.rs`:
-
-```rust
-pub mod flint_memory2;
-```
-
-Add this feature to `src/crates/assembly/core/Cargo.toml` in the `[features]` table:
-
-```toml
-flint-memory2 = [
-    "dep:reqwest",
-    "reqwest/rustls-no-provider",
-    "dep:rusqlite",
-    "openbitfun-services-core/credential-vault",
-    "openbitfun-services-core/session-git",
-    "openbitfun-services-core/tls-provider",
-]
-```
-
-`rusqlite` is declared with the `bundled` feature, which compiles SQLite with
-`SQLITE_ENABLE_FTS5`; do not add a separate FTS feature. `session-git` already
-pulls `local-storage`, including the `tokio/rt` needed by `spawn_blocking`.
-`tls-provider` installs the ring provider that `embedding.rs` requires before it
-builds a provider-neutral reqwest client.
+Memory 2.0 is a standalone Rust crate. Native hosts use `flint_memory2`
+directly; the legacy desktop host can continue using the assembly re-export.
+The crate owns Markdown, its derived SQLite index, and the one-shot maintenance
+operations. Host path resolution, scheduling, model selection and events stay
+with the executing host. See [One-shot maintenance](#one-shot-maintenance-native-hosts)
+for the native supervisor contract.
 
 ## Tauri command layer
 
@@ -152,6 +128,11 @@ Dispatch with:
 let value = mcp_tools::handle_tool_call(&engine, name, &arguments).await?;
 ```
 
+Keep `limit` and `text` in the advertised schemas. At an adapter boundary that
+validates its own schema, call `mcp_tools::normalize_tool_arguments` **before**
+validation: `top_k`/`topK` become `limit`; `content`/`body`/`fact`/`memory`
+become `text`. A present canonical key always wins, even when invalid.
+
 The handler rejects unknown tools, unknown arguments, and wrong argument types.
 Do not pre-validate and then also pass the raw object; call the handler once so
 the schema and the runtime validation cannot diverge. `memory_remember` never
@@ -160,11 +141,9 @@ an imported read-only fact.
 
 ## Snapshots
 
-Baseline creation uses
-`openbitfun_services_core::session::ensure_memory_workspace_git_baseline`
-(libgit2, deterministic identity, idempotent). Commit, diff, and revert use the
-`git` CLI through `process_manager`; `openbitfun-core` does not link `git2`
-directly. A host without a `git` executable keeps Markdown memory working but
+Baseline creation, commit, diff, and revert use the `git` CLI through the
+cross-platform Flint host process helper. Existing Memory baselines from the
+older libgit2 implementation remain readable. A host without a `git` executable keeps Markdown memory working but
 degrades consolidation and rollback with `SnapshotUnavailable` or a command
 error.
 
@@ -174,9 +153,53 @@ has no snapshots. Consolidation first commits pending facts as
 `git revert --no-commit` plus a new commit. A stale `REVERT_HEAD` from a crash is
 aborted before the next history operation.
 
-Assistant snapshots version the assistant workspace, not only a memory
-subdirectory, because the assistant root is the persona workspace and `SOUL.md`
-is a sibling file. That assumes the assistant root is dedicated app data.
+Explicit workbench snapshots retain the dedicated persona-workspace behavior
+(including `SOUL.md`). Background maintenance stages only `MEMORY.md` and direct
+`topics/*.md` files in a standalone Memory snapshot repository; it does not
+consume unrelated staged changes or replace foreign/incomplete Git metadata.
+Historical snapshots are not rewritten.
+
+## One-shot maintenance (native hosts)
+
+`flint_memory2::maintenance` has no Tauri dependency and does not start a timer.
+The interactive Electron main process opts in with
+`flint-daemon --stdio --memory2-maintenance`. Plain stdio, smoke/QA and explicit-store routers do not
+start a digest supervisor. The daemon runs one immediate sweep, then checks
+every 75 seconds. It resolves fast/economy/primary from the live ConfigStore
+without giving the model tools; successful changes emit `flint-memory2://updated`.
+Shutdown cancels pending model I/O and joins the loop. No install-time migration
+or fixed cutover timestamp is needed.
+
+On startup and subsequent supervisor ticks:
+
+1. Supply a global `MemoryRoots` and `MaintenanceWorkspace` views for **local**
+   workspace buckets, including legacy buckets that still hold sessions. Use
+   host bucket resolution, not only a top-level session catalogue. The engine
+   reads `<bucket>/<id>/metadata.json` and numbered turn files. Each view
+   includes concrete memory roots and a Project or Assistant default scope.
+   Never map a remote workspace path onto this host. When working across
+   projects, use `MemoryEngine::roots_for_workspace_with_assistant_root` with
+   the owning workspace store's explicit assistant path.
+2. Implement `DigestModel::complete(system, transcript)` with a lightweight
+   configured model. Pass UTC epoch milliseconds to
+   `run_digest_sweep(&global, &workspaces, &model, now_ms)`. Its report counts
+   successful checkpoints and writes, and identifies failed session IDs and
+   stages. Do not publish transcripts or model responses on the event bus.
+3. Call `run_consolidation_if_due(&global, &workspaces, now_ms)` even if no
+   model is configured. Its result counts changed scopes. Run the synchronous
+   `cleanup_empty_session_dirs(&global, SystemTime::now())` on a blocking
+   thread; it removes only stale empty layouts in global memory's `sessions/`,
+   never transcript directories. The host owns scheduling and event delivery.
+
+The legacy `.index/auto-digest-state.json` is reused in place.
+`lastDigestedTurnIndex` is inclusive. Optional `pendingThroughTurnIndex`
+pins the already eligible tail so the two-session throttle does not strand
+work at the seven-day boundary. Discovery never advances the completion
+cursor. Checkpoints follow filtering and successful persistence (including a
+valid empty result); failed sessions back off for 15 minutes. Malformed state
+is left intact. Digest and consolidation use the same nonblocking disk lease;
+schedule them sequentially and retry contention on a later tick. Older shells
+do not participate in the lease: do not run both supervisors on one root.
 
 ## Concurrency and failure semantics
 
@@ -247,9 +270,8 @@ lists are non-empty; otherwise the available list is ranked on its own scale.
 - A stale scan racing a concurrent write can temporarily drop a row from the
   shared index until the next sync. Authoritative Markdown is unaffected.
 
-## Verification status
+## Verification
 
-This slice was syntax-checked with `ast-grep` only. It has not been compiled and
-its tests have not been run, because the working agreement for this branch
-forbids any Rust build/test/format command. Run the module tests and the core
-package check in the host integration change.
+Run `cargo test --locked --offline -p flint-memory2 -p flint-daemon-rpc`.
+The daemon fixtures use isolated roots and a loopback model, not live user
+conversations or provider credentials.

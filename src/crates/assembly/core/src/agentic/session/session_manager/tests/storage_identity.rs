@@ -472,7 +472,7 @@ async fn restore_session_workspace_api_does_not_accept_resolved_sessions_dir() {
 #[tokio::test]
 async fn restore_session_for_workspace_uses_remote_identity() {
     crate::service::workspace::legacy_compat::register_remote_fixture(
-        "/home/wsp/project",
+        "/home/devuser/project",
         "ssh-1",
         "dev-host",
     )
@@ -483,7 +483,7 @@ async fn restore_session_for_workspace_uses_remote_identity() {
         Arc::new(PersistenceManager::new(path_manager.clone()).expect("persistence manager"));
     let manager = test_manager(persistence_manager.clone());
     let sessions_dir = crate::service::WorkspaceRuntimeService::new(path_manager.clone())
-        .context_for_remote_workspace("dev-host", "/home/wsp/project")
+        .context_for_remote_workspace("dev-host", "/home/devuser/project")
         .sessions_dir;
     let session_id = Uuid::new_v4().to_string();
     let session = Session::new_with_id(
@@ -492,7 +492,7 @@ async fn restore_session_for_workspace_uses_remote_identity() {
         "Standard".to_string(),
         SessionConfig {
             tool_presentation_mode: Default::default(),
-            workspace_path: Some("/home/wsp/project".to_string()),
+            workspace_path: Some("/home/devuser/project".to_string()),
             remote_connection_id: Some("ssh-1".to_string()),
             remote_ssh_host: Some("dev-host".to_string()),
             ..Default::default()
@@ -507,7 +507,7 @@ async fn restore_session_for_workspace_uses_remote_identity() {
     let restored = manager
         .restore_session_for_workspace(
             SessionStoragePathRequest {
-                workspace_path: PathBuf::from("/home/wsp/project"),
+                workspace_path: PathBuf::from("/home/devuser/project"),
                 remote_connection_id: Some("ssh-1".to_string()),
                 remote_ssh_host: Some("dev-host".to_string()),
             },

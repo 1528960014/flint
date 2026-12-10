@@ -15,7 +15,7 @@ use flint_kernel::{
 };
 
 use crate::extensions::{
-    McpExtension, Memory2Extension, Memory2ExtensionConfig, ProgressReminderExtension,
+    McpExtension, Memory2Extension, ProgressReminderExtension,
     ReadOnlyGuardExtension, SkillsExtension, SubagentExtension, SuperAgentExtension,
 };
 use crate::preset::{HarnessPreset, HarnessPresetInfo};
@@ -146,23 +146,7 @@ impl HarnessPreset for ResearchPreset {
     fn build_extensions(&self, session: &KernelSession) -> Vec<Arc<dyn KernelExtension>> {
         let cfg = session.config();
         let workdir = cfg.workdir.clone();
-        let mut memory_cfg = Memory2ExtensionConfig::for_workspace(workdir.clone());
-        if let Some(aid) = cfg
-            .metadata
-            .get("assistant_id")
-            .map(String::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            memory_cfg.assistant_id = Some(aid.to_string());
-        }
-        if cfg
-            .metadata
-            .get("is_assistant_workspace")
-            .is_some_and(|v| v.eq_ignore_ascii_case("true"))
-        {
-            memory_cfg.is_assistant_workspace = true;
-        }
+        let memory_cfg = super::standard::memory2_config(cfg);
         let inject_chief = self.options.inject_chief_context
             || cfg
                 .metadata

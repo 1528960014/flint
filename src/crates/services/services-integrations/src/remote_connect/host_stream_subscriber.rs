@@ -750,6 +750,12 @@ impl HostStreamSubscriber {
         }
     }
 
+    /// A lifecycle fence, unlike Drop: no reader callback is running when it returns.
+    pub async fn close_and_wait(mut self) {
+        self.close();
+        let _ = (&mut self.worker).await;
+    }
+
     pub fn close(&mut self) {
         self.worker.abort();
         if let Some(unsubscribe) = self.unsubscribe.take() {

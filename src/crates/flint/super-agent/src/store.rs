@@ -15,6 +15,10 @@ use anyhow::{anyhow, bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 use serde_json::Value;
 
+mod overview;
+pub(crate) use overview::preview;
+pub(crate) mod write_scope;
+
 use crate::types::{
     normalize_reasoning_effort, normalize_service_tier, now_rfc3339, resolve_effective_fast_mode,
     ActiveThreadEntry, ActiveThreadStatus, ApprovalItem, ApprovalKind, ApprovalStatus,
@@ -23,7 +27,7 @@ use crate::types::{
     MissionArtifact, MissionKind, MissionRecord, MissionStatus, ProactiveAlert, ProactiveAlertKind,
     ProactiveAlertStatus, TimelineEntryStatus, UpdateQueuedExecutionRequest, WorkerHandoff,
     WorkerMandate, WorkerRunRecord, WorkerRunStatus, WorkflowDraftRecord, WorkflowDraftStatus,
-    WorkflowDraftStep, DEFAULT_CHIEF_ID,
+    WorkflowDraftStep, DEFAULT_CHIEF_ID, DEFAULT_STALL_THRESHOLD_SECS,
 };
 
 const SCHEMA_VERSION: i64 = 9;
@@ -301,10 +305,33 @@ const TIMELINE_FTS_SQL: &str = "
     END;
 ";
 
+/// Bound the write rate well below the minimum (60 s) stall threshold.
+pub const ACTIVITY_WRITE_INTERVAL: Duration = Duration::from_secs(10);
+
+pub(super) enum StallSnapshot<'a> {
+    Worker(&'a WorkerRunRecord),
+    Delegation(&'a DelegationRecord),
+}
+
 #[derive(Debug)]
-pub struct DelegationActivityReceipt {
+pub struct ActivityReceipt {
     pub updated_at: String,
     pub cleared_stall: bool,
+}
+
+pub type DelegationActivityReceipt = ActivityReceipt;
+
+/// Only expire this run's active warning, not an explicit user snooze. A later
+/// period of silence must be able to surface the same dedup key again. A batch
+/// delayed beyond the configured threshold is no longer evidence of recovery.
+fn clear_active_stall(db: &Connection, key: &str, at: &str) -> Result<bool> {
+    Ok(db.execute(
+        "UPDATE proactive_alerts SET status = 'dismissed', cooldown_until = ?1
+         WHERE dedup_key = ?2 AND status = 'active' AND kind = 'stalled_worker'
+           AND (julianday('now') - julianday(?1)) * 86400 <= COALESCE(
+               (SELECT stall_threshold_secs FROM chief_config WHERE id = ?3), ?4)",
+        params![at, key, DEFAULT_CHIEF_ID, DEFAULT_STALL_THRESHOLD_SECS],
+    )? != 0)
 }
 
 #[derive(Debug, Clone)]
@@ -312,6 +339,16 @@ pub struct StoredTimelineVector {
     pub entry_id: String,
     pub content_hash: String,
     pub vector: Vec<f32>,
+}
+
+/// Run a synchronous ledger phase off the Tokio worker. Only owned results
+/// cross this boundary; a SQLite connection/transaction never spans an await.
+pub(super) async fn run_blocking<T: Send + 'static>(
+    job: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    tokio::task::spawn_blocking(job)
+        .await
+        .context("Super-Agent blocking task failed")?
 }
 
 #[derive(Clone)]
@@ -628,10 +665,7 @@ impl SuperAgentStore {
                 |row| row.get(0),
             )
             .optional()?;
-        value
-            .map(|json| serde_json::from_str(&json))
-            .transpose()
-            .map_err(Into::into)
+        value.as_deref().map(write_scope::execution_mandate).transpose()
     }
 
     pub fn bind_delegation(&self, id: &str, binding: DelegationBinding<'_>) -> Result<bool> {
@@ -708,17 +742,8 @@ impl SuperAgentStore {
                 turn_id
             ],
         )?;
-        let cleared_stall = if updated == 1 {
-            // Expire only this turn's active warning (not a user snooze) so a
-            // subsequent genuine stall can surface again.
-            tx.execute(
-                "UPDATE proactive_alerts SET status = 'dismissed', cooldown_until = ?1
-                 WHERE dedup_key = ?2 AND status = 'active' AND kind = 'stalled_worker'",
-                params![now, format!("stalled_delegation:{id}")],
-            )? != 0
-        } else {
-            false
-        };
+        let cleared_stall =
+            updated == 1 && clear_active_stall(&tx, &format!("stalled_delegation:{id}"), &now)?;
         tx.commit()?;
         Ok((updated == 1).then_some(DelegationActivityReceipt {
             updated_at: now,
@@ -784,6 +809,13 @@ impl SuperAgentStore {
         let mut claimed = Vec::new();
         let now = now_rfc3339();
         for (mut delegation, workspace_path, mandate_json) in candidates {
+            let mandate = match write_scope::execution_mandate(&mandate_json) {
+                Ok(mandate) => mandate,
+                Err(err) => {
+                    log::warn!("Not claiming delegation {} with invalid mandate: {err:#}", delegation.delegation_id);
+                    continue;
+                }
+            };
             tx.execute(
                 "UPDATE delegations SET status = 'starting', execution_epoch = ?1, updated_at = ?2
                  WHERE delegation_id = ?3 AND status = 'queued'",
@@ -796,7 +828,6 @@ impl SuperAgentStore {
             )?;
             delegation.status = DelegationStatus::Starting;
             delegation.updated_at.clone_from(&now);
-            let mandate = serde_json::from_str::<WorkerMandate>(&mandate_json).unwrap_or_default();
             claimed.push((delegation, workspace_path, mandate));
         }
         tx.commit()?;
@@ -916,37 +947,41 @@ impl SuperAgentStore {
         &self,
         epoch: &str,
     ) -> Result<Vec<(WorkerRunRecord, Option<String>)>> {
-        let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        write_scope::with_claim_transaction(self, |tx, repos| Self::claim_workers_on(tx, epoch, repos))
+    }
+
+    fn claim_workers_on(
+        tx: rusqlite::Transaction<'_>,
+        epoch: &str,
+        repos: &write_scope::Repositories,
+    ) -> Result<Vec<(WorkerRunRecord, Option<String>)>> {
         let cap: i64 = tx.query_row(
             "SELECT COALESCE((SELECT max_concurrent_write_workers FROM chief_config WHERE id = ?1), ?2)",
             params![DEFAULT_CHIEF_ID, crate::types::DEFAULT_MAX_CONCURRENT_WRITE_WORKERS as i64],
             |row| row.get(0),
         )?;
-        let mut available =
-            (cap.max(1) as usize).saturating_sub(Self::count_active_writes_on(&tx)?);
+        let mut reservations = write_scope::Reservations::load(&tx, repos)?;
+        let mut available = (cap.max(1) as usize).saturating_sub(reservations.count);
         let candidates = {
-            let mut stmt = tx.prepare(
+            let mut stmt = tx.prepare(&format!(
                 "SELECT w.*, m.workspace_path FROM worker_runs w JOIN missions m ON m.id = w.mission_id
-                 WHERE w.status = 'queued' AND w.superseded_by IS NULL
-                   AND m.status NOT IN ('completed', 'failed', 'cancelled')
-                   AND NOT EXISTS (
-                     SELECT 1 FROM json_each(m.depends_on_json) mdep
-                     LEFT JOIN missions up ON up.id = mdep.value
-                     WHERE up.id IS NULL OR up.status != 'completed'
-                   )
-                   AND NOT EXISTS (
-                     SELECT 1 FROM json_each(w.depends_on_json) d
-                     LEFT JOIN worker_runs p ON p.id = d.value AND p.mission_id = w.mission_id
-                     WHERE p.id IS NULL OR p.superseded_by IS NOT NULL OR p.status NOT IN ('merged', 'completed')
-                   )
-                   AND NOT EXISTS (
-                     SELECT 1 FROM worker_runs p WHERE p.superseded_by = w.id AND p.runtime_live = 1
-                   )
-                 ORDER BY w.started_at, w.rowid",
-            )?;
-            let rows = stmt.query_map([], |row| Ok((read_worker(row)?, row.get(25)?)))?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()?
+                 WHERE {} ORDER BY w.started_at, w.rowid",
+                write_scope::READY_TO_CLAIM,
+            ))?;
+            let rows = stmt.query_map([], |row| {
+                // Do not turn a corrupt permissions document into an unrestricted
+                // write mandate via the tolerant display/history row reader.
+                let raw: String = row.get("mandate_json")?;
+                let mandate = match write_scope::execution_mandate(&raw) {
+                    Ok(mandate) => mandate,
+                    Err(err) => {
+                        log::warn!("Not claiming worker {} with invalid mandate: {err}", row.get::<_, String>("id")?);
+                        return Ok(None);
+                    }
+                };
+                Ok(Some((read_worker_with_mandate(row, mandate)?, row.get::<_, Option<String>>("workspace_path")?)))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().flatten().collect::<Vec<_>>()
         };
         let mut claimed = Vec::new();
         let now = now_rfc3339();
@@ -955,7 +990,14 @@ impl SuperAgentStore {
                 if available == 0 {
                     continue;
                 }
-                available -= 1;
+                match reservations.try_claim(&worker.id, repos, workspace.as_deref(), &worker.mandate) {
+                    Ok(true) => available -= 1,
+                    Ok(false) => continue,
+                    Err(err) => {
+                        log::warn!("Not claiming write worker {}: {err:#}", worker.id);
+                        continue;
+                    }
+                }
             }
             tx.execute(
                 "UPDATE worker_runs SET status = 'starting', execution_epoch = ?1, updated_at = ?2 WHERE id = ?3",
@@ -979,6 +1021,39 @@ impl SuperAgentStore {
              WHERE id = ?2 AND status = 'starting' AND execution_epoch = ?3",
             params![now_rfc3339(), id, epoch],
         )? == 1)
+    }
+
+    pub(super) fn record_worker_activity(
+        &self,
+        id: &str,
+        epoch: &str,
+        observed_at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Option<ActivityReceipt>> {
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = chrono::Utc::now();
+        let observed_at = observed_at.min(now);
+        let updated_at = observed_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        // Compare freshness to the write window, but advance only to the
+        // observation itself (including the trailing sample of a short burst).
+        let cutoff =
+            (now - ACTIVITY_WRITE_INTERVAL).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let updated = tx.execute(
+            "UPDATE worker_runs SET updated_at = ?1
+             WHERE id = ?2 AND execution_epoch = ?3 AND runtime_live = 1
+               AND status = 'running' AND superseded_by IS NULL
+               AND updated_at < ?1 AND updated_at <= ?4",
+            params![updated_at, id, epoch, cutoff],
+        )?;
+        if updated == 0 {
+            return Ok(None);
+        }
+        let cleared_stall = clear_active_stall(&tx, &format!("stalled:{id}"), &updated_at)?;
+        tx.commit()?;
+        Ok(Some(ActivityReceipt {
+            updated_at,
+            cleared_stall,
+        }))
     }
 
     pub(super) fn mark_runtime_finished(&self, id: &str, epoch: &str) -> Result<()> {
@@ -1304,8 +1379,7 @@ impl SuperAgentStore {
 
     fn count_active_writes_on(db: &Connection) -> Result<usize> {
         let count: i64 = db.query_row(
-            "SELECT COUNT(*) FROM worker_runs
-             WHERE uses_worktree = 1 AND (runtime_live = 1 OR status IN ('starting', 'running', 'waiting'))",
+            &format!("SELECT COUNT(*) FROM worker_runs w WHERE w.uses_worktree = 1 AND {}", write_scope::ACTIVE_LEASE),
             [],
             |row| row.get(0),
         )?;
@@ -1631,6 +1705,13 @@ impl SuperAgentStore {
 
     pub fn list_approvals(&self, status: Option<ApprovalStatus>) -> Result<Vec<ApprovalItem>> {
         let db = self.connect()?;
+        Self::list_approvals_on(&db, status)
+    }
+
+    fn list_approvals_on(
+        db: &Connection,
+        status: Option<ApprovalStatus>,
+    ) -> Result<Vec<ApprovalItem>> {
         if let Some(status) = status {
             let mut stmt = db.prepare(
                 "SELECT id, item_id, mission_id, worker_id, lead_assistant_id, kind, title, summary,
@@ -1668,18 +1749,27 @@ impl SuperAgentStore {
     pub(super) fn upsert_alert_if_current(
         &self,
         alert: &ProactiveAlert,
-        stalled: Option<&DelegationRecord>,
+        stalled: Option<StallSnapshot<'_>>,
     ) -> Result<Option<ProactiveAlert>> {
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         // The snapshot may predate a heartbeat or completion.
-        if let Some(d) = stalled {
-            let unchanged: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM delegations WHERE delegation_id = ?1
-                 AND updated_at = ?2 AND status IN ('starting', 'running'))",
-                params![d.delegation_id, d.updated_at],
-                |row| row.get(0),
-            )?;
+        if let Some(snapshot) = stalled {
+            let (sql, id, updated_at) = match snapshot {
+                StallSnapshot::Worker(w) => (
+                    "SELECT EXISTS(SELECT 1 FROM worker_runs WHERE id = ?1
+                     AND updated_at = ?2 AND status = 'running')",
+                    &w.id,
+                    &w.updated_at,
+                ),
+                StallSnapshot::Delegation(d) => (
+                    "SELECT EXISTS(SELECT 1 FROM delegations WHERE delegation_id = ?1
+                     AND updated_at = ?2 AND status IN ('starting', 'running'))",
+                    &d.delegation_id,
+                    &d.updated_at,
+                ),
+            };
+            let unchanged: bool = tx.query_row(sql, params![id, updated_at], |row| row.get(0))?;
             if !unchanged {
                 return Ok(None);
             }
@@ -1767,6 +1857,13 @@ impl SuperAgentStore {
 
     pub fn list_alerts(&self, status: Option<ProactiveAlertStatus>) -> Result<Vec<ProactiveAlert>> {
         let db = self.connect()?;
+        Self::list_alerts_on(&db, status)
+    }
+
+    fn list_alerts_on(
+        db: &Connection,
+        status: Option<ProactiveAlertStatus>,
+    ) -> Result<Vec<ProactiveAlert>> {
         if let Some(status) = status {
             let mut stmt = db.prepare(
                 "SELECT id, kind, dedup_key, severity, title, summary,
@@ -2081,6 +2178,13 @@ impl SuperAgentStore {
         assistant_id: &str,
     ) -> Result<Option<AssistantProfileCard>> {
         let db = self.connect()?;
+        Self::assistant_profile_on(&db, assistant_id)
+    }
+
+    fn assistant_profile_on(
+        db: &Connection,
+        assistant_id: &str,
+    ) -> Result<Option<AssistantProfileCard>> {
         db.query_row(
             "SELECT assistant_id, display_name, engine, specialties_json,
                     preferred_worker_engines_json, total_completed, total_failed,
@@ -2108,8 +2212,64 @@ impl SuperAgentStore {
             .map_err(Into::into)
     }
 
+    /// Explicit full-card replacement for callers that own a snapshot. Live
+    /// profile writers use `edit_assistant_profile`, never a detached snapshot.
     pub fn upsert_assistant_profile(&self, profile: &AssistantProfileCard) -> Result<()> {
-        let db = self.connect()?;
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::upsert_profile_metadata(&tx, profile)?;
+        tx.execute(
+            "UPDATE assistant_profiles SET total_completed=?2, total_failed=?3, total_rejected=?4
+             WHERE assistant_id=?1",
+            params![profile.assistant_id, profile.total_completed, profile.total_failed, profile.total_rejected],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Merge against the latest committed card, including for writers using a
+    /// different connection. The edit receives `is_new` and returns whether to
+    /// persist the change; it must not do I/O or re-enter the store.
+    pub(super) fn edit_assistant_profile(
+        &self,
+        assistant_id: &str,
+        outcome: Option<crate::types::HandoffOutcome>,
+        edit: impl FnOnce(&mut AssistantProfileCard, bool) -> bool,
+    ) -> Result<(AssistantProfileCard, bool)> {
+        use crate::types::HandoffOutcome;
+
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing = Self::assistant_profile_on(&tx, assistant_id)?;
+        let is_new = existing.is_none();
+        let mut card = existing.unwrap_or_else(|| AssistantProfileCard {
+            assistant_id: assistant_id.to_owned(),
+            display_name: assistant_id.to_owned(),
+            ..Default::default()
+        });
+        if !edit(&mut card, is_new) && outcome.is_none() {
+            return Ok((card, false));
+        }
+        Self::upsert_profile_metadata(&tx, &card)?;
+        if let Some(outcome) = outcome {
+            (card.total_completed, card.total_failed, card.total_rejected) = tx.query_row(
+                "UPDATE assistant_profiles SET total_completed=total_completed+?2,
+                        total_failed=total_failed+?3, total_rejected=total_rejected+?4
+                 WHERE assistant_id=?1 RETURNING total_completed, total_failed, total_rejected",
+                params![
+                    assistant_id,
+                    outcome == HandoffOutcome::Succeeded,
+                    outcome == HandoffOutcome::Failed,
+                    outcome == HandoffOutcome::Rejected,
+                ],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+        }
+        tx.commit()?;
+        Ok((card, true))
+    }
+
+    fn upsert_profile_metadata(db: &Connection, profile: &AssistantProfileCard) -> Result<()> {
         let specialties_json = serde_json::to_string(&profile.specialties)?;
         let preferred_json = serde_json::to_string(&profile.preferred_worker_engines)?;
         let pitfalls_json = serde_json::to_string(&profile.recent_pitfalls)?;
@@ -2117,18 +2277,14 @@ impl SuperAgentStore {
         db.execute(
             "INSERT INTO assistant_profiles (
                 assistant_id, display_name, engine, specialties_json,
-                preferred_worker_engines_json, total_completed, total_failed,
-                total_rejected, recent_pitfalls_json, notes, updated_at,
+                preferred_worker_engines_json, recent_pitfalls_json, notes, updated_at,
                 model_id, persona_summary, active_focus_json, last_active_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
              ON CONFLICT(assistant_id) DO UPDATE SET
                 display_name = excluded.display_name,
                 engine = excluded.engine,
                 specialties_json = excluded.specialties_json,
                 preferred_worker_engines_json = excluded.preferred_worker_engines_json,
-                total_completed = excluded.total_completed,
-                total_failed = excluded.total_failed,
-                total_rejected = excluded.total_rejected,
                 recent_pitfalls_json = excluded.recent_pitfalls_json,
                 notes = excluded.notes,
                 updated_at = excluded.updated_at,
@@ -2142,9 +2298,6 @@ impl SuperAgentStore {
                 profile.engine,
                 specialties_json,
                 preferred_json,
-                profile.total_completed as i64,
-                profile.total_failed as i64,
-                profile.total_rejected as i64,
                 pitfalls_json,
                 profile.notes,
                 profile.updated_at,
@@ -2202,6 +2355,13 @@ impl SuperAgentStore {
 
     pub fn list_active_threads(&self, include_resolved: bool) -> Result<Vec<ActiveThreadEntry>> {
         let db = self.connect()?;
+        Self::list_active_threads_on(&db, include_resolved)
+    }
+
+    fn list_active_threads_on(
+        db: &Connection,
+        include_resolved: bool,
+    ) -> Result<Vec<ActiveThreadEntry>> {
         let mut stmt = db.prepare(
             "SELECT id, title, assistant_ids_json, item_ids_json, status, conflict_note, updated_at
              FROM active_threads
@@ -2526,8 +2686,12 @@ fn read_mission(row: &Row<'_>) -> rusqlite::Result<MissionRecord> {
 }
 
 fn read_worker(row: &Row<'_>) -> rusqlite::Result<WorkerRunRecord> {
+    let raw: String = row.get("mandate_json")?;
+    read_worker_with_mandate(row, serde_json::from_str(&raw).unwrap_or_default())
+}
+
+fn read_worker_with_mandate(row: &Row<'_>, mandate: WorkerMandate) -> rusqlite::Result<WorkerRunRecord> {
     let depends_raw: String = row.get(15)?;
-    let mandate_raw: String = row.get(17)?;
     let handoff_raw: Option<String> = row.get(18)?;
     Ok(WorkerRunRecord {
         id: row.get(0)?,
@@ -2547,7 +2711,7 @@ fn read_worker(row: &Row<'_>) -> rusqlite::Result<WorkerRunRecord> {
         claim_key: row.get(14)?,
         depends_on: serde_json::from_str(&depends_raw).unwrap_or_default(),
         retry_round: row.get::<_, i64>(16)?.max(0) as u32,
-        mandate: serde_json::from_str::<WorkerMandate>(&mandate_raw).unwrap_or_default(),
+        mandate,
         handoff: handoff_raw.and_then(|raw| serde_json::from_str::<WorkerHandoff>(&raw).ok()),
         started_at: row.get(19)?,
         updated_at: row.get(20)?,

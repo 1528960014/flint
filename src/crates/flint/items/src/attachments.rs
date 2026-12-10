@@ -4,14 +4,13 @@ use std::path::Path;
 
 use anyhow::{anyhow, bail, ensure, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use openbitfun_core::service::host_bridges::ImageContextData;
-use openbitfun_core::flint_items::CommentImage;
+use crate::{CommentImage, ItemEvent, ItemKey, ItemStore};
 use tempfile::{Builder, TempPath};
 use uuid::Uuid;
 
-pub(super) const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+pub const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 
-pub(super) fn stage_image(dir: &Path, image: ImageContextData) -> Result<(CommentImage, TempPath)> {
+fn stage_image(dir: &Path, image: CommentImageInput) -> Result<(CommentImage, TempPath)> {
     let source = image.image_path.as_deref().map(Path::new);
     let data = image
         .data_url
@@ -93,4 +92,67 @@ pub(super) fn stage_image(dir: &Path, image: ImageContextData) -> Result<(Commen
         mime: mime.to_owned(),
     };
     Ok((saved, file.into_temp_path()))
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct CommentImageInput {
+    #[serde(alias = "imagePath")]
+    pub image_path: Option<String>,
+    #[serde(alias = "dataUrl")]
+    pub data_url: Option<String>,
+    #[serde(alias = "mimeType")]
+    pub mime_type: String,
+    pub metadata: Option<serde_json::Value>,
+}
+
+pub fn post_comment(
+    store: &ItemStore, user_data_dir: &Path, item_id: &str, author: &str, body: &str,
+    question_id: Option<&str>, request_id: Option<&str>, sources: Vec<CommentImageInput>,
+) -> Result<ItemEvent> {
+    ensure!(sources.len() <= 16, "Too many comment attachments");
+    anyhow::ensure!(
+        matches!(author, "owner" | "agent" | "worker" | "system"),
+        "Invalid item author"
+    );
+    let mut files = Vec::new();
+    let mut images = Vec::new();
+    if !sources.is_empty() {
+        // Avoid reading or copying any data again on a retry. The transaction
+        // below still deduplicates concurrent requests that both stage files.
+        if let Some(id) = request_id {
+            if let Some(event) = store.comment_by_request(item_id, id)? {
+                return Ok(event);
+            }
+        }
+        let item_id = uuid::Uuid::parse_str(item_id)?;
+        let dir = user_data_dir
+            .join("flint_items")
+            .join("attachments")
+            .join(item_id.to_string());
+        for image in sources {
+            let (image, file) = stage_image(&dir, image)?;
+            images.push(image);
+            files.push(file);
+        }
+    }
+    let event = store.comment(
+        &ItemKey::Id(item_id.into()),
+        author,
+        body,
+        question_id,
+        request_id,
+        &images,
+    )?;
+    if let Some(first) = images.first() {
+        let committed_path = event
+            .metadata
+            .as_ref()
+            .and_then(|m| m["images"][0]["path"].as_str());
+        if committed_path == Some(first.path.as_str()) {
+            for mut file in files {
+                file.disable_cleanup(true);
+            }
+        }
+    }
+    Ok(event)
 }

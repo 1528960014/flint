@@ -9850,7 +9850,7 @@ mod tests {
         let workspace = TestWorkspace::new();
         let path_manager = workspace.path_manager();
         let manager = PersistenceManager::new(path_manager.clone()).expect("persistence manager");
-        let remote_path = format!("/home/wsp/corrupt-index-{}", Uuid::new_v4());
+        let remote_path = format!("/home/devuser/corrupt-index-{}", Uuid::new_v4());
         let remote_workspace = crate::service::workspace::legacy_compat::register_remote_fixture(
             &remote_path,
             "ssh-1",

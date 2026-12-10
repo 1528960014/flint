@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use agent_client_protocol::schema::{
     CancelNotification, ClientRequest, ContentBlock, ErrorCode, ExtRequest, PromptRequest,
-    PromptResponse,
+    PromptResponse, Usage,
 };
 use agent_client_protocol::{ActiveSession, Agent, ConnectionTo, Error, SessionMessage};
 use futures::FutureExt;
@@ -72,6 +72,30 @@ impl Steering {
             },
         }
     }
+}
+
+/// Terminal prompt receipt. UsageUpdate.used/size are context-window snapshots,
+/// not input/output counters; those notifications never enter this type.
+pub struct AcpPromptUsage {
+    pub usage: Usage,
+    /// Model identity explicitly reported by a Flint ACP producer, if any.
+    pub model: Option<String>,
+}
+
+tokio::task_local! {
+    static PROMPT_USAGE: std::cell::Cell<Option<AcpPromptUsage>>;
+}
+
+/// Scope the optional receipt to the future that owns this prompt's response,
+/// not to a global session map, replay stream, or another concurrent turn.
+/// Hosts using the original stream API need not subscribe.
+pub async fn capture_prompt_usage<F: Future>(prompt: F) -> (F::Output, Option<AcpPromptUsage>) {
+    PROMPT_USAGE
+        .scope(std::cell::Cell::new(None), async move {
+            let result = prompt.await;
+            (result, PROMPT_USAGE.with(std::cell::Cell::take))
+        })
+        .await
 }
 
 const PROMPT_CANCEL_GRACE: Duration = Duration::from_secs(5);
@@ -193,6 +217,10 @@ impl AcpPrompt {
                 PromptError::Protocol(error)
             }
         })?;
+        if let Some(usage) = response.usage {
+            let model = response.meta.as_ref().and_then(|m| m.get("flint.dev/usageModel")).and_then(Value::as_str).map(str::to_owned);
+            let _ = PROMPT_USAGE.try_with(|slot| slot.set(Some(AcpPromptUsage { usage, model })));
+        }
         Ok(SessionMessage::StopReason(response.stop_reason))
     }
 }
@@ -200,3 +228,49 @@ impl AcpPrompt {
 #[cfg(test)]
 #[path = "prompt/tests.rs"]
 pub(super) mod tests;
+
+#[cfg(test)]
+mod token_usage_tests {
+    use super::*;
+    use serde_json::json;
+    use tests::Harness;
+
+    #[tokio::test]
+    async fn token_usage_capture_ignores_context_updates_and_returns_one_terminal_receipt() {
+        let mut h = Harness::new().await;
+        let mut p = AcpPrompt::start(
+            &h.active,
+            vec!["hello".into()],
+            None,
+            None,
+            watch::channel(()).1,
+        );
+        let request = h.request().await;
+        for used in [2000, 3000, 1800] {
+            h.send(json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"test-session","update":{"sessionUpdate":"usage_update","used":used,"size":65536}}})).await;
+        }
+        h.send(json!({"jsonrpc":"2.0","id":request["id"],"result":{"stopReason":"end_turn","usage":{"inputTokens":30,"outputTokens":10,"totalTokens":40,"cachedReadTokens":8}}})).await;
+        let (_, receipt) = capture_prompt_usage(async {
+            loop {
+                if matches!(
+                    p.read_update(&mut h.active).await.unwrap(),
+                    SessionMessage::StopReason(_)
+                ) {
+                    break;
+                }
+            }
+        })
+        .await;
+        let usage = receipt.unwrap().usage;
+        assert_eq!(
+            (
+                usage.input_tokens,
+                usage.output_tokens,
+                usage.cached_read_tokens
+            ),
+            (30, 10, Some(8))
+        );
+        let (_, absent) = capture_prompt_usage(async {}).await;
+        assert!(absent.is_none());
+    }
+}

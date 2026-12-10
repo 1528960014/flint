@@ -25,6 +25,9 @@ pub(crate) fn reqwest_client() -> reqwest::Client {
     reqwest::Client::new()
 }
 
+#[cfg(any(feature = "mcp", feature = "remote-ssh-concrete"))]
+mod credential_map;
+
 #[cfg(feature = "file-watch")]
 pub mod file_watch;
 

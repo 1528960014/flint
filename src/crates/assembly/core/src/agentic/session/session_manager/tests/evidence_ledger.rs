@@ -327,7 +327,7 @@ async fn corrupt_evidence_ledger_blocks_retention_without_overwriting_original_b
 #[tokio::test]
 async fn remote_workspace_evidence_uses_the_resolved_session_mirror() {
     crate::service::workspace::legacy_compat::register_remote_fixture(
-        "/home/wsp/project",
+        "/home/devuser/project",
         "ssh-1",
         "dev-host",
     )
@@ -343,7 +343,7 @@ async fn remote_workspace_evidence_uses_the_resolved_session_mirror() {
             "Standard".to_string(),
             SessionConfig {
                 tool_presentation_mode: Default::default(),
-                workspace_path: Some("/home/wsp/project".to_string()),
+                workspace_path: Some("/home/devuser/project".to_string()),
                 remote_connection_id: Some("ssh-1".to_string()),
                 remote_ssh_host: Some("dev-host".to_string()),
                 ..Default::default()
@@ -362,7 +362,7 @@ async fn remote_workspace_evidence_uses_the_resolved_session_mirror() {
         .await
         .expect("remote evidence should persist");
     let sessions_dir = crate::service::WorkspaceRuntimeService::new(path_manager)
-        .context_for_remote_workspace("dev-host", "/home/wsp/project")
+        .context_for_remote_workspace("dev-host", "/home/devuser/project")
         .sessions_dir;
     let ledger_path = sessions_dir
         .join(&session.session_id)

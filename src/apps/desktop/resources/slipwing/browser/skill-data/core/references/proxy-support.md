@@ -21,32 +21,32 @@ Use the `--proxy` flag or set proxy via environment variable:
 
 ```bash
 # Via CLI flag
-agent-browser --proxy "http://proxy.example.com:8080" open https://example.com
+agent-browser --proxy "http://proxy.example.invalid:8080" open https://example.invalid
 
 # Via environment variable
-export HTTP_PROXY="http://proxy.example.com:8080"
-agent-browser open https://example.com
+export HTTP_PROXY="http://proxy.example.invalid:8080"
+agent-browser open https://example.invalid
 
 # HTTPS proxy
-export HTTPS_PROXY="https://proxy.example.com:8080"
-agent-browser open https://example.com
+export HTTPS_PROXY="https://proxy.example.invalid:8080"
+agent-browser open https://example.invalid
 
 # Both
-export HTTP_PROXY="http://proxy.example.com:8080"
-export HTTPS_PROXY="http://proxy.example.com:8080"
-agent-browser open https://example.com
+export HTTP_PROXY="http://proxy.example.invalid:8080"
+export HTTPS_PROXY="http://proxy.example.invalid:8080"
+agent-browser open https://example.invalid
 ```
 
 When launching Chrome, agent-browser accepts a proxy URL with a trailing slash. The MCP server uses the same environment and config settings; set the proxy there because MCP tools do not accept a proxy argument.
 
 ## Authenticated Proxy
 
-For proxies requiring authentication:
+For proxies requiring authentication, set `PROXY_USER_ENCODED` and `PROXY_PASSWORD_ENCODED` to the percent-encoded username and password in your environment. Replace the example host before use.
 
 ```bash
 # Include credentials in URL
-export HTTP_PROXY="http://username:password@proxy.example.com:8080"
-agent-browser open https://example.com
+export HTTP_PROXY="http://${PROXY_USER_ENCODED}:${PROXY_PASSWORD_ENCODED}@proxy.example.invalid:8080"
+agent-browser open https://example.invalid
 ```
 
 Credentials embedded in the URL are percent-decoded once before Chrome answers the proxy's authentication challenge. Encode reserved characters in the username or password, so `p@ss` is written `p%40ss` and a literal percent is written `%25`. A `+` stays a literal `+`. If the decoded bytes are not valid UTF-8, the entire credential is kept as written.
@@ -55,12 +55,12 @@ Credentials embedded in the URL are percent-decoded once before Chrome answers t
 
 ```bash
 # SOCKS5 proxy
-export ALL_PROXY="socks5://proxy.example.com:1080"
-agent-browser open https://example.com
+export ALL_PROXY="socks5://proxy.example.invalid:1080"
+agent-browser open https://example.invalid
 
 # SOCKS5 with auth
-export ALL_PROXY="socks5://user:pass@proxy.example.com:1080"
-agent-browser open https://example.com
+export ALL_PROXY="socks5://${PROXY_USER_ENCODED}:${PROXY_PASSWORD_ENCODED}@proxy.example.invalid:1080"
+agent-browser open https://example.invalid
 ```
 
 ## Proxy Bypass
@@ -71,7 +71,7 @@ Chrome example:
 
 ```bash
 # Via CLI flag
-agent-browser --proxy "http://proxy.example.com:8080" --proxy-bypass "localhost,*.internal.com" open https://example.com
+agent-browser --proxy "http://proxy.example.invalid:8080" --proxy-bypass "localhost,*.internal.com" open https://example.invalid
 
 # Via environment variable
 export NO_PROXY="localhost,127.0.0.1,.internal.company.com"
@@ -88,9 +88,9 @@ agent-browser open https://external.com          # Via proxy
 # Test site from different regions using geo-located proxies
 
 PROXIES=(
-    "http://us-proxy.example.com:8080"
-    "http://eu-proxy.example.com:8080"
-    "http://asia-proxy.example.com:8080"
+    "http://us-proxy.example.invalid:8080"
+    "http://eu-proxy.example.invalid:8080"
+    "http://asia-proxy.example.invalid:8080"
 )
 
 for proxy in "${PROXIES[@]}"; do
@@ -100,7 +100,7 @@ for proxy in "${PROXIES[@]}"; do
     region=$(echo "$proxy" | grep -oP '^\w+-\w+')
     echo "Testing from: $region"
 
-    agent-browser --session "$region" open https://example.com
+    agent-browser --session "$region" open https://example.invalid
     agent-browser --session "$region" screenshot "./screenshots/$region.png"
     agent-browser --session "$region" close
 done
@@ -113,9 +113,9 @@ done
 # Rotate through proxy list to avoid rate limiting
 
 PROXY_LIST=(
-    "http://proxy1.example.com:8080"
-    "http://proxy2.example.com:8080"
-    "http://proxy3.example.com:8080"
+    "http://proxy1.example.invalid:8080"
+    "http://proxy2.example.invalid:8080"
+    "http://proxy3.example.invalid:8080"
 )
 
 URLS=(
@@ -169,10 +169,10 @@ agent-browser get text body
 
 ```bash
 # Test proxy connectivity first
-curl -x http://proxy.example.com:8080 https://httpbin.org/ip
+curl -x http://proxy.example.invalid:8080 https://httpbin.org/ip
 
 # Check if proxy requires auth
-export HTTP_PROXY="http://user:pass@proxy.example.com:8080"
+export HTTP_PROXY="http://${PROXY_USER_ENCODED}:${PROXY_PASSWORD_ENCODED}@proxy.example.invalid:8080"
 ```
 
 ### SSL/TLS Errors Through Proxy
@@ -181,14 +181,14 @@ Some proxies perform SSL inspection with a custom CA certificate. Trust only tha
 
 ```bash
 # Recommended: trust the proxy's CA certificate
-agent-browser --ca-cert /etc/ssl/certs/proxy-ca.crt open https://example.com
+agent-browser --ca-cert /etc/ssl/certs/proxy-ca.crt open https://example.invalid
 
 # Via environment variable
 export AGENT_BROWSER_CA_CERT=/etc/ssl/certs/proxy-ca.crt
-agent-browser open https://example.com
+agent-browser open https://example.invalid
 
 # CLI requests (read, install, upgrade, doctor) on any platform
-agent-browser --ca-cert /etc/ssl/certs/proxy-ca.crt read https://example.com
+agent-browser --ca-cert /etc/ssl/certs/proxy-ca.crt read https://example.invalid
 agent-browser --use-system-ca install
 ```
 
@@ -202,7 +202,7 @@ Without the CA certificate on hand, fall back to ignoring every certificate erro
 
 ```bash
 # For testing only - not recommended for production
-agent-browser open https://example.com --ignore-https-errors
+agent-browser open https://example.invalid --ignore-https-errors
 ```
 
 ### Slow Performance

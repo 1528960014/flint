@@ -18,7 +18,7 @@ use openbitfun_services_integrations::remote_connect::account::{
 };
 use openbitfun_services_integrations::remote_connect::{session_store, DeviceIdentity};
 
-use super::validate_relay_base_url;
+use super::account::validate_authenticated_relay_url;
 
 #[derive(Debug, Clone)]
 struct AccountContextState {
@@ -263,6 +263,7 @@ impl AccountRuntime {
             else {
                 return Ok(());
             };
+            old.retire_device_transports().await;
             let session = AccountSession::new(saved.token, saved.user_id, saved.master_key);
             *self.account_context.write().await = Some(AccountContextState {
                 session: session.clone(),
@@ -291,6 +292,7 @@ impl AccountRuntime {
 
     pub async fn try_restore_session(self: &Arc<Self>) -> Option<String> {
         if !self.renewal_started.swap(true, Ordering::AcqRel) {
+            let _ = session_store::retry_pending_revocations().await;
             let error = session_store::renew_session_if_due(self.host.is_cli_host())
                 .await
                 .err();
@@ -481,6 +483,7 @@ impl AccountRuntime {
         };
         self.host.stop_device_routing().await;
         if let Some(previous) = previous_account_context.as_ref() {
+            previous.session.retire_device_transports().await;
             if let Err(error) = crate::service::filesystem::upload::retire_account_uploads(
                 &previous.session.user_id,
             )
@@ -562,15 +565,16 @@ impl AccountRuntime {
     }
 
     pub async fn logout(&self) -> Result<()> {
-        let mut identity = openbitfun_services_integrations::account_identity::AccountIdentityClient::from_environment().await?;
-        identity.logout().await?;
+        let _login = self.account_login_lock.lock().await;
         let transition = self.begin_account_transition().await;
+        self.cancel_device_routing();
         self.host.stop_device_routing().await;
         if self.host.request_background_routing_owner_shutdown() {
             log::info!("Signalled the background account routing owner to shut down");
         }
         let active = self.read_account_context_raw().await.ok();
         if let Some((session, _)) = &active {
+            session.retire_device_transports().await;
             if let Err(error) =
                 crate::service::filesystem::upload::retire_account_uploads(&session.user_id).await
             {
@@ -578,10 +582,16 @@ impl AccountRuntime {
             }
         }
         *self.account_context.write().await = None;
-        session_store::logout_session(active, true).await;
+        let relay_result = session_store::logout_session(active, true).await;
         session_store::clear_credential_hint();
         self.token_expired.store(false, Ordering::Relaxed);
+        let identity_result = async {
+            let mut identity = openbitfun_services_integrations::account_identity::AccountIdentityClient::from_environment().await?;
+            identity.logout().await
+        }.await;
         transition.finish();
+        relay_result?;
+        identity_result?;
         Ok(())
     }
 
@@ -617,12 +627,11 @@ impl AccountRuntime {
             transition.finish();
             return false;
         }
-        let retired_user = context
-            .as_ref()
-            .map(|context| context.session.user_id.clone());
-        *context = None;
+        let retired = context.take();
         drop(context);
-        if let Some(user_id) = retired_user {
+        if let Some(retired) = retired {
+            retired.session.retire_device_transports().await;
+            let user_id = retired.session.user_id;
             if let Err(error) =
                 crate::service::filesystem::upload::retire_account_uploads(&user_id).await
             {
@@ -791,7 +800,7 @@ impl Drop for AccountContextTransitionGuard<'_> {
 }
 
 fn normalize_relay_url(relay_url: &str) -> Result<String> {
-    let parsed = validate_relay_base_url(relay_url.trim())?;
+    let parsed = validate_authenticated_relay_url(relay_url.trim())?;
     Ok(parsed.as_str().trim_end_matches('/').to_string())
 }
 

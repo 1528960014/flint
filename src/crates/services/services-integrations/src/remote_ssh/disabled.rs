@@ -773,6 +773,7 @@ pub struct RemoteTerminalSession {
     pub cwd: String,
     pub pid: Option<u32>,
     pub status: SessionStatus,
+    pub exit_status: Option<u32>,
     pub cols: u16,
     pub rows: u16,
     pub source: SessionSource,

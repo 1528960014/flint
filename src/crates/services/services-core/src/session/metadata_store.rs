@@ -217,7 +217,7 @@ impl SessionMetadataStore {
         value: &T,
     ) -> Result<(), SessionMetadataStoreError> {
         self.json_store
-            .write_atomic(path, value)
+            .write_atomic_strict(path, value)
             .await
             .map_err(SessionMetadataStoreError::from)
     }
@@ -889,9 +889,15 @@ mod tests {
             ),
             (
                 "selected-mode",
+                "user-selected-mode",
+                serde_json::json!({"externalBranchOf": {"ecosystemId": "codex", "sourceSessionId": "source"}}),
+                "user-selected-mode",
+            ),
+            (
+                "retired-mode",
                 "Creative",
                 serde_json::json!({"externalBranchOf": {"ecosystemId": "codex", "sourceSessionId": "source"}}),
-                "Creative",
+                "Standard",
             ),
             (
                 "custom-mode",
@@ -913,7 +919,7 @@ mod tests {
             store.save_metadata(&record).await.unwrap();
             let original = fs::read(store.metadata_path(id)).await.unwrap();
             let stored: StoredSessionMetadataFile = serde_json::from_slice(&original).unwrap();
-            assert_eq!(stored.metadata.agent_type, agent);
+            assert_eq!(stored.metadata.agent_type, record.agent_type);
             let index = fs::read(store.index_path()).await.unwrap();
             for records in [
                 vec![store.load_metadata(id).await.unwrap().unwrap()],
@@ -1127,6 +1133,30 @@ mod tests {
         );
         metadata.last_active_at = last_active_at;
         metadata
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn metadata_replace_conflict_preserves_authority_and_index() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempdir().unwrap();
+        let store = SessionMetadataStore::new(dir.path());
+        let id = "session-held";
+        store.save_metadata(&metadata(id, 1)).await.unwrap();
+        let path = store.metadata_path(id);
+        let before = fs::read(&path).await.unwrap();
+        let index = fs::read(store.index_path()).await.unwrap();
+        let _reader = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(&path)
+            .unwrap();
+        store
+            .save_metadata(&metadata(id, 2))
+            .await
+            .expect_err("must not overwrite in place");
+        assert_eq!(fs::read(path).await.unwrap(), before);
+        assert_eq!(fs::read(store.index_path()).await.unwrap(), index);
     }
 
     #[tokio::test]

@@ -21,8 +21,8 @@
 //! the API key lives in the encrypted credential vault; the JSON settings file
 //! never contains it.
 //!
-//! This module is self-contained and is not linked into `lib.rs` yet; the host
-//! wiring steps are in `WIRING.md`.
+//! [`maintenance`] exposes host-independent, one-shot background operations.
+//! See `WIRING.md` for the host scheduling and cursor contract.
 //!
 //! [`MemoryEngine`] is the host-facing facade. [`mcp_tools`] adapter exposes
 //! `memory_search`, `memory_remember`, and `memory_forget`.
@@ -32,6 +32,7 @@ pub mod embedding;
 pub mod engine;
 pub mod error;
 pub mod hybrid_search;
+pub mod maintenance;
 pub mod markdown_store;
 pub mod mcp_tools;
 pub mod snapshot;

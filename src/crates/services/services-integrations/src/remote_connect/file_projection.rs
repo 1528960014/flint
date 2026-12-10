@@ -432,22 +432,31 @@ mod tests {
         )
     }
 
+    // Mirror the controller decoy in the test provider's POSIX namespace.
+    // Windows drive prefixes and separators are never sent to an SSH provider.
+    fn remote_mirror(path: &std::path::Path) -> String {
+        let parts: Vec<_> = path
+            .components()
+            .filter_map(|part| match part {
+                std::path::Component::Normal(name) => Some(name.to_str().unwrap()),
+                _ => None,
+            })
+            .collect();
+        format!("/{}", parts.join("/"))
+    }
+
     #[tokio::test]
     async fn remote_delivery_uses_provider_bytes_even_when_controller_has_the_same_path() {
-        let root = std::env::temp_dir().join(format!("output-projection-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&root).unwrap();
-        let path = root.join("preview.png");
+        let local = tempfile::tempdir().unwrap();
+        let path = local.path().join("preview.png");
         std::fs::write(&path, b"private-controller-image").unwrap();
-        let (target, fs) = fixture(root.to_str().unwrap(), path.to_str().unwrap(), false, false);
+        let path = remote_mirror(&path);
+        let (target, fs) = fixture(&remote_mirror(local.path()), &path, false, false);
         let file = target.read(100).await.unwrap();
         assert_eq!(file.bytes, b"remote-image");
         assert_eq!(file.name, "preview.png");
         assert_eq!(file.mime_type, "image/png");
-        assert_eq!(
-            fs.reads.lock().unwrap().as_slice(),
-            &[path.to_string_lossy()]
-        );
-        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(fs.reads.lock().unwrap().as_slice(), &[path]);
     }
 
     #[tokio::test]
@@ -488,7 +497,8 @@ mod tests {
         let local = tempfile::tempdir().unwrap();
         let path = local.path().join("qr.png");
         std::fs::write(&path, b"controller-private").unwrap();
-        let (target, fs) = fixture("/workspace", path.to_str().unwrap(), false, false);
+        let path = remote_mirror(&path);
+        let (target, fs) = fixture("/workspace", &path, false, false);
         assert!(target.read(100).await.is_err());
         let info = target
             .info_with_scope(FileReadScope::Provider)
@@ -505,12 +515,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(chunk.bytes, b"image");
-        assert!(fs
-            .reads
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|read| read == path.to_str().unwrap()));
+        assert!(fs.reads.lock().unwrap().iter().all(|read| read == &path));
         assert!(target
             .read_with_scope(2, FileReadScope::Provider)
             .await

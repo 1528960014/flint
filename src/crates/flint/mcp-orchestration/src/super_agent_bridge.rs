@@ -187,9 +187,10 @@ fn to_json<T: serde::Serialize>(val: &T) -> Result<Value, McpToolError> {
 }
 
 impl SuperAgentBackend for SuperAgentMcpBackend {
-    fn super_agent_overview(&self) -> Result<Value, McpToolError> {
+    fn super_agent_overview(&self, mission_id: Option<&str>) -> Result<Value, McpToolError> {
         let coord = self.coordinator()?;
-        let overview = run_async(async move { coord.overview().await })?
+        let mission_id = mission_id.map(str::to_owned);
+        let overview = run_async(async move { coord.overview_for(mission_id).await })?
             .map_err(|e| McpToolError::internal(e.to_string()))?;
         to_json(&overview)
     }

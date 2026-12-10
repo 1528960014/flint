@@ -495,7 +495,7 @@ pub trait MemoryBackend: Send + Sync {
 /// Oh My Pi, OpenCode, and built-in Flint), so any assistant engine can dispatch
 /// cross-harness workers and query/distill Chief memory.
 pub trait SuperAgentBackend: Send + Sync {
-    fn super_agent_overview(&self) -> Result<Value, McpToolError>;
+    fn super_agent_overview(&self, mission_id: Option<&str>) -> Result<Value, McpToolError>;
     fn super_agent_dispatch(&self, arguments: Value) -> Result<Value, McpToolError>;
     fn super_agent_reinforce(&self, arguments: Value) -> Result<Value, McpToolError>;
     fn super_agent_handoff(&self, arguments: Value) -> Result<Value, McpToolError>;
@@ -847,7 +847,9 @@ impl<B: OrchestrationBackend> FlintOrchestrationTools<B> {
             .as_ref()
             .ok_or_else(|| McpToolError::unavailable("Flint Super-Agent is not enabled"))?;
         match name {
-            "super_agent_overview" => Ok(McpToolCallResult::read(sa.super_agent_overview()?)),
+            "super_agent_overview" => Ok(McpToolCallResult::read(
+                sa.super_agent_overview(arguments.get("missionId").and_then(Value::as_str))?,
+            )),
             "super_agent_dispatch" => {
                 let mut args = arguments.clone();
                 if let Some(obj) = args.as_object_mut() {
@@ -1244,8 +1246,8 @@ impl<B: OrchestrationBackend> ToolProvider for FlintOrchestrationTools<B> {
             tools.push(McpToolDefinition::new(
                 "super_agent_overview",
                 "Inspect the global Super-Agent state: Chief config, L1 assistant capability profiles, \
-                 active missions/workers, unified pending approvals, and proactive alerts.",
-                super::protocol::object_schema(props(vec![]), &[]),
+                 all open runs, recent terminal runs, pending approvals and alerts. Pass missionId for unabridged run records of one mission.",
+                super::protocol::object_schema(props(vec![("missionId", schema::non_empty_string())]), &[]),
             ));
             tools.push(McpToolDefinition::new(
                 "super_agent_list_sessions",

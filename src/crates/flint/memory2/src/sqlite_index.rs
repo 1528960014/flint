@@ -11,22 +11,23 @@
 //!   store the hash of the entry text they were produced from, so unchanged
 //!   entries are never re-embedded after a restart or a model change.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use log::{debug, warn};
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
 
 use crate::error::{MemoryError, MemoryResult};
-use crate::markdown_store::MemoryScan;
-use crate::text::{query_terms, sha256_hex, tokenize_query_terms};
-use crate::types::{
-    now_rfc3339, LastConsolidation, MemoryDurability, MemoryEntry, MemoryScope,
-};
+use crate::hybrid_search::{Ranked, SemanticCandidate};
+use crate::markdown_store::{MarkdownSnapshot, MemoryScan, ScopeFiles, SourceFile};
+use crate::text::{cosine_similarity, query_terms, sha256_hex, tokenize_query_terms};
+use crate::types::{now_rfc3339, LastConsolidation, MemoryDurability, MemoryEntry, MemoryScope};
 
 /// Version 2 adds `entries.scope_key`, which isolates rows that share a scope
 /// name but belong to different workspaces or sessions.
-pub const INDEX_SCHEMA_VERSION: i64 = 2;
+/// Version 3 records the source file for incremental reconciliation.
+pub const INDEX_SCHEMA_VERSION: i64 = 3;
 const FTS_WEIGHT_TITLE: f64 = 8.0;
 const FTS_WEIGHT_TEXT: f64 = 4.0;
 const FTS_WEIGHT_TAGS: f64 = 3.0;
@@ -36,6 +37,28 @@ const LAST_CONSOLIDATION_META_KEY: &str = "last_consolidation";
 
 const ENTRY_COLUMNS: &str = "e.id, e.scope, e.title, e.text, e.durability, e.pinned, e.tags, \
 e.source, e.created_at, e.updated_at, e.superseded_by, e.superseded_at";
+
+// Only stored classifications are priors; do not guess policy from prose.
+const HARD_RULE: &str =
+    "(e.pinned OR e.durability='evergreen' OR e.source IN ('AGENTS.md','SOUL.md')
+    OR instr(char(31)||e.tags||char(31),char(31)||'rule'||char(31))>0
+    OR instr(char(31)||e.tags||char(31),char(31)||'rules'||char(31))>0)";
+
+/// Shared scope/history/tier constraints for all retrieval lanes.
+#[derive(Clone, Copy)]
+pub(crate) struct Selection<'a> {
+    pub query: &'a str,
+    pub keys: &'a [(MemoryScope, String)],
+    pub history: bool,
+    pub durability: Option<MemoryDurability>,
+    pub limit: usize,
+}
+
+pub(crate) struct QueryVector {
+    pub model: String,
+    pub fingerprint: String,
+    pub vector: Vec<f32>,
+}
 
 #[derive(Debug, Clone)]
 pub struct KeywordHit {
@@ -66,11 +89,15 @@ pub struct SqliteIndex {
 
 impl SqliteIndex {
     pub fn open(path: &Path) -> MemoryResult<Self> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|error| MemoryError::io("create index directory", parent, error))?;
-        }
-        let conn = Connection::open(path)?;
+        let conn = if path == Path::new(":memory:") {
+            Connection::open_in_memory()?
+        } else {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|error| MemoryError::io("create index directory", parent, error))?;
+            }
+            Connection::open(path)?
+        };
         conn.busy_timeout(std::time::Duration::from_millis(5_000))?;
         let mut index = Self {
             conn,
@@ -81,9 +108,55 @@ impl SqliteIndex {
         Ok(index)
     }
 
+    /// No CREATE, migrations, WAL mode changes or writer connection on lookup.
+    pub(crate) fn read_only(path: &Path) -> MemoryResult<Option<Self>> {
+        match std::fs::metadata(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(MemoryError::io("stat memory index", path, e)),
+            Ok(_) => {}
+        }
+        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.busy_timeout(std::time::Duration::ZERO)?;
+        conn.execute_batch("PRAGMA query_only=ON; PRAGMA temp_store=MEMORY; BEGIN DEFERRED;")?;
+        let fts_enabled = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='entries_fts')",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(Some(Self {
+            conn,
+            fts_enabled,
+            path: path.to_path_buf(),
+        }))
+    }
+
+    /// Compare manifests within the same WAL read transaction used for ranking.
+    /// Legacy or incomplete indexes fall back to the authoritative RAM snapshot.
+    pub(crate) fn covers(&self, snapshot: &MarkdownSnapshot) -> MemoryResult<bool> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT path,version FROM indexed_files WHERE scope=? AND scope_key=?")?;
+        for root in &snapshot.0 {
+            let mut rows = stmt.query(params![root.scope.as_str(), root.key])?;
+            let mut count = 0;
+            while let Some(row) = rows.next()? {
+                let path: String = row.get(0)?;
+                let version: String = row.get(1)?;
+                if !root.files.get(&path).is_some_and(|f| f.version == version) {
+                    return Ok(false);
+                }
+                count += 1;
+            }
+            if count != root.files.len() || self.conn.query_row("SELECT EXISTS(SELECT 1 FROM entries WHERE scope=? AND scope_key=? AND file_path='')",
+                params![root.scope.as_str(),root.key],|r|r.get::<_,bool>(0))? { return Ok(false); }
+        }
+        Ok(true)
+    }
+
     fn initialize(&mut self) -> MemoryResult<()> {
         self.conn.execute_batch(
-            "PRAGMA journal_mode = WAL;
+            "PRAGMA temp_store = MEMORY;
+             PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
              PRAGMA foreign_keys = ON;
              CREATE TABLE IF NOT EXISTS meta (
@@ -94,6 +167,7 @@ impl SqliteIndex {
                  id TEXT PRIMARY KEY,
                  scope TEXT NOT NULL,
                  scope_key TEXT NOT NULL,
+                 file_path TEXT NOT NULL DEFAULT '',
                  title TEXT NOT NULL,
                  text TEXT NOT NULL,
                  durability TEXT NOT NULL,
@@ -109,6 +183,10 @@ impl SqliteIndex {
              );
              CREATE INDEX IF NOT EXISTS entries_scope_idx ON entries(scope);
              CREATE INDEX IF NOT EXISTS entries_updated_idx ON entries(updated_at);
+             CREATE TABLE IF NOT EXISTS indexed_files (
+                 scope TEXT NOT NULL, scope_key TEXT NOT NULL, path TEXT NOT NULL,
+                 version TEXT NOT NULL, PRIMARY KEY(scope, scope_key, path)
+             );
              CREATE TABLE IF NOT EXISTS embeddings (
                  entry_id TEXT NOT NULL,
                  model TEXT NOT NULL,
@@ -125,6 +203,27 @@ impl SqliteIndex {
              );",
         )?;
         self.ensure_scope_key_column()?;
+        if !self.table_has_column("file_path")? {
+            if let Err(error) = self
+                .conn
+                .execute_batch("ALTER TABLE entries ADD COLUMN file_path TEXT NOT NULL DEFAULT '';")
+            {
+                if !self.table_has_column("file_path")? {
+                    return Err(error.into());
+                }
+            }
+        }
+        self.conn.execute_batch(
+            // Other installed versions may still write the v2 columns or rebuild
+            // a root. Never let their row changes leave a v3 manifest looking fresh.
+            "CREATE INDEX IF NOT EXISTS entries_file_idx ON entries(scope, scope_key, file_path);
+             CREATE TRIGGER IF NOT EXISTS entries_file_ad AFTER DELETE ON entries BEGIN
+                UPDATE indexed_files SET version='' WHERE scope=OLD.scope AND scope_key=OLD.scope_key AND path=OLD.file_path AND version<>'';
+             END;
+             CREATE TRIGGER IF NOT EXISTS entries_file_au AFTER UPDATE ON entries BEGIN
+                UPDATE indexed_files SET version='' WHERE scope=OLD.scope AND scope_key=OLD.scope_key AND path=OLD.file_path AND version<>'';
+             END;",
+        )?;
 
         let fts_sql = "CREATE VIRTUAL TABLE IF NOT EXISTS entries_fts USING fts5(
                  title, text, tags,
@@ -222,134 +321,185 @@ impl SqliteIndex {
     /// Reconcile the index with the Markdown scan. Returns the number of entries
     /// whose row (and therefore embeddable text) changed.
     pub fn sync(&mut self, scan: &MemoryScan) -> MemoryResult<usize> {
-        let allowed: HashSet<(String, String)> = scan
-            .scope_keys
-            .iter()
-            .map(|(scope, key)| (scope.as_str().to_string(), key.clone()))
-            .collect();
-        let mut existing: HashMap<String, (String, String, String)> = HashMap::new();
-        {
-            let mut statement = self
-                .conn
-                .prepare("SELECT id, content_hash, scope, scope_key FROM entries")?;
-            let rows = statement.query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    (
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, String>(3)?,
-                    ),
-                ))
-            })?;
-            for row in rows {
-                let (id, values) = row?;
-                existing.insert(id, values);
-            }
-        }
+        self.sync_snapshot(&Self::unstamped(scan))
+    }
 
-        let mut changed = 0usize;
-        let now = now_rfc3339();
-        let transaction = self.conn.transaction()?;
-        {
-            let mut seen: HashSet<String> = HashSet::with_capacity(scan.entries.len());
-            let mut upsert = transaction.prepare(
-                "INSERT INTO entries (
-                     id, scope, scope_key, title, text, durability, pinned, tags, source,
-                     created_at, updated_at, superseded_by, superseded_at,
-                     content_hash, indexed_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
-                 ON CONFLICT(id) DO UPDATE SET
-                     scope = excluded.scope,
-                     scope_key = excluded.scope_key,
-                     title = excluded.title,
-                     text = excluded.text,
-                     durability = excluded.durability,
-                     pinned = excluded.pinned,
-                     tags = excluded.tags,
-                     source = excluded.source,
-                     created_at = excluded.created_at,
-                     updated_at = excluded.updated_at,
-                     superseded_by = excluded.superseded_by,
-                     superseded_at = excluded.superseded_at,
-                     content_hash = excluded.content_hash,
-                     indexed_at = excluded.indexed_at",
-            )?;
-            for located in &scan.entries {
-                let entry = &located.entry;
-                let hash = entry_content_hash(entry)?;
-                seen.insert(entry.id.clone());
-                let unchanged = existing
-                    .get(&entry.id)
-                    .is_some_and(|(stored_hash, scope, key)| {
-                        stored_hash == &hash
-                            && scope.as_str() == entry.scope.as_str()
-                            && key == &located.scope_key
-                    });
-                if unchanged {
-                    continue;
-                }
-                upsert.execute(params![
-                    entry.id,
-                    entry.scope.as_str(),
-                    located.scope_key,
-                    entry.title,
-                    entry.text,
-                    entry.durability.as_str(),
-                    entry.pinned as i64,
-                    join_tags(&entry.tags),
-                    entry.source,
-                    entry.created_at,
-                    entry.updated_at,
-                    entry.superseded_by,
-                    entry.superseded_at,
-                    hash,
-                    now,
-                ])?;
-                changed += 1;
+    fn unstamped(scan: &MemoryScan) -> MarkdownSnapshot {
+        // Compatibility API for callers supplying an owned scan without filesystem stamps.
+        let mut roots = Vec::new();
+        for (scope, key) in &scan.scope_keys {
+            let mut groups: BTreeMap<String, Vec<_>> = BTreeMap::new();
+            for row in scan
+                .entries
+                .iter()
+                .filter(|r| r.entry.scope == *scope && r.scope_key == *key)
+            {
+                groups
+                    .entry(row.relative_path.clone())
+                    .or_default()
+                    .push(row.clone());
             }
-            for (id, (_, scope, key)) in &existing {
-                if !seen.contains(id) && allowed.contains(&(scope.clone(), key.clone())) {
-                    transaction.execute("DELETE FROM entries WHERE id = ?1", params![id])?;
-                    changed += 1;
-                }
-            }
-            transaction.execute(
-                "DELETE FROM embeddings WHERE entry_id NOT IN (SELECT id FROM entries)",
-                [],
-            )?;
-            transaction.execute(
-                "DELETE FROM entry_access WHERE entry_id NOT IN (SELECT id FROM entries)",
-                [],
-            )?;
+            let files = groups
+                .into_iter()
+                .map(|(path, entries)| {
+                    (
+                        path,
+                        Arc::new(SourceFile {
+                            entries,
+                            ..Default::default()
+                        }),
+                    )
+                })
+                .collect();
+            roots.push(Arc::new(ScopeFiles {
+                scope: *scope,
+                key: key.clone(),
+                files,
+            }));
         }
-        transaction.commit()?;
+        MarkdownSnapshot(roots)
+    }
+
+    /// Reconcile only changed, newly discovered or removed files in the supplied roots.
+    /// Stamps and row ownership commit together, including on first use of a v2 index.
+    pub(crate) fn sync_snapshot(&mut self, snapshot: &MarkdownSnapshot) -> MemoryResult<usize> {
+        self.reconcile(snapshot, false)
+    }
+
+    pub(crate) fn rebuild_snapshot(&mut self, snapshot: &MarkdownSnapshot) -> MemoryResult<usize> {
+        self.reconcile(snapshot, true)
+    }
+
+    fn reconcile(&mut self, snapshot: &MarkdownSnapshot, repair: bool) -> MemoryResult<usize> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let now = now_rfc3339();
+        let mut changed = 0;
+        let mut removed = HashSet::new();
+        let mut stamps = Vec::new();
+        {
+            let mut versions = tx
+                .prepare("SELECT path, version FROM indexed_files WHERE scope=? AND scope_key=?")?;
+            let mut ids =
+                tx.prepare("SELECT id FROM entries WHERE scope=? AND scope_key=? AND file_path=?")?;
+            let mut delete = tx.prepare(
+                "DELETE FROM entries WHERE id=? AND scope=? AND scope_key=? AND file_path=?",
+            )?;
+            let mut put = tx.prepare(
+                "INSERT INTO entries (id, scope, scope_key, file_path, title, text, durability, pinned,
+                     tags, source, created_at, updated_at, superseded_by, superseded_at, content_hash, indexed_at)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)
+                 ON CONFLICT(id) DO UPDATE SET scope=excluded.scope, scope_key=excluded.scope_key,
+                     file_path=excluded.file_path, title=excluded.title, text=excluded.text,
+                     durability=excluded.durability, pinned=excluded.pinned, tags=excluded.tags,
+                     source=excluded.source, created_at=excluded.created_at, updated_at=excluded.updated_at,
+                     superseded_by=excluded.superseded_by, superseded_at=excluded.superseded_at,
+                     content_hash=excluded.content_hash, indexed_at=excluded.indexed_at
+                 WHERE ?17 OR entries.content_hash <> excluded.content_hash OR entries.scope_key <> excluded.scope_key
+                    OR entries.file_path <> excluded.file_path OR entries.scope <> excluded.scope"
+            )?;
+            for root in &snapshot.0 {
+                let scope = root.scope.as_str();
+                let mut old: BTreeMap<String, String> = versions
+                    .query_map(params![scope, root.key], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<rusqlite::Result<_>>()?;
+                // Empty path: unattributed rows from a previous build. Adopt surviving
+                // rows by id before deleting any remaining legacy rows.
+                let legacy: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM entries WHERE scope=? AND scope_key=? AND file_path='')",
+                    params![scope,root.key],|r| r.get(0))?;
+                if repair {
+                    // A broken/missing manifest is itself repairable; do not leave
+                    // rows for a vanished file just because its stamp is missing.
+                    let mut paths=tx.prepare("SELECT DISTINCT file_path FROM entries WHERE scope=? AND scope_key=? AND file_path<>''")?;
+                    for path in
+                        paths.query_map(params![scope, root.key], |r| r.get::<_, String>(0))?
+                    {
+                        old.entry(path?).or_default();
+                    }
+                }
+                let mut obsolete = Vec::new();
+                for (path, file) in &root.files {
+                    if old.remove(path).as_ref() == Some(&file.version)
+                        && !file.version.is_empty()
+                        && !repair
+                        && !legacy
+                    {
+                        continue;
+                    }
+                    let mut stale: HashSet<String> = ids
+                        .query_map(params![scope, root.key, path], |r| r.get(0))?
+                        .collect::<rusqlite::Result<_>>()?;
+                    for located in &file.entries {
+                        let e = &located.entry;
+                        stale.remove(&e.id);
+                        changed += put.execute(params![
+                            e.id,
+                            scope,
+                            root.key,
+                            path,
+                            e.title,
+                            e.text,
+                            e.durability.as_str(),
+                            e.pinned,
+                            join_tags(&e.tags),
+                            e.source,
+                            e.created_at,
+                            e.updated_at,
+                            e.superseded_by,
+                            e.superseded_at,
+                            entry_content_hash(e)?,
+                            now,
+                            repair
+                        ])?;
+                    }
+                    obsolete.extend(stale.into_iter().map(|id| (path.clone(), id)));
+                    stamps.push((scope, &root.key, path, &file.version));
+                }
+                for path in old.keys().map(String::as_str).chain(std::iter::once("")) {
+                    for id in
+                        ids.query_map(params![scope, root.key, path], |r| r.get::<_, String>(0))?
+                    {
+                        obsolete.push((path.to_owned(), id?));
+                    }
+                    if !path.is_empty() {
+                        tx.execute(
+                            "DELETE FROM indexed_files WHERE scope=? AND scope_key=? AND path=?",
+                            params![scope, root.key, path],
+                        )?;
+                    }
+                }
+                for (path, id) in obsolete {
+                    changed += delete.execute(params![id, scope, root.key, path])?;
+                    removed.insert(id);
+                }
+            }
+        }
+        // Row triggers invalidate old owners. Publish the new file stamps only
+        // after every row move/delete, in this same transaction.
+        {
+            let mut stamp=tx.prepare("INSERT OR REPLACE INTO indexed_files(scope,scope_key,path,version) VALUES(?,?,?,?)")?;
+            for (scope, key, path, version) in stamps {
+                stamp.execute(params![scope, key, path, version])?;
+            }
+        }
+        // Moves retain vectors and access history; forget cleans only affected ids.
+        for id in removed {
+            tx.execute("DELETE FROM embeddings WHERE entry_id=?1 AND NOT EXISTS (SELECT 1 FROM entries WHERE id=?1)", [&id])?;
+            tx.execute("DELETE FROM entry_access WHERE entry_id=?1 AND NOT EXISTS (SELECT 1 FROM entries WHERE id=?1)", [&id])?;
+        }
+        if repair && self.fts_enabled {
+            tx.execute_batch("INSERT INTO entries_fts(entries_fts) VALUES('rebuild');")?;
+        }
+        tx.commit()?;
         if changed > 0 {
-            debug!("memory: index sync updated {} entries", changed);
+            debug!("memory: index sync updated {changed} entries");
         }
         Ok(changed)
     }
 
     pub fn rebuild(&mut self, scan: &MemoryScan) -> MemoryResult<usize> {
-        // Rebuild means repair, not just reconcile: a row whose stored column
-        // values drifted while its content_hash stayed the same would otherwise
-        // survive `sync`. Clear only this scan's roots so other workspaces and
-        // sessions keep their rows.
-        let transaction = self.conn.transaction()?;
-        {
-            let mut delete =
-                transaction.prepare("DELETE FROM entries WHERE scope = ?1 AND scope_key = ?2")?;
-            for (scope, key) in &scan.scope_keys {
-                delete.execute(params![scope.as_str(), key])?;
-            }
-        }
-        transaction.commit()?;
-        let changed = self.sync(scan)?;
-        if self.fts_enabled {
-            self.conn
-                .execute_batch("INSERT INTO entries_fts(entries_fts) VALUES('rebuild');")?;
-        }
-        Ok(changed)
+        self.rebuild_snapshot(&Self::unstamped(scan))
     }
 
     pub fn entry(&self, id: &str) -> MemoryResult<Option<MemoryEntry>> {
@@ -392,18 +542,99 @@ impl SqliteIndex {
         durability: Option<MemoryDurability>,
         limit: usize,
     ) -> MemoryResult<Vec<KeywordHit>> {
+        self.keyword_lane(
+            query,
+            scope_keys,
+            include_superseded,
+            durability,
+            limit,
+            "1",
+        )
+    }
+
+    pub(crate) fn keyword_pools(
+        &self,
+        selection: Selection<'_>,
+    ) -> MemoryResult<Ranked<KeywordHit>> {
+        let Selection {
+            query,
+            keys: scope_keys,
+            history,
+            durability,
+            limit,
+        } = selection;
+        let general = self.search_keyword(query, scope_keys, history, durability, limit)?;
+        let mut rules =
+            self.keyword_lane(query, scope_keys, history, durability, limit, HARD_RULE)?;
+        let mut context = self.keyword_lane(
+            query,
+            scope_keys,
+            history,
+            durability,
+            limit,
+            "e.scope IN ('project','assistant')",
+        )?;
+        // A topic slug is useful query evidence even if none of its facts repeat it.
+        let (topic, mut values) = topic_predicate(query);
+        let sql = format!(
+            "SELECT {ENTRY_COLUMNS},coalesce({HARD_RULE},0) AS hard FROM entries e WHERE {topic} AND {}
+            ORDER BY hard DESC, e.pinned DESC, e.updated_at DESC, e.id LIMIT ?",
+            entry_predicate(scope_keys, history, durability)
+        );
+        values.extend(entry_params(scope_keys, durability));
+        values.push((limit as i64).into());
+        let mut stmt = self.conn.prepare(&sql)?;
+        let mut seen: HashSet<_> = context.iter().map(|h| h.entry.id.clone()).collect();
+        let mut seen_rules: HashSet<_> = rules.iter().map(|h| h.entry.id.clone()).collect();
+        for (i, row) in stmt
+            .query_map(params_from_iter(values), |r| {
+                Ok((
+                    row_to_entry(r)?,
+                    r.get::<_, bool>(ENTRY_COLUMNS_COLUMN_COUNT - 1)?,
+                ))
+            })?
+            .enumerate()
+        {
+            let (entry, hard) = row?;
+            if hard && seen_rules.insert(entry.id.clone()) {
+                rules.push(KeywordHit {
+                    entry: entry.clone(),
+                    score: 1.,
+                    rank: i + 1,
+                });
+            }
+            if seen.insert(entry.id.clone()) {
+                context.push(KeywordHit {
+                    entry,
+                    score: 1.,
+                    rank: i + 1,
+                });
+            }
+        }
+        Ok(Ranked {
+            general,
+            rules,
+            context,
+        })
+    }
+
+    fn keyword_lane(
+        &self,
+        query: &str,
+        scope_keys: &[(MemoryScope, String)],
+        include_superseded: bool,
+        durability: Option<MemoryDurability>,
+        limit: usize,
+        facet: &str,
+    ) -> MemoryResult<Vec<KeywordHit>> {
         let terms = query_terms(query);
         if terms.is_empty() || scope_keys.is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
-        let mut filters = vec![scope_predicate("e", scope_keys)];
-        if !include_superseded {
-            filters.push("e.superseded_by IS NULL AND e.superseded_at IS NULL".to_string());
-        }
-        if durability.is_some() {
-            filters.push("e.durability = ?".to_string());
-        }
-        let filter_sql = filters.join(" AND ");
+        let filter_sql = format!(
+            "{} AND {facet}",
+            entry_predicate(scope_keys, include_superseded, durability)
+        );
 
         let use_fts = self.fts_enabled && terms.iter().all(|term| term.chars().count() >= 3);
         let mut entries: Vec<(MemoryEntry, f32)> = if use_fts {
@@ -471,7 +702,7 @@ impl SqliteIndex {
              FROM entries e
              JOIN entries_fts ON entries_fts.rowid = e.rowid
              WHERE entries_fts MATCH ? AND {filter_sql}
-             ORDER BY rank ASC
+             ORDER BY rank ASC, e.pinned DESC, e.id ASC
              LIMIT ?"
         );
         let mut values: Vec<rusqlite::types::Value> = Vec::new();
@@ -507,58 +738,46 @@ impl SqliteIndex {
         durability: Option<MemoryDurability>,
         limit: usize,
     ) -> MemoryResult<Vec<(MemoryEntry, f32)>> {
-        let mut conditions = String::new();
-        for index in 0..terms.len() {
-            if index > 0 {
-                conditions.push_str(combinator);
-            }
-            conditions.push_str(
-                "(e.title LIKE ? ESCAPE '\\' OR e.text LIKE ? ESCAPE '\\' OR e.tags LIKE ? ESCAPE '\\')",
-            );
-        }
-        let sql = format!(
-            "SELECT {ENTRY_COLUMNS} FROM entries e
-             WHERE ({conditions}) AND {filter_sql}
-             ORDER BY e.updated_at DESC
-             LIMIT ?"
-        );
-        let mut values: Vec<rusqlite::types::Value> = Vec::new();
-        for term in terms {
-            let pattern = rusqlite::types::Value::Text(format!("%{}%", escape_like(term)));
-            for _ in 0..3 {
-                values.push(pattern.clone());
-            }
-        }
-        push_scope_values(&mut values, scope_keys);
-        if let Some(durability) = durability {
-            values.push(rusqlite::types::Value::Text(
-                durability.as_str().to_string(),
+        // Score before LIMIT, including short/CJK and relaxed OR queries.
+        // Reuse numbered parameters in WHERE and ORDER BY so a broad match
+        // does not materialize every matching Markdown body in Rust.
+        let mut conditions = Vec::new();
+        let mut scores = Vec::new();
+        for i in 1..=terms.len() {
+            let matches = ["e.title", "e.text", "e.tags"]
+                .map(|field| format!(r"{field} LIKE ?{i} ESCAPE '\'"));
+            conditions.push(format!("({})", matches.join(" OR ")));
+            scores.push(format!(
+                "(3.0*({})+({})+0.5*({}))",
+                matches[0], matches[1], matches[2]
             ));
         }
-        values.push(rusqlite::types::Value::Integer(
-            (limit.saturating_mul(4).max(limit)) as i64,
-        ));
-        let mut statement = self.conn.prepare(&sql)?;
-        let rows = statement.query_map(params_from_iter(values.iter()), row_to_entry)?;
-        let mut entries = Vec::new();
-        for row in rows {
-            let entry = row?;
-            let score = like_score(&entry, terms);
-            entries.push((entry, score));
-        }
-        entries.sort_by(|left, right| {
-            right
-                .1
-                .partial_cmp(&left.1)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| right.0.updated_at.cmp(&left.0.updated_at))
-        });
-        entries.truncate(limit);
-        Ok(entries)
+        let sql = format!(
+            "SELECT {ENTRY_COLUMNS}, ({})/{} AS relevance FROM entries e
+            WHERE ({}) AND {filter_sql}
+            ORDER BY relevance DESC,e.pinned DESC,e.updated_at DESC,e.id LIMIT ?",
+            scores.join("+"),
+            terms.len() * 3,
+            conditions.join(combinator)
+        );
+        let mut values: Vec<rusqlite::types::Value> = terms
+            .iter()
+            .map(|term| format!("%{}%", escape_like(term)).into())
+            .collect();
+        values.extend(entry_params(scope_keys, durability));
+        values.push((limit as i64).into());
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(values), |r| {
+            Ok((
+                row_to_entry(r)?,
+                r.get::<_, f32>(ENTRY_COLUMNS_COLUMN_COUNT - 1)?,
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Active (or all) entries in the given scopes, most recently updated first.
-    /// Used as the semantic candidate pool.
+    /// Listing API only; semantic retrieval must score vectors before limiting.
     pub fn candidates_in_scopes(
         &self,
         scope_keys: &[(MemoryScope, String)],
@@ -600,6 +819,155 @@ impl SqliteIndex {
         Ok(entries)
     }
 
+    /// Stream *every* scoped vector of the selected model on a separate read-only
+    /// connection. Check the authoritative RAM snapshot as well as the disk row:
+    /// an external Markdown edit may not have reached the derived index yet.
+    pub(crate) fn exact_semantic(
+        &self,
+        disk: &Self,
+        selection: Selection<'_>,
+        embedding: &QueryVector,
+        keyword: &Ranked<KeywordHit>,
+    ) -> MemoryResult<(Ranked<SemanticCandidate>, HashMap<String, Vec<f32>>)> {
+        let Selection {
+            query,
+            keys,
+            history,
+            durability,
+            limit,
+        } = selection;
+        let (topic, mut values) = topic_predicate(query);
+        let facets =
+            format!("coalesce({HARD_RULE},0), (e.scope IN ('project','assistant') OR {topic})");
+        let filter = entry_predicate(keys, history, durability);
+
+        // Common case: the manifest matched inside the vector reader's WAL
+        // transaction. One streaming JOIN suffices. On a stale/legacy index
+        // authorize each vector against the RAM revision by root, id and hash.
+        let same_revision = std::ptr::eq(self, disk);
+        let owners = if same_revision {
+            None
+        } else {
+            values.extend(entry_params(keys, durability));
+            let sql = format!(
+                "SELECT e.id,e.scope_key,e.content_hash,{facets} FROM entries e WHERE {filter}"
+            );
+            let mut stmt = self.conn.prepare(&sql)?;
+            let rows = stmt.query_map(params_from_iter(values.drain(..)), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    (
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, bool>(3)?,
+                        r.get::<_, bool>(4)?,
+                    ),
+                ))
+            })?;
+            Some(rows.collect::<rusqlite::Result<HashMap<_, _>>>()?)
+        };
+        let kw_ids: HashSet<_> = keyword.iter().map(|h| h.entry.id.as_str()).collect();
+        let mut vectors = HashMap::new();
+        let mut ranked = Ranked::<VectorMatch>::default();
+        let (classes, predicate) = if same_revision {
+            (facets, filter)
+        } else {
+            ("0,0".into(), scope_predicate("e", keys))
+        };
+        let sql = format!(
+            "SELECT e.id,e.scope_key,m.content_hash,m.vector,{classes}
+            FROM embeddings m JOIN entries e ON e.id=m.entry_id AND e.content_hash=m.content_hash
+            WHERE m.model=? AND m.dimensions=? AND length(m.vector)=4*m.dimensions
+              AND (SELECT value FROM meta WHERE key='embedding_fingerprint')=? AND {predicate}"
+        );
+        values.extend([
+            embedding.model.clone().into(),
+            (embedding.vector.len() as i64).into(),
+            embedding.fingerprint.clone().into(),
+        ]);
+        values.extend(entry_params(
+            keys,
+            if same_revision { durability } else { None },
+        ));
+        let mut stmt = disk.conn.prepare(&sql)?;
+        let mut rows = stmt.query(params_from_iter(values))?;
+        while let Some(row) = rows.next()? {
+            let id = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
+            let (rule, context) = if let Some(owners) = &owners {
+                let Some((key, hash, rule, context)) = owners.get(id) else {
+                    continue;
+                };
+                if row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)? != key
+                    || row.get_ref(2)?.as_str().map_err(rusqlite::Error::from)? != hash
+                {
+                    continue;
+                }
+                (*rule, *context)
+            } else {
+                (row.get::<_, bool>(4)?, row.get::<_, bool>(5)?)
+            };
+            let v = decode_vector(row.get_ref(3)?.as_blob().map_err(rusqlite::Error::from)?);
+            if !v.iter().all(|f| f.is_finite()) {
+                continue;
+            }
+            let sim = cosine_similarity(&embedding.vector, &v);
+            if kw_ids.contains(id) {
+                vectors.insert(id.to_owned(), v.clone());
+            }
+            if !sim.is_finite() || sim < 0.15 {
+                continue;
+            }
+            let hit = VectorMatch {
+                id: id.to_owned(),
+                sim,
+                vector: Arc::new(v),
+            };
+            if rule {
+                retain_best(&mut ranked.rules, hit.clone(), limit);
+            }
+            if context {
+                retain_best(&mut ranked.context, hit.clone(), limit);
+            }
+            retain_best(&mut ranked.general, hit, limit);
+        }
+        let ids = ranked
+            .iter()
+            .map(|v| v.id.clone())
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let entries: HashMap<_, _> = self
+            .entries_by_ids(&ids)?
+            .into_iter()
+            .map(|e| (e.id.clone(), e))
+            .collect();
+        let mut finish = |mut lane: Vec<VectorMatch>| {
+            lane.sort_unstable_by(vector_order);
+            lane.into_iter()
+                .take(limit)
+                .enumerate()
+                .map(|(index, hit)| {
+                    vectors
+                        .entry(hit.id.clone())
+                        .or_insert_with(|| (*hit.vector).clone());
+                    SemanticCandidate {
+                        entry: entries[&hit.id].clone(),
+                        similarity: hit.sim,
+                        rank: index + 1,
+                    }
+                })
+                .collect()
+        };
+        Ok((
+            Ranked {
+                general: finish(ranked.general),
+                rules: finish(ranked.rules),
+                context: finish(ranked.context),
+            },
+            vectors,
+        ))
+    }
+
     /// Active entries that have no vector for `model`, or whose text changed
     /// since the stored vector was produced.
     pub fn need_embeddings(
@@ -608,23 +976,41 @@ impl SqliteIndex {
         scope_keys: &[(MemoryScope, String)],
         limit: usize,
     ) -> MemoryResult<Vec<MemoryEntry>> {
+        self.pending_embeddings(model, scope_keys, limit, None)
+    }
+
+    pub(crate) fn pending_embeddings(
+        &self,
+        model: &str,
+        scope_keys: &[(MemoryScope, String)],
+        limit: usize,
+        after: Option<&str>,
+    ) -> MemoryResult<Vec<MemoryEntry>> {
         if scope_keys.is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
+        let (cursor, order) = if after.is_some() {
+            (" AND e.id > ?", "e.id ASC")
+        } else {
+            ("", "e.updated_at DESC")
+        };
         let sql = format!(
             "SELECT {ENTRY_COLUMNS}
              FROM entries e
              LEFT JOIN embeddings m ON m.entry_id = e.id AND m.model = ?
              WHERE e.superseded_by IS NULL AND e.superseded_at IS NULL
                AND {}
-               AND (m.entry_id IS NULL OR m.content_hash <> e.content_hash)
-             ORDER BY e.updated_at DESC
+               AND (m.entry_id IS NULL OR m.content_hash <> e.content_hash) {cursor}
+             ORDER BY {order}
              LIMIT ?",
             scope_predicate("e", scope_keys)
         );
         let mut values: Vec<rusqlite::types::Value> = Vec::new();
         values.push(rusqlite::types::Value::Text(model.to_string()));
         push_scope_values(&mut values, scope_keys);
+        if let Some(after) = after {
+            values.push(after.to_owned().into());
+        }
         values.push(rusqlite::types::Value::Integer(limit as i64));
         let mut statement = self.conn.prepare(&sql)?;
         let rows = statement.query_map(params_from_iter(values.iter()), row_to_entry)?;
@@ -640,15 +1026,41 @@ impl SqliteIndex {
         model: &str,
         embeddings: &[(String, String, Vec<f32>)],
     ) -> MemoryResult<()> {
+        self.store_embeddings_for(model, None, embeddings)
+            .map(|_| ())
+    }
+
+    // Do not publish an old endpoint's in-flight response after a model switch.
+    pub(crate) fn store_embeddings_for(
+        &mut self,
+        model: &str,
+        fingerprint: Option<&str>,
+        embeddings: &[(String, String, Vec<f32>)],
+    ) -> MemoryResult<bool> {
         if embeddings.is_empty() {
-            return Ok(());
+            return Ok(true);
         }
         let now = now_rfc3339();
-        let transaction = self.conn.transaction()?;
+        let transaction = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Some(fp) = fingerprint {
+            let current: Option<String> = transaction
+                .query_row(
+                    "SELECT value FROM meta WHERE key=?",
+                    [EMBEDDING_META_KEY],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if current.as_deref() != Some(fp) {
+                return Ok(false);
+            }
+        }
         {
             let mut statement = transaction.prepare(
                 "INSERT INTO embeddings (entry_id, model, content_hash, dimensions, vector, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE EXISTS
+                    (SELECT 1 FROM entries WHERE id=?1 AND content_hash=?3 AND superseded_by IS NULL AND superseded_at IS NULL)
                  ON CONFLICT(entry_id, model) DO UPDATE SET
                      content_hash = excluded.content_hash,
                      dimensions = excluded.dimensions,
@@ -667,7 +1079,7 @@ impl SqliteIndex {
             }
         }
         transaction.commit()?;
-        Ok(())
+        Ok(true)
     }
 
     pub fn load_vectors(
@@ -729,6 +1141,29 @@ impl SqliteIndex {
         Ok(vectors)
     }
 
+    /// Fingerprint transition is atomic to readers and to other backfill workers.
+    pub(crate) fn prepare_embeddings(&mut self, fingerprint: &str) -> MemoryResult<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let old: Option<String> = tx
+            .query_row(
+                "SELECT value FROM meta WHERE key=?",
+                [EMBEDDING_META_KEY],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if old.as_deref() != Some(fingerprint) {
+            tx.execute("DELETE FROM embeddings", [])?;
+            tx.execute(
+                "INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)",
+                params![EMBEDDING_META_KEY, fingerprint],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Drop every stored vector. Called when the embedding fingerprint changes
     /// so vectors from an old model or endpoint can never rank.
     pub fn clear_embeddings(&mut self) -> MemoryResult<()> {
@@ -768,6 +1203,24 @@ impl SqliteIndex {
         for id in ids {
             statement.execute(params![id, now])?;
         }
+        Ok(())
+    }
+
+    pub(crate) fn flush_access(&mut self, counts: &[(String, u64, String)]) -> MemoryResult<()> {
+        if counts.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        {
+            let mut put = tx.prepare("INSERT INTO entry_access(entry_id,last_accessed_at,access_count)
+                SELECT ?1,?2,?3 WHERE EXISTS (SELECT 1 FROM entries WHERE id=?1)
+                ON CONFLICT(entry_id) DO UPDATE SET last_accessed_at=max(entry_access.last_accessed_at,excluded.last_accessed_at),
+                access_count=entry_access.access_count+excluded.access_count")?;
+            for (id, n, at) in counts {
+                put.execute(params![id, at, n])?;
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -841,6 +1294,72 @@ impl SqliteIndex {
         )?;
         Ok(())
     }
+}
+
+#[derive(Clone)]
+struct VectorMatch {
+    id: String,
+    sim: f32,
+    vector: Arc<Vec<f32>>,
+}
+
+fn vector_order(a: &VectorMatch, b: &VectorMatch) -> std::cmp::Ordering {
+    b.sim.total_cmp(&a.sim).then_with(|| a.id.cmp(&b.id))
+}
+
+// Bounded buffers, but never a pre-scoring LIMIT on input vectors.
+fn retain_best(lane: &mut Vec<VectorMatch>, hit: VectorMatch, limit: usize) {
+    lane.push(hit);
+    if lane.len() >= 2 * limit {
+        lane.sort_unstable_by(vector_order);
+        lane.truncate(limit);
+    }
+}
+
+fn entry_predicate(
+    keys: &[(MemoryScope, String)],
+    history: bool,
+    durability: Option<MemoryDurability>,
+) -> String {
+    let mut sql = scope_predicate("e", keys);
+    if !history {
+        sql.push_str(" AND e.superseded_by IS NULL AND e.superseded_at IS NULL");
+    }
+    if durability.is_some() {
+        sql.push_str(" AND e.durability=?");
+    }
+    sql
+}
+
+fn entry_params(
+    keys: &[(MemoryScope, String)],
+    durability: Option<MemoryDurability>,
+) -> Vec<rusqlite::types::Value> {
+    let mut values = Vec::new();
+    push_scope_values(&mut values, keys);
+    if let Some(d) = durability {
+        values.push(d.as_str().to_string().into());
+    }
+    values
+}
+
+/// Bind whole slug components; both SQL fragments and scopes remain engine-owned.
+fn topic_predicate(query: &str) -> (String, Vec<rusqlite::types::Value>) {
+    let values: Vec<_> = query_terms(query)
+        .into_iter()
+        .take(16)
+        .map(|term| format!("-{}-", crate::text::slugify(&term)).into())
+        .collect();
+    let piece = "instr('-'||substr(e.file_path,8,length(e.file_path)-10)||'-',?)>0";
+    let sql = if values.is_empty() {
+        "0".into()
+    } else {
+        format!(
+            "(e.file_path LIKE 'topics/%.md' AND ({}))",
+            vec![piece; values.len()].join(" OR ")
+        )
+    };
+    (sql, values)
 }
 
 /// SQL predicate matching each `(scope, root)` pair. A bare scope name is not
@@ -918,29 +1437,6 @@ fn escape_like(term: &str) -> String {
         }
     }
     escaped
-}
-
-fn like_score(entry: &MemoryEntry, terms: &[String]) -> f32 {
-    if terms.is_empty() {
-        return 0.0;
-    }
-    let title = entry.title.to_lowercase();
-    let text = entry.text.to_lowercase();
-    let tags = entry.tags.join(" ").to_lowercase();
-    let mut score = 0.0f32;
-    for term in terms {
-        let needle = term.to_lowercase();
-        if title.contains(&needle) {
-            score += 3.0;
-        }
-        if text.contains(&needle) {
-            score += 1.0;
-        }
-        if tags.contains(&needle) {
-            score += 0.5;
-        }
-    }
-    score / (terms.len() as f32 * 3.0)
 }
 
 pub fn encode_vector(vector: &[f32]) -> Vec<u8> {

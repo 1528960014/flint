@@ -206,19 +206,6 @@ impl SparkSnapshotStore {
         if !validate_spark_id(spark_id) {
             return Err(SparkSnapshotError::InvalidSparkId(spark_id.to_string()));
         }
-        if !source_dir.is_dir() {
-            return Err(SparkSnapshotError::InvalidPath(
-                source_dir.display().to_string(),
-            ));
-        }
-        if fs::symlink_metadata(source_dir)
-            .map(|metadata| metadata.file_type().is_symlink())
-            .unwrap_or(false)
-        {
-            return Err(SparkSnapshotError::InvalidPath(
-                source_dir.display().to_string(),
-            ));
-        }
         let source_dir = self.spark_source_dir(spark_id, source_dir)?;
         let _guard = self
             .lock
@@ -228,12 +215,8 @@ impl SparkSnapshotStore {
         let collected = collect_source(&source_dir, &source_dir, &self.limits, &mut omitted)?;
 
         let mut index = self.read_index(spark_id)?;
+        validate_snapshot_names(collected.iter().map(|file| file.path.as_str()))?;
         let content_hash = content_hash(&collected);
-        if let Some(latest) = index.versions.last() {
-            if latest.content_hash == content_hash {
-                return Ok(latest.clone());
-            }
-        }
         let revision = index
             .versions
             .last()
@@ -241,29 +224,22 @@ impl SparkSnapshotStore {
             .unwrap_or(1);
         let version_id = format!("v{revision:04}-{}", &content_hash[..8]);
         let spark_dir = self.spark_dir(spark_id)?;
-        let blobs_dir = spark_dir.join("snapshot-blobs");
+        let (blobs_dir, _) = inspect_snapshot_entry(&spark_dir, "snapshot-blobs")?;
         ensure_real_directory(&blobs_dir)?;
         for file in &collected {
-            let blob_path = blobs_dir.join(&file.sha256);
-            match fs::symlink_metadata(&blob_path) {
-                Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
-                    continue
+            let (blob_path, meta) = inspect_snapshot_entry(&blobs_dir, &file.sha256)?;
+            if let Some(meta) = meta {
+                if !meta.is_file() {
+                    return Err(SparkSnapshotError::InvalidPath(blob_path.display().to_string()));
                 }
-                Ok(_) => {
-                    return Err(SparkSnapshotError::InvalidPath(format!(
-                        "snapshot blob is not a regular file: {}",
-                        blob_path.display()
-                    )))
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(source) => {
-                    return Err(SparkSnapshotError::Io {
-                        path: blob_path.display().to_string(),
-                        source,
-                    })
-                }
+                continue;
             }
-            write_atomic(&blob_path, &file.bytes)?;
+            write_snapshot_bytes(&blob_path, &file.bytes)?;
+        }
+        if let Some(latest) = index.versions.last() {
+            if latest.content_hash == content_hash {
+                return Ok(latest.clone());
+            }
         }
         let total_bytes = collected.iter().map(|file| file.bytes.len() as u64).sum();
         let version = SparkSnapshotVersion {
@@ -303,19 +279,6 @@ impl SparkSnapshotStore {
         if !validate_spark_id(spark_id) {
             return Err(SparkSnapshotError::InvalidSparkId(spark_id.to_string()));
         }
-        if !source_dir.is_dir() {
-            return Err(SparkSnapshotError::InvalidPath(
-                source_dir.display().to_string(),
-            ));
-        }
-        if fs::symlink_metadata(source_dir)
-            .map(|metadata| metadata.file_type().is_symlink())
-            .unwrap_or(false)
-        {
-            return Err(SparkSnapshotError::InvalidPath(
-                source_dir.display().to_string(),
-            ));
-        }
         let source_dir = self.spark_source_dir(spark_id, source_dir)?;
         let target = {
             let _guard = self
@@ -344,10 +307,6 @@ impl SparkSnapshotStore {
             .map_err(|_| SparkSnapshotError::LockPoisoned)?;
         let mut omitted = Vec::new();
         let current = collect_source(&source_dir, &source_dir, &self.limits, &mut omitted)?;
-        let current_paths: BTreeSet<String> =
-            current.iter().map(|file| file.path.clone()).collect();
-        let target_paths: BTreeSet<String> =
-            target.files.iter().map(|file| file.path.clone()).collect();
         if target.files.len() > self.limits.max_files {
             return Err(SparkSnapshotError::TooManyFiles {
                 limit: self.limits.max_files,
@@ -365,14 +324,14 @@ impl SparkSnapshotStore {
                 limit: self.limits.max_total_bytes,
             });
         }
-        let blobs_dir = self.spark_dir(spark_id)?.join("snapshot-blobs");
+        let (blobs_dir, _) = inspect_snapshot_entry(&self.spark_dir(spark_id)?, "snapshot-blobs")?;
         require_real_directory(&blobs_dir)?;
 
         // Verify every target blob before deleting anything. A missing or
         // corrupt blob must not leave a partially removed workspace.
         let mut payloads = Vec::with_capacity(target.files.len());
         for file in &target.files {
-            if is_user_data_path(&file.path) {
+            if excluded_source_path(&file.path) {
                 return Err(SparkSnapshotError::InvalidPath(format!(
                     "snapshot cannot restore user data: {}",
                     file.path
@@ -395,63 +354,11 @@ impl SparkSnapshotStore {
                     reason: "snapshot blob digest is not a SHA-256 hex string".to_string(),
                 });
             }
-            checked_join(&source_dir, &file.path)?;
-            let mut ancestor = source_dir.to_path_buf();
-            let mut relative = String::new();
-            let components: Vec<&str> = file.path.split('/').collect();
-            for component in components.iter().take(components.len().saturating_sub(1)) {
-                if !relative.is_empty() {
-                    relative.push('/');
-                }
-                relative.push_str(component);
-                ancestor.push(component);
-                match fs::symlink_metadata(&ancestor) {
-                    Ok(metadata) if metadata.file_type().is_symlink() => {
-                        return Err(SparkSnapshotError::Corrupt {
-                            path: file.path.clone(),
-                            reason: format!(
-                                "snapshot parent path {relative} is a symlink; refusing to write through it"
-                            ),
-                        })
-                    }
-                    Ok(metadata) if !metadata.is_dir() => {
-                        if !current_paths.contains(&relative) {
-                            return Err(SparkSnapshotError::Corrupt {
-                                path: file.path.clone(),
-                                reason: format!(
-                                    "snapshot parent path {relative} is not a recorded source file"
-                                ),
-                            });
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
-                    Err(source) => {
-                        return Err(SparkSnapshotError::Io {
-                            path: ancestor.display().to_string(),
-                            source,
-                        })
-                    }
-                }
-            }
-            let blob_path = blobs_dir.join(&file.sha256);
-            let blob_metadata = match fs::symlink_metadata(&blob_path) {
-                Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
-                    metadata
-                }
-                Ok(_) => {
-                    return Err(SparkSnapshotError::Corrupt {
-                        path: blob_path.display().to_string(),
-                        reason: "snapshot blob is not a regular file".to_string(),
-                    })
-                }
-                Err(source) => {
-                    return Err(SparkSnapshotError::Io {
-                        path: blob_path.display().to_string(),
-                        source,
-                    })
-                }
-            };
+            let (blob_path, meta) = inspect_snapshot_entry(&blobs_dir, &file.sha256)?;
+            let blob_metadata = meta.filter(|m| m.is_file()).ok_or_else(|| SparkSnapshotError::Corrupt {
+                path: blob_path.display().to_string(),
+                reason: "snapshot blob is not a regular file".to_string(),
+            })?;
             if blob_metadata.len() != file.bytes || blob_metadata.len() > self.limits.max_file_bytes
             {
                 return Err(SparkSnapshotError::Corrupt {
@@ -472,99 +379,12 @@ impl SparkSnapshotStore {
             payloads.push((file.path.clone(), bytes, file.mode));
         }
 
-        // A tampered index must not make one target path both a file and a
-        // parent directory, or install two case variants on a case-insensitive
-        // filesystem. Validate before deleting or writing anything.
-        let mut seen_targets = BTreeSet::new();
-        let target_lower: BTreeSet<String> = target_paths
-            .iter()
-            .map(|path| path.to_lowercase())
-            .collect();
-        for file in &target.files {
-            if !seen_targets.insert(file.path.to_lowercase()) {
-                return Err(SparkSnapshotError::Corrupt {
-                    path: file.path.clone(),
-                    reason: "snapshot contains duplicate paths".to_string(),
-                });
-            }
-            let mut prefix = String::new();
-            let mut components = file.path.split('/').peekable();
-            while let Some(component) = components.next() {
-                if components.peek().is_none() {
-                    break;
-                }
-                if !prefix.is_empty() {
-                    prefix.push('/');
-                }
-                prefix.push_str(component);
-                if target_lower.contains(&prefix.to_lowercase()) {
-                    return Err(SparkSnapshotError::Corrupt {
-                        path: file.path.clone(),
-                        reason: "snapshot path is also a parent directory".to_string(),
-                    });
-                }
-            }
-        }
-
-        // A target file may replace a current directory. Every file under
-        // that directory must be a source file scheduled for removal;
-        // otherwise the rollback would delete user data or leave a non-empty
-        // directory behind after already removing other files.
-        for file in &target.files {
-            let full = checked_join(&source_dir, &file.path)?;
-            let is_directory = fs::symlink_metadata(&full)
-                .map(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink())
-                .unwrap_or(false);
-            if !is_directory {
-                continue;
-            }
-            let mut nested = BTreeSet::new();
-            collect_nested_entries(&source_dir, &full, &mut nested)?;
-            for nested_path in nested {
-                if !current_paths.contains(&nested_path)
-                    || target_lower.contains(&nested_path.to_lowercase())
-                {
-                    return Err(SparkSnapshotError::Corrupt {
-                        path: nested_path,
-                        reason: "rollback target directory contains an unrecorded path".to_string(),
-                    });
-                }
-            }
-        }
-
-        let removal_paths: Vec<&String> = current_paths.difference(&target_paths).collect();
-        // A normal file can acquire a symlinked ancestor after collection. Check
-        // every removal ancestor before mutating anything, then re-check right
-        // before each unlink so a swapped parent cannot redirect the removal
-        // outside the Spark source tree.
-        for path in &removal_paths {
-            verify_removal_ancestors(&source_dir, path.as_str())?;
-        }
-
-        let mut removed_files = Vec::new();
-        for path in removal_paths {
-            let full = checked_join(&source_dir, path)?;
-            verify_removal_ancestors(&source_dir, path.as_str())?;
-            match fs::remove_file(&full) {
-                Ok(()) => {
-                    prune_empty_parents(&source_dir, &full);
-                    removed_files.push(path.clone());
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(source) => {
-                    return Err(SparkSnapshotError::Io {
-                        path: full.display().to_string(),
-                        source,
-                    })
-                }
-            }
-        }
-
-        let mut restored_files = Vec::new();
-        for (path, bytes, mode) in payloads {
-            write_source_file(&source_dir, &path, &bytes, mode)?;
-            restored_files.push(path);
-        }
+        let (restored_files, removed_files) = restore_snapshot_files(
+            &source_dir,
+            current.into_iter().map(|file| file.path),
+            payloads,
+            excluded_source_path,
+        )?;
 
         Ok(SparkRollbackResult {
             spark_id: spark_id.to_string(),
@@ -579,22 +399,11 @@ impl SparkSnapshotStore {
         if !validate_spark_id(spark_id) {
             return Err(SparkSnapshotError::InvalidSparkId(spark_id.to_string()));
         }
-        let path = self.root.join(spark_id);
-        match fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
-                return Err(SparkSnapshotError::InvalidPath(format!(
-                    "spark directory is not a regular directory: {}",
-                    path.display()
-                )))
-            }
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(source) => {
-                return Err(SparkSnapshotError::Io {
-                    path: path.display().to_string(),
-                    source,
-                })
-            }
+        let (root, _) = inspect_snapshot_path(&self.root)?;
+        let expected = root.join(spark_id);
+        let (path, meta) = inspect_snapshot_path(&expected)?;
+        if path != expected || meta.is_some_and(|m| !m.is_dir()) {
+            return Err(SparkSnapshotError::InvalidPath(expected.display().to_string()));
         }
         Ok(path)
     }
@@ -605,34 +414,21 @@ impl SparkSnapshotStore {
         source_dir: &Path,
     ) -> Result<PathBuf, SparkSnapshotError> {
         let spark_dir = self.spark_dir(spark_id)?;
-        let canonical_spark =
-            spark_dir
-                .canonicalize()
-                .map_err(|source| SparkSnapshotError::Io {
-                    path: spark_dir.display().to_string(),
-                    source,
-                })?;
-        let canonical_source =
-            source_dir
-                .canonicalize()
-                .map_err(|source| SparkSnapshotError::Io {
-                    path: source_dir.display().to_string(),
-                    source,
-                })?;
-        if canonical_source != canonical_spark {
-            return Err(SparkSnapshotError::InvalidPath(format!(
-                "spark source directory must be the spark root: {}",
-                source_dir.display()
-            )));
+        let (source, meta) = inspect_snapshot_path(source_dir)?;
+        if source != spark_dir || !meta.is_some_and(|m| m.is_dir()) {
+            return Err(SparkSnapshotError::InvalidPath(source_dir.display().to_string()));
         }
-        Ok(canonical_source)
+        Ok(source)
     }
 
     fn index_path(&self, spark_id: &str) -> Result<PathBuf, SparkSnapshotError> {
-        Ok(self
-            .spark_dir(spark_id)?
-            .join("snapshots")
-            .join("index.json"))
+        // Listing a Spark without any history still returns an empty index.
+        let expected = self.spark_dir(spark_id)?.join("snapshots").join("index.json");
+        let (path, meta) = inspect_snapshot_path(&expected)?;
+        if path != expected || meta.is_some_and(|m| !m.is_file()) {
+            return Err(SparkSnapshotError::InvalidPath(expected.display().to_string()));
+        }
+        Ok(path)
     }
 
     fn read_index(&self, spark_id: &str) -> Result<SparkSnapshotIndex, SparkSnapshotError> {
@@ -702,16 +498,8 @@ impl SparkSnapshotStore {
 
     fn write_index(&self, index: &SparkSnapshotIndex) -> Result<(), SparkSnapshotError> {
         let path = self.index_path(&index.spark_id)?;
-        let parent = path
-            .parent()
-            .ok_or_else(|| SparkSnapshotError::InvalidPath(path.display().to_string()))?;
-        fs::create_dir_all(parent).map_err(|source| SparkSnapshotError::Io {
-            path: parent.display().to_string(),
-            source,
-        })?;
-        ensure_real_directory(parent)?;
         let bytes = serde_json::to_vec_pretty(index)?;
-        write_atomic(&path, &bytes)
+        write_snapshot_bytes(&path, &bytes)
     }
 }
 
@@ -750,6 +538,7 @@ fn collect_directory(
     files: &mut Vec<CollectedFile>,
     total_bytes: &mut u64,
 ) -> Result<(), SparkSnapshotError> {
+    require_real_directory(directory)?;
     let entries = fs::read_dir(directory).map_err(|source| SparkSnapshotError::Io {
         path: directory.display().to_string(),
         source,
@@ -771,29 +560,23 @@ fn collect_directory(
             omitted.push(relative_path.to_string_lossy().replace('\\', "/"));
             continue;
         };
-        let relative = relative.replace('\\', "/");
-        if relative.is_empty() || is_user_data_path(&relative) {
+        // Convert only native separators, never a literal backslash on Unix.
+        let relative = relative.replace(std::path::MAIN_SEPARATOR, "/");
+        if excluded_source_path(&relative) {
             continue;
         }
-        let metadata = match fs::symlink_metadata(&path) {
-            Ok(metadata) => metadata,
-            Err(source) => {
-                return Err(SparkSnapshotError::Io {
-                    path: path.display().to_string(),
-                    source,
-                })
-            }
-        };
-        if metadata.file_type().is_symlink() {
+        if !is_safe_spark_relative_path(&relative) {
             omitted.push(relative);
             continue;
         }
+        let metadata = fs::symlink_metadata(&path).map_err(|source| snapshot_io(&path, source))?;
+        if snapshot_is_link(&metadata) || !(metadata.is_file() || metadata.is_dir()) {
+            omitted.push(relative);
+            continue;
+        }
+        let (path, _) = inspect_snapshot_entry(root, &relative)?;
         if metadata.is_dir() {
             collect_directory(root, &path, limits, omitted, files, total_bytes)?;
-            continue;
-        }
-        if !metadata.is_file() || !is_safe_spark_relative_path(&relative) {
-            omitted.push(relative);
             continue;
         }
         if files.len() >= limits.max_files {
@@ -872,251 +655,383 @@ fn checked_join(root: &Path, relative: &str) -> Result<PathBuf, SparkSnapshotErr
     Ok(path)
 }
 
-fn ensure_real_directory(path: &Path) -> Result<(), SparkSnapshotError> {
-    fs::create_dir_all(path).map_err(|source| SparkSnapshotError::Io {
+/// A junction (or another reparse point) need not report a symlink file type.
+pub fn snapshot_is_link(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        std::os::windows::fs::MetadataExt::file_attributes(metadata) & FILE_ATTRIBUTE_REPARSE_POINT
+            != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
+}
+
+/// Inspect the original chain *before* canonicalizing: canonicalizing first
+/// would erase links in the configured boundary, the Spark root or a parent.
+/// For a not-yet-created destination resolve its nearest existing ancestor.
+pub fn inspect_snapshot_path(
+    path: &Path,
+) -> Result<(PathBuf, Option<fs::Metadata>), SparkSnapshotError> {
+    let invalid = |path: &Path| SparkSnapshotError::InvalidPath(path.display().to_string());
+    let io = |path: &Path, source| SparkSnapshotError::Io {
         path: path.display().to_string(),
         source,
-    })?;
-    require_real_directory(path)
+    };
+    if path.as_os_str().is_empty()
+        || path.components().any(|c| c == std::path::Component::ParentDir)
+    {
+        return Err(invalid(path));
+    }
+    let absolute = std::path::absolute(path).map_err(|err| io(path, err))?;
+    // Strip trailing separators: on Unix lstat("link/") follows the link.
+    let absolute: PathBuf = absolute.components().collect();
+    let chain: Vec<_> = absolute.ancestors().collect();
+    for part in chain.into_iter().rev() {
+        match fs::symlink_metadata(part) {
+            Ok(meta) => {
+                if snapshot_is_link(&meta)
+                    || !(meta.is_dir() || (part == absolute && meta.is_file()))
+                {
+                    return Err(invalid(part));
+                }
+                if part == absolute {
+                    return Ok((part.canonicalize().map_err(|err| io(part, err))?, Some(meta)));
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                let parent = part.parent().ok_or_else(|| invalid(part))?;
+                let base = parent.canonicalize().map_err(|err| io(parent, err))?;
+                let tail = absolute.strip_prefix(parent).map_err(|_| invalid(part))?;
+                return Ok((base.join(tail), None));
+            }
+            Err(err) => return Err(io(part, err)),
+        }
+    }
+    Err(invalid(path))
+}
+
+/// Check a portable relative name under an already verified canonical root.
+/// Require the exact expected path, not a string prefix or a filesystem alias
+/// (e.g. an 8.3 alias of an excluded directory on Windows).
+pub fn inspect_snapshot_entry(
+    root: &Path,
+    relative: &str,
+) -> Result<(PathBuf, Option<fs::Metadata>), SparkSnapshotError> {
+    let expected = checked_join(root, relative)?;
+    let (actual, meta) = inspect_snapshot_path(&expected)?;
+    if actual != expected {
+        return Err(SparkSnapshotError::InvalidPath(expected.display().to_string()));
+    }
+    if meta.is_none() {
+        // A missing descendant is allowed, a vanished/replaced root is not.
+        require_real_directory(root)?;
+    }
+    Ok((actual, meta))
+}
+
+fn snapshot_io(path: &Path, source: std::io::Error) -> SparkSnapshotError {
+    SparkSnapshotError::Io { path: path.display().to_string(), source }
 }
 
 fn require_real_directory(path: &Path) -> Result<(), SparkSnapshotError> {
-    let metadata = fs::symlink_metadata(path).map_err(|source| SparkSnapshotError::Io {
-        path: path.display().to_string(),
-        source,
-    })?;
-    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+    if !inspect_snapshot_path(path)?.1.is_some_and(|meta| meta.is_dir()) {
         return Err(SparkSnapshotError::InvalidPath(path.display().to_string()));
     }
     Ok(())
 }
 
-fn verify_removal_ancestors(root: &Path, relative: &str) -> Result<(), SparkSnapshotError> {
-    let components: Vec<&str> = relative.split('/').collect();
-    let mut current = root.to_path_buf();
-    for component in components.iter().take(components.len().saturating_sub(1)) {
-        current.push(component);
-        match fs::symlink_metadata(&current) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                return Err(SparkSnapshotError::Corrupt {
-                    path: relative.to_string(),
-                    reason: format!(
-                        "removal parent path {} is a symlink; refusing to unlink through it",
-                        current.display()
-                    ),
-                })
-            }
-            Ok(metadata) if !metadata.is_dir() => {
-                return Err(SparkSnapshotError::Corrupt {
-                    path: relative.to_string(),
-                    reason: format!(
-                        "removal parent path {} is not a directory",
-                        current.display()
-                    ),
-                })
-            }
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
-            Err(source) => {
-                return Err(SparkSnapshotError::Io {
-                    path: current.display().to_string(),
-                    source,
-                })
-            }
+fn ensure_real_directory(path: &Path) -> Result<(), SparkSnapshotError> {
+    let (path, meta) = inspect_snapshot_path(path)?;
+    if meta.is_none() {
+        let parent = path.parent().ok_or_else(|| SparkSnapshotError::InvalidPath(path.display().to_string()))?;
+        ensure_real_directory(parent)?;
+        match fs::create_dir(&path) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(snapshot_io(&path, err)),
         }
     }
-    Ok(())
+    require_real_directory(&path)
 }
 
-fn ensure_parent(root: &Path, relative: &str) -> Result<(), SparkSnapshotError> {
-    let components: Vec<&str> = relative.split('/').collect();
-    let mut current = root.to_path_buf();
-    for component in components.iter().take(components.len().saturating_sub(1)) {
-        current.push(component);
-        match fs::symlink_metadata(&current) {
-            Ok(metadata) => {
-                if metadata.file_type().is_symlink() || !metadata.is_dir() {
-                    return Err(SparkSnapshotError::InvalidPath(
-                        current.display().to_string(),
-                    ));
+fn excluded_source_path(rel: &str) -> bool {
+    is_user_data_path(rel) || rel.match_indices('/').any(|(end, _)| is_user_data_path(&rel[..end]))
+}
+
+/// Reject case aliases, duplicates and a file that is also a directory.
+pub fn validate_snapshot_names<'a>(paths: impl Iterator<Item = &'a str>) -> Result<(), SparkSnapshotError> {
+    let mut names = std::collections::BTreeMap::new();
+    for rel in paths {
+        if !is_safe_spark_relative_path(rel) {
+            return Err(SparkSnapshotError::InvalidPath(rel.to_string()));
+        }
+        for end in rel.match_indices('/').map(|(i, _)| i).chain(std::iter::once(rel.len())) {
+            let name = &rel[..end];
+            let directory = end != rel.len();
+            if let Some(previous) = names.insert(name.to_lowercase(), (name, directory)) {
+                if !directory || previous != (name, true) {
+                    return Err(SparkSnapshotError::Corrupt {
+                        path: rel.to_string(),
+                        reason: "conflicting snapshot paths".to_string(),
+                    });
                 }
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                fs::create_dir(&current).map_err(|source| SparkSnapshotError::Io {
-                    path: current.display().to_string(),
-                    source,
-                })?;
-            }
-            Err(source) => {
-                return Err(SparkSnapshotError::Io {
-                    path: current.display().to_string(),
-                    source,
-                })
-            }
         }
     }
     Ok(())
 }
 
-fn collect_nested_entries(
+// Find only directories which must give way to a target file. Check each
+// entry, including empty/omitted directories; never recursively delete a tree.
+fn plan_directory_removal(
     root: &Path,
-    directory: &Path,
-    entries: &mut BTreeSet<String>,
+    rel: &str,
+    removals: &BTreeSet<String>,
+    directories: &mut Vec<String>,
+    excluded: &impl Fn(&str) -> bool,
 ) -> Result<(), SparkSnapshotError> {
-    let children = fs::read_dir(directory).map_err(|source| SparkSnapshotError::Io {
-        path: directory.display().to_string(),
-        source,
-    })?;
-    for child in children {
-        let child = child.map_err(|source| SparkSnapshotError::Io {
-            path: directory.display().to_string(),
-            source,
-        })?;
-        let path = child.path();
-        let relative_path = match path.strip_prefix(root) {
-            Ok(relative) => relative,
-            Err(_) => continue,
-        };
-        let Some(relative) = relative_path.to_str() else {
-            return Err(SparkSnapshotError::Corrupt {
-                path: relative_path.display().to_string(),
-                reason: "rollback target directory contains a non-UTF-8 path".to_string(),
-            });
-        };
-        let relative = relative.replace('\\', "/");
-        let metadata = fs::symlink_metadata(&path).map_err(|source| SparkSnapshotError::Io {
-            path: path.display().to_string(),
-            source,
-        })?;
-        if metadata.is_dir() && !metadata.file_type().is_symlink() {
-            collect_nested_entries(root, &path, entries)?;
-        } else {
-            entries.insert(relative);
+    let (dir, meta) = inspect_snapshot_entry(root, rel)?;
+    if !meta.is_some_and(|m| m.is_dir()) {
+        return Err(SparkSnapshotError::InvalidPath(rel.to_string()));
+    }
+    for entry in fs::read_dir(&dir).map_err(|e| snapshot_io(&dir, e))? {
+        let entry = entry.map_err(|e| snapshot_io(&dir, e))?;
+        let name = entry.file_name().into_string().map_err(|_| SparkSnapshotError::InvalidPath(rel.to_string()))?;
+        let child = format!("{rel}/{name}");
+        let (_, meta) = inspect_snapshot_entry(root, &child)?;
+        if excluded(&child) {
+            return Err(SparkSnapshotError::InvalidPath(child));
+        }
+        match meta {
+            Some(m) if m.is_dir() => plan_directory_removal(root, &child, removals, directories, excluded)?,
+            Some(m) if m.is_file() && removals.contains(&child) => {}
+            _ => return Err(SparkSnapshotError::InvalidPath(child)),
         }
     }
+    directories.push(rel.to_owned()); // children before parents
     Ok(())
 }
 
-fn prune_empty_parents(root: &Path, path: &Path) {
-    let mut current = path.parent();
-    while let Some(directory) = current {
-        if directory == root || !directory.starts_with(root) {
-            break;
+/// Both callers supply verified payloads. Nothing is removed until every
+/// restore destination and deletion candidate has passed preflight.
+pub fn restore_snapshot_files(
+    root: &Path,
+    current: impl Iterator<Item = String>,
+    payloads: Vec<(String, Vec<u8>, u32)>,
+    excluded: impl Fn(&str) -> bool,
+) -> Result<(Vec<String>, Vec<String>), SparkSnapshotError> {
+    require_real_directory(root)?;
+    validate_snapshot_names(payloads.iter().map(|(p, _, _)| p.as_str()))?;
+    let current: BTreeSet<_> = current.collect();
+    validate_snapshot_names(current.iter().map(String::as_str))?;
+    let targets = payloads.iter().map(|(p, _, _)| p.clone()).collect();
+    let removals: BTreeSet<_> = current.difference(&targets).cloned().collect();
+    let mut directories = Vec::new();
+    let check_removal = |rel: &str| {
+        let (path, meta) = inspect_snapshot_entry(root, rel)?;
+        if excluded(rel) || !meta.is_some_and(|m| m.is_file()) {
+            return Err(SparkSnapshotError::InvalidPath(rel.to_owned()));
         }
-        if fs::remove_dir(directory).is_err() {
-            break;
-        }
-        current = directory.parent();
+        Ok(path)
+    };
+    for rel in &removals {
+        check_removal(rel)?;
     }
+    for (rel, _, _) in &payloads {
+        if excluded(rel) {
+            return Err(SparkSnapshotError::InvalidPath(rel.clone()));
+        }
+        for end in rel.match_indices('/').map(|(i, _)| i).chain(std::iter::once(rel.len())) {
+            let prefix = &rel[..end];
+            let (_, meta) = inspect_snapshot_entry(root, prefix)?;
+            let Some(meta) = meta else { break };
+            if end == rel.len() {
+                if meta.is_dir() {
+                    plan_directory_removal(root, rel, &removals, &mut directories, &excluded)?;
+                } else if !current.contains(rel) {
+                    // Not in the safety snapshot (e.g. omitted by size limits).
+                    return Err(SparkSnapshotError::InvalidPath(rel.clone()));
+                }
+            } else if !meta.is_dir() {
+                if !removals.contains(prefix) {
+                    return Err(SparkSnapshotError::InvalidPath(prefix.to_owned()));
+                }
+                break; // a recorded file will give way to a directory
+            }
+        }
+    }
+
+    for rel in &removals {
+        let path = check_removal(rel)?;
+        fs::remove_file(&path).map_err(|e| snapshot_io(&path, e))?;
+    }
+    for rel in directories {
+        let (path, _) = inspect_snapshot_entry(root, &rel)?;
+        fs::remove_dir(&path).map_err(|e| snapshot_io(&path, e))?;
+    }
+    // Best-effort cleanup of other now-empty parents; never recurse.
+    for rel in &removals {
+        for (end, _) in rel.rmatch_indices('/') {
+            let (path, meta) = inspect_snapshot_entry(root, &rel[..end])?;
+            if meta.is_some_and(|m| m.is_dir()) && fs::remove_dir(&path).is_err() {
+                break;
+            }
+        }
+    }
+    let mut restored = Vec::with_capacity(payloads.len());
+    for (rel, bytes, mode) in payloads {
+        let (path, _) = inspect_snapshot_entry(root, &rel)?;
+        write_snapshot_bytes_with_mode(&path, &bytes, Some(mode))?;
+        restored.push(rel);
+    }
+    Ok((restored, removals.into_iter().collect()))
 }
 
-fn write_source_file(
-    root: &Path,
-    relative: &str,
+/// Publish via an exclusively created sibling and rename, never by writing
+/// through an existing leaf (which could also be a hard link).
+pub fn write_snapshot_bytes(path: &Path, bytes: &[u8]) -> Result<(), SparkSnapshotError> {
+    write_snapshot_bytes_with_mode(path, bytes, None)
+}
+
+fn write_snapshot_bytes_with_mode(
+    path: &Path,
     bytes: &[u8],
-    mode: u32,
+    mode: Option<u32>,
 ) -> Result<(), SparkSnapshotError> {
-    let target = checked_join(root, relative)?;
-    ensure_parent(root, relative)?;
-    if let Ok(metadata) = fs::symlink_metadata(&target) {
-        if metadata.file_type().is_symlink() {
-            fs::remove_file(&target).map_err(|source| SparkSnapshotError::Io {
-                path: target.display().to_string(),
-                source,
-            })?;
-        } else if metadata.is_dir() {
-            // The rollback preflight verified that every file and symlink
-            // below this directory is a recorded current source file and was
-            // removed. Only empty directories can remain, so removing the
-            // subtree cannot discard unrecorded content.
-            fs::remove_dir_all(&target).map_err(|source| SparkSnapshotError::Io {
-                path: target.display().to_string(),
-                source,
-            })?;
-        }
-    }
-    let parent = target
-        .parent()
-        .ok_or_else(|| SparkSnapshotError::InvalidPath(relative.to_string()))?;
-    let temp = parent.join(format!(".flint-snapshot-{}.tmp", uuid::Uuid::new_v4()));
-    fs::write(&temp, bytes).map_err(|source| SparkSnapshotError::Io {
-        path: temp.display().to_string(),
+    let io = |p: &Path, source| SparkSnapshotError::Io {
+        path: p.display().to_string(),
         source,
-    })?;
-    if let Err(source) = apply_mode(&temp, mode) {
+    };
+    let (dest, meta) = inspect_snapshot_path(path)?;
+    if meta.is_some_and(|m| !m.is_file()) {
+        return Err(SparkSnapshotError::InvalidPath(dest.display().to_string()));
+    }
+    let parent = dest.parent().ok_or_else(|| SparkSnapshotError::InvalidPath(dest.display().to_string()))?;
+    ensure_real_directory(parent)?;
+    let temp = parent.join(format!(".flint-snapshot-{}.tmp", uuid::Uuid::new_v4()));
+    let mut handle = fs::File::create_new(&temp).map_err(|e| io(&temp, e))?;
+    let result = (|| {
+        std::io::Write::write_all(&mut handle, bytes).map_err(|e| io(&temp, e))?;
+        #[cfg(unix)]
+        if let Some(mode) = mode {
+            let permissions = if mode & 0o111 != 0 { 0o755 } else { 0o644 };
+            handle.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(permissions))
+                .map_err(|e| io(&temp, e))?;
+        }
+        #[cfg(not(unix))]
+        let _ = mode;
+        drop(handle);
+        let (checked, meta) = inspect_snapshot_path(path)?;
+        if checked != dest || meta.is_some_and(|m| !m.is_file()) {
+            return Err(SparkSnapshotError::InvalidPath(dest.display().to_string()));
+        }
+        fs::rename(&temp, &dest).map_err(|e| io(&dest, e))
+    })();
+    if result.is_err() && inspect_snapshot_path(&temp).is_ok_and(|(p, _)| p == temp) {
         let _ = fs::remove_file(&temp);
-        return Err(SparkSnapshotError::Io {
-            path: temp.display().to_string(),
-            source,
-        });
     }
-    replace_file(&temp, &target).map_err(|source| SparkSnapshotError::Io {
-        path: target.display().to_string(),
-        source,
-    })?;
-    Ok(())
+    result
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), SparkSnapshotError> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| SparkSnapshotError::InvalidPath(path.display().to_string()))?;
-    fs::create_dir_all(parent).map_err(|source| SparkSnapshotError::Io {
-        path: parent.display().to_string(),
-        source,
-    })?;
-    let temp = parent.join(format!(".flint-snapshot-{}.tmp", uuid::Uuid::new_v4()));
-    fs::write(&temp, bytes).map_err(|source| SparkSnapshotError::Io {
-        path: temp.display().to_string(),
-        source,
-    })?;
-    replace_file(&temp, path).map_err(|source| SparkSnapshotError::Io {
-        path: path.display().to_string(),
-        source,
-    })
-}
+#[cfg(all(test, any(unix, windows)))]
+mod link_tests {
+    use super::*;
 
-fn replace_file(temp: &Path, target: &Path) -> std::io::Result<()> {
-    match fs::rename(temp, target) {
-        Ok(()) => Ok(()),
-        Err(_) if target.exists() => {
-            let parent = target.parent().ok_or_else(|| {
-                std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing target parent")
-            })?;
-            let backup = parent.join(format!(".flint-snapshot-{}.bak", uuid::Uuid::new_v4()));
-            if let Err(error) = fs::rename(target, &backup) {
-                let _ = fs::remove_file(temp);
-                return Err(error);
-            }
-            match fs::rename(temp, target) {
-                Ok(()) => {
-                    let _ = fs::remove_file(&backup);
-                    Ok(())
-                }
-                Err(error) => {
-                    let _ = fs::rename(&backup, target);
-                    let _ = fs::remove_file(temp);
-                    Err(error)
-                }
-            }
-        }
-        Err(error) => {
-            let _ = fs::remove_file(temp);
-            Err(error)
+    fn link_dir(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let output = std::process::Command::new("powershell.exe")
+                .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+                .args(["-NoProfile", "-NonInteractive", "-Command",
+                    "New-Item -ItemType Junction -Path $env:TEST_LINK -Target $env:TEST_TARGET -ErrorAction Stop | Out-Null"])
+                .env("TEST_LINK", link).env("TEST_TARGET", target).output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         }
     }
-}
 
-fn apply_mode(path: &Path, mode: u32) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let permissions = if mode & 0o111 != 0 { 0o755 } else { 0o644 };
-        fs::set_permissions(path, fs::Permissions::from_mode(permissions))?;
+    fn unlink_dir(path: &Path) {
+        #[cfg(unix)]
+        fs::remove_file(path).unwrap();
+        #[cfg(windows)]
+        fs::remove_dir(path).unwrap();
     }
-    #[cfg(not(unix))]
-    {
-        let _ = (path, mode);
+
+    #[test]
+    fn runtime_capture_and_rollback_check_roots_index_and_objects() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("sparks");
+        let spark = root.join("demo");
+        let outside = tmp.path().join("outside");
+        fs::create_dir_all(&spark).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("sentinel"), b"untouched").unwrap();
+        fs::write(spark.join("app"), b"first").unwrap();
+        link_dir(&outside, &spark.join("mounted"));
+        let store = SparkSnapshotStore::new(root.clone());
+        let version = store.capture("demo", &spark, "capture").unwrap();
+        assert_eq!(version.files.len(), 1);
+        assert_eq!(version.files[0].path, "app");
+        assert_eq!(version.omitted, ["mounted"]);
+        fs::write(spark.join("a-extra"), b"keep").unwrap();
+        fs::write(spark.join("app"), b"second").unwrap();
+
+        // Move real, valid state aside and point a junction/symlink at it.
+        // A check that only rejects missing/corrupt data would succeed here.
+        for dir in ["snapshots", "snapshot-blobs"] {
+            let original = spark.join(dir);
+            let backup = outside.join(dir);
+            fs::rename(&original, &backup).unwrap();
+            let before = fs::read_dir(&backup).unwrap().count();
+            let index_before = fs::read(backup.join("index.json")).ok();
+            link_dir(&backup, &original);
+            if dir == "snapshots" {
+                assert!(store.list("demo").is_err());
+            }
+            assert!(store.capture("demo", &spark, "linked state").is_err());
+            assert!(store.rollback("demo", &version.version_id, &spark).is_err());
+            assert_eq!(fs::read(spark.join("a-extra")).unwrap(), b"keep");
+            assert_eq!(fs::read(spark.join("app")).unwrap(), b"second");
+            assert_eq!(fs::read_dir(&backup).unwrap().count(), before);
+            assert_eq!(fs::read(backup.join("index.json")).ok(), index_before);
+            unlink_dir(&original);
+            fs::rename(backup, original).unwrap();
+        }
+        let alias = tmp.path().join("root-alias");
+        link_dir(&root, &alias);
+        let alias_store = SparkSnapshotStore::new(alias.clone());
+        assert!(alias_store.capture("demo", &alias.join("demo"), "root").is_err());
+        assert!(store.rollback("demo", &version.version_id, &alias.join("demo")).is_err());
+        unlink_dir(&alias);
+        unlink_dir(&spark.join("mounted"));
+        assert_eq!(fs::read(outside.join("sentinel")).unwrap(), b"untouched");
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
     }
-    Ok(())
+
+    #[test]
+    fn stale_deletion_candidate_is_rejected_before_any_mutation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let spark = tmp.path().join("demo");
+        let outside = tmp.path().join("outside");
+        fs::create_dir(&spark).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("victim"), b"outside").unwrap();
+        fs::write(spark.join("a"), b"first candidate").unwrap();
+        fs::write(spark.join("app"), b"live").unwrap();
+        // Simulate the directory becoming a link after collection.
+        link_dir(&outside, &spark.join("z"));
+        let root = spark.canonicalize().unwrap();
+        let current = ["a", "app", "z/victim"].into_iter().map(str::to_owned);
+        let payloads = vec![("app".into(), b"restore".to_vec(), 0o100644)];
+        assert!(restore_snapshot_files(&root, current, payloads, excluded_source_path).is_err());
+        assert_eq!(fs::read(spark.join("a")).unwrap(), b"first candidate");
+        assert_eq!(fs::read(spark.join("app")).unwrap(), b"live");
+        assert_eq!(fs::read(outside.join("victim")).unwrap(), b"outside");
+        unlink_dir(&spark.join("z"));
+    }
 }

@@ -1,21 +1,19 @@
 //! Memory 2.0 engine facade.
 //!
-//! One [`MemoryEngine`] is cheap: it owns the Markdown store, the derived SQLite
-//! index, the cloud-embedding settings, and the secret store for one client
-//! view. Hosts call [`MemoryEngine::open`] per request instead of caching a
-//! global engine, so every call sees the current files on disk and upgrades in
-//! place.
+//! Engines capture versioned Markdown snapshots for reads; the durable SQLite
+//! writer opens lazily on mutation. Cold and warm queries share a RAM keyword
+//! index and access stored vectors only through a separate read-only connection.
 //!
 //! Rules enforced here:
-//! - Markdown is the source of truth; the SQLite index is rebuilt from a scan.
-//! - Every blocking store/index operation runs in `spawn_blocking`.
+//! - Markdown is the source of truth; only changed files need reconciliation.
+//! - Async entry points move blocking store/index operations to spawn_blocking.
 //! - Semantic retrieval is optional and degrades loudly to keyword retrieval.
 //! - Cloud embedding configuration never persists the API key in JSON.
 //! - Consolidation is explicit, commits one snapshot, and records its commit.
 
-use std::collections::HashMap;
-use std::path::Path;
-use std::sync::{Arc, Mutex, RwLock};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -25,15 +23,11 @@ use serde::{Deserialize, Serialize};
 use crate::consolidation::{self, ConsolidationPlan};
 use crate::embedding::{self, EmbeddingProvider, OpenAiEmbeddingClient};
 use crate::error::{MemoryError, MemoryResult};
-use crate::hybrid_search::{self, HybridOptions, SemanticCandidate};
-use crate::markdown_store::{write_text_atomic, MarkdownStore};
+use crate::hybrid_search::{self, HybridOptions};
+use crate::markdown_store::{write_text_atomic, MarkdownSnapshot, MarkdownStore};
 use crate::snapshot::SnapshotRepo;
-use crate::sqlite_index::{
-    entry_content_hash, KeywordHit, SqliteIndex, StoredVector,
-};
-use crate::text::{
-    cosine_similarity, is_windows_reserved_name, mask_secret, scope_key, sha256_hex,
-};
+use crate::sqlite_index::{QueryVector, Selection, SqliteIndex};
+use crate::text::{is_windows_reserved_name, mask_secret, scope_key, sha256_hex};
 use crate::types::{
     now_rfc3339, CloudEmbeddingConfigView, CloudEmbeddingConfigWrite, CloudEmbeddingSettings,
     CloudEmbeddingTestRequest, CloudEmbeddingTestResult, LastConsolidation,
@@ -44,6 +38,12 @@ use crate::types::{
 
 /// Credential-vault entry that owns the cloud embedding API key.
 pub const CLOUD_EMBEDDING_SECRET_NAME: &str = "cloud-embedding-api-key";
+/// Cache-stable startup guidance shared by the built-in and native prompt paths.
+pub const AGENT_MEMORY_GUIDE: &str = "## Flint Persistent Memory (Memory 2.0)\n\n\
+         You have access to Flint's persistent Markdown memory across global and workspace/assistant scopes via MCP/built-in tools:\n\
+         - Call `memory_search` before guessing user preferences, prior decisions, infrastructure setup, or historical context.\n\
+         - Call `memory_remember` to persist durable preferences, decisions, or facts that will matter in future sessions (never store secrets or credentials).\n\
+         - Call `memory_forget` when the user asks to forget an entry or when a remembered fact is obsolete.\n";
 /// Search results requested from the agent surface when a caller omits a limit.
 const DEFAULT_SEARCH_LIMIT: usize = 8;
 /// Embedding probe timeout ceiling used by the settings dialog (UI timeout is 10s).
@@ -51,14 +51,11 @@ const PROBE_TIMEOUT_MS: u64 = 8_000;
 /// Prompt-path recall budget so a slow or failing embedding backend degrades to
 /// summary-only instead of stalling first-turn startup.
 const PROMPT_CONTEXT_RECALL_TIMEOUT: Duration = Duration::from_secs(5);
-const MAX_CANDIDATES: usize = 400;
-const SEMANTIC_SIMILARITY_FLOOR: f32 = 0.15;
 
 /// Serializes Markdown mutation, snapshot commits, and rollback across every
 /// engine instance in this process. A host opens one engine per request, so the
-/// lock cannot live in [`Inner`]. Cross-process writers are not covered: a host
-/// process owns a memory workspace, and a second process surfaces git's own
-/// index lock error instead of interleaving commits.
+/// lock cannot live in [`Inner`]. The Markdown store additionally locks the
+/// canonical scope on disk; sibling hosts do not share this mutex.
 static MEMORY_WRITE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[async_trait]
@@ -176,7 +173,7 @@ struct MemoryConfigFile {
 struct Inner {
     roots: MemoryRoots,
     store: MarkdownStore,
-    index: Mutex<SqliteIndex>,
+    writer: Mutex<Option<SqliteIndex>>,
     settings: RwLock<CloudEmbeddingSettings>,
     secrets: Arc<dyn MemorySecretStore>,
 }
@@ -193,10 +190,200 @@ static CACHED_MEMORY_ENGINES: std::sync::LazyLock<
     Mutex<HashMap<MemoryRoots, (MemoryEngine, Instant)>>,
 > = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
+type RamIndex = Arc<Mutex<Option<(MarkdownSnapshot, SqliteIndex)>>>;
+type RootKeys = Vec<(MemoryScope, String)>;
+static READ_INDEXES: LazyLock<Mutex<VecDeque<(RootKeys, RamIndex)>>> =
+    LazyLock::new(Mutex::default);
+
+fn ram_index(keys: RootKeys) -> RamIndex {
+    let mut cache = READ_INDEXES.lock().unwrap_or_else(|e| e.into_inner());
+    let slot = cache
+        .iter()
+        .position(|(k, _)| *k == keys)
+        .and_then(|i| cache.remove(i))
+        .unwrap_or_else(|| (keys, Arc::default()));
+    let db = slot.1.clone();
+    cache.push_back(slot);
+    if cache.len() > MAX_CACHED_MEMORY_ENGINES {
+        cache.pop_front();
+    }
+    db
+}
+
+/// A single authoritative revision for summary and recall. Capturing one never
+/// initializes layouts, databases, credentials or maintenance. A Research host
+/// needs only this type, not a writable engine.
+#[derive(Clone)]
+pub struct MemoryReadSnapshot {
+    roots: MemoryRoots,
+    source: MarkdownSnapshot,
+    index: RamIndex,
+}
+
+impl MemoryReadSnapshot {
+    pub fn load(roots: &MemoryRoots) -> MemoryResult<Self> {
+        Self::load_for_scope(roots, None)
+    }
+
+    /// An explicitly scoped lookup must not even enumerate other roots.
+    pub fn load_for_scope(roots: &MemoryRoots, scope: Option<MemoryScope>) -> MemoryResult<Self> {
+        let scopes = match scope {
+            None => roots.configured_scopes(),
+            Some(scope) if roots.root_for(scope).is_some() => vec![scope],
+            Some(scope) => {
+                return Err(MemoryError::Unavailable(format!(
+                    "the {} memory scope is not configured",
+                    scope.as_str()
+                )))
+            }
+        };
+        let source = MarkdownStore::new(roots.clone()).snapshot(&scopes)?;
+        Ok(Self {
+            roots: roots.clone(),
+            index: ram_index(source.scope_keys()),
+            source,
+        })
+    }
+
+    pub fn same_version(&self, other: &Self) -> bool {
+        self.source.same_version(&other.source)
+    }
+
+    pub fn summary_with_ids(&self, budget: usize) -> MemoryResult<(String, Vec<String>)> {
+        MarkdownStore::render_summary(&self.source, budget)
+    }
+
+    /// Entirely in memory after Markdown capture; never opens the disk DB or vault.
+    pub fn search_keyword(
+        &self,
+        request: MemorySearchRequest,
+    ) -> MemoryResult<MemorySearchResponse> {
+        self.rank(request, None, false)
+    }
+
+    fn rank(
+        &self,
+        request: MemorySearchRequest,
+        embedding: Option<QueryVector>,
+        persistent: bool,
+    ) -> MemoryResult<MemorySearchResponse> {
+        let query = request.query.trim().to_owned();
+        if query.is_empty() {
+            return Err(MemoryError::InvalidEntry(
+                "memory search requires a non-empty query".into(),
+            ));
+        }
+        let mut keys = self.source.scope_keys();
+        if let Some(scope) = request.scope {
+            keys.retain(|(s, _)| *s == scope);
+            if keys.is_empty() {
+                return Err(MemoryError::Unavailable(format!(
+                    "the {} memory scope is not configured",
+                    scope.as_str()
+                )));
+            }
+        }
+        let history = request.include_superseded.unwrap_or(false);
+        let limit = request.limit.unwrap_or(DEFAULT_SEARCH_LIMIT).clamp(1, 50);
+        let pool = (limit * 4).max(20);
+        let disk = if persistent {
+            SqliteIndex::read_only(&self.roots.index_db)
+        } else {
+            Ok(None)
+        };
+        let selection = Selection {
+            query: &query,
+            keys: &keys,
+            history,
+            durability: request.durability,
+            limit: pool,
+        };
+        let query_index = |db: &SqliteIndex| -> MemoryResult<_> {
+            let keyword = db.keyword_pools(selection)?;
+            let model = embedding.as_ref().map(|e| e.model.clone());
+            let mut degraded = None;
+            let (semantic, vectors) = if let Some(e) = &embedding {
+                // Never initialize or lock the writer. Missing, busy, legacy or broken
+                // vector stores cannot suppress authoritative Markdown/FTS matches.
+                let result = match &disk {
+                    Ok(Some(disk)) => db.exact_semantic(disk, selection, e, &keyword),
+                    Ok(None) => Ok(Default::default()),
+                    Err(err) => Err(MemoryError::Unavailable(err.to_string())),
+                };
+                match result {
+                    Ok((sem, vecs)) => {
+                        if sem.general.is_empty() {
+                            degraded =
+                                Some(format!("no matching indexed vectors for model {}", e.model));
+                        }
+                        (sem, vecs)
+                    }
+                    Err(err) => {
+                        degraded = Some(format!("semantic retrieval degraded: {err}"));
+                        Default::default()
+                    }
+                }
+            } else {
+                Default::default()
+            };
+            Ok((keyword, semantic, vectors, degraded, model))
+        };
+        let from_disk = disk
+            .as_ref()
+            .ok()
+            .and_then(Option::as_ref)
+            .filter(|db| db.covers(&self.source).unwrap_or(false))
+            .and_then(|db| match query_index(db) {
+                Ok(rows) => Some(rows),
+                Err(e) => {
+                    warn!("memory: disk keyword index unavailable, using Markdown snapshot: {e}");
+                    None
+                }
+            });
+        let (keyword, semantic, vectors, degraded, model) = if let Some(rows) = from_disk {
+            rows
+        } else {
+            let mut cache = self.index.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((previous, db)) = cache.as_mut() {
+                if !previous.same_version(&self.source) {
+                    db.sync_snapshot(&self.source)?;
+                    *previous = self.source.clone();
+                }
+            } else {
+                let mut db = SqliteIndex::open(Path::new(":memory:"))?;
+                db.sync_snapshot(&self.source)?;
+                *cache = Some((self.source.clone(), db));
+            }
+            query_index(&cache.as_ref().expect("initialized RAM index").1)?
+        };
+        let candidate_count = keyword
+            .iter()
+            .map(|k| &k.entry.id)
+            .chain(semantic.iter().map(|s| &s.entry.id))
+            .collect::<HashSet<_>>()
+            .len();
+        let hits = hybrid_search::fuse_ranked(
+            keyword,
+            semantic,
+            &vectors,
+            &HybridOptions {
+                limit,
+                ..Default::default()
+            },
+        );
+        Ok(MemorySearchResponse {
+            query,
+            hits,
+            degraded,
+            candidate_count,
+            embedding_model: model,
+        })
+    }
+}
+
 impl MemoryEngine {
-    /// Open or reuse a process-cached engine for `roots`, avoiding repeated
-    /// SQLite connection setup and full Markdown directory scans on every IPC
-    /// or MCP request while still picking up external Markdown edits periodically.
+    /// Reuse writer/config state between host requests. Markdown freshness is
+    /// checked independently of this engine cache on every new read snapshot.
     pub fn open_cached(roots: MemoryRoots) -> MemoryResult<Self> {
         let now = Instant::now();
         {
@@ -259,12 +446,7 @@ impl MemoryEngine {
         roots: MemoryRoots,
         secrets: Arc<dyn MemorySecretStore>,
     ) -> MemoryResult<Self> {
-        create_dir(&roots.global_root)?;
         let store = MarkdownStore::new(roots.clone());
-        store.ensure_all_layouts()?;
-        let mut index = SqliteIndex::open(&roots.index_db)?;
-        let scan = store.scan_all()?;
-        index.sync(&scan)?;
         let settings = read_settings(&roots.config_file);
         debug!(
             "memory: engine opened at {} (index {})",
@@ -275,7 +457,7 @@ impl MemoryEngine {
             inner: Arc::new(Inner {
                 roots,
                 store,
-                index: Mutex::new(index),
+                writer: Mutex::default(),
                 settings: RwLock::new(settings),
                 secrets,
             }),
@@ -310,33 +492,72 @@ impl MemoryEngine {
         assistant_id: Option<&str>,
         session_id: Option<&str>,
     ) -> MemoryResult<MemoryRoots> {
-        let path_manager = flint_host_paths::try_resolve_host_paths().map_err(|error| {
+        Self::roots_for_workspace_with_assistant_root(
+            workspace,
+            is_assistant_workspace,
+            assistant_id,
+            None,
+            session_id,
+        )
+    }
+
+    /// Resolve a host view using the assistant workspace supplied by its owner
+    /// (e.g. WorkspaceStore). A project cwd and its assistant root are independent.
+    /// Only legacy callers without an explicit root use the id-based fallback.
+    pub fn roots_for_workspace_with_assistant_root(
+        workspace: Option<&Path>,
+        is_assistant_workspace: bool,
+        assistant_id: Option<&str>,
+        assistant_root: Option<&Path>,
+        session_id: Option<&str>,
+    ) -> MemoryResult<MemoryRoots> {
+        let paths = flint_host_paths::try_resolve_host_paths().map_err(|error| {
             MemoryError::Unavailable(format!("application paths are not initialized: {error}"))
         })?;
+        Self::resolve_workspace_roots(
+            paths.as_ref(),
+            workspace,
+            is_assistant_workspace,
+            assistant_id,
+            assistant_root,
+            session_id,
+        )
+    }
+
+    /// Resolve a view against an explicit host (also usable by isolated daemon adapters).
+    pub fn resolve_workspace_roots(
+        path_manager: &dyn flint_host_paths::FlintHostPaths,
+        workspace: Option<&Path>,
+        is_assistant_workspace: bool,
+        assistant_id: Option<&str>,
+        assistant_root: Option<&Path>,
+        session_id: Option<&str>,
+    ) -> MemoryResult<MemoryRoots> {
         let memory_home = path_manager.product_home_dir().join("memory");
         let mut roots = MemoryRoots::new(memory_home.clone())
             .with_credential_dir(path_manager.user_data_dir().join("memory"));
 
         let normalized_assistant_id = assistant_id.map(str::trim).filter(|id| !id.is_empty());
-        if is_assistant_workspace {
-            if let Some(workspace) = workspace {
-                roots = roots.with_assistant(workspace.to_path_buf());
-            } else {
-                roots = roots.with_assistant(
-                    path_manager.resolve_assistant_workspace_dir(normalized_assistant_id, None),
-                );
+        if let Some(workspace) = workspace.filter(|_| !is_assistant_workspace) {
+            let private_root = workspace
+                .join(flint_host_paths::hidden_data_directory())
+                .join("memory");
+            roots = roots.with_project(private_root, workspace);
+        }
+        if let Some(root) = assistant_root {
+            if !root.is_absolute() {
+                return Err(MemoryError::InvalidEntry(
+                    "assistant_root must be an absolute host path".into(),
+                ));
             }
-        } else {
-            if let Some(workspace) = workspace {
-                let private_root = workspace
-                    .join(flint_host_paths::hidden_data_directory())
-                    .join("memory");
-                roots = roots.with_project(private_root, workspace);
-            }
-            if let Some(id) = normalized_assistant_id {
-                roots = roots
-                    .with_assistant(path_manager.resolve_assistant_workspace_dir(Some(id), None));
-            }
+            roots = roots.with_assistant(root);
+        } else if is_assistant_workspace {
+            roots = roots.with_assistant(workspace.map(Path::to_owned).unwrap_or_else(|| {
+                path_manager.resolve_assistant_workspace_dir(normalized_assistant_id, None)
+            }));
+        } else if let Some(id) = normalized_assistant_id {
+            roots =
+                roots.with_assistant(path_manager.resolve_assistant_workspace_dir(Some(id), None));
         }
         if let Some(session_id) = session_id.map(str::trim).filter(|id| !id.is_empty()) {
             roots = roots.with_session(
@@ -365,16 +586,10 @@ impl MemoryEngine {
     pub async fn list(&self, options: MemoryListOptions) -> MemoryResult<MemoryWorkbenchSnapshot> {
         let inner = Arc::clone(&self.inner);
         blocking(move || {
-            // The workbench reads Markdown directly; a broken derived index must
-            // not hide authoritative entries.
-            if let Err(error) = refresh_index(&inner) {
-                warn!("memory: workbench index refresh failed: {error}");
-            }
-            let scan = inner.store.scan_all()?;
+            let scan = inner.store.snapshot(&inner.roots.workbench_scopes())?;
             let visible_scopes = inner.roots.workbench_scopes();
             let mut all: Vec<MemoryEntry> = scan
-                .entries
-                .iter()
+                .entries()
                 .filter(|located| located.entry.scope.is_workbench_visible())
                 .map(|located| located.entry.clone())
                 .collect();
@@ -504,147 +719,88 @@ impl MemoryEngine {
 
     pub async fn reindex(&self) -> MemoryResult<usize> {
         let inner = Arc::clone(&self.inner);
-        blocking(move || {
-            let scan = inner.store.scan_all()?;
-            let mut index = lock_index(&inner);
-            index.rebuild(&scan)
+        let count = blocking(move || {
+            let source = inner.store.snapshot(&inner.roots.configured_scopes())?;
+            with_writer(&inner, |index| {
+                let n = index.rebuild_snapshot(&source)?;
+                flush_queued_access(&inner, index)?;
+                Ok(n)
+            })
         })
-        .await
+        .await?;
+        self.backfill_embeddings(&self.roots().configured_scopes())
+            .await?;
+        Ok(count)
     }
 
     /// Hybrid retrieval: keyword hits always, semantic ranking when cloud
     /// embeddings are configured and reachable.
     pub async fn search(&self, request: MemorySearchRequest) -> MemoryResult<MemorySearchResponse> {
-        let query = request.query.trim().to_string();
-        if query.is_empty() {
+        if request.query.trim().is_empty() {
             return Err(MemoryError::InvalidEntry(
-                "memory search requires a non-empty query".to_string(),
+                "memory search requires a non-empty query".into(),
             ));
         }
-        let scope_keys = self.scope_keys_for(&self.resolve_search_scopes(request.scope)?);
-        let limit = request.limit.unwrap_or(DEFAULT_SEARCH_LIMIT).clamp(1, 50);
-        let include_superseded = request.include_superseded.unwrap_or(false);
-        let durability = request.durability;
-        let track_access = request.track_access.unwrap_or(false);
-        let settings = self.current_settings();
+        let roots = self.roots().clone();
+        let scope = request.scope;
+        let snapshot = blocking(move || MemoryReadSnapshot::load_for_scope(&roots, scope)).await?;
+        self.search_snapshot(snapshot, request).await
+    }
 
-        let mut degraded: Option<String> = None;
-        let provider = if settings.enabled {
-            match self.build_provider(&settings).await {
-                Ok(provider) => Some(provider),
-                Err(error) => {
-                    degraded = Some(format!("semantic retrieval unavailable: {error}"));
+    /// Hybrid retrieval against the exact same revision that supplied a prompt summary.
+    pub async fn search_snapshot(
+        &self,
+        snapshot: MemoryReadSnapshot,
+        request: MemorySearchRequest,
+    ) -> MemoryResult<MemorySearchResponse> {
+        if &snapshot.roots != self.roots() {
+            return Err(MemoryError::InvalidEntry(
+                "memory snapshot belongs to another view".into(),
+            ));
+        }
+        let query = request.query.trim();
+        if query.is_empty() {
+            return Err(MemoryError::InvalidEntry(
+                "memory search requires a non-empty query".into(),
+            ));
+        }
+        self.resolve_search_scopes(request.scope)?;
+        let settings = self.current_settings();
+        let mut degraded = None;
+        let embedding = if settings.enabled {
+            let result = async {
+                let provider = self.build_provider(&settings).await?;
+                let mut vectors = provider.embed(&[query.to_owned()]).await?;
+                let vector = vectors
+                    .pop()
+                    .filter(|v| !v.is_empty() && v.iter().all(|n| n.is_finite()))
+                    .ok_or_else(|| MemoryError::Unavailable("invalid query embedding".into()))?;
+                Ok::<_, MemoryError>(QueryVector {
+                    model: provider.model().to_owned(),
+                    fingerprint: provider.fingerprint(),
+                    vector,
+                })
+            }
+            .await;
+            match result {
+                Ok(v) => Some(v),
+                Err(err) => {
+                    degraded = Some(format!("semantic retrieval degraded: {err}"));
                     None
                 }
             }
         } else {
             None
         };
-        let embedding_model = provider
-            .as_ref()
-            .map(|provider| provider.model().to_string());
-
-        if let Some(provider) = provider.as_ref() {
-            match self.embed_pending(provider, &scope_keys).await {
-                Ok(()) => {}
-                Err(error) => {
-                    warn!("memory: embedding refresh failed: {error}");
-                    degraded = Some(format!("semantic retrieval degraded: {error}"));
-                }
-            }
+        let track = request.track_access.unwrap_or(false);
+        let mut result = blocking(move || snapshot.rank(request, embedding, true)).await?;
+        if degraded.is_some() {
+            result.degraded = degraded;
         }
-
-        let (keyword_hits, candidates, vectors) = self
-            .keyword_and_candidates(
-                &query,
-                &scope_keys,
-                include_superseded,
-                durability,
-                embedding_model.as_deref(),
-                limit,
-            )
-            .await?;
-
-        let mut semantic = Vec::new();
-        if let (Some(provider), Some(model)) = (provider.as_ref(), embedding_model.as_deref()) {
-            match provider.embed(&[query.clone()]).await {
-                Ok(mut vectors_for_query) => {
-                    if let Some(query_vector) = vectors_for_query.pop() {
-                        let mut scored: Vec<SemanticCandidate> = candidates
-                            .iter()
-                            .filter_map(|entry| {
-                                let stored = vectors.get(&entry.id)?;
-                                let similarity = cosine_similarity(&query_vector, &stored.vector);
-                                (similarity >= SEMANTIC_SIMILARITY_FLOOR).then(|| {
-                                    SemanticCandidate {
-                                        entry: entry.clone(),
-                                        similarity,
-                                        rank: 0,
-                                    }
-                                })
-                            })
-                            .collect();
-                        scored.sort_by(|left, right| {
-                            right
-                                .similarity
-                                .partial_cmp(&left.similarity)
-                                .unwrap_or(std::cmp::Ordering::Equal)
-                                .then_with(|| left.entry.id.cmp(&right.entry.id))
-                        });
-                        scored.truncate(limit.saturating_mul(4).max(20));
-                        for (index, candidate) in scored.iter_mut().enumerate() {
-                            candidate.rank = index + 1;
-                        }
-                        if scored.is_empty() {
-                            degraded = Some(format!(
-                                "semantic retrieval degraded: no semantic matches for model {model}"
-                            ));
-                        }
-                        semantic = scored;
-                    } else {
-                        degraded = Some(format!(
-                            "semantic retrieval degraded: provider returned no query embedding for model {model}"
-                        ));
-                    }
-                }
-                Err(error) => {
-                    warn!("memory: query embedding failed: {error}");
-                    degraded = Some(format!("semantic retrieval degraded: {error}"));
-                }
-            }
+        if track {
+            queue_access(&self.roots().index_db, &result);
         }
-
-        let candidate_count = keyword_hits.len() + semantic.len();
-        let dense_vectors: HashMap<String, Vec<f32>> = vectors
-            .iter()
-            .map(|(id, stored)| (id.clone(), stored.vector.clone()))
-            .collect();
-        let hits = hybrid_search::fuse(
-            keyword_hits,
-            semantic,
-            &dense_vectors,
-            &HybridOptions {
-                limit,
-                ..HybridOptions::default()
-            },
-        );
-
-        if track_access && !hits.is_empty() {
-            let ids = hits
-                .iter()
-                .map(|hit| hit.entry.id.clone())
-                .collect::<Vec<_>>();
-            let inner = Arc::clone(&self.inner);
-            let _ = blocking(move || lock_index(&inner).touch(&ids)).await;
-        }
-
-        Ok(MemorySearchResponse {
-            query,
-            hits,
-            degraded,
-            candidate_count,
-            embedding_model,
-        })
+        Ok(result)
     }
 
     /// Latest consolidation diff, or `None` when no consolidation has run.
@@ -656,7 +812,13 @@ impl MemoryEngine {
             Some(commit_id) => self.diff_for_commit(&commit_id).await.map(Some),
             None => {
                 let inner = Arc::clone(&self.inner);
-                let last = blocking(move || lock_index(&inner).last_consolidation()).await?;
+                let last = blocking(
+                    move || match SqliteIndex::read_only(&inner.roots.index_db)? {
+                        Some(db) => db.last_consolidation(),
+                        None => Ok(None),
+                    },
+                )
+                .await?;
                 let Some(last) = last else {
                     return Ok(None);
                 };
@@ -693,19 +855,20 @@ impl MemoryEngine {
                 break;
             }
         }
-        let Some((_scope, repo)) = owner else {
+        let Some((scope, repo)) = owner else {
             return Err(MemoryError::SnapshotCommitNotFound {
                 commit_id: commit_id.to_string(),
             });
         };
 
+        let store = self.inner.store.clone();
+        let _locked = blocking(move || store.lock_scope(scope)).await?;
         let result = repo.rollback(commit_id).await?;
 
         let inner = Arc::clone(&self.inner);
         let commit = result.commit_id.clone();
         blocking(move || {
-            let index = lock_index(&inner);
-            match index.last_consolidation() {
+            let metadata = with_writer(&inner, |index| { match index.last_consolidation() {
                 Ok(Some(last)) if last.commit_id == commit => {
                     if let Err(error) = index.set_last_consolidation(None) {
                         warn!("memory: rollback cleared snapshots but index metadata update failed: {error}");
@@ -716,7 +879,8 @@ impl MemoryEngine {
                     warn!("memory: rollback succeeded but index metadata was unreadable: {error}");
                 }
             }
-            drop(index);
+            Ok(()) });
+            if let Err(err) = metadata { warn!("memory: rollback metadata unavailable: {err}"); }
             if let Err(error) = refresh_index(&inner) {
                 warn!("memory: rollback succeeded but index refresh failed: {error}");
             }
@@ -732,6 +896,23 @@ impl MemoryEngine {
 
     /// Run consolidation for one snapshot-capable scope and commit it.
     pub async fn consolidate(&self, scope: MemoryScope) -> MemoryResult<ConsolidationPlan> {
+        self.consolidate_with_snapshot(scope, false).await
+    }
+
+    /// Apply the same import/merge/prune policy, without automatically staging
+    /// unrelated files or pending user changes from an assistant workspace.
+    pub(crate) async fn consolidate_for_maintenance(
+        &self,
+        scope: MemoryScope,
+    ) -> MemoryResult<ConsolidationPlan> {
+        self.consolidate_with_snapshot(scope, true).await
+    }
+
+    async fn consolidate_with_snapshot(
+        &self,
+        scope: MemoryScope,
+        background: bool,
+    ) -> MemoryResult<ConsolidationPlan> {
         if !scope.supports_snapshots() {
             return Err(MemoryError::Unavailable(format!(
                 "the {} scope does not keep snapshots",
@@ -745,7 +926,18 @@ impl MemoryEngine {
             )));
         };
         let _guard = MEMORY_WRITE_LOCK.lock().await;
-        let repo = SnapshotRepo::new(root);
+        let store = self.inner.store.clone();
+        let transaction = blocking(move || {
+            let locked = store.lock_scope(scope)?;
+            locked.ensure_layout(scope)?;
+            Ok(locked)
+        })
+        .await?;
+        let repo = if background {
+            SnapshotRepo::for_maintenance(root)
+        } else {
+            SnapshotRepo::new(root)
+        };
         repo.ensure_baseline().await?;
         // Never fold a half-finished rollback into the input snapshot.
         repo.abort_stale_revert().await;
@@ -755,7 +947,7 @@ impl MemoryEngine {
         // memories that were remembered in the meantime.
         let _ = repo.commit("Memory consolidation input").await?;
 
-        let store = self.inner.store.clone();
+        let store = transaction.clone();
         let plan = blocking(move || consolidation::consolidate(&store, scope)).await?;
         if plan.changed() {
             let message = format!("Memory consolidation: {}", plan.summary());
@@ -767,8 +959,10 @@ impl MemoryEngine {
                     summary: plan.summary(),
                 };
                 let inner = Arc::clone(&self.inner);
-                if let Err(error) =
-                    blocking(move || lock_index(&inner).set_last_consolidation(Some(&record))).await
+                if let Err(error) = blocking(move || {
+                    with_writer(&inner, |db| db.set_last_consolidation(Some(&record)))
+                })
+                .await
                 {
                     warn!(
                         "memory: consolidation committed but latest-diff metadata failed: {error}"
@@ -777,8 +971,15 @@ impl MemoryEngine {
             }
         }
         let inner = Arc::clone(&self.inner);
-        if let Err(error) = blocking(move || refresh_index(&inner)).await {
+        let refreshed = blocking(move || refresh_index(&inner)).await;
+        drop(transaction);
+        drop(_guard);
+        if let Err(error) = refreshed {
             warn!("memory: consolidation succeeded but index refresh failed: {error}");
+        } else if background {
+            if let Err(err) = self.backfill_embeddings(&[scope]).await {
+                warn!("memory: background embedding backfill failed: {err}");
+            }
         }
         Ok(plan)
     }
@@ -952,100 +1153,58 @@ impl MemoryEngine {
             .await?
             .unwrap_or_default();
         let provider = OpenAiEmbeddingClient::from_settings(settings, api_key)?;
-        let fingerprint = provider.fingerprint();
-        let inner = Arc::clone(&self.inner);
-        blocking(move || {
-            let mut index = lock_index(&inner);
-            if index.embedding_fingerprint()?.as_deref() != Some(fingerprint.as_str()) {
-                index.clear_embeddings()?;
-                index.set_embedding_fingerprint(Some(&fingerprint))?;
-            }
-            Ok(())
-        })
-        .await?;
         Ok(Arc::new(provider))
     }
 
-    async fn embed_pending(
-        &self,
-        provider: &Arc<dyn EmbeddingProvider>,
-        scope_keys: &[(MemoryScope, String)],
-    ) -> MemoryResult<()> {
-        let inner = Arc::clone(&self.inner);
-        let scope_keys = scope_keys.to_vec();
-        let model = provider.model().to_string();
-        let pending = blocking(move || {
-            let mut index = lock_index(&inner);
-            let scan = inner.store.scan_all()?;
-            index.sync(&scan)?;
-            index.need_embeddings(&model, &scope_keys, 64)
-        })
-        .await?;
-        if pending.is_empty() {
+    /// Explicit rebuild and host-enabled background maintenance own document
+    /// embedding. Search embeds only its query, even on an entirely cold index.
+    async fn backfill_embeddings(&self, scopes: &[MemoryScope]) -> MemoryResult<()> {
+        let settings = self.current_settings();
+        if !settings.enabled {
             return Ok(());
         }
-        let rows = embedding::embed_entries(provider.as_ref(), &pending).await?;
-        let inner = Arc::clone(&self.inner);
-        let model = provider.model().to_string();
-        blocking(move || {
-            lock_index(&inner).store_embeddings(&model, &rows)?;
-            Ok(())
-        })
-        .await
-    }
-
-    async fn keyword_and_candidates(
-        &self,
-        query: &str,
-        scope_keys: &[(MemoryScope, String)],
-        include_superseded: bool,
-        durability: Option<MemoryDurability>,
-        embedding_model: Option<&str>,
-        limit: usize,
-    ) -> MemoryResult<(
-        Vec<KeywordHit>,
-        Vec<MemoryEntry>,
-        HashMap<String, StoredVector>,
-    )> {
-        let inner = Arc::clone(&self.inner);
-        let query = query.to_string();
-        let scope_keys = scope_keys.to_vec();
-        let model = embedding_model.map(|value| value.to_string());
-        let pool = limit.saturating_mul(4).max(20).min(MAX_CANDIDATES);
-        blocking(move || {
-            let mut index = lock_index(&inner);
-            let scan = inner.store.scan_all()?;
-            index.sync(&scan)?;
-            let keyword =
-                index.search_keyword(&query, &scope_keys, include_superseded, durability, pool)?;
-            let Some(model) = model else {
-                return Ok((keyword, Vec::new(), HashMap::<String, StoredVector>::new()));
+        let provider = self.build_provider(&settings).await?;
+        let keys = self.scope_keys_for(scopes);
+        let fingerprint = provider.fingerprint();
+        let inner = self.inner.clone();
+        let fp = fingerprint.clone();
+        blocking(move || with_writer(&inner, |db| db.prepare_embeddings(&fp))).await?;
+        // Keyset traversal: churn or a row that changes while being embedded
+        // cannot repeatedly consume a batch ahead of older ids.
+        let mut after = String::new();
+        loop {
+            let (inner, model, keys) = (
+                self.inner.clone(),
+                provider.model().to_owned(),
+                keys.clone(),
+            );
+            let pending = blocking(move || {
+                with_writer(&inner, |db| {
+                    db.pending_embeddings(&model, &keys, 64, Some(&after))
+                })
+            })
+            .await?;
+            let Some(last) = pending.last() else {
+                return Ok(());
             };
-            let candidates = index.candidates_in_scopes(
-                &scope_keys,
-                include_superseded,
-                durability,
-                MAX_CANDIDATES,
-            )?;
-            let ids = candidates
-                .iter()
-                .map(|entry| entry.id.clone())
-                .collect::<Vec<_>>();
-            let mut vectors = index.load_vectors(&model, Some(&ids))?;
-            // Embedding refresh is bounded per search, so a row may still hold
-            // the vector of an older text revision. Only a hash match may rank.
-            let hashes = candidates
-                .iter()
-                .map(|entry| entry_content_hash(entry).map(|hash| (entry.id.clone(), hash)))
-                .collect::<MemoryResult<HashMap<String, String>>>()?;
-            vectors.retain(|id, stored| {
-                hashes
-                    .get(id)
-                    .is_some_and(|hash| hash == &stored.content_hash)
-            });
-            Ok((keyword, candidates, vectors))
-        })
-        .await
+            after = last.id.clone();
+            // Do not hold a SQLite slot (or a Markdown mutation lock) over network I/O.
+            let rows = embedding::embed_entries(provider.as_ref(), &pending).await?;
+            let (inner, model, fp) = (
+                self.inner.clone(),
+                provider.model().to_owned(),
+                fingerprint.clone(),
+            );
+            if !blocking(move || {
+                with_writer(&inner, |db| {
+                    db.store_embeddings_for(&model, Some(&fp), &rows)
+                })
+            })
+            .await?
+            {
+                return Ok(());
+            }
+        }
     }
 
     async fn diff_for_commit(&self, commit_id: &str) -> MemoryResult<MemoryConsolidationDiff> {
@@ -1124,17 +1283,56 @@ where
         .map_err(|error| MemoryError::Unavailable(format!("memory task failed: {error}")))?
 }
 
-fn lock_index(inner: &Inner) -> std::sync::MutexGuard<'_, SqliteIndex> {
-    inner
-        .index
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+fn with_writer<T>(
+    inner: &Inner,
+    f: impl FnOnce(&mut SqliteIndex) -> MemoryResult<T>,
+) -> MemoryResult<T> {
+    let mut slot = inner.writer.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_none() {
+        *slot = Some(SqliteIndex::open(&inner.roots.index_db)?);
+    }
+    f(slot.as_mut().expect("writer initialized"))
+}
+
+// Access tracking is best-effort telemetry, never a reason for a SELECT to
+// wait for a writer. Drain bounded counts only on the next real index mutation.
+type AccessCounts = HashMap<(PathBuf, String), (u64, String)>;
+static PENDING_ACCESS: LazyLock<Mutex<AccessCounts>> = LazyLock::new(Mutex::default);
+fn queue_access(path: &Path, response: &MemorySearchResponse) {
+    let mut pending = PENDING_ACCESS.lock().unwrap_or_else(|e| e.into_inner());
+    let now = now_rfc3339();
+    for hit in &response.hits {
+        let key = (path.to_owned(), hit.entry.id.clone());
+        if pending.len() < 4096 || pending.contains_key(&key) {
+            let record = pending.entry(key).or_default();
+            record.0 = record.0.saturating_add(1);
+            record.1.clone_from(&now);
+        }
+    }
 }
 
 fn refresh_index(inner: &Inner) -> MemoryResult<()> {
-    let scan = inner.store.scan_all()?;
-    lock_index(inner).sync(&scan)?;
-    Ok(())
+    let source = inner.store.snapshot(&inner.roots.configured_scopes())?;
+    with_writer(inner, |db| {
+        db.sync_snapshot(&source)?;
+        flush_queued_access(inner, db)
+    })
+}
+
+fn flush_queued_access(inner: &Inner, db: &mut SqliteIndex) -> MemoryResult<()> {
+    let mut counts = Vec::new();
+    PENDING_ACCESS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|(path, id), (n, at)| {
+            if path == &inner.roots.index_db {
+                counts.push((id.clone(), *n, at.clone()));
+                false
+            } else {
+                true
+            }
+        });
+    db.flush_access(&counts)
 }
 
 fn read_config_object(path: &Path) -> MemoryResult<serde_json::Value> {
@@ -1179,11 +1377,6 @@ fn read_settings(path: &Path) -> CloudEmbeddingSettings {
             CloudEmbeddingSettings::default()
         }
     }
-}
-
-fn create_dir(path: &Path) -> MemoryResult<()> {
-    std::fs::create_dir_all(path)
-        .map_err(|error| MemoryError::io("create memory directory", path, error))
 }
 
 fn sanitize_path_component(value: &str) -> String {
@@ -1255,27 +1448,57 @@ pub async fn build_memory2_prompt_context(
     })
     .await?;
 
-    let summary = engine.summary(budget).await?;
+    render_prompt_context(&engine, user_query, budget, include_when_empty).await
+}
+
+/// Use an already resolved host view (e.g. a project executed on behalf of
+/// another assistant). Do not infer assistant paths from opaque storage ids.
+pub async fn build_memory2_prompt_context_for_roots(
+    roots: MemoryRoots,
+    user_query: Option<&str>,
+    budget: usize,
+    include_when_empty: bool,
+) -> MemoryResult<Option<String>> {
+    let engine = blocking(move || MemoryEngine::open(roots)).await?;
+    render_prompt_context(&engine, user_query, budget, include_when_empty).await
+}
+
+async fn render_prompt_context(
+    engine: &MemoryEngine,
+    user_query: Option<&str>,
+    budget: usize,
+    include_when_empty: bool,
+) -> MemoryResult<Option<String>> {
+    let roots = engine.roots().clone();
+    let (snapshot, (summary, ids)) = blocking(move || {
+        let view = MemoryReadSnapshot::load(&roots)?;
+        let summary = view.summary_with_ids(budget.clamp(400, 4000))?;
+        Ok((view, summary))
+    })
+    .await?;
     let has_entries = !summary.starts_with("# Memory (0 entries");
 
     let mut extra_recalled = Vec::new();
     if let Some(query) = user_query.map(str::trim).filter(|q| !q.is_empty()) {
         match tokio::time::timeout(
             PROMPT_CONTEXT_RECALL_TIMEOUT,
-            engine.search(MemorySearchRequest {
-                query: query.to_string(),
-                scope: None,
-                limit: Some(4),
-                include_superseded: Some(false),
-                durability: None,
-                track_access: Some(false),
-            }),
+            engine.search_snapshot(
+                snapshot,
+                MemorySearchRequest {
+                    query: query.to_string(),
+                    scope: None,
+                    limit: Some(4),
+                    include_superseded: Some(false),
+                    durability: None,
+                    track_access: Some(false),
+                },
+            ),
         )
         .await
         {
             Ok(Ok(search_resp)) => {
                 for hit in search_resp.hits {
-                    if !summary.contains(&hit.entry.title) {
+                    if !ids.contains(&hit.entry.id) {
                         let snippet = crate::text::truncate_chars(
                             &crate::text::normalize_whitespace(&hit.entry.text),
                             160,
@@ -1306,13 +1529,7 @@ pub async fn build_memory2_prompt_context(
         return Ok(None);
     }
 
-    let mut section = String::from(
-        "## Flint Persistent Memory (Memory 2.0)\n\n\
-         You have access to Flint's persistent Markdown memory across global and workspace/assistant scopes via MCP/built-in tools:\n\
-         - Call `memory_search` before guessing user preferences, prior decisions, infrastructure setup, or historical context.\n\
-         - Call `memory_remember` to persist durable preferences, decisions, or facts that will matter in future sessions (never store secrets or credentials).\n\
-         - Call `memory_forget` when the user asks to forget an entry or when a remembered fact is obsolete.\n",
-    );
+    let mut section = String::from(AGENT_MEMORY_GUIDE);
     if has_entries {
         section.push('\n');
         section.push_str(summary.trim());
@@ -1329,8 +1546,82 @@ pub async fn build_memory2_prompt_context(
 }
 
 #[cfg(test)]
+#[path = "engine_memory2_tests.rs"]
+mod memory2_regression;
+
+#[cfg(test)]
 mod tests {
     use super::{is_windows_reserved_name, sanitize_path_component};
+
+    #[test]
+    fn explicit_assistant_root_reads_existing_memory_across_projects() {
+        use crate::{MarkdownStore, MemoryEngine, MemoryRememberRequest, MemoryRoots, MemoryScope};
+        use std::path::PathBuf;
+
+        struct Paths(PathBuf);
+        impl flint_host_paths::FlintHostPaths for Paths {
+            fn product_home_dir(&self) -> PathBuf {
+                self.0.clone()
+            }
+            fn user_data_dir(&self) -> PathBuf {
+                self.0.join("data")
+            }
+            fn is_local_assistant_workspace_path(&self, _: &str) -> bool {
+                false
+            }
+            fn resolve_assistant_workspace_dir(
+                &self,
+                id: Option<&str>,
+                _: Option<&str>,
+            ) -> PathBuf {
+                self.0
+                    .join("personal_assistant")
+                    .join(format!("workspace-{}", id.unwrap()))
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let paths = Paths(home.clone());
+        let project = temp.path().join("project");
+        let actual = home.join("personal_assistant").join("workspace");
+        let old = MarkdownStore::new(MemoryRoots::new(home.join("memory")).with_assistant(&actual))
+            .remember(&MemoryRememberRequest {
+                scope: Some(MemoryScope::Assistant),
+                text: "A durable assistant convention stored before the upgrade.".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(actual.join("MEMORY.md").is_file());
+
+        let resolve = |is_assistant, explicit| {
+            MemoryEngine::resolve_workspace_roots(
+                &paths,
+                Some(&project),
+                is_assistant,
+                Some("local_test"),
+                explicit,
+                Some("chat"),
+            )
+            .unwrap()
+        };
+        let roots = resolve(false, Some(actual.as_path()));
+        assert_eq!(roots.project_workspace.as_ref(), Some(&project));
+        assert_eq!(roots.assistant_root.as_ref(), Some(&actual));
+        let engine = MemoryEngine::open(roots).unwrap();
+        let found = MarkdownStore::new(engine.roots().clone())
+            .find(&old.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.file, actual.join("MEMORY.md"));
+        // The persisted workspace selection also wins over an assistant cwd.
+        let assistant_view = resolve(true, Some(actual.as_path()));
+        assert_eq!(assistant_view.assistant_root.as_ref(), Some(&actual));
+        assert!(assistant_view.project_root.is_none());
+        let fallback = resolve(false, None).assistant_root.unwrap();
+        assert_eq!(fallback, actual.with_file_name("workspace-local_test"));
+        assert!(!fallback.exists());
+    }
 
     #[test]
     fn session_component_is_filesystem_safe_and_unique() {

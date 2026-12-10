@@ -15,15 +15,16 @@ use openbitfun_core_types::ReasoningCatalogProjectionRequest;
 use openbitfun_core_types::{
     ModelsDevCatalogSource, ModelsDevCatalogStatus, ModelsDevRefreshResult, ModelsDevRefreshStatus,
 };
-use openbitfun_core_types::{
-    ReasoningCatalogBinding, ReasoningCatalogProjection, ReasoningPresetDescriptor,
-};
+#[cfg(any(feature = "agent-runtime", test))]
+use openbitfun_core_types::ReasoningCatalogBinding;
+use openbitfun_core_types::{ReasoningCatalogProjection, ReasoningPresetDescriptor};
 #[cfg(feature = "model-catalog")]
 use openbitfun_events::{AIModelCatalogUpdatedEvent, AI_MODEL_CATALOG_UPDATED_EVENT};
 #[cfg(feature = "model-catalog")]
 use openbitfun_services_integrations::models_dev::{
     ModelsDevCatalogService, ModelsDevRefreshOutcome, ModelsDevSnapshot, ModelsDevSnapshotSource,
 };
+#[cfg(any(feature = "agent-runtime", test))]
 use sha2::{Digest, Sha256};
 
 use crate::infrastructure::ai::provider_catalog::trusted_models_dev_binding;
@@ -419,6 +420,7 @@ pub(crate) fn resolve_reasoning_preset<'a>(
         .find(|preset| preset.id == preset_id)
 }
 
+#[cfg(any(feature = "agent-runtime", test))]
 pub(crate) fn reasoning_preset_runtime_fingerprint(
     preset: Option<&ReasoningPresetDescriptor>,
 ) -> String {
@@ -441,6 +443,7 @@ pub(crate) fn reasoning_preset_runtime_fingerprint(
 /// validated from the model config alone. Catalog-derived presets are only
 /// cleared when a models.dev snapshot is available; a transient catalog load
 /// failure must not erase the user's selection.
+#[cfg(any(feature = "agent-runtime", test))]
 pub(crate) fn normalize_reasoning_preset_for_model(
     model: &AIModelConfig,
     models_dev: Option<&ModelsDevCatalog>,

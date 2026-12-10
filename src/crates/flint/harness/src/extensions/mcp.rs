@@ -4,6 +4,7 @@
 //! Because every MCP tool mounts as `Deferred`, connecting 50+ MCP tools adds **0 tokens** to the
 //! top-level tool schema array and never breaks prompt caching.
 
+use std::fmt::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -25,23 +26,49 @@ pub struct McpToolDescriptor {
 }
 
 impl McpToolDescriptor {
+    /// Keep the legacy spelling when the first underscore after `mcp_` separates
+    /// the components. Reserve `mcp__` for escaped and length-bounded names.
     pub fn qualified_name(&self) -> String {
-        let srv = sanitize_ident(&self.server_name);
-        let tool = sanitize_ident(&self.tool_name);
-        format!("mcp_{srv}_{tool}")
+        const MAX_LEN: usize = 64;
+        let server = &self.server_name;
+        let tool = &self.tool_name;
+        let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
+        let name = if !server.is_empty()
+            && server.bytes().all(plain)
+            && tool.bytes().all(|b| plain(b) || b == b'_')
+        {
+            format!("mcp_{server}_{tool}")
+        } else {
+            let mut name = String::from("mcp__e");
+            push_escaped(&mut name, server, false);
+            name.push('_');
+            push_escaped(&mut name, tool, true);
+            name
+        };
+        if name.len() <= MAX_LEN {
+            return name;
+        }
+
+        // No bounded provider identifier can encode arbitrary-length pairs losslessly.
+        // Hash the entire framed identity, retaining the tail for discovery and
+        // suffix-based tool policies. Registration rejects even a digest collision.
+        const PREFIX: &str = "mcp__h";
+        const HASH_LEN: usize = 32;
+        let digest = flint_kernel::transcript::sha256_hex(name.as_bytes());
+        let tail = &name[name.len() - (MAX_LEN - PREFIX.len() - HASH_LEN - 1)..];
+        format!("{PREFIX}{}_{tail}", &digest[..HASH_LEN])
     }
 }
 
-fn sanitize_ident(raw: &str) -> String {
-    raw.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect()
+fn push_escaped(out: &mut String, raw: &str, allow_underscore: bool) {
+    for b in raw.bytes() {
+        if b.is_ascii_alphanumeric() || (allow_underscore && b == b'_') {
+            out.push(char::from(b));
+        } else {
+            // Escape the escape marker '-' too; only the separator can end the server.
+            write!(out, "-{b:02x}").expect("writing to a String cannot fail");
+        }
+    }
 }
 
 /// Host-supplied MCP call executor (implemented by Flint Desktop's `MCPService` or any MCP bridge).
@@ -146,14 +173,17 @@ impl KernelExtension for McpExtension {
 
     async fn on_mount(&self, ctx: &ExtensionMountCtx<'_>) -> Result<(), String> {
         if let McpExtensionMode::DeferredNative(invoker) = &self.mode {
-            for desc in invoker.list_tools().await {
-                let qualified_name = desc.qualified_name();
-                ctx.register_tool(Arc::new(DeferredMcpKernelTool {
-                    qualified_name,
+            let tools = invoker.list_tools().await.into_iter().map(|desc| {
+                let key = (desc.server_name.clone(), desc.tool_name.clone());
+                let tool = Arc::new(DeferredMcpKernelTool {
+                    qualified_name: desc.qualified_name(),
                     desc,
                     invoker: Arc::clone(invoker),
-                }));
-            }
+                }) as Arc<dyn KernelTool>;
+                (key, tool)
+            });
+            ctx.tools
+                .try_register_external_batch(ctx.scope, self.id(), tools)?;
         }
         Ok(())
     }
@@ -174,64 +204,217 @@ mod tests {
     use serde_json::json;
     use tokio_util::sync::CancellationToken;
 
-    struct MockMcp;
+    fn descriptor(server: &str, tool: &str) -> McpToolDescriptor {
+        McpToolDescriptor {
+            server_name: server.into(),
+            tool_name: tool.into(),
+            description: "Test MCP tool".into(),
+            input_schema: json!({ "type": "object", "properties": {} }),
+        }
+    }
+
+    struct MockMcp(Vec<McpToolDescriptor>);
 
     #[async_trait]
     impl McpToolInvoker for MockMcp {
         async fn list_tools(&self) -> Vec<McpToolDescriptor> {
-            vec![McpToolDescriptor {
-                server_name: "demo-srv".into(),
-                tool_name: "ping".into(),
-                description: "Ping MCP server".into(),
-                input_schema: json!({ "type": "object", "properties": {} }),
-            }]
+            self.0.clone()
         }
 
         async fn call_tool(
             &self,
             server_name: &str,
             tool_name: &str,
-            _arguments: Value,
+            arguments: Value,
         ) -> Result<Value, String> {
-            Ok(json!({ "pong": format!("{server_name}/{tool_name}") }))
+            Ok(json!([server_name, tool_name, arguments]))
+        }
+    }
+
+    fn session(dir: &std::path::Path) -> KernelSession {
+        KernelSession::open(
+            dir.join("s"),
+            "standard",
+            "",
+            KernelConfig {
+                workdir: dir.to_path_buf(),
+                ..KernelConfig::default()
+            },
+            HostPorts::local_default(dir),
+        )
+        .unwrap()
+    }
+
+    async fn mount(
+        session: &KernelSession,
+        scope: ScopeId,
+        descriptors: Vec<McpToolDescriptor>,
+    ) -> Result<(), String> {
+        session
+            .extensions()
+            .mount(
+                scope,
+                Arc::new(McpExtension::deferred_native(Arc::new(MockMcp(
+                    descriptors,
+                )))),
+                session.tools(),
+                session.session_id(),
+                &session.session_dir().to_path_buf(),
+                session.config(),
+                session.ports(),
+            )
+            .await
+    }
+
+    #[test]
+    fn qualified_names_preserve_common_spellings_and_fit_provider_limits() {
+        assert_eq!(
+            descriptor("demo-srv", "search_docs").qualified_name(),
+            "mcp_demo-srv_search_docs"
+        );
+        let exact = "x".repeat(58);
+        assert_eq!(
+            descriptor("s", &exact).qualified_name(),
+            format!("mcp_s_{exact}")
+        );
+
+        let long_server = "s".repeat(128);
+        let other_long_server = format!("x{long_server}");
+        let mut names = std::collections::HashSet::new();
+        for (server, tool) in [
+            ("", ""),
+            ("", "e_a"),
+            ("a_b", "c"),
+            ("a", "b_c"),
+            ("host", "a/b"),
+            ("host", "a.b"),
+            ("host", "a_b"),
+            ("s_v", "a/b"),
+            ("s_v", "a-2fb"),
+            ("名", "查"),
+            ("表", "查"),
+            (long_server.as_str(), "memory_remember"),
+            (other_long_server.as_str(), "memory_remember"),
+        ] {
+            let desc = descriptor(server, tool);
+            let name = desc.qualified_name();
+            assert_eq!(name, desc.qualified_name());
+            assert!((1..=64).contains(&name.len()));
+            assert!(name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')));
+            if tool == "memory_remember" {
+                assert!(name.ends_with("_memory_remember"));
+            }
+            assert!(names.insert(name), "aliased pair: {server:?}, {tool:?}");
         }
     }
 
     #[tokio::test]
     async fn mounts_mcp_tools_as_deferred_and_invokes_cleanly() {
         let dir = tempfile::tempdir().unwrap();
-        let cfg = KernelConfig::default();
-        let ports = HostPorts::local_default(dir.path());
-        let session = KernelSession::open(dir.path().join("s"), "standard", "", cfg.clone(), ports.clone()).unwrap();
-        let scope = ScopeId::new();
-
-        session
-            .extensions()
-            .mount(
-                scope,
-                Arc::new(McpExtension::deferred_native(Arc::new(MockMcp))),
-                session.tools(),
-                session.session_id(),
-                &session.session_dir().to_path_buf(),
-                &cfg,
-                &ports,
-            )
+        let session = session(dir.path());
+        let descriptors = vec![
+            descriptor("demo-srv", "ping"),
+            descriptor("demo_srv", "get"),
+            descriptor("demo", "srv_get"),
+            descriptor("demo.srv", "get"),
+            descriptor("demo/srv", "get"),
+            descriptor(&"名".repeat(64), "find/entry"),
+        ];
+        mount(&session, ScopeId::new(), descriptors.clone())
             .await
             .unwrap();
-
-        let tool = session.tools().get("mcp_demo-srv_ping").expect("mcp tool mounted");
-        assert_eq!(tool.exposure(), ToolExposure::Deferred);
-
+        assert!(session.tools().get("mcp_demo-srv_ping").is_some());
         let ctx = ToolCtx {
             session_id: session.session_id().to_string(),
             session_dir: session.session_dir().to_path_buf(),
             turn_id: "t1".into(),
             call_id: "c1".into(),
-            config: Arc::new(cfg),
-            ports,
+            config: Arc::new(session.config().clone()),
+            ports: session.ports().clone(),
             cancel: CancellationToken::new(),
         };
-        let out = tool.execute(json!({}), &ctx, noop_update_sink()).await.unwrap();
-        assert!(out.content_for_llm.contains("demo-srv/ping"));
+        for desc in descriptors {
+            let tool = session.tools().get(&desc.qualified_name()).unwrap();
+            assert_eq!(tool.exposure(), ToolExposure::Deferred);
+            let input = json!({ "value": 42 });
+            let out = tool
+                .execute(input.clone(), &ctx, noop_update_sink())
+                .await
+                .unwrap();
+            assert_eq!(
+                out.structured_result,
+                Some(json!([desc.server_name, desc.tool_name, input]))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn mcp_handoff_survives_rollback_and_preset_hot_swaps() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = session(dir.path());
+        let shared = descriptor(&"demo.srv/".repeat(12), "search.docs");
+        let filtered = descriptor("demo", "memory_forget");
+        let name = shared.qualified_name();
+        let presets = crate::preset::HarnessRegistry::with_standard_options(
+            crate::presets::StandardPresetOptions {
+                mcp_invoker: Some(Arc::new(MockMcp(vec![shared.clone(), filtered.clone()]))),
+                ..Default::default()
+            },
+        );
+        presets
+            .apply_to_session(&mut session, "standard")
+            .await
+            .unwrap();
+        let mut active = session.tools().get(&name).unwrap();
+
+        let rollback = ScopeId::new();
+        mount(&session, rollback, vec![shared]).await.unwrap();
+        assert!(Arc::ptr_eq(&active, &session.tools().get(&name).unwrap()));
+        session
+            .extensions()
+            .unmount_scope(rollback, session.tools())
+            .await;
+        assert!(Arc::ptr_eq(&active, &session.tools().get(&name).unwrap()));
+
+        for preset in ["code", "research"] {
+            presets
+                .apply_to_session(&mut session, preset)
+                .await
+                .unwrap();
+            let next = session.tools().get(&name).unwrap();
+            assert!(!Arc::ptr_eq(&active, &next));
+            active = next;
+            // Research installs its own filtered invoker, not the old catalog.
+            assert_eq!(
+                session.tools().get(&filtered.qualified_name()).is_some(),
+                preset != "research"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_mcp_mount_preserves_existing_tool_without_partial_registration() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = session(dir.path());
+        let scope = ScopeId::new();
+        let first = descriptor("demo", "first");
+        mount(&session, scope, vec![first.clone()]).await.unwrap();
+        let original = session.tools().get(&first.qualified_name()).unwrap();
+
+        let new = descriptor("demo", "new");
+        for duplicate in [first, new.clone()] {
+            let name = duplicate.qualified_name();
+            let err = mount(&session, scope, vec![new.clone(), duplicate])
+                .await
+                .unwrap_err();
+            assert!(err.contains(&name), "{err}");
+            assert!(session.tools().get(&new.qualified_name()).is_none());
+            assert!(Arc::ptr_eq(
+                &original,
+                &session.tools().get(original.name()).unwrap()
+            ));
+        }
     }
 }

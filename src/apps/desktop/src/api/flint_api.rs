@@ -1,6 +1,6 @@
 //! Tauri projection of Flint's local item and orchestration services.
 
-mod attachments;
+use openbitfun_core::flint_items::attachments;
 pub(crate) mod jobs;
 pub(crate) mod mcp;
 pub(crate) mod turns;
@@ -17,7 +17,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use tauri::{AppHandle, Listener, Manager};
 
-use openbitfun_core::service::host_bridges::ImageContextData;
+
 
 use crate::runtime::DesktopRuntimeContext;
 
@@ -93,7 +93,7 @@ pub struct ItemComment {
     #[serde(default)]
     request_id: Option<String>,
     #[serde(default)]
-    images: Vec<ImageContextData>,
+    images: Vec<attachments::CommentImageInput>,
 }
 
 #[derive(Deserialize)]
@@ -208,53 +208,9 @@ fn post_comment(
     user_data_dir: &std::path::Path,
     request: ItemComment,
 ) -> anyhow::Result<ItemEvent> {
-    let author = request.author.as_deref().unwrap_or("owner");
-    anyhow::ensure!(
-        matches!(author, "owner" | "agent" | "worker" | "system"),
-        "Invalid item author"
-    );
-    let request_id = request.request_id.as_deref();
-    let mut files = Vec::new();
-    let mut images = Vec::new();
-    if !request.images.is_empty() {
-        // Avoid reading or copying any data again on a retry. The transaction
-        // below still deduplicates concurrent requests that both stage files.
-        if let Some(id) = request_id {
-            if let Some(event) = store.comment_by_request(&request.item_id, id)? {
-                return Ok(event);
-            }
-        }
-        let item_id = uuid::Uuid::parse_str(&request.item_id)?;
-        let dir = user_data_dir
-            .join("flint_items")
-            .join("attachments")
-            .join(item_id.to_string());
-        for image in request.images {
-            let (image, file) = attachments::stage_image(&dir, image)?;
-            images.push(image);
-            files.push(file);
-        }
-    }
-    let event = store.comment(
-        &ItemKey::Id(request.item_id),
-        author,
-        &request.body,
-        request.question_id.as_deref(),
-        request_id,
-        &images,
-    )?;
-    if let Some(first) = images.first() {
-        let committed_path = event
-            .metadata
-            .as_ref()
-            .and_then(|m| m["images"][0]["path"].as_str());
-        if committed_path == Some(first.path.as_str()) {
-            for mut file in files {
-                file.disable_cleanup(true);
-            }
-        }
-    }
-    Ok(event)
+    attachments::post_comment(store, user_data_dir, &request.item_id,
+        request.author.as_deref().unwrap_or("owner"), &request.body, request.question_id.as_deref(),
+        request.request_id.as_deref(), request.images)
 }
 
 #[tauri::command]

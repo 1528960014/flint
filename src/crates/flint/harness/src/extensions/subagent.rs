@@ -8,26 +8,31 @@
 //! Concurrency is bounded by a shared `tokio::sync::Semaphore` so fan-out waves never exhaust
 //! host resources or provider rate limits.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::future::{pending, Future};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
-use dashmap::DashMap;
 use flint_kernel::{
     EventSinkPort, ExtensionMountCtx, HostPorts, KernelConfig, KernelExtension, KernelSession,
     KernelTool, KernelTurnOutcome, ModelCatalogPort, NoopCheckpointPort, NoopEventSink,
     PermissionIntent, ScopeId, ToolCtx, ToolError, ToolExposure, ToolOutput, ToolUpdateSink,
 };
 use serde_json::{json, Value};
-use tokio::sync::Semaphore;
+use tokio::sync::{mpsc, oneshot, Semaphore};
 use tokio::task::JoinHandle;
+use tokio::time::{sleep_until, Instant};
+use tokio_util::sync::CancellationToken;
 
 use crate::preset::HarnessPreset;
 use crate::presets::subagents::{load_subagent_catalog, SubagentPreset, SubagentSpec};
 
 const DEFAULT_MAX_CONCURRENT_SUBAGENTS: usize = 4;
 const DEFAULT_SUBAGENT_MAX_TURNS: u64 = 24;
+const BACKGROUND_RESULT_TTL: Duration = Duration::from_secs(30 * 60);
+const MAX_BACKGROUND_RESULTS: usize = 64;
 
 /// Metadata emitted when a child subagent `KernelSession` is linked to its parent turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,9 +46,42 @@ pub struct SubagentLinkInfo {
     pub background_task_id: Option<String>,
 }
 
-/// Factory invoked as `(parent_session_id, child_session_id) -> Arc<dyn EventSinkPort>`
-/// so hosts (e.g. `DaemonKernelManager`) can forward child subagent `KernelEvent`s to UI buses.
-pub type ChildEventSinkFactory = Arc<dyn Fn(&str, &str) -> Arc<dyn EventSinkPort> + Send + Sync>;
+impl SubagentLinkInfo {
+    /// Reserve a path-safe namespace independent of custom preset names. Before
+    /// this namespace, AgentSpawn used sub_<lowercase preset>_<8 hex digits>.
+    pub fn is_kernel_child_id(id: &str) -> bool {
+        let hex = |s: &str, len| {
+            s.len() == len
+                && s.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        };
+        id.strip_prefix("flint-subagent-")
+            .is_some_and(|s| hex(s, 32))
+            || id
+                .strip_prefix("sub_")
+                .and_then(|s| s.rsplit_once('_'))
+                .is_some_and(|(preset, suffix)| {
+                    !preset.is_empty()
+                        && preset == preset.to_lowercase()
+                        && !preset.contains(['/', '\\'])
+                        && hex(suffix, 8)
+                })
+    }
+
+    pub fn relationship(&self) -> Value {
+        json!({
+            "kind": "subagent",
+            "parentSessionId": self.parent_session_id,
+            "parentDialogTurnId": self.parent_turn_id,
+            "parentToolCallId": self.parent_tool_call_id,
+            "subagentType": self.agent_type,
+        })
+    }
+}
+
+/// TurnStarted itself carries neither the submitted brief nor the parent's tool/turn IDs.
+pub type ChildEventSinkFactory =
+    Arc<dyn Fn(&SubagentLinkInfo, &str) -> Arc<dyn EventSinkPort> + Send + Sync>;
 
 /// Callback invoked once a child subagent session is opened and linked to its parent turn,
 /// allowing hosts to emit `agentic://subagent-session-linked`.
@@ -54,14 +92,148 @@ struct SubagentRuntimeState {
     catalog: Arc<HashMap<String, SubagentSpec>>,
     model_catalog: Option<Arc<dyn ModelCatalogPort>>,
     limiter: Arc<Semaphore>,
-    background_tasks: Arc<DashMap<String, BackgroundTaskEntry>>,
+    background_tasks: Arc<Mutex<BackgroundTasks>>,
     child_event_sink_factory: Option<ChildEventSinkFactory>,
     on_session_linked: Option<SubagentLinkCallback>,
 }
 
 struct BackgroundTaskEntry {
     subagent_id: String,
-    handle: JoinHandle<SubagentRunResult>,
+    waiter: oneshot::Sender<CancellationToken>,
+    result: mpsc::Receiver<ChildResult>,
+}
+
+// Only unclaimed, completed jobs age out. Never evict a queued/running child
+// (or a result already claimed by a waiter) to make space in the result cache.
+struct BackgroundTasks {
+    running: HashMap<String, BackgroundTaskEntry>,
+    finished: VecDeque<(Instant, String, BackgroundTaskEntry)>,
+    ttl: Duration,
+    capacity: usize,
+}
+
+impl BackgroundTasks {
+    fn new(ttl: Duration, capacity: usize) -> Self {
+        Self {
+            running: HashMap::new(),
+            finished: VecDeque::new(),
+            ttl,
+            capacity,
+        }
+    }
+
+    fn spawn(
+        registry: &Arc<Mutex<Self>>,
+        id: String,
+        subagent_id: String,
+        waiter: oneshot::Sender<CancellationToken>,
+        run: impl Future<Output = ChildResult> + Send + 'static,
+    ) {
+        // Register before the worker can publish its task id via on_session_linked.
+        let (tx, result) = mpsc::channel(1);
+        registry.lock().unwrap().running.insert(
+            id.clone(),
+            BackgroundTaskEntry {
+                subagent_id,
+                waiter,
+                result,
+            },
+        );
+        let registry = Arc::downgrade(registry);
+        let worker = tokio::spawn(run);
+        tokio::spawn(async move {
+            // Observe JoinError too: a panicking worker must not leave a running entry forever.
+            if tx.try_send(join_child(worker).await).is_err() {
+                return;
+            }
+            let expiry = registry
+                .upgrade()
+                .and_then(|r| r.lock().unwrap().finish(&id));
+            if let Some(expiry) = expiry {
+                tokio::select! {
+                    // Claim, eviction, or extension teardown releases this timer early.
+                    _ = tx.closed() => {}
+                    _ = sleep_until(expiry) => {
+                        if let Some(r) = registry.upgrade() {
+                            r.lock().unwrap().expire();
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    fn finish(&mut self, id: &str) -> Option<Instant> {
+        let (id, entry) = self.running.remove_entry(id)?;
+        let expiry = Instant::now() + self.ttl;
+        self.finished.push_back((expiry, id, entry));
+        if self.finished.len() > self.capacity {
+            self.finished.pop_front();
+        }
+        Some(expiry)
+    }
+
+    fn expire(&mut self) {
+        let now = Instant::now();
+        while self
+            .finished
+            .front()
+            .is_some_and(|(expiry, ..)| *expiry <= now)
+        {
+            self.finished.pop_front();
+        }
+    }
+
+    fn take(&mut self, id: &str) -> Option<BackgroundTaskEntry> {
+        self.expire();
+        self.running.remove(id).or_else(|| {
+            let pos = self.finished.iter().position(|(_, key, _)| key == id)?;
+            self.finished.remove(pos).map(|(_, _, task)| task)
+        })
+    }
+
+    fn list(&mut self) -> Vec<Value> {
+        self.expire();
+        self.running
+            .iter()
+            .map(|(id, task)| (id, task, false))
+            .chain(self.finished.iter().map(|(_, id, task)| (id, task, true)))
+            .map(|(id, task, finished)| {
+                json!({
+                    "task_id": id, "subagent": task.subagent_id, "finished": finished,
+                })
+            })
+            .collect()
+    }
+}
+
+type ChildResult = Result<SubagentRunResult, ToolError>;
+
+async fn join_child(worker: JoinHandle<ChildResult>) -> ChildResult {
+    worker
+        .await
+        .map_err(|err| ToolError::Execution(format!("Subagent panicked or was aborted: {err}")))?
+}
+
+async fn wait_for_child(
+    parent_cancel: &CancellationToken,
+    waiter: oneshot::Sender<CancellationToken>,
+    result: impl Future<Output = ChildResult>,
+) -> ChildResult {
+    // An outer select/abort may drop execute() without ever polling it again.
+    // Cancel only this child; its worker stays alive to settle the kernel turn.
+    let child_cancel = parent_cancel.child_token();
+    let _cancel_on_drop = child_cancel.clone().drop_guard();
+    let _ = waiter.send(child_cancel);
+    // If the caller is still being polled, do not report cancellation until the child
+    // has actually settled. A dropped caller still signals the independent worker via
+    // the guard above; it does not abort the worker that drives kernel cleanup.
+    let result = result.await;
+    if parent_cancel.is_cancelled() {
+        Err(ToolError::Cancelled)
+    } else {
+        result
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -81,7 +253,12 @@ async fn resolve_child_config(
     model_catalog: Option<&Arc<dyn ModelCatalogPort>>,
 ) -> KernelConfig {
     let mut child = parent_cfg.clone();
-    child.max_turns = Some(parent_cfg.max_turns.unwrap_or(DEFAULT_SUBAGENT_MAX_TURNS).min(DEFAULT_SUBAGENT_MAX_TURNS));
+    child.max_turns = Some(
+        parent_cfg
+            .max_turns
+            .unwrap_or(DEFAULT_SUBAGENT_MAX_TURNS)
+            .min(DEFAULT_SUBAGENT_MAX_TURNS),
+    );
     child.compaction.enabled = false;
 
     let selector = requested_model
@@ -95,19 +272,7 @@ async fn resolve_child_config(
 
     if let (Some(sel), Some(cat)) = (selector, model_catalog) {
         if let Some(resolved) = cat.resolve_model(sel).await {
-            child.model = resolved.model_name;
-            child.provider = resolved.provider;
-            child.api_base = resolved.api_base;
-            child.request_url = resolved.request_url;
-            child.api_key = resolved.api_key;
-            child.custom_headers = resolved.custom_headers;
-            child.skip_ssl_verify = resolved.skip_ssl_verify;
-            child.proxy_url = resolved.proxy_url;
-            child.proxy_username = resolved.proxy_username;
-            child.proxy_password = resolved.proxy_password;
-            child.context_window = resolved.context_window;
-            child.max_output_tokens = resolved.max_output_tokens;
-            child.reasoning_effort = resolved.default_reasoning_effort;
+            resolved.apply_to(&mut child);
         }
     }
     child
@@ -120,25 +285,58 @@ async fn execute_child_subagent(
     requested_model: Option<String>,
     background_task_id: Option<String>,
     state: SubagentRuntimeState,
-) -> SubagentRunResult {
-    let _permit = state.limiter.acquire_owned().await;
-    let child_cfg = resolve_child_config(
-        &parent_ctx.config,
-        requested_model.as_deref(),
-        spec.preferred_model.as_deref(),
-        state.model_catalog.as_ref(),
-    )
-    .await;
+    waiter: oneshot::Receiver<CancellationToken>,
+) -> ChildResult {
+    // A background spawn has no cancellation owner until AgentWait claims it.
+    // Once attached, observe that waiter's token in the worker itself, even
+    // while the tool future is not being polled.
+    let cancelled = async {
+        match waiter.await {
+            Ok(cancel) => cancel.cancelled().await,
+            Err(_) => pending().await,
+        }
+    };
+    tokio::pin!(cancelled);
+    let prepare = async {
+        let permit = state
+            .limiter
+            .acquire()
+            .await
+            .map_err(|err| ToolError::Execution(err.to_string()))?;
+        let config = resolve_child_config(
+            &parent_ctx.config,
+            requested_model.as_deref(),
+            spec.preferred_model.as_deref(),
+            state.model_catalog.as_ref(),
+        )
+        .await;
+        Ok::<_, ToolError>((permit, config))
+    };
+    let (_permit, child_cfg) = tokio::select! {
+        biased;
+        _ = &mut cancelled => return Err(ToolError::Cancelled),
+        ready = prepare => ready?,
+    };
     let model_used = child_cfg.model.clone();
 
-    let child_id = format!(
-        "sub_{}_{}",
-        spec.id.to_lowercase(),
-        &uuid::Uuid::new_v4().simple().to_string()[..8]
-    );
+    let child_id = format!("flint-subagent-{}", uuid::Uuid::new_v4().simple());
+    let link = SubagentLinkInfo {
+        parent_session_id: parent_ctx.session_id.clone(),
+        parent_turn_id: parent_ctx.turn_id.clone(),
+        parent_tool_call_id: parent_ctx.call_id.clone(),
+        child_session_id: child_id.clone(),
+        agent_type: spec.id.clone(),
+        model_id: model_used.clone(),
+        background_task_id,
+    };
     let child_dir = parent_ctx.session_dir.join("subagents").join(&child_id);
+    // Authoritative even if the host has no event consumer (headless/restart).
+    flint_kernel::transcript::write_json_atomic(
+        &child_dir.join("metadata.json"),
+        &json!({ "sessionId": child_id, "sessionKind": "subagent", "relationship": link.relationship() }),
+    ).map_err(|e| ToolError::Execution(format!("Failed to record subagent identity: {e}")))?;
     let child_events: Arc<dyn EventSinkPort> = match &state.child_event_sink_factory {
-        Some(factory) => factory(&parent_ctx.session_id, &child_id),
+        Some(factory) => factory(&link, &prompt),
         None => Arc::new(NoopEventSink),
     };
     let child_ports = HostPorts {
@@ -160,28 +358,20 @@ async fn execute_child_subagent(
     ) {
         Ok(s) => s,
         Err(err) => {
-            return SubagentRunResult {
+            return Ok(SubagentRunResult {
                 subagent_id: spec.id,
                 child_session_id: child_id,
                 status: "error".into(),
                 summary: format!("failed to create subagent session: {err}"),
                 tool_calls: 0,
                 model: model_used,
-            };
+            });
         }
     };
 
     let linked_child_session_id = session.session_id().to_string();
     if let Some(on_linked) = &state.on_session_linked {
-        on_linked(SubagentLinkInfo {
-            parent_session_id: parent_ctx.session_id.clone(),
-            parent_turn_id: parent_ctx.turn_id.clone(),
-            parent_tool_call_id: parent_ctx.call_id.clone(),
-            child_session_id: linked_child_session_id.clone(),
-            agent_type: spec.id.clone(),
-            model_id: model_used.clone(),
-            background_task_id,
-        });
+        on_linked(link);
     }
 
     let scope = ScopeId::new();
@@ -189,21 +379,37 @@ async fn execute_child_subagent(
         session.tools().register(scope, tool);
     }
 
-    let outcome = session.submit_turn(prompt, vec![]).await;
+    let queue = session.queue();
+    let epoch = queue.cancel_epoch();
+    let outcome = {
+        // The kernel replaces its token at turn start. Cancel the queue, not a
+        // snapshot token; use the pre-bridge epoch even if cancellation wins
+        // before submit is first polled. Always drive the turn to settlement.
+        let turn = session.submit_turn_with_id_and_cancel_epoch(None, prompt, vec![], epoch);
+        tokio::pin!(turn);
+        tokio::select! {
+            biased;
+            _ = &mut cancelled => {
+                queue.cancel();
+                turn.await
+            }
+            outcome = &mut turn => outcome,
+        }
+    };
     let status = outcome.status_str().to_string();
     let summary = match outcome {
         KernelTurnOutcome::Completed(s) => s,
         other => other.summary_text().to_string(),
     };
 
-    SubagentRunResult {
+    Ok(SubagentRunResult {
         subagent_id: spec.id,
         child_session_id: linked_child_session_id,
         status,
         summary,
         tool_calls: session.meta().tool_calls,
         model: model_used,
-    }
+    })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -259,18 +465,7 @@ impl KernelTool for AgentListTool {
             .collect();
         agents.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
 
-        let active_bg: Vec<Value> = self
-            .state
-            .background_tasks
-            .iter()
-            .map(|e| {
-                json!({
-                    "task_id": e.key(),
-                    "subagent": e.value().subagent_id,
-                    "finished": e.value().handle.is_finished(),
-                })
-            })
-            .collect();
+        let active_bg = self.state.background_tasks.lock().unwrap().list();
 
         let payload = json!({ "agents": agents, "background_tasks": active_bg });
         Ok(ToolOutput {
@@ -355,7 +550,9 @@ impl KernelTool for AgentSpawnTool {
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| ToolError::InvalidInput("AgentSpawn requires non-empty `prompt`".into()))?
+            .ok_or_else(|| {
+                ToolError::InvalidInput("AgentSpawn requires non-empty `prompt`".into())
+            })?
             .to_string();
         let model_id = input
             .get("model_id")
@@ -375,46 +572,43 @@ impl KernelTool for AgentSpawnTool {
             )));
         };
 
-        if background {
-            let task_id = format!("bg_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
-            let handle = tokio::spawn(execute_child_subagent(
-                spec.clone(),
-                prompt,
-                ctx.clone(),
-                model_id,
-                Some(task_id.clone()),
-                self.state.clone(),
-            ));
-            self.state.background_tasks.insert(
+        let task_id = background.then(|| format!("bg_{}", uuid::Uuid::new_v4().simple()));
+        let (waiter, owner) = oneshot::channel();
+        let run = execute_child_subagent(
+            spec,
+            prompt,
+            ctx.clone(),
+            model_id,
+            task_id.clone(),
+            self.state.clone(),
+            owner,
+        );
+        if let Some(task_id) = task_id {
+            BackgroundTasks::spawn(
+                &self.state.background_tasks,
                 task_id.clone(),
-                BackgroundTaskEntry {
-                    subagent_id: spec.id.clone(),
-                    handle,
-                },
+                agent_id.to_string(),
+                waiter,
+                run,
             );
             return Ok(ToolOutput {
                 content_for_llm: format!(
                     "Started background subagent `{}` with task_id `{task_id}`. Call `AgentWait` to collect its result.",
-                    spec.id
+                    agent_id
                 ),
                 structured_result: Some(json!({
                     "task_id": task_id,
-                    "subagent": spec.id,
+                    "subagent": agent_id,
                     "status": "running",
                 })),
                 ..Default::default()
             });
         }
 
-        let res = execute_child_subagent(
-            spec,
-            prompt,
-            ctx.clone(),
-            model_id,
-            None,
-            self.state.clone(),
-        )
-        .await;
+        let res = wait_for_child(&ctx.cancel, waiter, async {
+            join_child(tokio::spawn(run)).await
+        })
+        .await?;
         Ok(ToolOutput {
             content_for_llm: format!(
                 "[Subagent {} | status={} | model={} | tool_calls={}]\n{}",
@@ -445,7 +639,7 @@ impl KernelTool for AgentWaitTool {
     }
 
     fn description(&self) -> String {
-        "Wait for a background subagent task started with `AgentSpawn(background: true)` and return its final summary.".into()
+        format!("Claim a background AgentSpawn result. Unclaimed results expire after {} minutes; only the latest {} are retained.", BACKGROUND_RESULT_TTL.as_secs() / 60, MAX_BACKGROUND_RESULTS)
     }
 
     fn input_schema(&self) -> Value {
@@ -466,7 +660,7 @@ impl KernelTool for AgentWaitTool {
     async fn execute(
         &self,
         input: Value,
-        _ctx: &ToolCtx,
+        ctx: &ToolCtx,
         _on_update: ToolUpdateSink,
     ) -> Result<ToolOutput, ToolError> {
         let task_id = input
@@ -476,35 +670,38 @@ impl KernelTool for AgentWaitTool {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| ToolError::InvalidInput("AgentWait requires `task_id`".into()))?;
 
-        let Some((_, entry)) = self.state.background_tasks.remove(task_id) else {
+        let Some(mut entry) = self.state.background_tasks.lock().unwrap().take(task_id) else {
             return Ok(ToolOutput::error(format!(
                 "No background subagent task found for task_id `{task_id}`."
             )));
         };
 
-        match entry.handle.await {
-            Ok(res) => Ok(ToolOutput {
-                content_for_llm: format!(
-                    "[Subagent {} | task_id={} | status={} | tool_calls={}]\n{}",
-                    res.subagent_id, task_id, res.status, res.tool_calls, res.summary
-                ),
-                structured_result: Some(json!({
-                    "task_id": task_id,
-                    "subagent": res.subagent_id,
-                    "child_session_id": res.child_session_id,
-                    "status": res.status,
-                    "model": res.model,
-                    "tool_calls": res.tool_calls,
-                    "summary": res.summary,
-                })),
-                is_error: res.status == "error",
-                ..Default::default()
-            }),
-            Err(err) => Ok(ToolOutput::error(format!(
-                "Background subagent `{}` panicked or was aborted: {err}",
-                entry.subagent_id
-            ))),
-        }
+        let res = wait_for_child(&ctx.cancel, entry.waiter, async {
+            entry.result.recv().await.ok_or_else(|| {
+                ToolError::Execution(format!(
+                    "Background subagent `{}` lost its result",
+                    entry.subagent_id
+                ))
+            })?
+        })
+        .await?;
+        Ok(ToolOutput {
+            content_for_llm: format!(
+                "[Subagent {} | task_id={} | status={} | tool_calls={}]\n{}",
+                res.subagent_id, task_id, res.status, res.tool_calls, res.summary
+            ),
+            structured_result: Some(json!({
+                "task_id": task_id,
+                "subagent": res.subagent_id,
+                "child_session_id": res.child_session_id,
+                "status": res.status,
+                "model": res.model,
+                "tool_calls": res.tool_calls,
+                "summary": res.summary,
+            })),
+            is_error: res.status == "error",
+            ..Default::default()
+        })
     }
 }
 
@@ -536,7 +733,7 @@ impl SubagentExtension {
     }
 
     /// Configures a factory creating a live `EventSinkPort` for each spawned child session,
-    /// invoked with `(parent_session_id, child_session_id)`.
+    /// invoked with its durable link and actual first-turn prompt.
     pub fn with_child_event_sink_factory(mut self, factory: ChildEventSinkFactory) -> Self {
         self.child_event_sink_factory = Some(factory);
         self
@@ -562,7 +759,10 @@ impl KernelExtension for SubagentExtension {
             catalog,
             model_catalog: self.model_catalog.clone(),
             limiter: Arc::new(Semaphore::new(self.max_concurrency)),
-            background_tasks: Arc::new(DashMap::new()),
+            background_tasks: Arc::new(Mutex::new(BackgroundTasks::new(
+                BACKGROUND_RESULT_TTL,
+                MAX_BACKGROUND_RESULTS,
+            ))),
             child_event_sink_factory: self.child_event_sink_factory.clone(),
             on_session_linked: self.on_session_linked.clone(),
         };
@@ -585,6 +785,281 @@ mod tests {
     use flint_kernel::{noop_update_sink, ProviderKind};
     use tokio::net::TcpListener;
     use tokio_util::sync::CancellationToken;
+
+    // The mock provider holds each HTTP request until released. A cancelled
+    // TurnCompleted while held comes from the real kernel, not the tool future.
+    struct GatedChildren {
+        _dir: tempfile::TempDir,
+        state: SubagentRuntimeState,
+        ctx: ToolCtx,
+        requests: mpsc::UnboundedReceiver<oneshot::Sender<()>>,
+        completed: mpsc::UnboundedReceiver<(String, String)>,
+    }
+
+    impl GatedChildren {
+        async fn new() -> Self {
+            struct Sink(mpsc::UnboundedSender<(String, String)>);
+            impl EventSinkPort for Sink {
+                fn emit(&self, event: flint_kernel::KernelEvent) {
+                    if let flint_kernel::KernelEvent::TurnCompleted {
+                        session_id, status, ..
+                    } = event
+                    {
+                        let _ = self.0.send((session_id, status));
+                    }
+                }
+            }
+
+            let (request_tx, requests) = mpsc::unbounded_channel();
+            let app = Router::new().route(
+                "/v1/chat/completions",
+                post(move || {
+                    let tx = request_tx.clone();
+                    async move {
+                        let (reply, held) = oneshot::channel::<()>();
+                        tx.send(reply).unwrap();
+                        let _ = held.await;
+                        Json(json!({
+                            "id": "child", "model": "mock-fast",
+                            "choices": [{ "index": 0, "finish_reason": "stop",
+                                "message": { "role": "assistant", "content": "done" } }],
+                            "usage": { "prompt_tokens": 10, "completion_tokens": 1 }
+                        }))
+                    }
+                }),
+            );
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+            let dir = tempfile::tempdir().unwrap();
+            let (events, completed) = mpsc::unbounded_channel();
+            let state = SubagentRuntimeState {
+                catalog: Arc::new(
+                    crate::presets::subagents::builtin_subagent_specs()
+                        .into_iter()
+                        .map(|s| (s.id.clone(), s))
+                        .collect(),
+                ),
+                model_catalog: None,
+                limiter: Arc::new(Semaphore::new(4)),
+                background_tasks: Arc::new(Mutex::new(BackgroundTasks::new(
+                    BACKGROUND_RESULT_TTL,
+                    MAX_BACKGROUND_RESULTS,
+                ))),
+                child_event_sink_factory: Some(Arc::new(move |_, _| {
+                    Arc::new(Sink(events.clone()))
+                })),
+                on_session_linked: None,
+            };
+            let ctx = ToolCtx {
+                session_id: "parent".into(),
+                session_dir: dir.path().join("parent"),
+                turn_id: "turn".into(),
+                call_id: "spawn".into(),
+                config: Arc::new(KernelConfig {
+                    provider: ProviderKind::OpenAiChat,
+                    model: "mock-fast".into(),
+                    api_base: format!("http://{addr}/v1"),
+                    stream: false,
+                    workdir: dir.path().to_owned(),
+                    ..KernelConfig::default()
+                }),
+                ports: HostPorts::local_default(dir.path()),
+                cancel: CancellationToken::new(),
+            };
+            Self {
+                _dir: dir,
+                state,
+                ctx,
+                requests,
+                completed,
+            }
+        }
+    }
+
+    async fn next<T>(rx: &mut mpsc::UnboundedReceiver<T>) -> T {
+        tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .expect("timed out waiting for child kernel")
+            .expect("sender closed")
+    }
+
+    async fn start_background(tool: &AgentSpawnTool, ctx: &ToolCtx) -> String {
+        let out = tool
+            .execute(
+                json!({"agent":"Explore", "prompt":"test", "background":true}),
+                ctx,
+                noop_update_sink(),
+            )
+            .await
+            .unwrap();
+        out.structured_result.unwrap()["task_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    #[tokio::test]
+    async fn concurrent_foreground_drop_and_cancel_settle_the_correct_child_turns() {
+        let mut h = GatedChildren::new().await;
+        let tool = AgentSpawnTool {
+            state: h.state.clone(),
+        };
+        let spawn = || {
+            tool.execute(
+                json!({"agent":"Explore", "prompt":"test"}),
+                &h.ctx,
+                noop_update_sink(),
+            )
+        };
+
+        let mut dropped = spawn();
+        assert!(futures_util::poll!(&mut dropped).is_pending());
+        let _held_first = next(&mut h.requests).await;
+        let mut sibling = spawn();
+        assert!(futures_util::poll!(&mut sibling).is_pending());
+        let release_sibling = next(&mut h.requests).await;
+        let mut cancelled = spawn();
+        assert!(futures_util::poll!(&mut cancelled).is_pending());
+        let _held_last = next(&mut h.requests).await;
+
+        drop(dropped);
+        let (first_id, status) = next(&mut h.completed).await;
+        assert_eq!(status, "cancelled");
+        assert!(!h.ctx.cancel.is_cancelled());
+        release_sibling.send(()).unwrap();
+        assert_eq!(
+            sibling.await.unwrap().structured_result.unwrap()["status"],
+            "completed"
+        );
+        assert_eq!(next(&mut h.completed).await.1, "completed");
+
+        // No further polling of the caller is needed to reach the child.
+        h.ctx.cancel.cancel();
+        let (last_id, status) = next(&mut h.completed).await;
+        assert_eq!(status, "cancelled");
+        assert_ne!(first_id, last_id);
+        assert!(matches!(cancelled.await, Err(ToolError::Cancelled)));
+    }
+
+    #[tokio::test]
+    async fn background_ignores_its_spawner_but_cancel_or_drop_of_its_waiter_stops_the_turn() {
+        let mut h = GatedChildren::new().await;
+        let spawn = AgentSpawnTool {
+            state: h.state.clone(),
+        };
+        let wait = AgentWaitTool {
+            state: h.state.clone(),
+        };
+        let permit = h.state.limiter.clone().acquire_many_owned(4).await.unwrap();
+        let id = start_background(&spawn, &h.ctx).await;
+        h.ctx.cancel.cancel();
+        drop(permit);
+        let reply = next(&mut h.requests).await;
+        let owner = ToolCtx {
+            cancel: CancellationToken::new(),
+            ..h.ctx.clone()
+        };
+        reply.send(()).unwrap();
+        let result = wait
+            .execute(json!({"task_id":id}), &owner, noop_update_sink())
+            .await
+            .unwrap();
+        assert_eq!(result.structured_result.unwrap()["status"], "completed");
+        assert_eq!(next(&mut h.completed).await.1, "completed");
+
+        for drop_waiter in [false, true] {
+            let id = start_background(&spawn, &owner).await;
+            let _held = next(&mut h.requests).await;
+            let ctx = ToolCtx {
+                cancel: CancellationToken::new(),
+                ..owner.clone()
+            };
+            let mut claim = wait.execute(json!({"task_id":id}), &ctx, noop_update_sink());
+            assert!(futures_util::poll!(&mut claim).is_pending());
+            assert!(
+                wait.execute(json!({"task_id":id}), &owner, noop_update_sink())
+                    .await
+                    .unwrap()
+                    .is_error
+            );
+            if drop_waiter {
+                drop(claim);
+            } else {
+                ctx.cancel.cancel(); // Keep the wait future alive but unpolled.
+            }
+            assert_eq!(next(&mut h.completed).await.1, "cancelled");
+            assert_eq!(ctx.cancel.is_cancelled(), !drop_waiter);
+        }
+    }
+
+    #[tokio::test]
+    async fn cancellation_between_child_link_and_turn_start_is_not_reset() {
+        let mut h = GatedChildren::new().await;
+        let cancel = h.ctx.cancel.clone();
+        h.state.on_session_linked = Some(Arc::new(move |_| cancel.cancel()));
+        let tool = AgentSpawnTool { state: h.state };
+        let mut call = tool.execute(
+            json!({"agent":"Explore", "prompt":"test"}),
+            &h.ctx,
+            noop_update_sink(),
+        );
+        assert!(futures_util::poll!(&mut call).is_pending());
+        assert_eq!(next(&mut h.completed).await.1, "cancelled");
+        assert!(h.requests.try_recv().is_err());
+        assert!(matches!(call.await, Err(ToolError::Cancelled)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unclaimed_results_evict_oldest_and_expire_without_another_tool_call() {
+        let ttl = Duration::from_secs(30);
+        let tasks = Arc::new(Mutex::new(BackgroundTasks::new(ttl, 2)));
+        let launch = |id: &str| {
+            let (release, gate) = oneshot::channel();
+            let (waiter, _owner) = oneshot::channel();
+            let id = id.to_owned();
+            BackgroundTasks::spawn(&tasks, id.clone(), "Explore".into(), waiter, async move {
+                gate.await.unwrap();
+                Ok(SubagentRunResult {
+                    subagent_id: "Explore".into(),
+                    child_session_id: id.clone(),
+                    status: "completed".into(),
+                    summary: id,
+                    tool_calls: 0,
+                    model: "mock".into(),
+                })
+            });
+            release
+        };
+
+        let long_running = launch("running");
+        for id in ["first", "second", "third"] {
+            launch(id).send(()).unwrap();
+            // Paused time advances only once the runnable jobs have drained.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        let mut claimed = {
+            let mut registry = tasks.lock().unwrap();
+            assert!(registry.take("first").is_none());
+            assert_eq!(registry.finished.len(), 2);
+            registry.take("second").unwrap()
+        };
+        tokio::time::sleep(ttl + Duration::from_secs(1)).await;
+        // Inspect the backing cache before any list/take could prune it.
+        assert!(tasks.lock().unwrap().finished.is_empty());
+        assert_eq!(
+            claimed.result.recv().await.unwrap().unwrap().summary,
+            "second"
+        );
+        long_running.send(()).unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let mut late = tasks.lock().unwrap().take("running").unwrap();
+        assert_eq!(
+            late.result.recv().await.unwrap().unwrap().summary,
+            "running"
+        );
+    }
 
     #[tokio::test]
     async fn subagent_spawn_runs_in_process_child_kernel_session() {
@@ -618,9 +1093,14 @@ mod tests {
         cfg.workdir = dir.path().to_path_buf();
 
         let ports = HostPorts::local_default(dir.path());
-        let session =
-            KernelSession::open(dir.path().join("parent"), "standard", "", cfg.clone(), ports.clone())
-                .unwrap();
+        let session = KernelSession::open(
+            dir.path().join("parent"),
+            "standard",
+            "",
+            cfg.clone(),
+            ports.clone(),
+        )
+        .unwrap();
 
         let scope = ScopeId::new();
         let ext = Arc::new(SubagentExtension::for_workspace(dir.path().to_path_buf()));
@@ -745,11 +1225,12 @@ mod tests {
 
         let ext = Arc::new(
             SubagentExtension::for_workspace(dir.path().to_path_buf())
-                .with_child_event_sink_factory(Arc::new(move |parent_sid, child_sid| {
+                .with_child_event_sink_factory(Arc::new(move |link, prompt| {
+                    assert_eq!(prompt, "Check child event sink");
                     factory_calls_clone
                         .lock()
                         .unwrap()
-                        .push((parent_sid.to_string(), child_sid.to_string()));
+                        .push((link.parent_session_id.clone(), link.child_session_id.clone()));
                     Arc::new(RecordingSink {
                         events: Arc::clone(&recorded_events_clone),
                     })
@@ -818,6 +1299,12 @@ mod tests {
         assert_eq!(links[0].agent_type, "Explore");
         assert_eq!(links[0].model_id, "mock-fast");
         assert_eq!(links[0].background_task_id, None);
+        assert!(SubagentLinkInfo::is_kernel_child_id(&child_sid));
+        let nested = ctx.session_dir.join("subagents").join(&child_sid);
+        assert!(nested.join("session.jsonl").is_file());
+        let meta: Value = serde_json::from_slice(&std::fs::read(nested.join("metadata.json")).unwrap()).unwrap();
+        assert_eq!(meta["sessionKind"], "subagent");
+        assert_eq!(meta["relationship"], links[0].relationship());
 
         let events = recorded_events.lock().unwrap();
         assert!(

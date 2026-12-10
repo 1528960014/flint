@@ -19,23 +19,21 @@
 //!   pool when the app has `node.enabled = true`. `storage.*` is served by the manager
 //!   directly from the Tauri command layer regardless of node.enabled.
 //!
-//! Permission enforcement here mirrors `worker_host.js` exactly so the security
-//! contract is identical regardless of the routing path.
+//! Standalone daemon adapters route reserved methods here before consulting a JS worker.
 
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 pub use crate::host_routing::is_host_primitive;
 use crate::host_routing::{
-    command_basename_allowed, command_basename_for_allowlist, fs_policy_scopes,
-    fs_resolved_path_allowed, host_allowed_by_allowlist, plan_fs_host_call,
-    plan_fs_legacy_path_check, plan_shell_host_call, shell_exec_default_env, split_host_method,
-    FsAccessMode, SparkFsHostCallPlan, SparkHostPlanError, SparkHostPlanErrorKind,
-};
-use crate::permission_policy::{
-    resolve_policy_with_request, SparkPermissionPolicyRequest,
+    fs_policy_scopes, host_allowed_by_allowlist, plan_fs_host_call, plan_fs_legacy_path_check,
+    plan_shell_host_call, shell_exec_default_env, split_host_method, FsAccessMode,
+    SparkFsHostCallPlan, SparkHostPlanError, SparkHostPlanErrorKind,
 };
 use crate::model::SparkPermissions;
+use crate::permission_policy::{resolve_policy_with_request, SparkPermissionPolicyRequest};
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
+use flint_host_paths::confined::{validate_absolute, Directory, Entry};
 use serde_json::{json, Value};
 use std::fmt;
+use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -141,217 +139,218 @@ fn deny<S: Into<String>>(msg: S) -> SparkHostDispatchError {
     SparkHostDispatchError::validation(msg)
 }
 
-/// Resolve a path to its canonical form. If the path itself doesn't exist (e.g.
-/// `writeFile` to a brand new file), walk up to the closest existing parent,
-/// canonicalize that, then re-append the remaining tail. Falls back to the
-/// lexical input when nothing along the chain exists.
-fn canonicalize_best_effort(p: &Path) -> PathBuf {
-    if let Ok(c) = p.canonicalize() {
-        return c;
-    }
-    let mut tail = PathBuf::new();
-    let mut cur: PathBuf = p.to_path_buf();
-    while let Some(parent) = cur.parent().map(Path::to_path_buf) {
-        if parent.as_os_str().is_empty() {
-            break;
-        }
-        if let Some(name) = cur.file_name() {
-            let mut new_tail = PathBuf::from(name);
-            new_tail.push(&tail);
-            tail = new_tail;
-        }
-        if let Ok(c) = parent.canonicalize() {
-            return c.join(tail);
-        }
-        cur = parent;
-    }
-    p.to_path_buf()
-}
-
-/// A target path is allowed when its canonicalized form starts with one of the
-/// canonicalized scope roots. Mirrors the worker_host.js check, but uses real
-/// canonicalization so e.g. `/tmp/foo` on macOS (`/private/tmp/foo`) matches a
-/// `/tmp` scope after both sides resolve symlinks.
-fn path_allowed(policy: &Value, target: &Path, mode: FsAccessMode) -> bool {
-    let scopes = fs_policy_scopes(policy, mode);
-    if scopes.is_empty() {
-        return false;
-    }
-    let resolved = canonicalize_best_effort(target);
-    let resolved_scopes = scopes
+fn allowed_scope(
+    policy: &Value,
+    target: &Path,
+    mode: FsAccessMode,
+) -> SparkHostDispatchResult<PathBuf> {
+    validate_absolute(target).map_err(|_| deny("Invalid filesystem path"))?;
+    fs_policy_scopes(policy, mode)
         .into_iter()
         .map(PathBuf::from)
-        .map(|scope| canonicalize_best_effort(&scope));
-    fs_resolved_path_allowed(&resolved, resolved_scopes)
+        .filter(|scope| scope.is_absolute() && target.starts_with(scope))
+        .max_by_key(|scope| scope.components().count())
+        .ok_or_else(|| deny("Filesystem path not allowed"))
 }
 
 fn host_plan_error(error: SparkHostPlanError) -> SparkHostDispatchError {
     match error.kind() {
-        SparkHostPlanErrorKind::Parse => {
-            SparkHostDispatchError::parse(error.message().to_string())
-        }
+        SparkHostPlanErrorKind::Parse => SparkHostDispatchError::parse(error.message().to_string()),
         SparkHostPlanErrorKind::Validation => {
             SparkHostDispatchError::validation(error.message().to_string())
         }
     }
 }
 
-fn resolve_shell_program(command: &str) -> PathBuf {
-    let has_path_separator = command.contains('/') || command.contains('\\');
-    if has_path_separator {
-        return PathBuf::from(command);
+// Search only host installation directories; neither the caller's cwd nor a
+// relative/user-controlled PATH entry can supply an allowlisted executable.
+fn trusted_program_dirs() -> Vec<PathBuf> {
+    #[cfg(unix)]
+    {
+        ["/usr/bin", "/bin", "/usr/local/bin", "/opt/homebrew/bin"]
+            .into_iter()
+            .map(PathBuf::from)
+            .collect()
     }
-
-    which::which(command).unwrap_or_else(|_| PathBuf::from(command))
+    #[cfg(windows)]
+    {
+        let mut roots = Vec::new();
+        if let Some(system) = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+        {
+            roots.push(system.join("System32"));
+            roots.push(system.join("System32/OpenSSH"));
+            roots.push(system.join("System32/WindowsPowerShell/v1.0"));
+        }
+        for key in ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"] {
+            if let Some(root) = std::env::var_os(key)
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .and_then(|p| p.canonicalize().ok())
+            {
+                roots.push(root.join("Git/cmd"));
+                roots.push(root.join("nodejs"));
+                if let Some(path) = std::env::var_os("PATH") {
+                    roots.extend(
+                        std::env::split_paths(&path)
+                            .filter(|dir| dir.is_absolute())
+                            .filter_map(|dir| dir.canonicalize().ok())
+                            .filter(|dir| dir.starts_with(&root)),
+                    );
+                }
+            }
+        }
+        roots
+    }
 }
 
-async fn dispatch_fs(
-    policy: &Value,
-    name: &str,
-    params: &Value,
-) -> SparkHostDispatchResult<Value> {
-    let legacy_path_check = plan_fs_legacy_path_check(name, params);
-    if let Some(check) = &legacy_path_check {
-        if !path_allowed(policy, &check.path, check.mode) {
-            return Err(deny(check.denied_message()));
-        }
+fn resolve_shell_program(
+    allow: &[String],
+    requested: &str,
+    roots: &[PathBuf],
+) -> SparkHostDispatchResult<PathBuf> {
+    let supplied = Path::new(requested);
+    let name = supplied
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| deny("Invalid program"))?;
+    let key = if cfg!(windows) {
+        name.to_ascii_lowercase()
+    } else {
+        name.to_owned()
+    };
+    let key = if cfg!(windows) {
+        key.strip_suffix(".exe").unwrap_or(&key)
+    } else {
+        &key
+    };
+    if key.is_empty()
+        || !key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'+'))
+        || !allow.iter().any(|a| {
+            if cfg!(windows) {
+                a.eq_ignore_ascii_case(key)
+            } else {
+                a == key
+            }
+        })
+    {
+        return Err(deny("Command not in allowlist"));
     }
+    let executable = if cfg!(windows) {
+        format!("{key}.exe")
+    } else {
+        key.to_owned()
+    };
+    let names = std::env::join_paths(roots).map_err(|_| deny("Invalid host program directory"))?;
+    let program = which::which_in(
+        executable,
+        Some(names),
+        roots
+            .first()
+            .ok_or_else(|| deny("No host program directories"))?,
+    )
+    .and_then(|p| {
+        p.canonicalize()
+            .map_err(|_| which::Error::CannotFindBinaryPath)
+    })
+    .map_err(|_| deny("Allowlisted program not found in host installation"))?;
+    if !roots
+        .iter()
+        .filter_map(|dir| dir.canonicalize().ok())
+        .any(|dir| program.starts_with(dir))
+        || (cfg!(windows)
+            && !program
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")))
+    {
+        return Err(deny("Program resolved outside trusted host directories"));
+    }
+    if (supplied != Path::new(name) || requested != name)
+        && (!supplied.is_absolute() || supplied.canonicalize().ok().as_ref() != Some(&program))
+    {
+        return Err(deny("Program path does not match host installation"));
+    }
+    Ok(program)
+}
 
+async fn dispatch_fs(policy: &Value, name: &str, params: &Value) -> SparkHostDispatchResult<Value> {
     let plan = plan_fs_host_call(name, params).map_err(host_plan_error)?;
-    for check in plan.path_checks() {
-        if legacy_path_check
-            .as_ref()
-            .is_some_and(|legacy_check| legacy_check == &check)
-        {
-            continue;
-        }
-        if !path_allowed(policy, &check.path, check.mode) {
-            return Err(deny(check.denied_message()));
-        }
+    // Preserve the old additional check when a named-operand call includes path.
+    if let Some(check) = plan_fs_legacy_path_check(name, params) {
+        allowed_scope(policy, &check.path, check.mode)?;
     }
-
-    match plan {
-        SparkFsHostCallPlan::ReadFile {
-            path: p,
-            encoding_base64,
-        } => {
-            let bytes = tokio::fs::read(&p).await.map_err(|e| {
-                SparkHostDispatchError::io(format!("readFile {}: {}", p.display(), e))
-            })?;
-            if encoding_base64 {
-                Ok(Value::String(BASE64.encode(&bytes)))
-            } else {
-                Ok(Value::String(String::from_utf8_lossy(&bytes).into_owned()))
+    let policy = policy.clone();
+    tokio::task::spawn_blocking(move || {
+        use FsAccessMode::{Read as R, Write as W};
+        let io = |e: std::io::Error| SparkHostDispatchError::io(format!("Filesystem operation failed: {e}"));
+        let entry = |path: &Path, mode| {
+            let scope = allowed_scope(&policy, path, mode)?;
+            Entry::authorized(&scope, path).map_err(io)
+        };
+        match plan {
+            SparkFsHostCallPlan::ReadFile { path, encoding_base64 } => {
+                let mut bytes = Vec::new();
+                entry(&path, R)?.read().map_err(io)?.read_to_end(&mut bytes).map_err(io)?;
+                Ok(Value::String(if encoding_base64 { BASE64.encode(bytes) } else { String::from_utf8_lossy(&bytes).into_owned() }))
             }
-        }
-        SparkFsHostCallPlan::WriteFile { path: p, data } => {
-            tokio::fs::write(&p, data).await.map_err(|e| {
-                SparkHostDispatchError::io(format!("writeFile {}: {}", p.display(), e))
-            })?;
-            Ok(Value::Null)
-        }
-        SparkFsHostCallPlan::ReadDir { path: p } => {
-            let mut rd = tokio::fs::read_dir(&p).await.map_err(|e| {
-                SparkHostDispatchError::io(format!("readdir {}: {}", p.display(), e))
-            })?;
-            let mut out = Vec::new();
-            while let Some(entry) = rd
-                .next_entry()
-                .await
-                .map_err(|e| SparkHostDispatchError::io(e.to_string()))?
-            {
-                let ft = entry.file_type().await.ok();
-                out.push(json!({
-                    "name": entry.file_name().to_string_lossy(),
-                    "path": entry.path().to_string_lossy(),
-                    "isDirectory": ft.map(|t| t.is_dir()).unwrap_or(false),
-                }));
+            SparkFsHostCallPlan::WriteFile { path, data } => {
+                entry(&path, W)?.write(false).map_err(io)?.write_all(data.as_bytes()).map_err(io)?;
+                Ok(Value::Null)
             }
-            Ok(Value::Array(out))
-        }
-        SparkFsHostCallPlan::Stat { path: p } => {
-            let meta = tokio::fs::metadata(&p).await.map_err(|e| {
-                SparkHostDispatchError::io(format!("stat {}: {}", p.display(), e))
-            })?;
-            Ok(json!({
-                "size": meta.len(),
-                "isDirectory": meta.is_dir(),
-                "isFile": meta.is_file(),
-            }))
-        }
-        SparkFsHostCallPlan::Mkdir { path: p, recursive } => {
-            (if recursive {
-                tokio::fs::create_dir_all(&p).await
-            } else {
-                tokio::fs::create_dir(&p).await
-            })
-            .map_err(|e| SparkHostDispatchError::io(format!("mkdir {}: {}", p.display(), e)))?;
-            Ok(Value::Null)
-        }
-        SparkFsHostCallPlan::Rm {
-            path: p,
-            recursive,
-            force,
-        } => {
-            let result = match tokio::fs::metadata(&p).await {
-                Ok(m) if m.is_dir() => {
-                    if recursive {
-                        tokio::fs::remove_dir_all(&p).await
-                    } else {
-                        tokio::fs::remove_dir(&p).await
+            SparkFsHostCallPlan::AppendFile { path, data } => {
+                entry(&path, W)?.write(true).map_err(io)?.write_all(data.as_bytes()).map_err(io)?;
+                Ok(Value::Null)
+            }
+            SparkFsHostCallPlan::ReadDir { path } => {
+                Ok(Value::Array(entry(&path, R)?.list().map_err(io)?.into_iter().map(|(name, is_dir)| json!({
+                    "name": name.to_string_lossy(), "path": path.join(name.as_os_str()), "isDirectory": is_dir,
+                })).collect()))
+            }
+            SparkFsHostCallPlan::Stat { path } => {
+                let meta = entry(&path, R)?.metadata().map_err(io)?;
+                Ok(json!({"size":meta.len(),"isDirectory":meta.is_dir(),"isFile":meta.is_file()}))
+            }
+            SparkFsHostCallPlan::Access { path } => {
+                entry(&path, R)?.metadata().map_err(io)?;
+                Ok(Value::Null)
+            }
+            SparkFsHostCallPlan::Mkdir { path, recursive } => {
+                let scope = allowed_scope(&policy, &path, W)?;
+                if recursive && scope != path {
+                    let root = Directory::open(&scope).map_err(io)?;
+                    root.mkdir_all(path.strip_prefix(scope).map_err(|_| deny("Invalid scope"))?).map_err(io)?;
+                } else {
+                    let target = entry(&path, W)?;
+                    match target.mkdir() {
+                        Err(e) if recursive && e.kind() == std::io::ErrorKind::AlreadyExists && target.metadata().map_err(io)?.is_dir() => (),
+                        other => other.map_err(io)?,
                     }
                 }
-                Ok(_) => tokio::fs::remove_file(&p).await,
-                Err(e) => {
-                    if force {
-                        return Ok(Value::Null);
-                    }
-                    return Err(SparkHostDispatchError::io(format!(
-                        "rm {}: {}",
-                        p.display(),
-                        e
-                    )));
+                Ok(Value::Null)
+            }
+            SparkFsHostCallPlan::Rm { path, recursive, force } => {
+                let scope = allowed_scope(&policy, &path, W)?;
+                match Entry::authorized(&scope, &path).and_then(|e| e.remove(recursive)) {
+                    Err(e) if force && e.kind() == std::io::ErrorKind::NotFound => (),
+                    other => other.map_err(io)?,
                 }
-            };
-            result
-                .map_err(|e| SparkHostDispatchError::io(format!("rm {}: {}", p.display(), e)))?;
-            Ok(Value::Null)
+                Ok(Value::Null)
+            }
+            SparkFsHostCallPlan::CopyFile { src, dst } => {
+                let mut input = entry(&src, R)?.read().map_err(io)?;
+                let mut output = entry(&dst, W)?.write(false).map_err(io)?;
+                std::io::copy(&mut input, &mut output).map_err(io)?;
+                Ok(Value::Null)
+            }
+            SparkFsHostCallPlan::Rename { old_path, new_path } => {
+                entry(&old_path, W)?.rename(&entry(&new_path, W)?).map_err(io)?;
+                Ok(Value::Null)
+            }
         }
-        SparkFsHostCallPlan::CopyFile { src, dst } => {
-            tokio::fs::copy(&src, &dst)
-                .await
-                .map_err(|e| SparkHostDispatchError::io(format!("copyFile: {}", e)))?;
-            Ok(Value::Null)
-        }
-        SparkFsHostCallPlan::Rename {
-            old_path: oldp,
-            new_path: newp,
-        } => {
-            tokio::fs::rename(&oldp, &newp)
-                .await
-                .map_err(|e| SparkHostDispatchError::io(format!("rename: {}", e)))?;
-            Ok(Value::Null)
-        }
-        SparkFsHostCallPlan::AppendFile { path: p, data } => {
-            use tokio::io::AsyncWriteExt;
-            let mut f = tokio::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&p)
-                .await
-                .map_err(|e| SparkHostDispatchError::io(format!("appendFile open: {}", e)))?;
-            f.write_all(data.as_bytes())
-                .await
-                .map_err(|e| SparkHostDispatchError::io(format!("appendFile write: {}", e)))?;
-            Ok(Value::Null)
-        }
-        SparkFsHostCallPlan::Access { path: p } => {
-            tokio::fs::metadata(&p).await.map_err(|e| {
-                SparkHostDispatchError::io(format!("access {}: {}", p.display(), e))
-            })?;
-            Ok(Value::Null)
-        }
-    }
+    }).await.map_err(|e| SparkHostDispatchError::service(format!("Filesystem task failed: {e}")))?
 }
 
 async fn dispatch_shell(
@@ -361,17 +360,28 @@ async fn dispatch_shell(
     name: &str,
     params: &Value,
 ) -> SparkHostDispatchResult<Value> {
-    // Two input shapes are supported:
-    //   1. `{ command: "git status" }` — runs through the platform shell (sh -c / cmd /C).
-    //   2. `{ args: ["git", "rev-parse", "--is-inside-work-tree"] }` — spawns the program
-    //      directly with no shell. This is the cross-platform safe form: callers no longer
-    //      need to worry about per-shell quoting (single quotes from sh do not work under
-    //      cmd.exe on Windows, which previously broke `builtin-coding-selfie` git scans).
+    dispatch_shell_in(
+        policy,
+        app_data_dir,
+        workspace_dir,
+        name,
+        params,
+        &trusted_program_dirs(),
+    )
+    .await
+}
+
+async fn dispatch_shell_in(
+    policy: &Value,
+    app_data_dir: &Path,
+    workspace_dir: Option<&Path>,
+    name: &str,
+    params: &Value,
+    roots: &[PathBuf],
+) -> SparkHostDispatchResult<Value> {
     let plan =
         plan_shell_host_call(name, params, workspace_dir, app_data_dir).map_err(host_plan_error)?;
 
-    // Allowlist check: take the program name (basename of the first token, sans
-    // extension) and require it to be in `policy.shell.allow`.
     let allow: Vec<String> = policy
         .get("shell")
         .and_then(|v| v.get("allow"))
@@ -382,33 +392,17 @@ async fn dispatch_shell(
                 .collect()
         })
         .unwrap_or_default();
-    let base = command_basename_for_allowlist(&plan.first_token);
-    if !command_basename_allowed(&allow, &base) {
-        return Err(deny(format!("Command not in allowlist: {}", base)));
-    }
-
-    let mut cmd = if let Some(argv) = plan.argv.as_ref() {
-        let program = resolve_shell_program(&argv[0]);
-        let mut c =
-            crate::process::create_tokio_command(program.as_os_str());
-        if argv.len() > 1 {
-            c.args(&argv[1..]);
-        }
-        c
-    } else {
-        #[cfg(target_os = "windows")]
-        {
-            let mut c = crate::process::create_tokio_command("cmd");
-            c.args(["/C", &plan.command]);
-            c
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            let mut c = crate::process::create_tokio_command("sh");
-            c.args(["-c", &plan.command]);
-            c
-        }
-    };
+    let program = resolve_shell_program(&allow, &plan.first_token, roots)?;
+    let argv = plan
+        .argv
+        .as_ref()
+        .ok_or_else(|| deny("Missing program arguments"))?;
+    let mut cmd = crate::process::create_tokio_command(program.as_os_str());
+    cmd.args(&argv[1..]);
+    cmd.env(
+        "PATH",
+        std::env::join_paths(roots).map_err(|_| deny("Invalid host program directory"))?,
+    );
     cmd.current_dir(&plan.cwd);
     // Match worker_host.js: never let git prompt for credentials, force C locale so
     // stdout parsing is deterministic.
@@ -416,17 +410,19 @@ async fn dispatch_shell(
         cmd.env(key, value);
     }
 
-    let output = tokio::time::timeout(Duration::from_millis(plan.timeout_ms), cmd.output())
-        .await
-        .map_err(|_| {
-            SparkHostDispatchError::service(format!(
-                "shell.exec timed out after {}ms",
-                plan.timeout_ms
-            ))
-        })?
-        .map_err(|e| {
-            SparkHostDispatchError::service(format!("shell.exec spawn failed: {}", e))
-        })?;
+    let output =
+        crate::process::output_with_timeout(&mut cmd, Duration::from_millis(plan.timeout_ms), None)
+            .await
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::TimedOut {
+                    SparkHostDispatchError::service(format!(
+                        "shell.exec timed out after {}ms",
+                        plan.timeout_ms
+                    ))
+                } else {
+                    SparkHostDispatchError::service(format!("shell.exec spawn failed: {}", e))
+                }
+            })?;
 
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
@@ -534,8 +530,7 @@ async fn dispatch_net(
             }
         }
     }
-    let original_host = parsed.host_str().unwrap_or_default().to_string();
-    let body = params
+    let mut body = params
         .get("body")
         .and_then(|v| v.as_str())
         .map(str::to_string);
@@ -555,18 +550,7 @@ async fn dispatch_net(
                 SparkHostDispatchError::service(format!("net.fetch client: {error}"))
             })?;
         let mut request = client.request(method.clone(), current_url.clone());
-        let crossed_origin = host != original_host;
         for (name, value) in &request_headers {
-            if crossed_origin
-                && matches!(
-                    name,
-                    &reqwest::header::AUTHORIZATION
-                        | &reqwest::header::COOKIE
-                        | &reqwest::header::PROXY_AUTHORIZATION
-                )
-            {
-                continue;
-            }
             request = request.header(name, value);
         }
         if let Some(body) = body.as_ref() {
@@ -586,19 +570,18 @@ async fn dispatch_net(
                 .get(reqwest::header::LOCATION)
                 .and_then(|value| value.to_str().ok())
                 .ok_or_else(|| deny("Redirect response is missing a valid Location header"))?;
-            current_url = current_url
+            let next_url = current_url
                 .join(location)
                 .map_err(|error| deny(format!("Invalid redirect URL: {error}")))?;
-            if matches!(
+            redirect_request(
+                &current_url,
+                &next_url,
                 response.status(),
-                reqwest::StatusCode::SEE_OTHER
-                    | reqwest::StatusCode::MOVED_PERMANENTLY
-                    | reqwest::StatusCode::FOUND
-            ) && method != reqwest::Method::GET
-                && method != reqwest::Method::HEAD
-            {
-                method = reqwest::Method::GET;
-            }
+                &mut method,
+                &mut request_headers,
+                &mut body,
+            )?;
+            current_url = next_url;
             continue;
         }
 
@@ -617,9 +600,11 @@ async fn dispatch_net(
             }
         }
         let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|error| {
-            SparkHostDispatchError::service(format!("net.fetch read: {error}"))
-        })? {
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|error| SparkHostDispatchError::service(format!("net.fetch read: {error}")))?
+        {
             if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
                 return Err(deny("net.fetch response exceeds 16 MiB"));
             }
@@ -633,6 +618,37 @@ async fn dispatch_net(
     }
 
     Err(deny("net.fetch redirect handling failed"))
+}
+
+fn redirect_request(
+    from: &reqwest::Url,
+    to: &reqwest::Url,
+    status: reqwest::StatusCode,
+    method: &mut reqwest::Method,
+    headers: &mut reqwest::header::HeaderMap,
+    body: &mut Option<String>,
+) -> SparkHostDispatchResult<()> {
+    if from.scheme() == "https" && to.scheme() != "https" {
+        return Err(deny("HTTPS redirect downgrade is forbidden"));
+    }
+    // URL origins include the effective port. Once lost, credentials cannot
+    // reappear on a later hop, even when following a redirect back to A.
+    if from.origin() != to.origin() {
+        headers.clear(); // application-specific token headers are sensitive too
+        *body = None;
+    }
+    if (status == reqwest::StatusCode::SEE_OTHER && *method != reqwest::Method::HEAD)
+        || (matches!(
+            status,
+            reqwest::StatusCode::MOVED_PERMANENTLY | reqwest::StatusCode::FOUND
+        ) && *method == reqwest::Method::POST)
+    {
+        *method = reqwest::Method::GET;
+        *body = None;
+        headers.remove(reqwest::header::CONTENT_TYPE);
+        headers.remove(reqwest::header::CONTENT_ENCODING);
+    }
+    Ok(())
 }
 
 async fn validate_network_target(
@@ -720,7 +736,184 @@ fn is_private_ipv6(address: Ipv6Addr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{SparkPermissions, ShellPermissions};
+    use crate::host_routing::command_basename_for_allowlist;
+    use crate::model::{ShellPermissions, SparkPermissions};
+
+    #[tokio::test]
+    async fn confined_fs_uses_granted_handles_for_all_operands() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let policy = json!({"fs": {"read": [root], "write": [root]}});
+        let a = root.join("assets/nested");
+        dispatch_fs(&policy, "mkdir", &json!({"path":a,"recursive":true}))
+            .await
+            .unwrap();
+        dispatch_fs(
+            &policy,
+            "writeFile",
+            &json!({"path":a.join("a"),"data":"one"}),
+        )
+        .await
+        .unwrap();
+        dispatch_fs(
+            &policy,
+            "appendFile",
+            &json!({"path":a.join("a"),"data":"two"}),
+        )
+        .await
+        .unwrap();
+        dispatch_fs(
+            &policy,
+            "copyFile",
+            &json!({"src":a.join("a"),"dst":a.join("b")}),
+        )
+        .await
+        .unwrap();
+        dispatch_fs(
+            &policy,
+            "rename",
+            &json!({"oldPath":a.join("b"),"newPath":a.join("c")}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            dispatch_fs(&policy, "readFile", &json!({"path":a.join("c")}))
+                .await
+                .unwrap(),
+            "onetwo"
+        );
+        // Construct the wire spelling directly: Windows PathBuf::join on a
+        // verbatim base can normalize the invalid components in the fixture.
+        for tail in ["new/../other", "new/./child", "new//child"] {
+            let path = format!("{}/{tail}", root.display());
+            assert!(
+                dispatch_fs(&policy, "mkdir", &json!({"path":path,"recursive":true}))
+                    .await
+                    .is_err()
+            );
+        }
+        assert!(!root.join("new").exists());
+        assert!(dispatch_fs(&json!({}), "access", &json!({"path":a}))
+            .await
+            .is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn confined_fs_denies_directory_and_leaf_links_including_dangling() {
+        use std::os::unix::fs::symlink;
+        let granted = tempfile::tempdir().unwrap();
+        let private = tempfile::tempdir().unwrap();
+        let root = granted.path().canonicalize().unwrap();
+        let target = private.path().join("untouched");
+        let policy = json!({"fs": {"read":[root],"write":[root]}});
+        symlink(private.path(), root.join("link")).unwrap();
+        symlink(&target, root.join("dangling")).unwrap();
+        for rel in ["link/untouched", "dangling"] {
+            assert!(dispatch_fs(
+                &policy,
+                "appendFile",
+                &json!({"path":root.join(rel),"data":"no"})
+            )
+            .await
+            .is_err());
+        }
+        assert!(dispatch_fs(
+            &policy,
+            "mkdir",
+            &json!({"path":root.join("link/new"),"recursive":true})
+        )
+        .await
+        .is_err());
+        assert!(!target.exists());
+        assert!(!private.path().join("new").exists());
+    }
+
+    #[test]
+    fn redirect_compares_each_origin_and_never_restores_secrets() {
+        use reqwest::{header::HeaderMap, Method, StatusCode, Url};
+        let u = |s| Url::parse(s).unwrap();
+        let a = u("https://example.invalid/start");
+        let b = u("https://example.invalid:444/next");
+        let mut h = HeaderMap::new();
+        h.insert("x-api-key", "fixture".parse().unwrap());
+        let mut body = Some("fixture".to_string());
+        let mut method = Method::POST;
+        let mut hop = |from: &Url, to: &Url, status| {
+            redirect_request(from, to, status, &mut method, &mut h, &mut body)?;
+            Ok::<_, SparkHostDispatchError>((method.clone(), h.len(), body.is_some()))
+        };
+        assert_eq!(
+            hop(
+                &a,
+                &u("https://example.invalid:443/next"),
+                StatusCode::TEMPORARY_REDIRECT
+            )
+            .unwrap(),
+            (Method::POST, 1, true)
+        );
+        assert_eq!(
+            hop(&a, &b, StatusCode::TEMPORARY_REDIRECT).unwrap(),
+            (Method::POST, 0, false)
+        );
+        assert_eq!(
+            hop(&b, &a, StatusCode::SEE_OTHER).unwrap(),
+            (Method::GET, 0, false)
+        );
+        assert!(hop(&a, &u("http://example.invalid/"), StatusCode::FOUND).is_err());
+
+        for (to, status, expected) in [
+            (
+                "https://other.invalid/",
+                StatusCode::PERMANENT_REDIRECT,
+                Method::POST,
+            ),
+            (
+                "http://example.invalid/next",
+                StatusCode::FOUND,
+                Method::GET,
+            ),
+        ] {
+            let mut h = HeaderMap::new();
+            h.insert("authorization", "fixture".parse().unwrap());
+            let mut b = Some("payload".to_owned());
+            let mut m = Method::POST;
+            redirect_request(
+                &u("http://example.invalid/"),
+                &u(to),
+                status,
+                &mut m,
+                &mut h,
+                &mut b,
+            )
+            .unwrap();
+            assert_eq!(m, expected);
+            assert!(b.is_none());
+        }
+    }
+
+    #[test]
+    fn approved_program_is_resolved_by_the_host_not_the_caller() {
+        let dirs = trusted_program_dirs();
+        let allow = vec!["git".into()];
+        let installed = resolve_shell_program(&allow, "git", &dirs).unwrap();
+        assert!(installed.is_absolute());
+        let dir = tempfile::tempdir().unwrap();
+        let lookalike = dir
+            .path()
+            .join(if cfg!(windows) { "git.exe" } else { "git" });
+        std::fs::write(&lookalike, "inert fixture").unwrap();
+        assert!(resolve_shell_program(&allow, lookalike.to_str().unwrap(), &dirs).is_err());
+        assert!(resolve_shell_program(&allow, "not-approved", &dirs).is_err());
+        let plan = plan_shell_host_call(
+            "exec",
+            &json!({"command":"git status 'two words'"}),
+            None,
+            dir.path(),
+        )
+        .unwrap();
+        assert_eq!(plan.argv.unwrap(), vec!["git", "status", "two words"]);
+    }
 
     #[test]
     fn command_basename_allows_windows_git_executable_paths() {
@@ -779,6 +972,29 @@ mod tests {
         assert!(!is_private_network_address(
             "198.19.255.254".parse().unwrap()
         ));
+    }
+
+    #[tokio::test]
+    async fn host_shell_timeout_terminates_descendant_even_after_leader_exits() {
+        use crate::process::fixture;
+        let dir = fixture::directory("orphan");
+        let exe = std::env::current_exe().unwrap();
+        let basename = command_basename_for_allowlist(exe.to_str().unwrap());
+        let policy = json!({ "shell": { "allow": [basename] } });
+        let err = dispatch_shell_in(
+            &policy,
+            dir.path(),
+            None,
+            "exec",
+            &json!({
+                "args": [exe, "--exact", fixture::CASE], "timeout": 2000,
+            }),
+            &[exe.parent().unwrap().to_owned()],
+        )
+        .await
+        .unwrap_err();
+        assert!(err.message().contains("timed out"), "{err}");
+        fixture::assert_stopped(dir.path()).await;
     }
 
     #[tokio::test]

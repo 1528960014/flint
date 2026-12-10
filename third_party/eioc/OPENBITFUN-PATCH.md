@@ -19,7 +19,12 @@ The engine closes its inbound queue before notifying the manager so pending
 outbound writes cannot deadlock the close notification under backpressure.
 If the manager has already exited, the failed notification is logged at debug
 level and the server close still completes normally.
-Wire formats and the existing reconnect policy are unchanged.
+An optional `TransportStrategy::WebSocketUntil` ties the complete direct
+WebSocket driver to its caller's cancellation channel, including a stalled
+upgrade or a full manager queue. The Relay owner cancels and joins it on
+handshake timeout or teardown. The transport error also exposes the HTTP
+upgrade status so the caller can distinguish an explicit authentication
+refusal from a transient transport error. No wire format changes.
 
 The focused product regression command is:
 

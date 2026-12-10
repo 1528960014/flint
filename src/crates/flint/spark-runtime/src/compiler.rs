@@ -134,7 +134,7 @@ fn compile_internal(
         "\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
         appearance_default_style,
         spark_ui_style,
-        csp_tag,
+        if market_strict { "" } else { &csp_tag },
         scroll,
         import_map,
         spark_ui_helper,
@@ -165,7 +165,18 @@ fn compile_internal(
         inject_before_body_close(&with_head, &user_script_tag)
     };
 
-    Ok(html)
+    if market_strict {
+        // A srcdoc has no HTTP response headers. Establish its policy before
+        // any package markup, even if the source has no real <head> element.
+        let document = html.trim_start();
+        let document = document
+            .strip_prefix("<!DOCTYPE html>")
+            .or_else(|| document.strip_prefix("<!doctype html>"))
+            .unwrap_or(document);
+        Ok(format!("<!DOCTYPE html>\n{csp_tag}\n{document}"))
+    } else {
+        Ok(html)
+    }
 }
 
 pub fn compile_with_request(
@@ -323,6 +334,22 @@ mod tests {
     use super::*;
     use crate::model::{SparkPermissions, SparkSource};
     use std::path::Path;
+
+    #[test]
+    fn market_srcdoc_starts_with_host_policy_before_package_markup() {
+        let source = SparkSource {
+            html: "<!-- reviewed fixture --><html><body>example</body></html>".into(),
+            ..Default::default()
+        };
+        let permissions = SparkPermissions {
+            node: Some(Default::default()),
+            ..Default::default()
+        };
+        let request = SparkCompileRequest::from_paths("example", Path::new("data"), None, "dark");
+        let html = compile_market_with_request(&source, &permissions, &request).unwrap();
+        assert!(html.starts_with("<!DOCTYPE html>\n<meta http-equiv=\"Content-Security-Policy\""));
+        assert!(html.find("connect-src 'none'").unwrap() < html.find("<!-- reviewed fixture").unwrap());
+    }
 
     #[test]
     fn inject_into_head_preserves_existing_head_content() {

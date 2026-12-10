@@ -157,6 +157,13 @@ impl PeerCipher {
 pub struct AccountSession {
     pub token: String,
     hints: tokio::sync::broadcast::Sender<Option<StreamHint>>,
+    // Clones held by in-flight calls/subscribers share the lifetime of the
+    // credential that opened their controller sockets.
+    retired: tokio::sync::watch::Sender<bool>,
+    transport_users: Arc<tokio::sync::RwLock<()>>,
+    // Covers Socket.IO drivers even if the cold RPC building their cache
+    // entry is cancelled before the OnceCell is populated.
+    controller_drivers: Arc<tokio::sync::RwLock<()>>,
     pub user_id: String,
     pub master_key: [u8; MASTER_KEY_LEN],
     peer_keys: Arc<Mutex<HashMap<String, Arc<OnceCell<Arc<PeerCipher>>>>>>,
@@ -177,12 +184,59 @@ impl AccountSession {
         Self {
             token,
             hints: tokio::sync::broadcast::channel(64).0,
+            retired: tokio::sync::watch::channel(false).0,
+            transport_users: Default::default(),
+            controller_drivers: Default::default(),
             user_id,
             master_key: device_secret,
             peer_keys: Arc::new(Mutex::new(HashMap::new())),
             peer_generation: Arc::new(AtomicU64::new(0)),
             transports: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// Fence new RPCs, cancel in-flight initialization/requests and close
+    /// cached controller sockets, even if a caller still has a session clone.
+    pub fn fence_device_transports(&self) {
+        self.retired.send_replace(true);
+    }
+
+    pub(super) fn require_active(&self) -> Result<()> {
+        anyhow::ensure!(!*self.retired.borrow(), "Relay account session retired");
+        Ok(())
+    }
+
+    pub(super) fn when_retired(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let mut retired = self.retired.subscribe();
+        async move {
+            let _ = retired.wait_for(|value| *value).await;
+        }
+    }
+
+    /// Cancellation also covers retries and lookups from detached peer-event
+    /// readers. Revocation deliberately does not pass through this gate.
+    async fn while_active<T, E: Into<anyhow::Error>>(
+        &self,
+        work: impl std::future::Future<Output = Result<T, E>>,
+    ) -> Result<T> {
+        tokio::select! {
+            biased;
+            _ = self.when_retired() => Err(anyhow!("Relay account session retired")),
+            result = work => result.map_err(Into::into),
+        }
+    }
+
+    pub async fn retire_device_transports(&self) {
+        self.fence_device_transports();
+        let _drained = self.transport_users.write().await;
+        let transports = std::mem::take(&mut *self.transports.lock().await);
+        for cell in transports.into_values() {
+            if let Some(client) = cell.get() {
+                client.disconnect().await;
+            }
+        }
+        drop(self.controller_drivers.write().await);
+        self.clear_peer_keys().await;
     }
 
     // The receive loop shares the peer keys and hint channel. It must not
@@ -242,7 +296,9 @@ impl AccountSession {
     pub fn peer_message_guard(&self) -> impl Fn(bool) -> Result<()> + Send + Sync + 'static {
         let generation = self.peer_generation.clone();
         let expected = generation.load(Ordering::SeqCst);
+        let retired = self.retired.clone();
         move |uses_zstd| {
+            anyhow::ensure!(!*retired.borrow(), "Relay account session retired");
             // JSON needs no negotiated decoder. Presence may arrive during a
             // first key lookup, so plain requests retain their working path.
             if uses_zstd && generation.load(Ordering::SeqCst) != expected {
@@ -259,6 +315,7 @@ impl AccountSession {
     }
 
     async fn peer_cipher(&self, relay_url: &str, device_id: &str) -> Result<Arc<PeerCipher>> {
+        self.require_active()?;
         let endpoint = AccountClient::endpoint(
             relay_url,
             &format!("/api/devices/{}/key", urlencoding::encode(device_id)),
@@ -271,7 +328,7 @@ impl AccountSession {
         // Only callers for this peer share initialization. No account-wide
         // lock survives network IO. Failed/cancelled lookups can be retried;
         // invalidation removes the cell so an older lookup cannot refill it.
-        cell.get_or_try_init(|| async {
+        self.while_active(cell.get_or_try_init(|| async {
             let response = relay_http_client()
                 .get(endpoint)
                 .bearer_auth(&self.token)
@@ -285,18 +342,18 @@ impl AccountSession {
                 device_id: String,
                 public_key: String,
             }
-            let peer: PeerKey = response.json().await?;
+            let peer: PeerKey = super::relay_http::read_json(response).await?;
             if peer.device_id != device_id {
                 return Err(anyhow!("relay returned a different device identity"));
             }
             let public = super::encryption::parse_public_key(&peer.public_key)?;
             let key = device_crypto::derive_message_key(&self.master_key, &public)?;
-            Ok(Arc::new(PeerCipher {
+            Ok::<_, anyhow::Error>(Arc::new(PeerCipher {
                 key,
                 host_accepts: AtomicBool::new(false),
                 event_offers: AtomicU8::new(0),
             }))
-        })
+        }))
         .await
         .cloned()
     }
@@ -525,6 +582,27 @@ pub fn validate_relay_base_url(relay_url: &str) -> Result<reqwest::Url> {
     Ok(url)
 }
 
+/// Only a loopback development server may receive a credential over plaintext.
+pub fn validate_authenticated_relay_url(value: &str) -> Result<reqwest::Url> {
+    let url = validate_relay_base_url(value)?;
+    anyhow::ensure!(
+        !is_retired_official_relay(url.as_str()),
+        "Relay endpoint retired; sign in on the current Relay"
+    );
+    let loopback = url.host_str().is_some_and(|host| {
+        host == "localhost"
+            || host
+                .trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    });
+    anyhow::ensure!(
+        url.scheme() == "https" || loopback,
+        "Authenticated Relay requires HTTPS except on loopback"
+    );
+    Ok(url)
+}
+
 impl Default for AccountClient {
     fn default() -> Self {
         Self::new()
@@ -626,6 +704,7 @@ impl AccountClient {
         AccountSession,
         openbitfun_product_domains::account::GitHubUser,
     )> {
+        validate_authenticated_relay_url(relay_url)?;
         let mut identity =
             crate::account_identity::AccountIdentityClient::from_environment().await?;
         let profile = identity
@@ -684,7 +763,7 @@ impl AccountClient {
     }
 
     fn endpoint(relay_url: &str, path: &str) -> Result<reqwest::Url> {
-        let mut url = validate_relay_base_url(relay_url)?;
+        let mut url = validate_authenticated_relay_url(relay_url)?;
         let base_path = url.path().trim_end_matches('/').to_string();
         url.set_path(&format!("{base_path}{path}"));
         Ok(url)
@@ -693,7 +772,7 @@ impl AccountClient {
     /// Map a non-2xx relay response into a human-readable error.
     async fn into_error(resp: reqwest::Response) -> anyhow::Error {
         let status = resp.status();
-        let body = resp.bytes().await.unwrap_or_default();
+        let body = super::relay_http::read_body(resp).await.unwrap_or_default();
         Self::error_from_response_parts(status, &body)
     }
 
@@ -747,14 +826,14 @@ impl AccountClient {
         session: &AccountSession,
     ) -> Result<DelegateToken> {
         let device_secret = super::device_crypto::generate_secret();
-        let resp = send_with_retry(
+        let resp = session.while_active(send_with_retry(
             "delegate account token",
             self.http
                 .post(Self::endpoint(relay_url, "/api/auth/delegate")?)
                 .header("Authorization", Self::auth_header(session))
                 .json(&serde_json::json!({ "public_key": super::device_crypto::public_key_base64(&device_secret) })),
             RelayHttpRetry::SingleAttempt,
-        )
+        ))
         .await?;
         if !resp.status().is_success() {
             return Err(Self::into_buffered_error(resp));
@@ -769,17 +848,20 @@ impl AccountClient {
 
     /// Revoke the account token on the relay (server-side logout).
     pub async fn revoke_token(&self, relay_url: &str, session: &AccountSession) -> Result<()> {
+        self.revoke_bearer(relay_url, &session.token).await
+    }
+
+    pub(super) async fn revoke_bearer(&self, relay_url: &str, token: &str) -> Result<()> {
         let resp = send_with_retry(
             "revoke account token",
             self.http
                 .post(Self::endpoint(relay_url, "/api/auth/logout")?)
-                .header("Authorization", Self::auth_header(session)),
-            RelayHttpRetry::IdempotentWrite,
+                .bearer_auth(token),
+            RelayHttpRetry::SingleAttempt,
         )
         .await?;
         if !resp.status().is_success() {
-            // Non-fatal — best-effort revocation
-            log::warn!("revoke_token: relay returned {}", resp.status());
+            return Err(Self::into_buffered_error(resp));
         }
         Ok(())
     }
@@ -791,14 +873,15 @@ impl AccountClient {
         relay_url: &str,
         session: &AccountSession,
     ) -> Result<Vec<DeviceInfo>> {
-        let resp = send_with_retry(
-            "list devices",
-            self.http
-                .get(Self::endpoint(relay_url, "/api/devices")?)
-                .header("Authorization", Self::auth_header(session)),
-            RelayHttpRetry::SafeRead,
-        )
-        .await?;
+        let resp = session
+            .while_active(send_with_retry(
+                "list devices",
+                self.http
+                    .get(Self::endpoint(relay_url, "/api/devices")?)
+                    .header("Authorization", Self::auth_header(session)),
+                RelayHttpRetry::SafeRead,
+            ))
+            .await?;
         if !resp.status().is_success() {
             return Err(Self::into_buffered_error(resp));
         }
@@ -824,7 +907,9 @@ impl AccountClient {
             #[serde(default)]
             capabilities: Vec<String>,
         }
-        Ok(response.json::<Info>().await?.capabilities)
+        Ok(super::relay_http::read_json::<Info>(response)
+            .await?
+            .capabilities)
     }
 
     pub async fn update_device_alias(
@@ -858,15 +943,17 @@ impl AccountClient {
         device_id: &str,
         body: &serde_json::Value,
     ) -> Result<()> {
-        let response = self
-            .http
-            .patch(Self::endpoint(
-                relay_url,
-                &format!("/api/devices/{}", urlencoding::encode(device_id)),
-            )?)
-            .bearer_auth(&session.token)
-            .json(body)
-            .send()
+        let response = session
+            .while_active(
+                self.http
+                    .patch(Self::endpoint(
+                        relay_url,
+                        &format!("/api/devices/{}", urlencoding::encode(device_id)),
+                    )?)
+                    .bearer_auth(&session.token)
+                    .json(body)
+                    .send(),
+            )
             .await?;
         if matches!(response.status().as_u16(), 404 | 405) {
             return Err(anyhow!("Device update unavailable: Relay does not support PATCH or device no longer exists (HTTP {})", response.status()));
@@ -905,14 +992,16 @@ impl AccountClient {
         session: &AccountSession,
         target_device_id: &str,
     ) -> Result<()> {
-        let resp = self
-            .http
-            .delete(Self::endpoint(
-                relay_url,
-                &format!("/api/devices/{}", urlencoding::encode(target_device_id)),
-            )?)
-            .header("Authorization", Self::auth_header(session))
-            .send()
+        let resp = session
+            .while_active(
+                self.http
+                    .delete(Self::endpoint(
+                        relay_url,
+                        &format!("/api/devices/{}", urlencoding::encode(target_device_id)),
+                    )?)
+                    .header("Authorization", Self::auth_header(session))
+                    .send(),
+            )
             .await?;
         if !resp.status().is_success() {
             return Err(Self::into_error(resp).await);
@@ -951,6 +1040,26 @@ impl AccountClient {
         plaintext_command: &str,
         timeout: std::time::Duration,
     ) -> Result<String> {
+        let _using_account = session.transport_users.read().await;
+        session
+            .while_active(self.device_rpc_inner(
+                relay_url,
+                session,
+                target_device_id,
+                plaintext_command,
+                timeout,
+            ))
+            .await
+    }
+
+    async fn device_rpc_inner(
+        &self,
+        relay_url: &str,
+        session: &AccountSession,
+        target_device_id: &str,
+        plaintext_command: &str,
+        timeout: std::time::Duration,
+    ) -> Result<String> {
         let cell = {
             let mut transports = session.transports.lock().await;
             transports.entry(relay_url.to_string()).or_default().clone()
@@ -958,7 +1067,9 @@ impl AccountClient {
         let transport = cell
             .get_or_try_init(|| async {
                 let (transport, mut events) = super::relay_client::RelayClient::new_controller();
-                let transport = transport.with_account_session(session);
+                let transport = transport
+                    .with_account_session(session)
+                    .with_rpc_driver_lease(session.controller_drivers.clone().read_owned().await);
                 transport.connect(relay_url).await?;
                 tokio::try_join!(
                     biased;
@@ -1152,6 +1263,52 @@ fn project_device_list_entry(entry: DeviceListEntry) -> DeviceInfo {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn retirement_fences_cloned_controller_sessions_before_network_io() {
+        let session = AccountSession::new("device-token".into(), "user".into(), [0; 32]);
+        let outstanding = session.clone();
+        let prepared = outstanding.peer_message_guard();
+        assert!(prepared(false).is_ok());
+        session.retire_device_transports().await;
+        assert!(prepared(false).is_err());
+        let error = AccountClient::new()
+            .device_rpc("not-a-relay", &outstanding, "peer", "{}")
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("session retired"));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let relay = format!("http://{}", listener.local_addr().unwrap());
+        let http = AccountClient::new();
+        let (client, _events) = super::super::relay_client::RelayClient::new_controller();
+        let client = client.with_account_session(&outstanding);
+        client.connect(&relay).await.unwrap();
+        for error in [
+            outstanding
+                .peer_message_key(&relay, "peer")
+                .await
+                .unwrap_err(),
+            http.delegate_token(&relay, &outstanding)
+                .await
+                .err()
+                .unwrap(),
+            http.list_devices(&relay, &outstanding).await.unwrap_err(),
+            http.delete_device(&relay, &outstanding, "peer")
+                .await
+                .unwrap_err(),
+            client
+                .connect_authenticated("device-token", "fixture")
+                .await
+                .unwrap_err(),
+        ] {
+            assert!(error.to_string().contains("session retired"), "{error}");
+        }
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), listener.accept())
+                .await
+                .is_err()
+        );
+    }
+
     #[test]
     fn only_requested_routing_follows_credential_rotation() {
         let intent = RoutingIntent::new();
@@ -1179,7 +1336,7 @@ mod tests {
             assert!(persisted_relay_requires_migration(url), "{url}");
         }
         for url in [
-            "https://remote.openbitfun.com/v/1.0.2",
+            openbitfun_product_domains::account::DEFAULT_RELAY_URL,
             "http://192.168.1.2:8080",
             "http://192.168.1.2:9700/custom",
             "http://relay.example:9700",
@@ -1446,8 +1603,7 @@ mod tests {
         )
         .unwrap();
         let barrier = Arc::new(tokio::sync::Barrier::new(2));
-        let completed = Arc::new(tokio::sync::Notify::new());
-        let server_completed = completed.clone();
+        let root = tempfile::tempdir().unwrap();
         let server = tokio::spawn(async move {
             let mut handlers = tokio::task::JoinSet::new();
             // Exactly one HTTP lookup and one socket serve both RPCs. Holding
@@ -1455,7 +1611,6 @@ mod tests {
             for _ in 0..2 {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let barrier = barrier.clone();
-                let completed = server_completed.clone();
                 let public_key = public_key.clone();
                 handlers.spawn(async move {
                     let mut peek = [0; 4096];
@@ -1521,7 +1676,9 @@ mod tests {
                         socket.send(Message::Text(format!("43{}{reply}", &request[..event_start]).into()))
                             .await.unwrap();
                     }
-                    completed.notified().await;
+                    // Neither peer closes proactively: logout must actually stop
+                    // the authenticated pooled socket, not just clear a flag.
+                    assert!(matches!(socket.next().await, None | Some(Err(_)) | Some(Ok(Message::Close(_)))));
                 });
             }
             while let Some(result) = handlers.join_next().await {
@@ -1538,8 +1695,29 @@ mod tests {
                     .unwrap();
                 assert_eq!(reply, format!("reply-{index}"));
             }
-            completed.notify_one();
+            let stale = session.clone();
+            super::super::session_store::with_session_store_directory_for_test(
+                root.path().to_owned(),
+                async {
+                    use super::super::session_store::{self, LogoutOutcome};
+                    session_store::save_session("fixture", "account", &[7; 32], &url).unwrap();
+                    assert_eq!(
+                        session_store::logout_session(Some((session, url.clone())), false)
+                            .await
+                            .unwrap(),
+                        LogoutOutcome::LocalOnly
+                    );
+                    assert!(session_store::load_session().unwrap().is_none());
+                },
+            )
+            .await;
             server.await.unwrap();
+            assert!(client
+                .device_rpc(&url, &stale, "peer", "after-logout")
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("retired"));
         })
         .await
         .expect("authentication and the key lookup must progress concurrently");
@@ -1618,6 +1796,33 @@ mod tests {
             "https://relay.example.com/#fragment",
         ] {
             assert!(AccountClient::endpoint(invalid, "/api/devices").is_err());
+        }
+    }
+
+    #[test]
+    fn credential_endpoints_require_tls_except_for_loopback() {
+        for ok in [
+            "http://127.0.0.7:1234",
+            "http://[::1]/relay",
+            "http://localhost",
+            "https://relay.example/prefix?v=1",
+        ] {
+            assert!(
+                AccountClient::endpoint(ok, "/api/auth/login").is_ok(),
+                "{ok}"
+            );
+        }
+        for bad in [
+            "http://192.168.1.2",
+            "http://[fd00::1]",
+            "http://localhost.example",
+            "http://relay.example",
+            "https://remote.openbitfun.com/relay",
+        ] {
+            assert!(
+                AccountClient::endpoint(bad, "/api/auth/login").is_err(),
+                "{bad}"
+            );
         }
     }
 

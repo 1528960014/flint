@@ -2,7 +2,42 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use super::host_stream::HostStreamHub;
+use super::host_stream::{HostStreamHub, HOST_CATALOG_ID};
+use super::RemoteConnectService;
+
+fn invalidations(
+    previous: &BTreeSet<String>,
+    current: &BTreeSet<String>,
+    revision: u64,
+) -> Vec<(String, String, serde_json::Value)> {
+    affected_sessions(previous, current)
+        .into_iter()
+        .map(|id| {
+            let payload = serde_json::json!({"sessionId": id, "permissionsRevision": revision});
+            (id, "session-interaction-changed".into(), payload)
+        })
+        .collect()
+}
+
+impl RemoteConnectService {
+    /// The standalone host owns its permission mailbox, not Core's optional
+    /// agent-runtime manager. Carry only invalidations. Its catalog stream
+    /// remains readable even when transcript history is explicitly unavailable.
+    pub async fn publish_native_permission_snapshot(
+        hub: &HostStreamHub,
+        previous: &BTreeSet<String>,
+        current: &BTreeSet<String>,
+        revision: u64,
+    ) -> anyhow::Result<()> {
+        let mut events = invalidations(previous, current, revision);
+        let catalog: Vec<_> = events
+            .iter()
+            .map(|(_, event, payload)| (HOST_CATALOG_ID.to_owned(), event.clone(), payload.clone()))
+            .collect();
+        events.extend(catalog);
+        hub.append_batch(events).await
+    }
+}
 
 #[cfg(not(feature = "agent-runtime"))]
 pub(super) fn start(_hub: &Arc<HostStreamHub>) {}
@@ -32,14 +67,10 @@ pub(super) fn start(hub: &Arc<HostStreamHub>) {
                 .iter()
                 .map(|request| request.session_id.clone())
                 .collect();
-            let sessions = affected_sessions(&previous, &current);
             let Some(hub) = weak.upgrade() else {
                 break;
             };
-            let events = sessions.into_iter().map(|session_id| {
-                (session_id.clone(), "session-interaction-changed".to_string(),
-                    serde_json::json!({"sessionId": session_id, "permissionsRevision": snapshot.revision}))
-            }).collect::<Vec<_>>();
+            let events = invalidations(&previous, &current, snapshot.revision);
             if !events.is_empty() {
                 tokio::select! {
                     biased;

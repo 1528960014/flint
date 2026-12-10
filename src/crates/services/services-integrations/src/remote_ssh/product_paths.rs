@@ -46,7 +46,7 @@ mod tests {
     fn default_remote_paths_use_the_compiled_product_identity() {
         assert_eq!(
             product_data_path("/home/user", &["dispatch", "requests"]),
-            "/home/user/.openbitfun/dispatch/requests"
+            format!("/home/user/{}/dispatch/requests", hidden_data_directory())
         );
     }
 
@@ -60,6 +60,9 @@ mod tests {
 
     #[test]
     fn root_base_keeps_its_leading_separator() {
-        assert_eq!(product_data_path("/", &["bin"]), "/.openbitfun/bin");
+        assert_eq!(
+            product_data_path("/", &["bin"]),
+            format!("/{}/bin", hidden_data_directory())
+        );
     }
 }

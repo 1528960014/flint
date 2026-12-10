@@ -1666,7 +1666,11 @@ where
             remote_ssh_host,
         } => {
             let agent = resolve_remote_agent_type(agent_type.as_deref());
-            let is_claw = agent == "Claw";
+            // Legacy clients used Claw both as an engine name and as an
+            // assistant-workspace intent. The engine now normalizes to Standard;
+            // the workspace hint still belongs to the original request.
+            let is_claw = agent == "Claw"
+                || agent_type.as_deref().is_some_and(|id| id.trim().eq_ignore_ascii_case("claw"));
             let session_name = session_name.as_deref().map(str::trim).unwrap_or("");
 
             let explicit = match resolve_remote_session_workspace(
@@ -5474,7 +5478,7 @@ mod tests {
         );
         let created_requests = host.created_requests.lock().unwrap();
         assert_eq!(created_requests[0].session_name, "");
-        assert_eq!(created_requests[0].agent_type, "Cowork");
+        assert_eq!(created_requests[0].agent_type, "Standard");
         assert_eq!(
             created_requests[0].workspace_id.as_deref(),
             Some("workspace-project")
@@ -5596,6 +5600,8 @@ mod tests {
             );
         }
         let requests = host.created_requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests.iter().all(|request| request.agent_type == "Standard"));
         assert_eq!(
             requests[0].workspace_path.as_deref(),
             Some("/workspace/selected-assistant")

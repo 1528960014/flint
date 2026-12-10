@@ -33,7 +33,7 @@ use agent_client_protocol::schema::{
     SessionInfo, SessionListCapabilities, SessionModelState, SessionNotification, SessionUpdate,
     SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, SetSessionModelRequest,
     SetSessionModelResponse, StopReason, ToolCall, ToolCallContent, ToolCallStatus, ToolCallUpdate,
-    ToolCallUpdateFields, ToolKind, UsageUpdate,
+    ToolCallUpdateFields, ToolKind, Usage, UsageUpdate,
 };
 use agent_client_protocol::{
     Agent, ByteStreams, Client, ConnectTo, ConnectionTo, Error, JsonRpcRequest,
@@ -741,12 +741,13 @@ impl FreehandAcpServer {
             if let Some(cmd) = extract_effective_slash_command(&text) {
                 if cmd.eq_ignore_ascii_case("/compact") || cmd.starts_with("/compact ") {
                     let mut agent = live.agent.lock().await;
+                    let before = agent.meta.clone();
                     let msg = agent
                         .compact_now()
                         .await
                         .map_err(|e| Error::internal_error().data(e.to_string()))?;
                     let _ = send_text_chunk(&live.connection, &sid, &msg);
-                    return Ok(PromptResponse::new(StopReason::EndTurn));
+                    return Ok(metered_response(StopReason::EndTurn, &before, &agent.meta, &agent.cfg.model));
                 }
                 if cmd.eq_ignore_ascii_case("/status") {
                     let agent = live.agent.lock().await;
@@ -790,7 +791,7 @@ impl FreehandAcpServer {
         let mcp_note = live.mcp_note.lock().await.clone();
 
         live.active_turn.store(true, Ordering::SeqCst);
-        let outcome = {
+        let (outcome, before, after, model) = {
             let mut agent = live.agent.lock().await;
             if let Some(resolved) = self.catalog.resolve_model(&model_id).await {
                 if resolved.api_key.is_some() {
@@ -800,22 +801,24 @@ impl FreehandAcpServer {
                 agent.cfg.proxy_username = resolved.proxy_username;
                 agent.cfg.proxy_password = resolved.proxy_password;
             }
-            agent.submit(&text, images, mcp_note.as_deref()).await
+            let before = agent.meta.clone();
+            let result = agent.submit(&text, images, mcp_note.as_deref()).await;
+            (result, before, agent.meta.clone(), agent.cfg.model.clone())
         };
         live.active_turn.store(false, Ordering::SeqCst);
 
         match outcome {
             Ok(TurnOutcome::Replied(_) | TurnOutcome::Done(_)) => {
-                Ok(PromptResponse::new(StopReason::EndTurn))
+                Ok(metered_response(StopReason::EndTurn, &before, &after, &model))
             }
-            Ok(TurnOutcome::Cancelled) => Ok(PromptResponse::new(StopReason::Cancelled)),
+            Ok(TurnOutcome::Cancelled) => Ok(metered_response(StopReason::Cancelled, &before, &after, &model)),
             Ok(TurnOutcome::StoppedMaxTurns(msg)) => {
                 let _ = send_text_chunk(&live.connection, &sid, &format!("\n\n[{msg}]"));
-                Ok(PromptResponse::new(StopReason::MaxTurnRequests))
+                Ok(metered_response(StopReason::MaxTurnRequests, &before, &after, &model))
             }
             Ok(TurnOutcome::StoppedRefusal(msg)) => {
                 let _ = send_text_chunk(&live.connection, &sid, &format!("\n\n[Refusal] {msg}"));
-                Ok(PromptResponse::new(StopReason::Refusal))
+                Ok(metered_response(StopReason::Refusal, &before, &after, &model))
             }
             Ok(
                 TurnOutcome::StoppedMaxCost(msg)
@@ -1094,6 +1097,38 @@ fn apply_resolved_model(cfg: &mut FreehandConfig, resolved: &ResolvedModelConfig
     }
 }
 
+/// The serialized agent lock brackets the exact operation, including compaction.
+fn metered_response(
+    stop: StopReason,
+    before: &crate::config::SessionMeta,
+    after: &crate::config::SessionMeta,
+    model: &str,
+) -> PromptResponse {
+    let response = PromptResponse::new(stop);
+    let (Some(input), Some(output), Some(read), Some(write)) = (
+        after.input_tokens.checked_sub(before.input_tokens),
+        after.output_tokens.checked_sub(before.output_tokens),
+        after.cached_tokens.checked_sub(before.cached_tokens),
+        after
+            .cache_write_tokens
+            .checked_sub(before.cache_write_tokens),
+    ) else {
+        return response;
+    };
+    if input == 0 && output == 0 {
+        return response;
+    }
+    let mut usage = Usage::new(input.saturating_add(output), input, output);
+    usage.cached_read_tokens = (read > 0).then_some(read);
+    usage.cached_write_tokens = (write > 0).then_some(write);
+    let mut meta = serde_json::Map::new();
+    meta.insert(
+        "flint.dev/usageModel".into(),
+        serde_json::Value::String(model.into()),
+    );
+    response.usage(usage).meta(meta)
+}
+
 fn build_model_state(
     current_model_id: &str,
     entries: &[ModelCatalogEntry],
@@ -1347,6 +1382,36 @@ fn publish_available_commands(connection: &ConnectionTo<Client>, session_id: &st
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn token_usage_freehand_reports_only_the_locked_turn_delta() {
+        use crate::config::SessionMeta;
+        let before = SessionMeta {
+            input_tokens: 5000,
+            output_tokens: 200,
+            cached_tokens: 3000,
+            ..Default::default()
+        };
+        let after = SessionMeta {
+            input_tokens: 5100,
+            output_tokens: 207,
+            cached_tokens: 3030,
+            ..before.clone()
+        };
+        let receipt = metered_response(StopReason::EndTurn, &before, &after, "m");
+        let usage = receipt.usage.unwrap();
+        assert_eq!(
+            (
+                usage.input_tokens,
+                usage.output_tokens,
+                usage.cached_read_tokens
+            ),
+            (100, 7, Some(30))
+        );
+        assert!(metered_response(StopReason::EndTurn, &after, &after, "m")
+            .usage
+            .is_none());
+    }
+
     use super::*;
 
     #[test]

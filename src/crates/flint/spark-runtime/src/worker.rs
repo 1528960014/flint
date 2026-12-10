@@ -1,5 +1,6 @@
 //! JS Worker — single child process (Bun/Node) with stdin/stderr JSON-RPC.
 
+use crate::process::ProcessTree;
 use crate::runtime::DetectedRuntime;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -7,10 +8,10 @@ use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin};
+use tokio::process::ChildStdin;
 use tokio::sync::{oneshot, Mutex};
 
 type JsWorkerResponse = Result<Value, String>;
@@ -31,12 +32,70 @@ pub trait SparkWorkerEventSink: Send + Sync {
 
 pub type SharedSparkWorkerEventSink = Arc<dyn SparkWorkerEventSink>;
 
-/// Single JS Worker process: stdin for requests, stderr for RPC responses, stdout for user logs.
+struct WorkerState {
+    child: Option<ProcessTree>,
+    pending: PendingResponseMap,
+}
+
+impl WorkerState {
+    fn retire(&mut self) -> Option<ProcessTree> {
+        self.pending.clear(); // wake every outstanding RPC
+        self.child.take()
+    }
+}
+
+// Separate from the pool's RPC mutex: stop/eviction must not wait behind a
+// worker that is blocked writing stdin or never returns a response.
+#[derive(Clone)]
+pub(crate) struct WorkerProcess {
+    state: Arc<StdMutex<WorkerState>>,
+    reader: tokio::task::AbortHandle,
+}
+
+impl WorkerProcess {
+    pub(crate) fn is_running(&self) -> bool {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).child.is_some()
+    }
+
+    fn take_child(&self) -> Option<ProcessTree> {
+        self.reader.abort();
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).retire()
+    }
+
+    pub(crate) fn stop_now(&self) {
+        drop(self.take_child());
+    }
+
+    pub(crate) async fn stop(&self) {
+        if let Some(child) = self.take_child() {
+            if let Err(err) = child.terminate().await {
+                log::warn!("Could not terminate Spark worker: {err}");
+            }
+        }
+    }
+}
+
+struct InterruptedCall<'a>(Option<&'a WorkerProcess>);
+
+impl Drop for InterruptedCall<'_> {
+    fn drop(&mut self) {
+        if let Some(process) = self.0 {
+            process.stop_now();
+        }
+    }
+}
+
+/// Single JS Worker process: stdin for requests, stderr for RPC responses.
 pub struct JsWorker {
-    _child: Child,
+    pub(crate) process: WorkerProcess,
     stdin: Arc<Mutex<Option<ChildStdin>>>,
-    pending: Arc<Mutex<PendingResponseMap>>,
     last_activity: Arc<AtomicI64>,
+}
+
+impl Drop for JsWorker {
+    fn drop(&mut self) {
+        self.process.stop_now();
+    }
 }
 
 impl JsWorker {
@@ -50,27 +109,26 @@ impl JsWorker {
         app_id: String,
         event_sink: Option<SharedSparkWorkerEventSink>,
     ) -> Result<Self, String> {
-        let exe = runtime.path.to_string_lossy();
-        let host = worker_host_path.to_string_lossy();
-        let mut child = crate::process::create_tokio_command(&*exe)
-            .arg(&*host)
+        let mut cmd = crate::process::create_tokio_command(&runtime.path);
+        cmd.arg(worker_host_path)
             .arg(policy_json)
             .current_dir(app_dir)
             .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped());
+        let mut child = ProcessTree::spawn(&mut cmd)
             .map_err(|e| format!("Failed to spawn JS Worker: {}", e))?;
 
-        let stdin_handle = child.stdin.take().ok_or("No stdin")?;
+        let stdin_handle = child.child_mut().stdin.take().ok_or("No stdin")?;
         let stdin = Arc::new(Mutex::new(Some(stdin_handle)));
         let storage_stdin = Arc::clone(&stdin);
-        let storage_path = app_dir.join("storage.json");
-        let stderr = child.stderr.take().ok_or("No stderr")?;
-        let _stdout = child.stdout.take();
+        let storage_path = app_dir.join(crate::storage_layout::STORAGE_JSON);
+        let stderr = child.child_mut().stderr.take().ok_or("No stderr")?;
 
-        let pending = Arc::new(Mutex::new(PendingResponseMap::new()));
+        let state = Arc::new(StdMutex::new(WorkerState {
+            child: Some(child),
+            pending: PendingResponseMap::new(),
+        }));
         let last_activity = Arc::new(AtomicI64::new(
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -78,9 +136,9 @@ impl JsWorker {
                 .as_millis() as i64,
         ));
 
-        let pending_clone = pending.clone();
+        let reader_state = Arc::clone(&state);
         let last_activity_clone = last_activity.clone();
-        tokio::spawn(async move {
+        let reader = tokio::spawn(async move {
             let reader = BufReader::new(stderr);
             let mut lines = reader.lines();
             while let Ok(Some(line)) = lines.next_line().await {
@@ -152,8 +210,8 @@ impl JsWorker {
                             .cloned()
                             .ok_or_else(|| "Missing result".to_string())
                     };
-                    let mut guard = pending_clone.lock().await;
-                    if let Some(tx) = guard.remove(&id) {
+                    let mut guard = reader_state.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(tx) = guard.pending.remove(&id) {
                         let _ = tx.send(result);
                     }
                     continue;
@@ -173,12 +231,15 @@ impl JsWorker {
                     .await;
                 }
             }
+            // A closed protocol stream can no longer service calls. Do not
+            // keep dead workers cached until the idle sweep (or RPC timeout).
+            let child = reader_state.lock().unwrap_or_else(|e| e.into_inner()).retire();
+            drop(child);
         });
 
         Ok(Self {
-            _child: child,
+            process: WorkerProcess { state, reader: reader.abort_handle() },
             stdin,
-            pending,
             last_activity,
         })
     }
@@ -201,9 +262,15 @@ impl JsWorker {
 
         let (tx, rx) = oneshot::channel();
         {
-            let mut guard = self.pending.lock().await;
-            guard.insert(id.clone(), tx);
+            let mut state = self.process.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.child.is_none() {
+                return Err("Worker stopped".to_string());
+            }
+            state.pending.insert(id, tx);
         }
+        // There is no per-request cancel protocol. Once admitted, a dropped
+        // call cannot safely return this worker to the pool.
+        let mut interrupted = InterruptedCall(Some(&self.process));
         self.last_activity.store(
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -212,29 +279,25 @@ impl JsWorker {
             Ordering::SeqCst,
         );
 
-        let mut stdin_guard = self.stdin.lock().await;
-        let stdin = stdin_guard.as_mut().ok_or("Worker stdin closed")?;
-        use tokio::io::AsyncWriteExt;
-        stdin
-            .write_all(line.as_bytes())
-            .await
-            .map_err(|e| e.to_string())?;
-        stdin.flush().await.map_err(|e| e.to_string())?;
-        drop(stdin_guard);
-
-        let timeout = Duration::from_millis(timeout_ms);
-        match tokio::time::timeout(timeout, rx).await {
-            Ok(Ok(Ok(v))) => Ok(v),
-            Ok(Ok(Err(e))) => Err(e),
-            Ok(Err(_)) => {
-                let _ = self.pending.lock().await.remove(&id);
-                Err("Worker dropped response".to_string())
+        let rpc = async {
+            {
+                let mut guard = self.stdin.lock().await;
+                let stdin = guard.as_mut().ok_or("Worker stdin closed")?;
+                stdin.write_all(line.as_bytes()).await.map_err(|e| e.to_string())?;
+                stdin.flush().await.map_err(|e| e.to_string())?;
             }
-            Err(_) => {
-                let _ = self.pending.lock().await.remove(&id);
-                Err(format!("Worker call timeout ({}ms)", timeout_ms))
+            rx.await.map_err(|_| "Worker dropped response".to_string())
+        };
+        let err = match tokio::time::timeout(Duration::from_millis(timeout_ms), rpc).await {
+            Ok(Ok(reply)) => {
+                interrupted.0 = None; // an application-level RPC error is a valid reply too
+                return reply;
             }
-        }
+            Ok(Err(err)) => err,
+            Err(_) => format!("Worker call timeout ({}ms)", timeout_ms),
+        };
+        self.process.stop().await;
+        Err(err)
     }
 
     /// Last activity timestamp (millis since epoch).
@@ -242,9 +305,8 @@ impl JsWorker {
         self.last_activity.load(Ordering::SeqCst)
     }
 
-    /// Kill the worker process.
+    /// Kill the managed worker tree and reap its leader.
     pub async fn kill(&mut self) {
-        let _ = self._child.start_kill();
-        let _ = tokio::time::timeout(Duration::from_secs(2), self._child.wait()).await;
+        self.process.stop().await;
     }
 }

@@ -12,10 +12,11 @@
 //! with a same-directory temporary file and a replacing rename, retried for the
 //! Windows sharing-violation cases the repository's atomic writers also handle.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -61,6 +62,9 @@ struct FactMeta {
     updated_at: String,
     #[serde(default)]
     superseded_by: Option<String>,
+    /// Forward half of an explicit replacement; older readers ignore this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    supersedes: Option<String>,
     #[serde(default)]
     superseded_at: Option<String>,
 }
@@ -77,6 +81,7 @@ impl FactMeta {
             created_at: entry.created_at.clone(),
             updated_at: entry.updated_at.clone(),
             superseded_by: entry.superseded_by.clone(),
+            supersedes: None,
             superseded_at: entry.superseded_at.clone(),
         }
     }
@@ -145,6 +150,256 @@ impl MemoryScan {
     }
 }
 
+/// Immutable parsed bodies, shared by startup summary, FTS and durable indexing.
+/// Each concrete scope is cached independently (two sessions share their global root).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SourceFile {
+    pub version: String,
+    pub entries: Vec<LocatedEntry>,
+    pub(crate) replacements: Vec<(String, String, String)>,
+}
+
+#[derive(Debug)]
+pub(crate) struct ScopeFiles {
+    pub scope: MemoryScope,
+    pub key: String,
+    pub files: BTreeMap<String, Arc<SourceFile>>,
+}
+
+#[derive(Clone)]
+pub(crate) struct MarkdownSnapshot(pub Vec<Arc<ScopeFiles>>);
+
+impl MarkdownSnapshot {
+    pub(crate) fn entries(&self) -> impl Iterator<Item = &LocatedEntry> {
+        self.0
+            .iter()
+            .flat_map(|root| root.files.values())
+            .flat_map(|file| &file.entries)
+    }
+
+    pub(crate) fn scope_keys(&self) -> Vec<(MemoryScope, String)> {
+        self.0
+            .iter()
+            .map(|root| (root.scope, root.key.clone()))
+            .collect()
+    }
+
+    pub(crate) fn same_version(&self, other: &Self) -> bool {
+        self.0.len() == other.0.len() && self.0.iter().zip(&other.0).all(|(a, b)| Arc::ptr_eq(a, b))
+    }
+
+    fn to_scan(&self, roots: &MemoryRoots) -> MemoryScan {
+        MemoryScan {
+            // Public locations retain the spelling of the calling view (not,
+            // for example, Windows' extended-length canonicalization prefix).
+            entries: self
+                .entries()
+                .cloned()
+                .map(|mut row| {
+                    if let Some(root) = roots.root_for(row.entry.scope) {
+                        if let Some(name) = row.file.file_name() {
+                            row.file = if row.topic.is_some() {
+                                root.join(MEMORY_TOPICS_DIR_NAME).join(name)
+                            } else {
+                                root.join(name)
+                            };
+                        }
+                    }
+                    row
+                })
+                .collect(),
+            scope_keys: self.scope_keys(),
+        }
+    }
+}
+
+struct CachedScope {
+    raw: BTreeMap<String, Arc<SourceFile>>,
+    view: Arc<ScopeFiles>,
+}
+type ScopeCache = Arc<Mutex<Option<CachedScope>>>;
+static SCANS: LazyLock<Mutex<VecDeque<((MemoryScope, String), ScopeCache)>>> =
+    LazyLock::new(Mutex::default);
+
+fn scope_cache(scope: MemoryScope, key: &str) -> ScopeCache {
+    let mut cache = SCANS.lock().unwrap_or_else(|e| e.into_inner());
+    let slot = cache
+        .iter()
+        .position(|((s, k), _)| *s == scope && k == key)
+        .and_then(|i| cache.remove(i))
+        .unwrap_or_else(|| ((scope, key.to_owned()), Arc::default()));
+    let state = slot.1.clone();
+    cache.push_back(slot);
+    if cache.len() > 64 {
+        cache.pop_front();
+    }
+    state
+}
+
+// A replacement can have the same size and mtime. Include file identity/change
+// time where available, without opening the Markdown body to check a cache hit.
+fn file_version(path: &Path) -> MemoryResult<Option<String>> {
+    let meta = match fs::metadata(path) {
+        Ok(m) if m.is_file() => m,
+        Ok(_) => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(MemoryError::io("stat memory file", path, e)),
+    };
+    let mtime = meta
+        .modified()
+        .map_err(|e| MemoryError::io("stat memory mtime", path, e))?;
+    let ns = match mtime.duration_since(UNIX_EPOCH) {
+        Ok(d) => d.as_nanos() as i128,
+        Err(e) => -(e.duration().as_nanos() as i128),
+    };
+    let version = format!("{}:{ns}", meta.len());
+    #[cfg(unix)]
+    let version = {
+        use std::os::unix::fs::MetadataExt;
+        format!(
+            "{version}:{}:{}:{}:{}",
+            meta.dev(),
+            meta.ino(),
+            meta.ctime(),
+            meta.ctime_nsec()
+        )
+    };
+    #[cfg(windows)]
+    let version = {
+        use std::os::windows::fs::MetadataExt;
+        format!("{version}:{}", meta.creation_time())
+    };
+    Ok(Some(version))
+}
+
+fn snapshot_root(scope: MemoryScope, root: &Path) -> MemoryResult<Arc<ScopeFiles>> {
+    // A cached writable location must not depend on an alias which could later
+    // be repointed at a different workspace.
+    let canonical = fs::canonicalize(root).unwrap_or_else(|_| root.to_owned());
+    let root = canonical.as_path();
+    let key = scope_key(root);
+    let cache = scope_cache(scope, &key);
+    let mut previous = cache.lock().unwrap_or_else(|e| e.into_inner());
+    let topics = root.join(MEMORY_TOPICS_DIR_NAME);
+    let mut paths = vec![root.join(MEMORY_INDEX_FILE_NAME)];
+    match fs::read_dir(&topics) {
+        Ok(dir) => {
+            for item in dir {
+                let path = item
+                    .map_err(|e| MemoryError::io("read topic directory", &topics, e))?
+                    .path();
+                if path.extension().is_some_and(|ext| ext == "md") {
+                    paths.push(path);
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(MemoryError::io("read topic directory", &topics, e)),
+    }
+    let mut files = BTreeMap::new();
+    let mut dirty = false;
+    for path in paths {
+        let Some(version) = file_version(&path)? else {
+            continue;
+        };
+        let relative = relative_path(root, &path);
+        let cached = previous.as_ref().and_then(|s| s.raw.get(&relative));
+        let file = if let Some(file) = cached.filter(|f| f.version == version) {
+            file.clone()
+        } else {
+            dirty = true;
+            let Some(parsed) = parse_file(&path, scope, root)? else {
+                continue;
+            };
+            // Do not publish bodies under a stamp from before an atomic replacement.
+            if file_version(&path)?.as_ref() != Some(&version) {
+                return Err(MemoryError::Unavailable(
+                    "memory file changed during scan; retry".into(),
+                ));
+            }
+            let topic = (path.parent() == Some(topics.as_path())).then(|| {
+                path.file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned()
+            });
+            let entries = parsed
+                .entries
+                .into_iter()
+                .map(|(_, entry)| LocatedEntry {
+                    imported_from: entry.source.clone().filter(|s| is_imported_source(s)),
+                    entry,
+                    file: path.clone(),
+                    relative_path: relative.clone(),
+                    topic: topic.clone(),
+                    scope_key: key.clone(),
+                })
+                .collect();
+            Arc::new(SourceFile {
+                version,
+                entries,
+                replacements: parsed.replacements,
+            })
+        };
+        if files.insert(relative, file).is_some() {
+            return Err(MemoryError::Unavailable(
+                "ambiguous memory topic filenames".into(),
+            ));
+        }
+    }
+    if let Some(s) = previous
+        .as_ref()
+        .filter(|s| !dirty && s.raw.len() == files.len())
+    {
+        return Ok(s.view.clone());
+    }
+    // Usually the old line has its back link. If a crash separates the two
+    // atomic file writes, the new line alone is proof that the old rule retired.
+    // Derive from *raw* files so deleting/rolling back a partial write is reversible.
+    let mut effective = files.clone();
+    let links: BTreeMap<_, _> = files
+        .values()
+        .flat_map(|f| &f.replacements)
+        .map(|(old, new, at)| (old.as_str(), (new, at)))
+        .collect();
+    if !links.is_empty() {
+        for file in effective.values_mut() {
+            if !file
+                .entries
+                .iter()
+                .any(|r| !r.entry.is_superseded() && links.contains_key(r.entry.id.as_str()))
+            {
+                continue;
+            }
+            let file = Arc::make_mut(file);
+            for row in &mut file.entries {
+                if !row.entry.is_superseded() {
+                    if let Some((new, at)) = links.get(row.entry.id.as_str()) {
+                        row.entry.superseded_by = Some((*new).clone());
+                        row.entry.superseded_at = Some((*at).clone());
+                        file.version
+                            .push_str(&crate::text::sha256_hex(&serde_json::to_vec(&(
+                                &row.entry.id,
+                                new,
+                                at,
+                            ))?));
+                    }
+                }
+            }
+        }
+    }
+    let snapshot = Arc::new(ScopeFiles {
+        scope,
+        key,
+        files: effective,
+    });
+    *previous = Some(CachedScope {
+        raw: files,
+        view: snapshot.clone(),
+    });
+    Ok(snapshot)
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ImportOutcome {
     pub imported: usize,
@@ -162,16 +417,85 @@ struct ImportLedger {
 struct ParsedFile {
     lines: Vec<String>,
     entries: Vec<(usize, MemoryEntry)>,
+    replacements: Vec<(String, String, String)>,
 }
 
 #[derive(Debug, Clone)]
 pub struct MarkdownStore {
     roots: MemoryRoots,
+    // A transaction view keeps the OS lock alive across nested store calls
+    // (and across snapshot commands during consolidation/rollback).
+    write_lock: Option<(MemoryScope, std::sync::Arc<fs::File>)>,
 }
 
 impl MarkdownStore {
     pub fn new(roots: MemoryRoots) -> Self {
-        Self { roots }
+        Self {
+            roots,
+            write_lock: None,
+        }
+    }
+
+    pub(crate) fn lock_scope(&self, scope: MemoryScope) -> MemoryResult<Self> {
+        if let Some((held, _)) = &self.write_lock {
+            if *held == scope {
+                return Ok(self.clone());
+            }
+            return Err(MemoryError::Other(
+                "nested memory write across scopes".into(),
+            ));
+        }
+        let root = self.roots.root_for(scope).ok_or_else(|| {
+            MemoryError::Unavailable(format!("{} scope is not configured", scope.as_str()))
+        })?;
+        // Lock a stable sibling, never the Markdown inode being replaced. Do
+        // not unlink it on unlock: a waiting process may already have it open.
+        let dir = root.join(crate::types::MEMORY_HIDDEN_DIR_NAME);
+        create_dir(&dir)?;
+        let path = dir.join("markdown.lock");
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(|e| MemoryError::io("open write lock", &path, e))?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            match fs2::FileExt::try_lock_exclusive(&file) {
+                Ok(()) => break,
+                Err(e) if e.raw_os_error() == fs2::lock_contended_error().raw_os_error() => {
+                    if std::time::Instant::now() >= deadline {
+                        return Err(MemoryError::io(
+                            "acquire write lock",
+                            &path,
+                            std::io::Error::new(
+                                std::io::ErrorKind::TimedOut,
+                                "another memory writer is still active; retry the operation",
+                            ),
+                        ));
+                    }
+                    thread::sleep(Duration::from_millis(20));
+                }
+                Err(e) => return Err(MemoryError::io("acquire write lock", &path, e)),
+            }
+        }
+        Ok(Self {
+            roots: self.roots.clone(),
+            write_lock: Some((scope, std::sync::Arc::new(file))),
+        })
+    }
+
+    fn find_for_write(&self, id: &str) -> MemoryResult<Option<(Self, LocatedEntry)>> {
+        let Some(initial) = self.find(id)? else {
+            return Ok(None);
+        };
+        let scope = initial.entry.scope;
+        let locked = self.lock_scope(scope)?;
+        // Only the scope from the initial lookup is authoritative. Read the
+        // actual fact again *after* acquiring its scope's lock.
+        let entry = locked.scan(&[scope])?.find(id).cloned();
+        Ok(entry.map(|entry| (locked, entry)))
     }
 
     pub fn roots(&self) -> &MemoryRoots {
@@ -213,75 +537,17 @@ impl MarkdownStore {
         Ok(())
     }
 
-    pub fn scan(&self, scopes: &[MemoryScope]) -> MemoryResult<MemoryScan> {
-        let mut entries = Vec::new();
-        let mut scope_keys = Vec::new();
-        for scope in scopes {
-            let Some(root) = self.roots.root_for(*scope) else {
-                continue;
-            };
-            let root_key = scope_key(root);
-            scope_keys.push((*scope, root_key.clone()));
-            if !root.exists() {
-                continue;
-            }
-            let mut files = Vec::new();
-            let index_file = root.join(MEMORY_INDEX_FILE_NAME);
-            if index_file.is_file() {
-                files.push((index_file, None));
-            }
-            let topics_dir = root.join(MEMORY_TOPICS_DIR_NAME);
-            if topics_dir.is_dir() {
-                let mut topic_files = Vec::new();
-                match fs::read_dir(&topics_dir) {
-                    Ok(read_dir) => {
-                        for entry in read_dir.flatten() {
-                            let path = entry.path();
-                            if path.extension().and_then(|value| value.to_str()) == Some("md") {
-                                topic_files.push(path);
-                            }
-                        }
-                    }
-                    Err(error) => {
-                        return Err(MemoryError::io("read topic directory", &topics_dir, error));
-                    }
-                }
-                topic_files.sort();
-                for path in topic_files {
-                    let topic = path
-                        .file_stem()
-                        .and_then(|value| value.to_str())
-                        .map(|value| value.to_string());
-                    files.push((path, topic));
-                }
-            }
+    pub(crate) fn snapshot(&self, scopes: &[MemoryScope]) -> MemoryResult<MarkdownSnapshot> {
+        scopes
+            .iter()
+            .filter_map(|scope| self.roots.root_for(*scope).map(|root| (*scope, root)))
+            .map(|(scope, root)| snapshot_root(scope, root))
+            .collect::<MemoryResult<_>>()
+            .map(MarkdownSnapshot)
+    }
 
-            for (file, topic) in files {
-                let Some(parsed) = parse_file(&file, *scope, root)? else {
-                    continue;
-                };
-                let relative_path = relative_path(root, &file);
-                for (_, entry) in parsed.entries {
-                    let imported_from = entry
-                        .source
-                        .as_deref()
-                        .filter(|source| is_imported_source(source))
-                        .map(|source| source.to_string());
-                    entries.push(LocatedEntry {
-                        imported_from,
-                        entry,
-                        file: file.clone(),
-                        relative_path: relative_path.clone(),
-                        topic: topic.clone(),
-                        scope_key: root_key.clone(),
-                    });
-                }
-            }
-        }
-        Ok(MemoryScan {
-            entries,
-            scope_keys,
-        })
+    pub fn scan(&self, scopes: &[MemoryScope]) -> MemoryResult<MemoryScan> {
+        Ok(self.snapshot(scopes)?.to_scan(&self.roots))
     }
 
     pub fn scan_all(&self) -> MemoryResult<MemoryScan> {
@@ -301,10 +567,11 @@ impl MarkdownStore {
             }
         }
         let scope = request.scope.unwrap_or(MemoryScope::Global);
+        let locked = self.lock_scope(scope)?;
         let entry = build_entry(scope, request)?;
-        self.ensure_layout(scope)?;
-        let (file, topic) = self.target_file(scope, request.topic.as_deref())?;
-        self.append_entry(&file, scope, topic.as_deref(), &entry)?;
+        locked.ensure_layout(scope)?;
+        let (file, topic) = self.target_file(scope, topic_for_entry(request, &entry).as_deref())?;
+        locked.append_entry(&file, scope, topic.as_deref(), &entry)?;
         debug!(
             "memory: remembered entry id={} scope={} file={}",
             entry.id,
@@ -315,14 +582,14 @@ impl MarkdownStore {
     }
 
     /// Write the new fact first and then mark the old one superseded. A crash
-    /// between the two writes leaves both entries visible, which is recoverable;
-    /// the reverse order could lose the replacement fact.
+    /// between writes cannot resurrect the old rule: the replacement carries
+    /// its predecessor id. Keep the back link for older readers and history.
     pub fn supersede(
         &self,
         old_id: &str,
         request: &MemoryRememberRequest,
     ) -> MemoryResult<MemoryEntry> {
-        let Some(old) = self.find(old_id)? else {
+        let Some((locked, old)) = self.find_for_write(old_id)? else {
             return Err(MemoryError::NotFound(old_id.to_string()));
         };
         if old.entry.is_superseded() {
@@ -344,16 +611,24 @@ impl MarkdownStore {
 
         // The old root exists, but a user may have removed its topics directory.
         // Recreate the layout before targeting a topic file.
-        self.ensure_layout(old.entry.scope)?;
-        let (new_file, new_topic) =
-            self.target_file(old.entry.scope, replacement_request.topic.as_deref())?;
-        self.append_entry(&new_file, old.entry.scope, new_topic.as_deref(), &new_entry)?;
+        locked.ensure_layout(old.entry.scope)?;
+        let (new_file, new_topic) = self.target_file(
+            old.entry.scope,
+            topic_for_entry(&replacement_request, &new_entry).as_deref(),
+        )?;
+        locked.append_entries(
+            &new_file,
+            old.entry.scope,
+            new_topic.as_deref(),
+            std::slice::from_ref(&new_entry),
+            Some(old_id),
+        )?;
 
         let mut superseded = old.entry.clone();
         superseded.superseded_by = Some(new_entry.id.clone());
         superseded.superseded_at = Some(now_rfc3339());
         superseded.updated_at = now_rfc3339();
-        self.rewrite_entry(&old.file, &superseded)?;
+        locked.rewrite_entry(&old.file, &superseded)?;
         debug!(
             "memory: superseded id={} with id={}",
             old.entry.id, new_entry.id
@@ -368,7 +643,7 @@ impl MarkdownStore {
                 .map(|located| located.entry)
                 .ok_or_else(|| MemoryError::NotFound(id.to_string()));
         }
-        let Some(located) = self.find(id)? else {
+        let Some((locked, located)) = self.find_for_write(id)? else {
             return Err(MemoryError::NotFound(id.to_string()));
         };
         if located.entry.is_superseded() {
@@ -410,7 +685,7 @@ impl MarkdownStore {
             updated.pinned = pinned;
         }
         updated.updated_at = now_rfc3339();
-        self.rewrite_entry(&located.file, &updated)?;
+        locked.rewrite_entry(&located.file, &updated)?;
         Ok(updated)
     }
 
@@ -418,7 +693,7 @@ impl MarkdownStore {
     /// consolidation when two entries describe the same thing and the keeper is
     /// already on disk.
     pub fn mark_superseded(&self, id: &str, superseded_by: &str) -> MemoryResult<MemoryEntry> {
-        let Some(located) = self.find(id)? else {
+        let Some((locked, located)) = self.find_for_write(id)? else {
             return Err(MemoryError::NotFound(id.to_string()));
         };
         if located.entry.is_superseded() {
@@ -431,21 +706,21 @@ impl MarkdownStore {
         updated.superseded_by = Some(superseded_by.to_string());
         updated.superseded_at = Some(now_rfc3339());
         updated.updated_at = now_rfc3339();
-        self.rewrite_entry(&located.file, &updated)?;
+        locked.rewrite_entry(&located.file, &updated)?;
         Ok(updated)
     }
 
     /// Forget an entry by removing its fact line. Returns `false` when the id is
     /// already absent so callers stay idempotent.
     pub fn forget(&self, id: &str) -> MemoryResult<bool> {
-        let Some(located) = self.find(id)? else {
+        let Some((locked, located)) = self.find_for_write(id)? else {
             return Ok(false);
         };
         if matches!(
             located.imported_from.as_deref(),
             Some(IMPORTED_SOURCE_AGENTS) | Some(IMPORTED_SOURCE_SOUL)
         ) {
-            self.record_forgotten_import(located.entry.scope, &located.entry.id)?;
+            locked.record_forgotten_import(located.entry.scope, &located.entry.id)?;
         }
         let Some(root) = self.roots.root_for(located.entry.scope) else {
             return Ok(false);
@@ -468,10 +743,21 @@ impl MarkdownStore {
     /// pinned entries win the budget; episodic observations only fill remaining
     /// room.
     pub fn summary(&self, budget: usize) -> MemoryResult<String> {
-        let scan = self.scan_all()?;
-        let mut active: Vec<&LocatedEntry> = scan
-            .entries
-            .iter()
+        self.summary_with_ids(budget).map(|(summary, _)| summary)
+    }
+
+    /// Return exactly the IDs rendered within the summary budget. Titles are
+    /// neither unique nor stable, and truncated entries must remain recallable.
+    pub fn summary_with_ids(&self, budget: usize) -> MemoryResult<(String, Vec<String>)> {
+        Self::render_summary(&self.snapshot(&self.roots.configured_scopes())?, budget)
+    }
+
+    pub(crate) fn render_summary(
+        snapshot: &MarkdownSnapshot,
+        budget: usize,
+    ) -> MemoryResult<(String, Vec<String>)> {
+        let mut active: Vec<&LocatedEntry> = snapshot
+            .entries()
             .filter(|located| {
                 located.entry.scope.is_workbench_visible() && !located.entry.is_superseded()
             })
@@ -496,10 +782,7 @@ impl MarkdownStore {
             "# Memory ({entries} entries, {evergreen} evergreen)\n",
             entries = active.len()
         );
-        if active.is_empty() {
-            return Ok(truncate_bytes(&rendered, budget, "…"));
-        }
-        let mut included = 0usize;
+        let mut included = Vec::new();
         for located in &active {
             let entry = &located.entry;
             let snippet = truncate_chars(&normalize_whitespace(&entry.text), 120, "…");
@@ -514,16 +797,16 @@ impl MarkdownStore {
                 break;
             }
             rendered.push_str(&line);
-            included += 1;
+            included.push(entry.id.clone());
         }
-        if included < active.len() {
-            let remaining = active.len() - included;
+        if included.len() < active.len() {
+            let remaining = active.len() - included.len();
             let trailer = format!("- … {remaining} more entries\n");
             if rendered.len() + trailer.len() <= budget {
                 rendered.push_str(&trailer);
             }
         }
-        Ok(truncate_bytes(&rendered, budget, "…"))
+        Ok((truncate_bytes(&rendered, budget, "…"), included))
     }
 
     /// Import bullets from the project `AGENTS.md` or assistant `SOUL.md` into
@@ -557,8 +840,9 @@ impl MarkdownStore {
             return Ok(ImportOutcome::default());
         }
 
-        self.ensure_layout(scope)?;
-        let Some(root) = self.roots.root_for(scope) else {
+        let locked = self.lock_scope(scope)?;
+        locked.ensure_layout(scope)?;
+        let Some(root) = locked.roots.root_for(scope) else {
             return Ok(ImportOutcome::default());
         };
         let ledger = read_import_ledger(root)?;
@@ -618,7 +902,7 @@ impl MarkdownStore {
         let file = root
             .join(MEMORY_TOPICS_DIR_NAME)
             .join(format!("{topic}.md"));
-        self.append_entries(&file, scope, Some(topic), &pending)?;
+        self.append_entries(&file, scope, Some(topic), &pending, None)?;
         Ok(ImportOutcome {
             imported: pending.len(),
             skipped,
@@ -653,7 +937,7 @@ impl MarkdownStore {
         topic: Option<&str>,
         entry: &MemoryEntry,
     ) -> MemoryResult<()> {
-        self.append_entries(file, scope, topic, std::slice::from_ref(entry))
+        self.append_entries(file, scope, topic, std::slice::from_ref(entry), None)
     }
 
     fn append_entries(
@@ -662,6 +946,7 @@ impl MarkdownStore {
         scope: MemoryScope,
         topic: Option<&str>,
         entries: &[MemoryEntry],
+        supersedes: Option<&str>,
     ) -> MemoryResult<()> {
         if entries.is_empty() {
             return Ok(());
@@ -677,7 +962,7 @@ impl MarkdownStore {
             content.push('\n');
         }
         for entry in entries {
-            content.push_str(&render_fact_line(entry));
+            content.push_str(&render_replacement(entry, supersedes));
             content.push('\n');
         }
         write_text_atomic(file, &content)
@@ -692,7 +977,8 @@ impl MarkdownStore {
         let Some(line_index) = find_fact_line(&lines, &entry.id) else {
             return Err(MemoryError::NotFound(entry.id.clone()));
         };
-        lines[line_index] = render_fact_line(entry);
+        let supersedes = parse_fact_line(&lines[line_index], entry.scope).and_then(|(_, old)| old);
+        lines[line_index] = render_replacement(entry, supersedes.as_deref());
         let updated = join_lines(&lines);
         write_text_atomic(file, &updated)
     }
@@ -752,6 +1038,28 @@ fn build_entry(scope: MemoryScope, request: &MemoryRememberRequest) -> MemoryRes
     })
 }
 
+// An explicit topic wins; otherwise keep observations out of the rule summary file.
+// Prefer a meaningful tag over plumbing tags. Untagged observations share a monthly
+// journal rather than generating a new topic per fact (or one ever-growing file).
+fn topic_for_entry(request: &MemoryRememberRequest, entry: &MemoryEntry) -> Option<String> {
+    request
+        .topic
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            (entry.durability == MemoryDurability::Episodic).then(|| {
+                entry
+                    .tags
+                    .iter()
+                    .find(|tag| tag.as_str() != "auto-digest")
+                    .cloned()
+                    .unwrap_or_else(|| format!("episodic-{}", &entry.created_at[..7]))
+            })
+        })
+}
+
 fn normalize_entry_text(text: &str) -> MemoryResult<String> {
     let normalized = normalize_whitespace(text);
     let length = normalized.chars().count();
@@ -778,7 +1086,12 @@ fn durability_rank(durability: MemoryDurability) -> u8 {
 /// Canonical fact line. `created_at` supplies the human-readable date prefix;
 /// the JSON trailer stays invisible when rendered.
 pub fn render_fact_line(entry: &MemoryEntry) -> String {
-    let meta = FactMeta::from_entry(entry);
+    render_replacement(entry, None)
+}
+
+fn render_replacement(entry: &MemoryEntry, supersedes: Option<&str>) -> String {
+    let mut meta = FactMeta::from_entry(entry);
+    meta.supersedes = supersedes.map(str::to_owned);
     let json = serde_json::to_string(&meta)
         .unwrap_or_else(|_| "{}".to_string())
         // A metadata value containing the marker would make `rfind` select it
@@ -795,11 +1108,12 @@ pub fn render_fact_line(entry: &MemoryEntry) -> String {
     )
 }
 
-fn parse_fact_line(line: &str, scope: MemoryScope) -> Option<MemoryEntry> {
+fn parse_fact_line(line: &str, scope: MemoryScope) -> Option<(MemoryEntry, Option<String>)> {
     let marker_index = line.rfind(FACT_MARKER)?;
     let after_marker = line[marker_index + FACT_MARKER.len()..].trim_end();
     let json = after_marker.strip_suffix(FACT_SUFFIX)?.trim();
-    let meta: FactMeta = serde_json::from_str(json).ok()?;
+    let mut meta: FactMeta = serde_json::from_str(json).ok()?;
+    let supersedes = meta.supersedes.take();
     if meta.id.trim().is_empty() {
         return None;
     }
@@ -819,7 +1133,7 @@ fn parse_fact_line(line: &str, scope: MemoryScope) -> Option<MemoryEntry> {
     if entry.updated_at.trim().is_empty() {
         entry.updated_at = entry.created_at.clone();
     }
-    Some(entry)
+    Some((entry, supersedes))
 }
 
 fn strip_date_prefix(value: &str) -> &str {
@@ -861,12 +1175,18 @@ fn parse_file(path: &Path, scope: MemoryScope, root: &Path) -> MemoryResult<Opti
         }
     }
     let mut entries = Vec::new();
+    let mut replacements = Vec::new();
     for (index, line) in lines.iter().enumerate() {
         if !line.contains(FACT_MARKER) {
             continue;
         }
         match parse_fact_line(line, scope) {
-            Some(entry) => entries.push((index, entry)),
+            Some((entry, old)) => {
+                if let Some(old) = old.filter(|id| !id.is_empty() && id != &entry.id) {
+                    replacements.push((old, entry.id.clone(), entry.created_at.clone()));
+                }
+                entries.push((index, entry));
+            }
             None => warn!(
                 "memory: skipped malformed fact line {} in {}",
                 index + 1,
@@ -874,7 +1194,11 @@ fn parse_file(path: &Path, scope: MemoryScope, root: &Path) -> MemoryResult<Opti
             ),
         }
     }
-    Ok(Some(ParsedFile { lines, entries }))
+    Ok(Some(ParsedFile {
+        lines,
+        entries,
+        replacements,
+    }))
 }
 
 /// Returns the declared scope and the index of the first body line.
@@ -997,9 +1321,28 @@ fn relative_path(root: &Path, file: &Path) -> String {
         .replace('\\', "/")
 }
 
+#[cfg(test)]
+static BODY_READS: LazyLock<Mutex<BTreeMap<PathBuf, Arc<std::sync::atomic::AtomicUsize>>>> =
+    LazyLock::new(Mutex::default);
+#[cfg(test)]
+pub(crate) fn watch_body(path: &Path) -> Arc<std::sync::atomic::AtomicUsize> {
+    let counter = Arc::default();
+    BODY_READS
+        .lock()
+        .unwrap()
+        .insert(path.canonicalize().unwrap(), Arc::clone(&counter));
+    counter
+}
+
 fn read_optional_text(path: &Path) -> MemoryResult<Option<String>> {
     match fs::read_to_string(path) {
-        Ok(content) => Ok(Some(content)),
+        Ok(content) => {
+            #[cfg(test)]
+            if let Some(count) = BODY_READS.lock().unwrap().get(path) {
+                count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            Ok(Some(content))
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(MemoryError::io("read", path, error)),
     }
@@ -1077,4 +1420,72 @@ fn is_retryable_write_error(error: &std::io::Error) -> bool {
 
 fn retry_delay(attempt: usize) -> Duration {
     Duration::from_millis(20 * (1u64 << attempt.min(5)))
+}
+
+#[cfg(test)]
+mod cross_process_tests {
+    use super::*;
+
+    #[test]
+    fn concurrent_hosts_preserve_both_writes() {
+        const ROOT: &str = "FLINT_MEMORY2_TEST_WRITER_ROOT";
+        const WRITER: &str = "FLINT_MEMORY2_TEST_WRITER_ID";
+        if let Some(root) = std::env::var_os(ROOT) {
+            let root = PathBuf::from(root);
+            let id = std::env::var(WRITER).unwrap();
+            let store = MarkdownStore::new(MemoryRoots::new(&root));
+            fs::write(root.join(format!("ready-{id}")), []).unwrap();
+            store
+                .remember(&MemoryRememberRequest {
+                    text: id,
+                    topic: Some("shared".into()),
+                    ..Default::default()
+                })
+                .unwrap();
+            return;
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let store = MarkdownStore::new(MemoryRoots::new(root));
+        let held = store.lock_scope(MemoryScope::Global).unwrap();
+        let mut writers = ["first writer", "second writer"].map(|id| {
+            flint_host_paths::create_command(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "markdown_store::cross_process_tests::concurrent_hosts_preserve_both_writes",
+                ])
+                .env(ROOT, root)
+                .env(WRITER, id)
+                .spawn()
+                .unwrap()
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        while !["ready-first writer", "ready-second writer"]
+            .iter()
+            .all(|p| root.join(p).exists())
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "writer failed to start"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        // Neither independent host may publish a fact while the lock is held.
+        thread::sleep(Duration::from_millis(100));
+        assert!(store.scan_all().unwrap().entries.is_empty());
+        drop(held);
+        for writer in &mut writers {
+            assert!(writer.wait().unwrap().success());
+        }
+        let mut facts: Vec<_> = store
+            .scan_all()
+            .unwrap()
+            .entries
+            .into_iter()
+            .map(|located| located.entry.text)
+            .collect();
+        facts.sort();
+        assert_eq!(facts, ["first writer", "second writer"]);
+    }
 }

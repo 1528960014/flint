@@ -11,25 +11,61 @@ use crate::storage_layout::{
     PACKAGE_JSON, REQUIRED_SOURCE_FILES, STORAGE_JSON, STYLE_CSS, UI_JS, WORKER_JS,
 };
 use crate::model::{Spark, SparkMeta, SparkSource, NpmDep};
-use crate::json_file::{read_optional_json, update_locked_json};
+use crate::json_file::{
+    init_storage_if_missing, read_optional_json_sync, update_locked_json_sync, JsonFileError,
+};
 use serde_json;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// Shared by manager storage and the Worker framework bridge. A malformed file
-/// is an error, never an empty replacement. The legacy object format is retained.
-pub(crate) async fn read_storage_file(path: &Path) -> SparkStorageResult<serde_json::Value> {
-    let value: serde_json::Map<String, serde_json::Value> = read_optional_json(path)
-        .await
-        .map_err(|error| {
-            if error.is_deserialization() {
-                SparkStorageError::parse(error)
-            } else {
-                SparkStorageError::io(error)
-            }
-        })?
+fn storage_file_error(error: JsonFileError) -> SparkStorageError {
+    if error.is_deserialization() {
+        SparkStorageError::parse(error)
+    } else {
+        SparkStorageError::io(error)
+    }
+}
+
+/// Blocking file operations shared by the UI, storage manager and worker.
+/// Readers see a whole object; only a missing file stands for an empty map.
+pub fn read_storage_file_sync(path: &Path) -> SparkStorageResult<serde_json::Value> {
+    let map = read_optional_json_sync(path)
+        .map_err(storage_file_error)?
         .unwrap_or_default();
-    Ok(serde_json::Value::Object(value))
+    Ok(serde_json::Value::Object(map))
+}
+
+/// Change one key under the storage file lock. None deletes the key; Some(null)
+/// stores a JSON null, so callers retain their existing wire semantics.
+pub fn update_storage_file_sync(
+    path: &Path,
+    key: &str,
+    value: Option<serde_json::Value>,
+) -> SparkStorageResult<()> {
+    update_locked_json_sync(path, serde_json::Map::new(), |map| match value {
+        Some(value) => {
+            map.insert(key.to_owned(), value);
+        }
+        None => {
+            map.remove(key);
+        }
+    })
+    .map(|_| ())
+    .map_err(storage_file_error)
+}
+
+async fn storage_io<T: Send + 'static>(
+    path: &Path,
+    run: impl FnOnce(&Path) -> SparkStorageResult<T> + Send + 'static,
+) -> SparkStorageResult<T> {
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || run(&path))
+        .await
+        .map_err(SparkStorageError::io)?
+}
+
+pub(crate) async fn read_storage_file(path: &Path) -> SparkStorageResult<serde_json::Value> {
+    storage_io(path, read_storage_file_sync).await
 }
 
 pub(crate) async fn update_storage_file(
@@ -37,23 +73,11 @@ pub(crate) async fn update_storage_file(
     key: &str,
     value: serde_json::Value,
 ) -> SparkStorageResult<()> {
-    let key = key.to_string();
-    update_locked_json(
-        path,
-        serde_json::Map::<String, serde_json::Value>::new(),
-        move |object| {
-            object.insert(key, value);
-        },
-    )
+    let key = key.to_owned();
+    storage_io(path, move |path| {
+        update_storage_file_sync(path, &key, Some(value))
+    })
     .await
-    .map_err(|error| {
-        if error.is_deserialization() {
-            SparkStorageError::parse(error)
-        } else {
-            SparkStorageError::io(error)
-        }
-    })?;
-    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -647,12 +671,10 @@ impl SparkStorage {
         self.write_package_json_to_dir(app_dir, &app.id, &app.source.npm_dependencies)
             .await?;
 
-        let storage_path = app_dir.join(STORAGE_JSON);
-        if !storage_path.exists() {
-            tokio::fs::write(&storage_path, "{}").await.map_err(|e| {
-                SparkStorageError::io(format!("Failed to write storage.json: {}", e))
-            })?;
-        }
+        storage_io(&app_dir.join(STORAGE_JSON), |path| {
+            init_storage_if_missing(path).map_err(storage_file_error)
+        })
+        .await?;
 
         tokio::fs::write(app_dir.join(COMPILED_HTML), &app.compiled_html)
             .await
@@ -693,12 +715,6 @@ impl SparkStorage {
         tokio::fs::write(draft_dir.join(DRAFT_JSON), manifest_json)
             .await
             .map_err(|e| SparkStorageError::io(format!("Failed to write draft.json: {}", e)))?;
-        let storage_path = draft_dir.join(STORAGE_JSON);
-        if !storage_path.exists() {
-            tokio::fs::write(storage_path, "{}").await.map_err(|e| {
-                SparkStorageError::io(format!("Failed to write draft storage: {}", e))
-            })?;
-        }
         Ok(())
     }
 
@@ -1323,29 +1339,77 @@ mod tests {
         for index in 0..24 {
             let path = path.clone();
             writes.push(tokio::spawn(async move {
-                update_storage_file(&path, &format!("key-{index}"), serde_json::json!(index))
+                let key = format!("key-{index}");
+                let value = serde_json::json!([index, {"unicode": "茶", "bool": false}, null]);
+                if index % 2 == 0 {
+                    // Worker path.
+                    update_storage_file(&path, &key, value).await.unwrap();
+                } else {
+                    // The blocking UI RPC path.
+                    tokio::task::spawn_blocking(move || {
+                        update_storage_file_sync(&path, &key, Some(value))
+                    })
                     .await
+                    .unwrap()
                     .unwrap();
+                }
             }));
+        }
+        // An unlocked reader must never see a missing, partial or reset object.
+        for _ in 0..24 {
+            let map = read_storage_file(&path).await.unwrap();
+            assert_eq!(map["legacy"], serde_json::json!({"nested":[1,true,null]}));
         }
         for task in writes {
             task.await.unwrap();
         }
         let value = read_storage_file(&path).await.unwrap();
-        assert_eq!(value["legacy"], serde_json::json!({"nested":[1,true,null]}));
         assert_eq!(value.as_object().unwrap().len(), 25);
+        for index in 0..24 {
+            assert_eq!(
+                value[format!("key-{index}")],
+                serde_json::json!([index, {"unicode":"茶","bool":false}, null])
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn storage_round_trips_json_null_and_distinguishes_deletion() {
+        let root = TestTempDir::new("spark-storage-values");
+        let path = root.path().join(STORAGE_JSON);
+        assert_eq!(
+            read_storage_file(&path).await.unwrap(),
+            serde_json::json!({})
+        );
+        update_storage_file(&path, "literal", serde_json::Value::Null)
+            .await
+            .unwrap();
+        update_storage_file_sync(&path, "drop", Some(serde_json::json!(false))).unwrap();
+        update_storage_file_sync(&path, "drop", None).unwrap();
+        assert_eq!(
+            read_storage_file(&path).await.unwrap(),
+            serde_json::json!({"literal": null})
+        );
     }
 
     #[tokio::test]
     async fn invalid_storage_is_reported_without_overwriting_original_bytes() {
         let root = TestTempDir::new("openbitfun-Spark-storage-corrupt");
         let path = root.path().join("storage.json");
-        for source in ["{partial", "[1,2]", "null"] {
+        for source in ["", "   ", "{partial", "[1,2]", "null", "42", r#""text""#] {
             fs::write(&path, source).unwrap();
-            assert!(read_storage_file(&path).await.is_err());
-            assert!(update_storage_file(&path, "new", serde_json::json!(1))
-                .await
-                .is_err());
+            assert_eq!(
+                read_storage_file(&path).await.unwrap_err().kind(),
+                SparkStorageErrorKind::Deserialization
+            );
+            assert_eq!(
+                update_storage_file(&path, "new", serde_json::json!(1))
+                    .await
+                    .unwrap_err()
+                    .kind(),
+                SparkStorageErrorKind::Deserialization
+            );
+            assert!(update_storage_file_sync(&path, "old", None).is_err());
             assert_eq!(fs::read_to_string(&path).unwrap(), source);
         }
     }

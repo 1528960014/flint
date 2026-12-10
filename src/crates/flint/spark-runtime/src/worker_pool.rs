@@ -1,6 +1,6 @@
 //! JS worker pool: LRU pool, get_or_spawn, call, stop_all, install_deps.
 
-use crate::worker::{JsWorker, SharedSparkWorkerEventSink};
+use crate::worker::{JsWorker, SharedSparkWorkerEventSink, WorkerProcess};
 use crate::ports::{
     SparkInstallDepsRequest, SparkPortError, SparkPortErrorKind, SparkPortFuture,
     SparkRuntimePort,
@@ -17,6 +17,7 @@ use std::fmt;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::Mutex;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +77,22 @@ pub type SparkWorkerPoolResult<T> = Result<T, SparkWorkerPoolError>;
 struct WorkerEntry {
     revision: String,
     worker: Arc<Mutex<JsWorker>>,
+    process: WorkerProcess,
+}
+
+impl WorkerEntry {
+    fn needs_replacement(&self, now: i64) -> bool {
+        !self.process.is_running() || self.worker.try_lock()
+            .is_ok_and(|worker| worker_is_idle(now, worker.last_activity_ms()))
+    }
+}
+
+impl Drop for WorkerEntry {
+    fn drop(&mut self) {
+        // Removing an entry revokes even outstanding Arc<Mutex<JsWorker>>
+        // handles, including if stop/eviction itself is cancelled.
+        self.process.stop_now();
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,7 +120,7 @@ fn spawn_worker_reaper() -> Arc<Mutex<HashMap<String, WorkerEntry>>> {
     let workers = Arc::new(Mutex::new(HashMap::<String, WorkerEntry>::new()));
 
     // Background task: evict idle workers every 60s without waiting for a new spawn.
-    let workers_bg = Arc::clone(&workers);
+    let workers_bg = Arc::downgrade(&workers);
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
         interval.tick().await; // skip first immediate tick
@@ -114,7 +131,8 @@ fn spawn_worker_reaper() -> Arc<Mutex<HashMap<String, WorkerEntry>>> {
                 .unwrap_or_default()
                 .as_millis() as i64;
             let idle_workers = {
-                let mut guard = workers_bg.lock().await;
+                let Some(workers) = workers_bg.upgrade() else { break };
+                let mut guard = workers.lock().await;
                 drain_idle_workers(&mut guard, now)
             };
             kill_worker_entries(idle_workers).await;
@@ -127,13 +145,7 @@ fn spawn_worker_reaper() -> Arc<Mutex<HashMap<String, WorkerEntry>>> {
 fn drain_idle_workers(guard: &mut HashMap<String, WorkerEntry>, now: i64) -> Vec<WorkerEntry> {
     let to_remove = guard
         .iter()
-        .filter(|(_, entry)| {
-            entry
-                .worker
-                .try_lock()
-                .map(|worker| worker_is_idle(now, worker.last_activity_ms()))
-                .unwrap_or(false)
-        })
+        .filter(|(_, entry)| entry.needs_replacement(now))
         .map(|(key, _)| key.clone())
         .collect::<Vec<_>>();
 
@@ -162,8 +174,7 @@ fn drain_lru_worker(guard: &mut HashMap<String, WorkerEntry>) -> Option<WorkerEn
 
 async fn kill_worker_entries(entries: Vec<WorkerEntry>) {
     for entry in entries {
-        let mut worker = entry.worker.lock().await;
-        worker.kill().await;
+        entry.process.stop().await;
     }
 }
 
@@ -260,12 +271,8 @@ impl JsWorkerPool {
                 .unwrap_or_default()
                 .as_millis() as i64;
             if let Some(entry) = guard.remove(worker_key) {
-                let is_idle = entry
-                    .worker
-                    .try_lock()
-                    .map(|worker| worker_is_idle(now, worker.last_activity_ms()))
-                    .unwrap_or(false);
-                match plan_existing_worker_admission(&entry.revision, worker_revision, is_idle) {
+                let needs_replacement = entry.needs_replacement(now);
+                match plan_existing_worker_admission(&entry.revision, worker_revision, needs_replacement) {
                     ExistingWorkerAdmission::Reuse => {
                         let worker = Arc::clone(&entry.worker);
                         guard.insert(worker_key.to_string(), entry);
@@ -317,6 +324,7 @@ impl JsWorkerPool {
         .map_err(SparkWorkerPoolError::validation)?;
 
         let _timeout_ms = node_perms.and_then(|n| n.timeout_ms).unwrap_or(30_000);
+        let process = worker.process.clone();
         let worker = Arc::new(Mutex::new(worker));
         {
             let mut guard = self.workers.lock().await;
@@ -325,6 +333,7 @@ impl JsWorkerPool {
                 WorkerEntry {
                     revision: worker_revision.to_string(),
                     worker: Arc::clone(&worker),
+                    process,
                 },
             );
         }
@@ -397,12 +406,15 @@ impl JsWorkerPool {
     /// Return app IDs of currently running Workers.
     pub async fn list_running(&self) -> Vec<String> {
         let guard = self.workers.lock().await;
-        guard.keys().cloned().collect()
+        guard.iter()
+            .filter(|(_, entry)| entry.process.is_running())
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     pub async fn is_running(&self, app_id: &str) -> bool {
         let guard = self.workers.lock().await;
-        guard.contains_key(app_id)
+        guard.get(app_id).is_some_and(|entry| entry.process.is_running())
     }
 
     /// Stop all Workers.
@@ -454,20 +466,27 @@ impl JsWorkerPool {
             InstallDepsPlan::Run(command) => command,
         };
 
-        let output =
-            crate::process::create_tokio_command(command.program)
-                .args(command.args)
-                .current_dir(app_dir)
-                .output()
-                .await
-                .map_err(|e| SparkWorkerPoolError::io(format!("install_deps failed: {}", e)))?;
-
-        Ok(InstallResult {
-            success: output.status.success(),
-            stdout: String::from_utf8_lossy(&output.stdout).to_string(),
-            stderr: String::from_utf8_lossy(&output.stderr).to_string(),
-        })
+        let mut cmd = crate::process::create_tokio_command(command.program);
+        cmd.args(command.args).current_dir(app_dir);
+        run_install(&mut cmd, INSTALL_TIMEOUT).await
     }
+}
+
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(120);
+const INSTALL_OUTPUT_BYTES: u64 = 64 * 1024; // per diagnostic stream, plus truncation marker
+
+async fn run_install(
+    cmd: &mut tokio::process::Command,
+    timeout: Duration,
+) -> SparkWorkerPoolResult<InstallResult> {
+    let output = crate::process::output_with_timeout(cmd, timeout, Some(INSTALL_OUTPUT_BYTES))
+        .await
+        .map_err(|e| SparkWorkerPoolError::io(format!("install_deps failed: {}", e)))?;
+    Ok(InstallResult {
+        success: output.status.success(),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    })
 }
 
 impl SparkRuntimePort for JsWorkerPool {
@@ -501,6 +520,44 @@ fn map_miniapp_runtime_port_error(error: SparkWorkerPoolError) -> SparkPortError
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn install_cancellation_and_timeout_reap_the_entire_process_tree() {
+        use crate::process::fixture;
+        let dir = fixture::directory("install");
+        let mut cmd = fixture::command(dir.path());
+        let install = tokio::spawn(async move { run_install(&mut cmd, INSTALL_TIMEOUT).await });
+        fixture::wait_for_file(dir.path(), "leaf.ready").await;
+        install.abort();
+        assert!(install.await.unwrap_err().is_cancelled());
+        fixture::assert_stopped(dir.path()).await;
+
+        let dir = fixture::directory("orphan");
+        let err = run_install(&mut fixture::command(dir.path()), Duration::from_secs(2))
+            .await.unwrap_err();
+        assert!(err.to_string().contains("timed out"), "{err}");
+        fixture::assert_stopped(dir.path()).await;
+    }
+
+    #[tokio::test]
+    async fn worker_rpc_error_keeps_worker_but_timeout_reaps_it_and_its_children() {
+        use crate::process::fixture;
+        use crate::runtime::RuntimeKind;
+        let dir = fixture::directory("rpc");
+        let runtime = DetectedRuntime {
+            kind: RuntimeKind::Node, path: std::env::current_exe().unwrap(), version: "test".into(),
+        };
+        let worker = JsWorker::spawn(&runtime, Path::new("--exact"), dir.path(), fixture::CASE, "demo".into(), None)
+            .await.unwrap();
+        fixture::wait_for_file(dir.path(), "leaf.ready").await;
+        assert_eq!(worker.call("first", serde_json::Value::Null, 3000).await.unwrap_err(), "fixture error");
+        assert!(worker.process.is_running());
+        let err = worker.call("second", serde_json::Value::Null, 1000).await.unwrap_err();
+        assert!(err.contains("timeout"), "{err}");
+        assert!(dir.path().join("rpc.received").is_file());
+        assert!(!worker.process.is_running());
+        fixture::assert_stopped(dir.path()).await;
+    }
     use crate::runtime::RuntimeKind;
     use std::fs;
     use std::path::{Path, PathBuf};

@@ -636,3 +636,6 @@ async fn transient_summary_failure_retries_in_same_turn_after_cooldown() {
         .unwrap();
     assert!(success > second, "no retry before cooldown");
 }
+
+#[path = "compaction_manifest_tests.rs"]
+mod manifest;

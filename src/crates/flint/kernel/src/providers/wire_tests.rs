@@ -145,15 +145,15 @@ fn config(kind: ProviderKind, mock: &Mock) -> KernelConfig {
     }
 }
 
+fn session_with_events(cfg: KernelConfig, events: Arc<dyn EventSinkPort>) -> KernelSession {
+    let mut ports = HostPorts::local_default(cfg.workdir.clone());
+    ports.events = events;
+    KernelSession::open_ephemeral("wire-session", "test", "system", cfg, ports, vec![]).unwrap()
+}
+
 fn session(cfg: KernelConfig) -> (KernelSession, Arc<Events>) {
     let events = Arc::new(Events::default());
-    let mut ports = HostPorts::local_default(cfg.workdir.clone());
-    ports.events = events.clone();
-    (
-        KernelSession::open_ephemeral("wire-session", "test", "system", cfg, ports, vec![])
-            .unwrap(),
-        events,
-    )
+    (session_with_events(cfg, events.clone()), events)
 }
 
 async fn call(sess: &mut KernelSession) -> Result<NormalizedResponse, KernelCallError> {
@@ -165,7 +165,7 @@ async fn call(sess: &mut KernelSession) -> Result<NormalizedResponse, KernelCall
         &items,
         &tools,
         CancellationToken::new(),
-        false,
+        Some(("wire-turn", 1)),
     )
     .await
 }
@@ -531,6 +531,39 @@ async fn retry_after_header_on_embedded_errors_beats_the_body_hint() {
 }
 
 #[tokio::test]
+async fn native_usage_distinguishes_missing_receipts_and_reported_cache_zero() {
+    for kind in KINDS {
+        let absent = text_json(kind, "ok");
+        let mut reported = absent.clone();
+        match kind {
+            ProviderKind::OpenAiChat => reported["usage"] = json!({
+                "prompt_tokens":7,"completion_tokens":4,"total_tokens":11,
+                "prompt_tokens_details":{"cached_tokens":0}
+            }),
+            ProviderKind::OpenAiResponses => reported["usage"] = json!({
+                "input_tokens":7,"output_tokens":4,"total_tokens":11,
+                "input_tokens_details":{"cached_tokens":0}
+            }),
+            ProviderKind::Anthropic => reported["usage"] = json!({
+                "input_tokens":5,"cache_creation_input_tokens":2,"cache_read_input_tokens":0,"output_tokens":4
+            }),
+            ProviderKind::GeminiNative => reported["usageMetadata"] = json!({
+                "promptTokenCount":7,"candidatesTokenCount":3,"thoughtsTokenCount":1,
+                "totalTokenCount":11,"cachedContentTokenCount":0
+            }),
+        }
+        let mock = Mock::start(vec![Reply::json(200, absent), Reply::json(200, reported)]).await;
+        let (mut session, _) = session(config(kind, &mock));
+        let usage = call(&mut session).await.unwrap().usage;
+        assert_eq!(usage.total_tokens, None, "{kind}");
+        assert!(!usage.cached_tokens_available, "{kind}");
+        let usage = call(&mut session).await.unwrap().usage;
+        assert_eq!((usage.input_tokens, usage.output_tokens, usage.total_tokens), (7, 4, Some(11)), "{kind}");
+        assert_eq!((usage.cached_tokens, usage.cached_tokens_available), (0, true), "{kind}");
+    }
+}
+
+#[tokio::test]
 async fn only_usage_is_consumed_after_finish_without_waiting_for_proxy_close() {
     use futures_util::StreamExt;
     for (kind, wire) in [
@@ -661,7 +694,7 @@ async fn oversized_hints_budgets_permanent_errors_and_cancellation_do_not_replay
     };
     let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
         tokio::join!(
-            sess.call_model_with_retry("test", &[], &[], cancel.clone(), false),
+            sess.call_model_with_retry("test", &[], &[], cancel.clone(), Some(("wire-turn", 1))),
             wait_retry
         )
     })
@@ -1061,27 +1094,301 @@ async fn fragmented_utf8_crlf_and_unexpected_eof_recover_without_duplicate_delta
     }
 }
 
+fn visible_text(events: &[KernelEvent]) -> String {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            KernelEvent::Stream(StreamEvent::TextDelta(s)) => Some(s.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
 #[tokio::test]
-async fn malformed_frame_is_not_silently_spliced_and_divergent_replay_fails_closed() {
+async fn malformed_frame_is_not_spliced_and_only_the_divergent_winner_is_committed() {
     for kind in KINDS {
-        let wire =
-            text_wire(kind, "old", false) + "data: {invalid\n\n" + &text_wire(kind, "", true);
+        let dir = tempfile::tempdir().unwrap();
+        let old = "discard-this-draft";
+        let new = "完整的新回复";
+        let wire = text_wire(kind, old, false) + "data: {invalid\n\n" + &text_wire(kind, "", true);
         let mock = Mock::start(vec![
             Reply::sse(wire),
-            Reply::sse(text_wire(kind, "new", true)),
+            Reply::sse(text_wire(kind, new, true)),
         ])
         .await;
         let mut cfg = config(kind, &mock);
-        cfg.stream_max_retries = 2;
+        cfg.stream_max_retries = 1;
+        cfg.max_turns = Some(1);
+        cfg.workdir = dir.path().into();
+        let events = Arc::new(Events::default()); // Existing append-only host, no discard support.
+        let mut ports = HostPorts::local_default(dir.path());
+        ports.events = events.clone();
+        let mut sess = KernelSession::open(dir.path(), "test", "system", cfg, ports).unwrap();
+        assert_eq!(
+            sess.submit_turn("finish", vec![]).await,
+            KernelTurnOutcome::Completed(new.into())
+        );
+        drop(sess);
+
+        let events = events.0.lock().unwrap();
+        assert_eq!(visible_text(&events), new, "{kind}");
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, KernelEvent::Stream(StreamEvent::Completed)))
+                .count(),
+            1
+        );
+        assert!(
+            matches!(events.last(), Some(KernelEvent::TurnCompleted { status, summary, .. }) if status == "completed" && summary == new)
+        );
+        let bodies = mock.bodies();
+        assert_eq!(bodies.len(), 2);
+        assert_eq!(bodies[0], bodies[1]);
+
+        let path = dir.path().join("session.jsonl");
+        assert!(!std::fs::read_to_string(&path).unwrap().contains(old));
+        let items = SessionTree::load(&path).unwrap().active_wire_items(kind);
+        assert_eq!(items.len(), 2);
+        let text = match kind {
+            ProviderKind::OpenAiChat => &items[1]["content"],
+            ProviderKind::OpenAiResponses | ProviderKind::Anthropic => {
+                &items[1]["content"][0]["text"]
+            }
+            ProviderKind::GeminiNative => &items[1]["parts"][0]["text"],
+        };
+        assert_eq!(text, new, "{kind}");
+        let meta: SessionMeta =
+            serde_json::from_slice(&std::fs::read(dir.path().join(".state/meta.json")).unwrap())
+                .unwrap();
+        assert_eq!(meta.finish_summary.as_deref(), Some(new));
+    }
+}
+
+// A live consumer with an actual draft reducer, not a log that ignores resets.
+#[derive(Default)]
+struct LiveEvents {
+    draft: Mutex<Vec<StreamEvent>>,
+    discarded: Mutex<Vec<(String, String, u64, Vec<StreamEvent>)>>,
+    sealed: bool,
+}
+
+impl EventSinkPort for LiveEvents {
+    fn emit(&self, event: KernelEvent) {
+        match event {
+            KernelEvent::ModelRoundStarted { .. } => self.draft.lock().unwrap().clear(),
+            KernelEvent::Stream(ev) => self.draft.lock().unwrap().push(ev),
+            _ => {}
+        }
+    }
+
+    fn stream_draft_rollback(&self) -> Option<&dyn crate::ports::StreamDraftRollback> {
+        Some(self)
+    }
+}
+
+impl crate::ports::StreamDraftRollback for LiveEvents {
+    fn discard(&self, session: &str, turn: &str, round: u64) -> bool {
+        if self.sealed {
+            return false;
+        }
+        let old = std::mem::take(&mut *self.draft.lock().unwrap());
+        self.discarded
+            .lock()
+            .unwrap()
+            .push((session.into(), turn.into(), round, old));
+        true
+    }
+}
+
+#[tokio::test]
+async fn live_rollback_is_scoped_to_the_draft_after_a_committed_tool_round() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    #[derive(Default)]
+    struct Probe(AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl crate::tool::KernelTool for Probe {
+        fn name(&self) -> &str {
+            "probe"
+        }
+        fn description(&self) -> String {
+            "Count executions".into()
+        }
+        fn input_schema(&self) -> Value {
+            json!({"type":"object"})
+        }
+        async fn execute(
+            &self,
+            _: Value,
+            _: &ToolCtx,
+            _: crate::tool::ToolUpdateSink,
+        ) -> Result<ToolOutput, crate::tool::ToolError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(ToolOutput::text("committed receipt"))
+        }
+    }
+
+    use StreamEvent::*;
+    let kind = ProviderKind::OpenAiChat;
+    let reasoning = event(json!({"choices":[{"delta":{"reasoning_content":"check"}}]}));
+    let abandoned_call = event(json!({"choices":[{"delta":{"tool_calls":[
+        {"id":"abandoned-call","function":{"name":"probe","arguments":"{}"}}
+    ]}}]}));
+    let mock = Mock::start(vec![
+        Reply::json(200, tool_snapshot(kind, Some(json!("{}")), false)),
+        Reply::sse(reasoning.clone() + &text_wire(kind, "前缀·旧", false) + &abandoned_call),
+        Reply::sse(reasoning + &text_wire(kind, "前缀", false) + &text_wire(kind, "·新", true)),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(kind, &mock);
+    cfg.workdir = dir.path().into();
+    cfg.max_turns = Some(2);
+    cfg.stream_max_retries = 1;
+    let live = Arc::new(LiveEvents::default());
+    let mut sess = session_with_events(cfg, live.clone());
+    let probe = Arc::new(Probe::default());
+    sess.tools().register(ScopeId::new(), probe.clone());
+    assert_eq!(
+        sess.submit_turn_with_id(Some("delegate".into()), "finish", vec![])
+            .await,
+        KernelTurnOutcome::Completed("前缀·新".into())
+    );
+
+    assert_eq!(
+        live.discarded.lock().unwrap().as_slice(),
+        &[(
+            "wire-session".into(),
+            "delegate".into(),
+            2,
+            vec![
+                ReasoningPartAdded,
+                ReasoningDelta("check".into()),
+                TextDelta("前缀·旧".into())
+            ],
+        )]
+    );
+    assert_eq!(
+        *live.draft.lock().unwrap(),
+        [
+            ReasoningPartAdded,
+            ReasoningDelta("check".into()),
+            TextDelta("前缀".into()),
+            TextDelta("·新".into()),
+            ReasoningPartDone,
+            OutputItemDone,
+            Completed,
+        ]
+    );
+    let requests = mock.bodies();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[1], requests[2]);
+    assert_eq!(probe.0.load(Ordering::SeqCst), 1);
+    let items = sess.tree().active_wire_items(kind);
+    assert_eq!(items.len(), 4);
+    assert_eq!(items[2]["role"], "tool");
+    assert_eq!(items[2]["content"], "committed receipt");
+    assert_eq!(items[3]["content"], "前缀·新");
+    assert!(!serde_json::to_string(&items)
+        .unwrap()
+        .contains("abandoned-call"));
+}
+
+#[tokio::test]
+async fn shorter_and_snapshot_only_retries_close_the_right_live_draft_once() {
+    let kind = ProviderKind::OpenAiResponses;
+    for (new, reply, resets) in [
+        ("短", Reply::sse(text_wire(kind, "短", true)), 1),
+        ("JSON", Reply::json(200, text_json(kind, "JSON")), 1),
+        (
+            "快照",
+            Reply::sse(event(
+                json!({"type":"response.completed","response":text_json(kind, "快照")}),
+            )),
+            1,
+        ),
+        ("短句续完", Reply::sse(text_wire(kind, "短句续完", true)), 0),
+    ] {
+        let mock = Mock::start(vec![Reply::sse(text_wire(kind, "短句", false)), reply]).await;
+        let mut cfg = config(kind, &mock);
+        cfg.stream_max_retries = 1;
+        let live = Arc::new(LiveEvents::default());
+        let resp = call(&mut session_with_events(cfg, live.clone()))
+            .await
+            .unwrap();
+        assert_eq!(Provider::new(kind).digest(&resp, true).2, new);
+        let draft = live.draft.lock().unwrap();
+        let text: String = draft
+            .iter()
+            .filter_map(|ev| match ev {
+                StreamEvent::TextDelta(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text, new);
+        assert_eq!(
+            draft
+                .iter()
+                .filter(|e| **e == StreamEvent::Completed)
+                .count(),
+            1
+        );
+        assert_eq!(draft.last(), Some(&StreamEvent::Completed));
+        assert_eq!(live.discarded.lock().unwrap().len(), resets);
+    }
+}
+
+#[tokio::test]
+async fn replay_cannot_bypass_the_retry_limit_or_publish_a_second_conflicting_generation() {
+    let kind = ProviderKind::OpenAiChat;
+    for (limit, requests, reason) in [(1, 2, "ended before"), (4, 3, "diverged a second time")] {
+        let mock = Mock::start(vec![
+            Reply::sse(text_wire(kind, "first", false)),
+            Reply::sse(text_wire(kind, "second", false)),
+            Reply::sse(text_wire(kind, "third", false) + &tool_wire(kind, "{}", false)),
+        ])
+        .await;
+        let mut cfg = config(kind, &mock);
+        cfg.stream_max_retries = limit;
         let (mut sess, events) = session(cfg);
-        let err = call(&mut sess).await.unwrap_err();
-        assert!(format!("{err:?}").contains("already displayed"));
+        assert!(
+            matches!(sess.submit_turn("try", vec![]).await, KernelTurnOutcome::Error(s) if s.contains(reason))
+        );
+        assert_eq!(mock.bodies().len(), requests);
+        assert_eq!(sess.tree().active_wire_items(kind).len(), 1); // only the user
         assert!(!events
             .0
             .lock()
             .unwrap()
             .iter()
-            .any(|e| matches!(e, KernelEvent::Stream(StreamEvent::Completed))));
-        assert_eq!(mock.bodies().len(), 2);
+            .any(|e| matches!(e, KernelEvent::Stream(_) | KernelEvent::ToolStarted { .. })));
     }
+}
+
+#[tokio::test]
+async fn a_sealed_live_draft_refuses_replacement_without_dispatching_new_calls() {
+    let kind = ProviderKind::OpenAiChat;
+    let mock = Mock::start(vec![
+        Reply::sse(text_wire(kind, "sealed", false)),
+        Reply::sse(text_wire(kind, "do not publish", false) + &tool_wire(kind, "{}", false)),
+    ])
+    .await;
+    let mut cfg = config(kind, &mock);
+    cfg.stream_max_retries = 4;
+    let live = Arc::new(LiveEvents {
+        sealed: true,
+        ..Default::default()
+    });
+    let mut sess = session_with_events(cfg, live.clone());
+    assert!(
+        matches!(sess.submit_turn("try", vec![]).await, KernelTurnOutcome::Error(s) if s.contains("cannot retract"))
+    );
+    assert_eq!(
+        *live.draft.lock().unwrap(),
+        [StreamEvent::TextDelta("sealed".into())]
+    );
+    assert_eq!(sess.meta().tool_calls, 0);
+    assert_eq!(sess.tree().active_wire_items(kind).len(), 1);
+    assert_eq!(mock.bodies().len(), 2);
 }

@@ -36,14 +36,14 @@ mod tests {
     #[test]
     fn remote_workspace_binding_uses_session_identity_storage_dir() {
         let session_identity = workspace_session_identity(
-            "/home/wsp/projects/test",
+            "/home/devuser/projects/test",
             Some("conn-1"),
             Some("127.0.0.1"),
         )
         .expect("remote identity should resolve");
         let binding = WorkspaceBinding::new_remote(
             Some("workspace-1".to_string()),
-            PathBuf::from("/home/wsp/projects/test"),
+            PathBuf::from("/home/devuser/projects/test"),
             "conn-1".to_string(),
             "Localhost".to_string(),
             session_identity,
@@ -53,7 +53,7 @@ mod tests {
         assert_eq!(
             binding.session_storage_dir(),
             WorkspaceRuntimeService::new(crate::infrastructure::get_path_manager_arc())
-                .context_for_remote_workspace("127.0.0.1", "/home/wsp/projects/test")
+                .context_for_remote_workspace("127.0.0.1", "/home/devuser/projects/test")
                 .sessions_dir
         );
     }

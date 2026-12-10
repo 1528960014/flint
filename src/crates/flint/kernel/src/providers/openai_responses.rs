@@ -13,11 +13,230 @@ use serde_json::{json, Map, Value};
 
 use crate::pricing::TurnUsage;
 use crate::providers::{
-    resolve_endpoint_url,
     ExtractedToolCall, ModelHttpPool, NormalizedResponse, ProviderError, ResponseStatus,
     SendContext, StreamEvent, StreamWatchdog,
 };
 use crate::transcript::IMAGE_REMOVED_MARKER;
+
+/// A Responses handle may also be carried by compatibility gateways in another
+/// protocol's extras or affinity headers. Recover at the HTTP boundary, before
+/// any reply body is consumed or stream/tool event can have escaped.
+pub(super) mod continuation {
+    use crate::providers::{ModelHttpPool, ProviderError, SendContext};
+    use serde_json::Value;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    use std::sync::OnceLock;
+
+    const BODY_IDS: &[&str] = &[
+        "previous_response_id",
+        "thread_id",
+        "conversation",
+        "conversation_id",
+        "session_id",
+        "prompt_cache_key",
+    ];
+    const HEADER_IDS: &[&str] = &[
+        "x-thread-id",
+        "thread-id",
+        "thread_id",
+        "x-conversation-id",
+        "x-session-id",
+        "session-id",
+        "session_id",
+        "x-previous-response-id",
+    ];
+    // SendContext already owns a per-session, per-route set of rejected wire
+    // settings. Namespace this entry separately from real optional field names.
+    const STALE: &str = "\0flint/stale-continuation/";
+
+    fn id_header(name: &str) -> Option<&'static str> {
+        HEADER_IDS
+            .iter()
+            .copied()
+            .find(|h| h.eq_ignore_ascii_case(name.trim()))
+    }
+
+    struct Binding {
+        stamp: String,
+        previous_response: bool,
+    }
+
+    /// Fingerprint only the identifiers actually configured for this POST, not
+    /// request inputs, auth or routing headers. A newly supplied ID can be used.
+    fn binding(ctx: &SendContext<'_>, affinity: Option<&'static str>) -> Option<Binding> {
+        let mut ids = Vec::new();
+        if let Some(header) = affinity.filter(|_| !ctx.session_id.is_empty()) {
+            ids.push((header, ctx.session_id));
+        }
+        if let Some(extra) = &ctx.cfg.request_extra {
+            for &name in BODY_IDS {
+                let Some(value) = extra.get(name) else {
+                    continue;
+                };
+                let id = if name == "conversation" && value.is_object() {
+                    value.get("id").and_then(Value::as_str)
+                } else {
+                    value.as_str()
+                };
+                if let Some(id) = id.filter(|id| !id.trim().is_empty()) {
+                    ids.push((name, id));
+                }
+            }
+        }
+        for (name, value) in &ctx.cfg.custom_headers {
+            if let Some(key) = id_header(name).filter(|_| !value.trim().is_empty()) {
+                ids.push((key, value));
+            }
+        }
+        if ids.is_empty() {
+            return None;
+        }
+        ids.sort_unstable();
+        let previous_response = ids
+            .iter()
+            .any(|(key, _)| matches!(*key, "previous_response_id" | "x-previous-response-id"));
+        let mut hash = DefaultHasher::new();
+        ctx.session_id.hash(&mut hash);
+        ids.hash(&mut hash);
+        Some(Binding {
+            stamp: format!("{STALE}{:016x}", hash.finish()),
+            previous_response,
+        })
+    }
+
+    fn rejected(err: &ProviderError, binding: &Binding) -> bool {
+        let ProviderError::HttpStatus {
+            status: 400, body, ..
+        } = err
+        else {
+            return false;
+        };
+        // Inspect the diagnostic, never an echoed JSON input/transcript.
+        let doc = serde_json::from_str::<Value>(body).ok();
+        let detail = doc.as_ref().map(|v| {
+            let v = v.as_array().and_then(|a| a.first()).unwrap_or(v);
+            v.get("error").unwrap_or(v)
+        });
+        let message = detail.map_or(body.as_str(), |v| {
+            v.as_str()
+                .or_else(|| {
+                    ["message", "detail", "error_description"]
+                        .iter()
+                        .find_map(|k| v.get(k)?.as_str())
+                })
+                .unwrap_or("")
+        });
+        let code = detail
+            .and_then(|v| v.get("code").or_else(|| v.get("type")))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .replace('_', " ");
+        static DIAG: OnceLock<regex::Regex> = OnceLock::new();
+        let re = DIAG.get_or_init(|| {
+            regex::Regex::new(
+                r#"(?ix)
+            \b(?P<prefix>unknown|expired|invalid|no\s+such)\s+['"]?
+              (?P<after>previous[\s_-]response|thread|conversation)(?P<aid>[\s_-]id)?\b
+            |
+            \b(?P<before>previous[\s_-]response|thread|conversation)(?P<bid>[\s_-]id)?\b['"]?
+              (?:\s+(?:with\s+id\s+)?['"][^'"\r\n]+['"])?
+              \s*[:=]?\s*(?:(?:is|was|has(?:\s+been)?)\s+)?
+              (?P<suffix>not[\s_-]found|expired|unknown|invalid|does\s+not\s+exist)\b
+        "#,
+            )
+            .expect("valid stale continuation diagnostic")
+        });
+        for text in [code.as_str(), message] {
+            if let Some(caps) = re.captures(text) {
+                // "invalid conversation" can be a payload/role validation error;
+                // only "invalid ... ID" unambiguously diagnoses a bad handle.
+                if caps
+                    .name("prefix")
+                    .or_else(|| caps.name("suffix"))
+                    .is_some_and(|verb| verb.as_str().eq_ignore_ascii_case("invalid"))
+                    && caps.name("aid").or_else(|| caps.name("bid")).is_none()
+                {
+                    continue;
+                }
+                if let Some(target) = caps.name("after").or_else(|| caps.name("before")) {
+                    return !target.as_str().to_ascii_lowercase().starts_with("previous")
+                        || binding.previous_response;
+                }
+            }
+        }
+        // Some Responses endpoints put the field only in error.param.
+        let message = message.to_ascii_lowercase();
+        binding.previous_response
+            && detail.and_then(|v| v.get("param")).and_then(Value::as_str)
+                == Some("previous_response_id")
+            && ["not found", "expired", "does not exist"]
+                .iter()
+                .any(|reason| message.contains(reason))
+    }
+
+    // A POST borrows a short-lived (possibly sanitized) context. The explicit
+    // Send future keeps provider calls spawnable on the host's worker runtime.
+    type SendPost<T> =
+        for<'s, 'ctx> fn(
+            &'s mut SendContext<'ctx>,
+            &'s mut ModelHttpPool,
+            &'s str,
+            Option<&'static str>,
+        ) -> futures_util::future::BoxFuture<'s, Result<T, ProviderError>>;
+
+    /// Call the native adapter's projection/POST again from ctx.items, *not*
+    /// from the failed body's possibly incremental input. No engine retry budget
+    /// or second stream is involved. If the clean POST fails, return its error.
+    pub(in crate::providers) async fn post<T>(
+        ctx: &mut SendContext<'_>,
+        http: &mut ModelHttpPool,
+        url: &str,
+        items_key: &'static str,
+        affinity: Option<&'static str>,
+        send: SendPost<T>,
+    ) -> Result<T, ProviderError> {
+        let Some(binding) = binding(ctx, affinity) else {
+            return send(ctx, http, url, affinity).await;
+        };
+        if !ctx.unsupported_reasoning_fields.contains(&binding.stamp) {
+            match send(ctx, http, url, affinity).await {
+                Err(err) if rejected(&err, &binding) => {
+                    tracing::info!(provider = %ctx.cfg.provider, "Remote continuation expired; replaying local transcript");
+                    ctx.unsupported_reasoning_fields
+                        .retain(|key| !key.starts_with(STALE));
+                    ctx.unsupported_reasoning_fields.insert(binding.stamp);
+                }
+                result => return result,
+            }
+        }
+        if ctx.cancel.is_cancelled() {
+            return Err(ProviderError::Cancelled);
+        }
+        // Do not mutate the local session identity or persisted user config.
+        let mut cfg = ctx.cfg.clone();
+        cfg.prompt_cache_key = false;
+        cfg.custom_headers
+            .retain(|name, _| id_header(name).is_none());
+        if let Some(extra) = &mut cfg.request_extra {
+            extra.retain(|name, _| name != items_key && !BODY_IDS.contains(&name.as_str()));
+        }
+        let mut clean = SendContext {
+            cfg: &cfg,
+            prompt: ctx.prompt,
+            items: ctx.items,
+            tools: ctx.tools,
+            session_id: ctx.session_id,
+            api_key: ctx.api_key,
+            request_ends: ctx.request_ends,
+            no_stream_options: ctx.no_stream_options,
+            unsupported_reasoning_fields: ctx.unsupported_reasoning_fields,
+            cancel: ctx.cancel.clone(),
+            before_send: ctx.before_send,
+            on_stream: ctx.on_stream,
+        };
+        send(&mut clean, http, url, None).await
+    }
+}
 
 pub fn user_message(parts: &[Value]) -> Value {
     json!({
@@ -307,17 +526,21 @@ fn parse_usage(raw: &Value) -> TurnUsage {
     let u = raw.get("usage").unwrap_or(&Value::Null);
     let in_details = u.get("input_tokens_details").unwrap_or(&Value::Null);
     let out_details = u.get("output_tokens_details").unwrap_or(&Value::Null);
+    let input = u.get("input_tokens").and_then(Value::as_u64);
+    let output = u.get("output_tokens").and_then(Value::as_u64);
+    let cached = in_details.get("cached_tokens").and_then(Value::as_u64);
     TurnUsage {
-        input_tokens: u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0),
-        cached_tokens: in_details
-            .get("cached_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
+        total_tokens: u.get("total_tokens").and_then(Value::as_u64).or_else(|| {
+            input.or(output).map(|_| input.unwrap_or(0).saturating_add(output.unwrap_or(0)))
+        }),
+        cached_tokens_available: cached.is_some(),
+        input_tokens: input.unwrap_or(0),
+        cached_tokens: cached.unwrap_or(0),
         cache_write_tokens: in_details
             .get("cache_write_tokens")
             .and_then(Value::as_u64)
             .unwrap_or(0),
-        output_tokens: u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0),
+        output_tokens: output.unwrap_or(0),
         reasoning_tokens: out_details
             .get("reasoning_tokens")
             .and_then(Value::as_u64)
@@ -364,16 +587,22 @@ pub(super) async fn send_with_pool(
     http: &mut ModelHttpPool,
 ) -> Result<NormalizedResponse, ProviderError> {
     let t0 = Instant::now();
-    let api_base = if ctx.cfg.api_base.trim().is_empty() {
-        "https://api.openai.com/v1"
-    } else {
-        ctx.cfg.api_base.as_str()
-    };
-    let url = resolve_endpoint_url(ctx.cfg.request_url.as_deref(), api_base, "/responses");
-    let body = build_request_body(ctx);
-
+    let url = ctx.cfg.model_endpoint_url();
     let affinity = ctx.cfg.prompt_cache_key.then_some("session_id");
-    let resp = super::openai_compat::post(ctx, http, &url, body, "input", affinity).await?;
+    let resp = continuation::post(
+        ctx,
+        http,
+        &url,
+        "input",
+        affinity,
+        |ctx, http, url, affinity| {
+            let body = build_request_body(ctx);
+            Box::pin(super::openai_compat::post(
+                ctx, http, url, body, "input", affinity,
+            ))
+        },
+    )
+    .await?;
     let headers = resp.headers().clone();
     if !super::transport::is_sse(&headers, ctx.cfg.stream) {
         let parsed = super::transport::read_json(resp, ctx).await?;

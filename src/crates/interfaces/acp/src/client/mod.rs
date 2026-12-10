@@ -33,6 +33,7 @@ pub use config::{
 pub use execution::{
     AcpEventCursor, AcpEventProjectionSnapshot, AcpExecutionSnapshot, AcpProjectionJournal,
 };
+pub use prompt::{capture_prompt_usage, AcpPromptUsage};
 pub use manager::{
     AcpClientPermissionResponse, AcpClientService, AcpExtraHttpMcpServer, AcpExtraStdioMcpServer,
     AcpSessionConfigValue, WorkspaceHttpMcpResolver,

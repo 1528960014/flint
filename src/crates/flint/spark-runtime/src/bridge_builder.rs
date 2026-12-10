@@ -22,19 +22,33 @@ pub fn build_bridge_script(
     format!(
         r#"
 (function() {{
-  const _rpc = (method, params) => {{
-    return new Promise((resolve, reject) => {{
-      const id = 'rpc-' + Math.random().toString(36).slice(2) + '-' + Date.now();
-      const handler = (e) => {{
-        if (!e.data || e.data.id !== id) return;
-        window.removeEventListener('message', handler);
-        if (e.data.error) reject(new Error(e.data.error.message || 'RPC error'));
-        else resolve(e.data.result);
-      }};
-      window.addEventListener('message', handler);
-      window.parent.postMessage({{ jsonrpc: '2.0', id, method, params }}, '*');
-    }});
+  const _rpcPending = new Map();
+  const _RPC_LIMIT = 256;
+  // Allow interactive dialogs and long host operations, but not orphaned promises.
+  const _RPC_TIMEOUT_MS = 300_000;
+  const _rpcPrefix = 'rpc-' + Math.random().toString(36).slice(2) + '-';
+  let _rpcSequence = 0;
+  let _rpcClosed = false;
+  const _finishRpc = (id, error, result) => {{
+    const pending = _rpcPending.get(id);
+    if (!pending) return;
+    _rpcPending.delete(id);
+    clearTimeout(pending.timer);
+    if (error) pending.reject(error);
+    else pending.resolve(result);
   }};
+  const _rpc = (method, params) => new Promise((resolve, reject) => {{
+    if (_rpcClosed) return reject(new Error('Spark bridge is closed'));
+    if (_rpcPending.size >= _RPC_LIMIT) return reject(new Error('Too many pending Spark RPCs'));
+    const id = _rpcPrefix + (++_rpcSequence);
+    const timer = setTimeout(() => _finishRpc(id, new Error('Spark RPC timed out: ' + method)), _RPC_TIMEOUT_MS);
+    _rpcPending.set(id, {{ resolve, reject, timer }});
+    try {{
+      window.parent.postMessage({{ jsonrpc: '2.0', id, method, params }}, '*');
+    }} catch (error) {{
+      _finishRpc(id, error);
+    }}
+  }});
 
   const _call = (method, params) => _rpc('worker.call', {{ method, params: params || {{}} }});
 
@@ -302,7 +316,10 @@ pub fn build_bridge_script(
         return _rpc('ai.chat', {{ messages, streamId, ...rpcOpts }}).then((result) => ({{
           streamId: result && result.streamId ? result.streamId : streamId,
           cancel: () => _rpc('ai.cancel', {{ streamId }}),
-        }}));
+        }}), error => {{
+          delete app._aiStreams[streamId];
+          throw error;
+        }});
       }},
       cancel:    (streamId) => _rpc('ai.cancel', {{ streamId }}),
       getModels: () => _rpc('ai.getModels', {{}}),
@@ -433,8 +450,14 @@ pub fn build_bridge_script(
     }},
   }};
 
-  window.addEventListener('message', (e) => {{
-    if (e.data?.type === 'openbitfun:event') {{
+  const _onHostMessage = (e) => {{
+    if (e.source !== window.parent) return;
+    const data = e.data;
+    if (data && _rpcPending.has(data.id) && ('result' in data || 'error' in data)) {{
+      _finishRpc(data.id, data.error ? new Error(data.error.message || 'RPC error') : null, data.result);
+      return;
+    }}
+    if (data?.type === 'openbitfun:event') {{
       const {{ event, payload }} = e.data;
       if (event === 'activate')    app._lifecycleHandlers.activate.forEach(f => f());
       if (event === 'deactivate')  app._lifecycleHandlers.deactivate.forEach(f => f());
@@ -460,12 +483,12 @@ pub fn build_bridge_script(
           if (h) {{
             if (payload.type === 'chunk' && h.onChunk) h.onChunk(payload.data || {{}});
             if (payload.type === 'done') {{
-              if (h.onDone) h.onDone(payload.data || {{}});
               delete app._aiStreams[payload.streamId];
+              if (h.onDone) h.onDone(payload.data || {{}});
             }}
             if (payload.type === 'error') {{
-              if (h.onError) h.onError(payload.data || {{}});
               delete app._aiStreams[payload.streamId];
+              if (h.onError) h.onError(payload.data || {{}});
             }}
           }}
         }}
@@ -491,16 +514,10 @@ pub fn build_bridge_script(
       }} else {{
         (app._eventHandlers[event] || []).forEach(f => f(payload));
       }}
+      return;
     }}
-  }});
 
-  // Agent bridge requests: the host asks for state or runs a semantic action the
-  // Spark chose. Replies pair by requestId; a throwing handler becomes a typed
-  // refusal instead of a hung request. Observation always answers, because the
-  // automatic half does not depend on the app declaring anything.
-  window.addEventListener('message', (e) => {{
-    if (e.source !== window.parent) return;
-    const data = e.data;
+    // Agent bridge requests share the same parent-window receiver as events and RPC replies.
     if (!data || (data.type !== 'openbitfun:miniapp-agent-request' && data.type !== 'flint:spark-agent-request')) return;
     const reply = (ok, value, error) => {{
       window.parent.postMessage({{
@@ -591,6 +608,20 @@ pub fn build_bridge_script(
       return;
     }}
     reply(false, null, 'Unsupported bridge method: ' + String(data.method));
+  }};
+  window.addEventListener('message', _onHostMessage);
+  // pagehide also covers navigation/unload without disqualifying the page from BFCache.
+  window.addEventListener('pagehide', () => {{
+    _rpcClosed = true;
+    app._aiStreams = {{}};
+    window.removeEventListener('message', _onHostMessage);
+    for (const id of _rpcPending.keys()) _finishRpc(id, new Error('Spark bridge is closed'));
+  }});
+  window.addEventListener('pageshow', (event) => {{
+    if (event.persisted && _rpcClosed) {{
+      _rpcClosed = false;
+      window.addEventListener('message', _onHostMessage);
+    }}
   }});
 
   window.app = app;

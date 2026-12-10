@@ -207,13 +207,13 @@ fn remote_workspace_path_helpers_preserve_current_identity_contract() {
 
     #[cfg(windows)]
     assert_eq!(
-        sanitize_ssh_connection_id_for_local_dir("ssh-root@1.95.50.146:22"),
-        "ssh-root@1.95.50.146-22"
+        sanitize_ssh_connection_id_for_local_dir("ssh-root@198.51.100.20:22"),
+        "ssh-root@198.51.100.20-22"
     );
     #[cfg(not(windows))]
     assert_eq!(
-        sanitize_ssh_connection_id_for_local_dir("ssh-root@1.95.50.146:22"),
-        "ssh-root@1.95.50.146:22"
+        sanitize_ssh_connection_id_for_local_dir("ssh-root@198.51.100.20:22"),
+        "ssh-root@198.51.100.20:22"
     );
     assert_eq!(
         sanitize_ssh_connection_id_for_local_dir("../unsafe/id"),
@@ -337,18 +337,18 @@ fn workspace_session_identity_preserves_local_and_remote_contracts() {
     assert_eq!(local.remote_connection_id, None);
 
     let remote = workspace_session_identity(
-        r"\\home\\wsp\\project//",
+        r"\\home\\devuser\\project//",
         Some(" conn-1 "),
         Some(" ssh.dev "),
     )
     .expect("remote");
     assert_eq!(remote.hostname, "ssh.dev");
-    assert_eq!(remote.logical_workspace_path(), "/home/wsp/project");
+    assert_eq!(remote.logical_workspace_path(), "/home/devuser/project");
     assert_eq!(remote.remote_connection_id.as_deref(), Some("conn-1"));
     assert!(remote.is_remote());
 
     assert!(
-        workspace_session_identity("/home/wsp/project", Some("conn-1"), None).is_none(),
+        workspace_session_identity("/home/devuser/project", Some("conn-1"), None).is_none(),
         "remote identity requires a resolvable SSH host"
     );
 

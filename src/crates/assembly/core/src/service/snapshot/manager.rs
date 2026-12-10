@@ -1621,6 +1621,7 @@ mod tests {
     #[cfg(feature = "agent-runtime")]
     mod tool_wrapper_tests {
         use super::*;
+        use crate::service::snapshot::manager::WrappedTool;
 
     async fn tool_context(workspace: PathBuf, session_id: &str) -> ToolUseContext {
         let record =
@@ -1958,7 +1959,7 @@ mod tests {
     async fn delete_keeps_its_input_path_instead_of_canonical_permission_resource() {
         let workspace = TestWorkspace::new().await;
         let context = tool_context(workspace.path().to_path_buf(), "delete-session").await;
-        let tool = super::WrappedTool::new(Arc::new(DeleteFileTool::new()));
+        let tool = WrappedTool::new(Arc::new(DeleteFileTool::new()));
 
         assert_eq!(
             tool.extract_file_path(&serde_json::json!({ "path": "link.txt" }), &context)

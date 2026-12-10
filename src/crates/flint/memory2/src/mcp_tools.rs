@@ -133,6 +133,25 @@ pub fn tool_specs() -> Vec<MemoryToolSpec> {
     ]
 }
 
+/// Canonicalize known aliases for this tool before validation. A present
+/// canonical key wins (even if invalid); otherwise the first alias wins.
+/// Leave unrelated keys and non-object inputs for the normal validator.
+pub fn normalize_tool_arguments(name: &str, args: &mut Value) {
+    let (canonical, aliases): (&str, &[&str]) = match name {
+        TOOL_MEMORY_SEARCH => ("limit", &["top_k", "topK"]),
+        TOOL_MEMORY_REMEMBER => ("text", &["content", "body", "fact", "memory"]),
+        _ => return,
+    };
+    let Some(object) = args.as_object_mut() else {
+        return;
+    };
+    for &alias in aliases {
+        if let Some(value) = object.remove(alias) {
+            object.entry(canonical).or_insert(value);
+        }
+    }
+}
+
 /// Dispatch a tool call. Unknown tools and malformed arguments are errors, not
 /// silent successes, so the model can correct itself.
 pub async fn handle_tool_call(
@@ -140,14 +159,16 @@ pub async fn handle_tool_call(
     name: &str,
     arguments: &Value,
 ) -> MemoryResult<Value> {
+    let mut arguments = arguments.clone();
+    normalize_tool_arguments(name, &mut arguments);
     match name {
         TOOL_MEMORY_SEARCH => {
-            let request = parse_search(arguments)?;
+            let request = parse_search(&arguments)?;
             let response = engine.search(request).await?;
             Ok(serde_json::to_value(response)?)
         }
         TOOL_MEMORY_REMEMBER => {
-            let request = parse_remember(arguments)?;
+            let request = parse_remember(&arguments)?;
             let entry = engine.remember(request).await?;
             Ok(json!({
                 "ok": true,
@@ -155,8 +176,8 @@ pub async fn handle_tool_call(
             }))
         }
         TOOL_MEMORY_FORGET => {
-            ensure_known_keys(arguments, &["id"])?;
-            let id = required_str(arguments, "id")?;
+            ensure_known_keys(&arguments, &["id"])?;
+            let id = required_str(&arguments, "id")?;
             let forgotten = engine.forget(&id).await?;
             Ok(json!({
                 "ok": true,
@@ -331,5 +352,96 @@ fn optional_str(arguments: &Value, key: &str) -> MemoryResult<Option<String>> {
         Some(_) => Err(MemoryError::InvalidEntry(format!(
             "argument {key} must be a string"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{InMemorySecretStore, MemoryRoots};
+    use std::sync::Arc;
+
+    #[test]
+    fn memory_argument_aliases_are_tool_specific_and_prefer_canonical_keys() {
+        for (tool, canonical, aliases) in [
+            (TOOL_MEMORY_SEARCH, "limit", &["top_k", "topK"][..]),
+            (
+                TOOL_MEMORY_REMEMBER,
+                "text",
+                &["content", "body", "fact", "memory"][..],
+            ),
+        ] {
+            for &alias in aliases {
+                let mut args = json!({(alias): "legacy", "extra": true});
+                normalize_tool_arguments(tool, &mut args);
+                assert_eq!(args, json!({(canonical): "legacy", "extra": true}));
+            }
+
+            let mut aliases_only = json!({});
+            for &alias in aliases.iter().rev() {
+                aliases_only[alias] = json!(alias);
+            }
+            let mut with_canonical = aliases_only.clone();
+            with_canonical[canonical] = Value::Null;
+            normalize_tool_arguments(tool, &mut aliases_only);
+            normalize_tool_arguments(tool, &mut with_canonical);
+            assert_eq!(aliases_only, json!({(canonical): aliases[0]}));
+            assert_eq!(with_canonical, json!({(canonical): null}));
+        }
+
+        for (tool, input) in [
+            (TOOL_MEMORY_SEARCH, json!({"content": "not a search alias"})),
+            (TOOL_MEMORY_REMEMBER, json!({"topK": 3})),
+            (TOOL_MEMORY_FORGET, json!({"body": "not an id"})),
+            ("item_add", json!({"body": "unchanged"})),
+            (TOOL_MEMORY_REMEMBER, json!(["not an object"])),
+        ] {
+            let mut args = input.clone();
+            normalize_tool_arguments(tool, &mut args);
+            assert_eq!(args, input);
+        }
+    }
+
+    #[tokio::test]
+    async fn memory_argument_aliases_reach_the_core_parser() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = MemoryEngine::open_with_secrets(
+            MemoryRoots::new(dir.path().join("memory")),
+            Arc::new(InMemorySecretStore::new()),
+        )
+        .unwrap();
+        let saved = handle_tool_call(
+            &engine,
+            TOOL_MEMORY_REMEMBER,
+            &json!({"content": "Release builds use signed artifacts."}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            saved["entry"]["text"],
+            "Release builds use signed artifacts."
+        );
+
+        let found = handle_tool_call(
+            &engine,
+            TOOL_MEMORY_SEARCH,
+            &json!({"query": "release", "top_k": 1}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(found["hits"][0]["entry"]["id"], saved["entry"]["id"]);
+
+        for (args, expected_error) in [
+            (json!({"query": "release", "topK": 0}), "between 1 and 50"),
+            (
+                json!({"query": "release", "top_k": 1, "extra": 2}),
+                "unknown memory tool argument: extra",
+            ),
+        ] {
+            let err = handle_tool_call(&engine, TOOL_MEMORY_SEARCH, &args)
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains(expected_error), "{err}");
+        }
     }
 }

@@ -17,6 +17,42 @@ const RELAY_HTTP_READ_TIMEOUT: Duration = Duration::from_secs(30);
 const RELAY_HTTP_RETRY_BUDGET: Duration = Duration::from_secs(120);
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(5);
 
+// Bulk ciphertext is handled by PayloadClient, never by the JSON/control lane.
+const MAX_CONTROL_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum BodyError {
+    #[error("Relay control response exceeds the byte limit")]
+    TooLarge,
+    #[error(transparent)]
+    Transport(#[from] reqwest::Error),
+}
+
+pub(super) async fn read_body(response: reqwest::Response) -> Result<Vec<u8>, BodyError> {
+    read_body_with_limit(response, MAX_CONTROL_RESPONSE_BYTES).await
+}
+
+async fn read_body_with_limit(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>, BodyError> {
+    if response.content_length().is_some_and(|n| n > limit as u64) {
+        return Err(BodyError::TooLarge);
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if chunk.len() > limit - body.len() {
+            return Err(BodyError::TooLarge);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+pub(super) async fn read_json<T: DeserializeOwned>(response: reqwest::Response) -> Result<T> {
+    Ok(serde_json::from_slice(&read_body(response).await?)?)
+}
+
 static RELAY_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 
 /// Retry classes are intentionally narrow. Callers must opt in only when the
@@ -56,10 +92,6 @@ impl BufferedRelayResponse {
             .map_err(|error| anyhow!("decode relay JSON response: {error}"))
     }
 
-    pub(crate) async fn text(self) -> Result<String> {
-        Ok(String::from_utf8_lossy(&self.body).into_owned())
-    }
-
     pub(crate) fn into_parts(self) -> (StatusCode, Vec<u8>) {
         (self.status, self.body)
     }
@@ -71,18 +103,21 @@ impl BufferedRelayResponse {
 pub(crate) fn relay_http_client() -> reqwest::Client {
     RELAY_HTTP_CLIENT
         .get_or_init(|| {
-            crate::reqwest_client_builder()
-                .timeout(RELAY_HTTP_TIMEOUT)
-                .connect_timeout(RELAY_HTTP_CONNECT_TIMEOUT)
-                .read_timeout(RELAY_HTTP_READ_TIMEOUT)
-                .pool_idle_timeout(Duration::from_secs(90))
-                .build()
-                .unwrap_or_else(|error| {
-                    warn!(
-                        "Failed to build shared relay HTTP client; using reqwest defaults: {error}"
-                    );
-                    crate::reqwest_client()
-                })
+            let build = |builder: reqwest::ClientBuilder| {
+                builder
+                    // A 307/308 may replay the login POST body, not just headers.
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(RELAY_HTTP_TIMEOUT)
+                    .connect_timeout(RELAY_HTTP_CONNECT_TIMEOUT)
+                    .read_timeout(RELAY_HTTP_READ_TIMEOUT)
+                    .pool_idle_timeout(Duration::from_secs(90))
+                    .build()
+            };
+            build(crate::reqwest_client_builder()).unwrap_or_else(|error| {
+                warn!("Failed to build configured Relay client: {error}");
+                build(reqwest::Client::builder())
+                    .expect("Cannot initialize secure Relay HTTP client")
+            })
         })
         .clone()
 }
@@ -130,14 +165,19 @@ async fn send_with_retry_within_budget(
             }
             Ok(response) => {
                 let status = response.status();
-                match response.bytes().await {
+                match read_body(response).await {
                     Ok(body) => {
+                        return Ok(BufferedRelayResponse { status, body });
+                    }
+                    Err(BodyError::TooLarge) if !status.is_success() => {
+                        // The definitive HTTP status is still authoritative.
                         return Ok(BufferedRelayResponse {
                             status,
-                            body: body.to_vec(),
+                            body: Vec::new(),
                         });
                     }
-                    Err(error)
+                    Err(BodyError::TooLarge) => return Err(BodyError::TooLarge.into()),
+                    Err(BodyError::Transport(error))
                         if is_retryable_transport_error(&error) && attempt < max_attempts =>
                     {
                         // Once a definitive non-retryable HTTP status arrives,
@@ -158,7 +198,7 @@ async fn send_with_retry_within_budget(
                         );
                         tokio::time::sleep(delay).await;
                     }
-                    Err(error) => {
+                    Err(BodyError::Transport(error)) => {
                         return Err(anyhow!(
                             "relay HTTP {operation} response body failed after {attempt} attempt(s): {}",
                             reqwest_error_summary(&error)
@@ -295,6 +335,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn control_response_limit_checks_declared_and_streamed_bytes() {
+        for (response, ok) in [
+            ("Content-Length: 9\r\n\r\n", false),
+            (
+                "Transfer-Encoding: chunked\r\n\r\n4\r\n1234\r\n5\r\n56789\r\n0\r\n\r\n",
+                false,
+            ),
+            (
+                "Transfer-Encoding: chunked\r\n\r\n8\r\n12345678\r\n0\r\n\r\n",
+                true,
+            ),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                socket.read(&mut [0u8; 2048]).await.unwrap();
+                socket
+                    .write_all(
+                        format!("HTTP/1.1 200 OK\r\nConnection: close\r\n{response}").as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+            });
+            let response = relay_http_client()
+                .get(format!("http://{address}/"))
+                .send()
+                .await
+                .unwrap();
+            let body = read_body_with_limit(response, 8).await;
+            if ok {
+                assert_eq!(body.unwrap(), b"12345678");
+            } else {
+                assert!(matches!(body, Err(BodyError::TooLarge)));
+            }
+            server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn safe_read_retries_a_transient_response() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -359,7 +439,7 @@ mod tests {
         .await
         .unwrap();
 
-        assert_eq!(response.text().await.unwrap(), "ok");
+        assert_eq!(response.into_parts().1, b"ok");
         assert_eq!(attempts.load(Ordering::SeqCst), 2);
         server.await.unwrap();
     }

@@ -174,7 +174,7 @@ impl ConfigService {
     }
 
     /// Storage root selected by this executing host's configuration manager.
-    #[cfg(feature = "ai-adapter-runtime")]
+    #[cfg(any(feature = "agent-runtime", all(feature = "ai-adapter-runtime", test)))]
     pub(crate) async fn user_data_dir(&self) -> std::path::PathBuf {
         self.manager.read().await.path_manager().user_data_dir()
     }

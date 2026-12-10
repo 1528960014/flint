@@ -1,4 +1,7 @@
+pub(super) mod activity;
 mod replay;
+mod retirement;
+use retirement::StopReason as RetireReason;
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -39,6 +42,7 @@ use openbitfun_core::service::config::ConfigService;
 use openbitfun_core::service::remote_ssh::workspace_state::get_remote_workspace_manager;
 use openbitfun_core::util::elapsed_ms_u64;
 use openbitfun_core::util::errors::{OpenBitFunError, OpenBitFunResult};
+use openbitfun_core_types::errors::AiProviderError;
 use openbitfun_core_types::SessionExecutionTarget;
 use openbitfun_events::ToolEventData;
 use openbitfun_services_core::process_tree::ProcessTreeChild;
@@ -61,7 +65,7 @@ use super::config::{
 use super::dsh_profile::{ensure_bundled_profile, ensure_bundled_profile_remote};
 use super::execution::{AcpExecutionSnapshot, AcpExecutions};
 use super::freehand;
-use super::prompt::{AcpCancelHandle, AcpPrompt, Steering};
+use super::prompt::{AcpCancelHandle, AcpPrompt, PromptError, Steering};
 use super::remote_capability_store::RemoteAcpCapabilityStore;
 use super::remote_session::{preferred_resume_strategies, AcpRemoteSessionStrategy};
 use super::remote_shell::{remote_user_shell_command, render_remote_env_assignments, shell_escape};
@@ -256,7 +260,7 @@ pub struct AcpClientService {
     antigravity_auth: Arc<AntigravityAuth>,
     session_persistence: AcpSessionPersistence,
     remote_capability_store: RemoteAcpCapabilityStore,
-    clients: DashMap<String, Arc<AcpClientConnection>>,
+    clients: Arc<DashMap<String, Arc<AcpClientConnection>>>,
     pending_permissions: DashMap<String, PendingPermission>,
     session_permission_modes: DashMap<String, AcpClientPermissionMode>,
     openbitfun_session_permission_modes: DashMap<String, AcpClientPermissionMode>,
@@ -267,6 +271,7 @@ pub struct AcpClientService {
     workspace_http_mcp_resolver: RwLock<Option<WorkspaceHttpMcpResolver>>,
     model_catalog_cache_path: PathBuf,
     freehand_sessions_root: PathBuf,
+    idle_reap_gate: Mutex<()>,
     idle_reaper_shutdown: std::sync::Mutex<Option<oneshot::Sender<()>>>,
 }
 
@@ -286,12 +291,14 @@ struct PendingPermission {
 }
 
 struct AcpClientConnection {
+    activity: Arc<activity::ConnectionActivity>,
+    diagnostics: Arc<retirement::Instance>,
     detached_after_stop: AtomicBool,
     last_used_epoch_ms: AtomicU64,
     id: String,
     client_id: String,
     config: AcpClientConfig,
-    status: RwLock<AcpClientStatus>,
+    status: Arc<RwLock<AcpClientStatus>>,
     connection: RwLock<Option<ConnectionTo<Agent>>>,
     startup_timeout: Duration,
     agent_capabilities: RwLock<Option<AgentCapabilities>>,
@@ -308,6 +315,7 @@ struct AcpClientConnection {
 }
 
 struct AcpRemoteSession {
+    activity_scope: Option<activity::Attachment>,
     metadata: watch::Sender<Option<AcpSessionOptions>>,
     active: Option<ActiveSession<'static, Agent>>,
     models: Option<SessionModelState>,
@@ -384,7 +392,9 @@ impl Drop for StartupCleanupGuard {
         let connection = self.connection.clone();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
-                service.stop_connection_instance(&connection).await;
+                service
+                    .stop_connection_instance(&connection, RetireReason::StartupCancelled)
+                    .await;
             });
         }
     }
@@ -395,6 +405,7 @@ impl AcpRemoteSession {
         Self {
             metadata,
             active: None,
+            activity_scope: None,
             stop_requested: watch::channel(()).0,
             models: None,
             config_options: Vec::new(),
@@ -454,6 +465,11 @@ impl AcpSessionHandle {
 }
 
 impl AcpRemoteSession {
+    fn detach(&mut self) {
+        self.active = None;
+        self.activity_scope = None;
+    }
+
     fn model_options(&self) -> AcpSessionOptions {
         // Antigravity and OMP publish their model and effort IDs as config options.
         let models = self.models.as_ref().filter(|_| {
@@ -587,7 +603,7 @@ impl AcpClientService {
                     .user_data_dir()
                     .join("ssh_acp_capabilities.json"),
             ),
-            clients: DashMap::new(),
+            clients: Arc::default(),
             pending_permissions: DashMap::new(),
             session_permission_modes: DashMap::new(),
             openbitfun_session_permission_modes: DashMap::new(),
@@ -603,6 +619,7 @@ impl AcpClientService {
                 .user_data_dir()
                 .join("freehand")
                 .join("sessions"),
+            idle_reap_gate: Mutex::new(()),
             idle_reaper_shutdown: std::sync::Mutex::new(None),
         });
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -976,6 +993,24 @@ impl AcpClientService {
         self.executions.record(name, payload)
     }
 
+    /// Try a short, synchronous maintenance commit without racing admission,
+    /// recovery or checkpoint of the same turn. Do not call protocol APIs
+    /// inside `commit`. Contention means defer, not cancel or wait.
+    pub fn while_history_turn_inactive<T>(
+        &self,
+        session: &str,
+        turn: &str,
+        commit: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let slot = self.turn_writes.try_entry(session.to_owned())?;
+        let _gate = match &slot {
+            dashmap::mapref::entry::Entry::Occupied(entry) => Some(entry.get().try_lock().ok()?),
+            // Reserve the vacant slot without retaining a gate for every cold read.
+            dashmap::mapref::entry::Entry::Vacant(_) => None,
+        };
+        (!self.executions.owns_history_turn(session, turn)).then(commit)
+    }
+
     pub fn execution_snapshot(&self, session: &str) -> Option<AcpExecutionSnapshot> {
         self.executions.snapshot(session)
     }
@@ -1107,21 +1142,18 @@ impl AcpClientService {
             }
             if self.executions.is_running(&session_id) {
                 info!(
-                    "Deferring Antigravity hot-switch for active streaming session: session_id={}, target_account_id={}",
-                    session_id, target_account_id
+                    "Deferring Antigravity hot-switch for active streaming session: {}",
+                    client.diagnostics
                 );
                 continue;
             }
             let (live_model, live_thought) = snapshot_live_session_model_and_thought(&client);
             self.update_session_launch_preferences(&session_id, live_model, live_thought);
             client.detached_after_stop.store(true, Ordering::Release);
-            self.stop_connection_instance(&client).await;
+            self.stop_connection_instance(&client, RetireReason::AccountSwitch)
+                .await;
             self.openbitfun_to_remote_session_id.remove(&session_id);
             self.forget_session_recovery(&session_id);
-            info!(
-                "Retired idle Antigravity ACP connection for account hot-switch: session_id={}, target_account_id={}",
-                session_id, target_account_id
-            );
             retired_sessions.push(session_id);
         }
         retired_sessions
@@ -1198,7 +1230,8 @@ impl AcpClientService {
                 live_model = model;
                 live_thought = thought;
                 existing.detached_after_stop.store(true, Ordering::Release);
-                self.stop_connection_instance(&existing).await;
+                self.stop_connection_instance(&existing, RetireReason::AccountSwitch)
+                    .await;
                 self.openbitfun_to_remote_session_id
                     .remove(openbitfun_session_id);
                 self.forget_session_recovery(openbitfun_session_id);
@@ -1424,23 +1457,18 @@ impl AcpClientService {
         let configs = self.load_configs().await?;
         self.register_configured_tools(&configs).await;
 
-        let configured_ids = configs
-            .keys()
-            .cloned()
-            .collect::<std::collections::HashSet<_>>();
-        let running_connections = self
+        let connections = self
             .clients
             .iter()
-            .map(|entry| (entry.key().clone(), entry.value().client_id.clone()))
+            .map(|entry| entry.value().clone())
             .collect::<Vec<_>>();
-        for (connection_id, client_id) in running_connections {
-            let should_stop = !configured_ids.contains(&client_id)
-                || configs
-                    .get(&client_id)
-                    .map(|config| !config.enabled)
-                    .unwrap_or(true);
-            if should_stop {
-                let _ = self.stop_connection(&connection_id).await;
+        for connection in connections {
+            if !configs
+                .get(&connection.client_id)
+                .is_some_and(|config| config.enabled)
+            {
+                self.stop_connection_instance(&connection, RetireReason::ConfigDisabled)
+                    .await;
             }
         }
 
@@ -1508,7 +1536,7 @@ impl AcpClientService {
         // The Antigravity catalog belongs to the live session/login, so it is
         // learned from published sessions below and served from that cache.
         let mut models = std::collections::BTreeMap::new();
-        for client in &self.clients {
+        for client in self.clients.iter() {
             if client.client_id != client_id || client.remote_connection_id.is_some() {
                 continue;
             }
@@ -1938,14 +1966,7 @@ impl AcpClientService {
 
         let transport_started_at = Instant::now();
         let transport_result = self
-            .open_transport_for_connection(
-                client_id,
-                connection_id,
-                &connection.config,
-                workspace_path,
-                remote_connection_id.as_deref(),
-                auth_account.as_ref(),
-            )
+            .open_transport_for_connection(&connection, workspace_path, auth_account.as_ref())
             .await;
         let authenticate_adc = auth_account.as_ref().is_some_and(LaunchAccount::uses_adc);
         drop(auth_account);
@@ -1957,25 +1978,38 @@ impl AcpClientService {
         let (transport, child, stderr_tail) = match transport_result {
             Ok(result) => result,
             Err(error) => {
-                connection.detached_after_stop.store(true, Ordering::Release);
-                *connection.status.write().await = AcpClientStatus::Failed;
-                self.clients.remove_if(connection_id, |_, current| {
-                    Arc::ptr_eq(current, &connection)
-                });
+                connection
+                    .detached_after_stop
+                    .store(true, Ordering::Release);
+                self.stop_connection_instance(&connection, RetireReason::StartupFailed)
+                    .await;
                 startup_guard.disarm();
                 return Err(error);
             }
         };
-        let transport = AcpTransport::new(transport);
-        *connection.child.lock().await = child;
+        let transport = AcpTransport::new(transport).with_activity(connection.activity.clone());
         let service = self.clone();
         let connection_for_task = connection.clone();
         let (cx_tx, cx_rx) = oneshot::channel();
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
-        *connection.shutdown_tx.lock().await = Some(shutdown_tx);
+        {
+            let status = connection.status.read().await;
+            *connection.child.lock().await = child;
+            if *status != AcpClientStatus::Starting {
+                drop(status);
+                self.stop_connection_instance(&connection, RetireReason::StartupCancelled)
+                    .await;
+                startup_guard.disarm();
+                return Err(OpenBitFunError::cancelled(
+                    "ACP connection was stopped during startup",
+                ));
+            }
+            *connection.shutdown_tx.lock().await = Some(shutdown_tx);
+        }
         let is_antigravity = connection.antigravity;
         let startup_timeout = connection.startup_timeout;
 
+        let exit_service = self.clone();
         let connect_task = tokio::spawn(async move {
             let result = Client
                 .builder()
@@ -2038,18 +2072,14 @@ impl AcpClientService {
                 })
                 .await;
 
-            if let Err(error) = result {
-                warn!(
-                    "ACP client connection ended with error: id={} error={:?}",
-                    connection_for_task.id, error
-                );
-                *connection_for_task.status.write().await = AcpClientStatus::Failed;
+            let reason = if result.is_err() {
+                RetireReason::TransportError
             } else {
-                *connection_for_task.status.write().await = AcpClientStatus::Stopped;
-            }
-            *connection_for_task.connection.write().await = None;
-            *connection_for_task.agent_capabilities.write().await = None;
-            connection_for_task.sessions.clear();
+                RetireReason::TransportClosed
+            };
+            exit_service
+                .stop_connection_instance(&connection_for_task, reason)
+                .await;
         });
         startup_guard.attach_connect_task(connect_task.abort_handle());
 
@@ -2063,8 +2093,11 @@ impl AcpClientService {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => {
                 connect_task.abort();
-                connection.detached_after_stop.store(true, Ordering::Release);
-                self.stop_connection_instance(&connection).await;
+                connection
+                    .detached_after_stop
+                    .store(true, Ordering::Release);
+                self.stop_connection_instance(&connection, RetireReason::StartupFailed)
+                    .await;
                 startup_guard.disarm();
                 // The agent is gone; whatever it managed to say on the way out
                 // is all anyone has to go on, so put it in front of the user
@@ -2076,14 +2109,16 @@ impl AcpClientService {
             }
             Err(_) => {
                 warn!(
-                        "ACP client startup timed out during initialize: id={} connection_id={} timeout_secs={}",
-                        client_id,
-                        connection_id,
-                        startup_timeout.as_secs()
-                    );
+                    "ACP client startup timed out during initialize: {} timeout_secs={}",
+                    connection.diagnostics,
+                    startup_timeout.as_secs()
+                );
                 connect_task.abort();
-                connection.detached_after_stop.store(true, Ordering::Release);
-                self.stop_connection_instance(&connection).await;
+                connection
+                    .detached_after_stop
+                    .store(true, Ordering::Release);
+                self.stop_connection_instance(&connection, RetireReason::StartupTimeout)
+                    .await;
                 startup_guard.disarm();
                 return Err(OpenBitFunError::service(startup_timeout_error_message(
                     client_id,
@@ -2099,8 +2134,11 @@ impl AcpClientService {
                 }
                 Err(error) => {
                     connect_task.abort();
-                    connection.detached_after_stop.store(true, Ordering::Release);
-                    self.stop_connection_instance(&connection).await;
+                    connection
+                        .detached_after_stop
+                        .store(true, Ordering::Release);
+                    self.stop_connection_instance(&connection, RetireReason::StartupFailed)
+                        .await;
                     startup_guard.disarm();
                     return Err(OpenBitFunError::config(error));
                 }
@@ -2114,8 +2152,11 @@ impl AcpClientService {
                 .any(|method| method.id().0.as_ref() == METHOD)
             {
                 connect_task.abort();
-                connection.detached_after_stop.store(true, Ordering::Release);
-                self.stop_connection_instance(&connection).await;
+                connection
+                    .detached_after_stop
+                    .store(true, Ordering::Release);
+                self.stop_connection_instance(&connection, RetireReason::StartupFailed)
+                    .await;
                 startup_guard.disarm();
                 return Err(OpenBitFunError::config("Antigravity does not support Agent Platform authentication. Upgrade agy or select another account."));
             }
@@ -2127,8 +2168,11 @@ impl AcpClientService {
                 Ok(Ok(_))
             ) {
                 connect_task.abort();
-                connection.detached_after_stop.store(true, Ordering::Release);
-                self.stop_connection_instance(&connection).await;
+                connection
+                    .detached_after_stop
+                    .store(true, Ordering::Release);
+                self.stop_connection_instance(&connection, RetireReason::StartupFailed)
+                    .await;
                 startup_guard.disarm();
                 return Err(OpenBitFunError::config("Antigravity could not authenticate using Application Default Credentials. Check the credentials, Google Cloud project and location, or select another account."));
             }
@@ -2141,10 +2185,21 @@ impl AcpClientService {
                 .and_then(|steering| steering["supported"].as_bool())
                 == Some(true),
         );
-        *connection.connection.write().await = Some(cx);
-        *connection.agent_capabilities.write().await = Some(initialize_response.agent_capabilities);
-        connection.touch();
-        *connection.status.write().await = AcpClientStatus::Running;
+        {
+            let mut status = connection.status.write().await;
+            if *status != AcpClientStatus::Starting {
+                drop(status);
+                return Err(OpenBitFunError::service(startup_exit_error_message(
+                    client_id,
+                    &stderr_tail.drained_detail().await,
+                )));
+            }
+            *connection.connection.write().await = Some(cx);
+            *connection.agent_capabilities.write().await =
+                Some(initialize_response.agent_capabilities);
+            connection.touch();
+            *status = AcpClientStatus::Running;
+        }
         startup_guard.disarm();
         info!(
             "ACP client started: id={} remote_connection_id={} duration_ms={}",
@@ -2164,50 +2219,137 @@ impl AcpClientService {
     }
 
     pub async fn stop_client(self: &Arc<Self>, client_id: &str) -> OpenBitFunResult<()> {
-        let connection_ids = self
+        let connections = self
             .clients
             .iter()
             .filter(|entry| entry.value().client_id == client_id)
-            .map(|entry| entry.key().clone())
+            .map(|entry| entry.value().clone())
             .collect::<Vec<_>>();
-        for connection_id in connection_ids {
-            self.stop_connection(&connection_id).await?;
+        for connection in connections {
+            self.stop_connection_instance(&connection, RetireReason::Shutdown)
+                .await;
         }
         Ok(())
     }
 
-    async fn stop_connection(self: &Arc<Self>, connection_id: &str) -> OpenBitFunResult<()> {
-        let Some(client) = self.clients.get(connection_id).map(|entry| entry.clone()) else {
-            return Ok(());
+    async fn stop_connection_instance(
+        &self,
+        client: &Arc<AcpClientConnection>,
+        reason: RetireReason,
+    ) -> bool {
+        // Serialize stop owners (including EOF) and keep a replacement with the
+        // same logical key out of this instance's cleanup.
+        let mut status = client.status.clone().write_owned().await;
+        let mut child_slot = client.child.lock().await;
+        let mut shutdown = client.shutdown_tx.lock().await;
+        let session_id = openbitfun_session_id_from_connection_id(&client.id, &client.client_id);
+        let idle = reason.idle_snapshot();
+        if let Some(last) = idle {
+            let Some(sid) = session_id else { return false };
+            if *status != AcpClientStatus::Running
+                || client.last_used_epoch_ms() != last
+                || self.has_foreground_work(client, sid)
+                || !self
+                    .clients
+                    .get(&client.id)
+                    .is_some_and(|current| Arc::ptr_eq(&current, client))
+            {
+                return false;
+            }
+        }
+        let active_tasks = match client.activity.claim_stop(idle.is_some()) {
+            Some(count) => count,
+            // A child can arrive just after explicit shutdown of a still-starting
+            // slot. Always clean that exact owned handle, even on a sealed slot.
+            None if idle.is_none() && (child_slot.is_some() || shutdown.is_some()) => 0,
+            None => {
+                if !reason.transport_ended() && idle.is_none() {
+                    self.clients
+                        .remove_if(&client.id, |_, current| Arc::ptr_eq(current, client));
+                }
+                return false;
+            }
         };
-
-        self.stop_connection_instance(&client).await;
-        Ok(())
-    }
-
-    async fn stop_connection_instance(&self, client: &Arc<AcpClientConnection>) {
-        // A concurrent startup must wait until this instance is out of the registry.
-        let mut status = client.status.write().await;
-        if let Some(tx) = client.shutdown_tx.lock().await.take() {
+        if idle.is_some() {
+            client.detached_after_stop.store(true, Ordering::Release);
+            let (model, thought) = snapshot_live_session_model_and_thought(client);
+            self.update_session_launch_preferences(session_id.unwrap(), model, thought);
+        }
+        let instance = client.diagnostics.to_string();
+        let last_used = client.last_used_epoch_ms();
+        let pool_size = self.clients.len();
+        let mut child = child_slot.take();
+        drop(child_slot);
+        let pre_exit = child.as_mut().and_then(|c| c.try_wait().ok().flatten());
+        info!(
+            "ACP connection stopping: {} reason={} last_used_epoch_ms={} pool_size={} active_tasks={} pre_exit_status={:?}",
+            instance, reason.name(), last_used, pool_size, active_tasks, pre_exit
+        );
+        if let Some(tx) = shutdown.take() {
             let _ = tx.send(());
         }
-        if let Some(child) = client.child.lock().await.take() {
-            terminate_child_process_tree(&client.id, child).await;
+        drop(shutdown);
+        // Once stop has committed, dropping a reaper/startup/cancel future may
+        // not interrupt the tree wait, leave a sealed Running slot, or lose the
+        // exit diagnostic. Keep the status gate until cleanup/unregister finishes.
+        let clients = self.clients.clone();
+        let stopping = client.clone();
+        let cleanup = tokio::spawn(async move {
+            let client = stopping;
+            let exit = if let Some(child) = child {
+                retirement::terminate(child).await
+            } else {
+                retirement::Exit {
+                    outcome: if client.remote_connection_id.is_some() {
+                        "ssh_transport_closed"
+                    } else if client.client_id == freehand::ID {
+                        "in_process_transport_closed"
+                    } else {
+                        "no_local_child"
+                    },
+                    status: None,
+                    tree_cleanup: None,
+                    error: None,
+                }
+            };
+            *client.connection.write().await = None;
+            *client.agent_capabilities.write().await = None;
+            for session in client.sessions.iter() {
+                session.released.store(true, Ordering::Release);
+            }
+            client.sessions.clear();
+            client.cancel_handles.clear();
+            *status = if matches!(
+                reason,
+                RetireReason::TransportError | RetireReason::StartupFailed
+            ) {
+                AcpClientStatus::Failed
+            } else {
+                AcpClientStatus::Stopped
+            };
+            if !reason.transport_ended() {
+                clients.remove_if(&client.id, |_, current| Arc::ptr_eq(current, &client));
+            }
+            let level = if reason.transport_ended() || exit.error.is_some() {
+                log::Level::Warn
+            } else {
+                log::Level::Info
+            };
+            log::log!(level,
+                "ACP connection stopped: {} reason={} outcome={} tree_cleanup={:?} exit_status={:?} exit_code={:?} cleanup_error={:?}",
+                instance, reason.name(), exit.outcome, exit.tree_cleanup, exit.status, exit.status.and_then(|s| s.code()), exit.error
+            );
+        });
+        if let Err(err) = cleanup.await {
+            warn!(
+                "ACP connection cleanup interrupted: {} reason={} cancelled={}",
+                client.diagnostics,
+                reason.name(),
+                err.is_cancelled()
+            );
+            return false;
         }
-        *client.connection.write().await = None;
-        *client.agent_capabilities.write().await = None;
-        for session in client.sessions.iter() {
-            session.released.store(true, Ordering::Release);
-        }
-        client.sessions.clear();
-        client.cancel_handles.clear();
-        *status = AcpClientStatus::Stopped;
-        self.clients
-            .remove_if(&client.id, |_, current| Arc::ptr_eq(current, client));
-        info!(
-            "ACP client stopped: id={} client_id={}",
-            client.id, client.client_id
-        );
+        true
     }
 
     /// Immediately retire a session-owned ACP connection (killing its subprocess tree and
@@ -2216,7 +2358,7 @@ impl AcpClientService {
     async fn retire_session_owned_connection(
         &self,
         client: &Arc<AcpClientConnection>,
-        reason: &str,
+        reason: RetireReason,
     ) -> bool {
         let Some(session_id) =
             openbitfun_session_id_from_connection_id(&client.id, &client.client_id)
@@ -2226,12 +2368,7 @@ impl AcpClientService {
         let (live_model, live_thought) = snapshot_live_session_model_and_thought(client);
         self.update_session_launch_preferences(session_id, live_model, live_thought);
         client.detached_after_stop.store(true, Ordering::Release);
-        self.stop_connection_instance(client).await;
-        info!(
-            "Retired session-owned ACP connection: reason={} session_id={} connection_id={}",
-            reason, session_id, client.id
-        );
-        true
+        self.stop_connection_instance(client, reason).await
     }
 
     fn connection_has_locked_session(client: &AcpClientConnection) -> bool {
@@ -2253,14 +2390,14 @@ impl AcpClientService {
         if !matches!(*client.status.read().await, AcpClientStatus::Running) {
             return false;
         }
-        if self.executions.is_running(session_id)
+        !self.has_foreground_work(client, session_id) && client.activity.active_count() == 0
+    }
+
+    fn has_foreground_work(&self, client: &AcpClientConnection, session_id: &str) -> bool {
+        self.executions.is_running(session_id)
             || self.executions.is_cancelling(session_id)
             || !client.questions.is_empty()
             || Self::connection_has_locked_session(client)
-        {
-            return false;
-        }
-        true
     }
 
     /// Retire idle per-session ACP connections that have exceeded `idle_ttl`, and
@@ -2272,6 +2409,7 @@ impl AcpClientService {
         max_resident: usize,
         idle_ttl: Duration,
     ) -> Vec<String> {
+        let _scan = self.idle_reap_gate.lock().await;
         let now_ms = now_epoch_ms();
         let ttl_ms = idle_ttl.as_millis() as u64;
         let snapshot = self
@@ -2287,7 +2425,7 @@ impl AcpClientService {
             .collect::<Vec<_>>();
 
         let mut total_live_sessions = 0usize;
-        let mut expired: Vec<(String, Arc<AcpClientConnection>, &'static str)> = Vec::new();
+        let mut expired: Vec<(String, Arc<AcpClientConnection>, RetireReason)> = Vec::new();
         let mut fresh_idle: Vec<(u64, String, Arc<AcpClientConnection>)> = Vec::new();
 
         for (session_id, client) in snapshot {
@@ -2303,7 +2441,7 @@ impl AcpClientService {
             }
             let last_used = client.last_used_epoch_ms();
             if ttl_ms > 0 && now_ms.saturating_sub(last_used) >= ttl_ms {
-                expired.push((session_id, client, "idle_ttl"));
+                expired.push((session_id, client, RetireReason::IdleTtl(last_used)));
             } else {
                 fresh_idle.push((last_used, session_id, client));
             }
@@ -2314,28 +2452,16 @@ impl AcpClientService {
         if remaining_after_ttl > max_resident {
             let excess = remaining_after_ttl - max_resident;
             fresh_idle.sort_by_key(|(last_used, _, _)| *last_used);
-            for (_, session_id, client) in fresh_idle.into_iter().take(excess) {
-                to_retire.push((session_id, client, "lru_cap"));
+            for (last_used, session_id, client) in fresh_idle.into_iter().take(excess) {
+                to_retire.push((session_id, client, RetireReason::LruCap(last_used)));
             }
         }
 
         let mut retired = Vec::new();
         for (session_id, client, reason) in to_retire {
-            if !self
-                .can_retire_idle_session_connection(&client, &session_id, protect_connection_id)
-                .await
-            {
-                continue;
+            if self.stop_connection_instance(&client, reason).await {
+                retired.push(session_id);
             }
-            let (live_model, live_thought) = snapshot_live_session_model_and_thought(&client);
-            self.update_session_launch_preferences(&session_id, live_model, live_thought);
-            client.detached_after_stop.store(true, Ordering::Release);
-            self.stop_connection_instance(&client).await;
-            info!(
-                "Retired idle ACP session connection: reason={} session_id={} connection_id={}",
-                reason, session_id, client.id
-            );
-            retired.push(session_id);
         }
         retired
     }
@@ -2382,7 +2508,7 @@ impl AcpClientService {
                             .active
                             .as_ref()
                             .map(|active| active.session_id().to_string());
-                        session.active = None;
+                        session.detach();
                         session_id
                     } else {
                         None
@@ -2422,7 +2548,8 @@ impl AcpClientService {
         }
 
         for client in idle_clients {
-            self.stop_connection_instance(&client).await;
+            self.stop_connection_instance(&client, RetireReason::SessionReleased)
+                .await;
         }
 
         self.executions.release(openbitfun_session_id);
@@ -2875,8 +3002,11 @@ impl AcpClientService {
             let (session, stop) = match tokio::time::timeout_at(deadline, prepare).await {
                 Ok(result) => result?,
                 Err(_) => {
-                    self.retire_session_owned_connection(&resolved.client, "session_setup_timeout")
-                        .await;
+                    self.retire_session_owned_connection(
+                        &resolved.client,
+                        RetireReason::StartupTimeout,
+                    )
+                    .await;
                     return Err(OpenBitFunError::tool(format!(
                         "ACP session setup timed out after {seconds}s"
                     )));
@@ -2966,7 +3096,7 @@ impl AcpClientService {
             )
             .await?;
         } else if prompt_cancelled {
-            self.retire_session_owned_connection(&resolved.client, "prompt_cancelled")
+            self.retire_session_owned_connection(&resolved.client, RetireReason::PromptCancelled)
                 .await;
         }
         result
@@ -3114,7 +3244,7 @@ impl AcpClientService {
                 () = stopped(&mut cancel) => {
                     if resolved.client.child.lock().await.is_some() {
                         setup.abort();
-                        self.retire_session_owned_connection(&resolved.client, "setup_cancelled")
+                        self.retire_session_owned_connection(&resolved.client, RetireReason::SetupCancelled)
                             .await;
                     }
                     return on_event(AcpClientStreamEvent::Cancelled);
@@ -3213,8 +3343,7 @@ impl AcpClientService {
                 self.executions.current_turn_index(&openbitfun_session_id),
             );
             let mut antigravity_missing_model_error = false;
-            let mut last_round_text = String::new();
-            let mut last_round_had_tool_calls = false;
+            let mut final_round = AcpFinalRound::default();
             let mut received_any_message = false;
             let first_activity_warn_at = tokio::time::Instant::now() + Duration::from_secs(45);
             let mut first_activity_warned = false;
@@ -3240,12 +3369,17 @@ impl AcpClientService {
                                         ToolEventData::ConfirmationNeeded { identity, params, timeout_at: None },
                                     ] {
                                         for event in round_tracker.apply(AcpClientStreamEvent::ToolEvent(event)) {
+                                            final_round.observe(&event);
                                             on_event(event)?;
                                         }
                                     }
                                     let _ = ready.send(());
                                 }
-                                question::QuestionEvent::Settled(event) => on_event(AcpClientStreamEvent::ToolEvent(event))?,
+                                question::QuestionEvent::Settled(event) => {
+                                    let event = AcpClientStreamEvent::ToolEvent(event);
+                                    final_round.observe(&event);
+                                    on_event(event)?;
+                                }
                             }
                             continue;
                         }
@@ -3263,7 +3397,9 @@ impl AcpClientService {
                             );
                             continue;
                         }
-                        message = prompt.read_update(active) => message.map_err(OpenBitFunError::from),
+                        message = prompt.read_update(active) => message.map_err(|error| {
+                            provider_prompt_error(error, &resolved.client.client_id)
+                        }),
                     }
                 };
                 received_any_message = true;
@@ -3317,11 +3453,7 @@ impl AcpClientService {
                                 report.observe(&event);
                             }
                             for event in round_tracker.apply(event) {
-                                observe_acp_round_for_fatal_error(
-                                    &event,
-                                    &mut last_round_text,
-                                    &mut last_round_had_tool_calls,
-                                );
+                                final_round.observe(&event);
                                 on_event(event)?;
                             }
                         }
@@ -3344,11 +3476,7 @@ impl AcpClientService {
                                 if let Some(report) = compaction.as_mut() {
                                     report.observe(&event);
                                 }
-                                observe_acp_round_for_fatal_error(
-                                    &event,
-                                    &mut last_round_text,
-                                    &mut last_round_had_tool_calls,
-                                );
+                                final_round.observe(&event);
                                 on_event(event)
                             },
                         )
@@ -3395,7 +3523,7 @@ impl AcpClientService {
                                 "Detaching Antigravity ACP session '{}' after missing plan model error",
                                 openbitfun_session_id
                             );
-                            session.active = None;
+                            session.detach();
                             resolved.client.cancel_handles.remove(&resolved.session_key);
                             self.openbitfun_to_remote_session_id
                                 .remove(&openbitfun_session_id);
@@ -3405,17 +3533,13 @@ impl AcpClientService {
                                 "Antigravity failed to start this turn because no plan model was configured by the agent. Retry the connection.",
                             ));
                         }
-                        if !matches!(stop_reason, StopReason::Cancelled)
-                            && !last_round_had_tool_calls
-                        {
-                            if let Some(reason) = detect_fatal_acp_turn_error(&last_round_text) {
-                                let summary = last_round_text.trim().to_string();
-                                warn!(
-                                    "ACP turn ended with fatal provider/quota error ({reason}) on client '{}', session '{}': {}",
-                                    resolved.client.client_id, openbitfun_session_id, summary
-                                );
-                                return Err(OpenBitFunError::service(summary));
-                            }
+                        if let Some(error) = final_round.terminal_error(
+                            &stop_reason,
+                            resolved.client.antigravity,
+                        ) {
+                            // No detach, restore, or prompt replay. Previously published tool
+                            // results belong to this turn; the next prompt is the user's choice.
+                            return Err(error);
                         }
                         let event = if matches!(stop_reason, StopReason::Cancelled) {
                             prompt_cancelled = true;
@@ -3446,7 +3570,7 @@ impl AcpClientService {
             )
             .await?;
         } else if prompt_cancelled {
-            self.retire_session_owned_connection(&resolved.client, "prompt_cancelled")
+            self.retire_session_owned_connection(&resolved.client, RetireReason::PromptCancelled)
                 .await;
         }
         result
@@ -3473,7 +3597,8 @@ impl AcpClientService {
             .client
             .detached_after_stop
             .store(true, Ordering::Release);
-        self.stop_connection_instance(&resolved.client).await;
+        self.stop_connection_instance(&resolved.client, RetireReason::UnconfirmedPrompt)
+            .await;
         saved.map_err(|error| {
             warn!("Failed to persist required ACP session restore: session_id={openbitfun_session_id} error={error}");
             OpenBitFunError::OutcomeUnknown(format!(
@@ -3769,8 +3894,14 @@ impl AcpClientService {
     ) -> OpenBitFunResult<OwnedMutexGuard<AcpRemoteSession>> {
         loop {
             let session = resolved.session.protocol.clone().lock_owned().await;
-            if !resolved.client.detached_after_stop.load(Ordering::Acquire) {
-                return Ok(session);
+            // Pair prompt/RPC admission with the idle-stop status gate. A new
+            // protocol owner either vetoes its final check or sees the detach
+            // before submitting anything to the old transport.
+            {
+                let _admission = resolved.client.status.read().await;
+                if !resolved.client.detached_after_stop.load(Ordering::Acquire) {
+                    return Ok(session);
+                }
             }
             drop(session);
             *resolved = self
@@ -4010,8 +4141,11 @@ impl AcpClientService {
                             && persisted_remote_session_id.is_none()
                             && session.active.is_none()
                         {
-                            self.retire_session_owned_connection(client, "session_init_failed")
-                                .await;
+                            self.retire_session_owned_connection(
+                                client,
+                                RetireReason::SessionInitFailed,
+                            )
+                            .await;
                         }
                         return Err(error);
                     }
@@ -4020,8 +4154,11 @@ impl AcpClientService {
                             && persisted_remote_session_id.is_none()
                             && session.active.is_none()
                         {
-                            self.retire_session_owned_connection(client, "session_init_failed")
-                                .await;
+                            self.retire_session_owned_connection(
+                                client,
+                                RetireReason::SessionInitFailed,
+                            )
+                            .await;
                         }
                         return Err(error);
                     }
@@ -4070,8 +4207,11 @@ impl AcpClientService {
                         && persisted_remote_session_id.is_none()
                         && session.active.is_none()
                     {
-                        self.retire_session_owned_connection(client, "session_init_failed")
-                            .await;
+                        self.retire_session_owned_connection(
+                            client,
+                            RetireReason::SessionInitFailed,
+                        )
+                        .await;
                     }
                     return Err(error);
                 }
@@ -4136,14 +4276,14 @@ impl AcpClientService {
         timeout: Duration,
     ) -> Error {
         warn!(
-            "ACP client startup timed out: id={} connection_id={} phase={} timeout_secs={}",
-            client.client_id,
-            client.id,
+            "ACP client startup timed out: {} phase={} timeout_secs={}",
+            client.diagnostics,
             phase,
             timeout.as_secs()
         );
         client.detached_after_stop.store(true, Ordering::Release);
-        self.stop_connection_instance(client).await;
+        self.stop_connection_instance(client, RetireReason::StartupTimeout)
+            .await;
         agent_client_protocol::util::internal_error(startup_timeout_error_message(
             &client.client_id,
             phase,
@@ -4209,6 +4349,16 @@ impl AcpClientService {
                 session_key.to_string(),
                 AcpCancelHandle::new(&active, session.stop_requested.clone()),
             );
+            if client.antigravity
+                && client
+                    .config
+                    .args
+                    .iter()
+                    .any(|arg| arg == "--process-per-session")
+            {
+                client.diagnostics.observe_worker();
+            }
+            session.activity_scope = Some(client.activity.attach(&remote_session_id));
             session.active = Some(active);
             session.antigravity_capabilities = client.antigravity_capabilities.get().copied();
         }
@@ -4266,7 +4416,7 @@ impl AcpClientService {
                 } else {
                     "Antigravity"
                 };
-                session.active = None;
+                session.detach();
                 client.cancel_handles.remove(session_key);
                 self.openbitfun_to_remote_session_id
                     .remove(openbitfun_session_id);
@@ -4294,7 +4444,7 @@ impl AcpClientService {
                 )
                 .await
             {
-                session.active = None;
+                session.detach();
                 client.cancel_handles.remove(session_key);
                 self.openbitfun_to_remote_session_id
                     .remove(openbitfun_session_id);
@@ -4663,9 +4813,7 @@ impl AcpClientService {
 
     async fn start_local_transport(
         &self,
-        client_id: &str,
-        connection_id: &str,
-        config: &AcpClientConfig,
+        connection: &AcpClientConnection,
         workspace_path: Option<&str>,
         auth_account: Option<&LaunchAccount>,
     ) -> OpenBitFunResult<(
@@ -4673,6 +4821,8 @@ impl AcpClientService {
         ProcessTreeChild,
         StderrTail,
     )> {
+        let client_id = connection.client_id.as_str();
+        let config = &connection.config;
         // An agent whose runtime OpenBitFun ships (dsh) needs it in place before the
         // command runs, because the command's only job is to boot it.
         if let Some(profile) = builtin_acp_client_preset(client_id).and_then(|p| p.bundled_profile)
@@ -4750,10 +4900,11 @@ impl AcpClientService {
             ))
         })?;
 
+        connection.diagnostics.capture_front_pid(&child);
         let stdout = match child.take_stdout() {
             Some(stdout) => stdout,
             None => {
-                terminate_child_process_tree(connection_id, child).await;
+                *connection.child.lock().await = Some(child);
                 return Err(OpenBitFunError::service(format!(
                     "ACP client '{}' stdout is unavailable",
                     client_id
@@ -4763,7 +4914,7 @@ impl AcpClientService {
         let stdin = match child.take_stdin() {
             Some(stdin) => stdin,
             None => {
-                terminate_child_process_tree(connection_id, child).await;
+                *connection.child.lock().await = Some(child);
                 return Err(OpenBitFunError::service(format!(
                     "ACP client '{}' stdin is unavailable",
                     client_id
@@ -4785,20 +4936,18 @@ impl AcpClientService {
 
     async fn open_transport_for_connection(
         &self,
-        client_id: &str,
-        connection_id: &str,
-        config: &AcpClientConfig,
+        connection: &AcpClientConnection,
         workspace_path: Option<&str>,
-        remote_connection_id: Option<&str>,
         auth_account: Option<&LaunchAccount>,
     ) -> OpenBitFunResult<(
         ByteStreams<AcpOutgoingStream, AcpIncomingStream>,
         Option<ProcessTreeChild>,
         StderrTail,
     )> {
-        match remote_connection_id {
+        let client_id = connection.client_id.as_str();
+        match connection.remote_connection_id.as_deref() {
             Some(remote_connection_id) => self
-                .start_remote_transport(client_id, config, workspace_path, remote_connection_id)
+                .start_remote_transport(connection, workspace_path, remote_connection_id)
                 .await
                 .map(|(transport, stderr_tail)| (transport, None, stderr_tail)),
             None if client_id == freehand::ID => Ok((
@@ -4810,13 +4959,7 @@ impl AcpClientService {
                 StderrTail::default(),
             )),
             None => self
-                .start_local_transport(
-                    client_id,
-                    connection_id,
-                    config,
-                    workspace_path,
-                    auth_account,
-                )
+                .start_local_transport(connection, workspace_path, auth_account)
                 .await
                 .map(|(transport, child, stderr_tail)| (transport, Some(child), stderr_tail)),
         }
@@ -4824,14 +4967,15 @@ impl AcpClientService {
 
     async fn start_remote_transport(
         &self,
-        client_id: &str,
-        config: &AcpClientConfig,
+        connection: &AcpClientConnection,
         workspace_path: Option<&str>,
         remote_connection_id: &str,
     ) -> OpenBitFunResult<(
         ByteStreams<AcpOutgoingStream, AcpIncomingStream>,
         StderrTail,
     )> {
+        let client_id = connection.client_id.as_str();
+        let config = &connection.config;
         let command = render_remote_client_command(
             config,
             workspace_path,
@@ -4872,11 +5016,11 @@ impl AcpClientService {
         let stderr_tail = spawn_stderr_reader(client_id, stderr);
         // An agent that dies mid-session leaves the same broken pipe behind as
         // one that never started, so record which it was.
-        let exit_client_id = client_id.to_string();
+        let instance = connection.diagnostics.clone();
         tokio::spawn(async move {
             let exit = completion.wait().await;
             log::info!(
-                "Remote ACP client exited: id={exit_client_id} exit_code={:?}",
+                "ACP remote process exited: {instance} exit_code={:?}",
                 exit.exit_code
             );
         });
@@ -5070,12 +5214,16 @@ impl AcpClientConnection {
         let antigravity = antigravity::is_client(&client_id, Some(&config.command));
         let is_omp = client_id == "omp";
         Self {
+            activity: Arc::new(activity::ConnectionActivity::new(antigravity)),
+            diagnostics: Arc::new(retirement::Instance::new(
+                openbitfun_session_id_from_connection_id(&id, &client_id),
+            )),
             detached_after_stop: AtomicBool::new(false),
             last_used_epoch_ms: AtomicU64::new(now_epoch_ms()),
             id,
             client_id,
             config,
-            status: RwLock::new(AcpClientStatus::Starting),
+            status: Arc::new(RwLock::new(AcpClientStatus::Starting)),
             connection: RwLock::new(None),
             antigravity,
             antigravity_account_id: Default::default(),
@@ -5376,15 +5524,6 @@ fn aggregate_client_status(statuses: &[AcpClientStatus]) -> AcpClientStatus {
     AcpClientStatus::Stopped
 }
 
-async fn terminate_child_process_tree(client_id: &str, mut child: ProcessTreeChild) {
-    if let Err(error) = child.terminate(Duration::from_millis(750)).await {
-        warn!(
-            "Failed to terminate ACP client process tree: id={} error={}",
-            client_id, error
-        );
-    }
-}
-
 async fn close_or_cancel_remote_session(
     client: &AcpClientConnection,
     connection: Option<ConnectionTo<Agent>>,
@@ -5395,10 +5534,10 @@ async fn close_or_cancel_remote_session(
         Some(connection) => connection,
         None => match client.connection().await {
             Ok(connection) => connection,
-            Err(error) => {
+            Err(_) => {
                 warn!(
-                    "Failed to release ACP session because client is disconnected: client_id={} remote_session_id={} error={}",
-                    client.id, remote_session_id, error
+                    "Failed to release disconnected ACP session: {}",
+                    client.diagnostics
                 );
                 return;
             }
@@ -5411,33 +5550,28 @@ async fn close_or_cancel_remote_session(
             .block_task();
         match tokio::time::timeout(SESSION_CLOSE_TIMEOUT, close).await {
             Ok(Ok(_)) => {
-                debug!(
-                    "ACP remote session closed: client_id={} remote_session_id={}",
-                    client.id, remote_session_id
-                );
+                debug!("ACP remote session closed: {}", client.diagnostics);
             }
             Ok(Err(error)) => {
                 warn!(
-                    "Failed to close ACP remote session: client_id={} remote_session_id={} error={}",
-                    client.id, remote_session_id, error
+                    "Failed to close ACP remote session: {} error_code={:?}",
+                    client.diagnostics, error.code
                 );
             }
             Err(_) => {
                 warn!(
-                    "Timed out closing ACP remote session: client_id={} remote_session_id={} timeout_ms={}",
-                    client.id,
-                    remote_session_id,
+                    "Timed out closing ACP remote session: {} timeout_ms={}",
+                    client.diagnostics,
                     SESSION_CLOSE_TIMEOUT.as_millis()
                 );
             }
         }
-    } else if let Err(error) = connection
-        .send_notification(CancelNotification::new(remote_session_id.to_string()))
-        .map_err(protocol_error)
+    } else if let Err(error) =
+        connection.send_notification(CancelNotification::new(remote_session_id.to_string()))
     {
         warn!(
-            "Failed to cancel ACP remote session during release: client_id={} remote_session_id={} error={}",
-            client.id, remote_session_id, error
+            "Failed to cancel ACP remote session during release: {} error_code={:?}",
+            client.diagnostics, error.code
         );
     }
 }
@@ -5645,7 +5779,7 @@ async fn drain_pending_session_metadata_updates(
             Some(Err(_)) => {
                 // A successful setup already supplied the metadata. A closed receiver
                 // makes that snapshot offline and future prompts must reattach.
-                session.active = None;
+                session.detach();
                 break;
             }
             None => break,
@@ -5752,8 +5886,73 @@ const STDERR_DETAIL_LINES: usize = 8;
 /// How long to let stderr finish arriving after the agent's pipes close.
 const STDERR_DRAIN_GRACE: Duration = Duration::from_millis(500);
 
+// Never log a prefix of an unexamined line: it might end in the
+// middle of URL userinfo, before the '@' that identifies it as a credential.
+const STDERR_LINE_BYTES: usize = 4096;
+const OMITTED_STDERR: &str = "[oversized stderr line omitted]";
+const REDACTED_STDERR: &str = "[credential-bearing diagnostic redacted]";
+
+fn safe_stderr_line(line: &str) -> &str {
+    if line.len() > STDERR_LINE_BYTES {
+        return OMITTED_STDERR;
+    }
+    let lower = line.to_ascii_lowercase();
+    let sensitive_assignment = lower.match_indices([':', '=']).any(|(i, _)| {
+        let key = lower[..i]
+            .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '\u{5c}'));
+        [
+            "authorization",
+            "apikey",
+            "api_key",
+            "api-key",
+            "token",
+            "secret",
+            "password",
+            "passwd",
+        ]
+        .iter()
+        .any(|name| key.ends_with(name))
+    });
+    if sensitive_assignment
+        || lower
+            .split_whitespace()
+            .any(|word| matches!(word.trim_matches(['\'', '"', ':']), "bearer" | "basic"))
+        || lower
+            .split_once("://")
+            .is_some_and(|(_, rest)| rest.contains('@'))
+        || [
+            "sk-",
+            "sk_",
+            "ghp_",
+            "gho_",
+            "ghs_",
+            "ghu_",
+            "ghr_",
+            "github_pat_",
+            "glpat-",
+            "xoxb-",
+            "xoxp-",
+            "aiza",
+            "akia",
+            "asia",
+        ]
+        .iter()
+        .any(|prefix| lower.match_indices(prefix).any(|(i, _)| {
+            (i == 0 || !matches!(lower.as_bytes()[i - 1], b'a'..=b'z' | b'0'..=b'9' | b'_'))
+                && lower.as_bytes().get(i + prefix.len()).is_some_and(u8::is_ascii_alphanumeric)
+        }))
+    {
+        REDACTED_STDERR
+    } else {
+        line
+    }
+}
+
 impl StderrTail {
-    fn record(&self, line: &str) {
+    fn record(&self, client_id: &str, raw: &str) {
+        let line = safe_stderr_line(raw);
+        if line.trim().is_empty() { return; }
+        warn!("ACP client stderr: id={client_id} {line}");
         let Ok(mut lines) = self.lines.lock() else {
             return;
         };
@@ -5804,14 +6003,28 @@ where
     tokio::spawn(async move {
         use tokio::io::AsyncBufReadExt;
 
-        let mut lines = tokio::io::BufReader::new(stderr).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            let line = line.trim_end();
-            if line.trim().is_empty() {
-                continue;
+        let mut reader = tokio::io::BufReader::new(stderr);
+        let mut line = Vec::new();
+        let mut oversized = false;
+        while let Ok(bytes) = reader.fill_buf().await {
+            let eof = bytes.is_empty();
+            let newline = bytes.iter().position(|&byte| byte == b'\n');
+            let n = newline.unwrap_or(bytes.len());
+            if !oversized && line.len() + n <= STDERR_LINE_BYTES {
+                line.extend_from_slice(&bytes[..n]);
+            } else {
+                oversized = true;
             }
-            warn!("ACP client stderr: id={client_id} {line}");
-            sink.record(line);
+            reader.consume(n + usize::from(newline.is_some()));
+            if newline.is_some() || eof {
+                let decoded = String::from_utf8_lossy(&line);
+                sink.record(&client_id, if oversized { OMITTED_STDERR } else { decoded.trim_end() });
+                line.clear();
+                oversized = false;
+            }
+            if eof {
+                break;
+            }
         }
         let _ = drained_tx.send(true);
     });
@@ -5823,7 +6036,8 @@ fn startup_exit_error_message(client_id: &str, stderr_detail: &str) -> String {
     if stderr_detail.trim().is_empty() {
         return base;
     }
-    format!("{base}. It said:\n{stderr_detail}")
+    let detail = stderr_detail.lines().map(safe_stderr_line).collect::<Vec<_>>().join("\n");
+    format!("{base}. It said:\n{detail}")
 }
 
 const STARTUP_TIMEOUT_ERROR_PREFIX: &str = "ACP startup timed out:";
@@ -5994,34 +6208,97 @@ fn detect_fatal_acp_turn_error(text: &str) -> Option<&'static str> {
     None
 }
 
-fn observe_acp_round_for_fatal_error(
-    event: &AcpClientStreamEvent,
-    last_round_text: &mut String,
-    last_round_had_tool_calls: &mut bool,
-) {
-    match event {
-        AcpClientStreamEvent::ModelRoundStarted { .. } => {
-            last_round_text.clear();
-            *last_round_had_tool_calls = false;
-        }
-        AcpClientStreamEvent::ToolEvent(_) => {
-            *last_round_had_tool_calls = true;
-        }
-        AcpClientStreamEvent::AgentText(text) => {
-            if last_round_text.len() < 1024 {
-                let remaining = 1024 - last_round_text.len();
-                if text.len() <= remaining {
-                    last_round_text.push_str(text);
+/// A JSON-RPC prompt rejection is authoritative; don't stringify its data or
+/// substitute a banner seen in earlier output. Negative RPC codes are not HTTP statuses.
+fn provider_prompt_error(error: PromptError, client_id: &str) -> OpenBitFunError {
+    let PromptError::Protocol(rpc) = error else {
+        return error.into();
+    };
+    let data = rpc.data.as_ref();
+    let facts = data
+        .and_then(|d| {
+            ["providerError", "errorDetail", "error"]
+                .iter()
+                .find_map(|key| d.get(key).filter(|v| v.is_object()))
+        })
+        .or(data);
+    // A normalized provider error already carries stronger facts than any
+    // message heuristic (including delivery/retry constraints).
+    if let Some(mut provider) = facts.and_then(|v| AiProviderError::deserialize(v).ok()) {
+        provider.provider = Some(format!("acp:{client_id}"));
+        return OpenBitFunError::AIProvider(provider);
+    }
+    let field = |key: &str| facts.and_then(|value| value.get(key));
+    let code = ["providerCode", "status", "code"]
+        .iter()
+        .find_map(|key| field(key)?.as_str());
+    let status = ["httpStatus", "status", "code"]
+        .iter()
+        .find_map(|key| field(key)?.as_i64().filter(|n| (400..=599).contains(n)))
+        .or_else(|| match rpc.code {
+            ErrorCode::Other(n @ 400..=599) => Some(i64::from(n)),
+            _ if client_id == antigravity::ID && code == Some("NOT_FOUND") => Some(404),
+            _ => None,
+        });
+    if status.is_none() && field("providerCode").and_then(|v| v.as_str()).is_none() {
+        return protocol_error(rpc);
+    }
+    let message = field("providerMessage")
+        .or_else(|| field("message"))
+        .and_then(|v| v.as_str())
+        .unwrap_or(&rpc.message);
+    OpenBitFunError::AIProvider(AiProviderError::from_parts(
+        message.to_owned(),
+        Some(format!("acp:{client_id}")),
+        code.map(str::to_owned),
+        status.map(|n| n as u16),
+    ))
+}
+
+const AGY_NOT_FOUND: &str = "NOT_FOUND (code 404): Requested entity was not found.";
+
+#[derive(Default)]
+struct AcpFinalRound {
+    text: String,
+    has_tools: bool,
+    truncated: bool,
+}
+
+impl AcpFinalRound {
+    fn observe(&mut self, event: &AcpClientStreamEvent) {
+        match event {
+            AcpClientStreamEvent::ModelRoundStarted { .. } => *self = Self::default(),
+            AcpClientStreamEvent::ToolEvent(_) => self.has_tools = true,
+            AcpClientStreamEvent::AgentText(chunk) if !self.truncated => {
+                if chunk.len() <= 1024 - self.text.len() {
+                    self.text.push_str(chunk);
                 } else {
-                    let mut end = remaining;
-                    while end > 0 && !text.is_char_boundary(end) {
-                        end -= 1;
-                    }
-                    last_round_text.push_str(&text[..end]);
+                    // A bounded prefix cannot prove the banner was the entire answer.
+                    self.truncated = true;
                 }
             }
+            _ => {}
         }
-        _ => {}
+    }
+
+    fn terminal_error(&self, stop: &StopReason, antigravity: bool) -> Option<OpenBitFunError> {
+        if self.has_tools || self.truncated || *stop == StopReason::Cancelled {
+            return None;
+        }
+        let text = self.text.trim();
+        let body = text
+            .strip_prefix("⚠️")
+            .or_else(|| text.strip_prefix('⚠'))
+            .unwrap_or(text);
+        if antigravity && *stop == StopReason::EndTurn && body.trim_start() == AGY_NOT_FOUND {
+            return Some(OpenBitFunError::AIProvider(AiProviderError::from_parts(
+                text.to_owned(),
+                Some("acp:antigravity".into()),
+                Some("NOT_FOUND".into()),
+                Some(404),
+            )));
+        }
+        detect_fatal_acp_turn_error(text).map(|_| OpenBitFunError::service(text))
     }
 }
 
@@ -6140,6 +6417,8 @@ fn select_permission_option_id(options: &[PermissionOption], approve: bool) -> S
 
 #[cfg(test)]
 mod recovery_tests;
+#[cfg(test)]
+mod retirement_tests;
 
 #[cfg(test)]
 mod tests {
@@ -6338,6 +6617,42 @@ mod tests {
             startup_exit_error_message("dsh", "   "),
             "ACP client 'dsh' exited before initialization completed"
         );
+    }
+
+    #[tokio::test]
+    async fn stderr_credentials_never_reach_startup_detail() {
+        assert_eq!(safe_stderr_line("task-runner: disk-full"), "task-runner: disk-full");
+        let (mut writer, reader) = tokio::io::duplex(64);
+        let tail = spawn_stderr_reader("fixture", reader);
+        let lines = [
+            "Authorization: Bearer fixture-sensitive-A",
+            "Authorization: Basic fixture-sensitive-B",
+            "https://fixture-sensitive-C:pw@example.invalid/",
+            r#"{"api_key":"fixture-sensitive-D","accessToken":"fixture-sensitive-E"}"#,
+            "secret='fixture-sensitive F' password=fixture-sensitive-G",
+            "failed: ghp_fixture-sensitive-H",
+        ];
+        for line in lines {
+            assert_eq!(safe_stderr_line(line), REDACTED_STDERR);
+            tokio::io::AsyncWriteExt::write_all(&mut writer, format!("{line}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+        let long = format!(
+            "https://fixture-sensitive-{}@example.invalid\nmissing runtime",
+            "界".repeat(STDERR_LINE_BYTES)
+        );
+        tokio::io::AsyncWriteExt::write_all(&mut writer, long.as_bytes())
+            .await
+            .unwrap();
+        drop(writer);
+        let detail = tail.drained_detail().await;
+        let error = startup_exit_error_message("fixture", &detail);
+        assert!(!error.contains("fixture-sensitive"));
+        assert_eq!(error.matches(REDACTED_STDERR).count(), lines.len());
+        assert!(error.contains(OMITTED_STDERR));
+        assert!(error.ends_with("missing runtime"));
+        assert!(detail.lines().all(|line| line.len() <= STDERR_LINE_BYTES));
     }
 
     #[tokio::test]
@@ -6798,31 +7113,201 @@ mod tests {
     }
 
     #[test]
-    fn observe_acp_round_tracks_final_round_quota_banner_only() {
-        let mut last_round_text = String::new();
-        let mut last_round_had_tool_calls = false;
+    fn antigravity_404_only_matches_the_complete_final_answer() {
+        let banner = format!("⚠ {AGY_NOT_FOUND}");
+        let mut round = AcpFinalRound::default();
+        round.observe(&AcpClientStreamEvent::AgentText(banner.clone()));
+        let detail = round
+            .terminal_error(&StopReason::EndTurn, true)
+            .unwrap()
+            .error_detail();
+        assert_eq!(detail.provider.as_deref(), Some("acp:antigravity"));
+        assert_eq!(detail.http_status, Some(404));
+        assert_eq!(detail.provider_code.as_deref(), Some("NOT_FOUND"));
+        assert_eq!(detail.retryable, Some(false));
+        assert!(round.terminal_error(&StopReason::EndTurn, false).is_none());
+        assert!(round.terminal_error(&StopReason::Cancelled, true).is_none());
+        round.has_tools = true;
+        assert!(round.terminal_error(&StopReason::EndTurn, true).is_none());
 
-        observe_acp_round_for_fatal_error(
-            &AcpClientStreamEvent::ModelRoundStarted {
-                round_id: "r1".into(),
-                round_index: 0,
-                disable_explore_grouping: false,
-            },
-            &mut last_round_text,
-            &mut last_round_had_tool_calls,
-        );
-        observe_acp_round_for_fatal_error(
-            &AcpClientStreamEvent::AgentText(
-                "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 167h58m43s.".into(),
+        for report in [
+            format!(
+                "Diagnosis:
+{banner}"
             ),
-            &mut last_round_text,
-            &mut last_round_had_tool_calls,
-        );
-        assert!(!last_round_had_tool_calls);
+            format!("> {banner}"),
+            format!(
+                "{banner}
+This was the earlier failure."
+            ),
+            format!("{banner}{}more text", " ".repeat(1024)),
+        ] {
+            let mut round = AcpFinalRound::default();
+            round.observe(&AcpClientStreamEvent::AgentText(report));
+            assert!(round.terminal_error(&StopReason::EndTurn, true).is_none());
+        }
+    }
+
+    #[test]
+    fn structured_acp_prompt_error_prefers_provider_facts_to_message_text() {
+        let rpc = Error::new(-32603, "wrapper reported a quota error").data(json!({
+            "error": {"code": 404, "status": "NOT_FOUND", "message": "Requested entity was not found."}
+        }));
+        let detail =
+            provider_prompt_error(PromptError::Protocol(rpc), "antigravity").error_detail();
+        assert_eq!(detail.http_status, Some(404));
+        assert_eq!(detail.provider_code.as_deref(), Some("NOT_FOUND"));
+        assert_eq!(detail.provider.as_deref(), Some("acp:antigravity"));
+        let normalized = Error::new(-32603, "wrapper").data(json!({
+            "providerError": { "message": "opaque", "category": "network", "deliveryUncertain": true }
+        }));
+        let detail =
+            provider_prompt_error(PromptError::Protocol(normalized), "antigravity").error_detail();
+        assert_eq!(detail.retryable, Some(false));
         assert_eq!(
-            detect_fatal_acp_turn_error(&last_round_text),
-            Some("provider_quota_reached")
+            detail.recovery_constraint.as_deref(),
+            Some("model_delivery_uncertain")
         );
+        // ACP's own ResourceNotFound is not an upstream HTTP 404.
+        let rpc = Error::new(-32002, "session not found");
+        assert!(matches!(
+            provider_prompt_error(PromptError::Protocol(rpc), "antigravity"),
+            OpenBitFunError::Service(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn antigravity_tool_results_survive_a_terminal_404_and_explicit_continuation() {
+        use crate::client::prompt::tests::Harness;
+        use openbitfun_core::service::config::ConfigManagerSettings;
+
+        let root = tempfile::tempdir().unwrap();
+        let paths = Arc::new(PathManager::with_user_root_for_tests(
+            root.path().join("user"),
+        ));
+        let config = ConfigService::with_settings(ConfigManagerSettings {
+            path_manager: Some(paths.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let service = AcpClientService::new(Arc::new(config), paths).unwrap();
+        let mut agent = Harness::new().await;
+        let id = session_client_connection_id("antigravity", "chat");
+        let client = Arc::new(AcpClientConnection::new(
+            id.clone(),
+            "antigravity".into(),
+            default_config_for_builtin_client("antigravity").unwrap(),
+            None,
+        ));
+        let cx = agent.active.connection();
+        let session = AcpSessionHandle::new();
+        session.protocol.lock().await.active = Some(
+            cx.attach_session(NewSessionResponse::new("agy-fixture"), vec![])
+                .unwrap(),
+        );
+        client.sessions.insert(
+            build_session_key("chat", "antigravity", root.path()),
+            session,
+        );
+        *client.connection.write().await = Some(cx);
+        *client.status.write().await = AcpClientStatus::Running;
+        service.clients.insert(id, client);
+
+        let mut trace = Vec::new();
+        let (result, ()) = tokio::join!(
+            service.prompt_agent_stream(
+                "antigravity",
+                vec!["do work".into()],
+                None,
+                Some(root.path().display().to_string()),
+                Some("offline-fixture".into()),
+                "chat".into(),
+                None,
+                None,
+                Some(5),
+                |event| {
+                    trace.push(event);
+                    Ok(())
+                },
+            ),
+            async {
+                let req = agent.request().await;
+                assert_eq!(req["method"], "session/prompt");
+                for index in 0..3 {
+                    agent
+                        .send(json!({"jsonrpc":"2.0","method":"session/update","params":{
+                            "sessionId":"agy-fixture","update":{"sessionUpdate":"tool_call_update",
+                            "toolCallId": format!("call-{index}"), "status":"completed",
+                            "rawOutput":{"receipt":index}}
+                        }}))
+                        .await;
+                }
+                for chunk in [
+                    "⚠ NOT_FOUND (code 404): ",
+                    "Requested entity was not found.",
+                ] {
+                    agent.send(json!({"jsonrpc":"2.0","method":"session/update","params":{
+                        "sessionId":"agy-fixture","update":{"sessionUpdate":"agent_message_chunk",
+                        "content":{"type":"text","text":chunk}}
+                    }})).await;
+                }
+                agent
+                    .send(
+                        json!({"jsonrpc":"2.0","id":req["id"],"result":{"stopReason":"end_turn"}}),
+                    )
+                    .await;
+            }
+        );
+        assert_eq!(result.unwrap_err().error_detail().http_status, Some(404));
+        assert!(!trace
+            .iter()
+            .any(|e| matches!(e, AcpClientStreamEvent::Completed)));
+        let receipts: Vec<_> = trace
+            .iter()
+            .filter_map(|event| match event {
+                AcpClientStreamEvent::ToolEvent(ToolEventData::Completed {
+                    identity,
+                    result,
+                    ..
+                }) => Some((identity.tool_id.clone(), result["receipt"].clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            receipts,
+            (0..3)
+                .map(|i| (format!("call-{i}"), json!(i)))
+                .collect::<Vec<_>>()
+        );
+
+        let (result, params) = tokio::join!(
+            service.prompt_agent_stream(
+                "antigravity",
+                vec!["continue".into()],
+                None,
+                Some(root.path().display().to_string()),
+                Some("offline-fixture".into()),
+                "chat".into(),
+                None,
+                None,
+                Some(5),
+                |_| Ok(()),
+            ),
+            agent.finish_with_text("done", "end_turn")
+        );
+        result.unwrap();
+        assert_eq!(params["sessionId"], "agy-fixture");
+        assert_eq!(params["prompt"], json!([{"type":"text","text":"continue"}]));
+    }
+
+    #[test]
+    fn observe_acp_round_tracks_final_round_quota_banner_only() {
+        let mut round = AcpFinalRound::default();
+        round.observe(&AcpClientStreamEvent::AgentText(
+            "⚠ Individual quota reached. Please upgrade your subscription to increase your limits.".into(),
+        ));
+        assert!(round.terminal_error(&StopReason::EndTurn, true).is_some());
         assert_eq!(
             detect_fatal_acp_turn_error(
                 "## Audit Summary\nFound 'Individual quota reached' in history_seed.rs."

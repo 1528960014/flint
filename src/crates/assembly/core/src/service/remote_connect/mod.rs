@@ -131,6 +131,39 @@ pub struct RemoteConnectService {
     online_devices: Arc<RwLock<Vec<relay_client::DevicePresenceEntry>>>,
 }
 
+enum AccountSocketStatus {
+    Offline,
+    Reconnecting(bool),
+    Connected(bool),
+}
+
+impl AccountSocketStatus {
+    fn from_state(state: relay_client::ConnectionState, serves_device: bool) -> Self {
+        use relay_client::ConnectionState;
+        match state {
+            ConnectionState::Connected => Self::Connected(serves_device),
+            ConnectionState::Reconnecting => Self::Reconnecting(serves_device),
+            ConnectionState::Connecting
+            | ConnectionState::Standby
+            | ConnectionState::Disconnected => Self::Offline,
+        }
+    }
+
+    fn connected_role(&self) -> Option<bool> {
+        match self {
+            Self::Connected(role) => Some(*role),
+            _ => None,
+        }
+    }
+
+    fn owned_role(&self) -> Option<bool> {
+        match self {
+            Self::Connected(role) | Self::Reconnecting(role) => Some(*role),
+            Self::Offline => None,
+        }
+    }
+}
+
 impl RemoteConnectService {
     pub fn new(config: RemoteConnectConfig) -> Result<Self> {
         let device_identity = DeviceIdentity::from_current_machine()?;
@@ -237,6 +270,10 @@ impl RemoteConnectService {
         if self.active_method.read().await.as_ref() != Some(&method) {
             anyhow::bail!("Relay endpoint changed; start the connection again");
         }
+        anyhow::ensure!(
+            self.is_device_connected().await,
+            "Device routing is not online; cannot create an invitation"
+        );
         let qr_url = QrGenerator::build_device_url(&prepared_relay_url, &device_id)?;
         Ok(ConnectionResult {
             method,
@@ -315,9 +352,10 @@ impl RemoteConnectService {
         (advertised == named).then_some(active)
     }
 
-    /// Whether authenticated device routing is up on the endpoint of [`url`].
+    /// Whether a host routing task already owns this endpoint. It may be
+    /// reconnecting: preparation can reuse it, but an invitation needs live IO.
     async fn device_routing_serves(&self, url: &str) -> bool {
-        if self.authenticated_device_id.read().await.is_none() {
+        if self.account_socket_serves_device().await != Some(true) {
             return false;
         }
         self.device_relay_url
@@ -332,28 +370,34 @@ impl RemoteConnectService {
 
     // ── P2: Account-authenticated device routing ───────────────────────────
 
-    /// Connect to the relay's WS endpoint and authenticate with an account
-    /// token. Incoming device messages are
-    /// forwarded via the returned event receiver.
-    ///
-    /// The caller (desktop Tauri layer) owns the AccountSession containing the
-    /// master_key and is responsible for decrypting device-message payloads.
-    /// Returns true if a device-routing WebSocket connection is currently
-    /// active (i.e. `start_device_connection` has been called and not yet
-    /// disconnected).
+    /// A device is controllable only through an online machine-role socket.
     pub async fn is_device_connected(&self) -> bool {
-        self.account_socket_serves_device().await == Some(true)
+        self.account_socket_status().await.connected_role() == Some(true)
     }
 
-    /// A controller-only connection receives account presence and peer events
-    /// without advertising a routable machine on the Relay.
+    /// Whether the account transport is online, including controller-only sockets.
+    pub async fn account_socket_connected(&self) -> bool {
+        self.account_socket_status()
+            .await
+            .connected_role()
+            .is_some()
+    }
+
+    /// Role of the owned routing task, including while it is reconnecting.
+    /// Use this for lifecycle/reuse decisions, not to report connectivity.
     pub async fn account_socket_serves_device(&self) -> Option<bool> {
-        let client = self.device_relay_client.read().await.clone()?;
-        matches!(
-            client.connection_state().await,
-            relay_client::ConnectionState::Connected | relay_client::ConnectionState::Reconnecting
-        )
-        .then(|| client.serves_device())
+        self.account_socket_status().await.owned_role()
+    }
+
+    async fn account_socket_status(&self) -> AccountSocketStatus {
+        let client = self.device_relay_client.read().await;
+        match client.as_ref() {
+            Some(client) => AccountSocketStatus::from_state(
+                client.connection_state().await,
+                client.serves_device(),
+            ),
+            None => AccountSocketStatus::Offline,
+        }
     }
 
     pub async fn device_relay_url(&self) -> Option<String> {
@@ -393,9 +437,13 @@ impl RemoteConnectService {
         };
         let client = client.with_account_session(session);
         client.connect(relay_url).await?;
-        client
+        if let Err(error) = client
             .connect_authenticated(&session.token, device_name)
-            .await?;
+            .await
+        {
+            client.disconnect().await;
+            return Err(error);
+        }
 
         // Wait for AuthOk (or AuthError) before proceeding so that the
         // device is registered as online on the relay before the caller
@@ -405,9 +453,7 @@ impl RemoteConnectService {
         // The relay client may emit other events first (e.g. `Connected`),
         // so we loop until we see AuthOk/AuthError or time out.
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-        let mut authenticated_device_id: Option<String> = None;
-        let mut auth_error: Option<String> = None;
-        while authenticated_device_id.is_none() && auth_error.is_none() {
+        let auth = loop {
             match tokio::time::timeout_at(deadline, event_rx.recv()).await {
                 Ok(Some(relay_client::RelayEvent::AuthOk { user_id, device_id })) => {
                     log::info!("Device connection auth ok: user={user_id} device={device_id}");
@@ -422,10 +468,13 @@ impl RemoteConnectService {
                             previous.close();
                         }
                     }
-                    authenticated_device_id = Some(device_id);
+                    break Ok(device_id);
                 }
                 Ok(Some(relay_client::RelayEvent::AuthError { message })) => {
-                    auth_error = Some(message);
+                    break Err(anyhow::Error::new(
+                        relay_client::PermanentAuthRejection::CREDENTIAL_REJECTED,
+                    )
+                    .context(message));
                 }
                 Ok(Some(other)) => {
                     // Non-auth event (e.g. Connected) — skip and keep waiting.
@@ -434,18 +483,22 @@ impl RemoteConnectService {
                     );
                 }
                 Ok(None) => {
-                    anyhow::bail!("relay connection closed before auth response");
+                    break Err(anyhow::anyhow!(
+                        "relay connection closed before auth response"
+                    ));
                 }
                 Err(_) => {
-                    anyhow::bail!("timeout waiting for relay auth response");
+                    break Err(anyhow::anyhow!("timeout waiting for relay auth response"));
                 }
             }
-        }
-        if let Some(msg) = auth_error {
-            anyhow::bail!("relay auth error: {msg}");
-        }
-        let authenticated_device_id = authenticated_device_id
-            .ok_or_else(|| anyhow::anyhow!("relay auth completed without device_id"))?;
+        };
+        let authenticated_device_id = match auth {
+            Ok(id) => id,
+            Err(error) => {
+                client.disconnect().await;
+                return Err(error);
+            }
+        };
 
         let online_arc = self.online_devices.clone();
         let device_client_arc = self.device_relay_client.clone();
@@ -630,6 +683,33 @@ pub async fn handle_host_stream_command(
     source_device_id: &str,
     command: &remote_server::RemoteCommand,
 ) -> Option<remote_server::RemoteResponse> {
+    #[cfg(feature = "agent-runtime")]
+    let source = if crate::agentic::coordination::get_global_coordinator().is_some() {
+        SessionHistorySource::CoreRuntime
+    } else {
+        // A forward-only read may not invoke the history loader. Do not
+        // acknowledge it as complete before the runtime actually has an owner.
+        SessionHistorySource::Unavailable
+    };
+    #[cfg(not(feature = "agent-runtime"))]
+    let source = SessionHistorySource::Unavailable;
+    handle_host_stream_command_with_source(hub, source_device_id, command, source).await
+}
+
+/// Compiling a provider is not evidence it owns the current host's sessions.
+#[derive(Clone, Copy)]
+pub enum SessionHistorySource {
+    Unavailable,
+    #[cfg(feature = "agent-runtime")]
+    CoreRuntime,
+}
+
+pub async fn handle_host_stream_command_with_source(
+    hub: Option<&Arc<host_stream::HostStreamHub>>,
+    source_device_id: &str,
+    command: &remote_server::RemoteCommand,
+    source: SessionHistorySource,
+) -> Option<remote_server::RemoteResponse> {
     use remote_server::{RemoteCommand, RemoteResponse};
     match command {
         RemoteCommand::GetSessionKey { .. } => Some(RemoteResponse::Error {
@@ -642,29 +722,23 @@ pub async fn handle_host_stream_command(
                         .to_string(),
                 });
             };
-            if is_session_stream(&request.stream_id) {
-                #[cfg(feature = "agent-runtime")]
-                let page = hub.read_history(source_device_id, request, |before| {
-                    crate::service_agent_runtime::CoreServiceAgentRuntime::load_relay_history_batch(&request.stream_id, before)
-                }).await;
-                #[cfg(not(feature = "agent-runtime"))]
-                let page = hub.read_history(source_device_id, request, |_before| async {
-                    Ok(host_stream::HistoryBatch {
-                        records: Vec::new(),
-                        before: None,
-                    })
-                }).await;
-                return Some(match page {
-                    Ok(page) => RemoteResponse::StreamPage {
-                        page,
-                        subscription_id: request.subscription_id.clone(),
-                    },
-                    Err(error) => RemoteResponse::Error {
-                        message: error.to_string(),
-                    },
-                });
-            }
-            Some(match hub.read(source_device_id, request) {
+            let page = if is_session_stream(&request.stream_id) {
+                match source {
+                    SessionHistorySource::Unavailable => return Some(RemoteResponse::Error {
+                        message: SESSION_HISTORY_UNAVAILABLE.into(),
+                    }),
+                    #[cfg(feature = "agent-runtime")]
+                    SessionHistorySource::CoreRuntime => hub.read_history(source_device_id, request, |before| {
+                        crate::service_agent_runtime::CoreServiceAgentRuntime::load_relay_history_batch(
+                            &request.stream_id,
+                            before,
+                        )
+                    }).await,
+                }
+            } else {
+                hub.read(source_device_id, request)
+            };
+            Some(match page {
                 Ok(page) => RemoteResponse::StreamPage {
                     page,
                     subscription_id: request.subscription_id.clone(),
@@ -695,6 +769,8 @@ pub fn is_session_stream(stream_id: &str) -> bool {
     stream_id != host_stream::HOST_CATALOG_ID && !stream_id.starts_with("terminal-")
 }
 
+const SESSION_HISTORY_UNAVAILABLE: &str = "Session history is unavailable on this host";
+
 /// Publish the owning runtime's stable persisted session records.
 pub async fn synchronize_session_records(
     hub: &host_stream::HostStreamHub,
@@ -710,7 +786,7 @@ pub async fn synchronize_session_records(
     #[cfg(not(feature = "agent-runtime"))]
     {
         let _ = (hub, session_id);
-        Ok(())
+        Err(SESSION_HISTORY_UNAVAILABLE.into())
     }
 }
 
@@ -732,7 +808,7 @@ pub async fn synchronize_session_record_turn(
     #[cfg(not(feature = "agent-runtime"))]
     {
         let _ = (hub, session_id, turn_id);
-        Ok(())
+        Err(SESSION_HISTORY_UNAVAILABLE.into())
     }
 }
 
@@ -853,7 +929,9 @@ pub(crate) async fn load_host_model_catalog(
     use crate::infrastructure::ai::reasoning_catalog::{
         load_models_dev_reasoning_catalog, project_model_reasoning_catalog,
     };
-    use crate::service::config::types::{AIConfig, DefaultModelsConfig, GlobalConfig, ModelCapability};
+    use crate::service::config::types::{
+        AIConfig, DefaultModelsConfig, GlobalConfig, ModelCapability,
+    };
     use openbitfun_services_integrations::models_dev::ModelsDevSnapshotSource;
     use openbitfun_services_integrations::remote_connect::{
         build_remote_model_catalog, RemoteDefaultModelsConfig, RemoteModelCapabilityFact,
@@ -966,7 +1044,8 @@ pub(crate) async fn load_host_model_catalog(
 }
 
 /// Zero-`agent-runtime` projection of this machine's models.dev catalogs.
-pub(crate) async fn load_local_models_dev_catalogs() -> Result<crate::LocalModelsDevCatalogs, String> {
+pub(crate) async fn load_local_models_dev_catalogs() -> Result<crate::LocalModelsDevCatalogs, String>
+{
     use crate::infrastructure::ai::provider_catalog::resolve_builtin_provider_catalog;
     use crate::infrastructure::ai::reasoning_catalog::load_models_dev_reasoning_catalog;
     use openbitfun_services_integrations::models_dev::ModelsDevSnapshotSource;
@@ -1021,24 +1100,46 @@ pub(crate) async fn resolve_scoped_file_target_with_identity(
     }
     #[cfg(not(feature = "agent-runtime"))]
     {
-        let _ = remote_connection_id;
-        let binding = if let Some(ws_id) = workspace_id.map(str::trim).filter(|s| !s.is_empty()) {
-            crate::service::workspace_binding::WorkspaceBinding::resolve(ws_id)
-                .await
-                .map_err(|e| format!("File workspace {ws_id} cannot be resolved: {e}"))?
-        } else if let Some(ws_path) = workspace_path.map(str::trim).filter(|s| !s.is_empty()) {
-            crate::service::workspace_binding::WorkspaceBinding::new(
-                None,
-                std::path::PathBuf::from(ws_path),
-            )
+        use crate::service::workspace_binding::WorkspaceBinding;
+        if session_id.is_some() {
+            // Without a session owner we cannot verify its workspace, even if
+            // the caller also supplied an otherwise valid workspace record.
+            return Err("Session-bound file access is unavailable on this host".into());
+        }
+        let connection = remote_connection_id.filter(|id| !id.is_empty());
+        let id = workspace_id.map(str::trim).filter(|id| !id.is_empty());
+        let record_id = if let Some(id) = id {
+            id.to_owned()
         } else {
-            return Err("File workspace identity is required".to_string());
+            let path = workspace_path
+                .filter(|path| !path.trim().is_empty())
+                .ok_or("File workspace identity is required when no session is supplied")?;
+            let service = crate::service::workspace::get_global_workspace_service()
+                .ok_or("Workspace service is unavailable")?;
+            service
+                .resolve_legacy_workspace_reference(None, path, connection, None)
+                .await
+                .map_err(|error| error.to_string())?
+                .ok_or("Explicit file workspace cannot be resolved")?
+                .id
         };
-        let target_id = binding
-            .connection_id()
-            .map(str::to_string)
-            .unwrap_or_else(|| "local".to_string());
-        let target = resolve_file_target_for_binding(path, session_id, binding).await?;
+        let binding = WorkspaceBinding::resolve(&record_id)
+            .await
+            .map_err(|error| format!("File workspace {record_id} cannot be resolved: {error}"))?;
+        // The record is authoritative. A legacy path must match its provider
+        // too; it is never sufficient authority to construct a local binding.
+        if (id.is_none() || connection.is_some()) && binding.connection_id() != connection {
+            return Err(
+                "Explicit file workspace provider does not match its connection identity".into(),
+            );
+        }
+        let target_id = match binding.connection_id() {
+            // The upload scope reserves this value for host-local IO.
+            Some("local") => return Err("Invalid remote file workspace connection identity".into()),
+            Some(connection) => connection.to_owned(),
+            None => "local".to_owned(),
+        };
+        let target = resolve_file_target_for_binding(path, None, binding).await?;
         Ok((target, target_id))
     }
 }
@@ -1061,27 +1162,55 @@ pub(crate) async fn resolve_file_target_for_binding(
     }
     #[cfg(not(feature = "agent-runtime"))]
     {
+        use openbitfun_runtime_ports::WorkspaceFileSystem;
         use openbitfun_services_integrations::remote_connect::file_projection::{
             normalize_file_reference, SessionFileTarget,
         };
         let _ = session_id;
         let normalized = normalize_file_reference(path)?;
+        if normalized.trim().starts_with("openbitfun://") {
+            return Err("Runtime artifact file access is unavailable on this host".into());
+        }
         let root_path = binding.root_path_string();
-        let resolved_path = if std::path::Path::new(&normalized).is_absolute() {
+        let remote = binding.is_remote();
+        let fs: Arc<dyn WorkspaceFileSystem> = match binding.connection_id() {
+            None => Arc::new(openbitfun_services_core::workspace::LocalWorkspaceFs),
+            #[cfg(not(feature = "ssh-remote"))]
+            Some(id) => {
+                return Err(format!(
+                    "SSH file workspace {id} is unavailable on this host"
+                ))
+            }
+            #[cfg(feature = "ssh-remote")]
+            Some(id) => {
+                use crate::service::remote_ssh::workspace_state::ensure_saved_connection_services;
+                use openbitfun_services_integrations::remote_ssh::RemoteWorkspaceFs;
+                let state = ensure_saved_connection_services().await?;
+                let ssh = state
+                    .get_ssh_manager()
+                    .await
+                    .ok_or("SSH connection manager is unavailable")?;
+                ssh.ensure_connected(id)
+                    .await
+                    .map_err(|e| format!("SSH file workspace {id} is unavailable: {e}"))?;
+                let files = state
+                    .get_file_service()
+                    .await
+                    .ok_or("SSH file service is unavailable")?;
+                Arc::new(RemoteWorkspaceFs::new(id.to_owned(), files))
+            }
+        };
+        // Remote absolute paths are POSIX even on a Windows controller.
+        let resolved_path = if remote && normalized.starts_with('/') {
             normalized
         } else {
-            std::path::Path::new(&root_path)
-                .join(&normalized)
-                .to_string_lossy()
-                .into_owned()
+            fs.join_path(&root_path, &[&normalized])
         };
-        let fs: std::sync::Arc<dyn openbitfun_runtime_ports::WorkspaceFileSystem> =
-            std::sync::Arc::new(openbitfun_services_core::workspace::LocalWorkspaceFs);
         Ok(SessionFileTarget {
             fs,
             path: resolved_path,
             root: root_path,
-            remote: binding.is_remote(),
+            remote,
         })
     }
 }

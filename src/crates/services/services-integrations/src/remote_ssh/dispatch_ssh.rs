@@ -1219,20 +1219,22 @@ mod tests {
     fn a_result_bundle_is_only_read_from_its_own_managed_directory() {
         // The path is chosen by the target, so a compromised or buggy one must
         // not be able to point this at an arbitrary file to exfiltrate.
+        let namespace = openbitfun_services_core::product_identity::hidden_data_directory();
+        let root = format!("/home/user/{namespace}/dispatch/workspaces");
         assert!(validate_managed_result_path(
             "/home/user",
             "job-1",
-            "/home/user/.openbitfun/dispatch/workspaces/job-1/result.bundle"
+            &format!("{root}/job-1/result.bundle"),
         )
         .is_ok());
         for hostile in [
-            "/home/user/.ssh/id_ed25519",
-            "/home/user/.openbitfun/dispatch/workspaces/job-2/result.bundle",
-            "/home/user/.openbitfun/dispatch/workspaces/job-1/../../../.ssh/id_ed25519",
-            "/home/user/.openbitfun/dispatch/workspaces/job-1/current/secret",
+            "/home/user/.ssh/id_ed25519".to_string(),
+            format!("{root}/job-2/result.bundle"),
+            format!("{root}/job-1/../../../.ssh/id_ed25519"),
+            format!("{root}/job-1/current/secret"),
         ] {
             assert!(
-                validate_managed_result_path("/home/user", "job-1", hostile).is_err(),
+                validate_managed_result_path("/home/user", "job-1", &hostile).is_err(),
                 "must reject {hostile}"
             );
         }

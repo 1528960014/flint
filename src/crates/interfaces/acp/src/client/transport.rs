@@ -5,6 +5,9 @@ use futures::channel::{mpsc, oneshot};
 use futures::future::BoxFuture;
 use futures::{FutureExt, StreamExt};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+use super::manager::activity::ConnectionActivity;
 
 // This marker is injected only into the client's in-memory incoming queue.
 // It is never sent to the agent and does not extend the ACP wire contract.
@@ -27,11 +30,20 @@ pub(super) async fn handle_transport_closed(
 /// ACP 0.12 otherwise keeps waiting on other channel senders after input EOF.
 pub(super) struct AcpTransport<T> {
     inner: T,
+    activity: Option<Arc<ConnectionActivity>>,
 }
 
 impl<T> AcpTransport<T> {
     pub(super) fn new(inner: T) -> Self {
-        Self { inner }
+        Self {
+            inner,
+            activity: None,
+        }
+    }
+
+    pub(super) fn with_activity(mut self, activity: Arc<ConnectionActivity>) -> Self {
+        self.activity = Some(activity);
+        self
     }
 }
 
@@ -54,6 +66,9 @@ impl<R: Role, T: ConnectTo<R>> ConnectTo<R> for AcpTransport<T> {
         };
         let forward_incoming = async move {
             while let Some(message) = rx.next().await {
+                if let (Some(activity), Ok(frame)) = (&self.activity, &message) {
+                    activity.observe(frame);
+                }
                 incoming_tx
                     .unbounded_send(message)
                     .map_err(Error::into_internal_error)?;

@@ -16,7 +16,7 @@ use crate::config::SendReasoningMode;
 use crate::pricing::TurnUsage;
 use crate::providers::anthropic::valid_image_source;
 use crate::providers::{
-    resolve_endpoint_url, ExtractedToolCall, ModelHttpPool,
+    ExtractedToolCall, ModelHttpPool,
     NormalizedResponse, ProviderError, ResponseStatus, SendContext, StreamEvent, StreamWatchdog,
 };
 use crate::transcript::{sha256_hex, IMAGE_REMOVED_MARKER};
@@ -771,21 +771,23 @@ fn parse_usage(u: &Value) -> TurnUsage {
         .get("cached_tokens")
         .or_else(|| u.get("prompt_cache_hit_tokens"))
         .or_else(|| u.get("cache_read_input_tokens"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
+        .and_then(Value::as_u64);
     let written = prompt_details
         .get("cache_write_tokens")
         .or_else(|| u.get("cache_creation_input_tokens"))
         .and_then(Value::as_u64)
         .unwrap_or(0);
+    let input = u.get("prompt_tokens").and_then(Value::as_u64);
+    let output = u.get("completion_tokens").and_then(Value::as_u64);
     TurnUsage {
-        input_tokens: u.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0),
-        cached_tokens: cached,
+        total_tokens: u.get("total_tokens").and_then(Value::as_u64).or_else(|| {
+            input.or(output).map(|_| input.unwrap_or(0).saturating_add(output.unwrap_or(0)))
+        }),
+        cached_tokens_available: cached.is_some(),
+        input_tokens: input.unwrap_or(0),
+        cached_tokens: cached.unwrap_or(0),
         cache_write_tokens: written,
-        output_tokens: u
-            .get("completion_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
+        output_tokens: output.unwrap_or(0),
         reasoning_tokens: comp_details
             .get("reasoning_tokens")
             .and_then(Value::as_u64)
@@ -867,13 +869,7 @@ pub(super) async fn send_with_pool(
         });
     }
     let t0 = Instant::now();
-    let url = resolve_endpoint_url(
-        ctx.cfg.request_url.as_deref(),
-        &ctx.cfg.api_base,
-        "/chat/completions",
-    );
-    let body = build_request_body(ctx);
-
+    let url = ctx.cfg.model_endpoint_url();
     let affinity = url::Url::parse(&url)
         .ok()
         .is_some_and(|u| {
@@ -881,7 +877,20 @@ pub(super) async fn send_with_pool(
                 .is_some_and(|h| h == "openrouter.ai" || h.ends_with(".openrouter.ai"))
         })
         .then_some("x-session-id");
-    let resp = super::openai_compat::post(ctx, http, &url, body, "messages", affinity).await?;
+    let resp = super::openai_responses::continuation::post(
+        ctx,
+        http,
+        &url,
+        "messages",
+        affinity,
+        |ctx, http, url, affinity| {
+            let body = build_request_body(ctx);
+            Box::pin(super::openai_compat::post(
+                ctx, http, url, body, "messages", affinity,
+            ))
+        },
+    )
+    .await?;
     let headers = resp.headers().clone();
     if !super::transport::is_sse(&headers, ctx.cfg.stream) {
         let parsed = super::transport::read_json(resp, ctx).await?;

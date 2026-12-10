@@ -4,14 +4,19 @@
 //! only closes managed child trees; it must never close a Job containing the
 //! calling host before an updater, restart, or shutdown can finish.
 
+use crate::process_tree::ProcessTreeChild;
+use std::io;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 #[cfg(windows)]
 use std::sync::LazyLock;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::sync::OnceLock;
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command as TokioCommand;
+use tokio::task::JoinSet;
 
 #[cfg(windows)]
 use log::warn;
@@ -166,6 +171,72 @@ pub fn create_tokio_command<S: AsRef<std::ffi::OsStr>>(program: S) -> TokioComma
     cmd
 }
 
+/// Run a non-interactive command, capturing both byte streams and the direct
+/// child's exit status (including nonzero exits). All output is kept in memory.
+/// The deadline covers spawn, exit and EOF on both pipes, even if descendants
+/// keep writing after the direct child exits. The builder is configured for
+/// managed spawning; use a fresh one for unmanaged spawns.
+///
+/// On expiry, terminate the managed tree and reap the child before reporting
+/// `TimedOut`. Dropping the future also kills the tree via [`ProcessTreeChild`].
+/// On Unix the boundary is a process group, not descendants that leave it.
+pub async fn managed_command_output(
+    command: &mut TokioCommand,
+    timeout: Duration,
+) -> io::Result<Output> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let started = tokio::time::Instant::now();
+    let mut tree = ProcessTreeChild::spawn(command).await?;
+    let remaining = timeout.saturating_sub(started.elapsed());
+    let error = match tokio::time::timeout(remaining, collect_output(&mut tree)).await {
+        // Tokio prefers a ready result even if spawn already spent the budget.
+        Ok(Ok(output)) if started.elapsed() < timeout => return Ok(output),
+        Ok(Err(error)) => error,
+        _ => io::ErrorKind::TimedOut.into(),
+    };
+    tree.terminate(Duration::ZERO).await?;
+    Err(error)
+}
+
+async fn collect_output(tree: &mut ProcessTreeChild) -> io::Result<Output> {
+    async fn read_pipe(mut pipe: impl AsyncRead + Unpin) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        pipe.read_to_end(&mut bytes).await?;
+        Ok(bytes)
+    }
+
+    let stdout = tree
+        .take_stdout()
+        .ok_or_else(|| io::Error::other("missing managed stdout pipe"))?;
+    let stderr = tree
+        .take_stderr()
+        .ok_or_else(|| io::Error::other("missing managed stderr pipe"))?;
+
+    // Dropping the set aborts both readers on timeout, I/O error or cancellation.
+    let mut readers = JoinSet::new();
+    let stdout_id = readers.spawn(read_pipe(stdout)).id();
+    readers.spawn(read_pipe(stderr));
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    while let Some(reader) = readers.join_next_with_id().await {
+        let (id, bytes) = reader?;
+        if id == stdout_id {
+            stdout = bytes?;
+        } else {
+            stderr = bytes?;
+        }
+    }
+    // Reap last: the Unix group leader's PID stays reserved while we drain.
+    Ok(Output {
+        status: tree.wait().await?,
+        stdout,
+        stderr,
+    })
+}
+
 /// Create a command that must survive the current GUI process exiting.
 ///
 /// This is reserved for signed, product-owned process handoffs such as the
@@ -312,6 +383,154 @@ pub fn contain_current_process_tree() -> std::io::Result<()> {
         return Err(std::io::Error::other("Windows process Job is unavailable"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod managed_output_tests {
+    use super::{
+        create_command, managed_command_output, Command, Duration, Output, Stdio, TokioCommand,
+    };
+    use std::fs::{self, File, TryLockError};
+    use std::io::{self, Read, Write};
+    use std::path::{Path, PathBuf};
+
+    const ROLE: &str = "FLINT_MANAGED_OUTPUT_TEST_ROLE";
+    const DIRECTORY: &str = "FLINT_MANAGED_OUTPUT_TEST_DIRECTORY";
+    const BUDGET: Duration = Duration::from_secs(5);
+    const PAYLOAD: usize = 256 * 1024;
+
+    fn fill_pipe(mut pipe: impl Write, byte: u8) {
+        let block = [byte; 8192];
+        for _ in 0..PAYLOAD / block.len() {
+            pipe.write_all(&block).unwrap();
+        }
+        pipe.flush().unwrap();
+    }
+
+    fn fixture_command(directory: &Path, role: &str) -> Command {
+        let mut command = create_command(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "process_manager::managed_output_tests::fixture",
+                "--nocapture",
+            ])
+            .env(ROLE, role)
+            .env(DIRECTORY, directory);
+        command
+    }
+
+    #[test]
+    fn fixture() {
+        let Ok(role) = std::env::var(ROLE) else {
+            return;
+        };
+        let directory = PathBuf::from(std::env::var_os(DIRECTORY).unwrap());
+        let lock_path = directory.join("lifetime");
+        if let Some(grandchild) = role.strip_prefix("spawn-") {
+            let gate = File::create(&lock_path).unwrap();
+            gate.lock().unwrap();
+            let _child = fixture_command(&directory, grandchild).spawn().unwrap();
+            // A wait-before-read implementation cannot even reach parent exit.
+            fill_pipe(io::stderr().lock(), 0xfd);
+            std::process::exit(23);
+        }
+
+        // Do not write until the parent's exit has released its lock. Hold
+        // the same lock until death so the test need not guess at PID reuse
+        // or depend on init promptly reaping orphaned Unix zombies.
+        let lifetime = File::options().write(true).open(lock_path).unwrap();
+        lifetime.lock().unwrap();
+        assert_eq!(io::stdin().read(&mut [0]).unwrap(), 0);
+        fill_pipe(io::stdout().lock(), 0xfe);
+        fill_pipe(io::stderr().lock(), 0xff);
+        if role == "hold" {
+            fs::write(directory.join("drained"), b"ready").unwrap();
+            // No more writes: closing a pipe alone cannot end this process.
+            std::thread::sleep(Duration::from_secs(60));
+        } else {
+            assert_eq!(role, "finish");
+        }
+        std::process::exit(0);
+    }
+
+    async fn run(command: &mut TokioCommand) -> io::Result<Output> {
+        tokio::time::timeout(BUDGET * 2, managed_command_output(command, BUDGET))
+            .await
+            .expect("managed output hung beyond the deadline")
+    }
+
+    #[tokio::test]
+    async fn captures_both_pipes_after_parent_exit_and_preserves_status() {
+        let directory = tempfile::tempdir().unwrap();
+        let input = directory.path().join("input");
+        fs::write(&input, b"must not be inherited").unwrap();
+        let mut command = TokioCommand::from(fixture_command(directory.path(), "spawn-finish"));
+        command
+            .stdin(File::open(input).unwrap())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+
+        let output = run(&mut command).await.unwrap();
+        assert_eq!(output.status.code(), Some(23));
+        // Ignore the test harness banner; check the binary payload without copying it.
+        assert_eq!(
+            output.stdout.iter().filter(|&&b| b == 0xfe).count(),
+            PAYLOAD
+        );
+        assert_eq!(
+            output.stderr.iter().filter(|&&b| b == 0xff).count(),
+            PAYLOAD
+        );
+    }
+
+    async fn wait_until(message: &str, mut ready: impl FnMut() -> bool) {
+        tokio::time::timeout(BUDGET, async {
+            while !ready() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect(message);
+    }
+
+    async fn assert_grandchild_exited(directory: &Path) {
+        assert!(
+            directory.join("drained").is_file(),
+            "grandchild did not finish both writes"
+        );
+        let lifetime = File::open(directory.join("lifetime")).unwrap();
+        wait_until("grandchild survived tree cleanup", || {
+            match lifetime.try_lock_shared() {
+                Ok(()) => true,
+                Err(TryLockError::WouldBlock) => false,
+                Err(error) => panic!("cannot check grandchild lifetime: {error}"),
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn deadline_kills_grandchild_holding_full_output_streams_open() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut command = TokioCommand::from(fixture_command(directory.path(), "spawn-hold"));
+        let error = run(&mut command).await.err().expect("expected timeout");
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_grandchild_exited(directory.path()).await;
+    }
+
+    #[tokio::test]
+    async fn dropping_capture_kills_pipe_holding_grandchild() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut command = TokioCommand::from(fixture_command(directory.path(), "spawn-hold"));
+        let drained = directory.path().join("drained");
+        tokio::select! {
+            _ = managed_command_output(&mut command, Duration::from_secs(60)) =>
+                panic!("returned while grandchild held the pipes"),
+            _ = wait_until("grandchild never drained", || drained.is_file()) => {}
+        }
+        assert_grandchild_exited(directory.path()).await;
+    }
 }
 
 #[cfg(all(test, windows))]

@@ -13,6 +13,13 @@ use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::store::{require_non_empty, run_blocking, SuperAgentStore};
+use crate::types::{
+    now_rfc3339, AssistantProfileCard, ChiefMemoryHit, ChiefMemorySearchResponse, DelegationRecord,
+    DelegationStatus, DigestCategory, DigestTrack, DistillCooldownRequest, DistillCooldownResult,
+    GlobalTimelineEntry, HandoffOutcome, TimelineEntryStatus, UpdateAssistantProfileRequest,
+    VectorModelConfig, VectorModelConfigWrite, VectorProviderKind, WorkerHandoff,
+};
 use flint_memory2::embedding::{EmbeddingProvider, OpenAiEmbeddingClient};
 use flint_memory2::engine::{MemoryEngine, MemorySecretStore, VaultSecretStore};
 use flint_memory2::markdown_store::write_text_atomic;
@@ -20,13 +27,6 @@ use flint_memory2::text::{cosine_similarity, mask_secret};
 use flint_memory2::types::{
     CloudEmbeddingSettings, MemoryDurability, MemoryEntry, MemoryRememberRequest, MemoryRoots,
     MemoryScope, MemorySearchRequest,
-};
-use crate::store::{require_non_empty, SuperAgentStore};
-use crate::types::{
-    now_rfc3339, AssistantProfileCard, ChiefMemoryHit, ChiefMemorySearchResponse, DelegationRecord,
-    DelegationStatus, DigestCategory, DigestTrack, DistillCooldownRequest, DistillCooldownResult,
-    GlobalTimelineEntry, HandoffOutcome, TimelineEntryStatus, UpdateAssistantProfileRequest,
-    VectorModelConfig, VectorModelConfigWrite, VectorProviderKind, WorkerHandoff,
 };
 
 pub const CHIEF_VECTOR_SECRET_NAME: &str = "chief-vector-embedding-api-key";
@@ -212,44 +212,32 @@ impl ChiefMemoryBridge {
         &self,
         handoff: &WorkerHandoff,
     ) -> Result<AssistantProfileCard> {
-        let mut card = self
-            .store
-            .get_assistant_profile(&handoff.lead_assistant_id)?
-            .unwrap_or_else(|| AssistantProfileCard {
-                assistant_id: handoff.lead_assistant_id.clone(),
-                display_name: handoff.lead_assistant_id.clone(),
-                updated_at: now_rfc3339(),
-                ..AssistantProfileCard::default()
-            });
+        let (card, _) = self.store.edit_assistant_profile(
+            &handoff.lead_assistant_id,
+            handoff.outcome,
+            |card, _| {
+                if !handoff.engine.trim().is_empty()
+                    && !card
+                        .preferred_worker_engines
+                        .iter()
+                        .any(|e| e == &handoff.engine)
+                {
+                    card.preferred_worker_engines.push(handoff.engine.clone());
+                }
 
-        match handoff.outcome {
-            Some(HandoffOutcome::Succeeded) => card.total_completed += 1,
-            Some(HandoffOutcome::Failed) => card.total_failed += 1,
-            Some(HandoffOutcome::Rejected) => card.total_rejected += 1,
-            None => {}
-        }
-
-        if !handoff.engine.trim().is_empty()
-            && !card
-                .preferred_worker_engines
-                .iter()
-                .any(|e| e == &handoff.engine)
-        {
-            card.preferred_worker_engines.push(handoff.engine.clone());
-        }
-
-        for pitfall in &handoff.pitfalls {
-            let trimmed = pitfall.trim();
-            if !trimmed.is_empty() && !card.recent_pitfalls.iter().any(|p| p == trimmed) {
-                card.recent_pitfalls.insert(0, trimmed.to_string());
-            }
-        }
-        card.recent_pitfalls.truncate(MAX_RECENT_PITFALLS);
-        let now = now_rfc3339();
-        card.last_active_at = Some(now.clone());
-        card.updated_at = now;
-
-        self.store.upsert_assistant_profile(&card)?;
+                for pitfall in &handoff.pitfalls {
+                    let trimmed = pitfall.trim();
+                    if !trimmed.is_empty() && !card.recent_pitfalls.iter().any(|p| p == trimmed) {
+                        card.recent_pitfalls.insert(0, trimmed.to_string());
+                    }
+                }
+                card.recent_pitfalls.truncate(MAX_RECENT_PITFALLS);
+                let now = now_rfc3339();
+                card.last_active_at = Some(now.clone());
+                card.updated_at = now;
+                true
+            },
+        )?;
         self.sync_profile_markdown(&card)?;
         Ok(card)
     }
@@ -262,60 +250,52 @@ impl ChiefMemoryBridge {
         workspace_path: Option<&str>,
         model_id: Option<&str>,
     ) -> Result<AssistantProfileCard> {
-        let mut card = self
-            .store
-            .get_assistant_profile(&delegation.target_assistant_id)?
-            .unwrap_or_else(|| AssistantProfileCard {
-                assistant_id: delegation.target_assistant_id.clone(),
-                display_name: delegation.target_assistant_id.clone(),
-                updated_at: now_rfc3339(),
-                ..AssistantProfileCard::default()
-            });
-
-        let now = now_rfc3339();
-        if let Some(eng) = delegation
-            .engine
-            .as_deref()
-            .map(str::trim)
-            .filter(|e| !e.is_empty())
-        {
-            if card.engine.trim().is_empty() {
-                card.engine = eng.to_string();
-            }
-        }
-        if let Some(model) = model_id.map(str::trim).filter(|m| !m.is_empty()) {
-            card.model_id = Some(model.to_string());
-        }
-
-        match delegation.status {
-            DelegationStatus::Completed => {
-                card.total_completed += 1;
-            }
-            DelegationStatus::Failed => {
-                card.total_failed += 1;
-                if let Some(reason) = delegation
-                    .last_report
+        let outcome = match delegation.status {
+            DelegationStatus::Completed => Some(HandoffOutcome::Succeeded),
+            DelegationStatus::Failed => Some(HandoffOutcome::Failed),
+            _ => None,
+        };
+        let (card, _) = self.store.edit_assistant_profile(
+            &delegation.target_assistant_id,
+            outcome,
+            |card, _| {
+                let now = now_rfc3339();
+                if let Some(eng) = delegation
+                    .engine
                     .as_deref()
                     .map(str::trim)
-                    .filter(|r| !r.is_empty())
+                    .filter(|e| !e.is_empty())
                 {
-                    let pitfall = truncate_chars(reason, 140);
-                    if !card.recent_pitfalls.iter().any(|p| p == &pitfall) {
-                        card.recent_pitfalls.insert(0, pitfall);
-                        card.recent_pitfalls.truncate(MAX_RECENT_PITFALLS);
+                    if card.engine.trim().is_empty() {
+                        card.engine = eng.to_string();
                     }
                 }
-            }
-            _ => {}
-        }
+                if let Some(model) = model_id.map(str::trim).filter(|m| !m.is_empty()) {
+                    card.model_id = Some(model.to_string());
+                }
 
-        if let Some(focus) = derive_focus_label(workspace_path, &delegation.title) {
-            push_front_unique(&mut card.active_focus, focus, MAX_ACTIVE_FOCUS);
-        }
-        card.last_active_at = Some(now.clone());
-        card.updated_at = now;
-
-        self.store.upsert_assistant_profile(&card)?;
+                if delegation.status == DelegationStatus::Failed {
+                    if let Some(reason) = delegation
+                        .last_report
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|r| !r.is_empty())
+                    {
+                        let pitfall = truncate_chars(reason, 140);
+                        if !card.recent_pitfalls.iter().any(|p| p == &pitfall) {
+                            card.recent_pitfalls.insert(0, pitfall);
+                            card.recent_pitfalls.truncate(MAX_RECENT_PITFALLS);
+                        }
+                    }
+                }
+                if let Some(focus) = derive_focus_label(workspace_path, &delegation.title) {
+                    push_front_unique(&mut card.active_focus, focus, MAX_ACTIVE_FOCUS);
+                }
+                card.last_active_at = Some(now.clone());
+                card.updated_at = now;
+                true
+            },
+        )?;
         self.sync_profile_markdown(&card)?;
 
         if matches!(
@@ -338,7 +318,11 @@ impl ChiefMemoryBridge {
                     "Delegation failed"
                 });
             let mut tags = vec![outcome_tag.to_string()];
-            if let Some(eng) = delegation.engine.as_deref().filter(|e| !e.trim().is_empty()) {
+            if let Some(eng) = delegation
+                .engine
+                .as_deref()
+                .filter(|e| !e.trim().is_empty())
+            {
                 tags.push(eng.trim().to_string());
             }
             if let Some(focus) = derive_focus_label(workspace_path, "") {
@@ -368,50 +352,45 @@ impl ChiefMemoryBridge {
         req: UpdateAssistantProfileRequest,
     ) -> Result<AssistantProfileCard> {
         let assistant_id = require_non_empty("assistantId", &req.assistant_id)?;
-        let mut card = self
+        let (card, _) = self
             .store
-            .get_assistant_profile(&assistant_id)?
-            .unwrap_or_else(|| AssistantProfileCard {
-                assistant_id: assistant_id.clone(),
-                display_name: assistant_id.clone(),
-                updated_at: now_rfc3339(),
-                ..AssistantProfileCard::default()
-            });
-        if let Some(name) = req.display_name {
-            if !name.trim().is_empty() {
-                card.display_name = name.trim().to_string();
-            }
-        }
-        if let Some(engine) = req.engine {
-            card.engine = engine.trim().to_string();
-        }
-        if let Some(model_id) = req.model_id {
-            let trimmed = model_id.trim();
-            card.model_id = (!trimmed.is_empty()).then(|| trimmed.to_string());
-        }
-        if let Some(specialties) = req.specialties {
-            card.specialties = specialties
-                .into_iter()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect();
-        }
-        if let Some(active_focus) = req.active_focus {
-            card.active_focus = active_focus
-                .into_iter()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .take(MAX_ACTIVE_FOCUS)
-                .collect();
-        }
-        if let Some(preferred) = req.preferred_worker_engines {
-            card.preferred_worker_engines = preferred;
-        }
-        if let Some(notes) = req.notes {
-            card.notes = notes;
-        }
-        card.updated_at = now_rfc3339();
-        self.store.upsert_assistant_profile(&card)?;
+            .edit_assistant_profile(&assistant_id, None, |card, _| {
+                if let Some(name) = req.display_name {
+                    if !name.trim().is_empty() {
+                        card.display_name = name.trim().to_string();
+                    }
+                }
+                if let Some(engine) = req.engine {
+                    card.engine = engine.trim().to_string();
+                }
+                if let Some(model_id) = req.model_id {
+                    let trimmed = model_id.trim();
+                    card.model_id = (!trimmed.is_empty()).then(|| trimmed.to_string());
+                }
+                if let Some(specialties) = req.specialties {
+                    card.specialties = specialties
+                        .into_iter()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                }
+                if let Some(active_focus) = req.active_focus {
+                    card.active_focus = active_focus
+                        .into_iter()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .take(MAX_ACTIVE_FOCUS)
+                        .collect();
+                }
+                if let Some(preferred) = req.preferred_worker_engines {
+                    card.preferred_worker_engines = preferred;
+                }
+                if let Some(notes) = req.notes {
+                    card.notes = notes;
+                }
+                card.updated_at = now_rfc3339();
+                true
+            })?;
         self.sync_profile_markdown(&card)?;
         Ok(card)
     }
@@ -444,56 +423,45 @@ impl ChiefMemoryBridge {
         let desired_name = display_name.trim();
         let desired_engine = engine.map(str::trim).unwrap_or("");
         let desired_model = model_id.map(str::trim).filter(|m| !m.is_empty());
-        let existing = self.store.get_assistant_profile(&assistant_id)?;
-        let mut card = existing.clone().unwrap_or_else(|| AssistantProfileCard {
-            assistant_id: assistant_id.clone(),
-            display_name: if desired_name.is_empty() {
-                assistant_id.clone()
-            } else {
-                desired_name.to_string()
-            },
-            engine: desired_engine.to_string(),
-            updated_at: now_rfc3339(),
-            ..AssistantProfileCard::default()
-        });
-        let mut changed = existing.is_none();
-        if !desired_name.is_empty() && card.display_name != desired_name {
-            card.display_name = desired_name.to_string();
-            changed = true;
-        }
-        if !desired_engine.is_empty() && card.engine != desired_engine {
-            card.engine = desired_engine.to_string();
-            changed = true;
-        }
-        if let Some(model) = desired_model {
-            if card.model_id.as_deref() != Some(model) {
-                card.model_id = Some(model.to_string());
-                changed = true;
-            }
-        }
+        // Read external inputs before taking the SQLite writer lock.
         let derived_persona = derive_persona_summary(persona_hint, workspace_path);
-        if !derived_persona.is_empty() && card.persona_summary != derived_persona {
-            card.persona_summary = derived_persona;
-            changed = true;
-        }
+        let timeline = self.store.list_timeline_for_assistant(&assistant_id, 25)?;
+        let (card, changed) =
+            self.store
+                .edit_assistant_profile(&assistant_id, None, |card, is_new| {
+                    let mut changed = is_new;
+                    if !desired_name.is_empty() && card.display_name != desired_name {
+                        card.display_name = desired_name.to_string();
+                        changed = true;
+                    }
+                    if !desired_engine.is_empty() && card.engine != desired_engine {
+                        card.engine = desired_engine.to_string();
+                        changed = true;
+                    }
+                    if let Some(model) = desired_model {
+                        if card.model_id.as_deref() != Some(model) {
+                            card.model_id = Some(model.to_string());
+                            changed = true;
+                        }
+                    }
+                    if !derived_persona.is_empty() && card.persona_summary != derived_persona {
+                        card.persona_summary = derived_persona;
+                        changed = true;
+                    }
 
-        if let Ok(timeline) = self.store.list_timeline_for_assistant(&assistant_id, 25) {
-            if self.refresh_profile_from_timeline(&mut card, &timeline) {
-                changed = true;
-            }
+                    changed |= Self::refresh_profile_from_timeline(card, &timeline);
+                    if changed {
+                        card.updated_at = now_rfc3339();
+                    }
+                    changed
+                })?;
+        if changed {
+            self.sync_profile_markdown(&card)?;
         }
-
-        if !changed {
-            return Ok(false);
-        }
-        card.updated_at = now_rfc3339();
-        self.store.upsert_assistant_profile(&card)?;
-        self.sync_profile_markdown(&card)?;
-        Ok(true)
+        Ok(changed)
     }
 
     fn refresh_profile_from_timeline(
-        &self,
         card: &mut AssistantProfileCard,
         timeline: &[GlobalTimelineEntry],
     ) -> bool {
@@ -516,7 +484,10 @@ impl ChiefMemoryBridge {
         if !ranked_tags.is_empty() {
             // Merge top recent distinctive tags into active_focus without clobbering existing items.
             for tag in ranked_tags.iter().take(MAX_ACTIVE_FOCUS) {
-                if !card.active_focus.iter().any(|f| f.eq_ignore_ascii_case(tag))
+                if !card
+                    .active_focus
+                    .iter()
+                    .any(|f| f.eq_ignore_ascii_case(tag))
                     && card.active_focus.len() < MAX_ACTIVE_FOCUS
                 {
                     card.active_focus.push(tag.clone());
@@ -525,10 +496,7 @@ impl ChiefMemoryBridge {
             }
             // Cold-start seed specialties ONLY when still empty (never overwrite manual edits).
             if card.specialties.is_empty() {
-                card.specialties = ranked_tags
-                    .into_iter()
-                    .take(MAX_SEED_SPECIALTIES)
-                    .collect();
+                card.specialties = ranked_tags.into_iter().take(MAX_SEED_SPECIALTIES).collect();
                 if !card.specialties.is_empty() {
                     changed = true;
                 }
@@ -646,14 +614,21 @@ impl ChiefMemoryBridge {
                 .write_cooldown(&assistant_id, &session_id, req.watermark_seq, entries)?;
         if !written.is_empty() {
             self.sync_timeline_markdown()?;
-            if let Ok(Some(mut card)) = self.store.get_assistant_profile(&assistant_id) {
-                if let Ok(timeline) = self.store.list_timeline_for_assistant(&assistant_id, 25) {
-                    if self.refresh_profile_from_timeline(&mut card, &timeline) {
-                        card.updated_at = now_rfc3339();
-                        let _ = self.store.upsert_assistant_profile(&card);
-                        let _ = self.sync_profile_markdown(&card);
-                    }
-                }
+            // Refresh only an existing card. Its metadata may have changed since
+            // the cooldown committed; never write a previously loaded card back.
+            let timeline = self.store.list_timeline_for_assistant(&assistant_id, 25)?;
+            let (card, changed) =
+                self.store
+                    .edit_assistant_profile(&assistant_id, None, |card, is_new| {
+                        if !is_new && Self::refresh_profile_from_timeline(card, &timeline) {
+                            card.updated_at = now_rfc3339();
+                            true
+                        } else {
+                            false
+                        }
+                    })?;
+            if changed {
+                self.sync_profile_markdown(&card)?;
             }
         }
 
@@ -672,16 +647,16 @@ impl ChiefMemoryBridge {
         self.chief_root.join(VECTOR_CONFIG_FILE_NAME)
     }
 
-    fn read_persisted_vector_config(&self) -> PersistedVectorConfig {
-        let path = self.vector_config_path();
-        match std::fs::read_to_string(&path) {
+    fn read_persisted_vector_config(path: &Path) -> PersistedVectorConfig {
+        match std::fs::read_to_string(path) {
             Ok(raw) => serde_json::from_str(&raw).unwrap_or_default(),
             Err(_) => PersistedVectorConfig::default(),
         }
     }
 
     pub async fn get_vector_config(&self) -> Result<VectorModelConfig> {
-        let persisted = self.read_persisted_vector_config();
+        let path = self.vector_config_path();
+        let persisted = run_blocking(move || Ok(Self::read_persisted_vector_config(&path))).await?;
         let secret = self
             .secrets
             .get(CHIEF_VECTOR_SECRET_NAME)
@@ -737,10 +712,13 @@ impl ChiefMemoryBridge {
             model,
             dimensions: write.dimensions.filter(|&d| d > 0),
         };
-        std::fs::create_dir_all(&self.chief_root)?;
-        let encoded = serde_json::to_string_pretty(&persisted)?;
-        write_text_atomic(&self.vector_config_path(), &format!("{encoded}\n"))
-            .map_err(|e| anyhow!("persist vector config: {e}"))?;
+        let path = self.vector_config_path();
+        run_blocking(move || {
+            let encoded = serde_json::to_string_pretty(&persisted)?;
+            write_text_atomic(&path, &format!("{encoded}\n"))
+                .map_err(|e| anyhow!("persist vector config: {e}"))
+        })
+        .await?;
         self.get_vector_config().await
     }
 
@@ -765,8 +743,10 @@ impl ChiefMemoryBridge {
             batch_size: 32,
             timeout_ms: 15_000,
         };
-        let client =
-            OpenAiEmbeddingClient::from_settings(&settings, api_key).map_err(|e| anyhow!("{e}"))?;
+        let client = run_blocking(move || {
+            OpenAiEmbeddingClient::from_settings(&settings, api_key).map_err(|e| anyhow!("{e}"))
+        })
+        .await?;
         Ok(Arc::new(client))
     }
 
@@ -781,93 +761,95 @@ impl ChiefMemoryBridge {
         limit: usize,
     ) -> Result<ChiefMemorySearchResponse> {
         let limit = limit.clamp(1, 50);
-        let cfg = self.read_persisted_vector_config();
-        let keyword_hits =
-            self.store
-                .keyword_search_timeline(query, include_superseded, limit * 2)?;
+        let path = self.vector_config_path();
+        let store = self.store.clone();
+        let keyword_query = query.to_owned();
+        let (cfg, keyword_hits) = run_blocking(move || {
+            let cfg = Self::read_persisted_vector_config(&path);
+            let hits =
+                store.keyword_search_timeline(&keyword_query, include_superseded, limit * 2)?;
+            Ok((cfg, hits))
+        })
+        .await?;
 
-        if !cfg.enabled || query.trim().is_empty() {
-            let hits = keyword_hits
-                .into_iter()
-                .take(limit)
-                .map(|(entry, score)| ChiefMemoryHit {
-                    entry,
-                    score,
-                    matched_by: "keyword".to_string(),
-                })
-                .collect();
-            return Ok(ChiefMemorySearchResponse {
-                query: query.to_string(),
-                hits,
-                vector_enabled: false,
-                embedding_model: None,
-                degraded: None,
-            });
-        }
-
-        let provider = match self.resolve_provider(&cfg).await {
-            Ok(p) => p,
-            Err(error) => {
-                let hits = keyword_hits
-                    .into_iter()
-                    .take(limit)
-                    .map(|(entry, score)| ChiefMemoryHit {
-                        entry,
-                        score,
-                        matched_by: "keyword".to_string(),
-                    })
-                    .collect();
-                return Ok(ChiefMemorySearchResponse {
-                    query: query.to_string(),
-                    hits,
-                    vector_enabled: true,
-                    embedding_model: Some(cfg.model),
-                    degraded: Some(format!("Vector provider unavailable: {error}")),
-                });
-            }
-        };
-
-        let fingerprint = provider.fingerprint();
-        let model_name = provider.model().to_string();
-
-        // Incrementally embed any active entries not yet indexed for this model fingerprint.
-        let pending = self.store.entries_needing_vectors(&fingerprint, 64)?;
-        if !pending.is_empty() {
-            let texts: Vec<String> = pending
-                .iter()
-                .map(|(entry, _)| format!("{}\n{}", entry.title, entry.summary))
-                .collect();
-            match provider.embed(&texts).await {
-                Ok(vectors) if vectors.len() == pending.len() => {
-                    let rows: Vec<(String, String, Vec<f32>)> = pending
-                        .into_iter()
-                        .zip(vectors)
-                        .map(|((entry, hash), vec)| (entry.id, hash, vec))
-                        .collect();
-                    self.store.store_timeline_vectors(&fingerprint, &rows)?;
-                }
-                Ok(_) => {
-                    log::warn!("super_agent: embedding batch length mismatch; continuing with existing vectors");
-                }
-                Err(error) => {
-                    let hits = keyword_hits
+        let keyword_response =
+            |hits: Vec<(GlobalTimelineEntry, f32)>, model: Option<String>, degraded| {
+                ChiefMemorySearchResponse {
+                    query: query.to_owned(),
+                    hits: hits
                         .into_iter()
                         .take(limit)
                         .map(|(entry, score)| ChiefMemoryHit {
                             entry,
                             score,
-                            matched_by: "keyword".to_string(),
+                            matched_by: "keyword".to_owned(),
                         })
-                        .collect();
-                    return Ok(ChiefMemorySearchResponse {
-                        query: query.to_string(),
-                        hits,
-                        vector_enabled: true,
-                        embedding_model: Some(model_name),
-                        degraded: Some(format!(
+                        .collect(),
+                    vector_enabled: model.is_some(),
+                    embedding_model: model,
+                    degraded,
+                }
+            };
+        if !cfg.enabled || query.trim().is_empty() {
+            return Ok(keyword_response(keyword_hits, None, None));
+        }
+
+        let provider = match self.resolve_provider(&cfg).await {
+            Ok(p) => p,
+            Err(error) => {
+                return Ok(keyword_response(
+                    keyword_hits,
+                    Some(cfg.model),
+                    Some(format!("Vector provider unavailable: {error}")),
+                ))
+            }
+        };
+        let fingerprint = provider.fingerprint();
+        let model_name = provider.model().to_string();
+
+        // Only owned keys/texts cross the async embedding call; no SQLite
+        // connection or transaction stays checked out while waiting for a model.
+        let store = self.store.clone();
+        let fp = fingerprint.clone();
+        let (keys, texts): (Vec<_>, Vec<_>) = run_blocking(move || {
+            Ok(store
+                .entries_needing_vectors(&fp, 64)?
+                .into_iter()
+                .map(|(entry, hash)| {
+                    (
+                        (entry.id, hash),
+                        format!("{}\n{}", entry.title, entry.summary),
+                    )
+                })
+                .unzip())
+        })
+        .await?;
+        if !keys.is_empty() {
+            match provider.embed(&texts).await {
+                Ok(vectors) if vectors.len() == keys.len() => {
+                    let store = self.store.clone();
+                    let fp = fingerprint.clone();
+                    run_blocking(move || {
+                        let rows: Vec<_> = keys
+                            .into_iter()
+                            .zip(vectors)
+                            .map(|((id, hash), vector)| (id, hash, vector))
+                            .collect();
+                        store.store_timeline_vectors(&fp, &rows)
+                    })
+                    .await?;
+                }
+                Ok(_) => {
+                    log::warn!("super_agent: embedding batch length mismatch; continuing with existing vectors");
+                }
+                Err(error) => {
+                    return Ok(keyword_response(
+                        keyword_hits,
+                        Some(model_name),
+                        Some(format!(
                             "Vector embedding failed, fell back to FTS5: {error}"
                         )),
-                    });
+                    ))
                 }
             }
         }
@@ -875,47 +857,54 @@ impl ChiefMemoryBridge {
         let query_vec = match provider.embed(&[query.trim().to_string()]).await {
             Ok(mut vecs) if !vecs.is_empty() => vecs.remove(0),
             Ok(_) => {
-                let hits = keyword_hits
-                    .into_iter()
-                    .take(limit)
-                    .map(|(entry, score)| ChiefMemoryHit {
-                        entry,
-                        score,
-                        matched_by: "keyword".to_string(),
-                    })
-                    .collect();
-                return Ok(ChiefMemorySearchResponse {
-                    query: query.to_string(),
-                    hits,
-                    vector_enabled: true,
-                    embedding_model: Some(model_name),
-                    degraded: Some("Empty query vector returned; fell back to FTS5".to_string()),
-                });
+                return Ok(keyword_response(
+                    keyword_hits,
+                    Some(model_name),
+                    Some("Empty query vector returned; fell back to FTS5".to_string()),
+                ))
             }
             Err(error) => {
-                let hits = keyword_hits
-                    .into_iter()
-                    .take(limit)
-                    .map(|(entry, score)| ChiefMemoryHit {
-                        entry,
-                        score,
-                        matched_by: "keyword".to_string(),
-                    })
-                    .collect();
-                return Ok(ChiefMemorySearchResponse {
-                    query: query.to_string(),
-                    hits,
-                    vector_enabled: true,
-                    embedding_model: Some(model_name),
-                    degraded: Some(format!(
+                return Ok(keyword_response(
+                    keyword_hits,
+                    Some(model_name),
+                    Some(format!(
                         "Query embedding failed, fell back to FTS5: {error}"
                     )),
-                });
+                ))
             }
         };
 
-        let stored_vectors = self.store.load_active_vectors(&fingerprint)?;
-        let active_entries = self.store.list_timeline(include_superseded, 200)?;
+        let store = self.store.clone();
+        let hits = run_blocking(move || {
+            Self::rank_hybrid_hits(
+                &store,
+                &fingerprint,
+                &query_vec,
+                keyword_hits,
+                include_superseded,
+                limit,
+            )
+        })
+        .await?;
+        Ok(ChiefMemorySearchResponse {
+            query: query.to_owned(),
+            hits,
+            vector_enabled: true,
+            embedding_model: Some(model_name),
+            degraded: None,
+        })
+    }
+
+    fn rank_hybrid_hits(
+        store: &SuperAgentStore,
+        fingerprint: &str,
+        query_vec: &[f32],
+        keyword_hits: Vec<(GlobalTimelineEntry, f32)>,
+        include_superseded: bool,
+        limit: usize,
+    ) -> Result<Vec<ChiefMemoryHit>> {
+        let stored_vectors = store.load_active_vectors(fingerprint)?;
+        let active_entries = store.list_timeline(include_superseded, 200)?;
         let entry_map: HashMap<String, GlobalTimelineEntry> = active_entries
             .into_iter()
             .map(|e| (e.id.clone(), e))
@@ -925,7 +914,7 @@ impl ChiefMemoryBridge {
             .values()
             .filter(|sv| entry_map.contains_key(&sv.entry_id))
             .filter_map(|sv| {
-                let sim = cosine_similarity(&query_vec, &sv.vector);
+                let sim = cosine_similarity(query_vec, &sv.vector);
                 (sim >= SEMANTIC_FLOOR).then_some((sv.entry_id.clone(), sim))
             })
             .collect();
@@ -969,13 +958,7 @@ impl ChiefMemoryBridge {
         ranked.sort_by(|a, b| b.score.total_cmp(&a.score));
         ranked.truncate(limit);
 
-        Ok(ChiefMemorySearchResponse {
-            query: query.to_string(),
-            hits: ranked,
-            vector_enabled: true,
-            embedding_model: Some(model_name),
-            degraded: None,
-        })
+        Ok(ranked)
     }
 
     // -----------------------------------------------------------------------
@@ -1009,6 +992,20 @@ impl ChiefMemoryBridge {
     }
 
     fn sync_profile_markdown(&self, card: &AssistantProfileCard) -> Result<()> {
+        // Commits and atomic renames on independent connections can finish in
+        // opposite orders. Validate *after* publishing and repair a stale
+        // mirror without doing any filesystem I/O under the SQLite writer lock.
+        let mut published = std::borrow::Cow::Borrowed(card);
+        loop {
+            self.write_profile_markdown(&published)?;
+            match self.store.get_assistant_profile(&card.assistant_id)? {
+                Some(latest) if latest != *published => published = std::borrow::Cow::Owned(latest),
+                _ => return Ok(()),
+            }
+        }
+    }
+
+    fn write_profile_markdown(&self, card: &AssistantProfileCard) -> Result<()> {
         let dir = self.chief_root.join("profiles");
         std::fs::create_dir_all(&dir)?;
         let safe_id: String = card
@@ -1052,7 +1049,11 @@ impl ChiefMemoryBridge {
                 card.preferred_worker_engines.join(", ")
             },
         );
-        if let Some(last_active) = card.last_active_at.as_deref().filter(|s| !s.trim().is_empty()) {
+        if let Some(last_active) = card
+            .last_active_at
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
             out.push_str(&format!("- Last Active: {last_active}\n"));
         }
         if !card.notes.trim().is_empty() {
@@ -1214,6 +1215,13 @@ fn extract_distinctive_tags(timeline: &[GlobalTimelineEntry]) -> Vec<String> {
         }
     }
     let mut ranked: Vec<(String, usize, usize)> = scores.into_values().collect();
-    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)).then_with(|| a.0.cmp(&b.0)));
+    ranked.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| b.2.cmp(&a.2))
+            .then_with(|| a.0.cmp(&b.0))
+    });
     ranked.into_iter().map(|(label, _, _)| label).collect()
 }
+
+#[cfg(test)]
+mod tests;

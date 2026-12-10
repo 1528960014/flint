@@ -4,7 +4,7 @@ use fs2::FileExt;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use std::fs::{self, OpenOptions};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, thiserror::Error)]
@@ -50,34 +50,47 @@ fn write_atomic_sync(path: &Path, bytes: &[u8]) -> Result<(), JsonFileError> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let tmp_name = format!(
         ".{}.{}.tmp",
-        path.file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("spark"),
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("spark"),
         uuid::Uuid::new_v4()
     );
     let tmp_path = parent.join(tmp_name);
-    fs::write(&tmp_path, bytes).map_err(|source| JsonFileError::Io {
+    let mut tmp = fs::File::create_new(&tmp_path).map_err(|source| JsonFileError::Io {
         path: tmp_path.clone(),
         source,
     })?;
-    if let Err(err) = fs::rename(&tmp_path, path) {
-        // On Windows, rename fails if target already exists or is transiently held.
-        if path.exists() {
-            let _ = fs::remove_file(path);
-        }
-        if let Err(err2) = fs::rename(&tmp_path, path) {
+    let written = tmp.write_all(bytes);
+    drop(tmp);
+    // Same-directory rename replaces atomically on Unix and Windows. A sharing
+    // violation is a write failure, not permission to delete the previous value.
+    written
+        .and_then(|()| fs::rename(&tmp_path, path))
+        .map_err(|source| {
             let _ = fs::remove_file(&tmp_path);
-            return Err(JsonFileError::Io {
-                path: path.to_path_buf(),
-                source: if err2.kind() == io::ErrorKind::NotFound {
-                    err
-                } else {
-                    err2
-                },
-            });
+            JsonFileError::Io {
+                path: path.to_owned(),
+                source,
+            }
+        })
+}
+
+pub(crate) fn read_optional_json_sync<T: DeserializeOwned>(
+    path: &Path,
+) -> Result<Option<T>, JsonFileError> {
+    match fs::read(path) {
+        Ok(bytes) => {
+            serde_json::from_slice(&bytes)
+                .map(Some)
+                .map_err(|source| JsonFileError::Json {
+                    path: path.to_owned(),
+                    source,
+                })
         }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(JsonFileError::Io {
+            path: path.to_owned(),
+            source,
+        }),
     }
-    Ok(())
 }
 
 pub async fn read_optional_json<T>(path: &Path) -> Result<Option<T>, JsonFileError>
@@ -85,25 +98,16 @@ where
     T: DeserializeOwned + Send + 'static,
 {
     let path = path.to_path_buf();
-    tokio::task::spawn_blocking(move || match fs::read(&path) {
-        Ok(bytes) => {
-            if bytes.is_empty() {
-                return Ok(None);
-            }
-            let parsed = serde_json::from_slice::<T>(&bytes).map_err(|source| JsonFileError::Json {
-                path: path.clone(),
-                source,
-            })?;
-            Ok(Some(parsed))
-        }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(source) => Err(JsonFileError::Io { path, source }),
-    })
-    .await
-    .map_err(|err| JsonFileError::Io {
+    tokio::task::spawn_blocking(move || read_optional_json_sync(&path))
+        .await
+        .map_err(task_error)?
+}
+
+fn task_error(err: tokio::task::JoinError) -> JsonFileError {
+    JsonFileError::Io {
         path: PathBuf::new(),
-        source: io::Error::other(err.to_string()),
-    })?
+        source: io::Error::other(err),
+    }
 }
 
 pub async fn write_json_atomic<T>(path: &Path, value: &T) -> Result<(), JsonFileError>
@@ -117,10 +121,60 @@ where
     let path = path.to_path_buf();
     tokio::task::spawn_blocking(move || write_atomic_sync(&path, &bytes))
         .await
-        .map_err(|err| JsonFileError::Io {
-            path: PathBuf::new(),
-            source: io::Error::other(err.to_string()),
-        })?
+        .map_err(task_error)?
+}
+
+// The stable sidecar, not the replaced data file, owns the advisory lock.
+// It stays locked through the rename and unlocks on drop on every exit path.
+fn with_file_lock<T>(
+    path: &Path,
+    run: impl FnOnce() -> Result<T, JsonFileError>,
+) -> Result<T, JsonFileError> {
+    ensure_parent(path)?;
+    let lock_path = lock_path_for(path);
+    let lock = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|source| JsonFileError::Io {
+            path: lock_path.clone(),
+            source,
+        })?;
+    lock.lock_exclusive().map_err(|source| JsonFileError::Io {
+        path: lock_path,
+        source,
+    })?;
+    run()
+}
+
+pub(crate) fn init_storage_if_missing(path: &Path) -> Result<(), JsonFileError> {
+    with_file_lock(path, || match path.try_exists() {
+        Ok(true) => Ok(()),
+        Ok(false) => write_atomic_sync(path, b"{}"),
+        Err(source) => Err(JsonFileError::Io {
+            path: path.to_owned(),
+            source,
+        }),
+    })
+}
+
+pub(crate) fn update_locked_json_sync<T: Serialize + DeserializeOwned>(
+    path: &Path,
+    default_value: T,
+    mutator: impl FnOnce(&mut T),
+) -> Result<T, JsonFileError> {
+    with_file_lock(path, || {
+        let mut current = read_optional_json_sync(path)?.unwrap_or(default_value);
+        mutator(&mut current);
+        let bytes = serde_json::to_vec_pretty(&current).map_err(|source| JsonFileError::Json {
+            path: path.to_owned(),
+            source,
+        })?;
+        write_atomic_sync(path, &bytes)?;
+        Ok(current)
+    })
 }
 
 pub async fn update_locked_json<T, F>(
@@ -133,51 +187,33 @@ where
     F: FnOnce(&mut T) + Send + 'static,
 {
     let path = path.to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        ensure_parent(&path)?;
-        let lock_file_path = lock_path_for(&path);
-        let lock_file = OpenOptions::new()
-            .create(true)
+    tokio::task::spawn_blocking(move || update_locked_json_sync(&path, default_value, mutator))
+        .await
+        .map_err(task_error)?
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    #[test]
+    fn failed_replace_leaves_previous_json_and_cleans_temp() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("storage.json");
+        let original = br#"{"old":true}"#;
+        fs::write(&path, original).unwrap();
+        // Allow reading and writing, but not deleting/renaming this open file.
+        let held = OpenOptions::new()
             .read(true)
-            .write(true)
-            .truncate(false)
-            .open(&lock_file_path)
-            .map_err(|source| JsonFileError::Io {
-                path: lock_file_path.clone(),
-                source,
-            })?;
-        lock_file
-            .lock_exclusive()
-            .map_err(|source| JsonFileError::Io {
-                path: lock_file_path.clone(),
-                source,
-            })?;
-
-        let mut current: T = match fs::read(&path) {
-            Ok(bytes) if !bytes.is_empty() => {
-                serde_json::from_slice(&bytes).map_err(|source| JsonFileError::Json {
-                    path: path.clone(),
-                    source,
-                })?
-            }
-            Ok(_) => default_value,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => default_value,
-            Err(source) => return Err(JsonFileError::Io { path, source }),
-        };
-
-        mutator(&mut current);
-
-        let bytes = serde_json::to_vec_pretty(&current).map_err(|source| JsonFileError::Json {
-            path: path.clone(),
-            source,
-        })?;
-        write_atomic_sync(&path, &bytes)?;
-        let _ = lock_file.unlock();
-        Ok(current)
-    })
-    .await
-    .map_err(|err| JsonFileError::Io {
-        path: PathBuf::new(),
-        source: io::Error::other(err.to_string()),
-    })?
+            .share_mode(3)
+            .open(&path)
+            .unwrap();
+        assert!(write_atomic_sync(&path, b"{}").is_err());
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        drop(held);
+        write_atomic_sync(&path, b"{}").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"{}");
+    }
 }

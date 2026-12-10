@@ -1,8 +1,8 @@
 //! Consolidation policy for Memory 2.0.
 //!
-//! Consolidation is explicit, never background: it imports durable rules from a
-//! read-only team/persona file, merges duplicates by marking the loser
-//! superseded (never deleting history), and prunes only excess episodic entries
+//! Explicit and scheduled consolidation share one policy: import durable rules from a
+//! read-only team/persona file, merge duplicates by marking the loser
+//! superseded (never deleting history), and prune only excess episodic entries
 //! beyond a hard per-scope cap. The caller snapshots the result as one git
 //! commit so `memory_workbench_consolidation_diff` and rollback stay exact.
 //!
@@ -15,7 +15,7 @@ use log::info;
 
 use crate::error::MemoryResult;
 use crate::markdown_store::{LocatedEntry, MarkdownStore};
-use crate::text::text_similarity;
+use crate::text::{token_set, token_set_similarity};
 use crate::types::{MemoryDurability, MemoryScope};
 
 /// Episodic entries kept per scope. Everything above this cap is pruned oldest
@@ -87,17 +87,18 @@ pub fn consolidate(store: &MarkdownStore, scope: MemoryScope) -> MemoryResult<Co
 
     for (_, mut entries) in groups {
         entries.sort_by(|left, right| keeper_order(left, right));
-        let mut keepers: Vec<LocatedEntry> = Vec::new();
+        // Tokenize each entry once, not twice for every pair of keepers.
+        let mut keepers: Vec<(String, _)> = Vec::new();
         for candidate in entries {
-            let duplicate_of = keepers.iter().find(|keeper| {
-                text_similarity(&keeper.entry.text, &candidate.entry.text) >= DUPLICATE_SIMILARITY
+            let tokens = token_set(&candidate.entry.text);
+            let duplicate = keepers.iter().find(|(_, prior)| {
+                token_set_similarity(prior, &tokens) >= DUPLICATE_SIMILARITY
             });
-            match duplicate_of {
-                Some(keeper) => {
-                    store.mark_superseded(&candidate.entry.id, &keeper.entry.id)?;
-                    plan.merged += 1;
-                }
-                None => keepers.push(candidate),
+            if let Some((keeper_id, _)) = duplicate {
+                store.mark_superseded(&candidate.entry.id, keeper_id)?;
+                plan.merged += 1;
+            } else {
+                keepers.push((candidate.entry.id, tokens));
             }
         }
     }

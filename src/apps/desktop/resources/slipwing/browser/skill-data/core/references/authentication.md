@@ -52,12 +52,12 @@ agent-browser --auto-connect state save ./my-auth.json
 
 ```bash
 # Load auth at launch
-agent-browser --state ./my-auth.json open https://app.example.com/dashboard
+agent-browser --state ./my-auth.json open https://app.example.invalid/dashboard
 
 # Or load into an already-launched session
 agent-browser open about:blank
 agent-browser state load ./my-auth.json
-agent-browser open https://app.example.com/dashboard
+agent-browser open https://app.example.invalid/dashboard
 ```
 
 This works for any site, including those with complex OAuth flows, SSO, or 2FA, as long as Chrome already has valid session cookies.
@@ -70,7 +70,7 @@ Saved localStorage and sessionStorage are written through Chrome DevTools, not p
 
 ```bash
 SESSION="$(agent-browser session id --scope worktree --prefix myapp)"
-agent-browser --session "$SESSION" --restore --state ./my-auth.json open https://app.example.com/dashboard
+agent-browser --session "$SESSION" --restore --state ./my-auth.json open https://app.example.invalid/dashboard
 # From now on, state is auto-saved/restored for this session
 ```
 
@@ -80,25 +80,25 @@ Use `--profile` to point agent-browser at a Chrome user data directory. This per
 
 ```bash
 # First run: login once
-agent-browser --profile ~/.myapp-profile open https://app.example.com/login
+agent-browser --profile ~/.myapp-profile open https://app.example.invalid/login
 # ... complete login flow ...
 
 # All subsequent runs: already authenticated
-agent-browser --profile ~/.myapp-profile open https://app.example.com/dashboard
+agent-browser --profile ~/.myapp-profile open https://app.example.invalid/dashboard
 ```
 
 Use different paths for different projects or test users:
 
 ```bash
-agent-browser --profile ~/.profiles/admin open https://app.example.com
-agent-browser --profile ~/.profiles/viewer open https://app.example.com
+agent-browser --profile ~/.profiles/admin open https://app.example.invalid
+agent-browser --profile ~/.profiles/viewer open https://app.example.invalid
 ```
 
 Or set via environment variable:
 
 ```bash
 export AGENT_BROWSER_PROFILE=~/.myapp-profile
-agent-browser open https://app.example.com/dashboard
+agent-browser open https://app.example.invalid/dashboard
 ```
 
 ## Session Persistence
@@ -120,14 +120,16 @@ Encrypt state at rest:
 
 ```bash
 export AGENT_BROWSER_ENCRYPTION_KEY=$(openssl rand -hex 32)
-agent-browser --session secure --restore open https://app.example.com
+agent-browser --session secure --restore open https://app.example.invalid
 ```
 
 ## Basic Login Flow
 
+Supply `APP_USERNAME` and `APP_PASSWORD` from your environment; replace example hosts with your own trusted origin before signing in.
+
 ```bash
 # Navigate to login page
-agent-browser open https://app.example.com/login
+agent-browser open https://app.example.invalid/login
 agent-browser wait --load domcontentloaded
 agent-browser wait --fn "(() => { const usable = (el) => { const style = getComputedStyle(el); return !el.disabled && !el.readOnly && style.display !== 'none' && style.visibility !== 'hidden' && el.getClientRects().length > 0; }; const username = Array.from(document.querySelectorAll('input[type=email], input[type=text], input[autocomplete=username], input[name*=email i], input[name*=user i], input[name*=login i]')).some(usable); const password = Array.from(document.querySelectorAll('input[type=password]')).some(usable); return username && password; })()"
 
@@ -136,8 +138,8 @@ agent-browser snapshot -i
 # Output: @e1 [input type="email"], @e2 [input type="password"], @e3 [button] "Sign In"
 
 # Fill credentials
-agent-browser fill @e1 "user@example.com"
-agent-browser fill @e2 "password123"
+agent-browser fill @e1 "$APP_USERNAME"
+agent-browser fill @e2 "$APP_PASSWORD"
 
 # Submit
 agent-browser click @e3
@@ -154,7 +156,7 @@ After submitting, wait for the authenticated destination, a success message, or 
 For a form reached through an in-page click, challenge clearance, consent dismissal, or another stateful step, use the auth vault without discarding the prepared document:
 
 ```bash
-agent-browser open https://app.example.com/
+agent-browser open https://app.example.invalid/
 agent-browser click "a[href='/login']"
 agent-browser auth login my-app --no-navigate
 ```
@@ -164,7 +166,7 @@ agent-browser auth login my-app --no-navigate
 The command-level `--url` override takes precedence over stored profile or credential-provider URL metadata. In no-navigation mode it is an expected-origin constraint, not a navigation destination. This supports hosted identity-provider flows:
 
 ```bash
-agent-browser auth login work --no-navigate --url https://identity.example.com/login
+agent-browser auth login work --no-navigate --url https://identity.example.invalid/login
 ```
 
 ## Plugins
@@ -222,14 +224,14 @@ agent-browser auth login my-app --credential-provider vault --item "My App"
 After stateful setup, combine the provider with no-navigation mode. The provider secret remains in memory and does not enter generated process arguments or normal output:
 
 ```bash
-agent-browser auth login my-app --credential-provider vault --item "My App" --no-navigate --url https://identity.example.com/login
+agent-browser auth login my-app --credential-provider vault --item "My App" --no-navigate --url https://identity.example.invalid/login
 ```
 
 Use a plugin as a browser provider or a generic domain command:
 
 ```bash
-agent-browser --provider cloud-browser open https://example.com
-agent-browser plugin run captcha captcha.solve --payload '{"siteKey":"...","url":"https://example.com"}'
+agent-browser --provider cloud-browser open https://example.invalid
+agent-browser plugin run captcha captcha.solve --payload '{"siteKey":"...","url":"https://example.invalid"}'
 ```
 
 `plugin run` is for `command.run` and custom capabilities. Core capabilities and protocol request types use their dedicated command paths.
@@ -242,8 +244,8 @@ Gate plugin secret access separately from normal login automation:
 
 ```bash
 agent-browser --confirm-actions plugin:vault:credential.read auth login my-app --credential-provider vault --item "My App"
-agent-browser --confirm-actions plugin:cloud-browser:browser.provider --provider cloud-browser open https://example.com
-agent-browser --confirm-actions plugin:stealth:launch.mutate open https://example.com
+agent-browser --confirm-actions plugin:cloud-browser:browser.provider --provider cloud-browser open https://example.invalid
+agent-browser --confirm-actions plugin:stealth:launch.mutate open https://example.invalid
 ```
 
 Do not put vault tokens or passwords in plugin command args. Use the vault vendor's own login/session mechanism or environment outside agent-browser config.
@@ -254,10 +256,10 @@ After logging in, save state for reuse:
 
 ```bash
 # Login first (see above)
-agent-browser open https://app.example.com/login
+agent-browser open https://app.example.invalid/login
 agent-browser snapshot -i
-agent-browser fill @e1 "user@example.com"
-agent-browser fill @e2 "password123"
+agent-browser fill @e1 "$APP_USERNAME"
+agent-browser fill @e2 "$APP_PASSWORD"
 agent-browser click @e3
 agent-browser wait --url "**/dashboard"
 
@@ -274,7 +276,7 @@ Skip login by loading saved state:
 agent-browser state load ./auth-state.json
 
 # Navigate directly to protected page
-agent-browser open https://app.example.com/dashboard
+agent-browser open https://app.example.invalid/dashboard
 
 # Verify authenticated
 agent-browser snapshot -i
@@ -286,22 +288,22 @@ For OAuth redirects:
 
 ```bash
 # Start OAuth flow
-agent-browser open https://app.example.com/auth/google
+agent-browser open https://app.example.invalid/auth/google
 
 # Handle redirects automatically
 agent-browser wait --url "**/accounts.google.com**"
 agent-browser snapshot -i
 
 # Fill Google credentials
-agent-browser fill @e1 "user@gmail.com"
+agent-browser fill @e1 "$APP_USERNAME"
 agent-browser click @e2  # Next button
 agent-browser wait 2000
 agent-browser snapshot -i
-agent-browser fill @e3 "password"
+agent-browser fill @e3 "$APP_PASSWORD"
 agent-browser click @e4  # Sign in
 
 # Wait for redirect back
-agent-browser wait --url "**/app.example.com**"
+agent-browser wait --url "**/app.example.invalid**"
 agent-browser state save ./oauth-state.json
 ```
 
@@ -311,10 +313,10 @@ Handle 2FA with manual intervention:
 
 ```bash
 # Login with credentials
-agent-browser open https://app.example.com/login --headed  # Show browser
+agent-browser open https://app.example.invalid/login --headed  # Show browser
 agent-browser snapshot -i
-agent-browser fill @e1 "user@example.com"
-agent-browser fill @e2 "password123"
+agent-browser fill @e1 "$APP_USERNAME"
+agent-browser fill @e2 "$APP_PASSWORD"
 agent-browser click @e3
 
 # Wait for user to complete 2FA manually
@@ -331,10 +333,10 @@ For sites using HTTP Basic Authentication:
 
 ```bash
 # Set credentials before navigation
-agent-browser set credentials username password
+agent-browser set credentials "$APP_USERNAME" "$APP_PASSWORD"
 
 # Navigate to protected resource
-agent-browser open https://protected.example.com/api
+agent-browser open https://protected.example.invalid/api
 ```
 
 The credentials also apply to tabs opened later through `tab new` or `click --new-tab`, including their first document request.
@@ -345,10 +347,10 @@ Manually set authentication cookies:
 
 ```bash
 # Set auth cookie
-agent-browser cookies set session_token "abc123xyz"
+agent-browser cookies set session_token "$SESSION_TOKEN"
 
 # Navigate to protected page
-agent-browser open https://app.example.com/dashboard
+agent-browser open https://app.example.invalid/dashboard
 ```
 
 ## Token Refresh Handling
@@ -364,7 +366,7 @@ STATE_FILE="./auth-state.json"
 # Try loading existing state
 if [[ -f "$STATE_FILE" ]]; then
     agent-browser state load "$STATE_FILE"
-    agent-browser open https://app.example.com/dashboard
+    agent-browser open https://app.example.invalid/dashboard
 
     # Check if session is still valid
     URL=$(agent-browser get url)
@@ -380,7 +382,7 @@ if [[ -f "$STATE_FILE" ]]; then
     fi
 else
     # First-time login
-    agent-browser open https://app.example.com/login
+    agent-browser open https://app.example.invalid/login
     # ... login flow ...
 fi
 ```
@@ -407,7 +409,7 @@ fi
 4. **Use short-lived sessions for CI/CD**
    ```bash
    # Don't persist state in CI
-   agent-browser open https://app.example.com/login
+   agent-browser open https://app.example.invalid/login
    # ... login and perform actions ...
    agent-browser close  # Session ends, nothing persisted
    ```

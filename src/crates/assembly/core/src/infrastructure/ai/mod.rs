@@ -2,7 +2,9 @@
 //!
 //! Provides AI clients and related services
 
+#[cfg(any(feature = "agent-runtime", test))]
 pub(crate) mod account_client_source;
+#[cfg(any(feature = "agent-runtime", test))]
 pub(crate) mod channel_client_source;
 pub mod client_factory;
 pub(crate) mod provider_catalog;

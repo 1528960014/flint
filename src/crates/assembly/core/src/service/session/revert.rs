@@ -69,6 +69,7 @@ pub(crate) enum SessionRevertTransition {
         replacement_prompt: Option<String>,
         hidden_turn_count: usize,
     },
+    #[cfg(any(feature = "agent-runtime", test))]
     Clear {
         previous_state: SessionRevertState,
     },

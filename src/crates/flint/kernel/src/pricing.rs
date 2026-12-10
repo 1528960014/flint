@@ -179,6 +179,10 @@ pub fn builtin_pricing(model: &str) -> Option<ModelPricing> {
 /// Token usage reported by a normalized provider response.
 #[derive(Debug, Clone, Default)]
 pub struct TurnUsage {
+    /// Provider total, or the sum of the reported components. None means no token receipt
+    /// (not a zero-token call and never a context-size estimate).
+    pub total_tokens: Option<u64>,
+    pub cached_tokens_available: bool,
     pub input_tokens: u64,
     pub cached_tokens: u64,
     pub cache_write_tokens: u64,

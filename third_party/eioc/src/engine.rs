@@ -94,22 +94,25 @@ where
 
     let eio_future = engine_io(sink, engine_rx, transport_tx, handshake_rx, token.clone());
 
-    let transport_future = strategy.run(
-        url,
-        http_client,
-        websocket_connector,
-        handshake_tx,
-        frame_tx,
-        transport_rx,
-        token,
-    );
+    strategy
+        .with_owner(|strategy| async move {
+            let transport_future = strategy.run(
+                url,
+                http_client,
+                websocket_connector,
+                handshake_tx,
+                frame_tx,
+                transport_rx,
+                token,
+            );
 
-    tokio::try_join!(
-        eio_future.map_err(Error::Engine),
-        transport_future.map_err(Error::Transport),
-    )?;
-
-    Ok(())
+            tokio::try_join!(
+                eio_future.map_err(Error::Engine),
+                transport_future.map_err(Error::Transport),
+            )?;
+            Ok(())
+        })
+        .await
 }
 
 struct Heartbeat {
@@ -229,7 +232,7 @@ where
 mod tests {
     use super::*;
     use bytes::Bytes;
-    use futures_util::{sink, Sink};
+    use futures_util::{Sink, sink};
     use std::pin::Pin;
     use std::sync::{Arc, Mutex};
     use std::task::{Context, Poll};

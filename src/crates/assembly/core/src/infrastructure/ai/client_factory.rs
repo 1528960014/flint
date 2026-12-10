@@ -95,10 +95,12 @@ impl openbitfun_ai_adapters::client::ModelRequestAuthorization for ApprovedModel
 /// Exhausted candidate preferences are distinct from a changed binding or
 /// failed storage contract. An existing attempt may still use its own budget.
 #[derive(Debug)]
+#[cfg(any(feature = "agent-runtime", feature = "subscription-auth", test))]
 pub(crate) struct AccountPoolUnavailable {
     reasons: Vec<openbitfun_agent_runtime::account_routing::RejectedAccount>,
 }
 
+#[cfg(any(feature = "agent-runtime", feature = "subscription-auth", test))]
 impl std::fmt::Display for AccountPoolUnavailable {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
@@ -109,10 +111,11 @@ impl std::fmt::Display for AccountPoolUnavailable {
     }
 }
 
+#[cfg(any(feature = "agent-runtime", feature = "subscription-auth", test))]
 impl std::error::Error for AccountPoolUnavailable {}
 
+#[cfg(any(feature = "agent-runtime", feature = "subscription-auth", test))]
 impl AccountPoolUnavailable {
-    #[cfg_attr(not(feature = "subscription-auth"), allow(dead_code))]
     pub(crate) fn new(
         reasons: Vec<openbitfun_agent_runtime::account_routing::RejectedAccount>,
     ) -> Self {
@@ -259,6 +262,7 @@ pub async fn apply_model_default_reasoning(
 }
 
 impl AIClientFactory {
+    #[cfg(any(feature = "agent-runtime", test))]
     pub(crate) async fn validate_channel_snapshot(&self, members: &[AIModelConfig]) -> Result<()> {
         let effective = self.config_service.get_effective_ai_config().await?;
         for model in members {
@@ -277,6 +281,7 @@ impl AIClientFactory {
         Ok(())
     }
 
+    #[cfg(any(feature = "agent-runtime", test))]
     pub(crate) async fn prepare_native_routed_model_client(
         self: &Arc<Self>,
         model_id: &str,
@@ -334,6 +339,7 @@ impl AIClientFactory {
     }
 
     #[cfg(feature = "subscription-auth")]
+    #[cfg(any(feature = "agent-runtime", test))]
     pub(crate) async fn recover_account_authentication(
         &self,
         model_id: &str,
@@ -567,6 +573,7 @@ impl AIClientFactory {
             .await
     }
 
+    #[cfg(any(feature = "agent-runtime", test))]
     pub(crate) async fn get_client_for_account(
         &self,
         model_id: &str,
@@ -578,6 +585,7 @@ impl AIClientFactory {
     }
 
     #[cfg(feature = "subscription-auth")]
+    #[cfg(any(feature = "agent-runtime", test))]
     pub(crate) fn account_client_revision(
         &self,
         model_id: &str,
@@ -615,6 +623,7 @@ impl AIClientFactory {
         .await
     }
 
+    #[cfg(any(feature = "agent-runtime", test))]
     async fn account_client_source_with_probe(
         self: &Arc<Self>,
         model_id: &str,
@@ -666,6 +675,7 @@ impl AIClientFactory {
     /// Native initialization chooses an account before any account credential
     /// is required. The credential-free template is private to this method;
     /// only a resolved, account-stamped client may leave the routing branch.
+    #[cfg(any(feature = "agent-runtime", test))]
     pub(crate) async fn prepare_native_model_client(
         self: &Arc<Self>,
         model_id: &str,
@@ -692,6 +702,7 @@ impl AIClientFactory {
     /// Cooldown is a preference. When every declared account is cooling, the
     /// soonest-recovering one is probed so the user sees the provider's real
     /// answer instead of a local refusal that only time can clear.
+    #[cfg(any(feature = "agent-runtime", test))]
     async fn prepare_native_model_candidate_or_probe(
         self: &Arc<Self>,
         model_id: &str,
@@ -734,6 +745,7 @@ impl AIClientFactory {
 
     /// Carry the actual selected identity with its resolved client. Wrappers
     /// must not select again merely to recover the credential revision.
+    #[cfg(any(feature = "agent-runtime", test))]
     pub(crate) async fn prepare_native_model_candidate(
         self: &Arc<Self>,
         model_id: &str,
@@ -1354,7 +1366,7 @@ pub(crate) async fn resolve_account_pool_auth_with_state(
                 account_id: Some(account_id),
             }),
             AccountSelection::Unavailable(reasons) => {
-                let unavailable = AccountPoolUnavailable { reasons };
+                let unavailable = AccountPoolUnavailable::new(reasons);
                 let probe = probe_cooled
                     .then(|| unavailable.soonest_cooldown())
                     .flatten()

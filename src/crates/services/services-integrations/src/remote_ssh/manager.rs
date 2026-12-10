@@ -3,6 +3,7 @@
 //! This module manages SSH connections using the pure-Russ SSH implementation
 
 use super::proxy_command::{expand_tokens, ProxyCommandChild};
+use super::remote_terminal::{PtyReadEvent, TerminalChannel};
 use super::sftp_file::{ManagedSftpFile, ManagedSftpSession};
 #[cfg(feature = "ssh_config")]
 use super::ssh_config_loader::{
@@ -7386,7 +7387,7 @@ impl SSHConnectionManager {
         }
 
         Ok(PTYSession {
-            channel: Arc::new(tokio::sync::Mutex::new(channel)),
+            channel: Arc::new(tokio::sync::Mutex::new(TerminalChannel::new(channel))),
             connection_id: connection_id.to_string(),
         })
     }
@@ -7412,19 +7413,22 @@ impl SSHConnectionManager {
 /// PTY session for interactive terminal
 #[derive(Clone)]
 pub struct PTYSession {
-    channel: Arc<tokio::sync::Mutex<russh::Channel<Msg>>>,
+    channel: Arc<tokio::sync::Mutex<TerminalChannel>>,
     connection_id: String,
 }
 
 impl PTYSession {
     /// Extract the inner Channel, consuming the Mutex wrapper.
     /// Only works if this is the sole Arc reference.
-    /// Intended for use by RemoteTerminalManager to hand ownership to the owner task.
+    /// For raw channel operations such as shutdown. Use `read_event` to retain termination metadata.
     pub async fn into_channel(self) -> Option<russh::Channel<Msg>> {
-        match Arc::try_unwrap(self.channel) {
-            Ok(mutex) => Some(mutex.into_inner()),
-            Err(_) => None,
-        }
+        self.into_terminal_channel().map(|channel| channel.inner)
+    }
+
+    pub(super) fn into_terminal_channel(self) -> Option<TerminalChannel> {
+        Arc::try_unwrap(self.channel)
+            .ok()
+            .map(tokio::sync::Mutex::into_inner)
     }
 }
 
@@ -7433,6 +7437,7 @@ impl PTYSession {
     pub async fn write(&self, data: &[u8]) -> anyhow::Result<()> {
         let channel = self.channel.lock().await;
         channel
+            .inner
             .data(data)
             .await
             .map_err(|e| anyhow!("Failed to write to PTY: {}", e))?;
@@ -7444,42 +7449,38 @@ impl PTYSession {
         let channel = self.channel.lock().await;
         // Use default pixel dimensions (80x24 characters)
         channel
+            .inner
             .window_change(cols, rows, 0, 0)
             .await
             .map_err(|e| anyhow!("Failed to resize PTY: {}", e))?;
         Ok(())
     }
 
-    /// Read data from PTY.
-    /// Blocks until data is available, PTY closes, or an error occurs.
-    /// Returns Ok(Some(bytes)) for data, Ok(None) for clean close, Err for errors.
+    /// Byte-only compatibility API. `None` means the stream ended, not exit
+    /// status zero. Use `read_event` when the native termination report matters.
     pub async fn read(&self) -> anyhow::Result<Option<Vec<u8>>> {
-        let mut channel = self.channel.lock().await;
-        loop {
-            match channel.wait().await {
-                Some(russh::ChannelMsg::Data { data }) => return Ok(Some(data.to_vec())),
-                Some(russh::ChannelMsg::ExtendedData { data, .. }) => {
-                    return Ok(Some(data.to_vec()));
-                }
-                Some(russh::ChannelMsg::Eof) | Some(russh::ChannelMsg::Close) => return Ok(None),
-                Some(russh::ChannelMsg::ExitStatus { .. }) => return Ok(None),
-                Some(_) => {
-                    // WindowAdjust, Success, RequestSuccess, etc. — skip and keep reading
-                    continue;
-                }
-                None => return Ok(None),
-            }
-        }
+        Ok(match self.read_event().await {
+            PtyReadEvent::Data(data) => Some(data),
+            PtyReadEvent::End(_) => None,
+        })
+    }
+
+    /// Status-aware counterpart to the byte-only compatibility reader. The end
+    /// event remains available even after a byte-only reader has observed EOF.
+    pub async fn read_event(&self) -> PtyReadEvent {
+        self.channel.lock().await.read_event().await
     }
 
     /// Close PTY session
     pub async fn close(self) -> anyhow::Result<()> {
         let channel = self.channel.lock().await;
         channel
+            .inner
             .eof()
             .await
             .map_err(|e| anyhow!("Failed to close PTY: {}", e))?;
         channel
+            .inner
             .close()
             .await
             .map_err(|e| anyhow!("Failed to close channel: {}", e))?;

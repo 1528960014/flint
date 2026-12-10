@@ -169,6 +169,12 @@ fn ai_model_to_resolved(
         };
 
     Some(ResolvedModelConfig {
+        usage_labels: flint_kernel::config::ModelUsageLabels {
+            provider_name: Some(model.provider.clone()),
+            channel_name: Some(model.name.clone()),
+            provider_instance_id: model.metadata.as_ref().and_then(|m| m["provider_instance_id"].as_str()).map(str::to_owned),
+            ..Default::default()
+        },
         id: model.id.clone(),
         model_name: model.model_name.clone(),
         provider,

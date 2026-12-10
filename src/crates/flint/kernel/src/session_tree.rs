@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::compaction::{summary_item, ArchiveRange, BranchFacts, CompactionManifest, FactReceipt};
 use crate::config::ProviderKind;
 
 /// Monotonic unique identifier for one node in a `SessionTree`.
@@ -130,6 +131,12 @@ pub struct SessionEntry {
     pub timestamp_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
+    /// Evidence committed with its wire item, never part of the provider payload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fact_receipt: Option<Box<FactReceipt>>,
+    /// Branch-local snapshot committed on the same JSONL line as the cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction_manifest: Option<Box<CompactionManifest>>,
     #[serde(flatten)]
     pub kind: SessionEntryKind,
 }
@@ -176,6 +183,9 @@ pub struct SessionTree {
     append_failed: bool,
     entries: Vec<SessionEntry>,
     index: HashMap<EntryId, usize>,
+    // Kept separately even by load_history_index: old wire bytes can be discarded,
+    // and corroborated user declarations must not masquerade as new tool receipts.
+    legacy_declarations: HashMap<EntryId, FactReceipt>,
     children: HashMap<EntryId, Vec<EntryId>>,
     active_leaf_id: Option<EntryId>,
 }
@@ -190,6 +200,7 @@ impl SessionTree {
             append_failed: false,
             entries: Vec::new(),
             index: HashMap::new(),
+            legacy_declarations: HashMap::new(),
             children: HashMap::new(),
             active_leaf_id: None,
         };
@@ -236,6 +247,7 @@ impl SessionTree {
             append_failed: false,
             entries: Vec::new(),
             index: HashMap::new(),
+            legacy_declarations: HashMap::new(),
             children: HashMap::new(),
             active_leaf_id: None,
         };
@@ -285,6 +297,7 @@ impl SessionTree {
             append_failed: false,
             entries: Vec::new(),
             index: HashMap::new(),
+            legacy_declarations: HashMap::new(),
             children: HashMap::new(),
             active_leaf_id: None,
         };
@@ -308,7 +321,7 @@ impl SessionTree {
                 detail,
             };
             let terminated = line.ends_with(b"\n");
-            let mut entry = match serde_json::from_slice::<SessionEntry>(&line) {
+            let entry = match serde_json::from_slice::<SessionEntry>(&line) {
                 Ok(entry) => entry,
                 Err(e) if !terminated && e.is_eof() && !tree.is_empty() => {
                     tree.torn_tail = Some((offset, line));
@@ -323,10 +336,7 @@ impl SessionTree {
             if matches!(entry.kind, SessionEntryKind::LeafPointer { .. }) {
                 pointers.insert(entry.id.clone());
             }
-            if history_only {
-                if let SessionEntryKind::WireItem { wire, .. } = &mut entry.kind { *wire = Value::Null; }
-            }
-            tree.ingest_entry(entry);
+            tree.ingest_entry(entry, history_only);
             tree.needs_separator = !terminated;
             offset += n;
         }
@@ -344,6 +354,16 @@ impl SessionTree {
     // The JSONL is append-only: every parent must already have been committed.
     // This also rules out cycles, without walking the full path on each ordinary append.
     fn validate_links(&self, entry: &SessionEntry) -> Result<(), String> {
+        if let Some(fact) = &entry.fact_receipt {
+            if !matches!(&entry.kind, SessionEntryKind::WireItem { wire, .. } if fact.matches_wire_source(wire)) {
+                return Err(format!("fact receipt does not match the native entry role on {}", entry.id));
+            }
+        }
+        if entry.compaction_manifest.is_some()
+            && !matches!(entry.kind, SessionEntryKind::Compaction { .. })
+        {
+            return Err(format!("manifest on non-compaction entry {}", entry.id));
+        }
         if let SessionEntryKind::LeafPointer { target_entry_id } = &entry.kind {
             if entry.parent_id.is_some() || !self.index.contains_key(target_entry_id) {
                 return Err(format!(
@@ -368,45 +388,150 @@ impl SessionTree {
             }
         }
         if let SessionEntryKind::Compaction {
-            kept_from_entry_id: Some(anchor),
+            kept_from_entry_id,
+            archive_ref,
             ..
         } = &entry.kind
         {
-            let mut parent = entry.parent_id.as_deref();
-            let mut checked_boundary = false;
-            while let Some(id) = parent {
-                let node = self.get(id).expect("validated parent");
-                if !checked_boundary {
-                    if let SessionEntryKind::Compaction {
-                        kept_from_entry_id, ..
-                    } = &node.kind
-                    {
-                        let floor = kept_from_entry_id
-                            .as_ref()
-                            .map_or(self.index[id] + 1, |id| self.index[id]);
-                        if self.index.get(anchor).is_none_or(|i| *i < floor) {
-                            return Err(format!(
-                                "compaction {} resurrects archived anchor {anchor}",
-                                entry.id
-                            ));
-                        }
-                        checked_boundary = true;
-                    }
+            // On reload the previous JSONL line may belong to a sibling.
+            // Validate against the recorded parent, not the current leaf.
+            let parent = self.parent_of(entry).expect("validated compaction parent");
+            if let Some(manifest) = entry.compaction_manifest.as_deref() {
+                if archive_ref.as_ref() != Some(&manifest.archive_ref.reference()) {
+                    return Err(format!("archive reference mismatch on {}", entry.id));
                 }
-                if id == anchor {
-                    return Ok(());
+                if *manifest != self.manifest_at(parent, kept_from_entry_id.as_deref())? {
+                    return Err(format!(
+                        "manifest does not match parent branch on {}",
+                        entry.id
+                    ));
                 }
-                parent = node.parent_id.as_deref();
+            } else if let Some(anchor) = kept_from_entry_id {
+                // Legacy cuts had no manifest and could have an opaque archive_ref.
+                self.retained_ancestor(parent, anchor)?;
             }
-            return Err(format!(
-                "compaction {} retains non-ancestor {anchor}",
-                entry.id
-            ));
         }
         Ok(())
     }
 
-    fn ingest_entry(&mut self, entry: SessionEntry) {
+    fn parent_of(&self, entry: &SessionEntry) -> Option<&SessionEntry> {
+        entry
+            .parent_id
+            .as_deref()
+            .map(|id| self.get(id).expect("validated parent"))
+    }
+
+    fn ancestors<'a>(&'a self, leaf: &'a SessionEntry) -> impl Iterator<Item = &'a SessionEntry> {
+        std::iter::successors(Some(leaf), move |entry| self.parent_of(entry))
+    }
+
+    /// The nearest cut sets the inclusive floor; even an existing ancestor
+    /// cannot be retained again if it was already archived.
+    fn retained_ancestor<'a>(
+        &'a self,
+        leaf: &'a SessionEntry,
+        anchor: &str,
+    ) -> Result<&'a SessionEntry, String> {
+        let mut floor = None;
+        for node in self.ancestors(leaf) {
+            if floor.is_none() {
+                if let SessionEntryKind::Compaction {
+                    kept_from_entry_id, ..
+                } = &node.kind
+                {
+                    let Some(kept) = kept_from_entry_id.as_deref() else {
+                        break;
+                    };
+                    floor = Some(kept);
+                }
+            }
+            if node.id == anchor {
+                return Ok(node);
+            }
+            if floor == Some(node.id.as_str()) {
+                break;
+            }
+        }
+        Err(format!(
+            "anchor {anchor} is not in the retained branch of {}",
+            leaf.id
+        ))
+    }
+
+    /// Snapshot the cut without mutating the tree (e.g. for summary token accounting).
+    pub fn prepare_compaction_manifest(
+        &self,
+        anchor: Option<&str>,
+    ) -> Result<CompactionManifest, SessionTreeError> {
+        let leaf = self
+            .active_leaf_id()
+            .and_then(|id| self.get(id))
+            .ok_or_else(|| SessionTreeError::InvalidLink("compaction requires a parent".into()))?;
+        self.manifest_at(leaf, anchor)
+            .map_err(SessionTreeError::InvalidLink)
+    }
+
+    fn manifest_at(
+        &self,
+        leaf: &SessionEntry,
+        anchor: Option<&str>,
+    ) -> Result<CompactionManifest, String> {
+        let kept = anchor
+            .map(|id| self.retained_ancestor(leaf, id))
+            .transpose()?;
+        let mut previous_cut = None;
+        let mut facts = BranchFacts::default();
+        let mut unobserved = Vec::new();
+        for node in self.ancestors(leaf) {
+            if let SessionEntryKind::Compaction {
+                kept_from_entry_id, ..
+            } = &node.kind
+            {
+                previous_cut.get_or_insert((node, kept_from_entry_id.as_deref()));
+                if let Some(previous) = &node.compaction_manifest {
+                    facts = previous.facts.clone();
+                    break;
+                }
+            }
+            unobserved.push(node);
+        }
+        // A snapshot covers its entire parent branch, not just archived nodes.
+        // Observe the delta through the leaf, including checks/todos in the kept tail.
+        for node in unobserved.into_iter().rev() {
+            facts.observe(node, self.parent_of(node), self.legacy_declarations.get(&node.id));
+        }
+
+        // Native archive interval (after, through]. A partial cut leaves its
+        // old tail to archive next time, even if that tail precedes the cut node.
+        let root = &self.entries[0].id;
+        let after = match previous_cut {
+            Some((_, Some(id))) => self
+                .get(id)
+                .expect("validated retained ancestor")
+                .parent_id
+                .as_ref()
+                .unwrap_or(root),
+            Some((cut, None)) => &cut.id,
+            None => root,
+        };
+        let through = kept.map_or(&leaf.id, |entry| entry.parent_id.as_ref().unwrap_or(root));
+        Ok(CompactionManifest {
+            archive_ref: ArchiveRange {
+                after_entry_id: after.clone(),
+                through_entry_id: through.clone(),
+                previous_cut_entry_id: previous_cut.map(|(cut, _)| cut.id.clone()),
+            },
+            facts,
+        })
+    }
+
+    fn ingest_entry(&mut self, mut entry: SessionEntry, history_only: bool) {
+        if let Some(declarations) = FactReceipt::legacy_user_declarations(&entry) {
+            self.legacy_declarations.insert(entry.id.clone(), declarations);
+        }
+        if history_only {
+            if let SessionEntryKind::WireItem { wire, .. } = &mut entry.kind { *wire = Value::Null; }
+        }
         if let SessionEntryKind::LeafPointer { ref target_entry_id } = entry.kind {
             if self.index.contains_key(target_entry_id) {
                 self.active_leaf_id = Some(target_entry_id.clone());
@@ -484,6 +609,17 @@ impl SessionTree {
         turn_id: Option<String>,
         kind: SessionEntryKind,
     ) -> Result<EntryId, SessionTreeError> {
+        self.append_entry(parent_id, turn_id, kind, None, None)
+    }
+
+    fn append_entry(
+        &mut self,
+        parent_id: Option<EntryId>,
+        turn_id: Option<String>,
+        kind: SessionEntryKind,
+        fact_receipt: Option<FactReceipt>,
+        compaction_manifest: Option<CompactionManifest>,
+    ) -> Result<EntryId, SessionTreeError> {
         if let Some(ref pid) = parent_id {
             if !self.index.contains_key(pid) {
                 return Err(SessionTreeError::EntryNotFound(pid.clone()));
@@ -494,13 +630,15 @@ impl SessionTree {
             parent_id,
             timestamp_ms: unix_now_ms(),
             turn_id,
+            fact_receipt: fact_receipt.map(Box::new),
+            compaction_manifest: compaction_manifest.map(Box::new),
             kind,
         };
         self.validate_links(&entry)
             .map_err(SessionTreeError::InvalidLink)?;
         self.persist_entry(&entry)?;
         let id = entry.id.clone();
-        self.ingest_entry(entry);
+        self.ingest_entry(entry, false);
         Ok(id)
     }
 
@@ -512,13 +650,51 @@ impl SessionTree {
         wire: Value,
         display_hint: Option<DisplayHint>,
     ) -> Result<EntryId, SessionTreeError> {
-        self.append(
+        self.append_wire_item_with_receipt(turn_id, provider, wire, display_hint, None)
+    }
+
+    /// Commit the native payload and any evidence from that operation as one node.
+    pub fn append_wire_item_with_receipt(
+        &mut self,
+        turn_id: Option<String>,
+        provider: ProviderKind,
+        wire: Value,
+        display_hint: Option<DisplayHint>,
+        fact_receipt: Option<FactReceipt>,
+    ) -> Result<EntryId, SessionTreeError> {
+        self.append_entry(
+            self.active_leaf_id.clone(),
             turn_id,
             SessionEntryKind::WireItem {
                 provider,
                 wire,
                 display_hint,
             },
+            fact_receipt,
+            None,
+        )
+    }
+
+    /// Validate a prepared snapshot against the current branch before writing
+    /// the boundary, archive reference, receipt and manifest in one record.
+    pub fn append_compaction_with_manifest(
+        &mut self,
+        turn_id: Option<String>,
+        mut kind: SessionEntryKind,
+        manifest: CompactionManifest,
+    ) -> Result<EntryId, SessionTreeError> {
+        let SessionEntryKind::Compaction { archive_ref, .. } = &mut kind else {
+            return Err(SessionTreeError::InvalidLink(
+                "manifest requires a compaction entry".into(),
+            ));
+        };
+        archive_ref.get_or_insert_with(|| manifest.archive_ref.reference());
+        self.append_entry(
+            self.active_leaf_id.clone(),
+            turn_id,
+            kind,
+            None,
+            Some(manifest),
         )
     }
 
@@ -538,6 +714,8 @@ impl SessionTree {
             parent_id: None,
             timestamp_ms: unix_now_ms(),
             turn_id: None,
+            fact_receipt: None,
+            compaction_manifest: None,
             kind: SessionEntryKind::LeafPointer {
                 target_entry_id: target_entry_id.to_string(),
             },
@@ -604,15 +782,19 @@ impl SessionTree {
     /// changed wire formats mid-session.
     pub fn active_wire_items(&self, target_provider: ProviderKind) -> Vec<Value> {
         let branch = self.active_branch();
-        let (summary, start_idx) = Self::projection_boundary(&branch);
+        let (cut, start_idx) = Self::projection_boundary(&branch);
         let mut out = Vec::new();
-        if let Some(summary) = summary {
-            out.push(
-                crate::providers::Provider::new(target_provider).user_message(&[
-                    serde_json::json!({"type":"input_text","text":format!("{}{summary}{}",
-                    crate::compaction::SUMMARY_PREFIX, crate::compaction::SUMMARY_SUFFIX)}),
-                ]),
-            );
+        if let Some(SessionEntry {
+            kind: SessionEntryKind::Compaction { summary, .. },
+            compaction_manifest,
+            ..
+        }) = cut
+        {
+            out.push(summary_item(
+                target_provider,
+                summary,
+                compaction_manifest.as_deref(),
+            ));
         }
         Self::project_tail(&branch[start_idx..], target_provider, &mut out);
         out
@@ -620,16 +802,14 @@ impl SessionTree {
 
     // Keep receipt preparation and every subsequent replay (including cold
     // recovery) on the same validated branch window.
-    fn projection_boundary<'a>(branch: &[&'a SessionEntry]) -> (Option<&'a str>, usize) {
+    fn projection_boundary<'a>(branch: &[&'a SessionEntry]) -> (Option<&'a SessionEntry>, usize) {
         branch
             .iter()
             .enumerate()
             .rev()
             .find_map(|(i, e)| match &e.kind {
                 SessionEntryKind::Compaction {
-                    summary,
-                    kept_from_entry_id,
-                    ..
+                    kept_from_entry_id, ..
                 } => {
                     let start = kept_from_entry_id.as_ref().map_or(i + 1, |id| {
                         branch[..i]
@@ -637,7 +817,7 @@ impl SessionTree {
                             .position(|entry| &entry.id == id)
                             .expect("validated retained ancestor")
                     });
-                    Some((Some(summary.as_str()), start))
+                    Some((Some(*e), start))
                 }
                 _ => None,
             })
@@ -787,6 +967,301 @@ impl SessionTree {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn cut_at(anchor: Option<&str>) -> SessionEntryKind {
+        SessionEntryKind::Compaction {
+            summary: "checkpoint".into(),
+            kept_from_entry_id: anchor.map(str::to_owned),
+            tokens_before: 100,
+            archive_ref: None,
+            receipt: None,
+        }
+    }
+
+    fn record_check(tree: &mut SessionTree, generation: u64, exit_code: i64) -> EntryId {
+        let append = |tree: &mut SessionTree, phase, data| {
+            tree.append(Some("turn".into()), SessionEntryKind::ExtensionState {
+                extension_id: "flint.verify_loop".into(),
+                payload: json!({
+                    "phase": phase, "callId": format!("call-{generation}"), "tool": "bash", "data": data
+                }),
+            }).unwrap()
+        };
+        append(tree, "intent", json!({"command": "lint"}));
+        append(
+            tree,
+            "result",
+            json!({
+                "checkId": "lint", "generation": generation, "exitCode": exit_code,
+                "timedOut": false, "cancelled": false, "toolError": false, "outputRef": "log"
+            }),
+        )
+    }
+
+    #[test]
+    fn archive_advances_by_native_tail_but_facts_advance_by_leaf() {
+        use crate::compaction::{Todo, TodoStatus};
+        let mut tree = SessionTree::in_memory("", "standard");
+        let root = tree.active_leaf_id().unwrap().to_owned();
+        let provider = ProviderKind::OpenAiChat;
+        let wire = json!({"role":"user","content":"Never push."});
+        let user = tree
+            .append_wire_item_with_receipt(
+                None,
+                provider,
+                wire.clone(),
+                None,
+                FactReceipt::user_input("Never push."),
+            )
+            .unwrap();
+        let failed = record_check(&mut tree, 1, 1);
+        let kept = tree
+            .append_wire_item(None, provider, wire.clone(), None)
+            .unwrap();
+        let list = |tree: &mut SessionTree, todos| {
+            tree.append_wire_item_with_receipt(
+                None,
+                provider,
+                json!({"role":"tool","tool_call_id":"todos","content":"ok"}),
+                None,
+                Some(FactReceipt::Tool {
+                    changed_files: Default::default(),
+                    pending_items: Some(todos),
+                }),
+            )
+            .unwrap()
+        };
+        let todo = list(
+            &mut tree,
+            vec![Todo {
+                id: "fix".into(),
+                content: "Fix lint".into(),
+                status: TodoStatus::Pending,
+            }],
+        );
+
+        let first = tree.prepare_compaction_manifest(Some(&kept)).unwrap();
+        assert_eq!(
+            first.archive_ref,
+            ArchiveRange {
+                after_entry_id: root,
+                through_entry_id: failed.clone(),
+                previous_cut_entry_id: None,
+            }
+        );
+        assert_eq!(
+            first.facts.pending_items.as_ref().unwrap().source_entry_id,
+            todo
+        );
+        assert_eq!(first.facts.failed_checks["lint"].source_entry_id, failed);
+        let first_cut = tree
+            .append_compaction_with_manifest(None, cut_at(Some(&kept)), first.clone())
+            .unwrap();
+        let projected = tree.active_wire_items(provider);
+        assert_eq!(
+            projected[0],
+            summary_item(provider, "checkpoint", Some(&first))
+        );
+        assert_eq!(projected[1], wire);
+
+        let same = tree.prepare_compaction_manifest(Some(&kept)).unwrap();
+        assert_eq!(
+            same.archive_ref.after_entry_id,
+            same.archive_ref.through_entry_id
+        );
+        assert_eq!(same.archive_ref.previous_cut_entry_id, Some(first_cut));
+        assert_eq!(same.facts, first.facts);
+        tree.append_compaction_with_manifest(None, cut_at(Some(&kept)), same)
+            .unwrap();
+        // A cut by an older writer changes the archive floor, but is not a
+        // facts snapshot. Sources still come from the last manifested cut.
+        let legacy = tree.append(None, cut_at(Some(&todo))).unwrap();
+        let middle = tree
+            .append_wire_item(None, provider, wire.clone(), None)
+            .unwrap();
+        let newest = tree
+            .append_wire_item(None, provider, wire.clone(), None)
+            .unwrap();
+        record_check(&mut tree, 2, 0);
+        let cleared = list(&mut tree, vec![]);
+        let next = tree.prepare_compaction_manifest(Some(&newest)).unwrap();
+        assert_eq!(
+            next.archive_ref,
+            ArchiveRange {
+                after_entry_id: kept,
+                through_entry_id: middle.clone(),
+                previous_cut_entry_id: Some(legacy),
+            }
+        );
+        assert_eq!(next.facts.hard_constraints["Never push."], user);
+        assert!(next.facts.failed_checks.is_empty());
+        let pending = next.facts.pending_items.as_ref().unwrap();
+        assert_eq!(pending.source_entry_id, cleared);
+        assert!(pending.value.is_empty());
+        let second_cut = tree
+            .append_compaction_with_manifest(None, cut_at(Some(&newest)), next)
+            .unwrap();
+
+        let all = tree.prepare_compaction_manifest(None).unwrap();
+        assert_eq!(
+            all.archive_ref,
+            ArchiveRange {
+                after_entry_id: middle,
+                through_entry_id: second_cut.clone(),
+                previous_cut_entry_id: Some(second_cut),
+            }
+        );
+        let full_cut = tree
+            .append_compaction_with_manifest(None, cut_at(None), all)
+            .unwrap();
+        assert!(tree.prepare_compaction_manifest(Some(&newest)).is_err());
+        let fresh = tree.append_wire_item(None, provider, wire, None).unwrap();
+        assert_eq!(
+            tree.prepare_compaction_manifest(None).unwrap().archive_ref,
+            ArchiveRange {
+                after_entry_id: full_cut.clone(),
+                through_entry_id: fresh,
+                previous_cut_entry_id: Some(full_cut),
+            }
+        );
+    }
+
+    #[test]
+    fn sibling_manifest_is_rejected_before_append_and_on_cold_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let mut tree = SessionTree::open_or_create(&path, "", "standard").unwrap();
+        let provider = ProviderKind::OpenAiChat;
+        let anchor = tree
+            .append_wire_item(
+                None,
+                provider,
+                json!({"role":"user","content":"task"}),
+                None,
+            )
+            .unwrap();
+        let record = |tree: &mut SessionTree| {
+            tree.append_wire_item_with_receipt(
+                None,
+                provider,
+                json!({"role":"user","content":"Never push."}),
+                None,
+                Some(FactReceipt::User {
+                    hard_constraints: vec!["Never push.".into()],
+                    decisions: vec![],
+                }),
+            )
+            .unwrap()
+        };
+        let left = record(&mut tree);
+        let preview = |tree: &SessionTree| tree.prepare_compaction_manifest(Some(&anchor)).unwrap();
+        let left_manifest = preview(&tree);
+        let left_cut = tree
+            .append_compaction_with_manifest(None, cut_at(Some(&anchor)), left_manifest.clone())
+            .unwrap();
+        tree.switch_branch(&anchor, None).unwrap();
+        let right = record(&mut tree);
+        let right_manifest = preview(&tree);
+        // Same cut window and quote, different originating entry.
+        assert_eq!(left_manifest.archive_ref, right_manifest.archive_ref);
+        assert_ne!(left_manifest.facts, right_manifest.facts);
+        assert!(tree.prepare_compaction_manifest(Some(&left)).is_err());
+        let before = fs::read_to_string(&path).unwrap();
+        assert!(matches!(
+            tree.append_compaction_with_manifest(
+                None,
+                cut_at(Some(&anchor)),
+                left_manifest.clone()
+            ),
+            Err(SessionTreeError::InvalidLink(_))
+        ));
+        assert_eq!(tree.active_leaf_id(), Some(right.as_str()));
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+
+        let id = tree
+            .append_compaction_with_manifest(None, cut_at(Some(&anchor)), right_manifest.clone())
+            .unwrap();
+        let log = fs::read_to_string(&path).unwrap();
+        let added = log.strip_prefix(&before).unwrap();
+        assert_eq!(added.lines().count(), 1);
+        let cut: Value = serde_json::from_str(added).unwrap();
+        assert_eq!(cut["id"], id);
+        assert_eq!(cut["archive_ref"], right_manifest.archive_ref.reference());
+        assert_eq!(
+            cut["compaction_manifest"],
+            serde_json::to_value(&right_manifest).unwrap()
+        );
+        // The append log can legitimately interleave branches: the last
+        // pointer need not identify the parent of the record being validated.
+        let prefix = format!(
+            "{before}{}\n",
+            json!({"id":"pointer","timestamp_ms":0,
+            "kind":"leaf_pointer","target_entry_id":left_cut})
+        );
+        fs::write(&path, format!("{prefix}{cut}\n")).unwrap();
+        let reloaded = SessionTree::load(&path).unwrap();
+        assert_eq!(
+            reloaded.active_wire_items(provider),
+            tree.active_wire_items(provider)
+        );
+        let index = SessionTree::load_history_index(&path).unwrap();
+        assert_eq!(
+            index.get(&id).unwrap().compaction_manifest.as_deref(),
+            Some(&right_manifest)
+        );
+
+        let mut wrong_range = right_manifest.clone();
+        wrong_range.archive_ref.through_entry_id = left;
+        let mut wrong_cut = right_manifest;
+        wrong_cut.archive_ref.previous_cut_entry_id = Some(left_cut);
+        for invalid in [left_manifest, wrong_range, wrong_cut] {
+            let mut forged = cut.clone();
+            forged["archive_ref"] = json!(invalid.archive_ref.reference());
+            forged["compaction_manifest"] = json!(invalid);
+            fs::write(&path, format!("{prefix}{forged}\n")).unwrap();
+            for result in [
+                SessionTree::load(&path),
+                SessionTree::load_history_index(&path),
+            ] {
+                assert!(matches!(result, Err(SessionTreeError::Corrupt { .. })));
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_jsonl_replays_without_inventing_receipts_or_rewriting_archive_refs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let provider = ProviderKind::OpenAiChat;
+        let header = json!({"id":"h","timestamp_ms":0,"kind":"session_header","schema_version":1,
+            "workspace_hint":"","preset_id":"standard"});
+        let wire = json!({"id":"w","parent_id":"h","timestamp_ms":1,"kind":"wire_item","provider":provider,
+            "wire":{"role":"user","content":"Never infer this as a receipt."}});
+        let cut = json!({"id":"c","parent_id":"w","timestamp_ms":2,"kind":"compaction","summary":"legacy",
+            "kept_from_entry_id":"w","tokens_before":100,"archive_ref":"opaque-legacy-reference"});
+        let old = format!("{header}\n{wire}\n{cut}\n");
+        fs::write(&path, &old).unwrap();
+        let mut tree = SessionTree::load(&path).unwrap();
+        for (id, raw) in [("h", header), ("w", wire.clone()), ("c", cut)] {
+            assert_eq!(serde_json::to_value(tree.get(id).unwrap()).unwrap(), raw);
+        }
+        assert_eq!(
+            tree.active_wire_items(provider),
+            vec![summary_item(provider, "legacy", None), wire["wire"].clone()]
+        );
+        let new = tree.prepare_compaction_manifest(None).unwrap();
+        assert_eq!(new.facts, BranchFacts::default());
+        assert_eq!(new.archive_ref.previous_cut_entry_id.as_deref(), Some("c"));
+        tree.append_compaction_with_manifest(None, cut_at(None), new)
+            .unwrap();
+        assert!(fs::read_to_string(&path).unwrap().starts_with(&old));
+        assert_eq!(
+            SessionTree::load(&path)
+                .unwrap()
+                .active_wire_items(provider),
+            tree.active_wire_items(provider)
+        );
+    }
 
     #[test]
     fn supports_branching_summary_compaction_and_disk_reload() {

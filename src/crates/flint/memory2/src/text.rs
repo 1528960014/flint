@@ -163,13 +163,17 @@ pub fn tokenize_query_terms(query: &str) -> Vec<String> {
 /// longer entry. Jaccard alone punishes length differences too harshly for
 /// consolidation decisions.
 pub fn text_similarity(left: &str, right: &str) -> f32 {
-    let left = token_set(left);
-    let right = token_set(right);
+    token_set_similarity(&token_set(left), &token_set(right))
+}
+
+// Keep the same Jaccard/containment rule when callers already have token sets.
+pub(crate) fn token_set_similarity(left: &BTreeSet<String>, right: &BTreeSet<String>) -> f32 {
     if left.is_empty() || right.is_empty() {
         return 0.0;
     }
-    let intersection = left.intersection(&right).count() as f32;
-    let union = left.union(&right).count() as f32;
+    let common = left.intersection(right).count();
+    let union = (left.len() + right.len() - common) as f32;
+    let intersection = common as f32;
     let jaccard = intersection / union;
     let min_len = left.len().min(right.len()) as f32;
     let max_len = left.len().max(right.len()) as f32;

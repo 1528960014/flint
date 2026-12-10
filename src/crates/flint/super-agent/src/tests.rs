@@ -7,7 +7,7 @@ use crate::memory_bridge::ChiefMemoryBridge;
 use crate::orchestrator::{
     LedgerOnlyMergeExecutor, MergeExecutor, MergeOutcome, MergeRequest, SuperAgentCoordinator,
 };
-use crate::store::SuperAgentStore;
+use crate::store::{StallSnapshot, SuperAgentStore};
 use crate::types::{
     detect_terminal_provider_error, item_claim_key, now_rfc3339, select_reusable_assistant_session,
     validate_delegation_edge,
@@ -63,6 +63,20 @@ impl Sandbox {
             coord,
             root,
         }
+    }
+
+    fn readonly_worker(&self, title: &str) -> String {
+        self.coord
+            .dispatch_mission(DispatchMissionRequest {
+                lead_assistant_id: "lead".into(),
+                title: title.into(),
+                template_ids: vec!["researcher".into()],
+                ..Default::default()
+            })
+            .unwrap()
+            .workers
+            .remove(0)
+            .id
     }
 
     fn start(&self, worker_id: &str) {
@@ -124,6 +138,160 @@ fn test_review() -> MergeReview {
         source_oid: "0123456789abcdef0123456789abcdef01234567".into(),
         target_ref: "refs/heads/main".into(),
     }
+}
+
+#[tokio::test]
+async fn overview_windows_terminal_history_without_hiding_actionable_runs_or_mutating_detail() {
+    use rusqlite::params;
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    sb.store.get_chief_config().unwrap(); // initialize schema
+    let long = format!("HEAD{}TAIL", "核对记录🦀".repeat(300));
+    let mut db = rusqlite::Connection::open(sb.store.path()).unwrap();
+    let tx = db.transaction().unwrap();
+    for i in 0..256 {
+        let m = format!("m{i:03}");
+        let w = format!("w{i:03}");
+        let d = format!("d{i:03}");
+        let stamp = format!("{i:04}");
+        // Active rows are the *oldest*. Sorting all rows then taking N loses them.
+        let (ms, ws, ds) = match i {
+            0 => ("running", "starting", "starting"),
+            1 => ("planned", "queued", "queued"),
+            2 => ("needs_approval", "ready_for_approval", "waiting"),
+            3 => ("interrupted", "interrupted", "interrupted"),
+            4 => ("running", "running", "running"),
+            5 => ("running", "waiting", "waiting"),
+            i => (
+                ["completed", "cancelled", "failed"][i % 3],
+                ["merged", "stopped", "completed", "failed"][i % 4],
+                ["failed", "completed", "cancelled"][i % 3],
+            ),
+        };
+        tx.execute("INSERT INTO missions(id,lead_assistant_id,title,summary,kind,status,created_at,updated_at)
+            VALUES (?1,'lead','task',?2,'solo',?3,?4,?4)", params![m,long,ms,stamp]).unwrap();
+        tx.execute("INSERT INTO worker_runs(id,mission_id,lead_assistant_id,template_id,role_name,title,engine,
+            status,started_at,updated_at) VALUES (?1,?2,'lead','readonly','worker','task','standard',?3,?4,?5)",
+            params![w,m,ws,format!("{:04}",256-i),stamp]).unwrap();
+        tx.execute("INSERT INTO delegations(delegation_id,mission_id,target_assistant_id,status,title,summary,
+            last_report,created_at,updated_at,execution_epoch,mandate_json) VALUES (?1,?2,'lead',?3,'task',?4,?4,?5,?5,'x','{}')",
+            params![d,m,ds,long,stamp]).unwrap();
+    }
+    // Do not strand review/alert actions on an old, already-terminal row.
+    tx.execute_batch("INSERT INTO approval_queue(id,mission_id,worker_id,lead_assistant_id,kind,title,summary,status,created_at)
+        VALUES ('a','m010','w010','lead','decision','review','decision','needs_review','1');
+        INSERT INTO proactive_alerts(id,kind,dedup_key,severity,title,summary,related_item_ids_json,status,created_at,cooldown_until)
+        VALUES ('z','worker_stalled','dedup','high','alert','alert','[\"w011\"]','active','1','2');").unwrap();
+    tx.commit().unwrap();
+    let view = sb.coord.overview().await.unwrap();
+    let totals = view.history_totals.as_ref().unwrap();
+    assert_eq!(
+        (totals.missions, totals.delegations, totals.workers),
+        (256, 256, 256)
+    );
+    assert_eq!(view.pending_approvals.len(), 1);
+    assert_eq!(view.active_alerts.len(), 1);
+    for i in (0..6).chain(236..256) {
+        assert!(view.missions.iter().any(|m| m.id == format!("m{i:03}")));
+        assert!(view.workers.iter().any(|w| w.id == format!("w{i:03}")));
+        assert!(view
+            .delegations
+            .iter()
+            .any(|d| d.delegation_id == format!("d{i:03}")));
+    }
+    assert_eq!(view.workers.len(), 6 + 20 + 2);
+    assert_eq!(view.delegations.len(), 6 + 20 + 1);
+    assert_eq!(view.missions.len(), 6 + 20 + 2);
+    assert!(
+        view.workers.iter().any(|w| w.id == "w010") && view.workers.iter().any(|w| w.id == "w011")
+    );
+    assert!(!view.missions.iter().any(|m| m.id == "m235"));
+    let report = view.delegations[0].last_report.as_deref().unwrap();
+    assert!(report.starts_with("HEAD") && report.ends_with("TAIL") && report.len() <= 256);
+    let wire = serde_json::to_vec(&view).unwrap();
+    assert!(wire.len() < 96 * 1024, "overview is {} bytes", wire.len());
+    eprintln!(
+        "overview: 768 runs, {} bytes; old terminal summary {} bytes",
+        wire.len(),
+        long.len()
+    );
+
+    // Read the original data, including outside the window, for detail and redispatch.
+    let detail = sb.coord.overview_for(Some("m090".into())).await.unwrap();
+    assert_eq!(detail.missions.len(), 1);
+    assert_eq!(detail.missions[0].summary, long);
+    assert_eq!(
+        detail.delegations[0].last_report.as_deref(),
+        Some(long.as_str())
+    );
+    assert_eq!(detail.workers[0].id, "w090");
+    assert_eq!(sb.store.list_missions(true).unwrap().len(), 256);
+    assert_eq!(sb.store.list_delegations().unwrap().len(), 256);
+    assert_eq!(totals.recent_terminal_window, Some(20));
+
+    // Budget pressure shrinks only the optional history, never a blocked DAG,
+    // review item or alert (including IDs nested in an action without item links).
+    db.execute(
+        "UPDATE missions SET title=?1 WHERE id >= 'm236'",
+        ["x".repeat(8192)],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE proactive_alerts SET related_item_ids_json='[]', draft_action_json=?1",
+        [r#"{"action":"resume_interrupted","workerIds":["w011"]}"#],
+    )
+    .unwrap();
+    let pressured = sb.coord.overview().await.unwrap();
+    let depth = pressured
+        .history_totals
+        .unwrap()
+        .recent_terminal_window
+        .unwrap();
+    assert!((1..20).contains(&depth));
+    assert_eq!(pressured.workers.len(), 6 + depth + 2);
+    assert!(pressured.workers.iter().any(|w| w.id == "w011"));
+    assert!(pressured.missions.iter().any(|m| m.id == "m011"));
+    assert!(pressured.missions.iter().any(|m| m.id == "m255"));
+    db.execute(
+        "UPDATE missions SET title=?1 WHERE id='m003'",
+        ["x".repeat(100 * 1024)],
+    )
+    .unwrap();
+    // The alert's terminal worker still depends on other archived runs. Follow
+    // their parents and the whole upstream mission chain, even with a legacy cycle.
+    db.execute_batch(
+        r#"UPDATE worker_runs SET depends_on_json='["w021"]' WHERE id='w011';
+        UPDATE worker_runs SET depends_on_json='["w022"]' WHERE id='w021';
+        UPDATE missions SET depends_on_json='["m023"]' WHERE id='m022';
+        UPDATE missions SET depends_on_json='["m024"]' WHERE id='m023';
+        UPDATE missions SET depends_on_json='["m023"]' WHERE id='m024';"#,
+    )
+    .unwrap();
+    let mandatory = sb.coord.overview().await.unwrap();
+    assert_eq!(
+        mandatory.history_totals.unwrap().recent_terminal_window,
+        Some(0)
+    );
+    assert_eq!(mandatory.missions.len(), 12);
+    // The inbox may settle before its active notification is dismissed.
+    // Keep its target/context, but don't advertise an already settled approval.
+    db.execute_batch(r#"UPDATE approval_queue SET status='approved' WHERE id='a';
+        UPDATE proactive_alerts SET draft_action_json='{"action":"open_unified_approval_inbox","approvalIds":["a"]}'
+        WHERE id='z';"#).unwrap();
+    let after_resolution = sb.coord.overview().await.unwrap();
+    assert!(after_resolution.pending_approvals.is_empty());
+    assert_eq!(after_resolution.active_alerts.len(), 1);
+    assert!(after_resolution.workers.iter().any(|w| w.id == "w010"));
+    assert!(after_resolution.missions.iter().any(|m| m.id == "m010"));
+    for id in ["m021", "m022", "m023", "m024"] {
+        assert!(mandatory.missions.iter().any(|m| m.id == id));
+    }
+    for id in ["w021", "w022"] {
+        assert!(mandatory.workers.iter().any(|w| w.id == id));
+    }
+    assert!(mandatory
+        .missions
+        .iter()
+        .any(|m| m.id == "m003" && m.title.len() == 100 * 1024));
 }
 
 #[tokio::test]
@@ -312,6 +480,7 @@ async fn enforces_global_write_concurrency_cap_and_fills_on_runtime_exit() {
             .dispatch_mission(DispatchMissionRequest {
                 lead_assistant_id: lead.into(),
                 title: format!("Mission for {lead}"),
+                allowed_paths: vec![format!("src/{lead}")],
                 template_ids: vec![template.into()],
                 workspace_path: Some(workspace_path.clone()),
                 ..Default::default()
@@ -403,6 +572,7 @@ fn concurrent_claimers_cannot_overbook_write_slots() {
             .dispatch_mission(DispatchMissionRequest {
                 lead_assistant_id: lead.into(),
                 title: format!("Write for {lead}"),
+                allowed_paths: vec![format!("src/{lead}")],
                 template_ids: vec!["coder".into()],
                 workspace_path: Some(path.clone()),
                 ..Default::default()
@@ -526,6 +696,7 @@ async fn serial_merge_queue_bounces_conflict_without_blocking_batch() {
         .dispatch_mission(DispatchMissionRequest {
             lead_assistant_id: "hakimi".into(),
             title: "Change shared config A".into(),
+            allowed_paths: vec!["src/shared/config.rs".into()],
             item_id: Some("item-1".into()),
             template_ids: vec!["coder".into(), "verifier".into()],
             workspace_path: Some(workspace_path.clone()),
@@ -537,6 +708,7 @@ async fn serial_merge_queue_bounces_conflict_without_blocking_batch() {
         .dispatch_mission(DispatchMissionRequest {
             lead_assistant_id: "xiaopai".into(),
             title: "Update docs theme".into(),
+            allowed_paths: vec!["docs/theme".into()],
             item_id: Some("item-2".into()),
             template_ids: vec!["frontend".into()],
             workspace_path: Some(workspace_path),
@@ -795,58 +967,255 @@ async fn startup_reconciliation_distinguishes_epochs_and_marks_applying_for_revi
     sb.start(&resumed.id);
 }
 
+fn scoped_writer(
+    sb: &Sandbox,
+    workspace: &str,
+    lead: &str,
+    allowed: &[&str],
+    forbidden: &[&str],
+) -> WorkerRunRecord {
+    sb.coord
+        .dispatch_mission(DispatchMissionRequest {
+            lead_assistant_id: lead.into(),
+            title: format!("Write for {lead}"),
+            template_ids: vec!["coder".into()],
+            workspace_path: Some(workspace.into()),
+            allowed_paths: allowed.iter().map(|p| (*p).to_owned()).collect(),
+            forbidden_paths: forbidden.iter().map(|p| (*p).to_owned()).collect(),
+            ..Default::default()
+        })
+        .unwrap()
+        .workers
+        .remove(0)
+}
+
 #[test]
 fn proactive_patrol_detects_cross_assistant_overlap_and_deduplicates_alerts() {
     let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
-    let workspace_path = init_git(&sb.root);
-    let other_repo = TempDir::new().expect("separate repository");
-    sb.coord
+    let main = init_git(&sb.root);
+    let other_repo = TempDir::new().unwrap();
+    let other = scoped_writer(
+        &sb,
+        &init_git(other_repo.path()),
+        "other",
+        &["src/auth"],
+        &[],
+    );
+    let parent = scoped_writer(&sb, &main, "hakimi", &["src/./auth/**"], &[]);
+    assert!(sb.coord.run_chief_patrol().unwrap().is_empty());
+
+    // An unborn linked checkout: use the worktree gitfile layout so this
+    // fixture needs neither a commit nor a Git version with worktree --orphan.
+    let linked = sb.root.join("linked");
+    let admin = sb.root.join(".git/worktrees/linked");
+    std::fs::create_dir(&linked).unwrap();
+    std::fs::create_dir_all(&admin).unwrap();
+    std::fs::write(linked.join(".git"), "gitdir: ../.git/worktrees/linked\n").unwrap();
+    std::fs::write(admin.join("commondir"), "../..\n").unwrap();
+    std::fs::write(admin.join("HEAD"), "ref: refs/heads/linked\n").unwrap();
+    std::fs::write(admin.join("gitdir"), linked.join(".git").to_str().unwrap()).unwrap();
+    let child = scoped_writer(
+        &sb,
+        linked.to_str().unwrap(),
+        "xiaopai",
+        &[r"src\auth\types.rs"],
+        &[],
+    );
+
+    let alerts = sb.coord.run_chief_patrol().unwrap();
+    assert_eq!(alerts.len(), 1);
+    let alert = &alerts[0];
+    assert_eq!(alert.kind, ProactiveAlertKind::CrossAssistantConflict);
+    assert_eq!(alert.related_assistant_ids, ["hakimi", "xiaopai"]);
+    assert_eq!(
+        alert.draft_action.as_ref().unwrap()["path"],
+        "src/auth/types.rs"
+    );
+    assert!(alert.summary.contains(&parent.id) && alert.summary.contains(&child.id));
+
+    let claimed = sb.coord.claim_runnable_workers().unwrap();
+    assert_eq!(claimed.len(), 2);
+    assert!(claimed.iter().any(|(w, _)| w.id == other.id));
+    assert!(sb.coord.run_chief_patrol().unwrap().is_empty());
+    let threads = sb.store.list_active_threads(false).unwrap();
+    assert_eq!(threads.len(), 1);
+    assert_eq!(threads[0].conflict_note.as_ref(), Some(&alert.summary));
+
+    sb.coord.cancel_mission(&parent.mission_id).unwrap();
+    sb.coord.run_chief_patrol_with_cleanup().unwrap();
+    assert!(sb
+        .store
+        .list_alerts(Some(ProactiveAlertStatus::Active))
+        .unwrap()
+        .is_empty());
+    assert!(sb.store.list_active_threads(false).unwrap().is_empty());
+}
+
+#[test]
+fn same_lead_unrestricted_writers_contend_but_readers_and_ordered_steps_do_not() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let workspace = init_git(&sb.root);
+    let squad = sb
+        .coord
         .dispatch_mission(DispatchMissionRequest {
-            lead_assistant_id: "other-repo".into(),
-            title: "Same relative path in another repository".into(),
-            allowed_paths: vec!["src/auth/types.rs".into()],
-            template_ids: vec!["coder".into()],
-            workspace_path: Some(init_git(other_repo.path())),
+            lead_assistant_id: "lead".into(),
+            title: "Parallel implementation then verification".into(),
+            workspace_path: Some(workspace.clone()),
+            template_ids: vec!["coder".into(), "frontend".into(), "verifier".into()],
             ..Default::default()
         })
         .unwrap();
-    sb.coord
-        .dispatch_mission(DispatchMissionRequest {
-            lead_assistant_id: "hakimi".into(),
-            title: "Refactor auth types".into(),
-            allowed_paths: vec!["src/auth/types.rs".into()],
-            template_ids: vec!["coder".into()],
-            workspace_path: Some(workspace_path.clone()),
-            ..Default::default()
-        })
-        .expect("hakimi mission");
-    assert!(sb
+    let downstream = sb
         .coord
-        .run_chief_patrol()
-        .expect("cross-repo patrol")
-        .is_empty());
-    sb.coord
         .dispatch_mission(DispatchMissionRequest {
-            lead_assistant_id: "xiaopai".into(),
-            title: "Add auth docs comments".into(),
-            allowed_paths: vec!["src/auth/types.rs".into()],
-            template_ids: vec!["frontend".into()],
-            workspace_path: Some(workspace_path),
+            lead_assistant_id: "downstream".into(),
+            title: "Write only after squad completes".into(),
+            workspace_path: Some(workspace.clone()),
+            template_ids: vec!["coder".into()],
+            depends_on_mission_ids: vec![squad.mission.id.clone()],
             ..Default::default()
         })
-        .expect("xiaopai mission");
+        .unwrap();
+    let reader = sb
+        .coord
+        .dispatch_mission(DispatchMissionRequest {
+            lead_assistant_id: "reader".into(),
+            title: "Read the same repository".into(),
+            workspace_path: Some(workspace),
+            template_ids: vec!["researcher".into()],
+            ..Default::default()
+        })
+        .unwrap();
 
-    let first = sb.coord.run_chief_patrol().expect("patrol 1");
-    assert_eq!(first.len(), 1);
-    assert_eq!(first[0].kind, ProactiveAlertKind::CrossAssistantConflict);
+    let alerts = sb.coord.run_chief_patrol().unwrap();
+    assert_eq!(alerts.len(), 1);
+    let alert = &alerts[0];
+    assert_eq!(alert.related_assistant_ids, ["lead"]);
+    let action = alert.draft_action.as_ref().unwrap();
+    assert_eq!(action["path"], ".");
+    let mut contenders = [&squad.workers[0].id, &squad.workers[1].id];
+    contenders.sort();
+    assert_eq!(action["workerIds"], serde_json::json!(contenders));
+    let claimed = sb.coord.claim_runnable_workers().unwrap();
+    assert_eq!(claimed.len(), 2);
+    assert!(claimed.iter().any(|(w, _)| w.id == reader.workers[0].id));
+    assert!(claimed.iter().any(|(w, _)| contenders.contains(&&w.id)));
+    for w in [&squad.workers[2], &downstream.workers[0]] {
+        assert_eq!(
+            sb.store.get_worker(&w.id).unwrap().unwrap().status,
+            WorkerRunStatus::Queued
+        );
+    }
+}
 
-    // Running patrol again inside cooldown must suppress duplicate spam
-    let second = sb.coord.run_chief_patrol().expect("patrol 2");
-    assert!(second.is_empty());
+#[test]
+fn forbidden_paths_take_precedence_and_allow_four_disjoint_writers() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let workspace = init_git(&sb.root);
+    // An explicit child allow cannot override the forbidden subtree. The
+    // unrestricted last worker can write only outside the first three scopes.
+    for (lead, allowed, forbidden) in [
+        (
+            "code",
+            &["src/**", "src/private/file"][..],
+            &["src/private"][..],
+        ),
+        ("private", &["src/private"][..], &[][..]),
+        ("sibling", &["src-extra"][..], &[][..]),
+        ("rest", &[][..], &["src", "src-extra"][..]),
+    ] {
+        scoped_writer(&sb, &workspace, lead, allowed, forbidden);
+    }
+    assert!(sb.coord.run_chief_patrol().unwrap().is_empty());
+    assert_eq!(sb.coord.claim_runnable_workers().unwrap().len(), 4);
+    assert_eq!(sb.store.count_active_write_workers().unwrap(), 4);
+}
 
-    let threads = sb.store.list_active_threads(false).expect("threads");
-    assert_eq!(threads.len(), 1);
-    assert_eq!(threads[0].status, ActiveThreadStatus::Conflict);
+#[test]
+fn invalid_write_mandates_do_not_broaden_permissions_or_block_healthy_repos() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let workspace = init_git(&sb.root);
+    let err = sb.coord.dispatch_mission(DispatchMissionRequest {
+        lead_assistant_id: "lead".into(), title: "Outside root".into(),
+        workspace_path: Some(workspace.clone()), template_ids: vec!["coder".into()],
+        allowed_paths: vec!["../outside".into()], ..Default::default()
+    }).unwrap_err();
+    assert!(err.to_string().contains("escapes"));
+    assert!(sb.store.list_missions(true).unwrap().is_empty());
+
+    let bad = scoped_writer(&sb, &workspace, "bad", &["src/bad"], &[]);
+    let good = scoped_writer(&sb, &workspace, "good", &["src/good"], &[]);
+    let db = rusqlite::Connection::open(sb.store.path()).unwrap();
+    db.execute("UPDATE worker_runs SET mandate_json = '[]' WHERE id = ?1", [&bad.id]).unwrap();
+    let claimed = sb.coord.claim_runnable_workers().unwrap();
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].0.id, good.id);
+
+    // An invalid *live* reservation is conservative for its repository, not
+    // a reason to give a conflicting writer permission or stop unrelated work.
+    db.execute("UPDATE worker_runs SET mandate_json = 'broken' WHERE id = ?1", [&good.id]).unwrap();
+    let pending = scoped_writer(&sb, &workspace, "next", &["other"], &[]);
+    let other_dir = TempDir::new().unwrap();
+    let other = scoped_writer(&sb, &init_git(other_dir.path()), "other", &["other"], &[]);
+    let claimed = sb.coord.claim_runnable_workers().unwrap();
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].0.id, other.id);
+    assert_eq!(sb.store.get_worker(&pending.id).unwrap().unwrap().status, WorkerRunStatus::Queued);
+}
+
+#[test]
+fn racing_claimers_serialize_overlapping_scopes_even_with_spare_slots() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let workspace = init_git(&sb.root);
+    let parent = scoped_writer(&sb, &workspace, "a", &["src"], &[]);
+    let child = scoped_writer(&sb, &workspace, "b", &["src/file"], &[]);
+    let peer = SuperAgentCoordinator::new(
+        SuperAgentStore::at(sb.store.path()),
+        sb.memory.clone(),
+        Arc::new(LedgerOnlyMergeExecutor),
+    );
+    assert!(
+        sb.store
+            .get_chief_config()
+            .unwrap()
+            .max_concurrent_write_workers
+            >= 2
+    );
+    let barrier = std::sync::Barrier::new(2);
+    let claim = |coord: &SuperAgentCoordinator| {
+        barrier.wait();
+        coord.claim_runnable_workers().unwrap()
+    };
+    let mut claimed = std::thread::scope(|scope| {
+        let first = scope.spawn(|| claim(&sb.coord));
+        let mut both = claim(&peer);
+        both.extend(first.join().unwrap());
+        both
+    });
+    assert_eq!(claimed.len(), 1);
+    let (winner, _) = claimed.pop().unwrap();
+    let loser = if winner.id == parent.id {
+        child
+    } else {
+        parent
+    };
+    assert_eq!(
+        sb.store.get_worker(&loser.id).unwrap().unwrap().status,
+        WorkerRunStatus::Queued
+    );
+    assert!(sb.coord.begin_worker(&winner.id).unwrap());
+    sb.coord.cancel_mission(&winner.mission_id).unwrap();
+    assert!(
+        peer.claim_runnable_workers().unwrap().is_empty(),
+        "runtime still owns the scope"
+    );
+    let alerts = peer.run_chief_patrol().unwrap();
+    assert!(alerts.iter().any(|a| a.kind == ProactiveAlertKind::CrossAssistantConflict
+        && a.summary.contains(&winner.id) && a.summary.contains(&loser.id)));
+    sb.coord.runtime_finished(&winner.id).unwrap();
+    let next = peer.claim_runnable_workers().unwrap();
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0].0.id, loser.id);
 }
 
 #[test]
@@ -925,7 +1294,10 @@ fn delegation_heartbeat_distinguishes_activity_from_a_genuine_stall() {
     raced_alert.dedup_key = format!("stalled_delegation:{active}");
     assert!(sb
         .store
-        .upsert_alert_if_current(&raced_alert, Some(&stale_snapshot))
+        .upsert_alert_if_current(
+            &raced_alert,
+            Some(StallSnapshot::Delegation(&stale_snapshot))
+        )
         .unwrap()
         .is_none());
 
@@ -1158,23 +1530,159 @@ fn legacy_delegation_json_and_v8_rows_need_no_progress_or_execution_overrides() 
 }
 
 #[test]
+fn worker_activity_advances_across_stall_windows_without_masking_silence() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let active = sb.readonly_worker("Making progress");
+    let silent = sb.readonly_worker("Silent");
+    assert_eq!(sb.coord.claim_runnable_workers().unwrap().len(), 2);
+    for id in [&active, &silent] {
+        assert!(sb.coord.begin_worker(id).unwrap());
+    }
+
+    let threshold = sb.store.get_chief_config().unwrap().stall_threshold_secs;
+    let now = chrono::Utc::now();
+    let start = now - chrono::Duration::seconds(2 * threshold);
+    let db = rusqlite::Connection::open(sb.store.path()).unwrap();
+    db.execute(
+        "UPDATE worker_runs SET started_at = ?1, updated_at = ?1",
+        [start.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)],
+    )
+    .unwrap();
+    let stale = sb.store.get_worker(&active).unwrap().unwrap();
+    for n in 1..=4 {
+        let observed = start + chrono::Duration::seconds(n * threshold / 2);
+        let receipt = sb
+            .coord
+            .record_worker_activity(&active, observed)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            receipt.updated_at,
+            observed.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        );
+        assert!(sb
+            .coord
+            .record_worker_activity(&active, observed)
+            .unwrap()
+            .is_none());
+    }
+    // A burst must not write once per delta or rewind the durable stamp.
+    for delta_ms in [1, -1] {
+        assert!(sb
+            .coord
+            .record_worker_activity(&active, now + chrono::Duration::milliseconds(delta_ms))
+            .unwrap()
+            .is_none());
+    }
+    let row = sb.store.get_worker(&active).unwrap().unwrap();
+    assert_eq!(row.started_at, stale.started_at);
+    assert_eq!(row.status, WorkerRunStatus::Running);
+    assert_eq!(
+        row.updated_at,
+        now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    );
+
+    let alerts = sb.coord.run_chief_patrol().unwrap();
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].kind, ProactiveAlertKind::StalledWorker);
+    assert_eq!(alerts[0].dedup_key, format!("stalled:{silent}"));
+    let mut raced = alerts[0].clone();
+    raced.dedup_key = format!("stalled:{active}");
+    assert!(sb
+        .store
+        .upsert_alert_if_current(&raced, Some(StallSnapshot::Worker(&stale)))
+        .unwrap()
+        .is_none());
+
+    // A delayed batch can advance the ledger without concealing genuine silence.
+    let late = chrono::Utc::now() - chrono::Duration::seconds(threshold + 1);
+    assert!(
+        !sb.coord
+            .record_worker_activity(&silent, late)
+            .unwrap()
+            .unwrap()
+            .cleared_stall
+    );
+    assert_eq!(
+        sb.store
+            .list_alerts(Some(ProactiveAlertStatus::Active))
+            .unwrap()
+            .len(),
+        1
+    );
+    // Even samples from the same burst may straddle the patrol cutoff. Once the
+    // write window is over, preserve the last actual sample, not the flush time.
+    let tail = late + chrono::Duration::seconds(9);
+    let receipt = sb
+        .coord
+        .record_worker_activity(&silent, tail)
+        .unwrap()
+        .unwrap();
+    assert!(receipt.cleared_stall);
+    assert_eq!(
+        receipt.updated_at,
+        tail.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    );
+
+    // Later silence can reopen just this warning.
+    assert!(sb
+        .store
+        .list_alerts(Some(ProactiveAlertStatus::Active))
+        .unwrap()
+        .is_empty());
+    db.execute(
+        "UPDATE worker_runs SET updated_at = started_at WHERE id = ?1",
+        [&silent],
+    )
+    .unwrap();
+    let again = sb.coord.run_chief_patrol().unwrap();
+    assert_eq!(again.len(), 1);
+    assert_eq!(again[0].id, alerts[0].id);
+}
+
+#[test]
+fn worker_activity_cannot_touch_waiting_finished_or_unowned_runs() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let id = sb.readonly_worker("Guarded run");
+    sb.start(&id);
+    let db = rusqlite::Connection::open(sb.store.path()).unwrap();
+    let old = "2000-01-01T00:00:00.000Z";
+    db.execute(
+        "UPDATE worker_runs SET updated_at = ?1 WHERE id = ?2",
+        [old, &id],
+    )
+    .unwrap();
+    let at = chrono::Utc::now();
+    assert!(sb
+        .store
+        .record_worker_activity(&id, "foreign-epoch", at)
+        .unwrap()
+        .is_none());
+    for (status, live, replacement) in [
+        (WorkerRunStatus::Starting, true, None),
+        (WorkerRunStatus::Waiting, true, None),
+        (WorkerRunStatus::Completed, true, None),
+        (WorkerRunStatus::Stopped, true, None),
+        (WorkerRunStatus::Interrupted, false, None),
+        (WorkerRunStatus::Running, false, None),
+        (WorkerRunStatus::Running, true, Some("replacement")),
+    ] {
+        db.execute(
+            "UPDATE worker_runs SET status = ?1, runtime_live = ?2, superseded_by = ?3 WHERE id = ?4",
+            rusqlite::params![status.as_str(), live, replacement, id],
+        ).unwrap();
+        assert!(sb.coord.record_worker_activity(&id, at).unwrap().is_none());
+        let row = sb.store.get_worker(&id).unwrap().unwrap();
+        assert_eq!(row.updated_at, old);
+        assert_eq!(row.status, status);
+    }
+}
+
+#[test]
 fn patrol_distinguishes_permission_wait_from_stalled_execution() {
     let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
-    let dispatch = |title: &str| {
-        sb.coord
-            .dispatch_mission(DispatchMissionRequest {
-                lead_assistant_id: "lead".into(),
-                title: title.into(),
-                template_ids: vec!["researcher".into()],
-                ..Default::default()
-            })
-            .unwrap()
-            .workers[0]
-            .id
-            .clone()
-    };
-    let waiting = dispatch("Await permission");
-    let stalled = dispatch("Stalled execution");
+    let waiting = sb.readonly_worker("Await permission");
+    let stalled = sb.readonly_worker("Stalled execution");
     assert_eq!(sb.coord.claim_runnable_workers().unwrap().len(), 2);
     assert!(sb.coord.begin_worker(&waiting).unwrap());
     assert!(sb.coord.begin_worker(&stalled).unwrap());

@@ -4,18 +4,15 @@
 //! model-controlled `timeout_s`), output archival to `<session>/outputs/`, middle truncation,
 //! and `PermissionIntent::ExecShell` classification.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
-use flint_kernel::shell::{classify_command_safety, filter_env, CommandSafety};
+use super::exec_command::{command_env, output_archive_path};
+use flint_kernel::shell::{classify_command_safety, CommandSafety};
 use flint_kernel::{
     ExecCommandRequest, KernelTool, PermissionIntent, ToolCtx, ToolError, ToolOutput,
     ToolUpdateSink,
 };
-
-static OUTPUT_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 pub struct BashTool {
     user_label: String,
@@ -106,14 +103,9 @@ impl KernelTool for BashTool {
             .unwrap_or(ctx.config.bash_timeout_s)
             .min(3600);
 
-        let seq = OUTPUT_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let output_path = ctx
-            .session_dir
-            .join("outputs")
-            .join(format!("cmd_{seq:04}.txt"));
+        let output_path = output_archive_path(&ctx.session_dir, "cmd");
 
-        let base_env: std::collections::HashMap<String, String> = std::env::vars().collect();
-        let env = filter_env(&base_env, ctx.config.shell_environment_policy.as_ref());
+        let env = command_env(ctx);
         let res = ctx
             .ports
             .workspace

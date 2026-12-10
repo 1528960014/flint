@@ -48,15 +48,52 @@ pub async fn workspace_file_upload(
     account_id: String,
     request: WorkspaceUploadRequest,
 ) -> Result<UploadStatus, String> {
+    let (target, target_id) =
+        crate::service::remote_connect::resolve_scoped_file_target_with_identity(
+            &request.path,
+            request.session_id.as_deref(),
+            request.workspace_id.as_deref(),
+            request.workspace_path.as_deref(),
+            request.remote_connection_id.as_deref(),
+        )
+        .await?;
+    upload_to_target(account_id, request, target, target_id).await
+}
+
+/// Standalone hosts own their workspace catalog instead of the global workspace
+/// service. They supply an authoritative local root, never a controller path.
+pub async fn local_workspace_file_upload(
+    account_id: String,
+    workspace_id: &str,
+    root: &std::path::Path,
+    request: WorkspaceUploadRequest,
+) -> Result<UploadStatus, String> {
+    use openbitfun_services_integrations::remote_connect::file_projection::{
+        normalize_file_reference, SessionFileTarget,
+    };
+    if request.remote_connection_id.is_some() || request.session_id.is_some() {
+        return Err("This upload needs a session or remote workspace provider".into());
+    }
+    let path = normalize_file_reference(&request.path)?;
+    if path.starts_with("openbitfun://") {
+        return Err("Runtime artifact uploads require a runtime URI provider".into());
+    }
+    let path = root.join(path);
+    let target = SessionFileTarget {
+        fs: std::sync::Arc::new(openbitfun_services_core::workspace::LocalWorkspaceFs),
+        path: path.to_string_lossy().into_owned(),
+        root: root.to_string_lossy().into_owned(),
+        remote: false,
+    };
+    upload_to_target(account_id, request, target, format!("local:{workspace_id}")).await
+}
+
+async fn upload_to_target(
+    account_id: String, request: WorkspaceUploadRequest,
+    target: openbitfun_services_integrations::remote_connect::file_projection::SessionFileTarget,
+    target_id: String,
+) -> Result<UploadStatus, String> {
     use base64::Engine;
-    let (target, target_id) = crate::service::remote_connect::resolve_scoped_file_target_with_identity(
-        &request.path,
-        request.session_id.as_deref(),
-        request.workspace_id.as_deref(),
-        request.workspace_path.as_deref(),
-        request.remote_connection_id.as_deref(),
-    )
-    .await?;
     if request.action == "begin" && is_runtime_attachment_uri(&request.path) {
         ensure_runtime_attachment_parent(&target).await?;
     }
@@ -256,5 +293,118 @@ mod tests {
             b"hello"
         );
         assert!(!first_record.root_path.join("new.txt").exists());
+    }
+
+    #[cfg(not(feature = "agent-runtime"))]
+    #[tokio::test]
+    async fn slim_upload_rejects_unverified_roots_sessions_and_runtime_artifacts() {
+        let directory = tempfile::tempdir().unwrap();
+        let local = crate::service::workspace::legacy_compat::register_local_fixture(
+            directory.path(),
+            None,
+        )
+        .await;
+        let unregistered = directory.path().join("unregistered");
+        std::fs::create_dir(&unregistered).unwrap();
+        for (session, workspace, path, reason) in [
+            (None, None, "file", "cannot be resolved"),
+            (
+                Some("unknown-session"),
+                Some(&local.id),
+                "file",
+                "Session-bound file access",
+            ),
+            (
+                None,
+                Some(&local.id),
+                "openbitfun://runtime/ws/attachments/transfer/file",
+                "Runtime artifact",
+            ),
+        ] {
+            let request = serde_json::from_value(json!({
+                "action":"begin", "transferId":"unused", "path":path, "sessionId":session,
+                "workspaceId":workspace, "workspacePath":unregistered
+            }))
+            .unwrap();
+            let error = workspace_file_upload("test".into(), request)
+                .await
+                .unwrap_err();
+            assert!(error.contains(reason), "{error}");
+        }
+    }
+
+    #[cfg(all(not(feature = "agent-runtime"), not(feature = "ssh-remote")))]
+    #[tokio::test]
+    async fn legacy_upload_cannot_resume_on_a_different_provider() {
+        use crate::service::workspace::legacy_compat::{
+            register_local_fixture, register_remote_fixture,
+        };
+
+        let directory = tempfile::tempdir().unwrap();
+        let local = register_local_fixture(directory.path(), None).await;
+        let root = &local.root_path;
+        let transfer = format!(
+            "{}{}",
+            uuid::Uuid::new_v4().simple(),
+            uuid::Uuid::new_v4().simple()
+        );
+        let account = format!("test-{transfer}");
+        let request = |action: &str, id: Option<&str>, connection: Option<&str>| {
+            serde_json::from_value(json!({
+                "action":action, "transferId":transfer, "path":"new.txt",
+                "workspaceId":id, "workspacePath":root, "remoteConnectionId":connection,
+                "totalBytes":5, "sha256":"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+                "expectedHash":"", "offset":0, "contentBase64":"aGVsbG8="
+            })).unwrap()
+        };
+
+        // A pre-ID caller can begin in a uniquely registered local workspace.
+        workspace_file_upload(account.clone(), request("begin", None, None))
+            .await
+            .unwrap();
+        let connection = "offline-upload-ssh";
+        let remote_root = if cfg!(windows) {
+            "/offline-upload".into()
+        } else {
+            root.to_string_lossy().into_owned()
+        };
+        let remote = register_remote_fixture(&remote_root, connection, "upload.example").await;
+        for (id, connection, error_text) in [
+            // On Unix both registered providers have the same absolute root.
+            #[cfg(unix)]
+            (None, None, "ambiguous"),
+            (None, Some("missing-profile"), "cannot be resolved"),
+            (None, Some(connection), connection),
+            (Some(remote.id.as_str()), None, connection),
+            (
+                Some(local.id.as_str()),
+                Some(connection),
+                "provider does not match",
+            ),
+            (Some("unknown-upload-workspace"), None, "cannot be resolved"),
+        ] {
+            let mut append = request("append", id, connection);
+            append.workspace_path = Some(remote_root.clone());
+            let error = workspace_file_upload(account.clone(), append)
+                .await
+                .unwrap_err();
+            assert!(error.contains(error_text), "{error}");
+        }
+        let local_request = |action| request(action, Some(&local.id), None);
+        let status = workspace_file_upload(account.clone(), local_request("status"))
+            .await
+            .unwrap();
+        assert_eq!(
+            status.next_offset, 0,
+            "failed requests must not advance a local upload"
+        );
+        assert!(!root.join("new.txt").exists());
+        workspace_file_upload(account.clone(), local_request("append"))
+            .await
+            .unwrap();
+        workspace_file_upload(account, local_request("finish"))
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(root.join("new.txt")).unwrap(), b"hello");
     }
 }

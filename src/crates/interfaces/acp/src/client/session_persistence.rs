@@ -270,7 +270,7 @@ impl AcpSessionStore {
         value: &T,
     ) -> OpenBitFunResult<()> {
         JsonFileStore
-            .write_atomic(path, value)
+            .write_atomic_strict(path, value)
             .await
             .map_err(Self::json_store_error)
     }
@@ -1522,6 +1522,41 @@ fn write_remote_binding(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn turn_replace_conflict_preserves_the_saved_turn() -> OpenBitFunResult<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = tempfile::tempdir()?;
+        let store = AcpSessionStore::new(Arc::new(PathManager::with_user_root_for_tests(
+            root.path().join("user"),
+        )))?;
+        let meta = SessionMetadata::new(
+            "chat".into(),
+            "chat".into(),
+            "acp:test".into(),
+            "primary".into(),
+        );
+        store
+            .create_session_metadata_if_absent(root.path(), &meta)
+            .await?;
+        let mut turn =
+            crate::client::transcript::start_turn("chat", "t1", 0, "test", "original", None);
+        store.save_dialog_turn(root.path(), &turn).await?;
+        let path = store.session_layout(root.path()).turn_path("chat", 0);
+        let before = std::fs::read(&path)?;
+        let _reader = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(&path)?;
+        turn.user_message.content = "new".into();
+        store
+            .save_dialog_turn(root.path(), &turn)
+            .await
+            .expect_err("must not overwrite in place");
+        assert_eq!(std::fs::read(&path)?, before);
+        Ok(())
+    }
 
     #[test]
     fn a_repair_marker_only_holds_for_the_local_state_it_was_recorded_against() {

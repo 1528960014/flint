@@ -20,6 +20,68 @@ use tokio::time::{timeout, Duration};
 /// treat timeout the same as error and fall back to `~` for the initial `cd`.
 const REMOTE_PWD_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// RFC 4254 reports either an unsigned exit status, a signal (no numeric
+/// status), or neither. Never infer success from EOF or channel close.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PtyTermination {
+    Status(u32),
+    Signal,
+    Unreported,
+}
+
+/// Stream data, or the terminal report after output has been drained.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PtyReadEvent {
+    Data(Vec<u8>),
+    End(PtyTermination),
+}
+
+/// A single channel owns the read state, including across cancelled read
+/// futures (the terminal owner selects between reading and input/resize).
+pub(super) struct TerminalChannel {
+    pub(super) inner: russh::Channel<russh::client::Msg>,
+    output_eof: bool,
+    ended: bool,
+    termination: PtyTermination,
+}
+
+impl TerminalChannel {
+    pub(super) fn new(inner: russh::Channel<russh::client::Msg>) -> Self {
+        Self {
+            inner,
+            output_eof: false,
+            ended: false,
+            termination: PtyTermination::Unreported,
+        }
+    }
+
+    pub(super) async fn read_event(&mut self) -> PtyReadEvent {
+        use russh::ChannelMsg;
+        while !self.ended {
+            match self.inner.wait().await {
+                Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
+                    return PtyReadEvent::Data(data.to_vec());
+                }
+                // EOF only half-closes output. The peer can still report the
+                // process exit later; conversely, status can precede final data.
+                Some(ChannelMsg::Eof) => self.output_eof = true,
+                Some(ChannelMsg::ExitStatus { exit_status }) => {
+                    self.termination = PtyTermination::Status(exit_status);
+                }
+                Some(ChannelMsg::ExitSignal { .. })
+                    if self.termination == PtyTermination::Unreported =>
+                {
+                    self.termination = PtyTermination::Signal;
+                }
+                Some(ChannelMsg::Close) | None => self.ended = true,
+                Some(_) => continue,
+            }
+            self.ended |= self.output_eof && self.termination != PtyTermination::Unreported;
+        }
+        PtyReadEvent::End(self.termination)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct RemoteTerminalSession {
     pub workspace_id: Option<String>,
@@ -29,6 +91,8 @@ pub struct RemoteTerminalSession {
     pub cwd: String,
     pub pid: Option<u32>,
     pub status: SessionStatus,
+    /// Exact SSH exit-status, if the server sent one.
+    pub exit_status: Option<u32>,
     pub cols: u16,
     pub rows: u16,
     pub source: SessionSource,
@@ -152,7 +216,7 @@ impl RemoteTerminalManager {
         let pty = manager
             .open_pty(connection_id, cols as u32, rows as u32)
             .await?;
-        let mut channel = pty.into_channel().await.ok_or_else(|| {
+        let mut channel = pty.into_terminal_channel().ok_or_else(|| {
             anyhow::anyhow!("Failed to extract channel from PTYSession — multiple references exist")
         })?;
 
@@ -211,6 +275,7 @@ impl RemoteTerminalManager {
             cwd,
             pid: None,
             status: SessionStatus::Active,
+            exit_status: None,
             cols,
             rows,
             source: source.unwrap_or_default(),
@@ -232,7 +297,7 @@ impl RemoteTerminalManager {
             );
         }
 
-        let mut writer = channel.make_writer();
+        let mut writer = channel.inner.make_writer();
 
         let task_session_id = session_id.clone();
         let task_handles = self.handles.clone();
@@ -272,49 +337,36 @@ impl RemoteTerminalManager {
                                 let _ = writer.flush().await;
                             }
                             Some(PtyCommand::Resize(cols, rows)) => {
-                                if let Err(e) = channel.window_change(cols, rows, 0, 0).await {
+                                if let Err(e) = channel.inner.window_change(cols, rows, 0, 0).await {
                                     log::warn!("PTY resize failed: session_id={}, error={}", task_session_id, e);
                                 }
                             }
                             Some(PtyCommand::Close) | None => {
                                 log::info!("PTY close requested: session_id={}", task_session_id);
-                                let _ = channel.eof().await;
-                                let _ = channel.close().await;
+                                let _ = timeout(Duration::from_secs(1), channel.inner.eof()).await;
                                 break;
                             }
                         }
                     }
 
-                    msg = channel.wait() => {
-                        match msg {
-                            Some(russh::ChannelMsg::Data { data }) => {
-                                if let Some(session) = task_sessions.write().await.get_mut(&task_session_id) {
-                                    session.replay.record_output(session.cols, session.rows, &String::from_utf8_lossy(&data));
-                                }
-                                let _ = output_tx.send(data.to_vec());
+                    event = channel.read_event() => match event {
+                        PtyReadEvent::Data(data) => {
+                            if let Some(session) = task_sessions.write().await.get_mut(&task_session_id) {
+                                session.replay.record_output(session.cols, session.rows, &String::from_utf8_lossy(&data));
                             }
-                            Some(russh::ChannelMsg::ExtendedData { data, .. }) => {
-                                if let Some(session) = task_sessions.write().await.get_mut(&task_session_id) {
-                                    session.replay.record_output(session.cols, session.rows, &String::from_utf8_lossy(&data));
-                                }
-                                let _ = output_tx.send(data.to_vec());
-                            }
-                            Some(russh::ChannelMsg::Eof)
-                            | Some(russh::ChannelMsg::Close)
-                            | Some(russh::ChannelMsg::ExitStatus { .. }) => {
-                                log::info!("Remote PTY closed: session_id={}", task_session_id);
-                                break;
-                            }
-                            Some(_) => continue, // WindowAdjust, Success, etc.
-                            None => {
-                                log::info!("Remote PTY channel ended: session_id={}", task_session_id);
-                                break;
-                            }
+                            let _ = output_tx.send(data);
                         }
+                        PtyReadEvent::End(_) => break,
                     }
                 }
             }
 
+            // EOF plus a report may precede the peer's CHANNEL_CLOSE.
+            let _ = timeout(Duration::from_secs(1), channel.inner.close()).await;
+            let exit_status = match channel.termination {
+                PtyTermination::Status(code) => Some(code),
+                _ => None,
+            };
             // Clean up
             {
                 let mut handles = task_handles.write().await;
@@ -323,6 +375,7 @@ impl RemoteTerminalManager {
             {
                 let mut sessions = task_sessions.write().await;
                 if let Some(s) = sessions.get_mut(&task_session_id) {
+                    s.exit_status = exit_status;
                     s.status = SessionStatus::Closed;
                 }
             }
@@ -386,6 +439,7 @@ impl RemoteTerminalManager {
             cwd,
             pid,
             status: SessionStatus::Active,
+            exit_status: None,
             cols,
             rows,
             source,
@@ -623,5 +677,249 @@ impl Clone for RemoteTerminalManager {
             ssh_manager: self.ssh_manager.clone(),
             handles: self.handles.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::remote_ssh::types::{SSHAuthMethod, SSHConnectionConfig};
+    use russh::{
+        server::{self, Auth, Session},
+        ChannelId, CryptoVec,
+    };
+    use russh_keys::key::KeyPair;
+    use tokio::net::TcpListener;
+
+    // Real authenticated SSH packets, never an OS login or shell. The peer
+    // follows a fixed protocol so both legal exit orderings are deterministic.
+    struct WirePeer {
+        password: String,
+    }
+
+    #[async_trait::async_trait]
+    impl server::Handler for WirePeer {
+        type Error = russh::Error;
+
+        async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+            Ok(if user == "pty-test" && password == self.password {
+                Auth::Accept
+            } else {
+                Auth::Reject {
+                    proceed_with_methods: None,
+                }
+            })
+        }
+
+        async fn channel_open_session(
+            &mut self,
+            _: russh::Channel<server::Msg>,
+            _: &mut Session,
+        ) -> Result<bool, Self::Error> {
+            Ok(true)
+        }
+
+        async fn exec_request(
+            &mut self,
+            ch: ChannelId,
+            _: &[u8],
+            s: &mut Session,
+        ) -> Result<(), Self::Error> {
+            // Connection manager's server metadata probe.
+            s.channel_success(ch);
+            s.data(
+                ch,
+                CryptoVec::from_slice(b"Linux\nfixture\n/home/fixture\n"),
+            );
+            s.exit_status_request(ch, 0);
+            s.eof(ch);
+            s.close(ch);
+            Ok(())
+        }
+
+        async fn pty_request(
+            &mut self,
+            ch: ChannelId,
+            _: &str,
+            _: u32,
+            _: u32,
+            _: u32,
+            _: u32,
+            _: &[(russh::Pty, u32)],
+            s: &mut Session,
+        ) -> Result<(), Self::Error> {
+            s.channel_success(ch);
+            Ok(())
+        }
+        async fn shell_request(
+            &mut self,
+            ch: ChannelId,
+            s: &mut Session,
+        ) -> Result<(), Self::Error> {
+            s.channel_success(ch);
+            Ok(())
+        }
+        async fn data(
+            &mut self,
+            ch: ChannelId,
+            data: &[u8],
+            s: &mut Session,
+        ) -> Result<(), Self::Error> {
+            match data {
+                b"half-close" => s.eof(ch),
+                b"status-first" => {
+                    s.exit_status_request(ch, u32::MAX);
+                    s.data(ch, CryptoVec::from_slice(b"stdout tail"));
+                    s.extended_data(ch, 1, CryptoVec::from_slice(b"stderr tail"));
+                    s.close(ch);
+                }
+                b"no-report" => {
+                    s.eof(ch);
+                    s.close(ch);
+                }
+                b"zero" => {
+                    s.eof(ch);
+                    s.exit_status_request(ch, 0);
+                    s.close(ch);
+                }
+                b"signal" => {
+                    s.exit_signal_request(ch, russh::Sig::TERM, false, "", "");
+                    s.eof(ch);
+                    s.close(ch);
+                }
+                _ => panic!("unexpected wire fixture input"),
+            }
+            Ok(())
+        }
+        async fn window_change_request(
+            &mut self,
+            ch: ChannelId,
+            _: u32,
+            _: u32,
+            _: u32,
+            _: u32,
+            s: &mut Session,
+        ) -> Result<(), Self::Error> {
+            // Deliberately issued *after* EOF on this channel.
+            s.exit_status_request(ch, 37);
+            s.close(ch);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn native_pty_reports_survive_eof_cancelled_reads_and_trailing_output() {
+        timeout(Duration::from_secs(20), async {
+            let temp = tempfile::tempdir().unwrap();
+            let ssh = SSHConnectionManager::new(temp.path().into());
+            let socket = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            let port = socket.local_addr().unwrap().port();
+            let key = KeyPair::generate_ed25519().unwrap();
+            ssh.add_known_host("127.0.0.1".into(), port, &key.clone_public_key().unwrap())
+                .await
+                .unwrap();
+            let config = Arc::new(server::Config {
+                keys: vec![key],
+                ..Default::default()
+            });
+            let password = uuid::Uuid::new_v4().to_string();
+            let peer = WirePeer {
+                password: password.clone(),
+            };
+            let server = tokio::spawn(async move {
+                let (stream, _) = socket.accept().await.unwrap();
+                let _ = server::run_stream(config, stream, peer)
+                    .await
+                    .unwrap()
+                    .await;
+            });
+            let id = "pty-wire";
+            let connected = ssh
+                .connect(SSHConnectionConfig {
+                    id: id.into(),
+                    name: "PTY test".into(),
+                    host: "127.0.0.1".into(),
+                    port,
+                    username: "pty-test".into(),
+                    auth: SSHAuthMethod::Password { password },
+                    default_workspace: None,
+                    proxy_jump: None,
+                    proxy_command: None,
+                    container: None,
+                    wsl: None,
+                    options: Default::default(),
+                })
+                .await
+                .unwrap();
+            assert!(connected.success);
+
+            let pty = ssh.open_pty(id, 80, 24).await.unwrap();
+            pty.write(b"half-close").await.unwrap();
+            // Just as daemon select! cancels read to service a resize.
+            assert!(timeout(Duration::from_millis(50), pty.read_event())
+                .await
+                .is_err());
+            pty.resize(100, 30).await.unwrap();
+            assert_eq!(
+                pty.read_event().await,
+                PtyReadEvent::End(PtyTermination::Status(37))
+            );
+            pty.close().await.unwrap();
+
+            let pty = ssh.open_pty(id, 80, 24).await.unwrap();
+            pty.write(b"status-first").await.unwrap();
+            assert_eq!(pty.read().await.unwrap().unwrap(), b"stdout tail");
+            assert_eq!(pty.read().await.unwrap().unwrap(), b"stderr tail");
+            assert_eq!(pty.read().await.unwrap(), None);
+            assert_eq!(
+                pty.read_event().await,
+                PtyReadEvent::End(PtyTermination::Status(u32::MAX))
+            );
+            pty.close().await.unwrap();
+
+            for (command, expected) in [
+                ("no-report", PtyTermination::Unreported),
+                ("zero", PtyTermination::Status(0)),
+                ("signal", PtyTermination::Signal),
+            ] {
+                let pty = ssh.open_pty(id, 80, 24).await.unwrap();
+                pty.write(command.as_bytes()).await.unwrap();
+                assert_eq!(pty.read_event().await, PtyReadEvent::End(expected));
+                pty.close().await.unwrap();
+            }
+
+            // The service-level terminal owner uses the same decoder and
+            // publishes its observed status before dropping the output sender.
+            let manager = RemoteTerminalManager::new(ssh.clone());
+            let mut terminal = manager
+                .create_session(None, None, id, 80, 24, Some("/"), None)
+                .await
+                .unwrap();
+            let sid = &terminal.session.id;
+            manager.write(sid, b"status-first").await.unwrap();
+            assert_eq!(terminal.output_rx.recv().await.unwrap(), b"stdout tail");
+            assert_eq!(terminal.output_rx.recv().await.unwrap(), b"stderr tail");
+            assert!(matches!(
+                terminal.output_rx.recv().await,
+                Err(broadcast::error::RecvError::Closed)
+            ));
+            let ended = manager.get_session(sid).await.unwrap();
+            assert_eq!(ended.status, SessionStatus::Closed);
+            assert_eq!(ended.exit_status, Some(u32::MAX));
+            assert!(!manager.is_pty_active(sid).await);
+            manager.close_session(sid).await.unwrap();
+
+            let last = ssh.open_pty(id, 80, 24).await.unwrap();
+            last.write(b"half-close").await.unwrap();
+            assert!(timeout(Duration::from_millis(50), last.read_event())
+                .await
+                .is_err());
+            let (end, disconnected) = tokio::join!(last.read_event(), ssh.disconnect(id));
+            disconnected.unwrap();
+            assert_eq!(end, PtyReadEvent::End(PtyTermination::Unreported));
+            server.await.unwrap();
+        })
+        .await
+        .expect("PTY wire regression timed out");
     }
 }

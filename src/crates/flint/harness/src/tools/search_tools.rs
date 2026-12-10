@@ -1,12 +1,14 @@
 //! Workspace-transparent search `KernelTool`s (`Glob`, `Grep`) over `WorkspacePort`.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
-use flint_kernel::{KernelTool, ToolCtx, ToolError, ToolOutput, ToolUpdateSink};
+use flint_kernel::{GrepMatch, KernelTool, ToolCtx, ToolError, ToolOutput, ToolUpdateSink};
 
 // ---------------------------------------------------------------------------------------------
 // Glob
@@ -125,7 +127,7 @@ impl KernelTool for GrepTool {
 
     fn display_description(&self, input: &Value) -> String {
         let pat = input.get("pattern").and_then(Value::as_str).unwrap_or("");
-        format!("Search for `{pat}`")
+        format!("Search for `{}`", bounded_text(pat, LABEL_BYTES))
     }
 
     async fn execute(
@@ -151,52 +153,244 @@ impl KernelTool for GrepTool {
             .map(|v| (v as usize).clamp(1, 500))
             .unwrap_or(100);
 
-        let matches = ctx
+        let (matches, line_truncated) = ctx
             .ports
             .workspace
-            .grep(pattern, subdir.as_deref(), max_matches)
+            // One lookahead distinguishes an exact fit from a capped search.
+            .grep_with_truncation(pattern, subdir.as_deref(), max_matches + 1)
             .await
-            .map_err(|e| ToolError::Execution(format!("Grep `{pattern}`: {e}")))?;
+            .map_err(|e| {
+                ToolError::Execution(format!(
+                    "Grep `{}`: {}",
+                    bounded_text(pattern, LABEL_BYTES),
+                    bounded_text(&e.to_string(), LABEL_BYTES)
+                ))
+            })?;
 
-        let file_count = matches
-            .iter()
-            .map(|m| m.path.as_str())
-            .collect::<HashSet<_>>()
-            .len();
-        let total_matches = matches.len();
-        let summary = if matches.is_empty() {
-            format!("No matches for `{pattern}`.")
-        } else {
-            let mut lines: Vec<String> = matches
-                .iter()
-                .map(|m| format!("{}:{}: {}", m.path, m.line_number, m.line_text))
-                .collect();
-            if matches.len() >= max_matches {
-                lines.push(format!("... (capped at {max_matches} matches)"));
-            }
-            lines.join("\n")
-        };
+        Ok(grep_output(pattern, matches, max_matches, line_truncated))
+    }
+}
 
-        Ok(ToolOutput {
-            content_for_llm: summary.clone(),
-            structured_result: Some(json!({
-                "pattern": pattern,
-                "matches": matches,
-                "file_count": file_count,
-                "total_matches": total_matches,
-                "result": summary,
-            })),
-            ..Default::default()
-        })
+// Budget the two persisted views together. A JSON match object costs more
+// on the wire than the corresponding JSON-escaped "path:line: text\n".
+const GREP_OUTPUT_BYTES: usize = 96 * 1024;
+const CARD_PREVIEW_BYTES: usize = 1024;
+const LABEL_BYTES: usize = 512;
+
+fn bounded_text(text: &str, limit: usize) -> Cow<'_, str> {
+    const NOTE: &str = "… [truncated]";
+    if text.len() <= limit {
+        return Cow::Borrowed(text);
+    }
+    let mut cut = limit - NOTE.len();
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    Cow::Owned(format!("{}{NOTE}", &text[..cut]))
+}
+
+fn grep_output(
+    pattern: &str,
+    mut hits: Vec<GrepMatch>,
+    max_matches: usize,
+    mut truncated: bool,
+) -> ToolOutput {
+    let count_capped = hits.len() > max_matches;
+    hits.truncate(max_matches);
+    let total_matches = hits.len();
+    let file_count = hits
+        .iter()
+        .map(|m| m.path.as_str())
+        .collect::<HashSet<_>>()
+        .len();
+    let label = bounded_text(pattern, LABEL_BYTES);
+    truncated |= count_capped || matches!(label, Cow::Owned(_));
+
+    // Reserve metadata, notes, the short card preview, and a no-hit label.
+    // A byte of input (e.g. NUL) can expand to six JSON bytes. The fixed
+    // allowance covers keys, counters, row/cap notes, and the outer object.
+    let mut remaining = GREP_OUTPUT_BYTES - 6 * (2 * LABEL_BYTES + CARD_PREVIEW_BYTES) - 1024;
+    let mut rows = Vec::new();
+    let mut summary = String::new();
+    for mut hit in hits {
+        if hit.path.len() > remaining / 2 {
+            break; // Don't allocate or return a made-up, shortened file path.
+        }
+        // Host implementations other than LocalWorkspacePort can return full lines.
+        if let Cow::Owned(line) = GrepMatch::preview(&hit.line_text) {
+            hit.line_text = line;
+            truncated = true;
+        }
+        let row_bytes = serde_json::to_vec(&hit)
+            .expect("GrepMatch has only strings and u64")
+            .len()
+            + 1;
+        if row_bytes > remaining / 2 {
+            break;
+        }
+        remaining -= 2 * row_bytes;
+        if !summary.is_empty() {
+            summary.push('\n');
+        }
+        write!(
+            summary,
+            "{}:{}: {}",
+            hit.path, hit.line_number, hit.line_text
+        )
+        .expect("writing to String cannot fail");
+        rows.push(hit);
+    }
+    let shown = rows.len();
+    if total_matches == 0 {
+        summary = format!("No matches for `{label}`.");
+    } else if shown < total_matches {
+        if shown != 0 {
+            summary.push('\n');
+        }
+        summary.push_str(&format!(
+            "... (output byte limit; showing {shown} of {total_matches} matches)"
+        ));
+        truncated = true;
+    }
+    if count_capped {
+        summary.push_str(&format!("\n... (capped at {max_matches} matches)"));
+    }
+
+    // Older cards consume result; keep it verbatim for small outputs only.
+    let card = bounded_text(&summary, CARD_PREVIEW_BYTES);
+    truncated |= matches!(card, Cow::Owned(_));
+    let structured = json!({
+        "pattern": label,
+        "matches": rows,
+        "file_count": file_count,
+        "total_matches": total_matches,
+        "shown_matches": shown,
+        "truncated": truncated,
+        "result": card,
+    });
+    ToolOutput {
+        content_for_llm: summary,
+        structured_result: Some(structured),
+        ..Default::default()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
     use flint_kernel::{HostPorts, KernelConfig};
+    use std::sync::Arc;
     use tokio_util::sync::CancellationToken;
+
+    fn test_ctx(root: &std::path::Path) -> ToolCtx {
+        let mut cfg = KernelConfig::default();
+        cfg.workdir = root.to_owned();
+        ToolCtx {
+            session_id: "sess-grep-test".into(),
+            session_dir: root.join("sess"),
+            turn_id: "turn-1".into(),
+            call_id: "call-1".into(),
+            config: Arc::new(cfg),
+            ports: HostPorts::local_default(root),
+            cancel: CancellationToken::new(),
+        }
+    }
+
+    fn wire_bytes(out: &ToolOutput) -> usize {
+        serde_json::to_vec(&json!({
+            "content_for_llm": out.content_for_llm,
+            "structured_result": out.structured_result,
+        }))
+        .unwrap()
+        .len()
+    }
+
+    #[tokio::test]
+    async fn grep_two_minified_200_kib_records_searches_full_lines_and_persists_under_10_kib() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = format!("{}hit_at_end\r\n", "🦀".repeat(50 * 1024));
+        std::fs::write(dir.path().join("big.jsonl"), text.repeat(2)).unwrap();
+        let out = GrepTool
+            .execute(
+                json!({ "pattern":"hit_at_end", "max_matches":2 }),
+                &test_ctx(dir.path()),
+                flint_kernel::noop_update_sink(),
+            )
+            .await
+            .unwrap();
+        let bytes = wire_bytes(&out);
+        eprintln!(
+            "two 200 KiB Grep hits: {bytes} bytes including escaped LLM and structured output"
+        );
+        assert!(bytes < 10 * 1024);
+        let data = out.structured_result.unwrap();
+        assert_eq!(data["truncated"], true);
+        assert_eq!(data["total_matches"], 2);
+        assert_eq!(data["file_count"], 1);
+        let hits = data["matches"].as_array().unwrap();
+        assert_eq!(hits.len(), 2);
+        for (index, hit) in hits.iter().enumerate() {
+            assert_eq!(hit["lineNumber"], index + 1);
+            let line = hit["lineText"].as_str().unwrap();
+            assert_eq!(line.chars().count(), 500);
+            assert!(line.ends_with("… [line truncated]"));
+        }
+        assert!(data["result"].as_str().unwrap().len() <= CARD_PREVIEW_BYTES);
+        assert_ne!(data["result"], out.content_for_llm);
+    }
+
+    #[test]
+    fn grep_budget_counts_json_escapes_and_bounds_raw_host_results_and_labels() {
+        let hits = (0..180)
+            .map(|i| GrepMatch {
+                path: format!("dir/\\file\"{i}"),
+                line_number: i + 1,
+                line_text: "\0\\\"\t😀".repeat(500),
+            })
+            .collect();
+        let pattern = "\0".repeat(200 * 1024);
+        let out = grep_output(&pattern, hits, 500, false);
+        assert!(wire_bytes(&out) <= GREP_OUTPUT_BYTES);
+        let data = out.structured_result.unwrap();
+        assert_eq!(data["truncated"], true);
+        assert_eq!(data["total_matches"], 180);
+        let rows = data["matches"].as_array().unwrap();
+        assert!(!rows.is_empty() && rows.len() < 180);
+        assert_eq!(data["shown_matches"], rows.len());
+        assert!(rows
+            .iter()
+            .all(|m| m["lineText"].as_str().unwrap().chars().count() <= 500));
+        assert!(out.content_for_llm.contains("output byte limit"));
+        assert!(data["result"].as_str().unwrap().len() <= CARD_PREVIEW_BYTES);
+        assert!(data["pattern"].as_str().unwrap().len() <= LABEL_BYTES);
+
+        let oversized = GrepMatch {
+            path: "x".repeat(GREP_OUTPUT_BYTES),
+            line_text: "hit".into(),
+            line_number: 1,
+        };
+        let out = grep_output(&pattern, vec![oversized], 500, false);
+        assert!(wire_bytes(&out) <= GREP_OUTPUT_BYTES);
+        assert!(out.content_for_llm.contains("showing 0 of 1 matches"));
+        assert_eq!(out.structured_result.unwrap()["truncated"], true);
+        let empty = grep_output(&pattern, vec![], 500, false);
+        assert!(wire_bytes(&empty) <= GREP_OUTPUT_BYTES);
+        assert!(empty.content_for_llm.contains("No matches"));
+    }
+
+    #[test]
+    fn grep_marks_match_limit_only_when_lookahead_finds_an_extra_row() {
+        let hit = GrepMatch {
+            path: "a".into(),
+            line_number: 1,
+            line_text: "needle".into(),
+        };
+        let exact = grep_output("needle", vec![hit.clone()], 1, false);
+        assert_eq!(exact.structured_result.unwrap()["truncated"], false);
+        let capped = grep_output("needle", vec![hit.clone(), hit], 1, false);
+        assert!(capped.content_for_llm.contains("capped at 1"));
+        assert_eq!(capped.structured_result.unwrap()["truncated"], true);
+    }
 
     #[tokio::test]
     async fn grep_tool_structured_result_includes_counts_and_formatted_summary() {
@@ -204,17 +398,7 @@ mod tests {
         std::fs::write(dir.path().join("a.txt"), "alpha\nneedle one\n").unwrap();
         std::fs::write(dir.path().join("b.txt"), "needle two\nneedle three\n").unwrap();
 
-        let mut cfg = KernelConfig::default();
-        cfg.workdir = dir.path().to_path_buf();
-        let ctx = ToolCtx {
-            session_id: "sess-grep-test".into(),
-            session_dir: dir.path().join("sess"),
-            turn_id: "turn-1".into(),
-            call_id: "call-1".into(),
-            config: Arc::new(cfg),
-            ports: HostPorts::local_default(dir.path()),
-            cancel: CancellationToken::new(),
-        };
+        let ctx = test_ctx(dir.path());
 
         let out = GrepTool
             .execute(
@@ -227,6 +411,8 @@ mod tests {
 
         let structured = out.structured_result.expect("structured_result");
         assert_eq!(structured["pattern"], "needle");
+        assert_eq!(structured["truncated"], false);
+        assert_eq!(structured["result"], out.content_for_llm);
         assert_eq!(structured["file_count"], 2);
         assert_eq!(structured["total_matches"], 3);
         assert!(structured["result"]

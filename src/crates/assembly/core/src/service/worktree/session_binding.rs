@@ -67,6 +67,7 @@ pub struct WorktreeSessionBindingResult {
 }
 
 /// Session facts the binding decision depends on.
+#[cfg(feature = "agent-runtime")]
 struct SessionBindingContext {
     workspace_id: Option<String>,
     project_workspace_id: Option<String>,
@@ -78,6 +79,7 @@ struct SessionBindingContext {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(any(feature = "agent-runtime", test))]
 enum SessionBindingAction {
     AlreadyBound,
     Enable,
@@ -291,18 +293,19 @@ async fn load_binding_context(
     })
 }
 
-/// A persisted session names its workspace host; anything but the local host
-/// marks the session as remote even when no SSH connection is registered.
+/// An already-satisfied binding is a no-op even when a new transition is blocked.
+#[cfg(any(feature = "agent-runtime", test))]
 fn binding_action(
-    context: &SessionBindingContext,
+    target: &SessionExecutionTarget,
+    transition_blocker: Option<&WorktreeError>,
     enabled: bool,
 ) -> Result<SessionBindingAction, WorktreeError> {
-    let is_worktree = context.execution_target.worktree_id.is_some();
+    let is_worktree = target.worktree_id.is_some();
     if enabled == is_worktree {
         return Ok(SessionBindingAction::AlreadyBound);
     }
 
-    if let Some(blocker) = context.transition_blocker.as_ref() {
+    if let Some(blocker) = transition_blocker {
         return Err(blocker.clone());
     }
 
@@ -391,7 +394,11 @@ impl WorktreeService {
         #[cfg(feature = "agent-runtime")]
         {
             let context = load_binding_context(&request).await?;
-            match binding_action(&context, request.enabled)? {
+            match binding_action(
+                &context.execution_target,
+                context.transition_blocker.as_ref(),
+                request.enabled,
+            )? {
                 SessionBindingAction::AlreadyBound => {
                     // Already in the requested state; report it rather than churn Git.
                     Ok(WorktreeSessionBindingResult {
@@ -537,7 +544,7 @@ impl WorktreeService {
 #[cfg(test)]
 mod tests {
     use super::{
-        binding_action, error, SessionBindingAction, SessionBindingContext,
+        binding_action, error, SessionBindingAction,
         WorktreeSessionBindingRequest, SESSION_BINDING_LOCKS,
     };
     use openbitfun_core_types::{SessionExecutionTarget, WorktreeErrorCode};
@@ -573,23 +580,18 @@ mod tests {
 
     #[test]
     fn already_satisfied_binding_is_a_no_op_after_the_first_message() {
-        let context = SessionBindingContext {
-            workspace_id: Some("workspace".into()),
-            project_workspace_id: Some("workspace".into()),
-            project_workspace_path: "/repo".to_string(),
-            execution_target: SessionExecutionTarget::local("/repo"),
-            transition_blocker: Some(error(
-                WorktreeErrorCode::WorktreeBusy,
-                "Worktree isolation can only be changed before the session's first message",
-            )),
-        };
+        let target = SessionExecutionTarget::local("/repo");
+        let blocker = error(
+            WorktreeErrorCode::WorktreeBusy,
+            "Worktree isolation can only be changed before the session's first message",
+        );
 
         assert_eq!(
-            binding_action(&context, false),
+            binding_action(&target, Some(&blocker), false),
             Ok(SessionBindingAction::AlreadyBound)
         );
         assert_eq!(
-            binding_action(&context, true)
+            binding_action(&target, Some(&blocker), true)
                 .expect_err("an actual transition must stay blocked")
                 .code,
             WorktreeErrorCode::WorktreeBusy

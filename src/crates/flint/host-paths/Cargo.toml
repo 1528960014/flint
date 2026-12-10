@@ -11,12 +11,21 @@ crate-type = ["rlib"]
 
 [features]
 default = []
+confined-fs = ["dep:cap-std", "dep:cap-fs-ext", "dep:libc"]
 tls-provider = ["dep:rustls"]
 tokio-process = ["dep:tokio", "tokio/process"]
 
 [dependencies]
+cap-std = { workspace = true, optional = true }
+cap-fs-ext = { workspace = true, optional = true, features = ["std"] }
 rustls = { workspace = true, features = ["ring", "std", "tls12"], optional = true }
 tokio = { workspace = true, optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

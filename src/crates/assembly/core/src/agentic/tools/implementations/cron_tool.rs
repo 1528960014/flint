@@ -1543,7 +1543,7 @@ mod tests {
     #[test]
     fn workspace_ref_from_context_binding_uses_remote_context_identity() {
         let context = remote_context(
-            "/home/wsp/projects/test",
+            "/home/devuser/projects/test",
             Some("remote_workspace_1".to_string()),
             Some("session-1"),
         );
@@ -1556,7 +1556,7 @@ mod tests {
             workspace_ref.workspace_id.as_deref(),
             Some("remote_workspace_1")
         );
-        assert_eq!(workspace_ref.workspace_path, "/home/wsp/projects/test");
+        assert_eq!(workspace_ref.workspace_path, "/home/devuser/projects/test");
         assert_eq!(
             workspace_ref.remote_connection_id.as_deref(),
             Some("conn-1")
@@ -1571,7 +1571,7 @@ mod tests {
                 workspace_kind: None,
                 project_workspace_id: None,
                 workspace_id: Some("workspace-1".to_string()),
-                workspace_path: "/home/wsp/projects/test".to_string(),
+                workspace_path: "/home/devuser/projects/test".to_string(),
                 project_workspace_path: None,
                 execution_target: None,
                 remote_connection_id: Some("conn-1".to_string()),
@@ -1579,7 +1579,7 @@ mod tests {
             });
 
         assert_eq!(workspace_ref.workspace_id.as_deref(), Some("workspace-1"));
-        assert_eq!(workspace_ref.workspace_path, "/home/wsp/projects/test");
+        assert_eq!(workspace_ref.workspace_path, "/home/devuser/projects/test");
         assert_eq!(
             workspace_ref.remote_connection_id.as_deref(),
             Some("conn-1")
@@ -1600,7 +1600,7 @@ mod tests {
                 session_id: session_id.to_string(),
                 workspace: CronWorkspaceRef {
                     workspace_id: None,
-                    workspace_path: "/home/wsp/projects/test".to_string(),
+                    workspace_path: "/home/devuser/projects/test".to_string(),
                     project_workspace_path: None,
                     execution_target: None,
                     remote_connection_id: None,
@@ -1701,7 +1701,7 @@ mod tests {
             target: CronJobTarget::Workspace {
                 workspace: CronWorkspaceRef {
                     workspace_id: None,
-                    workspace_path: "/home/wsp/projects/test".to_string(),
+                    workspace_path: "/home/devuser/projects/test".to_string(),
                     project_workspace_path: None,
                     execution_target: None,
                     remote_connection_id: None,
@@ -1726,14 +1726,14 @@ mod tests {
         other_session_job.id = "cron_aaaaaaaa".to_string();
         let jobs = vec![other_session_job, workspace_target_job("cron_bbbbbbbb")];
 
-        let summary = tool.build_list_result_for_assistant("/home/wsp/projects/test", &jobs);
+        let summary = tool.build_list_result_for_assistant("/home/devuser/projects/test", &jobs);
 
         assert!(
             summary.contains("Found 2 scheduled job(s)"),
             "got: {summary}"
         );
         assert!(
-            summary.contains("workspace '/home/wsp/projects/test'"),
+            summary.contains("workspace '/home/devuser/projects/test'"),
             "got: {summary}"
         );
         assert!(!summary.contains("for session"), "got: {summary}");
@@ -1746,11 +1746,11 @@ mod tests {
     fn list_summary_reports_an_empty_workspace() {
         let tool = CronTool::new();
 
-        let summary = tool.build_list_result_for_assistant("/home/wsp/projects/test", &[]);
+        let summary = tool.build_list_result_for_assistant("/home/devuser/projects/test", &[]);
 
         assert_eq!(
             summary,
-            "No scheduled jobs found in workspace '/home/wsp/projects/test'."
+            "No scheduled jobs found in workspace '/home/devuser/projects/test'."
         );
     }
 }

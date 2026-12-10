@@ -41,8 +41,9 @@ fn pid_file_sweep_spares_processes_that_are_still_running() {
     // The whole point of the pid file is cancellation, so removing one that
     // is still in use silently breaks interrupt/kill for a command that may
     // legitimately run for hours. Liveness, never age.
-    let live = format!("/tmp/.openbitfun-exec-live-{}.pid", uuid::Uuid::new_v4());
-    let dead = format!("/tmp/.openbitfun-exec-dead-{}.pid", uuid::Uuid::new_v4());
+    let namespace = hidden_data_directory();
+    let live = format!("/tmp/{namespace}-exec-live-{}.pid", uuid::Uuid::new_v4());
+    let dead = format!("/tmp/{namespace}-exec-dead-{}.pid", uuid::Uuid::new_v4());
     std::fs::write(&live, std::process::id().to_string()).expect("write live pid file");
     // Reaped immediately, so its pid is guaranteed not to be running.
     let mut corpse = std::process::Command::new("true")
@@ -102,7 +103,7 @@ fn supervised_container_command_tracks_and_signals_the_container_process_group()
     let signal =
         container_signal_command(&pid_file, crate::remote_ssh::WorkspaceProcessSignal::Kill);
 
-    assert!(pid_file.starts_with("/tmp/.openbitfun-exec-"));
+    assert!(pid_file.starts_with(&format!("/tmp/{}-exec-", hidden_data_directory())));
     assert!(wrapped.contains("setsid '/bin/bash' -lc"));
     assert!(wrapped.contains("exec 9<&0 || exit 1"));
     assert!(wrapped.contains("<&9 &"));

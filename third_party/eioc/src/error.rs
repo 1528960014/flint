@@ -20,6 +20,18 @@ pub enum Error {
     Engine(#[from] EngineError),
 }
 
+impl Error {
+    /// HTTP status of a refused WebSocket upgrade, if a response was received.
+    pub fn upgrade_status(&self) -> Option<u16> {
+        match self {
+            Self::Transport(TransportError::WebSocket(WebSocketError::Tungstenite(
+                tokio_tungstenite::tungstenite::Error::Http(response),
+            ))) => Some(response.status().as_u16()),
+            _ => None,
+        }
+    }
+}
+
 /// Errors that occur during an active Engine.IO session.
 #[derive(Debug, Error, Diagnostic)]
 pub enum EngineError {
@@ -73,6 +85,10 @@ pub enum EngineError {
 /// Errors that occur during Engine.IO connection setup and transport coordination.
 #[derive(Debug, Error, Diagnostic)]
 pub enum TransportError {
+    /// The external owner cancelled this session.
+    #[error("transport owner closed")]
+    OwnerClosed,
+
     /// A WebSocket transport error.
     #[error(transparent)]
     #[diagnostic(transparent)]
