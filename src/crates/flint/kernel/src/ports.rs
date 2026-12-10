@@ -1008,11 +1008,14 @@ pub struct ResolvedModelConfig {
     pub context_window: Option<u64>,
     pub max_output_tokens: Option<u32>,
     pub default_reasoning_effort: Option<String>,
+    pub catalog_request: Option<crate::config::CatalogRequestPolicy>,
 }
 
 impl ResolvedModelConfig {
     /// Apply connection settings and their ledger identity together. A child model override
     /// must never inherit the parent's catalog id or channel while using its own endpoint.
+    /// A catalog policy owns model/static defaults; reasoning_effort then represents only a
+    /// session override.
     pub fn apply_to(self, cfg: &mut crate::config::KernelConfig) {
         cfg.metadata.insert("catalog_model_id".into(), self.id);
         cfg.usage_labels = self.usage_labels;
@@ -1028,7 +1031,12 @@ impl ResolvedModelConfig {
         cfg.proxy_password = self.proxy_password;
         cfg.context_window = self.context_window;
         cfg.max_output_tokens = self.max_output_tokens;
-        cfg.reasoning_effort = self.default_reasoning_effort;
+        cfg.catalog_request = self.catalog_request;
+        cfg.reasoning_effort = if cfg.catalog_request.is_none() {
+            self.default_reasoning_effort
+        } else {
+            None
+        };
     }
 }
 

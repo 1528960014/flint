@@ -86,6 +86,7 @@ export function selectDraftWorkspace(context: FlowChatContext, sessionId: string
         worktreeIsolationRequested: undefined,
         modelName: undefined,
         reasoningPreset: undefined,
+        reasoningModelId: undefined,
         modelPoolId: undefined,
         modelPoolBinding: undefined,
         modelPoolSelectionPending: false,
@@ -153,6 +154,7 @@ export async function materializeSessionDraft(context: FlowChatContext, sessionI
         remoteConnectionId: remote ? target.connectionId : undefined,
         remoteSshHost: remote ? target.sshHost : undefined,
         config: { modelName: session.config.modelName, reasoningPreset: session.config.reasoningPreset,
+          reasoningModelId: session.config.reasoningModelId,
           enableTools: true, safeMode: true, autoCompact: session.config.autoCompact ?? true, enableContextCompression: session.config.enableContextCompression ?? true,
           remoteConnectionId: remote ? target.connectionId : undefined,
           remoteSshHost: remote ? target.sshHost : undefined },
@@ -206,7 +208,7 @@ export async function materializeSessionDraft(context: FlowChatContext, sessionI
       if (support?.apiVersion === 1 && (ready.draft.modelRouting === 'manual' || support.available === true)) {
         await agentAPI.updateSessionModel({ ...request, routingMode: ready.draft.modelRouting,
           modelName: ready.draft.modelRouting === 'smart' ? 'primary' : ready.config.modelName ?? 'primary',
-          reasoningPreset: ready.config.reasoningPreset ?? null });
+          ...(ready.draft.modelRouting === 'smart' ? { reasoningPreset: null } : {}) });
         scope.assertCurrent('apply draft model routing');
       }
     }

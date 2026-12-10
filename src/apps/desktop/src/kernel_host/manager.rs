@@ -270,19 +270,7 @@ impl DesktopKernelManager {
         let is_remote = workspace.is_remote();
 
         let mut cfg = KernelConfig::default();
-        cfg.model = resolved_model.model_name;
-        cfg.provider = resolved_model.provider;
-        cfg.api_base = resolved_model.api_base;
-        cfg.request_url = resolved_model.request_url;
-        cfg.api_key = resolved_model.api_key;
-        cfg.custom_headers = resolved_model.custom_headers;
-        cfg.skip_ssl_verify = resolved_model.skip_ssl_verify;
-        cfg.proxy_url = resolved_model.proxy_url;
-        cfg.proxy_username = resolved_model.proxy_username;
-        cfg.proxy_password = resolved_model.proxy_password;
-        cfg.context_window = resolved_model.context_window;
-        cfg.max_output_tokens = resolved_model.max_output_tokens;
-        cfg.reasoning_effort = resolved_model.default_reasoning_effort;
+        resolved_model.apply_to(&mut cfg);
         cfg.workdir = PathBuf::from(&req.workspace_path);
         if let Some(policy_str) = req.permission_policy.as_deref() {
             if let Some(parsed) = BashPermissionPolicy::parse(policy_str) {
@@ -521,21 +509,8 @@ impl DesktopKernelManager {
             .map(|e| Arc::clone(e.value()))
             .ok_or_else(|| format!("kernel session `{session_id}` is not open"))?;
         let mut guard = sess.lock().await;
-        {
-            let cfg = guard.config_mut();
-            cfg.api_base = resolved.api_base;
-            cfg.request_url = resolved.request_url;
-            cfg.api_key = resolved.api_key;
-            cfg.custom_headers = resolved.custom_headers;
-            cfg.skip_ssl_verify = resolved.skip_ssl_verify;
-            cfg.proxy_url = resolved.proxy_url;
-            cfg.proxy_username = resolved.proxy_username;
-            cfg.proxy_password = resolved.proxy_password;
-            cfg.context_window = resolved.context_window;
-            cfg.max_output_tokens = resolved.max_output_tokens;
-            cfg.reasoning_effort = resolved.default_reasoning_effort;
-        }
-        guard.switch_model(resolved.provider, resolved.model_name);
+        guard.switch_model(resolved.provider, resolved.model_name.clone());
+        resolved.apply_to(guard.config_mut());
         Ok(summarize(session_id, &guard))
     }
 
@@ -625,19 +600,7 @@ impl DesktopKernelManager {
             .ok_or_else(|| "no configured AI model available for /btw".to_string())?;
 
         let mut cfg = KernelConfig::default();
-        cfg.provider = resolved.provider;
-        cfg.model = resolved.model_name;
-        cfg.api_base = resolved.api_base;
-        cfg.request_url = resolved.request_url;
-        cfg.api_key = resolved.api_key;
-        cfg.custom_headers = resolved.custom_headers;
-        cfg.skip_ssl_verify = resolved.skip_ssl_verify;
-        cfg.proxy_url = resolved.proxy_url;
-        cfg.proxy_username = resolved.proxy_username;
-        cfg.proxy_password = resolved.proxy_password;
-        cfg.context_window = resolved.context_window;
-        cfg.max_output_tokens = resolved.max_output_tokens;
-        cfg.reasoning_effort = resolved.default_reasoning_effort;
+        resolved.apply_to(&mut cfg);
         cfg.workdir = parent_workdir.clone();
         cfg.compaction.enabled = false;
 

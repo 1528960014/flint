@@ -7,7 +7,7 @@ import { modelSelectionsConfigPath, effectiveModelSelections } from '@/infrastru
  */
 
 import { modelPoolAPI, supportsModelPools, type SessionModelTarget } from '@/infrastructure/api/service-api/ModelPoolAPI';
-import { agentAPI } from '@/infrastructure/api/service-api/AgentAPI';
+import { applySessionModelTarget, assertSessionModelTarget, sessionModelTargetKey } from './sessionModelTargetReceipt';
 import { configManager } from '@/infrastructure/config/services/ConfigManager';
 import type { AIModelConfig, AgentModelDefaultsConfig, DefaultModelsConfig } from '@/infrastructure/config/types';
 import { createLogger } from '@/shared/utils/logger';
@@ -55,28 +55,33 @@ export async function syncSessionModelSelection(
     throw new Error(`Session does not exist: ${sessionId}`);
   }
 
-  let authoritativeModel: string | undefined;
+  const captured = sessionModelTargetKey(session);
+  const assertCurrent = () => {
+    surfaceScope.assertCurrent('synchronize session model');
+    if (sessionModelTargetKey(context.flowChatStore.getState().sessions.get(sessionId)) !== captured) {
+      throw new Error('Session model target changed while preparing the message');
+    }
+  };
   let hostTarget: SessionModelTarget | undefined;
   if (supportsModelPools()) {
     const targetScope = { sessionId, workspaceId: sessionWorkspaceId(session),
       workspacePath: sessionProjectWorkspacePath(session), remoteConnectionId: session.remoteConnectionId,
       remoteSshHost: session.remoteSshHost, includeInternal: shouldIncludeInternalModelSession(session) };
-    const target = session.config.modelPoolSelectionPending && session.config.modelPoolId
-      ? await modelPoolAPI.select(targetScope, { kind: 'pool', pool_id: session.config.modelPoolId })
-      : await modelPoolAPI.target(targetScope);
-    surfaceScope.assertCurrent('synchronize model pool selection');
+    const pending = session.config.modelPoolSelectionPending && session.config.modelPoolId
+      ? { kind: 'pool' as const, pool_id: session.config.modelPoolId } : undefined;
+    const target = pending ? await modelPoolAPI.select(targetScope, pending) : await modelPoolAPI.target(targetScope);
+    assertCurrent();
+    assertSessionModelTarget(target, sessionId, pending, session.config.modelPoolBinding);
     hostTarget = target;
     if (target.selection.kind === 'pool') {
-      context.flowChatStore.updateSessionModelPool(sessionId, target.selection.pool_id, target.binding);
+      applySessionModelTarget(context.flowChatStore, session, target);
       return;
     }
-    if (session.config.modelPoolId) authoritativeModel = target.selection.model_ref;
-    if (session.config.modelPoolId || session.config.modelPoolSelectionPending) context.flowChatStore.updateSessionModelPool(sessionId, undefined);
   } else if (session.config.modelPoolId) {
     throw new Error('This host does not support model_pool_selection_v1');
   }
 
-  const sessionModelId = authoritativeModel ?? session.config.modelName?.trim();
+  const sessionModelId = hostTarget?.selection.kind === 'model' ? hostTarget.selection.model_ref : session.config.modelName?.trim();
   const configData = (await configManager.getConfigs([
     ...(!sessionModelId ? [modelSelectionsConfigPath()] : []),
     'ai.models',
@@ -90,36 +95,21 @@ export async function syncSessionModelSelection(
   const defaultSelection = !sessionModelId ? effectiveModelSelections(agentModelDefaults).mode : undefined;
   if (!sessionModelId && defaultSelection?.kind === 'pool') throw new Error('A model pool must be selected through the host session target');
   const requestedModelId = sessionModelId || (defaultSelection?.kind === 'model' ? defaultSelection.model_ref : undefined);
-  const desiredModelId = normalizeModelSelection(requestedModelId, allModels, defaultModels);
+  const desiredModelId = hostTarget?.selection.kind === 'model' ? hostTarget.selection.model_ref
+    : normalizeModelSelection(requestedModelId, allModels, defaultModels);
   const desiredMaxContextTokens = resolveModelMaxTokens(desiredModelId, allModels, defaultModels);
-  surfaceScope.assertCurrent('resolve session model context window');
+  assertCurrent();
   const shouldSyncContextWindow = session.maxContextTokens !== desiredMaxContextTokens;
 
-  if (session.config.modelName?.trim() !== desiredModelId) {
+  if (hostTarget) applySessionModelTarget(context.flowChatStore, session, hostTarget);
+  else if (session.config.modelName?.trim() !== desiredModelId) {
     context.flowChatStore.updateSessionModelName(sessionId, desiredModelId);
   }
   if (shouldSyncContextWindow) {
     context.flowChatStore.updateSessionMaxContextTokens(sessionId, desiredMaxContextTokens);
   }
-  // Compare the execution host's fresh model and reasoning together. Older
-  // hosts omit reasoningPreset, so they retain the compatibility write.
-  if (hostTarget?.sessionId === sessionId
-    && hostTarget.selection.kind === 'model'
-    && hostTarget.selection.model_ref === desiredModelId
-    && hostTarget.reasoningPreset !== undefined
-    && hostTarget.reasoningPreset === (session.config.reasoningPreset ?? null)) return;
-  await agentAPI.updateSessionModel({
-    sessionId,
-    modelName: desiredModelId,
-    reasoningPreset: session.config.reasoningPreset ?? null,
-    workspaceId: sessionWorkspaceId(session),
-    workspacePath: sessionProjectWorkspacePath(session),
-    remoteConnectionId: session.remoteConnectionId,
-    remoteSshHost: session.remoteSshHost,
-    includeInternal: shouldIncludeInternalModelSession(session),
-  });
-  surfaceScope.assertCurrent('synchronize session model');
-
+  // The explicit setter (or create_session for a draft) is the write. In
+  // particular an older host lacking a target read cannot authorize replay.
   log.info('Session model synchronized before send', {
     sessionId,
     agentType,

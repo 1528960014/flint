@@ -639,7 +639,9 @@ fn build_request_body(ctx: &SendContext<'_>) -> Value {
         &ctx.cfg.model,
         ctx.cfg.reasoning_effort.as_deref(),
         ctx.cfg.max_output_tokens,
-    ) {
+    )
+    .filter(|_| ctx.cfg.catalog_request.is_none())
+    {
         gen_cfg.insert("thinkingConfig".to_string(), tc);
     }
     if !gen_cfg.is_empty() {
@@ -659,6 +661,7 @@ async fn post_contents(
     url: &str,
 ) -> Result<reqwest::Response, ProviderError> {
     let mut body = build_request_body(ctx);
+    super::apply_catalog_request(ctx, &mut body)?;
     let wire_bytes = encode_and_trace(ctx, &mut body, "contents", &[])?;
     drop(body);
 

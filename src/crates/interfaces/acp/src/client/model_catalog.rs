@@ -27,45 +27,19 @@ struct OmpModel {
     context_window: Option<u64>,
 }
 
-const OMP_EFFORT_ORDER: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
-
-fn normalize_omp_model_efforts(
-    reasoning: Option<bool>,
-    thinking: Option<&[String]>,
-) -> Option<Vec<String>> {
+fn omp_model_efforts(reasoning: Option<bool>, thinking: Option<&[String]>) -> Option<Vec<String>> {
     if reasoning == Some(false) {
         return None;
     }
-    let raw = thinking?;
-    let mut seen = Vec::new();
-    for entry in raw {
-        let level = match entry.trim().to_ascii_lowercase().as_str() {
-            "min" | "minimal" => "minimal",
-            "low" => "low",
-            "med" | "medium" => "medium",
-            "high" => "high",
-            "xhigh" | "extra_high" | "very_high" => "xhigh",
-            "max" | "maximum" => "max",
-            _ => continue,
-        };
-        if !seen.contains(&level) {
-            seen.push(level);
+    // The discovery command is not a session. Do not invent off/auto or rewrite
+    // opaque values; only a live session can offer additional config options.
+    let mut ids = Vec::new();
+    for id in thinking? {
+        if !id.trim().is_empty() && !ids.contains(id) {
+            ids.push(id.clone());
         }
     }
-    if seen.is_empty() {
-        return None;
-    }
-    seen.sort_by_key(|level| {
-        OMP_EFFORT_ORDER
-            .iter()
-            .position(|candidate| candidate == level)
-            .unwrap_or(OMP_EFFORT_ORDER.len())
-    });
-    let mut efforts = Vec::with_capacity(seen.len() + 2);
-    efforts.push("off".to_string());
-    efforts.extend(seen.into_iter().map(ToOwned::to_owned));
-    efforts.push("auto".to_string());
-    Some(efforts)
+    (!ids.is_empty()).then_some(ids)
 }
 
 // Let OMP load its effective model catalog (models.yml, configured providers,
@@ -102,7 +76,7 @@ fn parse_omp_models(output: &[u8]) -> OpenBitFunResult<Vec<AcpSessionModelOption
     Ok(models
         .into_iter()
         .map(|model| AcpSessionModelOption {
-            supported_reasoning_efforts: normalize_omp_model_efforts(
+            supported_reasoning_efforts: omp_model_efforts(
                 model.reasoning,
                 model.thinking.as_deref(),
             ),
@@ -124,7 +98,7 @@ mod tests {
         let models = parse_omp_models(
             br#"{"models":[
             {"provider":"111","id":"shared","selector":"111/shared","name":"One Eleven","reasoning":true,"thinking":["low","medium","high","xhigh","max"]},
-            {"provider":"provider-a","id":"shared","selector":"provider-a/shared","name":"Provider A","reasoning":true,"thinking":["low","high","max"]},
+            {"provider":"provider-a","id":"shared","selector":"provider-a/shared","name":"Provider A","reasoning":true,"thinking":["off","low","high","max","auto"]},
             {"provider":"plain","id":"plain","selector":"plain/plain","name":"Plain","reasoning":false,"thinking":["low","high"]}
         ]}"#,
         )
@@ -135,13 +109,11 @@ mod tests {
             models[0].supported_reasoning_efforts.as_deref(),
             Some(
                 &[
-                    "off".to_string(),
                     "low".to_string(),
                     "medium".to_string(),
                     "high".to_string(),
                     "xhigh".to_string(),
                     "max".to_string(),
-                    "auto".to_string(),
                 ][..]
             )
         );

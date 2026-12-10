@@ -31,6 +31,7 @@ import { workspaceManager } from '@/infrastructure/services/business/workspaceMa
 import { notificationService } from '@/shared/notification-system';
 import SessionPanelSettingsSection from './SessionPanelSettingsSection';
 import FlowChatWidthSettingsSection from './FlowChatWidthSettingsSection';
+import EffortVisualsSettingsSection from './EffortVisualsSettingsSection';
 import SidebarSettingsSection from './SidebarSettingsSection';
 import CharacterPacksSettingsSection from './CharacterPacksSettingsSection';
 import DesktopCardsSettingsSection from './DesktopCardsSettingsSection';
@@ -153,6 +154,7 @@ function AppearanceSettingsPage() {
           <AppearancePackageConfigSection />
           <FontPreferencePanel />
           <FlowChatWidthSettingsSection />
+          <EffortVisualsSettingsSection />
           <ConfigDisclosureGroup
             title={t('sidebar.title')}
             summaryValue={sidebarSummary}

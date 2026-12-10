@@ -44,7 +44,7 @@ describe('host-owned model routing', () => {
   it('changes only the selected session strategy without remembering a new default', async () => {
     await render();
     await act(async () => { expect(await result!.select('smart')).toBe(true); });
-    expect(agentAPI.updateSessionModel).toHaveBeenCalledWith({ sessionId: 'session-a', workspacePath: '/remote/workspace', modelName: 'primary', reasoningPreset: 'high', routingMode: 'smart' });
+    expect(agentAPI.updateSessionModel).toHaveBeenCalledWith({ sessionId: 'session-a', workspacePath: '/remote/workspace', modelName: 'primary', reasoningPreset: null, routingMode: 'smart' });
     expect(configManager.setConfig).not.toHaveBeenCalled();
     expect(result!.mode).toBe('smart'); expect(changed).toHaveBeenCalledWith('primary');
   });

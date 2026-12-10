@@ -33,6 +33,7 @@ pub mod infra_ext;
 pub mod kernel;
 pub mod mcp_orchestration;
 mod memory2_maintenance;
+mod model_reasoning;
 pub mod relay_bridge;
 pub mod remote_spark_voice;
 pub mod search_bridge;
@@ -424,16 +425,16 @@ pub fn register_all_commands_with_roots(
         Arc::clone(&config_store),
     ));
     let flint_native_store = Arc::new(flint_native::FlintNativeStore::with_roots(roots.clone()));
-    let ai_tools_store = Arc::new(ai_tools::AiToolsStore::new(
-        base_dir.clone(),
-        Arc::clone(&config_store),
-    ));
     let kernel_manager = Arc::new(kernel::DaemonKernelManager::new(
         base_dir.clone(),
         Arc::clone(&config_store),
         Arc::clone(&workspace_store),
         Arc::clone(&session_store),
     ));
+    let ai_tools_store = Arc::new(
+        ai_tools::AiToolsStore::new(base_dir.clone(), Arc::clone(&config_store))
+            .with_kernel(Arc::clone(&kernel_manager)),
+    );
     flint_native_store.attach_workspace_store(Arc::clone(&workspace_store));
     acp_bridge.attach_token_usage_store(Arc::clone(&ai_tools_store));
     flint_native_store.attach_token_usage_store(Arc::clone(&ai_tools_store));

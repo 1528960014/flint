@@ -93,6 +93,44 @@ pub async fn get_local_models_dev_catalogs() -> Result<LocalModelsDevCatalogs, S
     service::remote_connect::load_local_models_dev_catalogs().await
 }
 
+/// Project against the last valid local snapshot; resolving a model never needs network IO.
+#[cfg(feature = "model-catalog")]
+pub async fn project_local_model_reasoning(
+    model: &service::config::types::AIModelConfig,
+) -> openbitfun_core_types::ReasoningCatalogProjection {
+    use infrastructure::ai::reasoning_catalog as catalog;
+    let local = catalog::load_models_dev_reasoning_catalog_without_refresh().await;
+    catalog::project_model_reasoning_catalog(model, local.catalog.as_deref())
+}
+
+#[cfg(feature = "model-catalog")]
+pub fn catalog_request_options(
+    model: &service::config::types::AIModelConfig,
+    projection: openbitfun_core_types::ReasoningCatalogProjection,
+) -> openbitfun_ai_adapters::providers::catalog_request::CatalogRequestOptions {
+    let endpoint = model
+        .request_url
+        .as_deref()
+        .filter(|url| !url.trim().is_empty())
+        .unwrap_or(&model.base_url);
+    openbitfun_ai_adapters::providers::catalog_request::CatalogRequestOptions {
+        provider: openbitfun_ai_adapters::models_dev::catalog_protocol(
+            &model.provider.trim().to_ascii_lowercase(),
+            endpoint,
+        )
+        .to_string(),
+        model: model.model_name.clone(),
+        url: endpoint.to_owned(),
+        projection,
+        off_strategy: model.reasoning_off_strategy.clone(),
+        custom_body: model
+            .custom_request_body
+            .as_deref()
+            .and_then(|body| serde_json::from_str(body).ok()),
+        trim: model.custom_request_body_mode.as_deref() == Some("trim"),
+    }
+}
+
 #[cfg(feature = "model-catalog")]
 pub async fn project_ai_model_reasoning_catalog(
     request: openbitfun_core_types::ReasoningCatalogProjectionRequest,

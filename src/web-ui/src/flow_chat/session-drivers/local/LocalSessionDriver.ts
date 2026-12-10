@@ -43,10 +43,7 @@ import type {
   TurnTracker,
   UsageReportUiParams,
 } from '../types';
-import {
-  getModelMaxTokens,
-  resolveReasoningPresetForSessionCreation,
-} from '../../utils/modelResolution';
+import { getModelMaxTokens } from '../../utils/modelResolution';
 import { syncSessionModelSelection } from '../../utils/modelSync';
 import { nextStorageTurnIndex } from '../../utils/flowChatTurnIdentity';
 import { markCurrentTurnItemsAsCancelled } from '../../utils/turnCancellation';
@@ -225,20 +222,12 @@ export const localSessionDriver: SessionDriver = {
 
 
     const explicitModelName = config.modelName?.trim() || undefined;
-    const requestedReasoningPreset = isAcp || config.modelPoolId ? undefined : config.reasoningPreset;
-    const readReasoningPreset = (): Promise<string | undefined> => (
-      isAcp || config.modelPoolId || requestedReasoningPreset != null
-        ? Promise.resolve(requestedReasoningPreset ?? undefined)
-        : resolveReasoningPresetForSessionCreation(explicitModelName)
-    );
+    // Only this draft's explicit selection (or its own assistant identity) may seed a turn.
+    const reasoningPreset = isAcp || config.modelPoolId ? undefined : config.reasoningPreset;
 
     if (seed.draftId && !config.executionTargetRequest) {
       if (!workspaceId) throw new Error('Draft workspace ID is unavailable');
-      // Both reads only depend on the model already resolved above.
-      const [reasoningPreset, maxContextTokens] = await Promise.all([
-        readReasoningPreset(),
-        isAcp ? DEFAULT_MAX_CONTEXT_TOKENS : getModelMaxTokens(explicitModelName, agentType),
-      ]);
+      const maxContextTokens = isAcp ? DEFAULT_MAX_CONTEXT_TOKENS : await getModelMaxTokens(explicitModelName, agentType);
       surfaceScope.assertCurrent('prepare conversation draft');
       context.flowChatStore.createSession(seed.draftId, {
         ...config, workspaceId, workspacePath, projectWorkspacePath, reasoningPreset,
@@ -248,9 +237,6 @@ export const localSessionDriver: SessionDriver = {
       });
       return seed.draftId;
     }
-
-    const reasoningPreset = await readReasoningPreset();
-    surfaceScope.assertCurrent('resolve session creation reasoning preset');
 
     const response = await agentAPI.createSession({
       sessionName,
@@ -265,6 +251,7 @@ export const localSessionDriver: SessionDriver = {
       config: {
         modelName: explicitModelName,
         reasoningPreset,
+        reasoningModelId: reasoningPreset ? config.reasoningModelId : undefined,
         enableTools: true,
         safeMode: true,
         autoCompact: config.autoCompact ?? true,

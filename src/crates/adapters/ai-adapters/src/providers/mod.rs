@@ -3,6 +3,7 @@
 //! Provides a unified interface for different AI providers
 
 pub mod anthropic;
+pub mod catalog_request;
 pub mod gemini;
 pub mod openai;
 pub(crate) mod opencode;

@@ -3405,6 +3405,8 @@ export class FlowChatStore {
         config: {
           ...session.config,
           modelName: normalizedModelName,
+          reasoningPreset: undefined,
+          reasoningModelId: undefined,
         },
         lastActiveAt: Date.now(),
       };
@@ -3479,6 +3481,9 @@ export class FlowChatStore {
             ...session.config,
             agentType: nextAgentType,
             modelName: nextModelName,
+            ...(engineChanged || nextModelName !== session.config.modelName
+              ? { reasoningPreset: undefined, reasoningModelId: undefined }
+              : {}),
             ...(isNextAcp
               ? { modelPoolId: undefined, modelPoolBinding: undefined }
               : {}),
@@ -3517,25 +3522,27 @@ export class FlowChatStore {
       sessions.set(sessionId, {
         ...session,
         config: { ...session.config, modelPoolId: poolId, modelPoolBinding: binding,
-          modelPoolSelectionPending: pending, ...(poolId ? { reasoningPreset: undefined } : {}) },
+          modelPoolSelectionPending: pending, ...(poolId ? { reasoningPreset: undefined, reasoningModelId: undefined } : {}) },
       });
       return { ...prev, sessions };
     });
   }
 
-  public updateSessionReasoningPreset(sessionId: string, presetId?: string | null): void {
+  public updateSessionReasoningPreset(sessionId: string, presetId?: string | null, modelId?: string): void {
     this.setState(prev => {
       const session = prev.sessions.get(sessionId);
       if (!session) return prev;
 
       const normalizedPreset = presetId?.trim() || undefined;
-      if (session.config.reasoningPreset === normalizedPreset) return prev;
+      const owner = normalizedPreset ? modelId : undefined;
+      if (session.config.reasoningPreset === normalizedPreset && session.config.reasoningModelId === owner) return prev;
 
       const updatedSession = {
         ...session,
         config: {
           ...session.config,
           reasoningPreset: normalizedPreset,
+          reasoningModelId: owner,
         },
         lastActiveAt: Date.now(),
       };

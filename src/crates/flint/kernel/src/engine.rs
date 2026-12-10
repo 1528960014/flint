@@ -1600,9 +1600,11 @@ impl KernelSession {
             let mut cfg = self.config.clone();
             if !matches!(
                 cfg.reasoning_effort.as_deref(),
-                Some("off" | "none" | "minimal")
+                Some("off" | "none" | "minimal" | "low")
             ) {
-                cfg.reasoning_effort = Some("low".into());
+                // A catalog may expose only toggles, budgets, or custom IDs. Use
+                // its own Auto/default rather than inventing a "low" preset.
+                cfg.reasoning_effort = cfg.catalog_request.is_none().then(|| "low".into());
             }
             cfg.reasoning_summary = None;
             // Provider-specific request_extra is merged *after* typed fields.

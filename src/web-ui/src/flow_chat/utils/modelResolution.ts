@@ -14,12 +14,10 @@ import type {
   AgentModelDefaultsConfig,
   DefaultModelsConfig,
 } from '@/infrastructure/config/types';
-import { aiApi } from '@/infrastructure/api/service-api/AIApi';
 import {
   filterSelectableTextChatModels,
   isSelectableTextChatModel,
 } from '@/infrastructure/config/services/modelCategory';
-import { getRecentReasoningPreset } from './reasoningPresets';
 
 const log = createLogger('ModelResolution');
 
@@ -201,53 +199,5 @@ export async function getModelMaxTokens(modelName?: string, agentType?: string):
   } catch (error) {
     log.warn('Failed to get model max tokens', { modelName, agentType, error });
     return 128128;
-  }
-}
-
-export async function resolveReasoningPresetForSessionCreation(
-  modelName?: string,
-): Promise<string | undefined> {
-  try {
-    const configManager = await import('@/infrastructure/config/services/ConfigManager').then(m => m.configManager);
-    const configData = await configManager.getConfigs([
-      'ai.models',
-      'ai.default_models',
-      ...(!modelName?.trim() ? [modelSelectionsConfigPath()] : []),
-    ]);
-    const models = (configData['ai.models'] as AIModelConfig[] | undefined) || [];
-    const defaultModels = (configData['ai.default_models'] as DefaultModelsConfig | undefined) || {};
-    const agentModelDefaults = configData[modelSelectionsConfigPath()] as AgentModelDefaultsConfig | undefined;
-    const defaultSelection = !modelName?.trim() ? effectiveModelSelections(agentModelDefaults).mode : undefined;
-    if (!modelName?.trim() && defaultSelection?.kind === 'pool') return undefined;
-    const selection = modelName?.trim() || (defaultSelection?.kind === 'model' ? defaultSelection.model_ref : 'primary');
-    const model = resolveModelForContextWindow(selection, models, defaultModels)
-      ?? resolveModelForContextWindow('primary', models, defaultModels);
-    const modelId = model?.id;
-    if (!model || !modelId) return undefined;
-
-    const preset = getRecentReasoningPreset(modelId);
-    // No recent preset means nothing to validate: stopping here keeps session
-    // creation free of any catalog read.
-    if (!preset) return undefined;
-
-    // Ask the host for this one model's projection instead of pulling the whole
-    // model catalog. The projection is a few hundred bytes, while the catalog
-    // carried the public models.dev projections of every provider and reasoning
-    // model — multi-MiB over a peer connection, and awaited before the session
-    // RPC was even issued.
-    const projection = await aiApi.projectReasoningCatalog({
-      provider: model.provider,
-      modelName: model.model_name || modelId,
-      baseUrl: model.base_url,
-      contextWindow: model.context_window,
-      maxTokens: model.max_tokens,
-      reasoning: model.reasoning ?? {},
-    });
-    if (projection.status !== 'known') return undefined;
-    const presetSupported = projection.presets?.some(item => item.id === preset) ?? false;
-    return presetSupported ? preset : undefined;
-  } catch (error) {
-    log.warn('Failed to resolve recent reasoning preset during session creation', { error });
-    return undefined;
   }
 }

@@ -13,7 +13,7 @@ import {
 } from '@/infrastructure/appearance/flint/prismPreferences';
 import { usePrismSuite } from './usePrismSuite';
 import { PrismContextVialGlyph, PrismDualWindowQuota } from './PrismContextVial';
-import { PrismEffortSlider } from './PrismEffortSlider';
+import { ReasoningEffortSlider } from '@/flow_chat/components/ReasoningEffortSlider';
 import { PrismPeriodicModelPicker } from './PrismPeriodicModelPicker';
 import { PrismMascotRig, resolveNextHabitatMode } from './PrismMascotRig';
 import { PrismHomeStudio } from './PrismHomeStudio';
@@ -165,8 +165,10 @@ describe('Prism Optical Suite gating & widgets', () => {
     expect(agyQuotaHtml).toContain('剩余 27%');
 
     const effortHtml = renderToStaticMarkup(
-      <PrismEffortSlider
-        ariaLabel="Reasoning"
+      <ReasoningEffortSlider
+        crystal
+        title="Reasoning"
+        valueLabel="Auto"
         value="auto"
         options={[
           { value: 'auto', label: 'Auto' },
@@ -271,7 +273,7 @@ describe('Prism Optical Suite gating & widgets', () => {
     expect(backendStudioHtml).toContain('相当于写下 1100.0 本书');
   });
 
-  it('renders PrismEffortSlider as a compact segmented pill with click & keyboard selection', async () => {
+  it('keeps crystal stop hooks and direct keyboard selection on the shared effort rail', async () => {
     setRootTheme('flint-prism-crystal', 'light');
     updatePrismPreferences({ effortCrystal: true });
     (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -282,8 +284,10 @@ describe('Prism Optical Suite gating & widgets', () => {
 
     await act(async () => {
       root.render(
-        <PrismEffortSlider
-          ariaLabel="推理强度"
+        <ReasoningEffortSlider
+          crystal
+          title="推理强度"
+          valueLabel="Low"
           value="preset:low"
           options={[
             { value: 'preset:low', label: 'Low' },
@@ -296,11 +300,11 @@ describe('Prism Optical Suite gating & widgets', () => {
       );
     });
 
-    const group = container.querySelector<HTMLElement>('[role="radiogroup"]')!;
+    const group = container.querySelector<HTMLElement>('[role="slider"]')!;
     expect(group).not.toBeNull();
     const stops = container.querySelectorAll<HTMLButtonElement>('[data-testid="prism-effort-stop"]');
     expect(stops).toHaveLength(4);
-    expect(stops[0].getAttribute('aria-checked')).toBe('true');
+    expect(stops[0].getAttribute('aria-pressed')).toBe('true');
 
     await act(async () => {
       stops[2].click();

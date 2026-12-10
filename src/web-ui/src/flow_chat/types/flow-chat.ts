@@ -693,6 +693,8 @@ export interface SessionConfig {
   modelPoolBinding?: import('@/infrastructure/api/service-api/ModelPoolAPI').ModelPoolBinding;
   /** Explicit reasoning preset for the next turn; omitted means model default. */
   reasoningPreset?: string;
+  /** Deployment selected with an explicit native draft override (not its symbolic slot). */
+  reasoningModelId?: string;
   /** Draft-only session permission override; omitted follows the global default. */
   permissionMode?: SessionPermissionMode;
   agentType?: string;

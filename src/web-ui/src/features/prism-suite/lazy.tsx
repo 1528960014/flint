@@ -4,7 +4,6 @@ import type { PrismMascotRigProps } from './PrismMascotRig';
 import type { PrismWorkbenchEnhancerProps } from './PrismWorkbenchEnhancer';
 import type { PrismHomeStudioProps } from './PrismHomeStudio';
 import type { PrismPeriodicModelPickerProps } from './PrismPeriodicModelPicker';
-import type { PrismEffortSliderProps } from './PrismEffortSlider';
 import type {
   PrismContextVialGlyphProps,
   PrismDualWindowQuotaProps,
@@ -30,10 +29,6 @@ const PrismHomeStudioLazy = lazy(() =>
 
 const PrismPeriodicModelPickerLazy = lazy(() =>
   import('./PrismPeriodicModelPicker').then(m => ({ default: m.PrismPeriodicModelPicker })),
-);
-
-const PrismEffortSliderLazy = lazy(() =>
-  import('./PrismEffortSlider').then(m => ({ default: m.PrismEffortSlider })),
 );
 
 const PrismContextVialGlyphLazy = lazy(() =>
@@ -91,12 +86,6 @@ export const LazyPrismHomeStudio: React.FC<PrismHomeStudioProps> = (props) => (
 export const LazyPrismPeriodicModelPicker: React.FC<PrismPeriodicModelPickerProps> = (props) => (
   <Suspense fallback={null}>
     <PrismPeriodicModelPickerLazy {...props} />
-  </Suspense>
-);
-
-export const LazyPrismEffortSlider: React.FC<PrismEffortSliderProps> = (props) => (
-  <Suspense fallback={null}>
-    <PrismEffortSliderLazy {...props} />
   </Suspense>
 );
 

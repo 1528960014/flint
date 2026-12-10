@@ -7,6 +7,11 @@
     "decrease": "Decrease conversation width",
     "increase": "Increase conversation width"
   },
+  "effortVisuals": {
+    "title": "Reasoning effort visuals",
+    "label": "Fluid effort capsule & live composer glow",
+    "description": "Show the fluid liquid capsule slider and reactive edge glow on the chat input while adjusting reasoning effort. Turn off for a minimal flat slider and plain composer."
+  },
   "title": "Appearance",
   "subtitle": "Adjust themes and font size",
   "sessionPanel": {

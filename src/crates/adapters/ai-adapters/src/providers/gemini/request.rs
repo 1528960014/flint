@@ -122,7 +122,7 @@ fn insert_generation_field(
     ensure_generation_config(request_body).insert(key.to_string(), value);
 }
 
-fn compile_reasoning_action(
+pub(crate) fn compile_reasoning_action(
     preset: &ReasoningPresetDescriptor,
     action: &ReasoningPresetAction,
     request_body: &mut serde_json::Value,

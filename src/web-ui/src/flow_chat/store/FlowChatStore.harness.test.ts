@@ -8,17 +8,14 @@ describe('FlowChatStore.syncAssistantHarness', () => {
 
     store.createSession(
       'draft-1',
-      { workspaceId, workspacePath: '/assistants/test', agentType: 'Claw', modelName: 'glm-5.3-flash-2' },
-      'Claw',
-      'New Session',
-      undefined,
-      { workspaceId, workspacePath: '/assistants/test', phase: 'editing' } as any,
+      { workspaceId, workspacePath: '/assistants/test', agentType: 'Standard', modelName: 'same-id', reasoningPreset: 'high' },
+      undefined, 'New Session', undefined, 'Standard', undefined, undefined, undefined, undefined,
+      { workspaceId, phase: 'editing', turnId: 'draft-turn' },
     );
     store.createSession(
       'hist-1',
       { workspaceId, workspacePath: '/assistants/test', agentType: 'Claw', modelName: 'legacy-model' },
-      'Claw',
-      'Old Session',
+      undefined, 'Old Session', undefined, 'Claw',
     );
     // Mark hist-1 as historical with persisted turns
     store['setState']((prev: any) => {
@@ -36,12 +33,22 @@ describe('FlowChatStore.syncAssistantHarness', () => {
     expect(draft?.config.agentType).toBe('acp:antigravity');
     expect(draft?.config.modelName).toBeUndefined();
 
+    expect(draft?.config.reasoningPreset).toBeUndefined();
     // 2. Select antigravity model
     store.syncAssistantHarness(workspaceId, 'antigravity', 'gemini-4-neon');
     draft = store.getState().sessions.get('draft-1');
     expect(draft?.config.modelName).toBe('gemini-4-neon');
 
-    // 3. Switch engine: antigravity -> builtin (clears old ACP model)
+    // An identical model ID on another engine is still a distinct target.
+    store.updateSessionReasoningPreset('draft-1', 'antigravity-only');
+    store.syncAssistantHarness(workspaceId, 'omp', 'gemini-4-neon');
+    draft = store.getState().sessions.get('draft-1');
+    expect(draft?.mode).toBe('acp:omp');
+    expect(draft?.config.reasoningPreset).toBeUndefined();
+    store.updateSessionReasoningPreset('draft-1', 'omp-only');
+    store.syncAssistantHarness(workspaceId, 'omp', 'another-omp-model');
+    expect(store.getState().sessions.get('draft-1')?.config.reasoningPreset).toBeUndefined();
+    // Return to native assistant execution (Claw).
     store.syncAssistantHarness(workspaceId, 'builtin', '');
     draft = store.getState().sessions.get('draft-1');
     expect(draft?.mode).toBe('Claw');

@@ -151,6 +151,8 @@ pub struct SetAcpSessionModelRequest {
     pub remote_connection_id: Option<String>,
     #[serde(default)]
     pub remote_ssh_host: Option<String>,
+    #[serde(default)]
+    pub expected_model_id: Option<String>,
     pub model_id: String,
 }
 
@@ -168,6 +170,9 @@ pub struct SetAcpSessionConfigOptionRequest {
     pub remote_connection_id: Option<String>,
     #[serde(default)]
     pub remote_ssh_host: Option<String>,
+    /// Reject a delayed reasoning write if the agent has since changed models.
+    #[serde(default)]
+    pub expected_model_id: Option<String>,
     pub config_id: String,
     pub value: AcpSessionConfigValue,
 }
@@ -190,6 +195,10 @@ impl AcpSessionConfigValue {
             Self::Boolean { value } => SessionConfigOptionValue::boolean(value),
         }
     }
+}
+
+pub(super) fn is_reasoning_config_id(id: &str) -> bool {
+    matches!(id.to_ascii_lowercase().replace(['-', '_'], "").as_str(), "thoughtlevel" | "reasoningeffort" | "thinking")
 }
 
 /// Per-session overrides applied when launching an ACP harness client
@@ -326,6 +335,7 @@ struct AcpRemoteSession {
     antigravity_skills: Option<Vec<String>>,
     is_omp: bool,
     is_antigravity: bool,
+    thought_ack_pending: bool,
     stop_requested: watch::Sender<()>,
 }
 
@@ -415,6 +425,7 @@ impl AcpRemoteSession {
             antigravity_skills: None,
             is_omp: false,
             is_antigravity: false,
+            thought_ack_pending: false,
         }
     }
 }
@@ -475,14 +486,15 @@ impl AcpRemoteSession {
         let models = self.models.as_ref().filter(|_| {
             !(self.is_antigravity || self.is_omp) || model_config_id(&self.config_options).is_none()
         });
-        session_options_from_state(models, &self.config_options, self.context_usage.as_ref())
-    }
-
-    fn publish_metadata(&self) -> AcpSessionOptions {
-        let mut options = self.model_options();
+        let mut options = session_options_from_state(models, &self.config_options, self.context_usage.as_ref());
         if self.is_omp {
             super::omp::normalize_options(&mut options);
         }
+        options
+    }
+
+    fn metadata_snapshot(&self) -> AcpSessionOptions {
+        let mut options = self.model_options();
         options.available_commands = Some(self.available_commands.clone());
         options.antigravity_capabilities = self.antigravity_capabilities;
         if self.antigravity_capabilities.is_some() {
@@ -491,12 +503,69 @@ impl AcpRemoteSession {
                 .antigravity_skills
                 .clone_from(&self.antigravity_skills);
         }
+        options.selection_unconfirmed = self.thought_ack_pending;
         options.agent_disconnected = self.active.is_none();
+        options
+    }
+
+    fn publish_metadata(&self) -> AcpSessionOptions {
+        let options = self.metadata_snapshot();
         self.metadata.send_replace(Some(options.clone()));
         options
     }
 
-    async fn apply_model(&mut self, model_id: &str) -> OpenBitFunResult<()> {
+    fn require_current_model(&self, expected: Option<&str>) -> OpenBitFunResult<()> {
+        if expected.is_some_and(|id| self.model_options().current_model_id.as_deref() != Some(id)) {
+            return Err(OpenBitFunError::validation("ACP model changed before applying session option"));
+        }
+        Ok(())
+    }
+
+    async fn apply_initial_thought(&mut self, preset: &str) -> OpenBitFunResult<()> {
+        let options = self.model_options();
+        let control = options.config_options.iter().find(|opt| {
+            is_thought_control(opt) && advertises_value(opt, preset)
+        }).ok_or_else(|| OpenBitFunError::validation(format!("ACP model does not advertise reasoning value '{preset}'")))?;
+        let id = &control.id;
+        let active = self.active.as_ref().ok_or_else(|| OpenBitFunError::service("ACP session was not initialized"))?;
+        let response = tokio::time::timeout(SESSION_RPC_TIMEOUT, active.connection().send_request(
+            SetSessionConfigOptionRequest::new(active.session_id().to_string(), id.clone(),
+                SessionConfigOptionValue::value_id(preset.to_owned()))).block_task())
+            .await.map_err(|_| OpenBitFunError::Timeout("ACP initial thought level timed out".into()))?
+            .map_err(protocol_error)?;
+        self.accept_config_response(response.config_options, Some((id, preset))).await
+    }
+
+    /// An unsuccessful setter is not a new source of truth for observers, the
+    /// next prompt, or launch preferences hydrated after a restart.
+    async fn accept_config_response(
+        &mut self,
+        config: Vec<SessionConfigOption>,
+        thought: Option<(&str, &str)>,
+    ) -> OpenBitFunResult<()> {
+        if let Some((id, preset)) = thought {
+            let ack = session_options_from_state(None, &config, None);
+            require_thought_ack(&ack, id, preset)?;
+            let before = self.model_options().current_model_id;
+            if ack.current_model_id.as_ref().is_some_and(|model| Some(model) != before.as_ref())
+                || (model_config_id(&self.config_options).is_some() && ack.current_model_id != before)
+            {
+                return Err(OpenBitFunError::validation("ACP model changed during reasoning update"));
+            }
+            self.config_options = config;
+            // A notification can arrive before the RPC reply is processed. Re-check the
+            // resulting raw state; OMP projects "default" for display, not confirmation.
+            drain_pending_session_metadata_updates(self, false).await?;
+            self.require_current_model(before.as_deref())?;
+            let raw = session_options_from_state(None, &self.config_options, None);
+            require_thought_ack(&raw, id, preset)?;
+        } else {
+            self.config_options = config;
+        }
+        Ok(())
+    }
+
+    fn check_advertised_model(&self, model_id: &str) -> OpenBitFunResult<()> {
         let strict_catalog = self.is_antigravity || self.is_omp;
         let options = strict_catalog.then(|| self.model_options());
         if options.as_ref().is_some_and(|options| {
@@ -511,6 +580,13 @@ impl AcpRemoteSession {
                 "{label} does not advertise model ID '{model_id}' for this session"
             )));
         }
+        Ok(())
+    }
+
+    async fn apply_model(&mut self, model_id: &str) -> OpenBitFunResult<()> {
+        self.check_advertised_model(model_id)?;
+        let strict_catalog = self.is_antigravity || self.is_omp;
+        let options = strict_catalog.then(|| self.model_options());
         let active = self
             .active
             .as_ref()
@@ -567,17 +643,17 @@ impl AcpRemoteSession {
                 ))
             })?
             .map_err(protocol_error)?;
-            self.config_options = response.config_options;
-            if self.is_antigravity || self.is_omp {
-                let confirmed = session_options_from_state(None, &self.config_options, None);
+            {
+                let confirmed = session_options_from_state(None, &response.config_options, None);
                 if confirmed.current_model_id.as_deref() != Some(model_id) {
-                    let label = if self.is_omp { "OMP" } else { "Antigravity" };
+                    let label = if self.is_omp { "OMP" } else if self.is_antigravity { "Antigravity" } else { "ACP agent" };
                     return Err(OpenBitFunError::service(format!(
                         "{label} did not confirm model '{model_id}' (reported: {:?})",
                         confirmed.current_model_id
                     )));
                 }
             }
+            self.config_options = response.config_options;
             return Ok(());
         }
         Err(legacy_error.unwrap_or_else(|| {
@@ -1048,7 +1124,7 @@ impl AcpClientService {
                 if existing.model_id.is_none() {
                     existing.model_id = defaults.model_id.clone();
                 }
-                if existing.reasoning_preset.is_none() {
+                if existing.reasoning_preset.is_none() && existing.model_id == defaults.model_id {
                     existing.reasoning_preset = defaults.reasoning_preset.clone();
                 }
                 if existing.fast_mode.is_none() {
@@ -1082,6 +1158,7 @@ impl AcpClientService {
             .and_modify(|existing| {
                 if let Some(model) = &model_id {
                     existing.model_id = Some(model.clone());
+                    existing.reasoning_preset.clone_from(&reasoning_preset);
                 }
                 if let Some(preset) = &reasoning_preset {
                     existing.reasoning_preset = Some(preset.clone());
@@ -1427,6 +1504,7 @@ impl AcpClientService {
                 overrides
                     .as_ref()
                     .and_then(|value| value.model_id.as_deref()),
+                overrides.as_ref().and_then(|value| value.reasoning_preset.as_deref()),
                 binding,
             )
             .await;
@@ -2621,6 +2699,19 @@ impl AcpClientService {
         })
     }
 
+    async fn check_option_owner(&self, storage: Option<&Path>, sid: &str, client_id: &str, require_record: bool) -> OpenBitFunResult<()> {
+        let Some(path) = storage else { return Ok(()); };
+        let Some(record) = self.session_persistence.manager.load_session_metadata(path, sid).await? else {
+            return if require_record { Err(OpenBitFunError::validation("ACP session not found in the selected workspace")) } else { Ok(()) };
+        };
+        let owner = openbitfun_core::service::session::acp_agent_type_from_custom_metadata(record.custom_metadata.as_ref())
+            .unwrap_or(record.agent_type);
+        if owner.strip_prefix("acp:") != Some(client_id) {
+            return Err(OpenBitFunError::validation("ACP session engine changed before applying session options"));
+        }
+        Ok(())
+    }
+
     /// Observing a view never spawns an agent or waits for its protocol lock.
     pub async fn observe_session_options(
         &self,
@@ -2629,6 +2720,7 @@ impl AcpClientService {
         cwd: Option<&str>,
         storage: Option<&Path>,
     ) -> OpenBitFunResult<AcpSessionOptions> {
+        self.check_option_owner(storage, session_id, client_id, false).await?;
         let connection_id = session_client_connection_id(client_id, session_id);
         let directory = cwd
             .map(PathBuf::from)
@@ -2689,6 +2781,7 @@ impl AcpClientService {
         openbitfun_session_id: String,
     ) -> OpenBitFunResult<AcpSessionOptions> {
         let started_at = Instant::now();
+        self.check_option_owner(session_storage_path.as_deref(), &openbitfun_session_id, client_id, false).await?;
         let _ = self
             .prepare_antigravity_account_switch_if_needed(
                 client_id,
@@ -2769,11 +2862,35 @@ impl AcpClientService {
         Ok(options.available_commands.unwrap_or_default())
     }
 
+    async fn begin_selection(&self, session: &mut AcpRemoteSession, path: Option<&Path>, id: &str) -> OpenBitFunResult<()> {
+        if let Some(path) = path {
+            self.session_persistence.begin_selection(path, id).await?;
+        }
+        session.thought_ack_pending = true;
+        Ok(())
+    }
+
+    async fn commit_selection(&self, session: &mut AcpRemoteSession, path: Option<&Path>, id: &str) -> OpenBitFunResult<AcpSessionOptions> {
+        if session.active.is_none() {
+            return Err(OpenBitFunError::service("ACP session disconnected during selection"));
+        }
+        let mut options = session.metadata_snapshot();
+        options.selection_unconfirmed = false;
+        if let Some(path) = path {
+            self.session_persistence.store_options(path, id, &options, true).await?;
+        }
+        self.update_session_launch_preferences(id, options.current_model_id.clone(), confirmed_thought(&options));
+        session.thought_ack_pending = false;
+        session.metadata.send_replace(Some(options.clone()));
+        Ok(options)
+    }
+
     pub async fn set_session_model(
         self: &Arc<Self>,
         request: SetAcpSessionModelRequest,
         session_storage_path: Option<PathBuf>,
     ) -> OpenBitFunResult<AcpSessionOptions> {
+        self.check_option_owner(session_storage_path.as_deref(), &request.session_id, &request.client_id, true).await?;
         let _ = self
             .prepare_antigravity_account_switch_if_needed(
                 &request.client_id,
@@ -2814,20 +2931,16 @@ impl AcpClientService {
             &mut session,
         )
         .await?;
+        drain_pending_session_metadata_updates(&mut session, false).await?;
+        session.require_current_model(request.expected_model_id.as_deref())?;
+        session.check_advertised_model(&request.model_id)?;
+        self.begin_selection(&mut session, session_storage_path.as_deref(), &request.session_id).await?;
         session.apply_model(&request.model_id).await?;
-        self.update_session_launch_preferences(
-            &request.session_id,
-            Some(request.model_id.clone()),
-            None,
-        );
-        let _ = drain_pending_session_metadata_updates(&mut session, false).await;
-        let options = session.publish_metadata();
-        if let Some(path) = session_storage_path.as_deref() {
-            self.session_persistence
-                .save_options(path, &request.session_id, &options)
-                .await?;
+        drain_pending_session_metadata_updates(&mut session, false).await?;
+        if session.model_options().current_model_id.as_deref() != Some(&request.model_id) {
+            return Err(OpenBitFunError::validation("ACP did not confirm selected model"));
         }
-        Ok(options)
+        self.commit_selection(&mut session, session_storage_path.as_deref(), &request.session_id).await
     }
 
     pub async fn set_session_config_option(
@@ -2835,6 +2948,7 @@ impl AcpClientService {
         request: SetAcpSessionConfigOptionRequest,
         session_storage_path: Option<PathBuf>,
     ) -> OpenBitFunResult<AcpSessionOptions> {
+        self.check_option_owner(session_storage_path.as_deref(), &request.session_id, &request.client_id, true).await?;
         let _ = self
             .prepare_antigravity_account_switch_if_needed(
                 &request.client_id,
@@ -2875,7 +2989,7 @@ impl AcpClientService {
             &mut session,
         )
         .await?;
-        session.publish_metadata();
+        drain_pending_session_metadata_updates(&mut session, false).await?;
         let active = session
             .active
             .as_ref()
@@ -2893,19 +3007,15 @@ impl AcpClientService {
                 request.config_id
             )));
         };
-        let mut value = request.value;
-        if session.is_omp && request.config_id == super::omp::THINKING {
-            if let AcpSessionConfigValue::Select { value } = &mut value {
-                super::omp::resolve_thinking_value(option, value)?;
-            }
-        }
-
+        let current = session.model_options();
+        session.require_current_model(request.expected_model_id.as_deref())?;
+        let value = request.value;
         let is_thought_option = option.category.as_ref().is_some_and(|category| {
             matches!(
                 category,
                 agent_client_protocol::schema::SessionConfigOptionCategory::ThoughtLevel
             )
-        }) || request.config_id.eq_ignore_ascii_case("thought_level")
+        }) || (option.category.is_none() && is_reasoning_config_id(&request.config_id))
             || (session.is_omp && request.config_id == super::omp::THINKING);
         let is_mode_option = option.category.as_ref().is_some_and(|category| {
             matches!(
@@ -2918,12 +3028,28 @@ impl AcpClientService {
             _ => None,
         };
 
+        if is_thought_option {
+            if let Some(preset) = requested_select_value.as_deref() {
+                if !current.config_options.iter().any(|opt| opt.id == request.config_id && advertises_value(opt, preset)) {
+                    return Err(OpenBitFunError::validation(format!("ACP model does not advertise reasoning value '{preset}'")));
+                }
+            }
+        }
+        let thought = requested_select_value.as_deref().filter(|_| is_thought_option)
+            .map(|preset| (request.config_id.as_str(), preset));
+        if thought.is_some() {
+            // A timeout or mismatched reply leaves the remote selection unknown.
+            // Only a confirmed selection may unblock a new prompt.
+            self.begin_selection(&mut session, session_storage_path.as_deref(), &request.session_id).await?;
+        } else if is_thought_option {
+            return Err(OpenBitFunError::validation("Expected an advertised reasoning value"));
+        }
         let response = tokio::time::timeout(
             SESSION_RPC_TIMEOUT,
             connection
                 .send_request(SetSessionConfigOptionRequest::new(
                     remote_session_id.clone(),
-                    request.config_id,
+                    request.config_id.clone(),
                     value.into_protocol_value(),
                 ))
                 .block_task(),
@@ -2936,12 +3062,7 @@ impl AcpClientService {
             ))
         })?
         .map_err(protocol_error)?;
-        session.config_options = response.config_options;
-        if is_thought_option {
-            if let Some(preset) = requested_select_value.clone() {
-                self.update_session_launch_preferences(&request.session_id, None, Some(preset));
-            }
-        }
+        session.accept_config_response(response.config_options, thought).await?;
         if antigravity::is_client(&resolved.client.id, Some(&resolved.client.config.command))
             && is_mode_option
         {
@@ -2951,6 +3072,9 @@ impl AcpClientService {
             };
             self.session_permission_modes
                 .insert(remote_session_id, mode);
+        }
+        if thought.is_some() {
+            return self.commit_selection(&mut session, session_storage_path.as_deref(), &request.session_id).await;
         }
         let options = session.publish_metadata();
         if let Some(path) = session_storage_path.as_deref() {
@@ -2992,6 +3116,9 @@ impl AcpClientService {
                 &mut session,
             )
             .await?;
+            if session.thought_ack_pending {
+                return Err(OpenBitFunError::service("ACP reasoning is unconfirmed; select a model or reasoning value before sending"));
+            }
             session.publish_metadata();
             Ok::<_, OpenBitFunError>((session, stop))
         };
@@ -3751,19 +3878,15 @@ impl AcpClientService {
         };
         let (profile_dir, model_id, reasoning_preset, _saved_account_id) =
             super::session_persistence::read_launch_overrides(custom);
-        let fallback_model_id = model_id.or_else(|| {
-            openbitfun_core::service::session::acp_model_id_from_custom_metadata(Some(custom))
-        });
-        let fallback_reasoning_preset = reasoning_preset.or_else(|| {
-            super::session_persistence::read_thought_level_from_custom_metadata(custom)
-        });
         let overrides = AcpSessionLaunchOverrides {
             profile_dir,
-            model_id: fallback_model_id,
-            reasoning_preset: fallback_reasoning_preset,
+            model_id,
+            reasoning_preset,
             fast_mode: None,
         };
         if !overrides.is_empty() {
+            // The saved session selection wins over assistant/workspace launch defaults.
+            self.update_session_launch_preferences(openbitfun_session_id, overrides.model_id.clone(), overrides.reasoning_preset.clone());
             self.register_session_launch_overrides_default(openbitfun_session_id, overrides);
         }
         let _ = remote_connection_id;
@@ -3938,6 +4061,9 @@ impl AcpClientService {
             }
             None => None,
         };
+        session.thought_ack_pending |= record.as_ref().and_then(|m| m.custom_metadata.as_ref())
+            .and_then(|custom| custom.get(super::session_persistence::SELECTION_UNCONFIRMED))
+            .and_then(serde_json::Value::as_bool).unwrap_or(false);
         let (saved_id, saved_required) = record
             .as_ref()
             .and_then(|m| m.custom_metadata.as_ref())
@@ -4394,7 +4520,10 @@ impl AcpClientService {
             if let Some(model_id) = preferred_model {
                 match session.apply_model(&model_id).await {
                     Ok(()) => {
-                        let _ = drain_pending_session_metadata_updates(session, false).await;
+                        model_error = match drain_pending_session_metadata_updates(session, false).await {
+                            Ok(_) => session.require_current_model(Some(&model_id)).err(),
+                            Err(error) => Some(error),
+                        };
                     }
                     Err(error) => {
                         warn!("Failed to apply default/override model '{model_id}' for ACP session '{openbitfun_session_id}': {error}");
@@ -4429,6 +4558,24 @@ impl AcpClientService {
                 }));
             }
         }
+        if strategy == AcpRemoteSessionStrategy::New {
+            let overrides = self.session_launch_overrides.get(openbitfun_session_id).map(|o| o.clone());
+            let error = match overrides {
+                Some(o) if o.model_id.is_some() && model_error.is_some() => model_error,
+                Some(o) if o.reasoning_preset.is_some() => session.apply_initial_thought(o.reasoning_preset.as_deref().unwrap()).await.err(),
+                _ => None,
+            };
+            // A failed explicit draft setting must not fall through into a paid
+            // prompt with the engine default, now or on the next setup attempt.
+            if let Some(error) = error {
+                session.active = None;
+                client.cancel_handles.remove(session_key);
+                self.openbitfun_to_remote_session_id.remove(openbitfun_session_id);
+                self.session_permission_modes.remove(&remote_session_id);
+                session.publish_metadata();
+                return Err(error);
+            }
+        }
         if let Some(session_storage_path) = session_storage_path {
             if let Err(error) = self
                 .session_persistence
@@ -4454,120 +4601,8 @@ impl AcpClientService {
             }
         }
         if strategy == AcpRemoteSessionStrategy::New {
-            let (preferred_reasoning, preferred_fast_mode) = self
-                .session_launch_overrides
-                .get(openbitfun_session_id)
-                .map(|entry| (entry.reasoning_preset.clone(), entry.fast_mode))
-                .unwrap_or((None, None));
-            if let Some(mut preset) = preferred_reasoning {
-                if session.is_omp {
-                    let thinking_opt = session
-                        .config_options
-                        .iter()
-                        .find(|opt| opt.id.to_string() == super::omp::THINKING)
-                        .cloned();
-                    if let (Some(opt), Some(active)) = (thinking_opt, session.active.as_ref()) {
-                        if super::omp::resolve_thinking_value(&opt, &mut preset).is_ok() {
-                            let connection = active.connection();
-                            let remote_sid = active.session_id().to_string();
-                            match tokio::time::timeout(
-                                SESSION_RPC_TIMEOUT,
-                                connection
-                                    .send_request(SetSessionConfigOptionRequest::new(
-                                        remote_sid,
-                                        super::omp::THINKING.to_string(),
-                                        SessionConfigOptionValue::value_id(preset.clone()),
-                                    ))
-                                    .block_task(),
-                            )
-                            .await
-                            .map_err(|_| {
-                                OpenBitFunError::Timeout(format!(
-                                    "ACP initial OMP thinking level timed out after {}s",
-                                    SESSION_RPC_TIMEOUT.as_secs()
-                                ))
-                            })
-                            .and_then(|res| res.map_err(protocol_error))
-                            {
-                                Ok(response) => {
-                                    session.config_options = response.config_options;
-                                }
-                                Err(error) => {
-                                    warn!("Failed to apply initial OMP thinking level '{preset}' for session '{openbitfun_session_id}': {error}");
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    let thought_target = session.config_options.iter().find_map(|opt| {
-                        let id = opt.id.to_string();
-                        let is_thought = id.eq_ignore_ascii_case("thought_level")
-                            || id.eq_ignore_ascii_case("reasoning_effort")
-                            || matches!(
-                                opt.category,
-                                Some(agent_client_protocol::schema::SessionConfigOptionCategory::ThoughtLevel)
-                            );
-                        if !is_thought {
-                            return None;
-                        }
-                        let resolved_value = match &opt.kind {
-                            agent_client_protocol::schema::SessionConfigKind::Select(select) => {
-                                let matched = match &select.options {
-                                    agent_client_protocol::schema::SessionConfigSelectOptions::Ungrouped(items) => {
-                                        items
-                                            .iter()
-                                            .find(|item| item.value.to_string().eq_ignore_ascii_case(&preset))
-                                            .map(|item| item.value.to_string())
-                                    }
-                                    agent_client_protocol::schema::SessionConfigSelectOptions::Grouped(groups) => {
-                                        groups
-                                            .iter()
-                                            .flat_map(|g| g.options.iter())
-                                            .find(|item| item.value.to_string().eq_ignore_ascii_case(&preset))
-                                            .map(|item| item.value.to_string())
-                                    }
-                                    _ => None,
-                                };
-                                matched.unwrap_or_else(|| preset.clone())
-                            }
-                            _ => preset.clone(),
-                        };
-                        Some((id, resolved_value))
-                    });
-                    if let (Some((config_id, value)), Some(active)) =
-                        (thought_target, session.active.as_ref())
-                    {
-                        let connection = active.connection();
-                        let remote_sid = active.session_id().to_string();
-                        match tokio::time::timeout(
-                            SESSION_RPC_TIMEOUT,
-                            connection
-                                .send_request(SetSessionConfigOptionRequest::new(
-                                    remote_sid,
-                                    config_id,
-                                    SessionConfigOptionValue::value_id(value.clone()),
-                                ))
-                                .block_task(),
-                        )
-                        .await
-                        .map_err(|_| {
-                            OpenBitFunError::Timeout(format!(
-                                "ACP initial thought level timed out after {}s",
-                                SESSION_RPC_TIMEOUT.as_secs()
-                            ))
-                        })
-                        .and_then(|res| res.map_err(protocol_error))
-                        {
-                            Ok(response) => {
-                                session.config_options = response.config_options;
-                            }
-                            Err(error) => {
-                                warn!("Failed to apply initial thought level '{value}' for session '{openbitfun_session_id}': {error}");
-                            }
-                        }
-                    }
-                }
-            }
+            let preferred_fast_mode = self.session_launch_overrides
+                .get(openbitfun_session_id).and_then(|entry| entry.fast_mode);
             if let Some(fast_enabled) = preferred_fast_mode {
                 let fast_target = session.config_options.iter().find_map(|opt| {
                     let id = opt.id.to_string();
@@ -5462,6 +5497,34 @@ fn openbitfun_session_id_from_connection_id<'a>(
     (!session_id.trim().is_empty()).then_some(session_id)
 }
 
+fn is_thought_control(opt: &super::session_options::AcpSessionConfigOption) -> bool {
+    opt.category.as_deref() == Some("thought_level")
+        || (opt.category.is_none() && is_reasoning_config_id(&opt.id))
+}
+
+fn advertises_value(opt: &super::session_options::AcpSessionConfigOption, value: &str) -> bool {
+    matches!(&opt.kind, super::session_options::AcpSessionConfigKind::Select { options, .. }
+        if options.iter().any(|o| o.value == value))
+}
+
+fn require_thought_ack(options: &AcpSessionOptions, id: &str, value: &str) -> OpenBitFunResult<()> {
+    if options.config_options.iter().any(|opt| opt.id == id && is_thought_control(opt) && advertises_value(opt, value)
+        && matches!(&opt.kind, super::session_options::AcpSessionConfigKind::Select { current_value, .. } if current_value == value)) {
+        Ok(())
+    } else {
+        Err(OpenBitFunError::service(format!("ACP did not confirm reasoning value '{value}' on '{id}'")))
+    }
+}
+
+pub(super) fn confirmed_thought(options: &AcpSessionOptions) -> Option<String> {
+    options.config_options.iter().filter(|opt| is_thought_control(opt)).find_map(|opt| {
+        if let super::session_options::AcpSessionConfigKind::Select { current_value, .. } = &opt.kind {
+            return advertises_value(opt, current_value).then(|| current_value.clone());
+        }
+        None
+    })
+}
+
 fn snapshot_live_session_model_and_thought(
     client: &AcpClientConnection,
 ) -> (Option<String>, Option<String>) {
@@ -5469,29 +5532,16 @@ fn snapshot_live_session_model_and_thought(
         let Some(options) = entry.value().metadata.borrow().clone() else {
             continue;
         };
+        if options.selection_unconfirmed {
+            continue;
+        }
         let model_id = options
             .current_model_id
             .as_deref()
             .map(str::trim)
             .filter(|v| !v.is_empty())
             .map(ToOwned::to_owned);
-        let thought_level = options.config_options.iter().find_map(|opt| {
-            let is_thought = opt.id.eq_ignore_ascii_case("thought_level")
-                || opt
-                    .category
-                    .as_deref()
-                    .is_some_and(|cat| cat.eq_ignore_ascii_case("thought_level"));
-            if !is_thought {
-                return None;
-            }
-            match &opt.kind {
-                super::session_options::AcpSessionConfigKind::Select { current_value, .. } => {
-                    let trimmed = current_value.trim();
-                    (!trimmed.is_empty()).then(|| trimmed.to_owned())
-                }
-                _ => None,
-            }
-        });
+        let thought_level = confirmed_thought(&options);
         if model_id.is_some() || thought_level.is_some() {
             return (model_id, thought_level);
         }
@@ -6929,7 +6979,9 @@ mod tests {
                     category: Some("thought_level".to_string()),
                     kind: AcpSessionConfigKind::Select {
                         current_value: "high".to_string(),
-                        options: Vec::new(),
+                        options: vec![super::super::session_options::AcpSessionConfigSelectOption {
+                            value: "high".into(), name: "High".into(), description: None,
+                        }],
                     },
                 }],
                 ..AcpSessionOptions::default()

@@ -1,27 +1,22 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { Icon, MenuItem, OverflowText, SegmentedControl } from '@openbitfun/ui';
+import { Icon, MenuItem, OverflowText } from '@openbitfun/ui';
 import { FlowChatCollapse } from '@openbitfun/ui/flow-chat';
 import { useI18n } from '@/infrastructure/i18n';
 import type { ReasoningPresetDescriptor } from '@/infrastructure/config/types';
-import { isAutomaticReasoningPreset, presetDisplayLabel, reasoningAutomaticValue, reasoningPresetChoices, reasoningSelectionLabel, resolveReasoningPresetChoice } from './reasoningPresetPresentation';
+import { reasoningSelectionLabel, reasoningSliderChoices, reasoningSliderValue, resolveReasoningPresetChoice } from './reasoningPresetPresentation';
 import { usePrismSuite } from '@/features/prism-suite/usePrismSuite';
-import { LazyPrismEffortSlider as PrismEffortSlider } from '@/features/prism-suite/lazy';
+import { ReasoningEffortSlider } from './ReasoningEffortSlider';
 import './ReasoningIntensityControl.scss';
 
 interface ReasoningIntensityControlProps {
   presets: ReasoningPresetDescriptor[];
   selectedPreset?: ReasoningPresetDescriptor;
   allowDefaultReset?: boolean;
+  requireConfirmation?: boolean;
   active?: boolean;
   disabled?: boolean;
   presentation?: 'compact' | 'settings-row';
   onSelect: (presetId: string | null) => boolean | Promise<boolean>;
-}
-
-interface ReasoningChoice {
-  value: string;
-  presetId: string | null;
-  label: string;
 }
 
 const reasoningTransitionMs = 180;
@@ -30,6 +25,7 @@ export const ReasoningIntensityControl: React.FC<ReasoningIntensityControlProps>
   presets,
   selectedPreset,
   allowDefaultReset = true,
+  requireConfirmation,
   active = true,
   disabled = false,
   presentation = 'compact',
@@ -42,28 +38,17 @@ export const ReasoningIntensityControl: React.FC<ReasoningIntensityControlProps>
   const [pending, setPending] = useState(false);
   const [focusRevision, setFocusRevision] = useState(0);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const choicesRef = useRef<HTMLDivElement>(null);
+  const sliderRef = useRef<HTMLDivElement>(null);
   const pendingRef = useRef(false);
   const mountedRef = useRef(true);
   const activeRef = useRef(active);
   const restoreFocusRef = useRef(false);
-  const retryFocusRef = useRef<string | undefined>(undefined);
   activeRef.current = active;
 
   const selectedChoice = resolveReasoningPresetChoice(selectedPreset, presets);
   const label = reasoningSelectionLabel(selectedChoice, t);
-  const selectedValue = selectedChoice && !isAutomaticReasoningPreset(selectedChoice) ? `preset:${selectedChoice.id}` : 'auto';
-  const advertisedPresets = reasoningPresetChoices(presets);
-  const manualPresets = advertisedPresets.filter(preset => !isAutomaticReasoningPreset(preset));
-  const presetChoices = manualPresets.map(preset => ({
-    value: `preset:${preset.id}`,
-    presetId: preset.id,
-    label: presetDisplayLabel(preset, t),
-  }));
-  const automaticValue = reasoningAutomaticValue(advertisedPresets, allowDefaultReset);
-  const automaticChoices: ReasoningChoice[] = automaticValue !== undefined
-    ? [{ value: 'auto', presetId: automaticValue, label: t('reasoningSelector.auto') }] : [];
-  const choices: ReasoningChoice[] = [...automaticChoices, ...presetChoices];
+  const selectedValue = reasoningSliderValue(selectedChoice);
+  const choices = reasoningSliderChoices(presets, allowDefaultReset, t);
   const locked = disabled || pending || !active;
 
   useEffect(() => {
@@ -80,12 +65,7 @@ export const ReasoningIntensityControl: React.FC<ReasoningIntensityControlProps>
   useLayoutEffect(() => {
     if (!active || locked) return;
     if (expanded) {
-      const buttons = Array.from(choicesRef.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? []);
-      const preferred = buttons.find(button => button.dataset.openbitfunValue === retryFocusRef.current)
-        ?? buttons.find(button => button.getAttribute('aria-pressed') === 'true')
-        ?? buttons[0];
-      preferred?.focus({ preventScroll: true });
-      retryFocusRef.current = undefined;
+      sliderRef.current?.focus({ preventScroll: true });
     } else if (restoreFocusRef.current) {
       restoreFocusRef.current = false;
       triggerRef.current?.focus({ preventScroll: true });
@@ -97,16 +77,15 @@ export const ReasoningIntensityControl: React.FC<ReasoningIntensityControlProps>
     setExpanded(false);
   };
 
-  const select = async (value: string, options?: { keepExpanded?: boolean }) => {
+  const select = async (value: string) => {
     const choice = choices.find(item => item.value === value);
     if (!expanded || locked || pendingRef.current || !choice) return;
-    const keepExpanded = options?.keepExpanded === true;
-    if (value === selectedValue && (choice.presetId ?? undefined) === selectedPreset?.id) {
+    const keepExpanded = effortCrystalActive;
+    if (!requireConfirmation && value === selectedValue && (choice.presetId ?? undefined) === selectedPreset?.id) {
       if (!keepExpanded) collapse();
       return;
     }
     pendingRef.current = true;
-    retryFocusRef.current = value;
     setPending(true);
     try {
       if (await onSelect(choice.presetId) && mountedRef.current && !keepExpanded) collapse();
@@ -125,19 +104,7 @@ export const ReasoningIntensityControl: React.FC<ReasoningIntensityControlProps>
       event.preventDefault();
       event.stopPropagation();
       collapse();
-      return;
     }
-    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
-    if (!buttons.length) return;
-    const current = buttons.indexOf(document.activeElement as HTMLButtonElement);
-    const rtl = getComputedStyle(event.currentTarget).direction === 'rtl';
-    const forward = event.key === 'ArrowRight' ? !rtl : rtl;
-    const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
-      : (current + (forward ? 1 : -1) + buttons.length) % buttons.length;
-    buttons[next]?.focus({ preventScroll: true });
   };
 
   if (choices.length === 0) {
@@ -195,7 +162,6 @@ export const ReasoningIntensityControl: React.FC<ReasoningIntensityControlProps>
         >
           <div
             id={choicesId}
-            ref={choicesRef}
             className="openbitfun-reasoning-control__choices"
             data-testid="chat-model-selector-reasoning-options"
             data-openbitfun-component="model-selector"
@@ -203,31 +169,18 @@ export const ReasoningIntensityControl: React.FC<ReasoningIntensityControlProps>
             aria-busy={pending || undefined}
             onKeyDown={handleChoiceKeyDown}
           >
-            {effortCrystalActive ? (
-              <PrismEffortSlider
-                options={choices}
-                value={selectedValue}
-                disabled={locked || !expanded}
-                ariaLabel={t('reasoningSelector.title')}
-                onSelect={value => { void select(value, { keepExpanded: true }); }}
-              />
-            ) : (
-              <SegmentedControl
-                className="openbitfun-reasoning-control__segments"
-                data-wrap={choices.length > 5 ? 'true' : undefined}
-                style={choices.length > 5 ? {
-                  gridTemplateColumns: `repeat(${Math.min(4, Math.ceil(choices.length / 2))}, minmax(0, 1fr))`,
-                } : undefined}
-                aria-label={t('reasoningSelector.title')}
-                interaction="buttons"
-                distribution="fill"
-                tone="neutral"
-                options={choices}
-                value={selectedValue}
-                disabled={locked || !expanded}
-                onValueChange={value => { void select(value); }}
-              />
-            )}
+            <ReasoningEffortSlider
+              options={choices}
+              value={selectedValue}
+              valueLabel={label}
+              title={t('reasoningSelector.title')}
+              disabled={locked || !expanded}
+              sourceLabel={allowDefaultReset && presets.every(p => p.source === 'adapter_fallback') ? t('reasoningSelector.inferred') : undefined}
+              crystal={effortCrystalActive}
+              confirmHint={!effortCrystalActive ? t('reasoningSelector.confirmHint') : undefined}
+              sliderRef={sliderRef}
+              onSelect={value => { void select(value); }}
+            />
           </div>
         </FlowChatCollapse>
       </div>

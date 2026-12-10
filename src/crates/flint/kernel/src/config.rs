@@ -88,6 +88,38 @@ impl ProviderKind {
         }
     }
 
+    /// Some OpenAI-compatible configurations put the full Responses endpoint in
+    /// request_url or api_base rather than changing the provider selector.
+    pub fn for_endpoint(self, url: &str) -> Self {
+        if self == Self::OpenAiChat
+            && url
+                .trim()
+                .split(['?', '#'])
+                .next()
+                .unwrap_or("")
+                .trim_end_matches('/')
+                .to_ascii_lowercase()
+                .ends_with("/responses")
+        {
+            Self::OpenAiResponses
+        } else {
+            self
+        }
+    }
+
+    /// Wire protocol of an explicitly configured catalog provider. These aliases
+    /// do not select a base URL, credentials, or a subscription identity.
+    pub fn from_catalog_provider(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "openai_responses" => Some(Self::OpenAiResponses),
+            "gemini_native" => Some(Self::GeminiNative),
+            "openai_chat" | "openrouter" | "nvidia" | "deepseek" | "kimi" | "moonshot" | "glm"
+            | "zhipu" | "zhipuai" | "minimax" | "qwen" | "dashscope" | "alibaba" | "aliyun"
+            | "siliconflow" | "silicon_flow" => Some(Self::OpenAiChat),
+            _ => Self::parse_flexible(raw),
+        }
+    }
+
     /// Parse Freehand or Flint provider names (e.g. `"response"`, `"responses"`,
     /// `"openai-responses"`, `"anthropic"`, `"openai"`, `"openai-chat"`, `"gemini"`).
     pub fn parse_flexible(raw: &str) -> Option<Self> {
@@ -304,6 +336,28 @@ pub struct ModelUsageLabels {
     pub provider_instance_id: Option<String>,
 }
 
+/// Host-owned last-mile projection for catalog models. Never serialize custom body data
+/// or persist the current session selection as a model default.
+#[derive(Clone)]
+pub struct CatalogRequestPolicy(std::sync::Arc<RequestTransform>);
+type RequestTransform = dyn Fn(&mut Value, Option<&str>) -> Result<(), String> + Send + Sync;
+
+impl CatalogRequestPolicy {
+    pub fn new(
+        f: impl Fn(&mut Value, Option<&str>) -> Result<(), String> + Send + Sync + 'static,
+    ) -> Self {
+        Self(std::sync::Arc::new(f))
+    }
+    pub fn apply(&self, body: &mut Value, selected: Option<&str>) -> Result<(), String> {
+        (self.0)(body, selected)
+    }
+}
+impl std::fmt::Debug for CatalogRequestPolicy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CatalogRequestPolicy")
+    }
+}
+
 /// Full runtime configuration loaded from `<session>/config.json` or injected by Flint Desktop.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -339,6 +393,8 @@ pub struct FreehandConfig {
     pub prompt_cache_key: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
+    #[serde(skip)]
+    pub catalog_request: Option<CatalogRequestPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_summary: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -433,6 +489,7 @@ impl Default for FreehandConfig {
             proxy_password: None,
             stream: true,
             prompt_cache_key: true,
+            catalog_request: None,
             reasoning_effort: Some("high".to_string()),
             reasoning_summary: Some("auto".to_string()),
             service_tier: None,

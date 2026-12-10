@@ -639,7 +639,9 @@ pub fn build_request_params(ctx: &SendContext<'_>) -> Value {
     }
     body.insert("stream".to_string(), json!(ctx.cfg.stream));
 
-    if let Some(effort) = adaptive_effort(model, ctx.cfg.reasoning_effort.as_deref()) {
+    if let Some(effort) = adaptive_effort(model, ctx.cfg.reasoning_effort.as_deref())
+        .filter(|_| ctx.cfg.catalog_request.is_none())
+    {
         let mut thinking = json!({"type": "adaptive"});
         if ctx.cfg.reasoning_summary.is_some() {
             thinking["display"] = json!("summarized");
@@ -755,6 +757,7 @@ async fn post_messages(
     url: &str,
 ) -> Result<(reqwest::Response, usize), ProviderError> {
     let mut params = build_request_params(ctx);
+    super::apply_catalog_request(ctx, &mut params)?;
     let msg_count = params
         .get("messages")
         .and_then(Value::as_array)

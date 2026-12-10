@@ -98,11 +98,22 @@ export interface AcpReasoningState {
   selectedPreset: string;
 }
 
+// ACP values are opaque: use a recognized suffix or label for paint, not for writes.
+function effortMeaning(value: string, label = ''): string {
+  for (const hint of [value, value.split(/[:/]/).pop(), label]) {
+    const key = hint?.trim().toLowerCase().replace(/[\s-]+/g, '_') ?? '';
+    if (Object.prototype.hasOwnProperty.call(EFFORT_LABELS, key)
+      || ['adaptive', 'on', 'min', 'med', 'extra_high', 'very_high', 'maximum', 'disabled', 'default'].includes(key)) return key;
+  }
+  return value;
+}
+
 export function resolveAcpReasoningState(
   options: AcpSessionConfigOption[],
 ): AcpReasoningState | null {
-  const option = options.find(candidate => candidate.category === 'thought_level');
-  if (!option || option.type !== 'select' || option.options.length === 0) return null;
+  const option = options.find(candidate => candidate.category === 'thought_level')
+    ?? options.find(candidate => !candidate.category && /^(?:thought[-_]?level|reasoning[-_]?effort|thinking)$/i.test(candidate.id));
+  if (!option || option.type !== 'select' || option.options.length < 2) return null;
   if (!option.options.some(candidate => candidate.value === option.currentValue)) return null;
 
   return {
@@ -115,7 +126,7 @@ export function resolveAcpReasoningState(
         id: candidate.value,
         label: candidate.name,
         order: index,
-        actions: [{ type: 'effort', value: candidate.value }],
+        actions: [{ type: 'effort', value: effortMeaning(candidate.value, candidate.name) }],
         source: 'adapter_fallback',
       })),
     },
@@ -269,7 +280,7 @@ export function groupAcpModelsByEffort(
       activeEffortKey = extracted.effortKey;
     }
 
-    const explicitProvider = normalizedProviderName(model.providerName)?.toLowerCase() ?? '';
+    const explicitProvider = getAcpModelProviderName(model)?.toLowerCase() ?? '';
     const key = `${explicitProvider}::${extracted.baseName.toLowerCase()}`;
     let group = groups.get(key);
     if (!group) {
@@ -346,53 +357,20 @@ export function resolveAcpModelSupportedEffortsReasoningState(
 ): AcpModelSupportedEffortsReasoningState | null {
   if (!efforts || efforts.length === 0) return null;
 
-  const seen = new Set<string>();
-  const normalized: string[] = [];
-  for (const raw of efforts) {
-    const key = raw.trim().toLowerCase();
-    const canonical = key === 'none' || key === 'disabled'
-      ? 'off'
-      : key === 'min'
-        ? 'minimal'
-        : key === 'med'
-          ? 'medium'
-          : key === 'extra_high' || key === 'very_high'
-            ? 'xhigh'
-            : key === 'maximum'
-              ? 'max'
-              : key;
-    if (!(canonical in EFFORT_ORDER) || seen.has(canonical)) continue;
-    seen.add(canonical);
-    normalized.push(canonical);
-  }
-  if (normalized.length < 2) return null;
-
-  normalized.sort((left, right) => (EFFORT_ORDER[left] ?? 99) - (EFFORT_ORDER[right] ?? 99));
-  const defaultPreset = normalized.includes('auto')
-    ? 'auto'
-    : normalized.includes('off')
-      ? 'off'
-      : normalized[0];
-  const normalizedSelected = selectedPreset?.trim().toLowerCase();
-  const effectiveSelected = normalizedSelected && normalized.includes(normalizedSelected)
-    ? normalizedSelected
-    : defaultPreset;
-
+  const ids = [...new Set(efforts.filter(raw => raw.trim()))];
+  if (ids.length < 2) return null;
+  // Preserve arbitrary authored IDs (including case), not just known level names.
+  const defaultPreset = ids.find(id => effortMeaning(id) === 'auto') ?? ids[0];
   return {
-    selectedPreset: effectiveSelected,
-    supportedEfforts: normalized,
+    selectedPreset: selectedPreset && ids.includes(selectedPreset) ? selectedPreset : defaultPreset,
+    supportedEfforts: ids,
     projection: {
       status: 'known',
       default_preset: defaultPreset,
-      presets: normalized.map((level, index) => ({
-        id: level,
-        label: EFFORT_LABELS[level] ?? level,
-        order: index,
+      presets: ids.map((id, order) => ({
+        id, order, label: EFFORT_LABELS[effortMeaning(id)] ?? id,
         source: 'adapter_fallback',
-        ...(level !== 'auto' ? { effective_effort: level === 'off' ? 'none' : level } : {}),
-        actions: level === 'off'
-          ? [{ type: 'toggle', enabled: false }]
-          : [{ type: 'effort', value: level }],
+        actions: [{ type: 'effort', value: effortMeaning(id) }],
       })),
     },
   };

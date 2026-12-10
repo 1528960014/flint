@@ -2122,6 +2122,8 @@ struct DaemonSetAcpSessionModelRequest {
     remote_connection_id: Option<String>,
     #[serde(default, alias = "remote_ssh_host")]
     remote_ssh_host: Option<String>,
+    #[serde(default, alias = "expected_model_id")]
+    expected_model_id: Option<String>,
     #[serde(alias = "model_id")]
     model_id: String,
 }
@@ -2141,6 +2143,8 @@ struct DaemonSetAcpSessionConfigOptionRequest {
     remote_connection_id: Option<String>,
     #[serde(default, alias = "remote_ssh_host")]
     remote_ssh_host: Option<String>,
+    #[serde(default, alias = "expected_model_id")]
+    expected_model_id: Option<String>,
     #[serde(alias = "config_id")]
     config_id: String,
     value: AcpSessionConfigValue,
@@ -3974,6 +3978,7 @@ fn register_acp_session_and_turn_commands(
                     remote_connection_id: req.remote_connection_id,
                     remote_ssh_host: req.remote_ssh_host,
                     model_id: req.model_id,
+                    expected_model_id: req.expected_model_id,
                 };
                 let session_storage_path = scope.map(|scope| {
                     acp_req.workspace_path = Some(scope.workspace_path);
@@ -4032,6 +4037,7 @@ fn register_acp_session_and_turn_commands(
                     workspace_path: req.workspace_path,
                     remote_connection_id: req.remote_connection_id,
                     remote_ssh_host: req.remote_ssh_host,
+                    expected_model_id: req.expected_model_id,
                     config_id: req.config_id,
                     value: req.value,
                 };

@@ -2356,73 +2356,44 @@ pub(super) async fn persist_new_session_record(
 pub(super) async fn persist_reused_native_selection(
     sessions: &crate::sessions::SessionStore,
     events: &DaemonEventBus,
-    dir: PathBuf,
     workspace_id: Option<&str>,
     workspace_path: Option<&str>,
     sid: &str,
     applied: &crate::kernel::NativeExecutionSelection,
 ) -> Result<(), String> {
     let selection = applied.clone();
-    let custom = tokio::task::spawn_blocking(move || -> Result<Value, String> {
-        let path = dir.join("metadata.json");
-        // Re-read at write time. Never serialize the old sidebar/list snapshot over
-        // turn counters, relationships or fields introduced by a newer version.
-        let mut doc: Value = serde_json::from_slice(&fs::read(&path).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
-        let obj = doc
-            .as_object_mut()
-            .ok_or("Invalid session metadata object")?;
-        obj.remove("agent_type");
-        obj.insert("agentType".into(), json!(selection.preset));
-        let legacy_custom = obj.remove("custom_metadata").unwrap_or(Value::Null);
-        let custom = obj.entry("customMetadata").or_insert(legacy_custom);
-        if custom.is_null() {
-            *custom = json!({});
-        }
-        let map = custom
-            .as_object_mut()
-            .ok_or("Invalid custom session metadata")?;
-        for (key, alias, value) in [
-            ("reasoningPreset", "reasoning_preset", selection.reasoning),
-            ("serviceTier", "service_tier", selection.tier),
-        ] {
-            map.remove(alias);
-            if let Some(value) = value {
-                map.insert(key.into(), json!(value));
-            } else {
-                map.remove(key);
+    let scope = crate::sessions::SessionScope {
+        workspace_id: workspace_id.map(str::to_owned),
+        workspace_path: workspace_path.map(str::to_owned),
+        ..Default::default()
+    };
+    let custom = sessions
+        .update_native_selection(scope, sid, move |metadata| {
+            metadata.agent_type = selection.preset;
+            metadata.model_name = selection.model.unwrap_or_default();
+            let custom = metadata.custom_metadata.get_or_insert_with(|| json!({}));
+            let fields = custom
+                .as_object_mut()
+                .ok_or("Invalid custom session metadata")?;
+            // The applied model is concrete; do not keep a former slot binding.
+            fields.remove("reasoningModelId");
+            for (key, alias, value) in [
+                ("reasoningPreset", "reasoning_preset", selection.reasoning),
+                ("serviceTier", "service_tier", selection.tier),
+            ] {
+                fields.remove(alias);
+                if let Some(value) = value {
+                    fields.insert(key.into(), json!(value));
+                } else {
+                    fields.remove(key);
+                }
             }
-        }
-        let custom = custom.clone();
-        obj.remove("model_name");
-        obj.insert(
-            "modelName".into(),
-            json!(selection.model.unwrap_or_default()),
-        );
-        atomic_write_json(&path, &doc)?;
-        Ok(custom)
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-    // Refresh the authoritative catalog/index through its existing serialized writer.
-    if !sessions
-        .persist_session_model_selection(
-            crate::sessions::SessionScope {
-                workspace_id: workspace_id.map(str::to_owned),
-                workspace_path: workspace_path.map(str::to_owned),
-                ..Default::default()
-            },
-            sid,
-            applied.model.as_deref().unwrap_or(""),
-            None,
-            None,
-        )
+            Ok(custom.clone())
+        })
         .await?
-    {
-        return Err(format!(
-            "Session disappeared while persisting execution configuration: {sid}"
-        ));
-    }
+        .ok_or_else(|| {
+            format!("Session disappeared while persisting execution configuration: {sid}")
+        })?;
     events.emit("agentic://session-history-changed", json!({
         "sessionId": sid, "agentType": applied.preset, "modelName": applied.model,
         "reasoningPreset": applied.reasoning, "serviceTier": applied.tier, "customMetadata": custom,
@@ -2441,7 +2412,9 @@ pub(super) fn resolve_native_selection(
         selection.preset = crate::kernel::map_agent_type_to_preset(&preset);
     }
     selection.model = mandate.model_id.clone().or(selection.model);
-    selection.reasoning = mandate.effective_reasoning_effort().or(selection.reasoning);
+    // The kernel checks a persisted effort against its original deployment.
+    // Do not turn a previous model's override into an explicit new mandate.
+    selection.reasoning = mandate.effective_reasoning_effort();
     selection.tier = mandate.effective_service_tier().or(selection.tier);
     selection
 }
@@ -3454,14 +3427,13 @@ fn spawn_daemon_delegation(
                         assistant_ws.as_ref().map(|ws| Path::new(&ws.root_path)),
                     )
                     .await?;
-                if let Some(dir) = legacy_dir {
+                if legacy_dir.is_some() {
                     if crate::kernel::NativeExecutionSelection::from_metadata(reused_meta.as_ref())
                         != applied
                     {
                         persist_reused_native_selection(
                             &rt.sessions,
                             &rt.events,
-                            dir,
                             ws_id,
                             owner,
                             &session_id,

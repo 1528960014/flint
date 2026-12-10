@@ -32,7 +32,7 @@ export function buildReasoningPresetsFromEfforts(
     id: level === 'none' ? 'off' : level,
     label: level === 'none' ? 'Off' : level,
     order: index,
-    source: 'adapter_fallback' as const,
+    source: 'model_config' as const,
     effective_effort: level,
     actions: level === 'none'
       ? [{ type: 'toggle' as const, enabled: false }]
@@ -45,44 +45,16 @@ export function resolveModelReasoningProjection(
   catalogProjection: ReasoningCatalogProjection | null | undefined,
   catalogSupportedEfforts?: readonly string[],
 ): ReasoningCatalogProjection | null {
-  const configuredEfforts = normalizeSupportedReasoningEfforts(
-    modelConfig?.supported_reasoning_efforts ?? catalogSupportedEfforts,
-  );
-  if (configuredEfforts !== undefined) {
-    if (configuredEfforts.length === 0) {
-      return { status: 'unsupported', presets: [] };
-    }
-    const existingPresets = catalogProjection?.status === 'known'
-      ? (catalogProjection.presets ?? [])
-      : [];
-    const presets = configuredEfforts.map((level, index) => {
-      const targetSemantic = level === 'none' ? 'off' : level;
-      const matched = existingPresets.find(preset => presetSemanticKey(preset) === targetSemantic);
-      if (matched) {
-        return { ...matched, order: index };
-      }
-      return {
-        id: level === 'none' ? 'off' : level,
-        label: level === 'none' ? 'Off' : level,
-        order: index,
-        source: 'adapter_fallback' as const,
-        effective_effort: level,
-        actions: level === 'none'
-          ? [{ type: 'toggle' as const, enabled: false }]
-          : [{ type: 'effort' as const, value: level }],
-      };
-    });
-    const defaultPreset = catalogProjection?.default_preset
-      && presets.some(preset => preset.id === catalogProjection.default_preset)
-      ? catalogProjection.default_preset
-      : undefined;
-    return {
-      status: 'known',
-      default_preset: defaultPreset,
-      presets,
-    };
-  }
-  return catalogProjection ?? null;
+  const efforts = modelConfig?.supported_reasoning_efforts ?? catalogSupportedEfforts;
+  if (efforts?.length === 0) return { status: 'unsupported', presets: [] };
+  // The executing host has already applied exclusions, authored overrides and
+  // protocol limits. Rebuilding this list can resurrect a disabled preset or
+  // replace a budget/patch ID with an effort the host will reject.
+  if (catalogProjection) return catalogProjection;
+  // Older hosts may publish only the probed list.
+  if (!efforts) return null;
+  const presets = buildReasoningPresetsFromEfforts(efforts);
+  return { status: presets.length ? 'known' : 'unsupported', presets };
 }
 
 function semanticKey(value: string): ReasoningPresetSemanticKey | undefined {
@@ -190,6 +162,52 @@ export function resolveReasoningPresetChoice(
   presets: ReasoningPresetDescriptor[],
 ): ReasoningPresetDescriptor | undefined {
   return preset && (reasoningPresetChoices(presets).find(candidate => equivalenceKey(candidate) === equivalenceKey(preset)) ?? preset);
+}
+
+const effortBands = ['auto', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+export interface EffortStop {
+  value: string;
+  meaning?: ReasoningPresetSemanticKey;
+}
+export interface EffortPaint {
+  position: number;
+  band: typeof effortBands[number];
+}
+
+/** Named levels keep their material even in sparse catalogs (e.g. High without
+ * Max). For opaque provider presets, use their ordered place on this rail. */
+export function reasoningEffortPaint(
+  options: readonly EffortStop[], stop: number,
+): EffortPaint {
+  const last = options.length - 1;
+  const bounded = Math.max(0, Math.min(stop, last));
+  const position = last > 0 ? bounded / last : 0;
+  const option = options[Math.round(bounded)];
+  const meaning = option?.meaning;
+  switch (meaning) {
+    case 'off': case 'on': case 'adaptive': case 'auto': return { position, band: 'auto' };
+    case 'minimal': case 'low': return { position, band: 'low' };
+    case 'medium': case 'high': case 'xhigh': case 'max': return { position, band: meaning };
+    default: return { position, band: effortBands[Math.round(position * (effortBands.length - 1))] };
+  }
+}
+
+/** Presentation keys are never sent to the provider. In particular, Auto may
+ * mean a null reset, an explicit enable/adaptive ID, or no choice at all. */
+export function reasoningSliderChoices(presets: ReasoningPresetDescriptor[], allowDefaultReset: boolean, t: Translate) {
+  const ordered = reasoningPresetChoices(presets);
+  if (!ordered.length) return [];
+  const automatic = reasoningAutomaticValue(ordered, allowDefaultReset);
+  return [
+    ...(automatic === undefined ? [] : [{ value: 'auto', meaning: 'auto' as const, presetId: automatic, label: t('reasoningSelector.auto') }]),
+    ...ordered.filter(preset => !isAutomaticReasoningPreset(preset)).map(preset => ({
+      value: `preset:${preset.id}`, meaning: presetSemanticKey(preset), presetId: preset.id, label: presetDisplayLabel(preset, t),
+    })),
+  ];
+}
+
+export function reasoningSliderValue(selected: ReasoningPresetDescriptor | undefined) {
+  return selected && !isAutomaticReasoningPreset(selected) ? `preset:${selected.id}` : 'auto';
 }
 
 export function reasoningSelectionLabel(

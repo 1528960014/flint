@@ -469,14 +469,14 @@ describe('composer context track layout', () => {
     expect(stylesheet).not.toMatch(/__trigger-value \{[\s\S]*?display: none;/);
   });
 
-  it('uses text for manual reasoning while retaining the compact automatic icon', () => {
+  it('uses a compact effort meter alongside the manual label', () => {
     const component = readLocalFile('ReasoningPresetSelector.tsx');
     const stylesheet = readLocalFile('ReasoningPresetSelector.scss');
     const toolbar = readLocalFile('composer/ChatInputToolbar.tsx');
 
     expect(component).toContain("triggerPresentation === 'label' || Boolean(selected)");
     expect(component).toContain('__trigger-label');
-    expect(component).toContain('<Icon name="reasoning-auto" size="xs" />');
+    expect(component).toContain('openbitfun-reasoning-preset-selector__meter');
     expect(component).toContain('aria-label={tooltip}');
     expect(stylesheet).toMatch(/&__trigger \{[\s\S]*?width: 18px;[\s\S]*?height: 18px;/);
     expect(stylesheet).toMatch(

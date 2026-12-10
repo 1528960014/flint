@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useI18n } from '@/infrastructure/i18n';
 import { Image as ImageIcon, Trash2, Upload } from 'lucide-react';
 import {
   PRISM_HABITAT_LABELS,
@@ -29,6 +30,7 @@ const PERIODIC_LABELS: Record<PrismPeriodicPickerMode, string> = {
 export const PrismWidgetsSettingsCard: React.FC<PrismWidgetsSettingsCardProps> = ({
   prismActive,
 }) => {
+  const { t } = useI18n('flow-chat');
   const prefs = usePrismPreferences();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [wallpaperMeta, setWallpaperMeta] = useState<{ name: string; kind: 'image' | 'video' } | null>(null);
@@ -86,8 +88,8 @@ export const PrismWidgetsSettingsCard: React.FC<PrismWidgetsSettingsCardProps> =
     },
     {
       key: 'effortCrystal',
-      title: '思考强度紧凑分段胶囊',
-      desc: '思考档位菜单切换为紧凑一体式滑动分段胶囊',
+      title: t('reasoningSelector.crystalTitle'),
+      desc: t('reasoningSelector.crystalDescription'),
       checked: prefs.effortCrystal,
     },
     {

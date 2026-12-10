@@ -871,8 +871,11 @@ async fn e2e_in_process_acp_server_round_trip_with_permission_gate() {
                     .await?;
                 let sid = new_sess.session_id.clone();
 
-                // Toggle thinking config option over ACP
-                let _ = cx
+                // A standalone endpoint has no catalog. It must neither advertise
+                // a guessed thinking ladder nor accept an unadvertised value.
+                assert!(!new_sess.config_options.as_deref().unwrap_or_default().iter()
+                    .any(|option| option.id.to_string() == "thinking"));
+                let rejected = cx
                     .send_request(SetSessionConfigOptionRequest::new(
                         sid.clone(),
                         "thinking",
@@ -881,7 +884,8 @@ async fn e2e_in_process_acp_server_round_trip_with_permission_gate() {
                         },
                     ))
                     .block_task()
-                    .await?;
+                    .await;
+                assert!(rejected.is_err());
 
                 // Run /status slash command
                 let status_res = cx

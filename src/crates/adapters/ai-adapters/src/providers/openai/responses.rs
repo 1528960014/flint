@@ -8,7 +8,7 @@ use crate::trace::ModelExchangeTraceConfig;
 use crate::types::{
     Message, ModelRequestContext, ReasoningPresetAction, ReasoningPresetDescriptor, ToolDefinition,
 };
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use log::debug;
 use sha2::{Digest, Sha256};
 
@@ -79,35 +79,12 @@ fn ensure_reasoning_summary_opt_in(request_body: &mut serde_json::Value) {
         .or_insert_with(|| serde_json::Value::String("auto".to_string()));
 }
 
-fn compile_reasoning_action(
+pub(crate) fn compile_reasoning_action(
     _preset: &ReasoningPresetDescriptor,
     action: &ReasoningPresetAction,
     body: &mut serde_json::Value,
 ) -> Result<bool> {
-    match action {
-        ReasoningPresetAction::Effort { value } => {
-            if value.trim().is_empty() {
-                return Err(anyhow!("Responses reasoning effort must not be empty"));
-            }
-            body["reasoning"] = serde_json::json!({ "effort": value, "summary": "auto" });
-            Ok(true)
-        }
-        ReasoningPresetAction::Toggle { enabled } => reasoning::compile_format_fallback(
-            ReasoningApiFormat::OpenAiResponses,
-            &ReasoningPresetAction::Toggle { enabled: *enabled },
-            body,
-            None,
-        ),
-        ReasoningPresetAction::BudgetTokens { value } => reasoning::compile_format_fallback(
-            ReasoningApiFormat::OpenAiResponses,
-            &ReasoningPresetAction::BudgetTokens { value: *value },
-            body,
-            None,
-        ),
-        ReasoningPresetAction::RequestPatch { .. } => {
-            unreachable!("patches are compiled by shared code")
-        }
-    }
+    reasoning::compile_format_fallback(ReasoningApiFormat::OpenAiResponses, action, body, None)
 }
 
 fn try_build_request_body_with_context(
@@ -141,8 +118,6 @@ fn try_build_request_body_with_context(
         request_body["prompt_cache_key"] = serde_json::Value::String(prompt_cache_route_key.into());
     }
 
-    let base_reasoning_fields =
-        shared::capture_reasoning_fields(&request_body, &["reasoning"], &[]);
     let protected_keys = &[
         "model",
         "input",
@@ -194,12 +169,7 @@ fn try_build_request_body_with_context(
         request_body["prompt_cache_key"] = serde_json::Value::String(prompt_cache_route_key.into());
     }
     if let Some(preset) = client.selected_reasoning_preset.as_ref() {
-        shared::reset_reasoning_fields(
-            &mut request_body,
-            base_reasoning_fields.as_ref(),
-            &["reasoning"],
-            &[],
-        );
+        shared::reset_reasoning_fields(&mut request_body, None, &[], &[("reasoning", "effort")]);
         shared::apply_reasoning_actions(
             preset,
             &mut request_body,
@@ -503,6 +473,19 @@ mod tests {
             request_body["reasoning"],
             json!({ "effort": "high", "summary": "auto" })
         );
+        for summary in [json!("concise"), json!(null)] {
+            let body = build_request_body(
+                &client,
+                None,
+                Vec::new(),
+                None,
+                Some(json!({"reasoning":{"effort":"low","summary":summary}})),
+            );
+            assert_eq!(
+                body["reasoning"],
+                json!({"effort":"high","summary":summary})
+            );
+        }
     }
 
     #[test]

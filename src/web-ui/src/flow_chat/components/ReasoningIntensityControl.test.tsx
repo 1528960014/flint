@@ -29,6 +29,7 @@ describe('ReasoningIntensityControl', () => {
     return panel?.closest('[aria-hidden="true"]') ? null : panel;
   };
   const control = () => container.querySelector<HTMLElement>('[data-testid="chat-model-selector-intensity-control"]')!;
+  const slider = () => choices()?.querySelector<HTMLElement>('[role="slider"]');
   const option = (value: string) => Array.from(choices()?.querySelectorAll<HTMLButtonElement>('button') ?? [])
     .find(button => button.dataset.openbitfunValue === value)!;
   const render = async (presets = allPresets, selected: string | undefined = 'medium', allowDefaultReset = true, disabled = false, active = true) => {
@@ -81,7 +82,8 @@ describe('ReasoningIntensityControl', () => {
     await expand();
     expect(Array.from(choices()!.querySelectorAll('button')).map(button => button.dataset.openbitfunValue))
       .toEqual(['auto', 'preset:medium', 'preset:xhigh']);
-    expect(document.activeElement).toBe(option('preset:medium'));
+    expect(document.activeElement).toBe(slider());
+    expect(slider()?.getAttribute('aria-valuetext')).toBe('reasoningSelector.levels.medium');
     expect(container.querySelector('[role="menuitemradio"]')).toBeNull();
   });
 
@@ -112,7 +114,8 @@ describe('ReasoningIntensityControl', () => {
     await expand();
     expect(choices()).toBe(panel);
     expect(high.disabled).toBe(false);
-    expect(document.activeElement).toBe(option('preset:medium'));
+    expect(document.activeElement).toBe(slider());
+    expect(slider()?.getAttribute('aria-valuetext')).toBe('reasoningSelector.levels.medium');
 
     await key('Escape');
     await act(async () => { await new Promise(resolve => window.setTimeout(resolve, 250)); });
@@ -146,14 +149,15 @@ describe('ReasoningIntensityControl', () => {
     expect(onSelect).not.toHaveBeenCalled();
   });
 
-  it('omits unsupported levels and focuses the last available choice with End', async () => {
+  it('omits unsupported levels and previews the last available stop with End', async () => {
     await render([preset('medium'), preset('high')]);
     await expand();
     expect(option('unavailable:xhigh')).toBeUndefined();
     expect(option('preset:xhigh')).toBeUndefined();
     expect(option('preset:off')).toBeUndefined();
     await key('End');
-    expect(document.activeElement).toBe(option('preset:high'));
+    expect(document.activeElement).toBe(slider());
+    expect(slider()?.getAttribute('aria-valuetext')).toBe('reasoningSelector.levels.high');
     expect(onSelect).not.toHaveBeenCalled();
     expect(choices()).not.toBeNull();
   });
@@ -184,20 +188,23 @@ describe('ReasoningIntensityControl', () => {
     expect(onSelect).toHaveBeenCalledTimes(1);
     await act(async () => finish(false));
     expect(choices()).not.toBeNull();
-    expect(document.activeElement).toBe(option('preset:high'));
-    await choose('preset:high');
+    expect(document.activeElement).toBe(slider());
+    expect(slider()?.getAttribute('aria-valuetext')).toBe('reasoningSelector.levels.medium');
+    await key('ArrowRight');
+    await key('Enter');
     expect(onSelect).toHaveBeenCalledTimes(2);
     expect(choices()).toBeNull();
   });
 
-  it('moves focus horizontally without saving and cancels locally with Escape', async () => {
+  it('previews stops horizontally without saving and cancels locally with Escape', async () => {
     await render([preset('medium'), preset('xhigh')]);
     await expand();
     await key('ArrowRight');
-    expect(document.activeElement).toBe(option('preset:xhigh'));
+    expect(document.activeElement).toBe(slider());
+    expect(slider()?.getAttribute('aria-valuetext')).toBe('reasoningSelector.levels.xhigh');
     await key('Home');
-    expect(document.activeElement).toBe(option('auto'));
-    expect(option('preset:medium').getAttribute('aria-pressed')).toBe('true');
+    expect(slider()?.getAttribute('aria-valuetext')).toBe('reasoningSelector.auto');
+    expect(option('auto').getAttribute('aria-pressed')).toBe('true');
     expect(onSelect).not.toHaveBeenCalled();
     await key('Escape');
     expect(choices()).toBeNull();

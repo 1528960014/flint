@@ -488,10 +488,13 @@ pub fn build_request_body(ctx: &SendContext<'_>) -> Value {
         json!(ctx.cfg.parallel_tool_calls),
     );
     body.insert("store".to_string(), json!(false));
-    body.insert("include".to_string(), json!(["reasoning.encrypted_content"]));
+    body.insert(
+        "include".to_string(),
+        json!(["reasoning.encrypted_content"]),
+    );
     body.insert("stream".to_string(), json!(ctx.cfg.stream));
 
-    if !matches!(effort, "off" | "none") {
+    if ctx.cfg.catalog_request.is_none() && !matches!(effort, "off" | "none") {
         let mut reasoning = Map::new();
         reasoning.insert("effort".to_string(), json!(effort));
         if let Some(summary) = ctx
@@ -518,7 +521,6 @@ pub fn build_request_body(ctx: &SendContext<'_>) -> Value {
             body.insert(k.clone(), v.clone());
         }
     }
-    super::openai_compat::strip_remembered(&mut body, ctx);
     Value::Object(body)
 }
 

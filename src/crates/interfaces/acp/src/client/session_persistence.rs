@@ -31,6 +31,7 @@ pub(super) const CUSTOM_METADATA_PROVIDER_KEY: &str = SESSION_PROVIDER_METADATA_
 pub(super) const CUSTOM_METADATA_PROVIDER_VALUE: &str = SESSION_PROVIDER_ACP;
 pub(super) const CUSTOM_METADATA_CLIENT_ID_KEY: &str = "acpClientId";
 pub(super) const CUSTOM_METADATA_REMOTE_SESSION_ID_KEY: &str = "acpRemoteSessionId";
+pub(super) const SELECTION_UNCONFIRMED: &str = "acpSelectionUnconfirmed";
 const RESTORE_REQUIRED_KEY: &str = "acpRestoreRequired";
 pub(super) const PENDING_TURN_KEY: &str = "acpPendingTurn";
 const REPAIR_ATTEMPT_KEY: &str = "acpHistoryRepairAttempt";
@@ -57,43 +58,23 @@ pub(super) fn read_launch_overrides(
     };
     (
         read_opt(CUSTOM_METADATA_PROFILE_DIR_KEY),
-        read_opt(CUSTOM_METADATA_DEFAULT_MODEL_ID_KEY),
-        read_opt(CUSTOM_METADATA_DEFAULT_REASONING_PRESET_KEY),
+        openbitfun_core::service::session::acp_model_id_from_custom_metadata(Some(custom)),
+        read_thought_level_from_custom_metadata(custom),
         read_opt(CUSTOM_METADATA_ANTIGRAVITY_ACCOUNT_ID_KEY),
     )
 }
 
 pub(super) fn read_thought_level_from_custom_metadata(custom: &Value) -> Option<String> {
-    custom
-        .get("acpSessionOptions")
-        .and_then(|opts| opts.get("configOptions"))
-        .and_then(Value::as_array)
-        .and_then(|options| {
-            options.iter().find_map(|opt| {
-                let id = opt.get("id").and_then(Value::as_str).unwrap_or_default();
-                let category = opt
-                    .get("category")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                if id == "thought_level" || category == "thought_level" {
-                    opt.get("currentValue")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|v| !v.is_empty())
-                        .map(ToOwned::to_owned)
-                } else {
-                    None
-                }
-            })
-        })
-        .or_else(|| {
-            custom
-                .get(CUSTOM_METADATA_DEFAULT_REASONING_PRESET_KEY)
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|v| !v.is_empty())
-                .map(ToOwned::to_owned)
-        })
+    if let Some(snapshot) = custom.get("acpSessionOptions").filter(|s| !s.is_null()) {
+        // Once an agent has published its own options, never resurrect a draft
+        // override for a different model or a value the agent didn't advertise.
+        let options = serde_json::from_value(snapshot.clone()).ok()?;
+        return super::manager::confirmed_thought(&options);
+    }
+    custom.get(CUSTOM_METADATA_DEFAULT_REASONING_PRESET_KEY)
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(ToOwned::to_owned)
 }
 
 pub(super) fn read_seed_history_context_pending(custom: &Value) -> bool {
@@ -814,6 +795,7 @@ impl AcpSessionPersistence {
         session_name: Option<String>,
         profile_dir: Option<&str>,
         model_id: Option<&str>,
+        reasoning_preset: Option<&str>,
         binding: AcpFlowSessionBinding,
     ) -> OpenBitFunResult<CreateAcpFlowSessionRecordResponse> {
         let session_id = reserved_session_id.map_or_else(
@@ -861,6 +843,9 @@ impl AcpSessionPersistence {
                 CUSTOM_METADATA_DEFAULT_MODEL_ID_KEY.to_string(),
                 json!(model),
             );
+        }
+        if let Some(preset) = reasoning_preset {
+            custom.insert(CUSTOM_METADATA_DEFAULT_REASONING_PRESET_KEY.into(), json!(preset));
         }
         metadata.custom_metadata = Some(Value::Object(custom));
 
@@ -1186,6 +1171,9 @@ impl AcpSessionPersistence {
                 options = serde_json::from_value(saved.clone())
                     .map_err(|error| OpenBitFunError::Deserialization(error.to_string()))?;
             }
+            options.selection_unconfirmed = record.custom_metadata.as_ref()
+                .and_then(|custom| custom.get(SELECTION_UNCONFIRMED))
+                .and_then(Value::as_bool).unwrap_or(false);
             if options.current_model_id.is_none()
                 && !record.model_name.is_empty()
                 && record.model_name != "primary"
@@ -1196,15 +1184,39 @@ impl AcpSessionPersistence {
         Ok(options)
     }
 
+    pub(super) async fn begin_selection(&self, path: &Path, session: &str) -> OpenBitFunResult<()> {
+        self.update_binding(path, session, true, |metadata| {
+            custom_fields(metadata).insert(SELECTION_UNCONFIRMED.into(), Value::Bool(true));
+            Ok(())
+        }).await
+    }
+
     pub(super) async fn save_options(
         &self,
         path: &Path,
         session: &str,
         options: &super::AcpSessionOptions,
     ) -> OpenBitFunResult<()> {
+        self.store_options(path, session, options, false).await
+    }
+
+    pub(super) async fn store_options(
+        &self,
+        path: &Path,
+        session: &str,
+        options: &super::AcpSessionOptions,
+        confirmed_write: bool,
+    ) -> OpenBitFunResult<()> {
         let snapshot = serde_json::to_value(options)
             .map_err(|err| OpenBitFunError::service(err.to_string()))?;
-        self.update_binding(path, session, false, |metadata| {
+        self.update_binding(path, session, confirmed_write, |metadata| {
+            let fields = custom_fields(metadata);
+            if confirmed_write {
+                fields.remove(SELECTION_UNCONFIRMED);
+            } else if fields.get(SELECTION_UNCONFIRMED) == Some(&Value::Bool(true)) {
+                // An observation is not the receipt for an outstanding selection.
+                return Ok(());
+            }
             if let Some(model_id) = &options.current_model_id {
                 metadata.model_name.clone_from(model_id);
             }
@@ -1585,15 +1597,20 @@ mod tests {
         let from_options = json!({
             "acpSessionOptions": {
                 "configOptions": [
-                    { "id": "thought_level", "category": "thought_level", "type": "select", "currentValue": "high", "options": [] }
+                    { "id": "effort-ID", "name":"Effort", "category": "thought_level", "type": "select", "currentValue": "ExactCase", "options": [{"value":"ExactCase","name":"High"}] }
                 ]
             },
             "acpDefaultReasoningPreset": "medium"
         });
         assert_eq!(
             read_thought_level_from_custom_metadata(&from_options).as_deref(),
-            Some("high")
+            Some("ExactCase")
         );
+        let mut unsupported = from_options.clone();
+        unsupported["acpSessionOptions"]["configOptions"][0]["currentValue"] = json!("exactcase");
+        assert_eq!(read_thought_level_from_custom_metadata(&unsupported), None);
+        unsupported["acpSessionOptions"]["configOptions"] = json!([]);
+        assert_eq!(read_thought_level_from_custom_metadata(&unsupported), None);
         let fallback = json!({
             "acpDefaultReasoningPreset": "low"
         });

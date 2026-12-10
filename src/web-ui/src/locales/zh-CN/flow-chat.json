@@ -3752,6 +3752,10 @@
     "xhighDesc": "最大推理深度（较慢）"
   },
   "reasoningSelector": {
+    "inferred": "智能识别",
+    "crystalTitle": "水晶滑块手柄",
+    "crystalDescription": "使用水晶手柄，并在应用档位后保持模型设置中的滑块展开。",
+    "confirmHint": "按 Enter 应用",
     "thinking": "思考",
     "automatic": "自动推理",
     "manual": "手动",

@@ -5,7 +5,7 @@ import { configManager } from '@/infrastructure/config/services/ConfigManager';
 import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
 
 /** A host response is the authority for both strategy and feature support. */
-export function useModelRouting({ identity, epoch, request, allowed, open, modelName, reasoningPreset, onModelChange, draft }: {
+export function useModelRouting({ identity, epoch, request, allowed, open, modelName, onModelChange, draft }: {
   draft?: { mode?: ModelRoutingMode; onChange: (mode: ModelRoutingMode) => void };
   identity: string; epoch: number; request: ModelRoutingStatusRequest;
   allowed: boolean; open: boolean; modelName: string; reasoningPreset?: string;
@@ -51,7 +51,7 @@ export function useModelRouting({ identity, epoch, request, allowed, open, model
       if (request.sessionId) {
         if (draft) draft.onChange(next);
         else await agentAPI.updateSessionModel({ ...request, sessionId: request.sessionId,
-            modelName: selected, reasoningPreset: reasoningPreset ?? null, routingMode: next });
+            modelName: selected, reasoningPreset: null, routingMode: next });
         if (!surface.isCurrent() || live.current !== identity) return false;
         onModelChange(selected);
       }

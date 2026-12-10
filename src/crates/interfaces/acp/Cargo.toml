@@ -20,6 +20,7 @@ client = [
     "dep:openbitfun-core",
     "dep:openbitfun-core-types",
     "openbitfun-core/flint-orchestration",
+    "openbitfun-core/model-catalog",
     "openbitfun-core/local-storage",
     "openbitfun-core/process-runtime",
     "openbitfun-core/remote-workspace",

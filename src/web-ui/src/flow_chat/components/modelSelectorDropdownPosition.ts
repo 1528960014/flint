@@ -40,6 +40,13 @@ export interface ModelSelectorDropdownLayout {
   expandSide: ModelSelectorDropdownExpandSide;
 }
 
+/** Keep a portalled menu aligned with its trigger, but never cover the editor. */
+export function getModelSelectorAnchor(trigger: HTMLElement): ModelSelectorDropdownAnchorRect {
+  const { left, right, top, bottom } = trigger.getBoundingClientRect();
+  const composer = trigger.closest('.openbitfun-chat-input__box')?.getBoundingClientRect();
+  return { left, right, top: composer?.top ?? top, bottom: composer?.bottom ?? bottom };
+}
+
 export function getModelSelectorDropdownLayout(
   anchorRect: ModelSelectorDropdownAnchorRect,
   dropdownSize: ModelSelectorDropdownSize,

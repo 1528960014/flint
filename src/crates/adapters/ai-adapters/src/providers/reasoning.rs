@@ -85,7 +85,10 @@ pub(crate) fn resolve_reasoning_rule(
 
     match format {
         ReasoningApiFormat::OpenAiChat => {
-            if matches!(provider.as_str(), "anthropic" | "gemini" | "google") {
+            if matches!(
+                provider.as_str(),
+                "anthropic" | "gemini" | "google" | "gemini-native" | "gemini_native"
+            ) {
                 ReasoningRule::Incompatible
             } else if matches!(provider.as_str(), "dashscope" | "alibaba" | "aliyun")
                 || is_dashscope_url(base_url)
@@ -211,21 +214,20 @@ impl ReasoningRule {
 
 pub(crate) fn api_format_for_provider(provider: &str, base_url: &str) -> ReasoningApiFormat {
     let provider = provider.trim().to_ascii_lowercase();
-    if matches!(provider.as_str(), "response" | "responses")
-        || (provider == "openai" && is_responses_endpoint(base_url))
-    {
-        ReasoningApiFormat::OpenAiResponses
-    } else if provider == "anthropic" {
-        ReasoningApiFormat::Anthropic
-    } else if matches!(provider.as_str(), "gemini" | "google") {
-        ReasoningApiFormat::Gemini
-    } else {
-        ReasoningApiFormat::OpenAiChat
+    match crate::models_dev::catalog_protocol(&provider, base_url) {
+        "responses" => ReasoningApiFormat::OpenAiResponses,
+        "anthropic" => ReasoningApiFormat::Anthropic,
+        "gemini" => ReasoningApiFormat::Gemini,
+        _ => ReasoningApiFormat::OpenAiChat,
     }
 }
 
 pub(crate) fn is_responses_endpoint(base_url: &str) -> bool {
     base_url
+        .trim()
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
         .trim_end_matches('/')
         .to_ascii_lowercase()
         .ends_with("/responses")
@@ -275,26 +277,38 @@ struct ClaudeModelVersion {
 fn parse_claude_model_version(model_name: &str, family: &str) -> Option<ClaudeModelVersion> {
     let prefix = format!("claude-{family}-");
     let rest = model_name.strip_prefix(&prefix)?;
-    let mut parts = rest.split('-');
+    let mut parts = rest.split(['-', '.']);
     let major = parts.next()?.parse().ok()?;
     let minor = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
     Some(ClaudeModelVersion { major, minor })
 }
 
+fn matches_https_host(url: &str, predicate: impl FnOnce(&str) -> bool) -> bool {
+    reqwest::Url::parse(url.trim()).ok().is_some_and(|u| {
+        u.scheme() == "https"
+            && u.port_or_known_default() == Some(443)
+            && u.host_str()
+                .is_some_and(|host| predicate(host.trim_end_matches('.')))
+    })
+}
+
 pub(crate) fn is_dashscope_url(url: &str) -> bool {
-    let url = url.to_ascii_lowercase();
-    url.contains("dashscope.aliyuncs.com")
-        || url.contains("dashscope-intl.aliyuncs.com")
-        || url.contains(".maas.aliyuncs.com")
+    matches_https_host(url, |host| {
+        matches!(
+            host,
+            "dashscope.aliyuncs.com" | "dashscope-intl.aliyuncs.com"
+        ) || host.ends_with(".maas.aliyuncs.com")
+    })
 }
 
 pub(crate) fn is_siliconflow_url(url: &str) -> bool {
-    let url = url.to_ascii_lowercase();
-    url.contains("api.siliconflow.cn") || url.contains("api.siliconflow.com")
+    matches_https_host(url, |host| {
+        matches!(host, "api.siliconflow.cn" | "api.siliconflow.com")
+    })
 }
 
 pub(crate) fn is_deepseek_url(url: &str) -> bool {
-    url.to_ascii_lowercase().contains("api.deepseek.com")
+    matches_https_host(url, |host| host == "api.deepseek.com")
 }
 
 pub(crate) fn is_zhipuai_url(url: &str) -> bool {
@@ -537,6 +551,18 @@ pub(crate) fn is_codex_chatgpt_path(path: &str) -> bool {
     )
 }
 
+fn set_responses_effort(body: &mut Value, effort: &str) {
+    let reasoning = &mut body["reasoning"];
+    if !reasoning.is_object() {
+        *reasoning = serde_json::json!({});
+    }
+    let object = reasoning.as_object_mut().expect("reasoning object");
+    object.insert("effort".into(), Value::String(effort.to_owned()));
+    object
+        .entry("summary")
+        .or_insert_with(|| Value::String("auto".into()));
+}
+
 pub(crate) fn compile_format_fallback(
     format: ReasoningApiFormat,
     action: &ReasoningPresetAction,
@@ -570,17 +596,11 @@ pub(crate) fn compile_format_fallback(
             if value.trim().is_empty() {
                 return Err(anyhow!("Responses reasoning effort must not be empty"));
             }
-            request_body["reasoning"] = serde_json::json!({
-                "effort": value,
-                "summary": "auto"
-            });
+            set_responses_effort(request_body, value);
             Ok(true)
         }
         (ReasoningApiFormat::OpenAiResponses, ReasoningPresetAction::Toggle { enabled }) => {
-            request_body["reasoning"] = serde_json::json!({
-                "effort": if *enabled { "medium" } else { "none" },
-                "summary": "auto"
-            });
+            set_responses_effort(request_body, if *enabled { "medium" } else { "none" });
             Ok(true)
         }
         (ReasoningApiFormat::OpenAiResponses, ReasoningPresetAction::BudgetTokens { .. }) => {
@@ -633,7 +653,8 @@ pub(crate) fn compile_format_fallback(
                 "thinkingConfig",
                 serde_json::json!({
                     "includeThoughts": true,
-                    "thinkingLevel": value.to_ascii_uppercase(),
+                    "thinkingLevel": normalize_gemini_reasoning_effort("", value)
+                        .ok_or_else(|| anyhow!("Unsupported Gemini thinking level: {value}"))?,
                 }),
             );
             Ok(true)
@@ -731,7 +752,7 @@ mod tests {
         .unwrap());
         assert_eq!(
             gemini["generationConfig"]["thinkingConfig"]["thinkingLevel"],
-            "XHIGH"
+            "HIGH" // Google's thinkingLevel enum has no XHIGH.
         );
     }
 

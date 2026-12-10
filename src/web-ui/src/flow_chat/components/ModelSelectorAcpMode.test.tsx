@@ -888,7 +888,7 @@ describe('ModelSelector ACP mode picker', () => {
       remoteConnectionId: 'ssh-connection', remoteSshHost: 'a100',
     });
     await renderWithOptions([MODE_OPTION, reasoningOption], modelOptions);
-    expect(container.querySelector('[data-testid="chat-reasoning-preset-selector-btn"]')).toBeNull();
+    expect(container.querySelector('[data-testid="chat-reasoning-preset-selector-btn"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="chat-model-selector-trigger-reasoning"]')?.textContent)
       .toContain('reasoningSelector.levels.medium');
     await click('chat-model-selector-btn');
@@ -935,10 +935,10 @@ describe('ModelSelector ACP mode picker', () => {
       row.focus();
       row.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
     });
-    expect(document.activeElement?.getAttribute('data-openbitfun-value')).toBe('preset:medium');
+    expect(document.activeElement?.getAttribute('aria-valuetext')).toBe('reasoningSelector.levels.medium');
     if (frameTarget === 'choices') {
       await act(async () => { vi.advanceTimersToNextFrame(); });
-      expect(document.activeElement?.getAttribute('data-openbitfun-value')).toBe('preset:medium');
+      expect(document.activeElement?.getAttribute('aria-valuetext')).toBe('reasoningSelector.levels.medium');
     }
     await act(async () => {
       document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
@@ -953,6 +953,89 @@ describe('ModelSelector ACP mode picker', () => {
       returnedRow.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     });
     expect(document.activeElement).toBe(container.querySelector('[data-testid="chat-model-selector-btn"]'));
+  });
+
+  const reasoningSnapshot = (value: string, extra: Partial<AcpSessionOptions> = {}): AcpSessionOptions => ({
+    ...modelOptions, configOptions: [{ ...reasoningOption, currentValue: value }], ...extra,
+  });
+  const chooseEffort = async (id: string) => {
+    const button = document.body.querySelector<HTMLButtonElement>(`button[data-openbitfun-value="preset:${id}"]:not(:disabled)`);
+    expect(button).not.toBeNull();
+    await act(async () => { button!.click(); });
+  };
+  const optionsChanged = async () => {
+    const listener = vi.mocked(ACPClientAPI.onSessionOptionsChanged).mock.lastCall![0];
+    await act(async () => { listener({ sessionId: 'acp-session', clientId: 'dsh' }); });
+  };
+
+  it.each(['quick', 'inline'])('requires a matching ACK, including a retry of the same value from the %s slider', async control => {
+    const availability = vi.fn();
+    const initial = reasoningSnapshot('medium');
+    vi.mocked(ACPClientAPI.getSessionOptions).mockResolvedValue(initial);
+    await act(async () => { root.render(<ModelSelector currentMode="acp:dsh" sessionId="acp-session" onAvailabilityChange={availability} />); });
+    if (control === 'quick') await click('chat-reasoning-preset-selector-btn');
+    else { await click('chat-model-selector-btn'); await click('chat-model-selector-settings-reasoning'); }
+
+    let observe!: (v: AcpSessionOptions) => void;
+    vi.mocked(ACPClientAPI.getSessionOptions).mockImplementationOnce(() => new Promise(r => { observe = r; }));
+    await optionsChanged();
+    let finish!: (v: AcpSessionOptions) => void;
+    vi.mocked(ACPClientAPI.setSessionConfigOption).mockImplementationOnce(() => new Promise(r => { finish = r; }));
+    await chooseEffort('high');
+    expect(availability).toHaveBeenLastCalledWith({ status: 'loading', canSend: false });
+    const reads = vi.mocked(ACPClientAPI.getSessionOptions).mock.calls.length;
+    await optionsChanged();
+    expect(ACPClientAPI.getSessionOptions).toHaveBeenCalledTimes(reads);
+    await act(async () => { observe(reasoningSnapshot('high')); });
+    const badge = () => container.querySelector('[data-testid="chat-model-selector-trigger-reasoning"]')?.textContent;
+    expect(badge()).toContain('medium');
+    await act(async () => { finish(reasoningSnapshot('high', { currentModelId: 'another-model' })); });
+    expect(badge()).toContain('medium');
+    expect(availability).toHaveBeenLastCalledWith({ status: 'load-error', canSend: false });
+    await optionsChanged(); // even a clean observation is not a setter ACK
+    expect(availability).toHaveBeenLastCalledWith({ status: 'load-error', canSend: false });
+    vi.mocked(ACPClientAPI.setSessionConfigOption).mockResolvedValueOnce(initial);
+    await chooseEffort('medium');
+    expect(ACPClientAPI.setSessionConfigOption).toHaveBeenLastCalledWith(expect.objectContaining({
+      expectedModelId: 'remote-model', configId: reasoningOption.id, value: { type: 'select', value: 'medium' },
+    }));
+    expect(availability).toHaveBeenLastCalledWith({ status: 'ready', canSend: true });
+  });
+
+  it('keeps a restored unconfirmed session blocked until an explicit confirmation', async () => {
+    const availability = vi.fn();
+    vi.mocked(ACPClientAPI.getSessionOptions).mockResolvedValue(reasoningSnapshot('medium', { selectionUnconfirmed: true }));
+    await act(async () => { root.render(<ModelSelector currentMode="acp:dsh" sessionId="acp-session" onAvailabilityChange={availability} />); });
+    expect(availability).toHaveBeenLastCalledWith({ status: 'load-error', canSend: false });
+    vi.mocked(ACPClientAPI.getSessionOptions).mockResolvedValue(reasoningSnapshot('medium'));
+    await optionsChanged();
+    expect(availability).toHaveBeenLastCalledWith({ status: 'load-error', canSend: false });
+    await click('chat-reasoning-preset-selector-btn');
+    vi.mocked(ACPClientAPI.setSessionConfigOption).mockResolvedValueOnce(reasoningSnapshot('medium', { agentDisconnected: true }));
+    await chooseEffort('medium');
+    expect(availability).toHaveBeenLastCalledWith({ status: 'load-error', canSend: false });
+    vi.mocked(ACPClientAPI.setSessionConfigOption).mockResolvedValueOnce(reasoningSnapshot('medium'));
+    await chooseEffort('medium');
+    expect(availability).toHaveBeenLastCalledWith({ status: 'ready', canSend: true });
+  });
+
+  it.each(['project', 'device'])('drops a late ACK after the same session ID is retargeted by %s', async target => {
+    vi.mocked(ACPClientAPI.getSessionOptions).mockResolvedValue(reasoningSnapshot('medium'));
+    await act(async () => { root.render(<ModelSelector currentMode="acp:dsh" sessionId="acp-session" />); });
+    let finish!: (v: AcpSessionOptions) => void;
+    vi.mocked(ACPClientAPI.setSessionConfigOption).mockImplementationOnce(() => new Promise(r => { finish = r; }));
+    await click('chat-reasoning-preset-selector-btn');
+    await chooseEffort('high');
+    await act(async () => {
+      if (target === 'project') {
+        Object.assign(flowChatStoreMocks.sessions.get('acp-session')!, { workspaceId: 'workspace-2', workspacePath: '/other' });
+        flowChatStoreMocks.notify();
+      } else activateSurface('peer-b');
+    });
+    const before = flowChatStoreMocks.store.updateSessionMaxContextTokens.mock.calls.length;
+    await act(async () => { finish(reasoningSnapshot('high', { availableModels: [{ ...modelOptions.availableModels[0], contextWindow: 98765 }] })); });
+    expect(container.querySelector('[data-testid="chat-model-selector-trigger-reasoning"]')?.textContent).toContain('medium');
+    expect(flowChatStoreMocks.store.updateSessionMaxContextTokens).toHaveBeenCalledTimes(before);
   });
 
   it('retains the current reasoning value after an ACP update fails', async () => {
@@ -1046,6 +1129,25 @@ describe('ModelSelector ACP mode picker', () => {
 
     expect(container.querySelector('[data-testid="chat-model-selector-btn"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="chat-acp-mode-selector-btn"]')).toBeNull();
+  });
+
+  it('does not invent Freehand tiers when neither ACP nor the local model declares them', async () => {
+    flowChatStoreMocks.sessions.set('acp-session', {
+      workspaceId: 'workspace-1', workspacePath: '/tmp/project', config: { agentType: 'acp:freehand' },
+    });
+    vi.mocked(configManager.getConfigs).mockResolvedValue({
+      'ai.models': [{ id: 'local', model_name: 'custom-chat', name: 'Custom', provider: 'openai', enabled: true }],
+      'ai.default_models': {},
+    } as never);
+    vi.mocked(ACPClientAPI.getSessionOptions).mockResolvedValue({
+      currentModelId: 'local', availableModels: [{ id: 'local', name: 'custom-chat' }], configOptions: [],
+    } as never);
+    await act(async () => {
+      root.render(<ModelSelector currentMode="acp:freehand" sessionId="acp-session" reasoningTriggerPresentation="label" />);
+    });
+    await click('chat-model-selector-btn');
+    expect(document.body.querySelector('[data-testid="chat-model-selector-settings-reasoning"]')).toBeNull();
+    expect(container.querySelector('[data-testid="chat-model-selector-btn"]')?.textContent).toContain('custom-chat');
   });
 
   it('groups Freehand models by channel and displays concrete model names', async () => {
@@ -1199,8 +1301,9 @@ describe('ModelSelector ACP mode picker', () => {
     await act(async () => { await Promise.resolve(); });
 
     await click('chat-model-selector-btn');
-    await click('chat-model-selector-settings-model');
-
+    // A disconnected snapshot cannot publish a live reasoning control. The
+    // resulting model-only menu opens directly at its selectable models.
+    expect(document.body.querySelector('[data-testid="chat-model-selector-settings-reasoning"]')).toBeNull();
     const optionNames = Array.from(document.body.querySelectorAll('[data-testid="chat-model-selector-option"]'))
       .map(node => node.getAttribute('data-model-name'));
     expect(optionNames).toEqual(['gpt-6.2-astra', 'claude-sonnet-4-6']);
@@ -1303,6 +1406,20 @@ describe('ModelSelector ACP mode picker', () => {
     const optionNames = Array.from(document.body.querySelectorAll('[data-testid="chat-model-selector-option"]'))
       .map(node => node.getAttribute('data-model-name'));
     expect(optionNames).toEqual(['gemini-3-pro']);
+  });
+
+  it('never uses a device-local ACP catalog for a draft retargeted to SSH', async () => {
+    draftStartupMocks.getWorkspaceState.mockReturnValue({ openedWorkspaces: new Map([
+      ['ssh', { id: 'ssh', workspaceKind: 'remote', connectionId: 'remote-1' }],
+    ]) });
+    flowChatStoreMocks.sessions.set('acp-session', {
+      workspaceId: 'local', config: { agentType: 'acp:omp', modelName: 'collision' },
+      draft: { workspaceId: 'ssh', phase: 'editing', turnId: 'first' },
+    });
+    await act(async () => root.render(<ModelSelector currentMode="acp:omp" sessionId="acp-session" />));
+    expect(ACPClientAPI.getClientModels).not.toHaveBeenCalled();
+    expect(ACPClientAPI.getSessionOptions).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="chat-reasoning-preset-selector-btn"]')).toBeNull();
   });
 
   it('keeps remote SSH Freehand sessions isolated from local ai.models', async () => {

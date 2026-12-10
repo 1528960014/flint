@@ -1,88 +1,104 @@
-import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { useTranslation } from 'react-i18next';
-import { subscribeOverlayInteraction, createOverlayPortal, OverflowText, Menu, MenuItem, MenuList } from '@openbitfun/ui';
-import { Tooltip, Icon } from '@openbitfun/ui';
+import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useStore } from 'zustand';
+import { Card, OverflowText, Portal, Tooltip } from '@openbitfun/ui';
+import { effortVisualsStore } from '@/infrastructure/appearance/preferences/effortVisualsStore';
+import { useI18n } from '@/infrastructure/i18n';
 import { RetainedMountBoundary } from '@/shared/presence';
 import { getAppearanceOverlayHost } from '@/infrastructure/appearance/runtime/AppearanceOverlayHost';
 import type { ReasoningCatalogProjection } from '@/infrastructure/config/types';
-import { getModelSelectorDropdownLayout } from './modelSelectorDropdownPosition';
-import { isAutomaticReasoningPreset, presetLabel, presetDisplayLabel, reasoningAutomaticValue, reasoningPresetChoices, reasoningSelectionLabel, resolveReasoningPresetChoice } from './reasoningPresetPresentation';
 import { usePrismSuite } from '@/features/prism-suite/usePrismSuite';
-import { LazyPrismEffortSlider as PrismEffortSlider } from '@/features/prism-suite/lazy';
+import { getModelSelectorAnchor, getModelSelectorDropdownLayout } from './modelSelectorDropdownPosition';
+import {
+  presetDisplayLabel, reasoningEffortPaint, reasoningSelectionLabel, reasoningSliderChoices, reasoningSliderValue,
+  resolveReasoningPresetChoice,
+} from './reasoningPresetPresentation';
+import { useComposerEffort } from './composer/ComposerEffortSurface';
+import { ReasoningEffortSlider } from './ReasoningEffortSlider';
 import './ReasoningPresetSelector.scss';
 
 interface ReasoningPresetSelectorProps {
   projection?: ReasoningCatalogProjection | null;
   selectedPreset?: string | null;
+  allowDefaultReset?: boolean;
+  requireConfirmation?: boolean;
   disabled?: boolean;
   loading?: boolean;
   triggerPresentation?: 'meter' | 'label';
   dropdownPlacement?: 'top' | 'bottom';
-  onSelect: (presetId: string | null) => void | Promise<void>;
+  modelMenuOpen?: boolean;
+  onRequestOpen?: () => void;
+  onSelect: (presetId: string | null) => void | Promise<boolean | void>;
 }
 
 export const ReasoningPresetSelector: React.FC<ReasoningPresetSelectorProps> = ({
-  projection,
-  selectedPreset,
-  disabled = false,
-  loading = false,
-  triggerPresentation = 'meter',
-  dropdownPlacement = 'top',
-  onSelect,
+  projection, selectedPreset, allowDefaultReset = true, requireConfirmation, disabled, loading,
+  triggerPresentation = 'meter', dropdownPlacement = 'top', modelMenuOpen, onRequestOpen, onSelect,
 }) => {
-  const { t } = useTranslation('flow-chat');
+  const { t } = useI18n('flow-chat');
   const { effortCrystalActive } = usePrismSuite();
-  const [open, setOpen] = useState(false);
+  const fluidVisuals = useStore(effortVisualsStore, state => state.enabled);
+  const [expanded, setExpanded] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
+  const [pending, setPending] = useState(false);
+  const pendingRef = useRef(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const sliderRef = useRef<HTMLDivElement>(null);
   const menuId = useId();
-  const [menuStyle, setMenuStyle] = useState<React.CSSProperties>({
-    position: 'fixed',
-    visibility: 'hidden',
-  });
+  const [menuStyle, setMenuStyle] = useState<React.CSSProperties>({ position: 'fixed', opacity: 0 });
   const [resolvedPlacement, setResolvedPlacement] = useState(dropdownPlacement);
 
   const presets = useMemo(
-    () => (projection?.status === 'known' ? projection.presets ?? [] : []),
-    [projection],
+    () => (projection?.status === 'known' ? projection.presets ?? [] : []), [projection],
   );
+  const choices = reasoningSliderChoices(presets, allowDefaultReset, t);
   const selected = resolveReasoningPresetChoice(presets.find(preset => preset.id === selectedPreset), presets);
+  const feedback = useComposerEffort();
+  const owner = useRef(Symbol());
+  const stop = Math.max(0, choices.findIndex(choice => choice.value === reasoningSliderValue(selected)));
+  const { position: fraction, band } = reasoningEffortPaint(choices, stop);
+  const visible = choices.length > 0;
+  useLayoutEffect(() => {
+    feedback?.select(owner.current, visible ? { position: fraction, band } : null);
+    return () => feedback?.select(owner.current, null);
+  }, [feedback, visible, fraction, band]);
+  const statusLabel = reasoningSelectionLabel(selected, t);
+  const showLabel = triggerPresentation === 'label' || Boolean(selected);
   const defaultPreset = resolveReasoningPresetChoice(presets.find(preset => preset.id === projection?.default_preset), presets);
-
+  const tooltip = selected
+    ? t('reasoningSelector.current', { preset: statusLabel })
+    : t('reasoningSelector.currentAuto', {
+        preset: defaultPreset ? presetDisplayLabel(defaultPreset, t) : t('reasoningSelector.modelDefault'),
+      });
+  const open = expanded && !modelMenuOpen && presets.length > 0;
+  const locked = disabled || loading || pending;
   useEffect(() => {
-    if (presets.length === 0) setOpen(false);
-  }, [presets.length]);
+    if (modelMenuOpen || !presets.length) setExpanded(false);
+  }, [modelMenuOpen, presets.length]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
-    const handlePointerDown = (event: MouseEvent) => {
-      const target = event.target as Node;
-      if (!rootRef.current?.contains(target) && !menuRef.current?.contains(target)) {
-        setOpen(false);
-        setKeyboardOpen(false);
-      }
-    };
-    const removeOverlayMousedown0 = subscribeOverlayInteraction(menuRef, 'mousedown', handlePointerDown);
-    return () => removeOverlayMousedown0?.();
-  }, [open]);
-
-  useEffect(() => {
-    if (!open || !rootRef.current) return;
     const updatePosition = () => {
-      if (!rootRef.current || !menuRef.current) return;
+      const menu = menuRef.current;
+      if (!triggerRef.current || !menu) return;
+      // Opening transforms scale the painted rect, not the final layout box.
       const layout = getModelSelectorDropdownLayout(
-        rootRef.current.getBoundingClientRect(),
-        menuRef.current.getBoundingClientRect(),
-        dropdownPlacement,
-        { width: window.innerWidth, height: window.innerHeight },
+        getModelSelectorAnchor(triggerRef.current), { width: menu.offsetWidth, height: menu.scrollHeight },
+        dropdownPlacement, { width: window.innerWidth, height: window.innerHeight },
       );
-      setMenuStyle(layout.style);
+      setMenuStyle({
+        ...layout.style,
+        overflowY: menu.scrollHeight > Number.parseFloat(layout.style.maxHeight) ? 'auto' : undefined,
+      });
       setResolvedPlacement(layout.placement);
     };
     updatePosition();
     const observer = new ResizeObserver(updatePosition);
+    if (triggerRef.current) {
+      observer.observe(triggerRef.current);
+      const composer = triggerRef.current.closest('.openbitfun-chat-input__box');
+      if (composer) observer.observe(composer);
+    }
     if (menuRef.current) observer.observe(menuRef.current);
     window.addEventListener('scroll', updatePosition, true);
     window.addEventListener('resize', updatePosition);
@@ -93,40 +109,33 @@ export const ReasoningPresetSelector: React.FC<ReasoningPresetSelectorProps> = (
     };
   }, [dropdownPlacement, open]);
 
-  const select = useCallback((presetId: string | null) => {
-    void onSelect(presetId);
-  }, [onSelect]);
+  useLayoutEffect(() => {
+    if (open && menuStyle.visibility === 'visible') sliderRef.current?.focus({ preventScroll: true });
+  }, [open, menuStyle.visibility]);
 
-  const handleMenuKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      triggerRef.current?.focus();
-      setOpen(false);
+  function requestOpen(keyboard: boolean) {
+    if (locked) return;
+    onRequestOpen?.();
+    setKeyboardOpen(keyboard);
+    setExpanded(true);
+  }
+
+  async function select(value: string) {
+    const choice = choices.find(item => item.value === value);
+    if (!open || locked || pendingRef.current || !choice || (!requireConfirmation && choice.presetId === (selectedPreset ?? null))) return;
+    pendingRef.current = true;
+    setPending(true);
+    try {
+      await onSelect(choice.presetId);
+    } finally {
+      pendingRef.current = false;
+      setPending(false);
     }
-  }, []);
+  }
 
-  if (presets.length === 0) return null;
-
-  const orderedPresets = reasoningPresetChoices(presets).filter(preset => !isAutomaticReasoningPreset(preset));
-  const automaticValue = reasoningAutomaticValue(presets, true) ?? null;
-  const automatic = !selected || isAutomaticReasoningPreset(selected);
-  const presetLabels = orderedPresets.map(preset => (
-    presetDisplayLabel(preset, t)
-  ));
-
-  const effectivePreset = selected ?? defaultPreset;
-  const statusLabel = reasoningSelectionLabel(selected, t);
-  const showLabel = triggerPresentation === 'label' || Boolean(selected);
-  // Preserve the advertised preset's meaning in the text and accessible name.
-  const tooltip = selected
-    ? t('reasoningSelector.current', { preset: statusLabel })
-    : t('reasoningSelector.currentAuto', {
-        preset: effectivePreset ? presetDisplayLabel(effectivePreset, t) : t('reasoningSelector.modelDefault'),
-      });
-
+  if (!presets.length) return null;
   return (
     <div
-      ref={rootRef}
       className="openbitfun-reasoning-preset-selector"
       data-openbitfun-component="reasoning-preset-selector"
       data-openbitfun-part="root"
@@ -137,146 +146,79 @@ export const ReasoningPresetSelector: React.FC<ReasoningPresetSelectorProps> = (
         <button data-overflow-trigger
           ref={triggerRef}
           type="button"
-          className={[
-            'openbitfun-reasoning-preset-selector__trigger',
-            open && 'openbitfun-reasoning-preset-selector__trigger--open',
-          ].filter(Boolean).join(' ')}
+          className="openbitfun-reasoning-preset-selector__trigger"
           data-openbitfun-component="reasoning-preset-selector"
           data-openbitfun-part="trigger"
           data-openbitfun-state={open ? 'open' : undefined}
           data-testid="chat-reasoning-preset-selector-btn"
           aria-label={tooltip}
-          aria-haspopup="menu"
+          aria-haspopup="dialog"
           aria-expanded={open}
           aria-controls={open ? menuId : undefined}
-          disabled={disabled || loading}
-          onClick={(event) => {
-            const nextOpen = !open;
-            if (nextOpen) {
-              setKeyboardOpen(event.detail === 0);
-            } else if (event.detail !== 0) {
-              setKeyboardOpen(false);
-            }
-            setOpen(nextOpen);
-          }}
-          onKeyDown={(event) => {
+          disabled={locked}
+          onClick={event => open ? setExpanded(false) : requestOpen(event.detail === 0)}
+          onKeyDown={event => {
             if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
               event.preventDefault();
-              setKeyboardOpen(true);
-              setOpen(true);
-            } else if (event.key === 'Escape' && open) {
-              event.preventDefault();
-              setOpen(false);
+              requestOpen(true);
             }
           }}
         >
-          {showLabel ? (
-            <OverflowText className="openbitfun-reasoning-preset-selector__trigger-label">
-              {statusLabel}
-            </OverflowText>
-          ) : (
-            <Icon name="reasoning-auto" size="xs" />
+          <span aria-hidden="true" className="openbitfun-reasoning-preset-selector__meter" data-effort-band={band}
+            data-effort-fluid={fluidVisuals ? 'true' : 'false'}
+            style={{ '--meter-fill': `${fraction * 100}%` } as React.CSSProperties}>
+            {choices.slice(0, 7).map((choice, i) => <i key={choice.value} data-lit={i <= Math.round(fraction * (Math.min(7, choices.length) - 1))} />)}
+          </span>
+          {showLabel && (
+            <OverflowText className="openbitfun-reasoning-preset-selector__trigger-label">{statusLabel}</OverflowText>
           )}
         </button>
       </Tooltip>
 
       <RetainedMountBoundary present={open}>
-        {createOverlayPortal(
-          <Menu
-          id={menuId}
-          ref={menuRef}
-          autoFocusFirstItem={keyboardOpen}
-          className="openbitfun-reasoning-preset-selector__menu"
-          data-openbitfun-component="reasoning-preset-selector"
-          data-openbitfun-part="menu"
-          data-placement={resolvedPlacement}
-          data-open={open ? 'true' : 'false'}
-          data-keyboard-open={keyboardOpen ? 'true' : 'false'}
-          style={menuStyle}
-          aria-hidden={!open}
-          {...(!open ? { inert: '' } : {})}
-          aria-label={t('reasoningSelector.title')}
-          data-testid="chat-reasoning-preset-selector-menu"
-          onKeyDown={handleMenuKeyDown}
+        <Portal
+          target={getAppearanceOverlayHost}
+          open={open}
+          ownerRef={triggerRef}
+          surfaceRef={menuRef}
+          dismissOnPointerOutside
+          onDismiss={reason => {
+            if (reason === 'escape-key') triggerRef.current?.focus({ preventScroll: true });
+            setExpanded(false);
+          }}
         >
           <div
-            className="openbitfun-reasoning-preset-selector__header"
+            ref={menuRef}
+            role="dialog"
+            id={menuId}
+            className="openbitfun-reasoning-preset-selector__menu"
             data-openbitfun-component="reasoning-preset-selector"
-            data-openbitfun-part="header"
+            data-openbitfun-part="menu"
+            data-placement={resolvedPlacement}
+            data-open={open}
+            data-keyboard-open={keyboardOpen}
+            style={menuStyle}
+            aria-hidden={!open}
+            {...(!open ? { inert: '' } : {})}
+            aria-busy={pending || loading || undefined}
+            aria-label={t('reasoningSelector.title')}
+            data-testid="chat-reasoning-preset-selector-menu"
           >
-            <span className="openbitfun-reasoning-preset-selector__title">
-              {t('reasoningSelector.title')}
-            </span>
-            <MenuItem
-              type="button"
-              role="menuitemradio"
-              checked={automatic}
-              className="openbitfun-reasoning-preset-selector__auto-row"
-              data-openbitfun-component="reasoning-preset-selector"
-              data-openbitfun-part="auto"
-              data-openbitfun-state={automatic ? 'selected' : undefined}
-              onClick={() => select(automaticValue)}
-            >
-              <span>{t('reasoningSelector.auto')}</span>
-            </MenuItem>
-          </div>
-          {effortCrystalActive ? (
-            <div style={{ padding: '4px 6px 6px' }}>
-              <PrismEffortSlider
-                ariaLabel={t('reasoningSelector.title')}
-                value={automatic ? 'auto' : `preset:${selected.id}`}
-                disabled={disabled || loading}
-                options={[
-                  { value: 'auto', label: t('reasoningSelector.auto') },
-                  ...orderedPresets.map((preset, index) => ({
-                    value: `preset:${preset.id}`,
-                    label: presetLabels[index] ?? presetLabel(preset, t),
-                  })),
-                ]}
-                onSelect={val => {
-                  if (val === 'auto') {
-                    select(automaticValue);
-                  } else {
-                    select(val.replace(/^preset:/, ''));
-                  }
-                }}
+            <Card appearance="raised" radius="lg">
+              <ReasoningEffortSlider
+                options={choices}
+                value={reasoningSliderValue(selected)}
+                valueLabel={statusLabel}
+                title={t('reasoningSelector.title')}
+                disabled={locked || !open}
+                sourceLabel={allowDefaultReset && presets.every(p => p.source === 'adapter_fallback') ? t('reasoningSelector.inferred') : undefined}
+                crystal={effortCrystalActive}
+                sliderRef={sliderRef}
+                onSelect={value => { void select(value); }}
               />
-            </div>
-          ) : (
-            <MenuList
-              className="openbitfun-reasoning-preset-selector__options"
-              data-openbitfun-component="reasoning-preset-selector"
-              data-openbitfun-part="options"
-            >
-              {orderedPresets.map((preset, index) => {
-                const isSelected = selected?.id === preset.id;
-                const label = presetLabels[index] ?? presetLabel(preset, t);
-                return (
-                  <MenuItem data-overflow-trigger
-                    key={preset.id}
-                    type="button"
-                    role="menuitemradio"
-                    checked={isSelected}
-                    data-preset-id={preset.id}
-                    className="openbitfun-reasoning-preset-selector__option-row"
-                    data-openbitfun-component="reasoning-preset-selector"
-                    data-openbitfun-part="option"
-                    data-openbitfun-state={isSelected ? 'selected' : undefined}
-                    onClick={() => select(preset.id)}
-                  >
-                    <OverflowText className="openbitfun-reasoning-preset-selector__option-label">
-                      {label}
-                    </OverflowText>
-                  </MenuItem>
-                );
-              })}
-            </MenuList>
-          )}
-          </Menu>,
-          getAppearanceOverlayHost(),
-          null,
-          { open, ownerRef: triggerRef },
-        )}
+            </Card>
+          </div>
+        </Portal>
       </RetainedMountBoundary>
     </div>
   );

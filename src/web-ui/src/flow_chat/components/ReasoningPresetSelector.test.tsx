@@ -10,8 +10,8 @@ import { ReasoningPresetSelector } from './ReasoningPresetSelector';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
-vi.mock('react-i18next', () => ({
-  useTranslation: () => ({
+vi.mock('@/infrastructure/i18n', () => ({
+  useI18n: () => ({
     t: (key: string, options?: { defaultValue?: string } & Record<string, string>) => {
       const template = ({
         'reasoningSelector.levels.off': 'Off',
@@ -94,11 +94,8 @@ describe('ReasoningPresetSelector', () => {
     });
     expect(onSelect).toHaveBeenCalledWith('medium');
 
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('[data-testid="chat-reasoning-preset-selector-btn"]')?.click();
-    });
-    const auto = Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'))
-      .find(item => !item.dataset.presetId);
+    expect(document.body.querySelector('[role="slider"]')).toBe(document.activeElement);
+    const auto = document.body.querySelector<HTMLButtonElement>('button[data-openbitfun-value="auto"]');
     await act(async () => {
       auto?.click();
     });
@@ -127,10 +124,10 @@ describe('ReasoningPresetSelector', () => {
     });
 
     const auto = document.body.querySelector<HTMLButtonElement>(
-      '.openbitfun-reasoning-preset-selector__auto-row [data-openbitfun-part="trigger"]',
+      'button[data-openbitfun-value="auto"]',
     );
     const options = Array.from(document.body.querySelectorAll<HTMLButtonElement>(
-      '.openbitfun-reasoning-preset-selector__options [data-preset-id]',
+      '[data-openbitfun-part="options"] [data-preset-id]',
     ));
     expect(auto?.textContent).toBe('Auto');
     expect(options.map(option => option.textContent)).toEqual(['Low', 'Low', 'High']);
@@ -139,7 +136,7 @@ describe('ReasoningPresetSelector', () => {
     ))).toBe(true);
   });
 
-  it('uses the automatic icon and named manual levels in the trigger', async () => {
+  it('uses an accessible label and one lit meter stop for Auto', async () => {
     const projection = {
       status: 'known' as const,
       default_preset: 'medium',
@@ -165,7 +162,9 @@ describe('ReasoningPresetSelector', () => {
     );
     expect(trigger?.textContent).toBe('');
     expect(trigger?.getAttribute('aria-label')).toBe('Thinking: auto (Medium)');
-    expect(trigger?.querySelector('[data-openbitfun-name="reasoning-auto"]')).not.toBeNull();
+    const meter = trigger?.querySelector('.openbitfun-reasoning-preset-selector__meter');
+    expect(meter?.getAttribute('aria-hidden')).toBe('true');
+    expect(meter?.querySelectorAll('[data-lit="true"]')).toHaveLength(1);
 
     for (const [presetId, label] of [
       ['low', 'Low'],
@@ -192,7 +191,7 @@ describe('ReasoningPresetSelector', () => {
     ).toBe('Thinking: Extra high');
   });
 
-  it('renders the common four levels as an ordered text-only list', async () => {
+  it('places the common four levels in order after Auto', async () => {
     await act(async () => {
       root.render(
         <ReasoningPresetSelector
@@ -218,17 +217,15 @@ describe('ReasoningPresetSelector', () => {
 
     const options = Array.from(
       document.body.querySelectorAll<HTMLButtonElement>(
-        '.openbitfun-reasoning-preset-selector__options [data-preset-id]',
+        '[data-openbitfun-part="options"] [data-preset-id]',
       ),
     );
     expect(options.map(option => option.dataset.presetId))
       .toEqual(['low', 'medium', 'high', 'xhigh']);
-    expect(options.map(option => option.querySelector(
-      '.openbitfun-reasoning-preset-selector__option-label',
-    )?.textContent))
+    expect(options.map(option => option.textContent))
       .toEqual(['Low', 'Medium', 'High', 'Extra high']);
     expect(options.every(option => option.querySelector('small, svg') === null)).toBe(true);
-    expect(options[2]?.getAttribute('aria-checked')).toBe('true');
+    expect(options[2]?.getAttribute('aria-pressed')).toBe('true');
   });
 
   it('presents an older enabled selection as Auto without rewriting it', async () => {
@@ -261,14 +258,12 @@ describe('ReasoningPresetSelector', () => {
 
     const options = Array.from(
       document.body.querySelectorAll<HTMLButtonElement>(
-        '.openbitfun-reasoning-preset-selector__options [data-preset-id]',
+        '[data-openbitfun-part="options"] [data-preset-id]',
       ),
     );
     expect(options.map(option => option.dataset.presetId))
       .toEqual(['off', 'low', 'high', 'max']);
-    expect(options.map(option => option.querySelector(
-      '.openbitfun-reasoning-preset-selector__option-label',
-    )?.textContent))
+    expect(options.map(option => option.textContent))
       .toEqual(['Off', 'Low', 'High', 'Maximum']);
     expect(options.every(option => option.querySelector('small, svg') === null)).toBe(true);
 
@@ -276,8 +271,8 @@ describe('ReasoningPresetSelector', () => {
       '[data-testid="chat-reasoning-preset-selector-btn"]',
     );
     expect(trigger?.getAttribute('aria-label')).toBe('Thinking: Auto');
-    expect(options.find(option => option.dataset.presetId === 'low')?.getAttribute('aria-checked')).toBe('false');
-    expect(document.body.querySelector('.openbitfun-reasoning-preset-selector__auto-row [aria-checked="true"]')).not.toBeNull();
+    expect(options.find(option => option.dataset.presetId === 'low')?.getAttribute('aria-pressed')).toBe('false');
+    expect(document.body.querySelector('button[data-openbitfun-value="auto"][aria-pressed="true"]')).not.toBeNull();
     expect(onSelect).not.toHaveBeenCalled();
 
     for (const [label, presetId] of [['Low', 'low'], ['Off', 'off']] as const) {
@@ -298,7 +293,7 @@ describe('ReasoningPresetSelector', () => {
       .toMatchObject({ off: 'Off', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh', max: 'Max' });
   });
 
-  it('keeps the reasoning menu open and its focused choice available after selection', async () => {
+  it('keeps the reasoning popover open with keyboard focus on the slider after selection', async () => {
     const onSelect = vi.fn();
     await act(async () => {
       root.render(
@@ -324,7 +319,8 @@ describe('ReasoningPresetSelector', () => {
     });
 
     const option = document.body.querySelector<HTMLButtonElement>('[data-preset-id="high"]');
-    option?.focus();
+    const slider = document.body.querySelector('[role="slider"]');
+    expect(slider).toBe(document.activeElement);
     await act(async () => {
       option?.click();
     });
@@ -333,7 +329,7 @@ describe('ReasoningPresetSelector', () => {
       '[data-testid="chat-reasoning-preset-selector-menu"]',
     );
     expect(onSelect).toHaveBeenCalledWith('high');
-    expect(document.activeElement).toBe(option);
+    expect(document.activeElement).toBe(slider);
     expect(menu?.getAttribute('aria-hidden')).toBe('false');
     expect(menu?.dataset.keyboardOpen).toBe('true');
   });
@@ -360,11 +356,11 @@ describe('ReasoningPresetSelector', () => {
       trigger?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
       await Promise.resolve();
     });
-    const option = document.body.querySelector<HTMLButtonElement>('[data-preset-id="medium"]');
-    option?.focus();
+    const slider = document.body.querySelector<HTMLElement>('[role="slider"]');
+    expect(document.activeElement).toBe(slider);
 
     await act(async () => {
-      option?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      slider?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     });
 
     expect(document.activeElement).toBe(trigger);

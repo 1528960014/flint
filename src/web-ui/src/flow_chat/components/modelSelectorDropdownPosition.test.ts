@@ -1,10 +1,24 @@
+/** @vitest-environment jsdom */
 import { describe, expect, it } from 'vitest';
 import {
+  getModelSelectorAnchor,
   getModelSelectorDropdownLayout,
   getModelSelectorDropdownStyle,
 } from './modelSelectorDropdownPosition';
 
 describe('getModelSelectorDropdownStyle', () => {
+  it('aligns with the button horizontally but clears the whole composer vertically', () => {
+    const box = document.createElement('div');
+    const trigger = document.createElement('button');
+    const triggerRect = { left: 200, right: 240, top: 300, bottom: 330 };
+    trigger.getBoundingClientRect = () => triggerRect as DOMRect;
+    expect(getModelSelectorAnchor(trigger)).toEqual(triggerRect);
+    box.className = 'openbitfun-chat-input__box';
+    box.appendChild(trigger);
+    box.getBoundingClientRect = () => ({ left: 10, right: 330, top: 220, bottom: 350 } as DOMRect);
+    expect(getModelSelectorAnchor(trigger)).toEqual({ left: 200, right: 240, top: 220, bottom: 350 });
+  });
+
   it('preserves the measured intrinsic width in a wide viewport', () => {
     const style = getModelSelectorDropdownStyle(
       { left: 700, top: 700, bottom: 724 },

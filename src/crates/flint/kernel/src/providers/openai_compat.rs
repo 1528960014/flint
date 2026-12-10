@@ -416,6 +416,10 @@ pub(super) async fn post(
     items_key: &'static str,
     affinity_header: Option<&'static str>,
 ) -> Result<reqwest::Response, ProviderError> {
+    super::apply_catalog_request(ctx, &mut body)?;
+    if let Some(object) = body.as_object_mut() {
+        strip_remembered(object, ctx);
+    }
     let scoped = ADMISSION.try_with(|a| a.route).ok();
     let route = scoped.unwrap_or_else(|| QuotaRoute::new(ctx.cfg, ctx.api_key));
     let client = http.client(ctx.cfg, url)?;

@@ -589,6 +589,7 @@ impl FreehandAgent {
                             {
                                 loaded.custom_headers.clone_from(&self.cfg.custom_headers);
                             }
+                            loaded.catalog_request.clone_from(&self.cfg.catalog_request);
                             if loaded.proxy_url.is_none() {
                                 loaded.proxy_url.clone_from(&self.cfg.proxy_url);
                             }
@@ -2419,7 +2420,7 @@ impl FreehandAgent {
             // Skip heavy reasoning on compaction calls (confirmed Flint design decision).
             let mut sum_cfg = self.cfg.clone();
             sum_cfg.max_output_tokens = Some(cap as u32);
-            sum_cfg.reasoning_effort = Some("off".to_string());
+            sum_cfg.reasoning_effort = sum_cfg.catalog_request.is_none().then(|| "off".into());
             sum_cfg.reasoning_summary = None;
             sum_cfg.parallel_tool_calls = true;
             if let Some(ref mut extra) = sum_cfg.request_extra {

@@ -2,11 +2,11 @@
 import assert from 'node:assert/strict';
 import { channel } from 'node:diagnostics_channel';
 import fs from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { app, ipcMain, session } from 'electron';
+import { app, ipcMain, net, session } from 'electron';
 import { exercise, exerciseUiChat } from './scenarios.mjs';
 
 const env = process.env;
@@ -25,9 +25,39 @@ app.setPath('crashDumps', env.TEMP);
 
 const errors = { boundaries: [], pageErrors: [], consoleErrors: [], rpcErrors: [] };
 const report = { errors, completed: false };
+const resources = env.FLINT_GATE_RESOURCES;
+const packagedMain = resources && path.join(resources, 'app.asar', 'dist', 'main.js');
+const expectedDaemon = resources
+  ? path.join(resources, 'bin', process.platform === 'win32' ? 'flint-daemon.exe' : 'flint-daemon')
+  : env.FLINT_DAEMON_BIN;
+if (resources) {
+  assert.equal(env.FLINT_DAEMON_BIN, undefined, 'Package gate must exercise normal daemon resolution');
+  // Only the *test Electron* hosts the package. Point its read-only resources
+  // root at the unpacked package before importing production code.
+  Object.defineProperty(process, 'resourcesPath', { value: resources });
+  const trace = (kind, file) => fs.appendFileSync(path.join(root, 'sources.jsonl'), JSON.stringify({ kind, file }) + '\n');
+  const fetch = net.fetch.bind(net);
+  const seen = new Set();
+  net.fetch = async (url, ...args) => {
+    const response = await fetch(url, ...args);
+    if (response.ok && typeof url === 'string' && url.startsWith('file:') && !seen.has(url)) {
+      seen.add(url);
+      trace('renderer', fs.realpathSync(fileURLToPath(url)));
+    }
+    return response;
+  };
+  // Electron's sandbox loader reads the window preload in the main process.
+  const readFile = fs.promises.readFile.bind(fs.promises);
+  fs.promises.readFile = async (file, ...args) => {
+    const contents = await readFile(file, ...args);
+    if (typeof file === 'string' && path.basename(file) === 'preload.js') trace('preload', path.resolve(file));
+    return contents;
+  };
+  trace('main', packagedMain);
+}
 let sidecar;
 channel('child_process').subscribe(({ process: child }) => child.once('spawn', () => {
-  if (path.resolve(child.spawnfile) !== env.FLINT_DAEMON_BIN) return;
+  if (path.resolve(child.spawnfile) !== expectedDaemon) return;
   sidecar = child;
   fs.appendFileSync(path.join(root, 'sidecars'), child.pid + '\n');
   child.once('exit', (code, signal) => { report.exit = { code, signal, forced: child.killed }; });
@@ -89,7 +119,7 @@ app.once('ready', () => {
     (details, next) => next({ cancel: new URL(details.url).origin !== 'http://127.0.0.1:' + env.FLINT_GATE_PORT }));
 });
 
-await import('../../dist/main.js');
+await import(packagedMain ? pathToFileURL(packagedMain).href : '../../dist/main.js');
 if (!smoke) void (async () => {
   const [, win] = await ready;
   const wc = win.webContents;

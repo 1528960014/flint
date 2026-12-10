@@ -12,106 +12,106 @@ vi.mock('@/infrastructure/config/services/ConfigManager', () => ({ configManager
 
 function fixture(config: Record<string, unknown> = {}, internal = false) {
   const session = { sessionId: 's', agentBackedTransient: internal, config: { modelName: 'primary', ...config }, workspaceId: 'w', workspacePath: '/project' };
-  const pool = vi.fn();
-  const context = { flowChatStore: { getState: () => ({ sessions: new Map([['s', session]]) }), updateSessionModelPool: pool,
-    updateSessionModelName: vi.fn(), updateSessionMaxContextTokens: vi.fn() } } as unknown as FlowChatContext;
-  return { context, pool };
+  const store = { getState: () => ({ sessions: new Map([['s', session]]) }), updateSessionModelPool: vi.fn(),
+    updateSessionModelName: vi.fn(), updateSessionReasoningPreset: vi.fn(), updateSessionMaxContextTokens: vi.fn() };
+  const context = { flowChatStore: store } as unknown as FlowChatContext;
+  return { context, store, session };
 }
+const binding = { poolId: 'p', modelId: 'a', configurationFingerprint: 'v1', generation: 4 };
+const fixed = (model_ref: string, extra: object = {}) => ({ sessionId: 's', selection: { kind: 'model', model_ref }, ...extra });
+const pool = (extra: object = {}) => ({ sessionId: 's', selection: { kind: 'pool', pool_id: 'p' }, ...extra });
 
-beforeEach(() => { vi.resetAllMocks(); resetDeviceSurfaceForTest(); mocks.supported.mockReturnValue(true); });
+beforeEach(() => {
+  vi.resetAllMocks(); resetDeviceSurfaceForTest(); mocks.supported.mockReturnValue(true);
+  mocks.configs.mockResolvedValue({ 'ai.models': [{ id: 'a', enabled: true }, { id: 'b', enabled: true }], 'ai.default_models': { primary: 'a' } });
+});
 
-describe('model pool send synchronization', () => {
-  it.each([null, 'high'])('skips a fixed-model write only when the host confirms matching reasoning %s', async reasoningPreset => {
-    const { context } = fixture({ reasoningPreset });
-    mocks.target.mockResolvedValue({ sessionId: 's', selection: { kind: 'model', model_ref: 'primary' }, reasoningPreset });
-    mocks.configs.mockResolvedValue({ 'ai.models': [], 'ai.default_models': {} });
+describe('model target at send time', () => {
+  it.each([undefined, null, 'low'])('does not replay a local high over host reasoning %s', async reasoningPreset => {
+    const { context, store } = fixture({ reasoningPreset: 'high', reasoningModelId: 'a' });
+    mocks.target.mockResolvedValue(fixed('primary', { reasoningPreset, reasoningModelId: reasoningPreset ? 'b' : undefined }));
     await syncSessionModelSelection(context, 's', 'Standard');
     expect(mocks.update).not.toHaveBeenCalled();
+    expect(store.updateSessionReasoningPreset).toHaveBeenCalledWith('s', reasoningPreset || undefined, reasoningPreset ? 'b' : undefined);
   });
 
-  it.each([undefined, 'low'])('synchronizes missing or different host reasoning %s', async reasoningPreset => {
-    const { context } = fixture({ reasoningPreset: 'high' });
-    mocks.target.mockResolvedValue({ sessionId: 's', selection: { kind: 'model', model_ref: 'primary' }, reasoningPreset });
-    mocks.configs.mockResolvedValue({ 'ai.models': [], 'ai.default_models': {} });
+  it('reads the host on every ordinary send, including after another controller changed model and deployment', async () => {
+    const { context, store } = fixture();
+    mocks.target.mockResolvedValueOnce(fixed('primary', { reasoningPreset: 'max', reasoningModelId: 'a' }));
     await syncSessionModelSelection(context, 's', 'Standard');
-    expect(mocks.update).toHaveBeenCalledWith(expect.objectContaining({ modelName: 'primary', reasoningPreset: 'high' }));
-  });
-
-  it('reads the host again on the next send after another controller changes its selection', async () => {
-    const { context } = fixture();
-    mocks.configs.mockResolvedValue({ 'ai.models': [], 'ai.default_models': {} });
-    mocks.target.mockResolvedValueOnce({ sessionId: 's', selection: { kind: 'model', model_ref: 'primary' }, reasoningPreset: null });
-    await syncSessionModelSelection(context, 's', 'Standard');
-    expect(mocks.update).not.toHaveBeenCalled();
-    mocks.target.mockResolvedValueOnce({ sessionId: 's', selection: { kind: 'model', model_ref: 'other' }, reasoningPreset: null });
+    mocks.target.mockResolvedValueOnce(fixed('b', { reasoningPreset: null }));
     await syncSessionModelSelection(context, 's', 'Standard');
     expect(mocks.target).toHaveBeenCalledTimes(2);
-    expect(mocks.update).toHaveBeenCalledWith(expect.objectContaining({ modelName: 'primary' }));
-  });
-
-  it('rehydrates pool intent without writing a legacy primary selection', async () => {
-    const { context, pool } = fixture();
-    mocks.target.mockResolvedValue({ sessionId: 's', selection: { kind: 'pool', pool_id: 'p' } });
-    await syncSessionModelSelection(context, 's', 'Standard');
-    expect(pool).toHaveBeenCalledWith('s', 'p', undefined);
+    expect(store.updateSessionModelName).toHaveBeenCalledWith('s', 'b');
     expect(mocks.update).not.toHaveBeenCalled();
-    expect(mocks.configs).not.toHaveBeenCalled();
   });
 
-  it('commits a draft pool after the backend session is materialized', async () => {
-    const { context, pool } = fixture({ modelPoolId: 'p', modelPoolSelectionPending: true });
-    const binding = { poolId: 'p', modelId: 'a', configurationFingerprint: 'v1', generation: 1 };
-    mocks.select.mockResolvedValue({ sessionId: 's', selection: { kind: 'pool', pool_id: 'p' }, binding });
+  it('rehydrates a pool target without writing a fixed model', async () => {
+    const { context, store } = fixture();
+    mocks.target.mockResolvedValue(pool({ binding }));
+    await syncSessionModelSelection(context, 's', 'Standard');
+    expect(store.updateSessionModelPool).toHaveBeenCalledWith('s', 'p', binding);
+    expect(mocks.update).not.toHaveBeenCalled(); expect(mocks.configs).not.toHaveBeenCalled();
+  });
+
+  it('commits only an explicit pending pool after materialization', async () => {
+    const { context, store } = fixture({ modelPoolId: 'p', modelPoolSelectionPending: true });
+    mocks.select.mockResolvedValue(pool({ binding }));
     await syncSessionModelSelection(context, 's', 'Standard');
     expect(mocks.select).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's', workspaceId: 'w' }), { kind: 'pool', pool_id: 'p' });
-    expect(pool).toHaveBeenCalledWith('s', 'p', binding);
-    expect(mocks.target).not.toHaveBeenCalled();
-    expect(mocks.update).not.toHaveBeenCalled();
+    expect(store.updateSessionModelPool).toHaveBeenCalledWith('s', 'p', binding);
+    expect(mocks.target).not.toHaveBeenCalled(); expect(mocks.update).not.toHaveBeenCalled();
   });
 
-  it('does not replace pool intent after transport or storage failure', async () => {
-    const { context, pool } = fixture({ modelPoolId: 'p' });
+  it.each([fixed('a'), pool({ sessionId: 'other' }), pool({ binding: { ...binding, poolId: 'other' } }),
+    pool({ binding: { ...binding, configurationFingerprint: '' } }), pool({ binding: { ...binding, modelId: '' } }),
+    pool({ binding: { ...binding, generation: -1 } }), pool({ reasoningPreset: 'high' })])('rejects a mismatched pending receipt %j', async target => {
+    const { context, store } = fixture({ modelPoolId: 'p', modelPoolSelectionPending: true });
+    mocks.select.mockResolvedValue(target);
+    await expect(syncSessionModelSelection(context, 's', 'Standard')).rejects.toThrow('did not confirm');
+    expect(store.updateSessionModelPool).not.toHaveBeenCalled(); expect(mocks.update).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, { ...binding, generation: 3 }, { ...binding, modelId: 'b' }, { ...binding, configurationFingerprint: 'v2' }])(
+    'rejects a binding that disappeared, regressed or changed without a new generation %j', async next => {
+      const { context, store } = fixture({ modelPoolId: 'p', modelPoolBinding: binding });
+      mocks.target.mockResolvedValue(pool({ binding: next }));
+      await expect(syncSessionModelSelection(context, 's', 'Standard')).rejects.toThrow('did not confirm');
+      expect(store.updateSessionModelPool).not.toHaveBeenCalled();
+    });
+
+  it('does not replace pool intent after transport failure or on a legacy host', async () => {
+    const { context, store } = fixture({ modelPoolId: 'p' });
     mocks.target.mockRejectedValue(new Error('storage unavailable'));
     await expect(syncSessionModelSelection(context, 's', 'Standard')).rejects.toThrow('storage unavailable');
-    expect(pool).not.toHaveBeenCalled(); expect(mocks.update).not.toHaveBeenCalled();
+    mocks.supported.mockReturnValue(false);
+    await expect(syncSessionModelSelection(context, 's', 'Standard')).rejects.toThrow('model_pool_selection_v1');
+    expect(store.updateSessionModelPool).not.toHaveBeenCalled(); expect(mocks.update).not.toHaveBeenCalled();
   });
 
-  it('rejects pool selection on an old host without invoking a fixed model', async () => {
-    mocks.supported.mockReturnValue(false);
-    const { context } = fixture({ modelPoolId: 'p' });
-    await expect(syncSessionModelSelection(context, 's', 'Standard')).rejects.toThrow('model_pool_selection_v1');
+  it('preserves an established internal session and observes its pool exit without a second setter', async () => {
+    const { context, store } = fixture({ modelPoolId: 'p' }, true);
+    mocks.target.mockResolvedValue(fixed('b', { reasoningPreset: null }));
+    await syncSessionModelSelection(context, 's', 'Standard');
+    expect(mocks.target).toHaveBeenCalledWith(expect.objectContaining({ includeInternal: true }));
+    expect(store.updateSessionModelPool).toHaveBeenCalledWith('s', undefined);
+    expect(store.updateSessionModelName).toHaveBeenCalledWith('s', 'b');
     expect(mocks.update).not.toHaveBeenCalled();
   });
 
-  it('keeps a fixed-model change from another controller after leaving a pool', async () => {
-    const { context, pool } = fixture({ modelPoolId: 'p' });
-    mocks.target.mockResolvedValue({ selection: { kind: 'model', model_ref: 'b' } });
-    mocks.configs.mockResolvedValue({ 'ai.models': [{ id: 'b', model_name: 'model-b', enabled: true }], 'ai.default_models': {} });
-    await syncSessionModelSelection(context, 's', 'Standard');
-    expect(pool).toHaveBeenCalledWith('s', undefined);
-    expect(context.flowChatStore.updateSessionModelName).toHaveBeenCalledWith('s', 'b');
-    expect(mocks.update).toHaveBeenCalledWith(expect.objectContaining({ modelName: 'b' }));
-  });
-
-  it('addresses established BTW sessions as internal sessions for pool and manual synchronization', async () => {
-    const { context } = fixture({}, true);
-    mocks.target.mockResolvedValue({ selection: { kind: 'pool', pool_id: 'p' } });
-    await syncSessionModelSelection(context, 's', 'Standard');
-    expect(mocks.target).toHaveBeenCalledWith(expect.objectContaining({ includeInternal: true }));
-    mocks.target.mockResolvedValue({ selection: { kind: 'model', model_ref: 'b' } });
-    mocks.configs.mockResolvedValue({ 'ai.models': [{ id: 'b', model_name: 'model-b', enabled: true }], 'ai.default_models': {} });
-    await syncSessionModelSelection(context, 's', 'Standard');
-    expect(mocks.update).toHaveBeenCalledWith(expect.objectContaining({ includeInternal: true }));
-  });
-
-  it('drops a reply from a previous device activation', async () => {
-    const { context, pool } = fixture();
+  it('drops a late target after a device change', async () => {
+    const { context, store } = fixture();
     const scope = getActiveSurfaceScope();
-    mocks.target.mockImplementation(async () => {
-      activateSurface('peer');
-      return { selection: { kind: 'pool', pool_id: 'foreign' } };
-    });
+    mocks.target.mockImplementation(async () => { activateSurface('peer'); return pool(); });
     await expect(syncSessionModelSelection(context, 's', 'Standard', scope)).rejects.toThrow('Device surface changed');
-    expect(pool).not.toHaveBeenCalled(); expect(mocks.update).not.toHaveBeenCalled();
+    expect(store.updateSessionModelPool).not.toHaveBeenCalled();
+  });
+
+  it('drops a late config read if the workspace or selection changed in the meantime', async () => {
+    const { context, session, store } = fixture();
+    mocks.target.mockResolvedValue(fixed('b'));
+    mocks.configs.mockImplementation(async () => { session.workspacePath = '/elsewhere'; return {}; });
+    await expect(syncSessionModelSelection(context, 's', 'Standard')).rejects.toThrow('target changed');
+    expect(store.updateSessionModelName).not.toHaveBeenCalled(); expect(mocks.update).not.toHaveBeenCalled();
   });
 });

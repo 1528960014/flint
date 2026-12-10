@@ -35,7 +35,7 @@ import { RetainedMountBoundary } from '@/shared/presence';
 import { notificationService } from '@/shared/notification-system';
 import { FlowChatStore } from '../store/FlowChatStore';
 import { modelCatalogStore } from '@/infrastructure/config/services/ModelCatalogStore';
-import { acpClientIdFromAgentType } from '../utils/acpSession';
+import { acpAgentTypeFromSession, acpClientIdFromAgentType } from '../utils/acpSession';
 import {
   buildAcpFastModeValue,
   getAcpModelProviderName,
@@ -50,6 +50,7 @@ import {
 } from '../utils/acpSessionConfig';
 import { resolveExternalEngineDisplayName } from '../utils/composerEngineBadge';
 import { sessionProjectWorkspacePath, sessionWorkspaceId } from '../utils/sessionWorkspace';
+import { workspaceManager } from '@/infrastructure/services/business/workspaceManager';
 import { isUnmaterializedSessionDraft } from '../utils/sessionDraft';
 import { quickActions } from '@/shared/services/ide-control';
 import {
@@ -62,26 +63,24 @@ import {
 import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { createLogger } from '@/shared/utils/logger';
 import {
+  getModelSelectorAnchor,
   getModelSelectorDropdownLayout,
   type ModelSelectorDropdownExpandSide,
 } from './modelSelectorDropdownPosition';
 import { AcpModeSelector } from './AcpModeSelector';
 import { ModelModeAnimation } from './ModelModeAnimation';
+import { ReasoningPresetSelector } from './ReasoningPresetSelector';
 import { ReasoningIntensityControl } from './ReasoningIntensityControl';
 import {
   reasoningPresetChoices,
-  reasoningSelectionLabel,
   resolveModelReasoningProjection,
   resolveReasoningPresetChoice,
 } from './reasoningPresetPresentation';
 import {
-  getRecentReasoningPreset,
-  setRecentReasoningPreset,
-} from '../utils/reasoningPresets';
-import {
   shouldIncludeInternalModelSession,
   shouldSyncSessionModelSelection,
 } from '../utils/modelSelectionTarget';
+import { applySessionModelTarget, assertSessionModelTarget, sessionModelTargetKey } from '../utils/sessionModelTargetReceipt';
 import {
   filterSelectableTextChatModels,
   isSelectableTextChatModel,
@@ -131,6 +130,8 @@ export interface ModelSelectorAvailability {
   status: ModelAvailabilityStatus;
   canSend: boolean;
   maxImagesPerRequest?: number;
+  /** For a composer that has no draft ID yet. Never a shared default. */
+  readInitialEffort?: () => { modelName: string; reasoningPreset: string; reasoningModelId: string };
 }
 
 interface ModelSelectorProps {
@@ -361,8 +362,6 @@ const FREEHAND_SUPPORTED_PROVIDERS = new Set([
   'google',
 ]);
 
-const DEFAULT_FREEHAND_REASONING_EFFORTS = ['off', 'low', 'medium', 'high', 'xhigh'];
-
 const isFreehandSelectableModel = (model: AIModelConfig): boolean => {
   const provider = model.provider?.trim().toLowerCase();
   return Boolean(
@@ -421,15 +420,6 @@ const parseFreehandSnapshotModel = (
   };
 };
 
-const resolveFreehandSupportedReasoningEfforts = (
-  localModel: AIModelConfig | undefined,
-): string[] | undefined => {
-  if (!localModel) return undefined;
-  return localModel.supported_reasoning_efforts?.length
-    ? localModel.supported_reasoning_efforts
-    : DEFAULT_FREEHAND_REASONING_EFFORTS;
-};
-
 const syncAcpContextUsageToStore = (
   sessionId: string | undefined,
   options: AcpSessionOptions,
@@ -458,7 +448,33 @@ const syncAcpContextUsageToStore = (
   }
 };
 
-export const ModelSelector: React.FC<ModelSelectorProps> = ({
+// Reset before a new engine can render or operate on the previous engine's
+// options, even when agentType changes without changing the session ID.
+export const ModelSelector: React.FC<ModelSelectorProps> = props => {
+  const { sessionId } = props;
+  const readTarget = useCallback(() => {
+    if (!sessionId) {
+      const { activeWorkspaceId, currentWorkspace: ws } = workspaceManager.getState();
+      return JSON.stringify([activeWorkspaceId, ws?.id, ws?.rootPath, ws?.connectionId, ws?.sshHost]);
+    }
+    const session = FlowChatStore.getInstance().getState().sessions.get(sessionId);
+    const engine = acpAgentTypeFromSession(session);
+    return JSON.stringify([sessionId, !!session, engine, isUnmaterializedSessionDraft(session),
+      session?.draft?.workspaceId, session?.workspaceId ?? session?.config.workspaceId, session?.workspacePath ?? session?.config.workspacePath,
+      session?.projectWorkspaceId ?? session?.config.projectWorkspaceId, session?.projectWorkspacePath ?? session?.config.projectWorkspacePath,
+      session?.remoteConnectionId ?? session?.config.remoteConnectionId, session?.remoteSshHost ?? session?.config.remoteSshHost]);
+  }, [sessionId]);
+  const subscribe = useCallback((notify: () => void) => sessionId
+    ? FlowChatStore.getInstance().subscribeSelector(readTarget, notify) : workspaceManager.addEventListener(notify), [readTarget, sessionId]);
+  const target = useSyncExternalStore(subscribe, readTarget, readTarget);
+  const scope = useSyncExternalStore(onSurfaceActivated, getActiveSurfaceScope, getActiveSurfaceScope);
+  const ownsTarget = useCallback(() => scope.isCurrent() && target === readTarget(), [readTarget, scope, target]);
+  return <ScopedModelSelector key={JSON.stringify([scope.epoch, props.currentMode, props.externalSelection?.providerLabel, target])}
+    {...props} targetIdentity={target} ownsTarget={ownsTarget} />;
+};
+
+const ScopedModelSelector: React.FC<ModelSelectorProps & { ownsTarget: () => boolean; targetIdentity: string }> = ({
+  ownsTarget, targetIdentity,
   currentMode,
   className = '',
   dropdownPlacement = 'top',
@@ -475,14 +491,20 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   persistSharedModeDefault = true,
   disabled = false,
   disabledReason,
+  reasoningTriggerPresentation = 'label',
   openRequest = 0,
   onRequestMenuClosed,
 }) => {
   const { t, formatNumber } = useI18n('flow-chat');
   const { periodicPickerMode, updatePreferences: updatePrismPreferences } = usePrismSuite();
   const deviceSurfaceScope = useSyncExternalStore(onSurfaceActivated, getActiveSurfaceScope, getActiveSurfaceScope);
-  const modelSelectionScopeKey = deviceSurfaceScope.key('model-selector', currentMode, sessionId);
+  const modelSelectionScopeKey = deviceSurfaceScope.key('model-selector', currentMode, sessionId ? targetIdentity : undefined);
   const routingIdentity = `${deviceSurfaceScope.epoch}:${modelSelectionScopeKey}`;
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const roleSaveRef = useRef<symbol | null>(null);
   const [routerSettingsScope, setRouterSettingsScope] = useState<string | null>(null);
   const modelSelectionScopeRef = useRef(modelSelectionScopeKey);
@@ -540,6 +562,24 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   const configLoadRequestRef = useRef(0);
   const acpOptionsLoadRequestRef = useRef(0);
   const acpConnectingRef = useRef<number | null>(null);
+  const targetIsCurrent = useCallback(() => mounted.current && ownsTarget(), [ownsTarget]);
+  // Observations may contain intermediate agent notifications. Neither an
+  // earlier read nor one started during a setter can acknowledge that write.
+  const acpWriteInFlight = useRef(false);
+  const [acpAckNeeded, setAcpAckNeeded] = useState(false);
+  const beginAcpWrite = useCallback(() => {
+    ++acpOptionsLoadRequestRef.current;
+    acpWriteInFlight.current = true;
+  }, []);
+  const acceptAcpWrite = useCallback((options: AcpSessionOptions) => {
+    if (!targetIsCurrent()) return false;
+    if (options.agentDisconnected || options.selectionUnconfirmed) throw new Error('ACP selection is not confirmed');
+    // An observation started before this acknowledgement cannot supersede it.
+    ++acpOptionsLoadRequestRef.current;
+    setAcpOptionsLoadState('ready');
+    setAcpOptions(options);
+    return true;
+  }, [targetIsCurrent]);
 
   const dropdownRef = useRef<HTMLDivElement>(null);
   const portalDropdownRef = useRef<HTMLDivElement>(null);
@@ -598,7 +638,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
           const s = state.sessions.get(sessionId);
           if (!s) return 'missing';
           const binding = s.config.modelPoolBinding;
-          const bindingKey = binding ? `${binding.poolId}:${binding.modelId ?? ''}` : '';
+          const bindingKey = JSON.stringify([binding?.poolId, binding?.modelId, binding?.configurationFingerprint, binding?.generation, s.config.reasoningModelId]);
           return `${s.draft ? '1' : '0'}|${s.config.reasoningPreset ?? ''}|${s.config.modelName ?? ''}|${s.config.modelPoolId ?? ''}|${bindingKey}`;
         },
         callback,
@@ -642,9 +682,10 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   const isAntigravity = acpClientId === 'antigravity';
   const isOmp = acpClientId === 'omp';
   const isManagedAcp = isAntigravity || isOmp;
-  const isRemoteAcpWorkspace = Boolean(
-    activeSession?.remoteConnectionId || activeSession?.config.remoteConnectionId,
-  );
+  const draftTarget = sessionDraft && workspaceManager.getState().openedWorkspaces.get(sessionDraft.workspaceId);
+  const isRemoteAcpWorkspace = draftTarget
+    ? draftTarget.workspaceKind === 'remote'
+    : Boolean(activeSession?.remoteConnectionId || activeSession?.config.remoteConnectionId);
   const isLocalFreehand = acpClientId === 'freehand' && !isRemoteAcpWorkspace;
   const persistModeDefault = persistSharedModeDefault && activeSession?.sessionKind !== 'btw';
   const targetIsSubagent = isSubagentSession || activeSession?.sessionKind === 'subagent';
@@ -721,27 +762,28 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     return () => { active = false; };
   }, [poolId, poolSupported, modelSelectionScopeKey, dropdownOpen, poolBinding, selectedPool]);
 
+  const nativeWriteRevision = useRef(0);
   useEffect(() => {
-    if (!poolSupported || !sessionId) return;
+    if (!poolSupported || !sessionId || loading || reasoningLoading) return;
     const store = FlowChatStore.getInstance();
     const session = store.getState().sessions.get(sessionId);
     if (!shouldSyncSessionModelSelection(session) || session.config.modelPoolSelectionPending) return;
     let active = true;
     const scope = getActiveSurfaceScope();
+    const revision = nativeWriteRevision.current;
+    const key = sessionModelTargetKey(session);
     void modelPoolAPI.target({ sessionId, workspaceId: sessionWorkspaceId(session),
       workspacePath: sessionProjectWorkspacePath(session), remoteConnectionId: session.remoteConnectionId,
       remoteSshHost: session.remoteSshHost, includeInternal: shouldIncludeInternalModelSession(session),
     }).then(target => {
       if (!active || !scope.isCurrent() || modelSelectionScopeRef.current !== modelSelectionScopeKey
-        || store.getState().sessions.get(sessionId)?.config !== session.config) return;
-      store.updateSessionModelPool(sessionId,
-        target.selection.kind === 'pool' ? target.selection.pool_id : undefined, target.binding);
-      if (target.selection.kind === 'model' && session.config.modelPoolId) {
-        store.updateSessionModelName(sessionId, target.selection.model_ref);
-      }
+        || revision !== nativeWriteRevision.current || !targetIsCurrent()
+        || sessionModelTargetKey(store.getState().sessions.get(sessionId)) !== key) return;
+      assertSessionModelTarget(target, sessionId, undefined, session.config.modelPoolBinding);
+      applySessionModelTarget(store, session, target);
     }).catch(error => { log.warn('Failed to refresh session model target', { error }); });
     return () => { active = false; };
-  }, [poolSupported, sessionId, modelSelectionScopeKey, dropdownOpen]);
+  }, [poolSupported, sessionId, modelSelectionScopeKey, dropdownOpen, loading, reasoningLoading, targetIsCurrent]);
 
   // Load configuration data.
   const loadConfigData = useCallback(async () => {
@@ -799,7 +841,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
 
   const loadAcpOptions = useCallback(async (reason: 'open' | 'observe' | 'connect'): Promise<void> => {
     const scope = deviceSurfaceScope;
-    if (!scope.isCurrent() || (isManagedAcp && acpConnectingRef.current !== null)) return;
+    if (!targetIsCurrent() || acpWriteInFlight.current || (isManagedAcp && acpConnectingRef.current !== null)) return;
     const requestId = ++acpOptionsLoadRequestRef.current;
     if (!isAcpSession || !acpClientId || !sessionId) {
       setAcpOptions(null);
@@ -818,7 +860,8 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
       }
       setAcpOptionsLoadState('loading');
       try {
-        const models = await ACPClientAPI.getClientModels(acpClientId);
+        // getClientModels is device-local; SSH drafts have no remote model snapshot yet.
+        const models = isRemoteAcpWorkspace ? [] : await ACPClientAPI.getClientModels(acpClientId);
         if (requestId !== acpOptionsLoadRequestRef.current || !scope.isCurrent()
           || modelSelectionScopeRef.current !== modelSelectionScopeKey) return;
         const loadedModels = Array.isArray(models) ? models : [];
@@ -838,8 +881,8 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
       } catch (error) {
         if (requestId !== acpOptionsLoadRequestRef.current || !scope.isCurrent()) return;
         log.warn('Failed to load ACP draft client models', { sessionId, acpClientId, error });
-        setAcpOptions(current => current ?? { availableModels: [], configOptions: [] });
-        setAcpOptionsLoadState('ready');
+        setAcpOptions(null);
+        setAcpOptionsLoadState(isAntigravitySignInRequired(error) ? 'sign-in-required' : 'error');
       }
       return;
     }
@@ -887,6 +930,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
       succeeded = true;
       if (requestId !== acpOptionsLoadRequestRef.current || !scope.isCurrent()
         || modelSelectionScopeRef.current !== modelSelectionScopeKey) return;
+      if (options.selectionUnconfirmed) setAcpAckNeeded(true);
       setAcpOptions(options);
       syncAcpContextUsageToStore(sessionId, options, isLocalFreehand ? allModelsRef.current : undefined);
       if (reason === 'open' && (options.needsInitialOptions || managedAcpNeedsConnection)) {
@@ -924,6 +968,8 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     activeSession?.remoteConnectionId,
     activeSession?.remoteSshHost,
     activeSession?.workspacePath,
+    targetIsCurrent,
+    isRemoteAcpWorkspace,
     acpClientId,
     isAcpDraft,
     isAcpSession,
@@ -1204,20 +1250,18 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     return resolveAcpModelVariantReasoningState(activeGroup, acpActiveModelId);
   }, [acpActiveModelId, acpGroupedCatalog]);
   const acpModelSupportedEffortsReasoning = useMemo(() => {
-    if (!isAcpSession || !acpOptions || acpVariantReasoning || acpConfigReasoning) return null;
+    if (!isAcpDraft || !acpOptions || acpVariantReasoning || acpConfigReasoning) return null;
     const targetModelId = acpActiveModelId;
     if (!targetModelId) return null;
     const rawModel = acpOptions.availableModels.find(model => model.id === targetModelId);
-    const supportedEfforts = rawModel?.supportedReasoningEfforts
-      ?? (isLocalFreehand
-        ? resolveFreehandSupportedReasoningEfforts(allModels.find(model => model.id === targetModelId))
-        : undefined);
+    const supportedEfforts = rawModel?.supportedReasoningEfforts;
     return resolveAcpModelSupportedEffortsReasoningState(
       supportedEfforts,
       sessionReasoningPreset,
     );
-  }, [acpActiveModelId, acpConfigReasoning, acpOptions, acpVariantReasoning, allModels, isAcpSession, isLocalFreehand, sessionReasoningPreset]);
-  const acpReasoning = acpVariantReasoning ?? acpConfigReasoning ?? acpModelSupportedEffortsReasoning;
+  }, [acpActiveModelId, acpConfigReasoning, acpOptions, acpVariantReasoning, isAcpDraft, sessionReasoningPreset]);
+  const acpReasoning = acpOptions?.agentDisconnected || acpOptionsLoadState === 'error' || acpOptionsLoadState === 'sign-in-required'
+    ? null : acpVariantReasoning ?? acpConfigReasoning ?? acpModelSupportedEffortsReasoning;
   const acpMode = useMemo(
     () => resolveAcpModeState(acpOptions?.configOptions ?? []),
     [acpOptions?.configOptions],
@@ -1433,6 +1477,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
 
   const acpAvailability = useMemo((): ModelSelectorAvailability => {
     if (isAcpDraft) return { status: 'ready', canSend: true };
+    if (acpAckNeeded || acpOptions?.selectionUnconfirmed) return { status: 'load-error', canSend: false };
     if (acpOptionsLoadState === 'sign-in-required') return { status: 'sign-in-required', canSend: false };
     if (!isAcpSession || !acpOptions) {
       return { status: acpOptionsLoadState === 'error' ? 'load-error' : 'loading', canSend: false };
@@ -1460,17 +1505,14 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
       // model in that case and still accepts a turn.
       canSend: hasAcpExecutionTarget,
     };
-  }, [acpAvailableModels.length, acpFastMode, acpMode, acpOptions, acpOptionsLoadState, isAcpDraft, isAcpSession, isManagedAcp]);
+  }, [acpAckNeeded, acpAvailableModels.length, acpFastMode, acpMode, acpOptions, acpOptionsLoadState, isAcpDraft, isAcpSession, isManagedAcp]);
 
-  const availability = useMemo(() => {
+  const availability = useMemo((): ModelSelectorAvailability => {
+    if (loading || reasoningLoading) return { status: 'loading', canSend: false };
     if (externalSelection) return externalAvailability;
     if (isAcpSession) return acpAvailability;
     return nativeAvailability;
-  }, [acpAvailability, externalAvailability, externalSelection, isAcpSession, nativeAvailability]);
-
-  useEffect(() => {
-    onAvailabilityChange?.(availability);
-  }, [availability, onAvailabilityChange]);
+  }, [acpAvailability, externalAvailability, externalSelection, isAcpSession, loading, nativeAvailability, reasoningLoading]);
 
   const handleOpenModelSettings = useCallback(() => {
     // Navigation replaces the composer's focus intent; do not pull focus back.
@@ -1627,27 +1669,21 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
       catalogEntry?.supported_reasoning_efforts,
     );
   }, [allModels, concreteModelId, modelCatalog]);
-  const preSessionReasoningPreset = concreteModelId
-    ? preSessionReasoningSelection?.modelId === concreteModelId
-      ? preSessionReasoningSelection.presetId
-      : getRecentReasoningPreset(concreteModelId)
-    : undefined;
+  const preSessionReasoningPreset = preSessionReasoningSelection?.modelId === concreteModelId
+    ? preSessionReasoningSelection?.presetId : undefined;
   const reasoningPresetCandidate = sessionId
-    ? sessionReasoningPreset
+    ? activeSession?.config.reasoningModelId && activeSession.config.reasoningModelId !== concreteModelId
+      ? undefined : sessionReasoningPreset
     : preSessionReasoningPreset;
   // Resolve target-owned presets once so every transport uses the same control.
   const reasoningProjection = externalSelection
     ? externalSelection.onSelectReasoningPreset ? externalReasoningProjection : null
-    : isAcpSession ? acpReasoning?.projection : currentReasoningProjection;
+    : isAcpSession ? acpReasoning?.projection : isRemoteAcpWorkspace ? null : currentReasoningProjection;
   const presentedReasoningPreset = externalSelection
     ? externalSelection.selectedReasoningPreset === 'auto'
       && !externalReasoningProjection?.presets?.some(preset => preset.id === 'auto')
       ? undefined : externalSelection.selectedReasoningPreset
     : isAcpSession ? acpReasoning?.selectedPreset : reasoningPresetCandidate;
-  const selectedReasoningPreset = currentReasoningProjection?.status === 'known'
-    && currentReasoningProjection.presets?.some(preset => preset.id === reasoningPresetCandidate)
-    ? reasoningPresetCandidate
-    : undefined;
   const catalogReasoningPresets = useMemo(
     () => reasoningProjection?.status === 'known'
       ? [...(reasoningProjection.presets ?? [])].sort((left, right) => left.order - right.order)
@@ -1664,10 +1700,6 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     catalogReasoningPresets,
   );
   const effectiveReasoningDescriptor = selectedReasoningDescriptor ?? defaultReasoningDescriptor;
-  const currentReasoningLabel = reasoningSelectionLabel(
-    isAcpSession ? effectiveReasoningDescriptor : selectedReasoningDescriptor,
-    t,
-  );
   const isNativeModelSelection = !externalSelection && !isAcpSession;
   const modelInformationLoading = availability.status === 'loading'
     || (isNativeModelSelection && configLoadState === 'ready' && catalogLoadState === 'loading')
@@ -1677,7 +1709,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     identity: routingIdentity, epoch: deviceSurfaceScope.epoch,
     request: { sessionId, workspaceId: activeSession?.workspaceId || activeSession?.config.workspaceId,
       workspacePath: activeSession ? sessionProjectWorkspacePath(activeSession) : undefined,
-      remoteConnectionId: activeSession?.remoteConnectionId, remoteSshHost: activeSession?.remoteSshHost,
+      remoteConnectionId: activeSession?.remoteConnectionId ?? activeSession?.config.remoteConnectionId, remoteSshHost: activeSession?.remoteSshHost,
       includeInternal: shouldIncludeInternalModelSession(activeSession) },
     allowed: canConfigureNativeDefaults, open: dropdownOpen,
     draft: sessionDraft ? { mode: sessionDraft.modelRouting, onChange: mode => {
@@ -1689,11 +1721,12 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
         }) } : state;
       });
     } } : undefined,
-    modelName: currentNativeModelId, reasoningPreset: activeSession?.config.reasoningPreset,
+    modelName: currentNativeModelId,
     onModelChange: model => {
       if (sessionId) {
         FlowChatStore.getInstance().updateSessionModelPool(sessionId, undefined);
         FlowChatStore.getInstance().updateSessionModelName(sessionId, model);
+        FlowChatStore.getInstance().updateSessionReasoningPreset(sessionId, undefined);
       }
     },
   });
@@ -1703,6 +1736,32 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   const currentModelMode = isNativeModelSelection && poolId ? 'pool' : isNativeModelSelection && routing.mode === 'smart' ? 'smart' : null;
   const settingsModelMode = smartView ? 'smart' : currentModelMode;
   const hasReasoningSettings = orderedReasoningPresets.length > 0 && !currentModelMode;
+  // A submission can await config or user input. Never let a stale reader apply
+  // another composer's choice, or silently downgrade an explicit choice to Auto.
+  useLayoutEffect(() => {
+    if (sessionId || !isNativeModelSelection || currentModelMode || !concreteModelId
+      || !preSessionReasoningPreset || !catalogReasoningPresets.some(p => p.id === preSessionReasoningPreset)
+      || !availability.canSend) {
+      onAvailabilityChange?.(availability);
+      return;
+    }
+    let active = true;
+    onAvailabilityChange?.({ ...availability, readInitialEffort: () => {
+      if (!active || !targetIsCurrent()) throw new Error('Composer reasoning selection is no longer current');
+      return { modelName: currentNativeModelId, reasoningPreset: preSessionReasoningPreset, reasoningModelId: concreteModelId };
+    } });
+    return () => { active = false; };
+  }, [availability, catalogReasoningPresets, concreteModelId, currentNativeModelId, currentModelMode, isNativeModelSelection,
+    onAvailabilityChange, preSessionReasoningPreset, sessionId, targetIsCurrent]);
+
+  // A slot rebind or routing switch invalidates the local choice even if the
+  // previous deployment later comes back.
+  useLayoutEffect(() => {
+    if (preSessionReasoningSelection && (currentModelMode || concreteModelId !== preSessionReasoningSelection.modelId
+      || !catalogReasoningPresets.some(p => p.id === preSessionReasoningSelection.presetId))) {
+      setPreSessionReasoningSelection(null);
+    }
+  }, [catalogReasoningPresets, concreteModelId, currentModelMode, preSessionReasoningSelection]);
   const showPanelReasoningSettings = hasReasoningSettings && !smartView;
   const hasSettingsPanel = hasReasoningSettings || isNativeModelSelection;
   useEffect(() => {
@@ -1724,7 +1783,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
       // ACP may have a separate mode control; align with the model trigger.
       const anchor = triggerRef.current ?? dropdownRef.current;
       if (!anchor || !portalDropdownRef.current) return;
-      const anchorRect = anchor.getBoundingClientRect();
+      const anchorRect = getModelSelectorAnchor(anchor);
       const dropdown = portalDropdownRef.current;
       const dropdownRect = dropdown.getBoundingClientRect();
       // max-height can make the rendered box shorter than its contents. Keep
@@ -1771,6 +1830,8 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     updatePosition();
 
     const resizeObserver = new ResizeObserver(updatePosition);
+    const composer = triggerRef.current?.closest('.openbitfun-chat-input__box');
+    if (composer) resizeObserver.observe(composer);
     if (portalDropdownRef.current) {
       resizeObserver.observe(portalDropdownRef.current);
     }
@@ -1785,38 +1846,10 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     };
   }, [activePanel, activeProviderKey, dropdownOpen, dropdownPlacement, hasSettingsPanel, periodicPickerMode]);
 
-  useEffect(() => {
-    if (
-      !externalSelection
-      && !isAcpSession
-      && !targetIsSubagent
-      && concreteModelId
-      && selectedReasoningPreset
-    ) {
-      setRecentReasoningPreset(concreteModelId, selectedReasoningPreset);
-    }
-  }, [concreteModelId, externalSelection, isAcpSession, selectedReasoningPreset, targetIsSubagent]);
-
-  const recentPresetForModel = useCallback((modelId: string): string | undefined => {
-    const resolvedModelId = resolveConcreteModelId(modelId, defaultModels, allModels);
-    if (!resolvedModelId) return undefined;
-    const modelConfig = allModels.find(model => model.id === resolvedModelId);
-    const catalogEntry = modelCatalog?.models.find(model => model.id === resolvedModelId);
-    const projection = resolveModelReasoningProjection(
-      modelConfig,
-      catalogEntry?.reasoning,
-      catalogEntry?.supported_reasoning_efforts,
-    );
-    if (projection?.status !== 'known') return undefined;
-    const recentPreset = getRecentReasoningPreset(resolvedModelId);
-    return projection.presets?.some(preset => preset.id === recentPreset)
-      ? recentPreset
-      : undefined;
-  }, [allModels, defaultModels, modelCatalog]);
-
   const handleSelectModel = useCallback(async (modelId: string) => {
-    if (disabled || externalSelection?.disabled || loading || reasoningLoading || routing.pending) return false;
+    if (!targetIsCurrent() || acpWriteInFlight.current || disabled || externalSelection?.disabled || loading || reasoningLoading || routing.pending) return false;
 
+    ++nativeWriteRevision.current;
     setLoading(true);
     const selectionScope = getActiveSurfaceScope();
     const rememberManualModel = () => {
@@ -1827,9 +1860,8 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
       }
     };
 
-    // The optimistic session write below must be undone when the backend
-    // rejects the switch; otherwise the selector keeps showing a model the
-    // session never adopted, and the next send pushes it to the backend.
+    // Materialized sessions publish their new selection only after the host ACK.
+    // In particular the send path must never read a speculative effort.
     const store = FlowChatStore.getInstance();
     const previousSessionModelName = sessionId
       ? store.getState().sessions.get(sessionId)?.config.modelName
@@ -1837,9 +1869,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     const previousReasoningPreset = sessionId
       ? store.getState().sessions.get(sessionId)?.config.reasoningPreset
       : undefined;
-    const previousMaxContextTokens = sessionId ? store.getState().sessions.get(sessionId)?.maxContextTokens : undefined;
-    const nextReasoningPreset = recentPresetForModel(modelId);
-    let sessionModelWrittenOptimistically = false;
+    const nextReasoningPreset = !poolId && previousSessionModelName === modelId ? reasoningPresetCandidate : undefined;
 
     try {
       if (externalSelection) {
@@ -1851,32 +1881,32 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
         if (isAcpDraft) {
           store.updateSessionModelName(sessionId, modelId);
           const nextRawModel = acpOptionsRef.current?.availableModels.find(model => model.id === modelId);
-          const nextSupportedEfforts = nextRawModel?.supportedReasoningEfforts
-            ?? (isLocalFreehand
-              ? resolveFreehandSupportedReasoningEfforts(allModels.find(model => model.id === modelId))
-              : undefined);
-          const nextEffortState = resolveAcpModelSupportedEffortsReasoningState(
-            nextSupportedEfforts,
-            previousReasoningPreset,
-          );
-          if (previousReasoningPreset && (!nextEffortState || !nextEffortState.supportedEfforts.includes(previousReasoningPreset.toLowerCase()))) {
-            store.updateSessionReasoningPreset(sessionId, undefined);
+          const nextEffort = resolveAcpModelSupportedEffortsReasoningState(nextRawModel?.supportedReasoningEfforts,
+            previousSessionModelName === modelId ? previousReasoningPreset : undefined);
+          // Remember the displayed draft choice; an engine's own default can differ.
+          if (previousReasoningPreset !== nextEffort?.selectedPreset) {
+            store.updateSessionReasoningPreset(sessionId, nextEffort?.selectedPreset);
           }
           setAcpOptions(current => (current ? { ...current, currentModelId: modelId } : current));
           log.info('ACP draft model updated', { sessionId, acpClientId, modelId });
           return true;
         }
+        const modelAtSubmit = acpOptionsRef.current?.currentModelId;
+        beginAcpWrite();
         const options = await ACPClientAPI.setSessionModel({
+          expectedModelId: modelAtSubmit,
           sessionId,
           clientId: acpClientId,
           workspaceId: activeSession?.workspaceId || activeSession?.config.workspaceId,
           workspacePath: activeSession?.workspacePath || activeSession?.config.workspacePath,
-          remoteConnectionId: activeSession?.remoteConnectionId,
+          remoteConnectionId: activeSession?.remoteConnectionId ?? activeSession?.config.remoteConnectionId,
           remoteSshHost: activeSession?.remoteSshHost,
           modelId,
         });
-        selectionScope.assertCurrent('select ACP model');
-        setAcpOptions(options);
+        if (modelAtSubmit !== acpOptionsRef.current?.currentModelId || !targetIsCurrent()) return false;
+        if (options.currentModelId !== modelId) throw new Error('ACP session did not confirm the selected model');
+        if (!acceptAcpWrite(options)) return false;
+        setAcpAckNeeded(false);
         syncAcpContextUsageToStore(sessionId, options, isLocalFreehand ? allModelsRef.current : undefined);
         store.updateSessionModelName(sessionId, options.currentModelId ?? (isManagedAcp ? undefined : modelId));
         log.info('ACP session model updated', { sessionId, acpClientId, modelId: options.currentModelId });
@@ -1887,52 +1917,48 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
         if (!sessionId) return;
         if (!poolId && previousSessionModelName === modelId && previousReasoningPreset === nextReasoningPreset) return;
 
-        // Update the frontend session model immediately so the UI reflects the
-        // switch without waiting for the backend IPC round-trip.
-        store.updateSessionModelName(sessionId, modelId);
-        store.updateSessionReasoningPreset(sessionId, nextReasoningPreset);
-        sessionModelWrittenOptimistically = true;
         const maxContextTokens = resolveModelMaxTokens(modelId, allModels, defaultModels);
-        selectionScope.assertCurrent('select model');
-        store.updateSessionMaxContextTokens(sessionId, maxContextTokens);
         const session = store.getState().sessions.get(sessionId);
+        if (!session || !targetIsCurrent()) return false;
+        const before = sessionModelTargetKey(session);
         if (shouldSyncSessionModelSelection(session)) {
           if (poolId) {
-            await modelPoolAPI.select({ sessionId, workspaceId: sessionWorkspaceId(session),
+            const selection = await modelPoolAPI.select({ sessionId, workspaceId: sessionWorkspaceId(session),
               workspacePath: sessionProjectWorkspacePath(session), remoteConnectionId: session.remoteConnectionId,
               remoteSshHost: session.remoteSshHost, includeInternal: shouldIncludeInternalModelSession(session) },
             { kind: 'model', model_ref: modelId });
-            selectionScope.assertCurrent('leave model pool');
+            if (!targetIsCurrent() || sessionModelTargetKey(store.getState().sessions.get(sessionId)) !== before) return false;
+            assertSessionModelTarget(selection, sessionId, { kind: 'model', model_ref: modelId });
+            if (selection.reasoningPreset != null) throw new Error('The model pool exit did not clear its override');
             store.updateSessionModelPool(sessionId, undefined);
-            store.updateSessionReasoningPreset(sessionId, undefined);
-            sessionModelWrittenOptimistically = false;
+          } else {
+            await agentAPI.updateSessionModel({
+              sessionId, modelName: modelId, expectedModelId: previousSessionModelName,
+              reasoningPreset: nextReasoningPreset ?? null,
+              workspaceId: sessionWorkspaceId(session), workspacePath: sessionProjectWorkspacePath(session),
+              remoteConnectionId: session.remoteConnectionId, remoteSshHost: session.remoteSshHost,
+              includeInternal: shouldIncludeInternalModelSession(session),
+            });
+            if (!targetIsCurrent() || sessionModelTargetKey(store.getState().sessions.get(sessionId)) !== before) return false;
           }
-          await agentAPI.updateSessionModel({
-            sessionId,
-            modelName: modelId,
-            reasoningPreset: nextReasoningPreset ?? null,
-            workspaceId: sessionWorkspaceId(session),
-            workspacePath: sessionProjectWorkspacePath(session),
-            remoteConnectionId: session.remoteConnectionId,
-            remoteSshHost: session.remoteSshHost,
-            includeInternal: shouldIncludeInternalModelSession(session),
-          });
-          selectionScope.assertCurrent('select model');
-          store.updateSessionReasoningPreset(sessionId, nextReasoningPreset);
         } else if (poolId) {
           store.updateSessionModelPool(sessionId, undefined);
         }
+        store.updateSessionModelName(sessionId, modelId);
+        store.updateSessionReasoningPreset(sessionId, nextReasoningPreset, concreteModelId);
+        store.updateSessionMaxContextTokens(sessionId, maxContextTokens);
+        return true;
       };
 
       if (targetIsSubagent) {
-        await updateTargetSessionModel();
+        if (await updateTargetSessionModel() === false || !targetIsCurrent()) return false;
         rememberManualModel();
         setSmartPreviewScope(null);
         log.info('Subagent session model updated', { sessionId, modelId });
         return true;
       }
 
-      await updateTargetSessionModel();
+      if (await updateTargetSessionModel() === false || !targetIsCurrent()) return false;
       if (sessionId && activeSession?.sessionKind === 'btw') store.markBtwModelSelectionExplicit(sessionId);
       if (persistModeDefault) {
         const saveDefault = rememberModeSelection({ kind: 'model', model_ref: modelId });
@@ -1956,32 +1982,24 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
       }
       rememberManualModel();
       setSmartPreviewScope(null);
-      setPreSessionReasoningSelection({
-        modelId: resolveConcreteModelId(modelId, defaultModels, allModels) ?? modelId,
-        presetId: nextReasoningPreset,
-      });
-      if (sessionId) {
-        setRecentReasoningPreset(resolveConcreteModelId(modelId, defaultModels, allModels) ?? modelId, nextReasoningPreset);
-      }
+      if (!sessionId && modelId !== currentNativeModelId) setPreSessionReasoningSelection(null);
 
       log.info('Mode model updated', { mode: currentMode, modelId });
       return true;
     } catch (error) {
-      if (!selectionScope.isCurrent()) return false;
+      if (!targetIsCurrent()) return false;
+      if (acpWriteInFlight.current) setAcpAckNeeded(true);
       log.error('Failed to switch model', error);
-      if (sessionId && sessionModelWrittenOptimistically) {
-        store.updateSessionModelName(sessionId, previousSessionModelName);
-      }
-      if (sessionId && sessionModelWrittenOptimistically) {
-        store.updateSessionReasoningPreset(sessionId, previousReasoningPreset);
-        store.updateSessionMaxContextTokens(sessionId, previousMaxContextTokens);
-      }
       notificationService.error(t('modelSelector.switchFailed'));
       return false;
     } finally {
+      acpWriteInFlight.current = false;
       if (selectionScope.isCurrent()) setLoading(false);
     }
   }, [
+    beginAcpWrite,
+    acceptAcpWrite,
+    targetIsCurrent,
     allModels,
     loadConfigData,
     activeSession?.sessionKind,
@@ -2004,7 +2022,9 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     persistModeDefault,
     routing.pending,
     reasoningLoading,
-    recentPresetForModel,
+    currentNativeModelId,
+    concreteModelId,
+    reasoningPresetCandidate,
     sessionId,
     t,
     targetIsSubagent,
@@ -2108,7 +2128,6 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     }
 
     if (!sessionId) {
-      setRecentReasoningPreset(concreteModelId, normalizedPreset);
       setPreSessionReasoningSelection({
         modelId: concreteModelId,
         presetId: normalizedPreset,
@@ -2124,19 +2143,24 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     const session = store.getState().sessions.get(sessionId);
     if (!session) return false;
     const previousPreset = session.config.reasoningPreset;
-    if (previousPreset === normalizedPreset) {
+    if (previousPreset === normalizedPreset && (!normalizedPreset || session.config.reasoningModelId === concreteModelId)) {
       if (session.sessionKind === 'btw') store.markBtwModelSelectionExplicit(sessionId);
       return true;
     }
 
     const selectionScope = getActiveSurfaceScope();
+    ++nativeWriteRevision.current;
+    const before = sessionModelTargetKey(session);
+    const stillOwnsModel = () => targetIsCurrent()
+      && sessionModelTargetKey(store.getState().sessions.get(sessionId)) === before;
     setReasoningLoading(true);
-    store.updateSessionReasoningPreset(sessionId, normalizedPreset);
     try {
       if (shouldSyncSessionModelSelection(session)) {
         await agentAPI.updateSessionModel({
           sessionId,
           modelName: currentNativeModelId,
+          expectedModelId: session.config.modelName || currentNativeModelId,
+          expectedDeploymentId: concreteModelId,
           reasoningPreset: normalizedPreset ?? null,
           workspaceId: sessionWorkspaceId(session),
           workspacePath: sessionProjectWorkspacePath(session),
@@ -2145,15 +2169,10 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
           includeInternal: shouldIncludeInternalModelSession(session),
         });
       }
+      if (!stillOwnsModel()) return false;
       selectionScope.assertCurrent('select reasoning preset');
+      store.updateSessionReasoningPreset(sessionId, normalizedPreset, concreteModelId);
       if (session.sessionKind === 'btw') store.markBtwModelSelectionExplicit(sessionId);
-      if (!targetIsSubagent) {
-        setRecentReasoningPreset(concreteModelId, normalizedPreset);
-        setPreSessionReasoningSelection({
-          modelId: concreteModelId,
-          presetId: normalizedPreset,
-        });
-      }
       log.info('Session reasoning preset updated', {
         sessionId,
         modelId: concreteModelId,
@@ -2161,8 +2180,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
       });
       return true;
     } catch (error) {
-      if (!selectionScope.isCurrent()) return false;
-      store.updateSessionReasoningPreset(sessionId, previousPreset);
+      if (!stillOwnsModel()) return false;
       log.error('Failed to update session reasoning preset', error);
       notificationService.error(t('reasoningSelector.updateFailed'));
       return false;
@@ -2173,6 +2191,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     concreteModelId,
     currentNativeModelId,
     currentReasoningProjection,
+    targetIsCurrent,
     disabled,
     loading,
     reasoningLoading,
@@ -2193,12 +2212,12 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
         clientId: acpClientId,
         workspaceId: activeSession?.workspaceId || activeSession?.config.workspaceId,
         workspacePath: activeSession?.workspacePath || activeSession?.config.workspacePath,
-        remoteConnectionId: activeSession?.remoteConnectionId,
+        remoteConnectionId: activeSession?.remoteConnectionId ?? activeSession?.config.remoteConnectionId,
         remoteSshHost: activeSession?.remoteSshHost,
         configId: acpFastMode.option.id,
         value,
       });
-      setAcpOptions(options);
+      if (!acceptAcpWrite(options)) return;
       syncAcpContextUsageToStore(sessionId, options, isLocalFreehand ? allModelsRef.current : undefined);
       log.info('ACP Fast mode updated', { sessionId, acpClientId, enabled });
     } catch (error) {
@@ -2213,6 +2232,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     activeSession?.workspacePath,
     acpClientId,
     acpFastMode,
+    acceptAcpWrite,
     disabled,
     isLocalFreehand,
     loading,
@@ -2223,18 +2243,20 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   ]);
 
   const handleSelectAcpReasoning = useCallback(async (presetId: string | null) => {
-    if (disabled || loading || reasoningLoading || !presetId || !acpClientId || !sessionId) return false;
+    if (!targetIsCurrent() || acpWriteInFlight.current || disabled || loading || reasoningLoading || !presetId || !acpClientId || !sessionId) return false;
     if (acpVariantReasoning) {
       const targetModelId = acpVariantReasoning.variantModelIds[presetId];
       if (!targetModelId) return false;
       return await handleSelectModel(targetModelId);
     }
-    if (isAcpDraft && acpModelSupportedEffortsReasoning) {
+    if (isAcpDraft && acpModelSupportedEffortsReasoning?.supportedEfforts.includes(presetId)) {
       FlowChatStore.getInstance().updateSessionReasoningPreset(sessionId, presetId);
       log.info('ACP draft reasoning level updated', { sessionId, acpClientId, presetId });
       return true;
     }
-    if (!acpConfigReasoning) return false;
+    if (!acpConfigReasoning || !acpConfigReasoning.option.options.some(candidate => candidate.value === presetId)) return false;
+    const modelAtSubmit = acpOptionsRef.current?.currentModelId;
+    beginAcpWrite();
     setReasoningLoading(true);
     try {
       const options = await ACPClientAPI.setSessionConfigOption({
@@ -2242,20 +2264,31 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
         clientId: acpClientId,
         workspaceId: activeSession?.workspaceId || activeSession?.config.workspaceId,
         workspacePath: activeSession?.workspacePath || activeSession?.config.workspacePath,
-        remoteConnectionId: activeSession?.remoteConnectionId,
+        remoteConnectionId: activeSession?.remoteConnectionId ?? activeSession?.config.remoteConnectionId,
         remoteSshHost: activeSession?.remoteSshHost,
+        expectedModelId: modelAtSubmit,
         configId: acpConfigReasoning.option.id,
         value: { type: 'select', value: presetId },
       });
-      setAcpOptions(options);
+      if (!targetIsCurrent() || modelAtSubmit !== acpOptionsRef.current?.currentModelId) return false;
+      const confirmed = resolveAcpReasoningState(options.configOptions);
+      if (options.currentModelId !== modelAtSubmit || confirmed?.option.id !== acpConfigReasoning.option.id
+        || confirmed.selectedPreset !== presetId || confirmed.option.currentValue !== presetId) {
+        throw new Error('ACP session did not confirm the selected reasoning value');
+      }
+      if (!acceptAcpWrite(options)) return false;
+      setAcpAckNeeded(false);
       syncAcpContextUsageToStore(sessionId, options, isLocalFreehand ? allModelsRef.current : undefined);
       log.info('ACP reasoning level updated', { sessionId, acpClientId, presetId });
       return true;
     } catch (error) {
+      if (!targetIsCurrent()) return false;
+      setAcpAckNeeded(true);
       log.error('Failed to update ACP reasoning level', error);
       notificationService.error(t('reasoningSelector.updateFailed'));
       return false;
     } finally {
+      acpWriteInFlight.current = false;
       setReasoningLoading(false);
     }
   }, [
@@ -2264,6 +2297,9 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     activeSession?.remoteSshHost,
     activeSession?.workspacePath,
     acpClientId,
+    beginAcpWrite,
+    acceptAcpWrite,
+    targetIsCurrent,
     acpConfigReasoning,
     acpModelSupportedEffortsReasoning,
     acpVariantReasoning,
@@ -2326,9 +2362,11 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     if (!poolSupported || disabled || loading || !canSelectPool(pool)) return;
     const scope = getActiveSurfaceScope();
     const selectionKey = modelSelectionScopeKey;
-    const isCurrent = () => scope.isCurrent() && modelSelectionScopeRef.current === selectionKey;
+    const isCurrent = () => targetIsCurrent() && scope.isCurrent() && modelSelectionScopeRef.current === selectionKey;
     const store = FlowChatStore.getInstance();
     const session = sessionId ? store.getState().sessions.get(sessionId) : undefined;
+    ++nativeWriteRevision.current;
+    const before = sessionModelTargetKey(session);
     setLoading(true);
     try {
       if (sessionId) {
@@ -2337,7 +2375,8 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
             workspacePath: sessionProjectWorkspacePath(session), remoteConnectionId: session.remoteConnectionId,
             remoteSshHost: session.remoteSshHost, includeInternal: shouldIncludeInternalModelSession(session) },
           { kind: 'pool', pool_id: pool.id });
-          if (!isCurrent()) return;
+          if (!isCurrent() || sessionModelTargetKey(store.getState().sessions.get(sessionId)) !== before) return;
+          assertSessionModelTarget(target, sessionId, { kind: 'pool', pool_id: pool.id }, session.config.modelPoolBinding);
           store.updateSessionModelPool(sessionId, pool.id, target.binding);
         } else {
           store.updateSessionModelPool(sessionId, pool.id, undefined, true);
@@ -2446,12 +2485,12 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
         clientId: acpClientId,
         workspaceId: activeSession?.workspaceId || activeSession?.config.workspaceId,
         workspacePath: activeSession?.workspacePath || activeSession?.config.workspacePath,
-        remoteConnectionId: activeSession?.remoteConnectionId,
+        remoteConnectionId: activeSession?.remoteConnectionId ?? activeSession?.config.remoteConnectionId,
         remoteSshHost: activeSession?.remoteSshHost,
         configId: acpMode.option.id,
         value: { type: 'select', value },
       });
-      setAcpOptions(options);
+      if (!acceptAcpWrite(options)) return;
       syncAcpContextUsageToStore(sessionId, options, isLocalFreehand ? allModelsRef.current : undefined);
       log.info('ACP session mode updated', { sessionId, acpClientId, value });
     } catch (error) {
@@ -2467,6 +2506,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     activeSession?.workspacePath,
     acpClientId,
     acpMode,
+    acceptAcpWrite,
     isLocalFreehand,
     loading,
     sessionId,
@@ -2666,6 +2706,12 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   const displayedModel = externalSelection ? externalCurrentModel
     : isAcpSession ? (isAcpDraft || isManagedAcp ? acpCurrentModel : acpCurrentModel ?? acpAvailableModels[0] ?? null) : currentModel;
   const isAcpSelection = isAcpSession && !externalSelection;
+  const controlPreset = isAcpSelection ? effectiveReasoningDescriptor : selectedReasoningDescriptor;
+  // An ACP effort variant changes the concrete ID, not the owning model family.
+  const effortModelId = isAcpSelection
+    ? acpGroupedCatalog?.findGroupByModelId(acpActiveModelId)?.memberIds[0] ?? currentModelId
+    : externalSelection ? currentModelId : concreteModelId;
+  const effortTargetKey = JSON.stringify([routingIdentity, externalSelection?.providerLabel, effortModelId]);
   const showAcpStatusTrigger = isAcpSelection && (!acpOptions
     || (acpAvailableModels.length === 0 && !acpFastMode && !acpMode && !acpReasoning));
   const showModelChoices = !isAcpSelection || acpAvailableModels.length > 0 || showAcpStatusTrigger;
@@ -3005,20 +3051,36 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
           {isAcpSelection && acpFastMode?.enabled && (
             <Icon glyph={Zap} size="xs" className="openbitfun-model-selector__fast-icon" />
           )}
-          {hasReasoningSettings && (
-            <span
-              className="openbitfun-model-selector__trigger-reasoning"
-              data-testid="chat-model-selector-trigger-reasoning"
-              data-openbitfun-component="model-selector"
-              data-openbitfun-part="reasoningSummary"
-            >
-              <span className="sr-only">{t('reasoningSelector.title')}: </span>
-              {currentReasoningLabel}
-            </span>
-          )}
           <Icon name="chevron-down" size="xs" className="openbitfun-model-selector__chevron" data-testid="chat-model-selector-dropdown-indicator" />
         </button>
       </Tooltip>
+      )}
+
+      {hasReasoningSettings && isSceneActive && (
+        <div
+          className="openbitfun-model-selector__trigger-reasoning"
+          data-testid="chat-model-selector-trigger-reasoning"
+          data-openbitfun-component="model-selector"
+          data-openbitfun-part="reasoningSummary"
+        >
+          <ReasoningPresetSelector
+            key={effortTargetKey}
+            projection={reasoningProjection}
+            selectedPreset={controlPreset?.id}
+            requireConfirmation={isAcpSelection && (acpAckNeeded || acpOptions?.selectionUnconfirmed)}
+            allowDefaultReset={!isAcpSelection}
+            disabled={pickerDisabled}
+            loading={reasoningLoading}
+            triggerPresentation={reasoningTriggerPresentation}
+            dropdownPlacement={dropdownPlacement}
+            modelMenuOpen={dropdownOpen}
+            onRequestOpen={() => {
+              requestOwnsMenuRef.current = false;
+              setDropdownOpen(false);
+            }}
+            onSelect={handleSelectReasoningPresetFromControl}
+          />
+        </div>
       )}
 
       {showAcpModeSelector && acpMode && (
@@ -3546,9 +3608,10 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
                     )}
                     {showPanelReasoningSettings && (
                       <ReasoningIntensityControl
-                        key={`${sessionId ?? ''}:${currentModelId}`}
+                        key={effortTargetKey}
                         presets={catalogReasoningPresets}
-                        selectedPreset={isAcpSelection ? effectiveReasoningDescriptor : selectedReasoningDescriptor}
+                        selectedPreset={controlPreset}
+                        requireConfirmation={isAcpSelection && (acpAckNeeded || acpOptions?.selectionUnconfirmed)}
                         allowDefaultReset={!isAcpSelection}
                         presentation="settings-row"
                         active={dropdownOpen}

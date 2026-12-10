@@ -107,6 +107,9 @@ export function runStageDaemon({
         `${resolved.path} (${new Date(overwriteDecision.sourceMtimeMs).toISOString()}). ` +
         `Pass --force or set FLINT_DAEMON_BIN to overwrite.`,
     );
+    if (typeof verify === 'function') {
+      verify(outPath);
+    }
     return { status: 'skipped', outPath, sourcePath: resolved.path };
   }
 
@@ -124,7 +127,7 @@ export function runStageDaemon({
   console.log(
     `[stage-daemon] Staged ${exeName} (${(stats.size / (1024 * 1024)).toFixed(2)} MiB) from ${resolved.path} -> ${outPath}`,
   );
-  if (typeof verify === 'function' && platform === process.platform) {
+  if (typeof verify === 'function') {
     verify(outPath);
   }
   return { status: 'staged', outPath, sourcePath: resolved.path };
