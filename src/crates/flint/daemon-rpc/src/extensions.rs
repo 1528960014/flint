@@ -1,7 +1,7 @@
 //! Extensions pack for `flint-daemon`: Skills, MCP Servers, Custom Agents,
 //! Subagents, Modes/Agent Profiles, Instruction Sources, and External Hooks.
 //!
-//! Zero Tauri / BitFun core dependencies — uses only local disk persistence,
+//! Zero Tauri / legacy core dependencies — uses only local disk persistence,
 //! [`ConfigStore`], and the daemon event bus.
 //!
 //! Wire contracts mirror:

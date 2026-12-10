@@ -1,7 +1,7 @@
 # Flint 桌面壳 Electron + Rust Daemon 迁移准备方案
 
 > **归档：从 Tauri 迁出的准备方案。** 下文的命令数与勾选项是迁移时的记录，行为等价是目标。现有 Electron 主进程通过 stdio 连接 `flint-daemon`；当前链路见[桌面运行时](../architecture/desktop-runtime.md)，已接入的命令见 [daemon 路由](../../src/crates/flint/daemon-rpc/src/lib.rs)。
-> 决策背景：不在意 Electron 带来的数十 MB 安装包体增量，核心目标是用**单 Chromium 内核**消灭 Windows WebView2 / macOS WKWebView / Linux WebKitGTK 的渲染与交互分裂，并在 bitfun 引擎彻底清空后同步推进前端现代化收口。
+> 决策背景：不在意 Electron 带来的数十 MB 安装包体增量，核心目标是用**单 Chromium 内核**消灭 Windows WebView2 / macOS WKWebView / Linux WebKitGTK 的渲染与交互分裂，并在旧引擎彻底清空后同步推进前端现代化收口。
 
 ---
 
@@ -77,7 +77,7 @@
 ### Prep Wave 3（Rust 侧去 Tauri 事件耦合 + Daemon 拆出）
 - [x] **Wave 3A（已完成）**：新增 `src/apps/desktop/src/host_events.rs`（`HostEventSink` trait + `TauriHostEventSink` + `BroadcastHostEventSink` + 全局事件 tap 通道），在 `lib.rs` `setup()` 安装，并将 **18 个业务 Rust 模块**全部迁离 `tauri::Emitter`；`scripts/audit-tauri-coupling.mjs` 同步锁死 Rust `tauri::Emitter` 遗留上限为 6 个纯窗口/Chrome 底层文件。
 - [x] **Wave 3B-1（底座 + 首批 26 个真实业务命令已落地）**：新增零 Tauri 依赖独立 crate `src/crates/flint/daemon-rpc/Cargo.toml` 与可执行文件 `flint-daemon --stdio`，实现 NDJSON JSON-RPC 2.0 并发路由、`DaemonEventBus` 推送，并已按前端契约接通 **Config（原子读写 + `config://changed`）、I18n、Workspace + 本地目录/文件读取** 共 26 个真实命令，且通过 `Electron ↔ Rust flint-daemon.exe` 实进程端到端测试。
-- [ ] **Wave 3B-2（Phase 5B bitfun 清空后）**：把去 Tauri 化后的 `flint-kernel` / Git / Terminal / MCP / Skills 等其余业务命令批量挂载到 `DaemonRouter`。
+- [ ] **Wave 3B-2（Phase 5B 旧引擎清空后）**：把去 Tauri 化后的 `flint-kernel` / Git / Terminal / MCP / Skills 等其余业务命令批量挂载到 `DaemonRouter`。
 
 ### Prep Wave 4（Electron 壳上线 + 前端工艺升级）
 - [x] **Wave 4A（Electron 壳骨架 + 托盘/窗口状态持久化 + Kettu 工艺先行版已落盘）**：
