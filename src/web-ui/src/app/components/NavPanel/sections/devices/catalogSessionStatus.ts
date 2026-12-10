@@ -5,6 +5,11 @@ import { crossDeviceActivity } from '@/flow_chat/services/crossDeviceSessions';
 import type { SessionNavStatus } from '@/flow_chat/utils/sessionNavStatus';
 import type { SessionActivitySummary } from '@/shared/types/session-history';
 
+/** Background avatars read only their own host/workspace page, never the rendered device's overview. */
+export function catalogWorkspaceRunning(activities: Readonly<Record<string, SessionActivitySummary>> | undefined): boolean {
+  return !!activities && Object.values(activities).some(activity => activity.execution === 'running');
+}
+
 const IDLE: SessionNavStatus = { kind: 'idle', pendingCount: 0 };
 
 /**

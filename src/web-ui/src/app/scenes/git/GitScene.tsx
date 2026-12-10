@@ -12,9 +12,17 @@ import { WorkingCopyView, BranchesView, GraphView } from './views';
 import { useGitState } from '@/tools/git/hooks';
 import { useCurrentWorkspace } from '@/infrastructure/contexts/WorkspaceContext';
 import { LoadingState } from '@openbitfun/ui';
-import { globalEventBus } from '@/infrastructure/event-bus';
+import { useSceneStore } from '@/app/stores/sceneStore';
+import { resolveSessionSceneTarget } from '@/app/services/sessionSceneTarget';
+import { getSessionSceneTabId } from '@/app/components/SceneBar/types';
+import { flowChatSessionConfigForWorkspace } from '@/app/utils/projectSessionWorkspace';
+import { flowChatManager } from '@/flow_chat/services/FlowChatManager';
+import { isComposerSubmissionPending, sessionComposerStore } from '@/flow_chat/store/sessionComposerStore';
+import { sessionWorkspaceId } from '@/flow_chat/utils/sessionWorkspace';
+import { workspaceManager } from '@/infrastructure/services/business/workspaceManager';
+import { notificationService } from '@/shared/notification-system';
 import { requestGitRepositoryTrust } from '@/shared/services/gitTrustService';
-import { isSurfaceChangedError } from '@/infrastructure/peer-device/deviceSurface';
+import { getActiveSurfaceScope, isSurfaceChangedError } from '@/infrastructure/peer-device/deviceSurface';
 import './GitScene.scss';
 import { usePeerDeviceModeOptional } from '@/infrastructure/peer-device/peerDeviceContextState';
 
@@ -77,9 +85,56 @@ const GitScene: React.FC<GitSceneProps> = ({
     };
   }, [repoLoading, statusLoading, handleRefresh]);
 
-  const handleInitGitRepository = useCallback(() => {
-    globalEventBus.emit('fill-chat-input', { content: t('init.chatPrompt') });
-  }, [t]);
+  const initPending = useRef(false);
+  const [openingInitDraft, setOpeningInitDraft] = useState(false);
+  const handleInitGitRepository = useCallback(async () => {
+    if (initPending.current || !workspace || workspace.rootPath !== workspacePath) return;
+    const surface = getActiveSurfaceScope();
+    const origin = useSceneStore.getState().navigationSequence;
+    initPending.current = true;
+    setOpeningInitDraft(true);
+    try {
+      // Reuse a blank draft or create one for this execution workspace (including
+      // SSH identity); never insert a repository command in an unrelated chat.
+      const sessionId = await flowChatManager.createChatDraft(
+        flowChatSessionConfigForWorkspace(workspace), workspace.workspaceKind === 'assistant' ? 'Claw' : 'agentic',
+      );
+      if (!surface.isCurrent()) return;
+      const session = flowChatManager.getFlowChatState().sessions.get(sessionId);
+      if (!session || sessionWorkspaceId(session) !== workspace.id) {
+        notificationService.warning(t('init.chatUnavailable'));
+        return;
+      }
+      const target = resolveSessionSceneTarget(session, workspaceManager.getState().openedWorkspaces.values(), surface.surfaceId);
+      const scenes = useSceneStore.getState();
+      if (scenes.navigationSequence !== origin && scenes.activeTabId !== getSessionSceneTabId(target)) return;
+      scenes.openSessionScene(target, {
+        isCurrent: surface.isCurrent,
+        onActivated: () => {
+          if (!surface.isCurrent()) return;
+          const { activeSessionId, sessions } = flowChatManager.getFlowChatState();
+          if (activeSessionId !== sessionId || sessionWorkspaceId(sessions.get(sessionId)) !== workspace.id) return;
+          const composer = sessionComposerStore.getState();
+          const draft = composer.getDraft(sessionId, surface.surfaceId);
+          if ((draft.value && draft.prefillSource !== 'assistant-bootstrap') ||
+              draft.contexts.length || Object.keys(draft.pendingLargePastes).length ||
+              isComposerSubmissionPending(sessionId, surface.surfaceId)) {
+            notificationService.info(t('init.draftPreserved'));
+            return;
+          }
+          // Active composers subscribe to this draft; a late mount restores it.
+          composer.setValue(sessionId, t('init.chatPrompt'), surface.surfaceId);
+        },
+      });
+    } catch (error) {
+      if (surface.isCurrent() && !isSurfaceChangedError(error)) {
+        notificationService.error(error instanceof Error ? error.message : t('init.chatUnavailable'));
+      }
+    } finally {
+      initPending.current = false;
+      setOpeningInitDraft(false);
+    }
+  }, [t, workspace, workspacePath]);
 
   // The service owns the confirmation, the grant, and every failure
   // notification; a granted decision only needs the repository state rebuilt.
@@ -168,7 +223,8 @@ const GitScene: React.FC<GitSceneProps> = ({
                 variant="primary"
                 size="sm"
                 leadingIcon={<Icon name="plus" size="lg" />}
-                onClick={handleInitGitRepository}
+                disabled={!workspace || workspace.rootPath !== workspacePath || openingInitDraft}
+                onClick={() => void handleInitGitRepository()}
               >
                 {t('init.initButton')}
               </Button>

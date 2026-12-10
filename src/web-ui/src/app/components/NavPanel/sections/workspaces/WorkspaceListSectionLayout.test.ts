@@ -279,8 +279,10 @@ describe('WorkspaceListSection layout styles', () => {
     const stylesheet = readWorkspaceListStylesheet();
     const iconSource = readFileSync(fileURLToPath(new URL('../../../WorkspaceIcon/WorkspaceIcon.tsx', import.meta.url)), 'utf8');
 
-    expect(itemSource).toMatch(
-      /<AssistantAvatar\s+size=\{28\}\s+presetId=\{workspace\.identity\?\.avatar\}\s+emoji=\{workspace\.identity\?\.emoji\}\s+stableKey=\{workspace\.assistantId \|\| workspace\.id\}\s+name=\{workspaceDisplayName\}\s+\/>/,
+    expect(itemSource).toContain('<SidebarAssistantAvatar workspace={workspace} name={workspaceDisplayName} />');
+    const avatar = readFileSync(fileURLToPath(new URL('./SidebarAssistantAvatar.tsx', import.meta.url)), 'utf8');
+    expect(avatar).toMatch(
+      /<AssistantAvatar\s+size=\{28\}\s+presetId=\{workspace\.identity\?\.avatar\}\s+emoji=\{workspace\.identity\?\.emoji\}\s+stableKey=\{workspace\.assistantId \|\| workspace\.id\}\s+name=\{name\}/,
     );
     expect(itemSource).toContain('<WorkspaceIcon workspace={workspace} expanded={!sessionsCollapsed} />');
     expect(iconSource).toContain('customGlyph ?? (remote ? Server : Folder)');

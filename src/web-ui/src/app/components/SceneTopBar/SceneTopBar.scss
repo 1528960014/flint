@@ -197,6 +197,8 @@ html[data-openbitfun-desktop-host='electron'] .openbitfun-scene-top-bar {
   [role='button'],
   [role='tab'],
   [role='menu'],
+  [role='dialog'],
+  [data-openbitfun-part='tabDevice'],
   [draggable='true'],
   .window-controls,
   .openbitfun-scene-bar__item,

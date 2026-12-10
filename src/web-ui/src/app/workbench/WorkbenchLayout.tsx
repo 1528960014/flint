@@ -297,8 +297,12 @@ export default function WorkbenchLayout({
     };
   }, []);
 
+  const cancelMemberDragRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => cancelMemberDragRef.current?.(), []);
+
   const startMemberDrag = useCallback((event: React.PointerEvent<HTMLElement>, memberId: SnapMemberId, label: string) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || cancelMemberDragRef.current) return;
+    const pointerId = event.pointerId;
     const startX = event.clientX;
     const startY = event.clientY;
     let dragging = false;
@@ -306,6 +310,7 @@ export default function WorkbenchLayout({
     const tone = getSnapMemberTone(memberId);
 
     const onMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return;
       if (!dragging) {
         if (Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) < 6) return;
         dragging = true;
@@ -342,7 +347,10 @@ export default function WorkbenchLayout({
     function cleanup() {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('blur', cleanup);
       window.removeEventListener('keydown', onKey);
+      cancelMemberDragRef.current = null;
       document.body.classList.remove('openbitfun-snap-dragging');
       setDraggingMemberId(null);
       setDropPreview(null);
@@ -357,7 +365,12 @@ export default function WorkbenchLayout({
       }
     }
 
-    function onUp() {
+    function onCancel(cancelEvent: PointerEvent) {
+      if (cancelEvent.pointerId === pointerId) cleanup();
+    }
+
+    function onUp(upEvent: PointerEvent) {
+      if (upEvent.pointerId !== pointerId) return;
       const target = latestTarget;
       const didDrag = dragging;
       cleanup();
@@ -376,8 +389,11 @@ export default function WorkbenchLayout({
       }
     }
 
+    cancelMemberDragRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('blur', cleanup);
     window.addEventListener('keydown', onKey);
   }, [closePicker, computeDropPreviewRect, getStageInnerBounds, handleSelectSnapTemplate, isZh]);
 
@@ -472,7 +488,10 @@ export default function WorkbenchLayout({
       snapTrackerRef.current.reset();
     };
     const stopDragListener = observeTabDragLifecycle(offer, clear);
-    const stop = onSurfaceActivated(clear);
+    const stop = onSurfaceActivated(() => {
+      cancelMemberDragRef.current?.();
+      clear();
+    });
     return () => {
       stopDragListener();
       stop();

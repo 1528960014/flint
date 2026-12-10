@@ -24,6 +24,13 @@ describe('createSessionsNavSelector', () => {
     expect(select(state([value]))).toBe(1);
     expect(select(state([{ ...value, importedSource: 'codex' }]))).toBe(2);
   });
+  it('invalidates an externally created row when metadata corrects only its owner, not its path', () => {
+    const select = createSessionsNavSelector();
+    const provisional = session({ workspacePath: '/shared', workspaceId: 'previous' });
+    const before = select(state([provisional]));
+    expect(select(state([{ ...provisional, workspaceId: 'target' }]))).toBe(before + 1);
+  });
+
   it('reuses the revision when only non-navigation session data changes', () => {
     const select = createSessionsNavSelector();
     const first = session();

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   ArrowUp,
@@ -47,7 +47,12 @@ import {
   type AssistantViewItem,
   type LiveTarget,
 } from './superAgentViewModel';
+import { isCanvasChrome, useMissionCanvasCamera } from './useMissionCanvasCamera';
 import {
+  canvasBounds,
+  parallelGroupFrame,
+  type CanvasPoint,
+  type CanvasRect,
   NODE_H,
   NODE_W,
   applyNodePositionOverrides,
@@ -56,6 +61,7 @@ import {
   findNearestSpliceEdge,
   spliceDraftStepOnEdge,
   wouldCreateStepCycle,
+  type CanvasGraphEdge,
   type CanvasGraphNode,
   type CanvasScope,
 } from './superAgentMissionCanvasLayout';
@@ -97,9 +103,6 @@ export interface SuperAgentMissionCanvasProps {
   onDiscardWorkflowDraft?: (draftId: string) => Promise<boolean>;
   onLaunchWorkflowDraft?: (draftId: string) => Promise<{ workflowId: string } | undefined>;
 }
-
-const MIN_ZOOM = 0.55;
-const MAX_ZOOM = 1.45;
 
 export function makeStepId(): string {
   return `step_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
@@ -245,6 +248,8 @@ export function buildTemplateDraft(
   };
 }
 
+const QUICK_PICK_INSET = 12;
+
 interface QuickPickMenuState {
   fromStepId: string;
   stageX: number;
@@ -253,28 +258,68 @@ interface QuickPickMenuState {
   vpY: number;
 }
 
-interface DockDragState {
+interface DragOrigin {
+  startClientX: number;
+  startClientY: number;
+  moved: boolean;
+}
+
+interface DockDragState extends DragOrigin {
   assistant: AssistantViewItem;
-  startX: number;
-  startY: number;
   curX: number;
   curY: number;
-  moved: boolean;
+  splicePoint?: CanvasPoint;
   hoverStepId: string | null;
   hoverEdgeId: string | null;
   inCanvas: boolean;
 }
 
-interface ConnectDragState {
+interface ConnectDragState extends DragOrigin {
   fromStepId: string;
-  startClientX: number;
-  startClientY: number;
   startX: number;
   startY: number;
   curX: number;
   curY: number;
-  moved: boolean;
   targetStepId: string | null;
+}
+
+// Coalesce pointer samples, not drop actions: a mouseup may arrive before the
+// next frame. Each gesture still commits the release point synchronously.
+function trackCanvasDrop(
+  origin: DragOrigin, threshold: number,
+  onFrame: (event: MouseEvent) => void,
+  onDrop: (event: MouseEvent, moved: boolean) => void,
+  onCancel: () => void,
+) {
+  let moved = origin.moved;
+  let frame: number | null = null;
+  let latest: MouseEvent;
+  const crossed = (e: MouseEvent) => Math.hypot(e.clientX - origin.startClientX, e.clientY - origin.startClientY) > threshold;
+  const move = (e: MouseEvent) => {
+    moved ||= crossed(e);
+    if (!moved) return;
+    latest = e;
+    if (frame === null) frame = window.requestAnimationFrame(() => {
+      frame = null;
+      onFrame(latest);
+    });
+  };
+  const up = (e: MouseEvent) => {
+    if (e.button !== 0) return;
+    cleanup();
+    onDrop(e, moved || crossed(e));
+  };
+  const cancel = () => { cleanup(); onCancel(); };
+  const cleanup = () => {
+    if (frame !== null) window.cancelAnimationFrame(frame);
+    window.removeEventListener('mousemove', move);
+    window.removeEventListener('mouseup', up);
+    window.removeEventListener('blur', cancel);
+  };
+  window.addEventListener('mousemove', move);
+  window.addEventListener('mouseup', up);
+  window.addEventListener('blur', cancel);
+  return cleanup;
 }
 
 const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
@@ -344,30 +389,20 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
   const [followUpReadonly, setFollowUpReadonly] = useState(false);
   const [followUpExecution, setFollowUpExecution] = useState<ExecutionOptions>({});
 
-  // Virtual camera state (pan + zoom)
-  const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
-  const zoomRef = useRef(zoom);
-  zoomRef.current = zoom;
-  const panRef = useRef(pan);
-  panRef.current = pan;
-
-  const viewportRef = useRef<HTMLDivElement | null>(null);
-  const stageRef = useRef<HTMLDivElement | null>(null);
+  const groupElMapRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const nodeElMapRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const edgePathElMapRef = useRef<Map<string, SVGPathElement>>(new Map());
   const edgeDelElMapRef = useRef<Map<string, HTMLButtonElement>>(new Map());
 
-  // Zero-re-render drag refs (GPU translate3d during mousemove -> commit once on mouseup)
+  // Drag frames update only the moving node and its incident geometry.
   const panDragRef = useRef<{
     startX: number;
     startY: number;
     originX: number;
     originY: number;
-    curX: number;
-    curY: number;
-    rafId: number | null;
+    button: number;
   } | null>(null);
+  const suppressPanClickRef = useRef(false);
   const nodeDragRef = useRef<{
     scopeId: string;
     nodeId: string;
@@ -375,15 +410,21 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
     startY: number;
     origX: number;
     origY: number;
+    groups: { id: string; stationary: CanvasRect }[];
+    edges: CanvasGraphEdge[];
     dx: number;
     dy: number;
     moved: boolean;
     rafId: number | null;
   } | null>(null);
 
+  const rubberRef = useRef<SVGPathElement>(null);
+  const ghostRef = useRef<HTMLDivElement>(null);
+  const spliceBadgeRef = useRef<HTMLDivElement>(null);
   const [connecting, setConnecting] = useState<ConnectDragState | null>(null);
   const [dockDrag, setDockDrag] = useState<DockDragState | null>(null);
   const [quickPick, setQuickPick] = useState<QuickPickMenuState | null>(null);
+  const quickPickRef = useRef<HTMLDivElement>(null);
   const suppressNodeClickRef = useRef(false);
   const suppressPortClickRef = useRef(false);
   const suppressDockClickRef = useRef(false);
@@ -437,6 +478,8 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
     if (prevScopeIdRef.current !== curId) {
       prevScopeIdRef.current = curId;
       setQuickPick(null);
+      setConnecting(null);
+      setDockDrag(null);
       setFollowUpParentId(null);
     }
   }, [activeScope?.id]);
@@ -475,7 +518,7 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
 
   const baseGraph = useMemo(() => {
     if (!effectiveScope) {
-      return { nodes: [], edges: [], groups: [], width: 520, height: 240 };
+      return { nodes: [], edges: [], groups: [] };
     }
     return buildMissionCanvasGraph({
       scope: effectiveScope,
@@ -492,6 +535,12 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
   );
   const graphRef = useRef(graph);
   graphRef.current = graph;
+  const {
+    cameraRef, viewportRef, stageRef, percentRef, spaceHeld, clientToStage, moveCamera, zoomAtCenter, handleFitView,
+  } = useMissionCanvasCamera(graphRef, effectiveScope?.id, rightExpanded);
+  const nodeById = useMemo(() => new Map(graph.nodes.map((n) => [n.id, n])), [graph.nodes]);
+  const nodeByIdRef = useRef(nodeById);
+  nodeByIdRef.current = nodeById;
 
   const selectedNode: CanvasGraphNode | null = useMemo(() => {
     if (!selectedNodeId) return null;
@@ -503,42 +552,9 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
       ...prev,
       [scopeId]: {
         ...(prev[scopeId] ?? {}),
-        [nodeId]: { x: Math.round(x), y: Math.round(y) },
+        [nodeId]: { x, y },
       },
     }));
-  }, []);
-
-  const handleFitView = useCallback(() => {
-    const el = viewportRef.current;
-    const currentGraph = graphRef.current;
-    if (!el || currentGraph.nodes.length === 0) {
-      setZoom(1);
-      setPan({ x: 0, y: 0 });
-      return;
-    }
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) {
-      setZoom(1);
-      setPan({ x: 0, y: 0 });
-      return;
-    }
-    const minX = Math.min(...currentGraph.nodes.map((n) => n.x));
-    const minY = Math.min(...currentGraph.nodes.map((n) => n.y));
-    const maxX = Math.max(...currentGraph.nodes.map((n) => n.x + n.width));
-    const maxY = Math.max(...currentGraph.nodes.map((n) => n.y + n.height));
-    const contentW = Math.max(260, maxX - minX);
-    const contentH = Math.max(140, maxY - minY);
-    const padX = 48;
-    const padTop = 32;
-    const padBottom = 80;
-    const availW = Math.max(180, rect.width - padX * 2);
-    const availH = Math.max(140, rect.height - padTop - padBottom);
-    const nextZoom = Math.max(MIN_ZOOM, Math.min(1, Math.min(availW / contentW, availH / contentH)));
-    const roundedZoom = Math.round(nextZoom * 100) / 100;
-    const centeredX = Math.round((rect.width - contentW * roundedZoom) / 2 - minX * roundedZoom);
-    const centeredY = Math.round(padTop + (availH - contentH * roundedZoom) / 2 - minY * roundedZoom);
-    setZoom(roundedZoom);
-    setPan({ x: centeredX, y: centeredY });
   }, []);
 
   const handleAutoLayout = useCallback(() => {
@@ -552,17 +568,6 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
     window.requestAnimationFrame(() => handleFitView());
     notificationService.success('已一键整理画布排版');
   }, [effectiveScope, handleFitView]);
-
-  const lastFittedKeyRef = useRef<string>('');
-  useEffect(() => {
-    const key = `${effectiveScope?.id ?? 'empty'}:${rightExpanded ? 'wide' : 'split'}`;
-    if (lastFittedKeyRef.current !== key) {
-      lastFittedKeyRef.current = key;
-      const timer = window.requestAnimationFrame(() => handleFitView());
-      return () => window.cancelAnimationFrame(timer);
-    }
-    return undefined;
-  }, [effectiveScope?.id, handleFitView, rightExpanded]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -642,12 +647,15 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
   );
 
   const handleCreateDraft = useCallback(
-    async (kind: DraftTemplateKind, initialAssistantId?: string) => {
+    async (kind: DraftTemplateKind, initialAssistantId?: string, position?: CanvasPoint) => {
       if (!onUpsertWorkflowDraft) return;
       try {
         const req = buildTemplateDraft(kind, assistants, projectRepos[0], initialAssistantId);
         const created = await onUpsertWorkflowDraft(req);
         seenDraftIdsRef.current.add(created.id);
+        if (position && created.steps[0]) {
+          setNodeOverride(`draft:${created.id}`, `draft:${created.steps[0].id}`, position.x, position.y);
+        }
         setLocalDraft(created);
         setActiveScopeId(`draft:${created.id}`);
         setSelectedNodeId(created.steps[0] ? `draft:${created.steps[0].id}` : null);
@@ -655,7 +663,7 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
         notificationService.error(error instanceof Error ? error.message : '创建规划草案失败');
       }
     },
-    [assistants, onUpsertWorkflowDraft, projectRepos, setActiveScopeId],
+    [assistants, onUpsertWorkflowDraft, projectRepos, setActiveScopeId, setNodeOverride],
   );
 
   const handleAddDraftStep = useCallback(
@@ -876,47 +884,18 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
     [followUpAssistantId, followUpExecution, followUpReadonly, followUpSummary, followUpTitle, onDispatchFollowUp],
   );
 
-  const clientToStage = useCallback((clientX: number, clientY: number) => {
-    const el = viewportRef.current;
-    if (!el) return { stageX: 0, stageY: 0, vpX: 0, vpY: 0, inCanvas: false };
-    const rect = el.getBoundingClientRect();
-    const vpX = clientX - rect.left;
-    const vpY = clientY - rect.top;
-    const inCanvas = vpX >= 0 && vpY >= 0 && vpX <= rect.width && vpY <= rect.height;
-    return {
-      stageX: (vpX - panRef.current.x) / zoomRef.current,
-      stageY: (vpY - panRef.current.y) / zoomRef.current,
-      vpX,
-      vpY,
-      inCanvas,
-    };
-  }, []);
-
-  // Zero-re-render GPU pan & node drag global listeners (mounted once!)
   useEffect(() => {
     const onMove = (event: MouseEvent) => {
-      // 1. Canvas Pan (GPU translate3d, zero React re-renders)
       const pDrag = panDragRef.current;
       if (pDrag) {
-        pDrag.curX = pDrag.originX + (event.clientX - pDrag.startX);
-        pDrag.curY = pDrag.originY + (event.clientY - pDrag.startY);
-        if (pDrag.rafId === null) {
-          pDrag.rafId = window.requestAnimationFrame(() => {
-            pDrag.rafId = null;
-            const stageEl = stageRef.current;
-            const vpEl = viewportRef.current;
-            if (stageEl) {
-              stageEl.style.transform = `translate3d(${pDrag.curX}px, ${pDrag.curY}px, 0) scale(${zoomRef.current})`;
-            }
-            if (vpEl) {
-              vpEl.style.backgroundPosition = `${pDrag.curX}px ${pDrag.curY}px`;
-            }
-          });
-        }
+        moveCamera({
+          zoom: cameraRef.current.zoom,
+          x: pDrag.originX + event.clientX - pDrag.startX,
+          y: pDrag.originY + event.clientY - pDrag.startY,
+        });
         return;
       }
 
-      // 2. Node Drag (GPU translate3d + direct SVG edge path update, zero React re-renders)
       const nDrag = nodeDragRef.current;
       if (nDrag) {
         const rawDx = event.clientX - nDrag.startX;
@@ -928,20 +907,31 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
         }
         if (!nDrag.moved) return;
 
-        nDrag.dx = rawDx / zoomRef.current;
-        nDrag.dy = rawDy / zoomRef.current;
+        nDrag.dx = rawDx / cameraRef.current.zoom;
+        nDrag.dy = rawDy / cameraRef.current.zoom;
 
         const applyFrame = () => {
           nDrag.rafId = null;
           const el = nodeElMapRef.current.get(nDrag.nodeId);
           if (el) {
-            el.style.transform = `translate3d(${nDrag.dx}px, ${nDrag.dy}px, 0)`;
+            el.style.transform = `translate(${nDrag.dx}px, ${nDrag.dy}px)`;
           }
           // Update connected SVG edges + edge delete buttons directly on DOM
-          const curGraph = graphRef.current;
-          const nodeById = new Map(curGraph.nodes.map((n) => [n.id, n]));
-          for (const edge of curGraph.edges) {
-            if (edge.from !== nDrag.nodeId && edge.to !== nDrag.nodeId) continue;
+          const nodeById = nodeByIdRef.current;
+          const node = nodeById.get(nDrag.nodeId);
+          if (node) {
+            for (const group of nDrag.groups) {
+              const groupEl = groupElMapRef.current.get(group.id);
+              if (!groupEl) continue;
+              const frame = parallelGroupFrame([
+                group.stationary, { ...node, x: node.x + nDrag.dx, y: node.y + nDrag.dy },
+              ]);
+              Object.assign(groupEl.style, {
+                left: `${frame.x}px`, top: `${frame.y}px`, width: `${frame.width}px`, height: `${frame.height}px`,
+              });
+            }
+          }
+          for (const edge of nDrag.edges) {
             const fromNode = nodeById.get(edge.from);
             const toNode = nodeById.get(edge.to);
             if (!fromNode || !toNode) continue;
@@ -966,17 +956,31 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
       }
     };
 
-    const onUp = () => {
+    const onUp = (event: MouseEvent | FocusEvent) => {
       const pDrag = panDragRef.current;
       if (pDrag) {
-        if (pDrag.rafId !== null) window.cancelAnimationFrame(pDrag.rafId);
+        if (event instanceof MouseEvent) {
+          if (event.button !== pDrag.button) return;
+          moveCamera({
+            zoom: cameraRef.current.zoom,
+            x: pDrag.originX + event.clientX - pDrag.startX,
+            y: pDrag.originY + event.clientY - pDrag.startY,
+          });
+        }
         panDragRef.current = null;
         viewportRef.current?.classList.remove('is-panning');
-        setPan({ x: Math.round(pDrag.curX), y: Math.round(pDrag.curY) });
       }
 
       const nDrag = nodeDragRef.current;
       if (nDrag) {
+        if (event instanceof MouseEvent) {
+          if (event.button !== 0) return;
+          const dx = event.clientX - nDrag.startX;
+          const dy = event.clientY - nDrag.startY;
+          nDrag.moved ||= Math.hypot(dx, dy) > 4;
+          nDrag.dx = dx / cameraRef.current.zoom;
+          nDrag.dy = dy / cameraRef.current.zoom;
+        }
         if (nDrag.rafId !== null) window.cancelAnimationFrame(nDrag.rafId);
         nodeDragRef.current = null;
         const el = nodeElMapRef.current.get(nDrag.nodeId);
@@ -996,218 +1000,168 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
 
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', onUp);
     return () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', onUp);
+      const frame = nodeDragRef.current?.rafId;
+      if (frame != null) window.cancelAnimationFrame(frame);
     };
-  }, [setNodeOverride]);
+  }, [cameraRef, moveCamera, setNodeOverride, viewportRef]);
 
   const handleCanvasMouseDown = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
-      if (e.button !== 0) return;
-      if (
-        (e.target as HTMLElement).closest(
-          '.sa2-mc-node, .sa2-mc-edge-del, .sa2-mc-hud, .sa2-mc-top-row, .sa2-mc-bottom-row, .sa2-mc-inspector, .sa2-mc-quick-pick, .sa2-mc-empty',
-        )
-      ) {
-        return;
-      }
+      suppressPanClickRef.current = false;
+      if ((e.button !== 0 && e.button !== 1) || isCanvasChrome(e.target)) return;
+      const navigating = e.button === 1 || spaceHeld.current;
+      if (!navigating && (e.target as Element).closest('.sa2-mc-node, .sa2-mc-edge-del')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.currentTarget.focus({ preventScroll: true });
+      suppressPanClickRef.current = navigating;
       setQuickPick(null);
       setScopeMenuOpen(false);
-      if (selectedNodeId) {
+      if (selectedNodeId && !navigating) {
         setSelectedNodeId(null);
         setFollowUpParentId(null);
       }
       panDragRef.current = {
         startX: e.clientX,
         startY: e.clientY,
-        originX: panRef.current.x,
-        originY: panRef.current.y,
-        curX: panRef.current.x,
-        curY: panRef.current.y,
-        rafId: null,
+        originX: cameraRef.current.x,
+        originY: cameraRef.current.y,
+        button: e.button,
       };
       viewportRef.current?.classList.add('is-panning');
     },
-    [selectedNodeId],
+    [cameraRef, selectedNodeId, spaceHeld, viewportRef],
   );
 
   const isDraftMode = effectiveScope?.kind === 'draft' && Boolean(localDraft);
 
   const handleCanvasDoubleClick = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
-      if (!isDraftMode) return;
-      if (
-        (e.target as HTMLElement).closest(
-          '.sa2-mc-node, .sa2-mc-edge-del, .sa2-mc-hud, .sa2-mc-top-row, .sa2-mc-bottom-row, .sa2-mc-inspector, .sa2-mc-quick-pick',
-        )
-      ) {
+      if (isCanvasChrome(e.target) || (e.target as Element).closest('.sa2-mc-node, .sa2-mc-edge-del')) return;
+      if (!isDraftMode || !e.shiftKey) {
+        handleFitView();
         return;
       }
+      // Shift + double-click still adds a draft step at the pointer.
       const { stageX, stageY } = clientToStage(e.clientX, e.clientY);
       handleAddDraftStep(undefined, {
         position: { x: stageX - NODE_W / 2, y: stageY - NODE_H / 2 },
       });
     },
-    [clientToStage, handleAddDraftStep, isDraftMode],
+    [clientToStage, handleAddDraftStep, handleFitView, isDraftMode],
   );
 
-  // Drag-to-connect rubber band + drop-on-empty Quick-Pick assistant menu
+  // Fit the actual border box (header, padding and scrollable list) rather
+  // than shifting the workflow step's world coordinates to accommodate the menu.
+  useLayoutEffect(() => {
+    const menu = quickPickRef.current;
+    const viewport = viewportRef.current;
+    if (!quickPick || !menu || !viewport) return;
+    const place = () => {
+      const bounds = viewport.getBoundingClientRect();
+      const box = menu.getBoundingClientRect();
+      menu.style.left = Math.max(QUICK_PICK_INSET, Math.min(quickPick.vpX, bounds.width - box.width - QUICK_PICK_INSET)) + 'px';
+      menu.style.top = Math.max(QUICK_PICK_INSET, Math.min(quickPick.vpY, bounds.height - box.height - QUICK_PICK_INSET)) + 'px';
+    };
+    place();
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(place);
+    observer?.observe(menu);
+    observer?.observe(viewport);
+    return () => observer?.disconnect();
+  }, [quickPick, viewportRef]);
+
+  const dropPoint = useCallback((event: MouseEvent) => {
+    const point = clientToStage(event.clientX, event.clientY);
+    const hit = document.elementFromPoint?.(event.clientX, event.clientY);
+    const inCanvas = point.inCanvas && (!hit || (viewportRef.current?.contains(hit) && !isCanvasChrome(hit)));
+    const stepId = inCanvas ? hit?.closest<HTMLElement>('[data-draft-step-id]')?.dataset.draftStepId : undefined;
+    return { ...point, inCanvas: Boolean(inCanvas), stepId };
+  }, [clientToStage, viewportRef]);
+
+  // Only target transitions need React. The rubber band's continuous endpoint
+  // (and the dock ghost below) is painted directly once per frame.
   useEffect(() => {
     if (!connecting) return;
-    const onMove = (event: MouseEvent) => {
-      const { stageX, stageY } = clientToStage(event.clientX, event.clientY);
-      const moved =
-        connecting.moved
-        || Math.hypot(event.clientX - connecting.startClientX, event.clientY - connecting.startClientY) > 6;
-      const targetEl = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('[data-draft-step-id]');
-      const targetStepId =
-        targetEl?.dataset.draftStepId && targetEl.dataset.draftStepId !== connecting.fromStepId
-          ? targetEl.dataset.draftStepId
-          : null;
-      setConnecting((prev) =>
-        prev ? { ...prev, curX: stageX, curY: stageY, moved, targetStepId } : null,
-      );
-    };
-    const onUp = (event: MouseEvent) => {
-      const targetEl = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('[data-draft-step-id]');
-      const toStepId = targetEl?.dataset.draftStepId;
-      if (connecting.moved) {
+    return trackCanvasDrop(connecting, 6, (event) => {
+      const { stageX, stageY, stepId } = dropPoint(event);
+      const targetStepId = stepId && stepId !== connecting.fromStepId ? stepId : null;
+      rubberRef.current?.setAttribute('d', buildBezierPath(connecting.startX, connecting.startY, stageX, stageY).path);
+      if (!connecting.moved || connecting.targetStepId !== targetStepId) {
+        setConnecting({ ...connecting, curX: stageX, curY: stageY, moved: true, targetStepId });
+      }
+    }, (event, moved) => {
+      if (moved) {
         suppressPortClickRef.current = true;
-        window.setTimeout(() => {
-          suppressPortClickRef.current = false;
-        }, 40);
-        if (toStepId && toStepId !== connecting.fromStepId) {
-          handleConnectDraftSteps(connecting.fromStepId, toStepId);
-        } else {
-          const { stageX, stageY, vpX, vpY, inCanvas } = clientToStage(event.clientX, event.clientY);
-          if (inCanvas) {
-            const vpW = viewportRef.current?.clientWidth ?? 600;
-            const vpH = viewportRef.current?.clientHeight ?? 400;
-            setQuickPick({
-              fromStepId: connecting.fromStepId,
-              stageX,
-              stageY,
-              vpX: Math.min(Math.max(12, vpX), Math.max(12, vpW - 220)),
-              vpY: Math.min(Math.max(12, vpY), Math.max(12, vpH - 220)),
-            });
-          }
+        window.setTimeout(() => { suppressPortClickRef.current = false; }, 40);
+        const { stageX, stageY, vpX, vpY, inCanvas, stepId } = dropPoint(event);
+        if (stepId && stepId !== connecting.fromStepId) {
+          handleConnectDraftSteps(connecting.fromStepId, stepId);
+        } else if (inCanvas && !stepId) {
+          setQuickPick({ fromStepId: connecting.fromStepId, stageX, stageY, vpX, vpY });
         }
       }
       setConnecting(null);
-    };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
-    return () => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-    };
-  }, [clientToStage, connecting, handleConnectDraftSteps]);
+    }, () => setConnecting(null));
+  }, [connecting, dropPoint, handleConnectDraftSteps]);
 
-  // Bottom Team Dock drag-to-canvas / drag-to-reassign / drag-to-splice-edge
   useEffect(() => {
     if (!dockDrag) return;
-    const onMove = (event: MouseEvent) => {
-      const moved =
-        dockDrag.moved || Math.hypot(event.clientX - dockDrag.startX, event.clientY - dockDrag.startY) > 5;
-      if (!moved) return;
-      const { stageX, stageY, inCanvas } = clientToStage(event.clientX, event.clientY);
-      const hitNodeEl = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('[data-draft-step-id]');
-      const hoverStepId = isDraftMode ? (hitNodeEl?.dataset.draftStepId ?? null) : null;
-      let hoverEdgeId: string | null = null;
-      if (isDraftMode && !hoverStepId && inCanvas) {
-        const nearEdge = findNearestSpliceEdge(graphRef.current.edges, graphRef.current.nodes, stageX, stageY, 26);
-        hoverEdgeId = nearEdge?.id ?? null;
-      }
-      setDockDrag((prev) =>
-        prev
-          ? {
-              ...prev,
-              curX: event.clientX,
-              curY: event.clientY,
-              moved: true,
-              hoverStepId,
-              hoverEdgeId,
-              inCanvas,
-            }
-          : null,
-      );
+    const targetAt = (event: MouseEvent) => {
+      const { stageX, stageY, inCanvas, stepId } = dropPoint(event);
+      const edge = isDraftMode && inCanvas && !stepId
+        ? findNearestSpliceEdge(graphRef.current.edges, graphRef.current.nodes, stageX, stageY, 26 / cameraRef.current.zoom)
+        : null;
+      return { stageX, stageY, inCanvas, stepId, edge };
     };
-    const onUp = (event: MouseEvent) => {
-      if (dockDrag.moved) {
+    return trackCanvasDrop(dockDrag, 5, (event) => {
+      const { stageX, stageY, inCanvas, stepId, edge } = targetAt(event);
+      const hoverStepId = stepId ?? null;
+      const hoverEdgeId = edge?.id ?? null;
+      if (ghostRef.current) {
+        ghostRef.current.style.left = `${event.clientX}px`;
+        ghostRef.current.style.top = `${event.clientY}px`;
+      }
+      if (spliceBadgeRef.current && edge) {
+        spliceBadgeRef.current.style.left = `${stageX}px`;
+        spliceBadgeRef.current.style.top = `${stageY}px`;
+      }
+      if (!dockDrag.moved || hoverStepId !== dockDrag.hoverStepId
+        || hoverEdgeId !== dockDrag.hoverEdgeId || inCanvas !== dockDrag.inCanvas) {
+        setDockDrag({
+          ...dockDrag, moved: true, hoverStepId, hoverEdgeId, inCanvas,
+          curX: event.clientX, curY: event.clientY,
+          splicePoint: edge ? { x: stageX, y: stageY } : undefined,
+        });
+      }
+    }, (event, moved) => {
+      if (moved) {
         suppressDockClickRef.current = true;
-        window.setTimeout(() => {
-          suppressDockClickRef.current = false;
-        }, 40);
-
-        const { stageX, stageY, inCanvas } = clientToStage(event.clientX, event.clientY);
-        const hitNodeEl = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('[data-draft-step-id]');
-        const dropStepId = isDraftMode ? (hitNodeEl?.dataset.draftStepId ?? null) : null;
-
-        if (dropStepId) {
-          handleReassignDraftStep(dropStepId, dockDrag.assistant);
+        window.setTimeout(() => { suppressDockClickRef.current = false; }, 40);
+        const { stageX, stageY, inCanvas, stepId, edge } = targetAt(event);
+        const position = { x: stageX - NODE_W / 2, y: stageY - NODE_H / 2 };
+        if (stepId) {
+          handleReassignDraftStep(stepId, dockDrag.assistant);
+        } else if (edge?.fromStepId && edge.toStepId) {
+          handleSpliceDraftStepOnEdge(edge.fromStepId, edge.toStepId, dockDrag.assistant.id, { x: stageX, y: stageY });
         } else if (isDraftMode && inCanvas) {
-          const nearEdge = findNearestSpliceEdge(graphRef.current.edges, graphRef.current.nodes, stageX, stageY, 26);
-          if (nearEdge && nearEdge.fromStepId && nearEdge.toStepId) {
-            handleSpliceDraftStepOnEdge(nearEdge.fromStepId, nearEdge.toStepId, dockDrag.assistant.id, {
-              x: nearEdge.midX,
-              y: nearEdge.midY,
-            });
-          } else {
-            handleAddDraftStep(undefined, {
-              assistantId: dockDrag.assistant.id,
-              position: { x: stageX - NODE_W / 2, y: stageY - NODE_H / 2 },
-            });
-            notificationService.success(`已把 ${dockDrag.assistant.displayLabel} 拖上画布`);
-          }
-        } else if (!isDraftMode && inCanvas && onUpsertWorkflowDraft) {
-          void handleCreateDraft('blank', dockDrag.assistant.id);
+          handleAddDraftStep(undefined, { assistantId: dockDrag.assistant.id, position });
+          notificationService.success(`已把 ${dockDrag.assistant.displayLabel} 拖上画布`);
+        } else if (inCanvas && onUpsertWorkflowDraft) {
+          void handleCreateDraft('blank', dockDrag.assistant.id, position);
           notificationService.success(`已为 ${dockDrag.assistant.displayLabel} 新建空白协作画布`);
         }
       }
       setDockDrag(null);
-    };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
-    return () => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-    };
+    }, () => setDockDrag(null));
   }, [
-    clientToStage,
-    dockDrag,
-    handleAddDraftStep,
-    handleCreateDraft,
-    handleReassignDraftStep,
-    handleSpliceDraftStepOnEdge,
-    isDraftMode,
-    onUpsertWorkflowDraft,
+    cameraRef, dockDrag, dropPoint, handleAddDraftStep, handleCreateDraft, handleReassignDraftStep,
+    handleSpliceDraftStepOnEdge, isDraftMode, onUpsertWorkflowDraft,
   ]);
-
-  const handleWheel = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
-    if ((e.target as HTMLElement).closest('.sa2-mc-inspector, .sa2-mc-quick-pick, .sa2-scope-menu')) {
-      return;
-    }
-    e.preventDefault();
-    const el = viewportRef.current;
-    const curZoom = zoomRef.current;
-    const curPan = panRef.current;
-    const factor = e.deltaY < 0 ? 0.08 : -0.08;
-    const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round((curZoom + factor) * 100) / 100));
-    if (nextZoom === curZoom) return;
-    if (el) {
-      const rect = el.getBoundingClientRect();
-      const pointerX = e.clientX - rect.left;
-      const pointerY = e.clientY - rect.top;
-      const stageX = (pointerX - curPan.x) / curZoom;
-      const stageY = (pointerY - curPan.y) / curZoom;
-      setPan({
-        x: Math.round(pointerX - stageX * nextZoom),
-        y: Math.round(pointerY - stageY * nextZoom),
-      });
-    }
-    setZoom(nextZoom);
-  }, []);
 
   const toggleWorkersForMission = useCallback((missionId: string) => {
     setExpandedWorkerMissionIds((prev) => {
@@ -1551,14 +1505,16 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
 
       <div
         ref={viewportRef}
+        tabIndex={-1}
         className={`sa2-mc-viewport ${connecting?.moved ? 'is-connecting' : ''}`}
-        style={{
-          backgroundPosition: `${pan.x}px ${pan.y}px`,
-          backgroundSize: `${Math.round(22 * zoom)}px ${Math.round(22 * zoom)}px`,
+        onMouseDownCapture={handleCanvasMouseDown}
+        onClickCapture={(e) => {
+          if (suppressPanClickRef.current && e.detail !== 0) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
         }}
-        onMouseDown={handleCanvasMouseDown}
         onDoubleClick={handleCanvasDoubleClick}
-        onWheel={handleWheel}
       >
 
         {/* Empty State or Live/Draft World Stage */}
@@ -1594,16 +1550,15 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
           <div
             ref={stageRef}
             className="sa2-mc-stage"
-            style={{
-              width: `${graph.width}px`,
-              height: `${graph.height}px`,
-              transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
-            }}
           >
             {/* Parallel Group Boxes */}
             {graph.groups.map((grp) => (
               <div
                 key={grp.id}
+                ref={(el) => {
+                  if (el) groupElMapRef.current.set(grp.id, el);
+                  else groupElMapRef.current.delete(grp.id);
+                }}
                 className="sa2-mc-group-box"
                 style={{
                   left: `${grp.x}px`,
@@ -1617,12 +1572,7 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
             ))}
 
             {/* SVG Edges Layer */}
-            <svg
-              className="sa2-mc-edges"
-              width={graph.width}
-              height={graph.height}
-              viewBox={`0 0 ${graph.width} ${graph.height}`}
-            >
+            <svg className="sa2-mc-edges" width="1" height="1" aria-hidden="true">
               {graph.edges.map((edge) => {
                 const isSpliceTarget = Boolean(dockDrag?.moved && dockDrag.hoverEdgeId === edge.id);
                 return (
@@ -1639,6 +1589,7 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
               })}
               {connecting?.moved && (
                 <path
+                  ref={rubberRef}
                   d={buildBezierPath(connecting.startX, connecting.startY, connecting.curX, connecting.curY).path}
                   className="sa2-mc-edge sa2-mc-edge--draft is-dashed is-rubber"
                 />
@@ -1646,18 +1597,15 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
             </svg>
 
             {/* Splice Indicator Pill when dragging assistant onto an edge */}
-            {dockDrag?.moved && dockDrag.hoverEdgeId && (() => {
-              const targetEdge = graph.edges.find((e) => e.id === dockDrag.hoverEdgeId);
-              if (!targetEdge) return null;
-              return (
-                <div
-                  className="sa2-mc-splice-badge"
-                  style={{ left: `${targetEdge.midX}px`, top: `${targetEdge.midY}px` }}
-                >
-                  ＋ 松手插队：{dockDrag.assistant.displayLabel}
-                </div>
-              );
-            })()}
+            {dockDrag?.splicePoint && (
+              <div
+                ref={spliceBadgeRef}
+                className="sa2-mc-splice-badge"
+                style={{ left: dockDrag.splicePoint.x, top: dockDrag.splicePoint.y }}
+              >
+                ＋ 松手插队：{dockDrag.assistant.displayLabel}
+              </div>
+            )}
 
             {/* Removable Edge Buttons (Draft mode) */}
             {isDraftMode && !dockDrag?.moved && graph.edges.map((edge) =>
@@ -1684,7 +1632,7 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
               ) : null,
             )}
 
-            {/* HTML Nodes Layer (GPU 60fps Draggable!) */}
+            {/* HTML nodes share the SVG's world origin. */}
             {graph.nodes.map((node) => {
               const isSelected = selectedNode?.id === node.id;
               const isDropTarget = Boolean(dockDrag?.moved && node.stepId && dockDrag.hoverStepId === node.stepId);
@@ -1729,6 +1677,11 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
                       startY: e.clientY,
                       origX: node.x,
                       origY: node.y,
+                      edges: graph.edges.filter((edge) => edge.from === node.id || edge.to === node.id),
+                      groups: graph.groups.filter((g) => g.memberIds.includes(node.id)).map((g) => ({
+                        id: g.id,
+                        stationary: canvasBounds(g.memberIds.filter((id) => id !== node.id).map((id) => nodeById.get(id)!)),
+                      })),
                       dx: 0,
                       dy: 0,
                       moved: false,
@@ -1878,7 +1831,12 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
           <div
             className="sa2-mc-quick-pick"
             data-testid="sa-canvas-quick-pick"
-            style={{ left: `${quickPick.vpX}px`, top: `${quickPick.vpY}px` }}
+            ref={quickPickRef}
+            style={{
+              boxSizing: 'border-box',
+              maxWidth: `calc(100% - ${2 * QUICK_PICK_INSET}px)`,
+              maxHeight: `calc(100% - ${2 * QUICK_PICK_INSET}px)`,
+            }}
             onMouseDown={(e) => e.stopPropagation()}
           >
             <div className="sa2-mc-quick-pick__head">
@@ -2330,17 +2288,24 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
             <button
               type="button"
               className="sa2-hud-btn"
-              onClick={() => setZoom((z) => Math.max(MIN_ZOOM, Math.round((z - 0.1) * 100) / 100))}
+              onClick={() => zoomAtCenter('out')}
               title="缩小画布"
               aria-label="缩小画布"
             >
               <Minus size={13} />
             </button>
-            <span className="sa2-hud-zoom-val">{Math.round(zoom * 100)}%</span>
+            <button
+              type="button"
+              ref={percentRef}
+              className="sa2-hud-btn sa2-hud-zoom-val"
+              title="1:1 (100%)"
+              aria-label="1:1 (100%)"
+              onClick={() => zoomAtCenter('reset')}
+            >100%</button>
             <button
               type="button"
               className="sa2-hud-btn"
-              onClick={() => setZoom((z) => Math.min(MAX_ZOOM, Math.round((z + 0.1) * 100) / 100))}
+              onClick={() => zoomAtCenter('in')}
               title="放大画布"
               aria-label="放大画布"
             >
@@ -2428,8 +2393,8 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
                           e.stopPropagation();
                           setDockDrag({
                             assistant,
-                            startX: e.clientX,
-                            startY: e.clientY,
+                            startClientX: e.clientX,
+                            startClientY: e.clientY,
                             curX: e.clientX,
                             curY: e.clientY,
                             moved: false,
@@ -2465,6 +2430,7 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
       {/* Floating Drag Ghost when dragging an assistant from the bottom Dock */}
       {dockDrag?.moved && (
         <div
+          ref={ghostRef}
           className="sa2-mc-drag-ghost"
           style={{ left: `${dockDrag.curX}px`, top: `${dockDrag.curY}px` }}
         >

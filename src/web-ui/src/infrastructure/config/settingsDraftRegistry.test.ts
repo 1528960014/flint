@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   abandonSettingsDraftsForContextSwitch,
@@ -14,6 +15,18 @@ import {
 
 describe('settingsDraftRegistry', () => {
   afterEach(() => resetSettingsDraftRegistryForTests());
+
+  it('vetoes native unload only while a draft is dirty or its save is still running', () => {
+    const permitsUnload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+    expect(permitsUnload()).toBe(true);
+    registerSettingsDraft({ id: 'form', pageId: 'general', label: 'Draft', dirty: true, save() {}, discard() {} });
+    expect(permitsUnload()).toBe(false);
+    expect(getSettingsDraftSnapshot().resources[0]?.dirty).toBe(true);
+    updateSettingsDraft('form', { dirty: false, saving: true });
+    expect(permitsUnload()).toBe(false);
+    updateSettingsDraft('form', { saving: false });
+    expect(permitsUnload()).toBe(true);
+  });
 
   it('navigates immediately when the active resource remains in scope', () => {
     const commit = vi.fn();

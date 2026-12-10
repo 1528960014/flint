@@ -41,6 +41,7 @@ import {
   getControllerFileMetadata,
   readControllerImageContext,
   uploadControllerFileToRuntime,
+  uploadClipboardDocument,
 } from '../../utils/controllerFileTransfer';
 
 const log = createLogger('ChatInputAttachmentIntake');
@@ -106,6 +107,23 @@ export interface ExternalFileIntakeRequest {
   surfaceEpoch: number;
   targetKey: string;
   executionWorkspaceId: string;
+}
+
+// Observe failures immediately: the intake queue may be busy or the target may
+// change before it consumes this snapshot.
+async function captureNativeClipboardImage() {
+  try {
+    const image = await getControllerClipboardImage();
+    return { image };
+  } catch (error) {
+    return { error };
+  }
+}
+
+interface NativeClipboardRequest extends ExternalFileIntakeRequest {
+  fileHint: boolean;
+  paths: Promise<string[]>;
+  image: ReturnType<typeof captureNativeClipboardImage> | null;
 }
 
 export interface UseChatInputAttachmentIntakeOptions {
@@ -267,6 +285,7 @@ export function useChatInputAttachmentIntake({
         addContext(imageContext);
         undoImageStackRef.current.push(imageContext.id);
       } catch (error) {
+        if (!isExternalFileIntakeRequestCurrent(request)) return;
         log.error('Failed to process clipboard image', { fileName: file.name, error });
         notificationService.error(
           `${t('input.imagePasteFailed')}: ${error instanceof Error ? error.message : t('error.unknown')}`,
@@ -288,12 +307,13 @@ export function useChatInputAttachmentIntake({
    * empty DataTransfer (WebKitGTK on Linux). Reuses the clipboard-image
    * intake, so limits and error reporting stay identical to the in-page path.
    */
-  const readPastedClipboardImage = useCallback(async (request: ExternalFileIntakeRequest) => {
+  const readPastedClipboardImage = useCallback(async (request: NativeClipboardRequest) => {
     try {
-      // The clipboard belongs to this controller even when another device
-      // executes the session.
-      const image = await getControllerClipboardImage();
-      if (!image || !isExternalFileIntakeRequestCurrent(request)) return;
+      const snapshot = await request.image;
+      if (!snapshot || !isExternalFileIntakeRequestCurrent(request)) return;
+      if ('error' in snapshot) throw snapshot.error;
+      const { image } = snapshot;
+      if (!image) return;
       const binary = atob(image.base64);
       const bytes = new Uint8Array(binary.length);
       for (let index = 0; index < binary.length; index++) {
@@ -353,6 +373,14 @@ export function useChatInputAttachmentIntake({
    * sent as pixels; other files are staged on the execution host when it can
    * receive them. A controller path is never sent as a reference.
    */
+  const uploadUnavailableMessage = useCallback((request: ExternalFileIntakeRequest, scope: ReturnType<typeof getActiveSurfaceScope>) => {
+    const reason = request.availability.supported ? undefined : request.availability.reason;
+    if (reason === 'web' || reason === 'detached-dispatch') return t(`input.externalFiles.unsupported.${reason}`);
+    if (!request.executionWorkspaceId) return t('input.externalFiles.controllerFilesNeedWorkspace');
+    if (!canUploadControllerFiles(scope)) return t('input.externalFiles.unsupported.peer-device');
+    return undefined;
+  }, [t]);
+
   const addControllerFiles = useCallback(async (
     request: ExternalFileIntakeRequest,
     source: ExternalFileSource,
@@ -360,16 +388,8 @@ export function useChatInputAttachmentIntake({
   ) => {
     const scope = getActiveSurfaceScope();
     if (scope.epoch !== request.surfaceEpoch) return;
-    const reason = request.availability.supported ? undefined : request.availability.reason;
     const workspaceId = request.executionWorkspaceId;
-    // Why non-image files cannot be staged, checked in the order a user can act on.
-    const fileUnsupportedMessage = reason === 'detached-dispatch'
-      ? t('input.externalFiles.unsupported.detached-dispatch')
-      : !workspaceId
-        ? t('input.externalFiles.controllerFilesNeedWorkspace')
-        : !canUploadControllerFiles(scope)
-          ? t('input.externalFiles.unsupported.peer-device')
-          : undefined;
+    const fileUnsupportedMessage = uploadUnavailableMessage(request, scope);
     const uploadable = fileUnsupportedMessage === undefined;
     const isCurrent = () => isExternalFileIntakeRequestCurrent(request);
     let announcedUpload = false;
@@ -422,6 +442,7 @@ export function useChatInputAttachmentIntake({
     richTextInputRef,
     t,
     undoImageStackRef,
+    uploadUnavailableMessage,
   ]);
 
   const addExternalPaths = useCallback(async (
@@ -486,17 +507,14 @@ export function useChatInputAttachmentIntake({
    * the clipboard as a URI list and never as an image payload, so an
    * image-only fallback silently dropped every file paste.
    */
-  const readPastedClipboardFiles = useCallback(async (request: ExternalFileIntakeRequest) => {
-    try {
-      const { files } = await getControllerClipboardFiles();
-      if (!isExternalFileIntakeRequestCurrent(request)) return false;
-      if (files.length === 0) return false;
-      await addExternalPaths(request, 'clipboard', files);
-      return true;
-    } catch (error) {
-      log.warn('Native clipboard file read failed', { error });
-      return false;
-    }
+  const readPastedClipboardFiles = useCallback(async (request: NativeClipboardRequest) => {
+    const paths = await request.paths;
+    if (!isExternalFileIntakeRequestCurrent(request)) return true;
+    // A Files-only gesture with no paths should report the missing attachment;
+    // an empty clipboard or URI-list probe without a file remains a no-op.
+    if (!paths.length && (!request.fileHint || request.image)) return false;
+    await addExternalPaths(request, 'clipboard', paths);
+    return true;
   }, [addExternalPaths, isExternalFileIntakeRequestCurrent]);
 
   const intakeExternalPaths = useCallback((
@@ -517,55 +535,81 @@ export function useChatInputAttachmentIntake({
     );
   }, [addExternalPaths, captureExternalFileIntakeRequest, enqueueExternalFileIntake]);
 
+  const addClipboardDocuments = useCallback(async (request: ExternalFileIntakeRequest, files: File[]) => {
+    const isCurrent = () => isExternalFileIntakeRequestCurrent(request);
+    if (!files.length || !isCurrent()) return;
+
+    // WebView2 can resolve the original controller paths from these File handles.
+    if (isWindowsDesktopRuntime() && isTauriRuntime()) {
+      let paths: string[] = [];
+      try {
+        paths = await resolveBrowserDroppedFilePaths(files);
+      } catch (error) {
+        log.debug('No native path for clipboard documents', { error });
+      }
+      if (!isCurrent()) return;
+      if (paths.length === files.length && paths.every(Boolean)) {
+        await addExternalPaths(request, 'clipboard', paths);
+        return;
+      }
+    }
+
+    const scope = getActiveSurfaceScope();
+    const unavailable = uploadUnavailableMessage(request, scope);
+    if (unavailable !== undefined) {
+      notificationService.warning(unavailable, { duration: 5000 });
+      return;
+    }
+
+    const failures: ExternalFileIntakeFailure[] = [];
+    let added = 0;
+    for (const file of files) {
+      if (!isCurrent()) return;
+      if (file.size > MAX_CONTROLLER_ATTACHMENT_BYTES) {
+        failures.push({ path: file.name, reason: 'too-large' });
+        continue;
+      }
+      try {
+        const filePath = await uploadClipboardDocument(file, {
+          workspaceId: request.executionWorkspaceId, scope, isCurrent,
+        });
+        if (!isCurrent()) return;
+        const context: ContextItem = {
+          type: 'file', id: crypto.randomUUID(), timestamp: Date.now(),
+          filePath, fileName: file.name, fileSize: file.size, mimeType: file.type || undefined,
+          metadata: { controllerUpload: true, externalFileSource: 'clipboard' },
+        };
+        addContext(context);
+        richTextInputRef.current?.insertTag?.(context);
+        added++;
+      } catch (error) {
+        failures.push({ path: file.name, reason: 'upload', detail: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    if (isCurrent()) notifyExternalFileFailures(failures, added);
+  }, [
+    addContext, addExternalPaths, isExternalFileIntakeRequestCurrent,
+    notifyExternalFileFailures, richTextInputRef, uploadUnavailableMessage,
+  ]);
+
   const handleClipboardFiles = useCallback((paste: ClipboardFilePaste) => {
     const request = captureExternalFileIntakeRequest();
     return enqueueExternalFileIntake(request, async () => {
-      if (!request.availability.supported) {
-        if (request.availability.reason !== 'web') {
-          // The clipboard of this controller, not of the rendered device.
-          try {
-            const { files } = await getControllerClipboardFiles();
-            if (!isExternalFileIntakeRequestCurrent(request)) return;
-            if (files.length > 0) {
-              await addControllerFiles(request, 'clipboard', files);
-              return;
-            }
-          } catch (error) {
-            log.warn('Failed to read controller clipboard file paths', error);
-          }
-        }
-        await addClipboardImageFiles(request, paste.fallbackImages);
-        if (paste.hasNonImageFiles || paste.fallbackImages.length === 0) {
-          notificationService.warning(
-            t(`input.externalFiles.unsupported.${request.availability.reason}`),
-            { duration: 4000 },
-          );
-        }
-        return;
-      }
-
-      try {
-        const { files } = await getControllerClipboardFiles();
-        if (!isExternalFileIntakeRequestCurrent(request)) return;
-        if (files.length > 0) {
-          await addExternalPaths(request, 'clipboard', files);
-          return;
-        }
-      } catch (error) {
-        log.error('Failed to read clipboard file paths', error);
-      }
-
+      if (paste.paths?.length) await addExternalPaths(request, 'clipboard', paste.paths);
+      if (paste.documents?.length) await addClipboardDocuments(request, paste.documents);
       await addClipboardImageFiles(request, paste.fallbackImages);
-      if (paste.hasNonImageFiles || paste.fallbackImages.length === 0) {
-        notificationService.error(
-          t('input.externalFiles.clipboardPathsUnavailable'),
-          { duration: 4000 },
-        );
+      if (!isExternalFileIntakeRequestCurrent(request)) return;
+      if (paste.hasNonImageFiles || (!paste.paths?.length && !paste.fallbackImages.length && !paste.documents?.length)) {
+        if (request.availability.supported) {
+          notificationService.error(t('input.externalFiles.clipboardPathsUnavailable'), { duration: 4000 });
+        } else {
+          notificationService.warning(t(`input.externalFiles.unsupported.${request.availability.reason}`), { duration: 4000 });
+        }
       }
     });
   }, [
+    addClipboardDocuments,
     addClipboardImageFiles,
-    addControllerFiles,
     addExternalPaths,
     captureExternalFileIntakeRequest,
     enqueueExternalFileIntake,
@@ -716,15 +760,38 @@ export function useChatInputAttachmentIntake({
       // WebKitGTK does not deliver pasted OS clipboard content in-band: an
       // image clipboard arrives with no DataTransfer types, and a copied file
       // arrives as a `text/uri-list` target. Both need the host read.
-      const clipboardData = (event as ClipboardEvent).clipboardData;
-      const types = clipboardData ? Array.from(clipboardData.types ?? []) : [];
-      // An engine that delivered real File objects already ran the in-page file
-      // branch; reading the host clipboard again would attach twice.
-      if (types.includes('Files')) return;
+      if (event.defaultPrevented) return;
       if (!externalFileAvailability.supported && externalFileAvailability.reason === 'web') return;
+      const clipboardData = (event as ClipboardEvent).clipboardData;
+      if (clipboardData?.files?.length) return;
+      const items = Array.from(clipboardData?.items ?? []).filter(item => item.kind === 'file');
+      if (items.some(item => item.getAsFile())) return;
+
+      const types = Array.from(clipboardData?.types ?? []);
+      const fileHint = types.includes('Files') || items.length > 0;
       const emptyTyped = shouldAttemptNativeClipboardImageRead(types);
-      if (!emptyTyped && !isLinuxDesktopRuntime()) return;
-      const request = captureExternalFileIntakeRequest();
+      if (!fileHint) {
+        if (!emptyTyped && !isLinuxDesktopRuntime()) return;
+        if (!emptyTyped && !types.includes('text/uri-list')) return;
+        if (emptyTyped && (clipboardData?.getData('text/plain') || clipboardData?.getData('text/html'))) return;
+      } else {
+        // The editor must not submit a second, empty file intake.
+        event.preventDefault();
+      }
+
+      const target = captureExternalFileIntakeRequest();
+      if (!isExternalFileIntakeRequestCurrent(target)) return;
+
+      // Start the required controller reads now; only admission waits its turn.
+      const request: NativeClipboardRequest = {
+        ...target,
+        fileHint,
+        paths: getControllerClipboardFiles().then(({ files }) => files, error => {
+          log.warn('Native clipboard file read failed', { error });
+          return [];
+        }),
+        image: emptyTyped ? captureNativeClipboardImage() : null,
+      };
       void enqueueExternalFileIntake(
         request,
         async () => {
@@ -749,6 +816,7 @@ export function useChatInputAttachmentIntake({
     captureExternalFileIntakeRequest,
     enqueueExternalFileIntake,
     externalFileAvailability,
+    isExternalFileIntakeRequestCurrent,
     readPastedClipboardFiles,
     readPastedClipboardImage,
     richTextInputRef,

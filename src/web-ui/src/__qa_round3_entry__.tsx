@@ -501,7 +501,7 @@ function Scene4SidebarAndItems() {
       {
         id: 'item-planned-4',
         title: '发布 Flint Preview Round 3 桌面端安装包并完成截图验收',
-        description: '原子替换 E:\\Flint-Desktop-Preview\\ 并归档 5 张验收截图。',
+        description: `原子替换 ${new URLSearchParams(window.location.search).get('root')?.trim() || '<QA_ROOT>'} 并归档 5 张验收截图。`,
         doneMeans: '5 张验收截图全部通过视觉核验',
         status: 'planned',
         owner: { kind: 'assistant', id: 'ashi', name: '阿石' },

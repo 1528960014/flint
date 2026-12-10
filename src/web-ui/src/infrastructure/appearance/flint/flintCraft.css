@@ -37,7 +37,6 @@
   --flint-hairline-elevated: color-mix(in srgb, var(--openbitfun-color-content-on-dark) 11%, var(--openbitfun-color-border-subtle));
   --flint-glass-chrome: color-mix(in srgb, var(--openbitfun-color-surface-chrome) 84%, transparent);
   --flint-glass-topbar: color-mix(in srgb, var(--openbitfun-color-surface-scene) 84%, transparent);
-  --flint-glass-floating: color-mix(in srgb, var(--openbitfun-color-surface-raised) 86%, transparent);
 
   /* Dual-layer shadows: calm Conductor elevation + subtle hairlines */
   --flint-shadow-card:
@@ -61,6 +60,12 @@
   --flint-shadow-scene-edge: -1px 0 0 var(--flint-hairline);
 }
 
+/* Resolve the recipe at the local scope, too: dark Monochrome navigation
+ * must not inherit a glass fill precomputed against its white document. */
+:root, [data-openbitfun-theme-scope='chrome'] {
+  --flint-glass-floating: color-mix(in srgb, var(--openbitfun-color-surface-raised) 96%, transparent);
+}
+
 /* Flint Paper / Light calibration: crisp archival paper & clean hairlines */
 :root[data-openbitfun-appearance-mode='light'] {
   --flint-specular-top: inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-surface-raised) 92%, transparent);
@@ -69,7 +74,6 @@
   --flint-hairline-elevated: color-mix(in srgb, var(--openbitfun-color-border-default) 84%, transparent);
   --flint-glass-chrome: color-mix(in srgb, var(--openbitfun-color-surface-chrome) 88%, transparent);
   --flint-glass-topbar: color-mix(in srgb, var(--openbitfun-color-surface-scene) 92%, transparent);
-  --flint-glass-floating: color-mix(in srgb, var(--openbitfun-color-surface-raised) 92%, transparent);
 
   --flint-shadow-card:
     0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-primary) 4%, transparent);
@@ -150,11 +154,12 @@
 
 /* ==================== Floating Popovers, Menus & Declarative Drawers ==================== */
 
-[data-openbitfun-component='menu'][data-openbitfun-part='root'],
+[data-openbitfun-component='menu'][role='menu'],
 [data-openbitfun-component='popover'][data-openbitfun-part='surface'],
-[data-openbitfun-component='select'][data-openbitfun-part='content'],
+[data-openbitfun-component='select-popup'][data-openbitfun-part='popover']:not([data-invalid='true']),
+[data-openbitfun-component='dialog'][data-openbitfun-part='surface'],
 .openbitfun-chat-input__slash-command-picker {
-  border-color: var(--flint-hairline-elevated);
+  border-color: var(--openbitfun-color-border-strong);
   box-shadow: var(--flint-shadow-floating);
 }
 
@@ -173,9 +178,10 @@
 }
 
 @supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
-  [data-openbitfun-component='menu'][data-openbitfun-part='root'],
+  /* MenuPopover marks its floating Menu; don't allocate blur layers for inline lists. */
+  [data-openbitfun-component='menu']:is([data-openbitfun-native-webview-occlusion], [data-openbitfun-part='root']),
   [data-openbitfun-component='popover'][data-openbitfun-part='surface'],
-  [data-openbitfun-component='select'][data-openbitfun-part='content'],
+  [data-openbitfun-component='select-popup'][data-openbitfun-part='popover'],
   [data-openbitfun-component='sheet'][data-openbitfun-part='surface'],
   .openbitfun-chat-input__slash-command-picker {
     background: var(--flint-glass-floating);
@@ -185,7 +191,7 @@
 }
 
 [data-openbitfun-component='sheet'][data-openbitfun-part='surface'] {
-  border-inline-start: 1px solid var(--flint-hairline-elevated);
+  border-inline-start: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-strong);
   box-shadow: var(--flint-shadow-floating);
 }
 
@@ -788,9 +794,9 @@
 /* ==================== Accessibility: Reduced Transparency, High Contrast, Reduced Motion ==================== */
 
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
-  [data-openbitfun-component='menu'][data-openbitfun-part='root'],
+  [data-openbitfun-component='menu'][role='menu'],
   [data-openbitfun-component='popover'][data-openbitfun-part='surface'],
-  [data-openbitfun-component='select'][data-openbitfun-part='content'],
+  [data-openbitfun-component='select-popup'][data-openbitfun-part='popover'],
   [data-openbitfun-component='sheet'][data-openbitfun-part='surface'] {
     background: var(--openbitfun-color-surface-raised);
     -webkit-backdrop-filter: none;
@@ -798,9 +804,9 @@
   }
 }
 
-:root[data-contrast='high'] [data-openbitfun-component='menu'][data-openbitfun-part='root'],
+:root[data-contrast='high'] [data-openbitfun-component='menu'][role='menu'],
 :root[data-contrast='high'] [data-openbitfun-component='popover'][data-openbitfun-part='surface'],
-:root[data-contrast='high'] [data-openbitfun-component='select'][data-openbitfun-part='content'],
+:root[data-contrast='high'] [data-openbitfun-component='select-popup'][data-openbitfun-part='popover'],
 :root[data-contrast='high'] [data-openbitfun-component='sheet'][data-openbitfun-part='surface'] {
   background: var(--openbitfun-color-surface-raised);
   -webkit-backdrop-filter: none;

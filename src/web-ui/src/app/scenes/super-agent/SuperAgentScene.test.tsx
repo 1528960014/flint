@@ -2,14 +2,18 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resolve } from 'node:path';
+import { compile } from 'sass';
 import SuperAgentScene from './SuperAgentScene';
+import { collectSuperAgentArtifacts } from './superAgentArtifacts';
 import { SceneChromeHost, SceneChromeProvider } from '@/app/components/SceneTopBar/SceneChrome';
-import { useSuperAgentStore, type ApprovalItem } from '@/core/super-agent';
+import { useSuperAgentStore, type ApprovalItem, type SuperAgentOverview } from '@/core/super-agent';
 import { notificationService } from '@/shared/notification-system';
 import { superAgentApi } from '@/core/super-agent/superAgentApi';
 import { openBackgroundWorkerSession } from '@/flow_chat/services/openBackgroundWorkerSession';
 import { flowChatManager } from '@/flow_chat/services/FlowChatManager';
 import { sessionComposerStore } from '@/flow_chat/store/sessionComposerStore';
+import type { AnyFlowItem, FlowTextItem, FlowToolItem } from '@/flow_chat/types/flow-chat';
 import type { ChatInputRegistration } from '@/flow_chat/components/chatInputRegistration';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -179,6 +183,128 @@ vi.mock('@/shared/notification-system', () => ({
   },
 }));
 
+describe('SuperAgentScene delegation artifact discovery', () => {
+  afterEach(() => {
+    mockSessions.clear();
+    vi.restoreAllMocks();
+  });
+
+  async function previewFor(...sessionIds: string[]) {
+    const base = await superAgentApi.overview();
+    const missions = sessionIds.map(id => ({
+      id, leadAssistantId: 'alpha', delegatedByChief: true, title: id, summary: '',
+      kind: 'solo' as const, status: 'running' as const, workspacePath: '/project',
+      retryCount: 0, maxRetries: 2, createdAt: '', updatedAt: '',
+    }));
+    const delegations = missions.map(m => ({
+      delegationId: `dlg-${m.id}`, missionId: m.id, sessionId: m.id, targetAssistantId: 'alpha',
+      status: 'running' as const, title: m.title, summary: '', createdAt: '', updatedAt: '',
+    }));
+    return { ...base, missions, delegations, workers: [], pendingApprovals: [] };
+  }
+
+  const collect = (overview: Awaited<ReturnType<typeof previewFor>>) =>
+    collectSuperAgentArtifacts({ overview, assistants: [], pinnedItems: [] });
+  const text = (content: string): FlowTextItem => ({
+    id: 'text', type: 'text', timestamp: 0, status: 'completed', content, isStreaming: false,
+  });
+  const write = (path: string, result: string): FlowToolItem => ({
+    id: path, type: 'tool', timestamp: 0, status: 'completed', toolName: 'Write',
+    toolCall: { id: path, input: { path } }, toolResult: { success: true, result },
+  });
+  const turn = (id: string, ...items: AnyFlowItem[]) => ({ id, modelRounds: [{ items }] });
+
+  it('reuses transcript scans across delegation progress, token samples and changes in other sessions or turns', async () => {
+    const overview = await previewFor('one', 'two');
+    const readText = vi.fn(() => 'Preview http://localhost:4173/one');
+    const readResult = vi.fn(() => 'Server: http://localhost:4173/tool');
+    const tool = write('demo.html', '');
+    tool.toolResult = { success: true, get result() { return readResult(); } };
+    const first = turn('first', { ...text(''), get content() { return readText(); } }, tool);
+    const tail = turn('tail', text('still running'));
+    const readOther = vi.fn(() => 'Other http://localhost:4173/two');
+    mockSessions.set('one', { dialogTurns: [first, tail] });
+    mockSessions.set('two', { dialogTurns: [turn('first', { ...text(''), get content() { return readOther(); } })] });
+
+    expect(collect(overview).map(a => a.url ?? a.filePath)).toEqual([
+      'http://localhost:4173/one', 'http://localhost:4173/tool', '/project/demo.html', 'http://localhost:4173/two',
+    ]);
+    for (const spy of [readText, readResult, readOther]) {
+      expect(spy).toHaveBeenCalled();
+      spy.mockClear();
+    }
+
+    const progress = {
+      ...overview,
+      delegations: overview.delegations.map(d => ({ ...d, progress: { inputTokens: 800 }, updatedAt: 'later' })),
+    };
+    // Only raw discoveries are cached: the current delegation still owns their labels/timestamps.
+    expect(collect(progress)[0].updatedAt).toBe('later');
+    const metered = { ...first, tokenUsage: { totalTokens: 900 } };
+    mockSessions.set('one', { dialogTurns: [metered, tail] });
+    expect(collect(progress)).toHaveLength(4);
+
+    // A round-level token sample also replaces the round wrapper but not its items.
+    const sampled = { ...metered, modelRounds: metered.modelRounds.map(r => ({ ...r, tokenDetails: { output: 30 } })) };
+    mockSessions.set('one', { dialogTurns: [sampled, turn('tail', text('http://localhost:4173/new'))] });
+    expect(collect(progress).map(a => a.url)).toContain('http://localhost:4173/new');
+    for (const spy of [readText, readResult, readOther]) expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('invalidates same-ID, same-length edits, removals and replacement sessions without leaking old targets', async () => {
+    const overview = await previewFor('delegated');
+    const artifactTargets = () => collect(overview).map(a => a.url ?? a.filePath);
+    const put = (...items: AnyFlowItem[]) => mockSessions.set('delegated', { dialogTurns: [turn('t', ...items)] });
+    const tool = write('one.md', 'http://localhost:4173/raw');
+    put(text('http://localhost:4173/aaa'), {
+      ...tool, toolResult: { ...tool.toolResult!, resultForAssistant: 'http://localhost:4173/old' },
+    });
+    expect(artifactTargets()).toEqual(['http://localhost:4173/aaa', 'http://localhost:4173/old', '/project/one.md']);
+
+    put(text('http://localhost:4173/bbb'), { ...tool, toolCall: { ...tool.toolCall, input: { path: 'two.md' } } });
+    expect(artifactTargets()).toEqual(['http://localhost:4173/bbb', 'http://localhost:4173/raw', '/project/two.md']);
+    put({ ...tool, toolName: 'Search', toolResult: undefined });
+    expect(artifactTargets()).toEqual([]);
+
+    mockSessions.delete('delegated');
+    expect(artifactTargets()).toEqual([]);
+    // A newly hydrated session (including another device) may have all the same IDs.
+    put(text('http://localhost:4173/peer'));
+    expect(artifactTargets()).toEqual(['http://localhost:4173/peer']);
+  });
+
+  it('drops reserved hosts in text and tool output before the URL cap, without rejecting real dev URLs', async () => {
+    const overview = await previewFor('filter');
+    const allowed = ['http://localhost:4173/app', 'http://127.0.0.1:5173/app', 'https://notexample.com/preview.test/page'];
+    const placeholders = [
+      'https://preview.test/aaa', 'https://localhost.test/a', 'http://host.example/b',
+      'https://x.invalid/c', 'http://example.com', 'https://sub.EXAMPLE.ORG:8443/d', 'https://example.net/e',
+    ];
+    mockSessions.set('filter', { dialogTurns: [turn('t',
+      text([...allowed, ...placeholders.slice(0, 3)].join(' ')),
+      write('notes.md', placeholders.slice(3).join(' ')),
+    )] });
+    expect(collect(overview).map(a => a.url ?? a.filePath))
+      .toEqual([...allowed, '/project/notes.md']);
+  });
+
+  it('deduplicates across turns before applying limits and drops discoveries that roll out of the eight-turn window', async () => {
+    const overview = await previewFor('window');
+    const url = (i: number) => `http://localhost:4173/u${i}`;
+    const outputs = Array.from({ length: 11 }, (_, i) => write(`${i}.md`, i < 7 ? url(i) : ''));
+    const turns = [turn('first', ...outputs), ...Array.from({ length: 6 }, (_, i) => turn(`empty-${i}`)), turn('repeat', outputs[0])];
+    mockSessions.set('window', { dialogTurns: turns });
+    const initial = collect(overview);
+    expect(initial.flatMap(a => a.url ?? [])).toEqual(Array.from({ length: 6 }, (_, i) => url(i + 1)));
+    expect(initial.flatMap(a => a.filePath ?? [])).toEqual(Array.from({ length: 10 }, (_, i) => `/project/${i + 1}.md`));
+
+    mockSessions.set('window', { dialogTurns: [...turns, turn('new', text(url(7)))] });
+    expect(collect(overview).map(a => a.url ?? a.filePath)).toEqual([url(0), url(7), '/project/0.md']);
+    mockSessions.set('window', { dialogTurns: turns.slice(1, -1) }); // rollback drops the repeated file too
+    expect(collect(overview)).toEqual([]);
+  });
+});
+
 describe('SuperAgentScene (v2 A+C Workbench)', () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -308,7 +434,7 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
     const delegateTitle = document.querySelector<HTMLInputElement>('[data-testid="sa-dispatch-title-input"]')!;
     act(() => typeText(delegateTitle, 'Polish standalone prototype'));
     const delegatePath = document.querySelector<HTMLInputElement>('[data-testid="sa-dispatch-path-input"]')!;
-    act(() => typeText(delegatePath, 'E:\\Desk\\prototype'));
+    act(() => typeText(delegatePath, 'C:\\Workspaces\\demo'));
     const delegateSubmit = document.querySelector<HTMLButtonElement>('[data-testid="sa-dispatch-submit-btn"]')!;
     expect(delegateSubmit.disabled).toBe(false);
     dispatch.mockResolvedValueOnce({
@@ -324,7 +450,7 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
       expect.objectContaining({
         callerTier: 'chief',
         title: 'Polish standalone prototype',
-        workspacePath: 'E:\\Desk\\prototype',
+        workspacePath: 'C:\\Workspaces\\demo',
         templateIds: [],
       }),
     );
@@ -447,7 +573,7 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
           {
             id: 'msn-failed', leadAssistantId: 'alpha', delegatedByChief: true, kind: 'solo',
             status: 'failed', title: 'Failed prototype task', summary: 'Fix layout details',
-            workspacePath: 'E:\\Desk\\prototype', retryCount: 0, maxRetries: 2, createdAt: '', updatedAt: '2026-12-05T07:32:00Z',
+            workspacePath: 'C:\\Workspaces\\demo', retryCount: 0, maxRetries: 2, createdAt: '', updatedAt: '2026-12-05T07:32:00Z',
           },
           {
             id: 'msn-running', leadAssistantId: 'beta-omp', delegatedByChief: true, kind: 'solo',
@@ -471,6 +597,12 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
       },
     });
 
+    const list = useSuperAgentStore.getState().overview!;
+    useSuperAgentStore.setState({ overview: {
+      ...list, historyTotals: { missions: 250, workers: 0, delegations: 250 },
+      missions: list.missions.map(m => ({ ...m, summary: 'Fix … details' })),
+    } });
+    const detail = vi.spyOn(superAgentApi, 'overview').mockResolvedValue(list);
     const cancelSpy = vi.spyOn(useSuperAgentStore.getState(), 'cancelMission').mockResolvedValueOnce({
       cancelledWorkerIds: ['dlg-running'],
     });
@@ -496,13 +628,15 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="sa-mission-retry-msn-failed"]')!.click();
     });
+    expect(detail).toHaveBeenCalledWith('msn-failed');
     expect(dispatchSpy).toHaveBeenCalledWith(
       expect.objectContaining({
         callerTier: 'chief',
         leadAssistantId: 'alpha',
         title: 'Failed prototype task',
+        summary: 'Fix layout details',
         reasoningEffort: 'max', serviceTier: 'flex', fastMode: false, presetId: 'freehand',
-        workspacePath: 'E:\\Desk\\prototype',
+        workspacePath: 'C:\\Workspaces\\demo',
       }),
     );
 
@@ -621,6 +755,56 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
     });
     expect(steer).toHaveBeenNthCalledWith(2, first.workers[0].id, 'keep worker one draft');
     expect(steerInput().value).toBe('');
+  });
+
+  it('protects all three preview control rows above the scroller and shows clean titles throughout the preview', async () => {
+    const base = await superAgentApi.overview();
+    const record = {
+      id: 'audit', title: '\uFFFD,ts\u0003', summary: '## Lifecycle audit\nRemoved two listeners.',
+      leadAssistantId: 'alpha', delegatedByChief: true, kind: 'solo' as const, status: 'completed' as const,
+      retryCount: 0, maxRetries: 2, createdAt: '', updatedAt: '',
+    };
+    useSuperAgentStore.setState({ overview: {
+      ...base, workers: [], pendingApprovals: [], delegations: [],
+      missions: [record, { ...record, id: 'review', leadAssistantId: 'beta-std', title: 'Review' },
+        { ...record, id: 'noise', summary: '⚠ NOT_FOUND (code 404): Requested entity was not found.' }],
+    } });
+    await act(async () => root.render(<SuperAgentScene />));
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-tab-preview"]')!.click());
+    const rail = container.querySelector('.sa2-preview-rail')!;
+    const [form, kinds, owners, list] = Array.from(rail.children);
+    expect(form.querySelector('input')).not.toBeNull();
+    expect(kinds.querySelector('[data-testid="sa-preview-filter-all"]')).not.toBeNull();
+    expect(owners.querySelector('[data-testid="sa-preview-assistant-alpha"]')).not.toBeNull();
+    expect(list.getAttribute('role')).toBe('listbox');
+
+    const sheet = document.createElement('style');
+    sheet.textContent = compile(resolve(__dirname, 'SuperAgentScene.scss')).css;
+    document.head.appendChild(sheet);
+    try {
+      expect(parseFloat(getComputedStyle(rail).gap)).toBeGreaterThan(0);
+      for (const row of [form, kinds, owners]) expect(getComputedStyle(row).flexShrink).toBe('0');
+      expect(getComputedStyle(kinds).flexWrap).toBe('wrap');
+      expect(getComputedStyle(list).minHeight).toBe('0px');
+      expect(getComputedStyle(list).overflowY).toBe('auto');
+    } finally {
+      sheet.remove();
+    }
+
+    const reports = kinds.querySelector<HTMLButtonElement>('[data-testid="sa-preview-filter-report"]')!;
+    act(() => reports.click());
+    expect(reports.getAttribute('aria-pressed')).toBe('true');
+    expect(list.querySelectorAll('[role="option"]')).toHaveLength(2);
+    expect(list.querySelector('.sa2-preview-item__title')?.textContent).toBe('Lifecycle audit');
+    expect(container.querySelector('.sa2-preview-stage-title-row strong')?.textContent).toBe('Lifecycle audit');
+    expect(container.querySelector('[data-testid="mock-flexible-panel"]')?.textContent).toMatch(/^# Lifecycle audit\n/);
+
+    // Explicit user intent bypasses discovery exclusions and the previous kind filter.
+    act(() => typeText(form.querySelector('input')!, 'https://preview.test/aaa'));
+    act(() => form.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
+    const panel = container.querySelector<HTMLElement>('[data-testid="mock-flexible-panel"]')!;
+    expect(panel.dataset.panelType).toBe('browser');
+    expect(panel.textContent).toBe('https://preview.test/aaa');
   });
 
   it('keeps minimalist 4-tab layout with unified artifact preview and inline dependency hints', async () => {
@@ -901,7 +1085,7 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
             status: 'interrupted',
             title: 'Interrupted migration task',
             summary: 'Resume schema migration',
-            workspacePath: 'E:\\Desk\\repo',
+            workspacePath: 'C:\\Workspaces\\repo',
             retryCount: 0,
             maxRetries: 2,
             createdAt: '',
@@ -998,7 +1182,7 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
         callerTier: 'chief',
         leadAssistantId: 'alpha',
         title: 'Interrupted migration task',
-        workspacePath: 'E:\\Desk\\repo',
+        workspacePath: 'C:\\Workspaces\\repo',
       }),
     );
 

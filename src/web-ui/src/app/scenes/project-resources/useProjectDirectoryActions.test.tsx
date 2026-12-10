@@ -8,7 +8,10 @@ import { useProjectDirectoryActions } from './useProjectDirectoryActions';
 
 const mocks = vi.hoisted(() => ({ confirm: vi.fn(), update: vi.fn(), reveal: vi.fn(), desktop: vi.fn() }));
 vi.mock('@/infrastructure/api/service-api/WorkspaceAPI', () => ({ workspaceAPI: { revealInExplorer: mocks.reveal } }));
-vi.mock('@/infrastructure/runtime', () => ({ isTauriRuntime: mocks.desktop }));
+vi.mock(import('@/infrastructure/runtime'), async original => ({
+  ...await original(),
+  isDesktopRuntime: mocks.desktop,
+}));
 vi.mock('@/infrastructure/confirm-dialog', () => ({ confirmDialog: mocks.confirm }));
 vi.mock('@/infrastructure/contexts/WorkspaceContext', () => ({ useWorkspaceContext: () => ({ updateWorkspaceRelatedPaths: mocks.update }) }));
 vi.mock('@/infrastructure/i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));

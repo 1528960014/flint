@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import SessionScene from '../scenes/session/SessionScene';
 import WorkbenchLayout from './WorkbenchLayout';
+import { useWorkbenchSnapStore } from './snap/workbenchSnapStore';
 import { sessionPaneLayoutStore } from '../scenes/session/sessionPaneLayoutStore';
 import SessionPanelSettingsSection from '../scenes/settings/pages/application/SessionPanelSettingsSection';
 import { useSceneStore, resetSceneStoreForTest } from '../stores/sceneStore';
@@ -162,6 +163,38 @@ describe('workbench pane layout integration', () => {
     expect(container.querySelector('[data-testid="chat-draft"]')).toBe(chat);
     expect(chat.value).toBe('unsent edit');
     expect(container.querySelector('iframe')).toBe(editor);
+  });
+
+  it('clears the snap overlay on pointercancel without committing the last target', () => {
+    const snap = useWorkbenchSnapStore;
+    snap.getState().snapMember('canvas', 'halves', 0);
+    vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockReturnValue(
+      { left: 0, top: 0, width: 1000, height: 600, right: 1000, bottom: 600 } as DOMRect,
+    );
+    try {
+      act(() => root.render(<WorkbenchLayout><main /></WorkbenchLayout>));
+      const header = container.querySelector<HTMLElement>('[data-testid="snap-pane-header-0"]')!;
+      const pointer = (type: string, target: EventTarget, x: number, id: number) => act(() => {
+        const e = new MouseEvent(type, { clientX: x, clientY: 300, button: 0, bubbles: true });
+        Object.defineProperty(e, 'pointerId', { value: id });
+        target.dispatchEvent(e);
+      });
+      const members = snap.getState().members;
+      pointer('pointerdown', header, 80, 1);
+      pointer('pointermove', window, 750, 1);
+      pointer('pointercancel', window, 750, 2);
+      expect(document.body.classList.contains('openbitfun-snap-dragging')).toBe(true);
+      expect(container.querySelector('.openbitfun-snap-drag-badge')).not.toBeNull();
+      pointer('pointercancel', window, 750, 1);
+      expect(document.body.classList.contains('openbitfun-snap-dragging')).toBe(false);
+      expect(container.querySelector('.openbitfun-snap-drag-badge, .is-snap-dragging')).toBeNull();
+      pointer('pointermove', window, 900, 1);
+      pointer('pointerup', window, 900, 1);
+      expect(snap.getState().members).toBe(members);
+      expect(container.querySelector('.openbitfun-snap-drag-badge')).toBeNull();
+    } finally {
+      act(() => snap.setState(snap.getInitialState()));
+    }
   });
 
   it('retains the auxiliary view when the main scene changes or the pane is hidden', () => {

@@ -85,8 +85,8 @@ const restoreMainWindowFromToolbarMode = async (
   ]);
 
   if (saved) {
-    await setWindowSize({ width: saved.width, height: saved.height, unit: 'physical' });
-    await setWindowPosition({ x: saved.x, y: saved.y, unit: 'physical' });
+    await setWindowPosition({ x: saved.x, y: saved.y, unit: saved.unit });
+    await setWindowSize({ width: saved.width, height: saved.height, unit: saved.unit });
 
     if (saved.isMaximized) {
       await maximizeWindow();
@@ -151,11 +151,18 @@ export const ToolbarModeProvider: React.FC<ToolbarModeProviderProps> = ({ childr
       // Using outerSize here grows decorated windows on every mode round-trip.
       const windowGeometry = await getWindowGeometry();
 
+      // BrowserWindow keeps DIP bounds; the Electron geometry bridge reports them
+      // multiplied by the source display scale. Do not let the display under the
+      // floating toolbar reinterpret these pixels when restoring the main window.
+      const bridge = getDesktopHostBridge();
+      const captureScale = bridge?.window?.getGeometry ? windowGeometry.scaleFactor || 1 : 1;
+      const savedCoord = (value: number) => bridge ? Math.round(value / captureScale) : value;
       savedWindowStateRef.current = {
-        x: windowGeometry.x,
-        y: windowGeometry.y,
-        width: windowGeometry.innerWidth,
-        height: windowGeometry.innerHeight,
+        unit: bridge ? 'logical' : 'physical',
+        x: savedCoord(windowGeometry.x),
+        y: savedCoord(windowGeometry.y),
+        width: savedCoord(windowGeometry.innerWidth),
+        height: savedCoord(windowGeometry.innerHeight),
         isMaximized: windowGeometry.isMaximized,
         isDecorated: windowGeometry.isDecorated,
       };

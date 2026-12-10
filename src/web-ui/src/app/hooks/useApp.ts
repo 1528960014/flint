@@ -37,9 +37,9 @@ export const useApp = (): UseAppReturn => {
   // Layout actions
   const toggleLeftPanel = useCallback(() => {
     appManager.updateLayout({
-      leftPanelCollapsed: !state.layout.leftPanelCollapsed
+      leftPanelCollapsed: !appManager.getState().layout.leftPanelCollapsed
     });
-  }, [state.layout.leftPanelCollapsed]);
+  }, []);
 
   const toggleRightPanel = useCallback(() => {
     sessionPaneLayoutStore.getState().toggleContent();

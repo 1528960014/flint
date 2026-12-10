@@ -185,10 +185,23 @@ export class AppearanceService {
     private readonly syncPort: AppearanceSyncPort = noopAppearanceSyncPort,
   ) {}
 
-  initialize(): Promise<void> {
+  initialize({ deferCatalog = false } = {}): Promise<void> {
     if (this.initializePromise) return this.initializePromise;
-    this.initializePromise = this.initializeInternal();
+    this.initializePromise = this.initializeInternal(deferCatalog);
     return this.initializePromise;
+  }
+
+  /** Index installed packages without replaying a startup selection or interrupting a preview. */
+  async hydrateCatalog(): Promise<void> {
+    await this.initialize({ deferCatalog: true });
+    const previous = this.snapshot.appearances;
+    const appearances = await this.loadCatalog();
+    await this.enqueueMutation(async () => {
+      // Imports, deletes and sync can publish a newer complete catalog during this read.
+      if (previous === this.snapshot.appearances && !appearanceCatalogsEqual(previous, appearances)) {
+        this.setSnapshot({ ...this.snapshot, appearances });
+      }
+    });
   }
 
   getSnapshot(): AppearanceServiceSnapshot {
@@ -498,9 +511,8 @@ export class AppearanceService {
     this.activeSource = null;
   }
 
-  private async initializeInternal(): Promise<void> {
+  private async initializeInternal(deferCatalog: boolean): Promise<void> {
     this.attachSyncListener();
-    this.setSnapshot({ ...this.snapshot, appearances: await this.loadCatalog() });
     const bootstrap = consumeBootstrapAppearance();
     const configuredSelection = bootstrap.selection
       ?? await appearanceSelectionPersistence.read();
@@ -535,6 +547,14 @@ export class AppearanceService {
         unavailableSelectionId: selected === SYSTEM_APPEARANCE_ID ? undefined : selected,
         lastError: errorMessage(error),
       });
+    }
+    // Resolve the selection by ID even when the discovery index is unavailable.
+    if (!deferCatalog) {
+      try {
+        this.setSnapshot({ ...this.snapshot, appearances: await this.loadCatalog() });
+      } catch (error) {
+        log.warn('Failed to load appearance catalog', { error });
+      }
     }
     this.attachSystemListener();
     this.attachReconciliationListeners();
@@ -914,7 +934,8 @@ export class AppearanceService {
     this.snapshot = Object.freeze({
       ...snapshot,
       persistedSelectionId: this.persistedSelectionId,
-      appearances: Object.freeze([...snapshot.appearances]),
+      appearances: snapshot.appearances === this.snapshot.appearances
+        ? this.snapshot.appearances : Object.freeze([...snapshot.appearances]),
     });
     this.listeners.forEach(listener => listener(this.snapshot));
   }

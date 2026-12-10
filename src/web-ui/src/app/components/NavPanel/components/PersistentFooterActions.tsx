@@ -1,3 +1,4 @@
+import { manualStage, openUpdateRelease } from '@/infrastructure/api/service-api/appUpdatePolicy';
 import React, { useState, useCallback, useRef, useEffect } from 'react';
 import { LoaderCircle, RefreshCw } from 'lucide-react';
 
@@ -18,7 +19,7 @@ import NotificationButton from '../../TitleBar/NotificationButton';
 import { getAppearanceOverlayHost } from '@/infrastructure/appearance/runtime/AppearanceOverlayHost';
 import { useAnchoredPopoverPosition } from '@/shared/utils/useAnchoredPopoverPosition';
 import { appUpdateAPI, type AppUpdateStatus } from '@/infrastructure/api/service-api/AppUpdateAPI';
-import { isDesktopRuntime as checkDesktopRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime as checkDesktopRuntime, isElectronRuntime } from '@/infrastructure/runtime';
 import { notificationService } from '@/shared/notification-system';
 import { getVersionInfo } from '@/shared/utils/version';
 import { moduleRegistry, SETTINGS_MODULE_ID } from '@/app/scenes/modules';
@@ -100,10 +101,10 @@ const PersistentFooterActions: React.FC = () => {
             duration: 12000,
             actions: [
               {
-                label: i18nService.t('settings/application:updates.actions.restartAndApply'),
+                label: i18nService.t(manualStage(checked, isElectronRuntime()) ? 'settings/application:updates.actions.openRelease' : 'settings/application:updates.actions.restartAndApply'),
                 variant: 'primary',
                 onClick: () => {
-                  void appUpdateAPI.applyStagedAndRestart().catch((error) => {
+                  void (manualStage(checked, isElectronRuntime()) ? openUpdateRelease(checked.repo, checked.staged?.releaseTag) : appUpdateAPI.applyStagedAndRestart()).catch((error) => {
                     notificationService.error(
                       i18nService.t('settings/application:updates.messages.applyFailed', {
                         detail: error instanceof Error ? error.message : String(error),
@@ -126,7 +127,7 @@ const PersistentFooterActions: React.FC = () => {
           {
             title: i18nService.t('settings/application:updates.title'),
             duration: 12000,
-            actions: checked.canSelfUpdate
+            actions: checked.canSelfUpdate && (!isElectronRuntime() || checked.latestRelease.checksumsUrl)
               ? [
                   {
                     label: i18nService.t('settings/application:updates.actions.download', {
@@ -138,6 +139,9 @@ const PersistentFooterActions: React.FC = () => {
                         .downloadUpdate(releaseTag)
                         .then((downloaded) => {
                           setUpdateStatus(downloaded);
+                          if (downloaded.download.error) throw new Error(downloaded.download.error);
+                          if (!downloaded.staged || downloaded.staged.releaseTag !== releaseTag ||
+                              manualStage(downloaded, isElectronRuntime())) return;
                           notificationService.success(
                             i18nService.t('settings/application:updates.messages.downloadComplete'),
                             {
@@ -167,7 +171,8 @@ const PersistentFooterActions: React.FC = () => {
                     },
                   },
                 ]
-              : undefined,
+              : [{ label: i18nService.t('settings/application:updates.actions.openRelease'),
+                  onClick: () => { void openUpdateRelease(checked.repo, releaseTag); } }],
           },
         );
         return;

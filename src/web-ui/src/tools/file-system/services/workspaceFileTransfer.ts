@@ -501,122 +501,21 @@ export function joinWorkspaceTargetPath(
   return `${base}${sep}${fileName}`;
 }
 
-export function resolveExplorerDropTargetDirectory(
-  clientX: number,
-  clientY: number,
+/** Only an owned background hit defaults to the workspace root. */
+export function resolveWorkspaceDropDirectory(
+  hit: Element | null,
   workspacePath: string,
-  boundary?: HTMLElement | null,
-): string {
-  const el = document.elementFromPoint(clientX, clientY);
-  if (!el) {
-    return workspacePath;
-  }
+  panel: HTMLElement,
+): string | null {
+  if (!hit) return null;
 
-  const explorer = boundary ?? el.closest(".openbitfun-file-explorer");
-  if (!explorer) {
-    return workspacePath;
-  }
-
-  if (!explorer.contains(el)) {
-    return workspacePath;
-  }
-
-  const node = el.closest("[data-file-path]");
-  if (!node || !explorer.contains(node)) {
-    return workspacePath;
-  }
-
-  const path = node.getAttribute("data-file-path");
-  if (!path) {
-    return workspacePath;
-  }
-  const isDir = node.getAttribute("data-is-directory") === "true";
-  if (isDir) {
-    return path;
-  }
-  return dirnameAbsolutePath(path) || workspacePath;
-}
-
-function dragPositionToLogicalCandidates(
-  position: { x: number; y: number },
-  scaleFactor: number,
-): { x: number; y: number }[] {
-  const safeScale = scaleFactor > 0 ? scaleFactor : 1;
-  const logical = {
-    x: position.x / safeScale,
-    y: position.y / safeScale,
-  };
-  return [
-    logical,
-    { x: position.x, y: position.y },
-  ];
-}
-
-/**
- * Tauri emits physical pixel positions; `elementFromPoint` / `getBoundingClientRect` use logical CSS pixels.
- * Try a few conversions because platform / overlay titlebars can differ.
- */
-export function resolveDropTargetDirectoryFromDragPosition(
-  position: { x: number; y: number },
-  scaleFactor: number,
-  workspacePath: string,
-  boundary?: HTMLElement | null,
-): string {
-  for (const { x, y } of dragPositionToLogicalCandidates(
-    position,
-    scaleFactor,
-  )) {
-    if (!Number.isFinite(x) || !Number.isFinite(y)) {
-      continue;
-    }
-
-    const hit = document.elementFromPoint(x, y);
-    const explorer = boundary ?? hit?.closest(".openbitfun-file-explorer");
-    if (!explorer) {
-      continue;
-    }
-
-    if (hit && !explorer.contains(hit)) {
-      continue;
-    }
-
-    return resolveExplorerDropTargetDirectory(
-      x,
-      y,
-      workspacePath,
-      explorer as HTMLElement,
-    );
-  }
-
-  return workspacePath;
-}
-
-export function isDragPositionOverElement(
-  position: { x: number; y: number },
-  scaleFactor: number,
-  element: HTMLElement | null,
-): boolean {
-  if (!element) {
-    return false;
-  }
-  const rect = element.getBoundingClientRect();
-  for (const { x, y } of dragPositionToLogicalCandidates(
-    position,
-    scaleFactor,
-  )) {
-    if (!Number.isFinite(x) || !Number.isFinite(y)) {
-      continue;
-    }
-    if (
-      x >= rect.left &&
-      x <= rect.right &&
-      y >= rect.top &&
-      y <= rect.bottom
-    ) {
-      return true;
-    }
-  }
-  return false;
+  const row = hit.closest("[data-file-path]");
+  if (!row || !panel.contains(row)) return workspacePath;
+  const path = row.getAttribute("data-file-path");
+  if (!path) return workspacePath;
+  return row.getAttribute("data-is-directory") === "true"
+    ? path
+    : dirnameAbsolutePath(path) || workspacePath;
 }
 
 export async function downloadWorkspaceFileToDisk(

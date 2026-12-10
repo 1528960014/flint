@@ -1,3 +1,4 @@
+/// <reference types="vitest/importMeta" />
 import {
   ensureDesktopAppDataDir,
   hasDesktopAppDataFullFs,
@@ -41,36 +42,85 @@ export class LocalSkinFiles {
   async start(): Promise<void> {
     if (this.started || !hasDesktopAppDataReadDir()) return;
     this.started = true;
-    await this.reload();
-    try {
-      const stopNativeWatch = await watchDesktopAppDataDir(
-        DIRECTORY,
-        () => { void this.reload(true); },
-        { delayMs: 250 },
-      );
-      if (stopNativeWatch) {
-        this.stopWatching = stopNativeWatch;
-        this.setSnapshot({ ...this.snapshot, watch: 'native' });
-        return;
+    let generation = 0;
+    let unlisten: (() => void) | null = null;
+    let timer: number | undefined;
+    let retryMs = 2_000;
+
+    const detach = () => {
+      window.clearTimeout(timer);
+      unlisten?.();
+      unlisten = null;
+    };
+    const recover = (forceOnRetry = false) => {
+      ++generation;
+      detach();
+      if (this.snapshot.watch !== 'unavailable') {
+        this.setSnapshot({ ...this.snapshot, watch: 'polling' });
       }
-    } catch (error) {
-      log.debug('Native theme watch unavailable; using file metadata polling', { error });
-    }
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void this.reload();
-    }, 2_000);
-    this.stopWatching = () => window.clearInterval(timer);
-    this.setSnapshot({ ...this.snapshot, watch: this.snapshot.watch === 'unavailable' ? 'unavailable' : 'polling' });
+      if (document.visibilityState !== 'visible') return;
+      timer = window.setTimeout(() => {
+        if (document.visibilityState === 'visible') void attach(forceOnRetry);
+      }, retryMs);
+      retryMs = Math.min(60_000, retryMs * 2);
+    };
+    const attach = async (force: boolean) => {
+      const current = ++generation;
+      detach();
+      const scan = async (forceRead: boolean) => {
+        await this.reload(forceRead);
+        if (current !== generation) return;
+        if (!unlisten || this.snapshot.watch === 'unavailable') recover();
+        else retryMs = 2_000;
+      };
+      try {
+        const stop = await watchDesktopAppDataDir(DIRECTORY, () => {
+          if (current === generation) void scan(true);
+        }, {
+          delayMs: 250,
+          onInvalidated: () => { if (current === generation) recover(true); },
+        });
+        // A dispose, restore, or native error can race subscription setup.
+        if (current !== generation) { stop?.(); return; }
+        unlisten = stop;
+      } catch (error) {
+        if (current !== generation) return;
+        log.debug('Native theme watch unavailable; retrying with backoff', { error });
+      }
+      this.setSnapshot({ ...this.snapshot, watch: unlisten ? 'native' : 'polling' });
+      // Subscribe first, then scan. No interval or health-check IPC on success.
+      await scan(force);
+    };
+    const resume = () => {
+      if (document.visibilityState !== 'visible') return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => { void attach(true); }, 50);
+    };
+    const pageShow = (event: PageTransitionEvent) => { if (event.persisted) resume(); };
+    document.addEventListener('visibilitychange', resume);
+    window.addEventListener('focus', resume);
+    window.addEventListener('pageshow', pageShow);
+    this.stopWatching = () => {
+      ++generation;
+      detach();
+      document.removeEventListener('visibilitychange', resume);
+      window.removeEventListener('focus', resume);
+      window.removeEventListener('pageshow', pageShow);
+    };
+    await attach(false);
   }
 
   reload(force = false): Promise<void> {
     if (!hasDesktopAppDataReadDir()) return Promise.resolve();
-    this.queued = this.queued.then(() => this.scan(force));
+    const owner = this.stopWatching;
+    this.queued = this.queued.then(() => owner === this.stopWatching ? this.scan(force) : undefined);
     return this.queued;
   }
 
   dispose(): void {
     this.stopWatching?.();
+    this.stopWatching = undefined;
+    this.started = false;
   }
 
   private async scan(force: boolean): Promise<void> {
@@ -142,4 +192,98 @@ export class LocalSkinFiles {
     this.snapshot = snapshot;
     this.listeners.forEach(listener => listener());
   }
+}
+
+// In-source Vitest fixture: exercise the actual controller bridge, not a copy of
+// the watch/retry loop. Include this module via Vitest's includeSource option.
+if (import.meta.env.MODE === 'test' && import.meta.vitest) {
+  const { it, expect, vi, afterEach } = import.meta.vitest;
+
+  const setup = () => {
+    vi.useFakeTimers();
+    const readDir = vi.fn(async () => content === null ? [] : [{
+      name: 'skin.json', isFile: true, isDirectory: false, isSymlink: false, size: 80, mtimeMs: 12,
+    }]);
+    let content: string | null = null;
+    let deliver: ((event: 'changed' | 'invalidated') => void) | undefined;
+    const unlisten = vi.fn();
+    const watchThemes = vi.fn(async (cb: NonNullable<typeof deliver>) => {
+      deliver = cb;
+      return unlisten;
+    });
+    const fs = {
+      exists: vi.fn(async () => true), mkdir: vi.fn(), readDir,
+      readFile: vi.fn(async () => new TextEncoder().encode(content ?? '')), watchThemes,
+    };
+    const path = { appDataDir: vi.fn(async () => '/controller'), join: vi.fn(async (...s: string[]) => s.join('/')) };
+    vi.stubGlobal('window', Object.assign(new EventTarget(), {
+      setTimeout, clearTimeout, setInterval, clearInterval,
+      __FLINT_DESKTOP_HOST__: { host: 'electron', transport: { invoke: vi.fn(), listen: vi.fn() }, fs, path },
+    }));
+    vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }));
+    vi.stubGlobal('crypto', { subtle: { digest: async () => new ArrayBuffer(32) } });
+    const upsert = vi.fn(async (_skin: FlintSkin, _id: string) => {});
+    const files = new LocalSkinFiles(upsert);
+    const calls = () => [...Object.values(fs), ...Object.values(path)].map(fn => fn.mock.calls.length);
+    const change = async (value: string | null) => {
+      content = value;
+      deliver?.('changed');
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    return { files, fs, upsert, calls, change, unlisten, invalidate: () => deliver?.('invalidated') };
+  };
+
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+  it('has zero steady-state theme IPC and processes add, same-stamp edit, delete and recreate', async () => {
+    const { files, fs, upsert, calls, change } = setup();
+    try {
+      await files.start();
+      expect(fs.readDir).toHaveBeenCalledTimes(1);
+      expect(files.getSnapshot().watch).toBe('native');
+      const idle = calls();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(calls()).toEqual(idle);
+      const skin = (name: string) => JSON.stringify({ schema: 'flint.skin', version: 1, name, appearance: 'dark', colors: {} });
+      await change(skin('A'));
+      await change(skin('B'));
+      expect(upsert.mock.calls.map(([s]) => s.name)).toEqual(['A', 'B']);
+      await change('{');
+      expect(files.getSnapshot().issues).toHaveLength(1);
+      await change(null);
+      expect(files.getSnapshot().issues).toHaveLength(0);
+      await change(skin('C'));
+      expect(upsert.mock.calls.map(([s]) => s.name)).toEqual(['A', 'B', 'C']);
+    } finally { files.dispose(); }
+  });
+
+  it('backs off on native loss, reattaches on restore and stops scanning once healthy', async () => {
+    const { files, fs, unlisten, invalidate, calls } = setup();
+    try {
+      await files.start();
+      fs.watchThemes.mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline'));
+      invalidate();
+      expect(unlisten).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(fs.readDir).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fs.readDir).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(3_999);
+      expect(fs.readDir).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fs.readDir).toHaveBeenCalledTimes(3);
+      expect(files.getSnapshot().watch).toBe('polling');
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(50);
+      expect(files.getSnapshot().watch).toBe('native');
+      expect(fs.readDir).toHaveBeenCalledTimes(4);
+      const idle = calls();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(calls()).toEqual(idle);
+    } finally { files.dispose(); }
+    const disposed = calls();
+    window.dispatchEvent(new Event('focus'));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(calls()).toEqual(disposed);
+  });
 }

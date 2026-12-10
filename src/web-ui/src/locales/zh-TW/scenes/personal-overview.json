@@ -52,7 +52,16 @@
   "usage": {
     "loading": "正在載入 Token 活動…",
     "failed": "無法載入目前主機的用量，請檢查連線後重試。",
-    "unsupported": "目前主機不支援用量統計，請更新主機後查看 Token 活動。"
+    "unsupported": "目前主機不支援用量統計，請更新主機後查看 Token 活動。",
+    "outsideRange": "不在所選日期內",
+    "emptyHours": "此區間暫無小時用量",
+    "periodStreak": "52 週視圖 · 區間內最長連續 {{days}} 天",
+    "unpriced": "訂閱或未定價",
+    "excludesUnpriced": "不含 {{channels}} 條渠道的訂閱或未定價用量",
+    "referenceCost": "依 API 參考價估算，非實際帳單",
+    "cacheCoverage": "另有 {{tokens}} 個輸入 Token 未回報快取明細",
+    "nextAssistants": "下一頁助理",
+    "nextChannels": "下一頁渠道"
   },
   "activity": {
     "title": "Token 活動"

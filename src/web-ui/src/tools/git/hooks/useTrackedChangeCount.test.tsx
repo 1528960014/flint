@@ -19,7 +19,10 @@ vi.mock('@/infrastructure/api/service-api/GitAPI', () => ({
 vi.mock('@/infrastructure/peer-device/peerDeviceContextState', () => ({
   usePeerDeviceModeOptional: mocks.peer,
 }));
-vi.mock('@/infrastructure/runtime', () => ({ isTauriRuntime: () => mocks.desktop }));
+vi.mock(import('@/infrastructure/runtime'), async original => ({
+  ...await original(),
+  isDesktopRuntime: () => mocks.desktop,
+}));
 
 function Count({ id, remote = false }: { id: string; remote?: boolean }) {
   return <output>{useTrackedChangeCount(id, remote)}</output>;

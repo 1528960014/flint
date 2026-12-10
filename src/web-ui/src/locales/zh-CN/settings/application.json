@@ -325,6 +325,10 @@
       "applyFailed": "应用更新失败：{{detail}}",
       "stagedDiscarded": "已清理暂存更新包",
       "discardFailed": "清理暂存包失败：{{detail}}"
+    },
+    "autoCheck": {
+      "label": "自动检查更新",
+      "description": "启动时自动检查是否有新版本。关闭后仍可手动检查。"
     }
   }
 }

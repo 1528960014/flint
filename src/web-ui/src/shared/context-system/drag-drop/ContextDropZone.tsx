@@ -1,6 +1,7 @@
  
 
 import React, { useCallback, useState, useRef, useEffect } from 'react';
+import { acceptsBrowserFileDrop } from '@/infrastructure/files/desktopFileDropTarget';
 import { dragManager } from '../../services/DragManager';
 import { contextRegistry } from '../../services/ContextRegistry';
 import { useContextStore } from '../../stores/contextStore';
@@ -45,19 +46,19 @@ export const ContextDropZone: React.FC<ContextDropZoneProps> = ({
     onDragStateChange?.(isDragOver && canAccept && !disabled);
   }, [isDragOver, canAccept, disabled, onDragStateChange]);
 
+  const reset = useCallback(() => {
+    dragCounterRef.current = 0;
+    setIsDragOver(false);
+    setCanAccept(false);
+  }, []);
   useEffect(() => {
-    const reset = () => {
-      dragCounterRef.current = 0;
-      setIsDragOver(false);
-      setCanAccept(false);
-    };
     window.addEventListener('dragend', reset);
     window.addEventListener('blur', reset);
     return () => {
       window.removeEventListener('dragend', reset);
       window.removeEventListener('blur', reset);
     };
-  }, []);
+  }, [reset]);
   
   
   const acceptedTypesArray = React.useMemo(() => 
@@ -141,12 +142,13 @@ export const ContextDropZone: React.FC<ContextDropZoneProps> = ({
     if (!e.dataTransfer) return false;
     const types = Array.from(e.dataTransfer.types);
     if (types.includes('Files')) {
-      return !disabled && Boolean(onExternalFilesDrop);
+      return !disabled && Boolean(onExternalFilesDrop)
+        && acceptsBrowserFileDrop(dropZoneRef.current, extendedTargetRef?.current ?? null, { x: e.clientX, y: e.clientY });
     }
     // Internal context drags and typed non-file drags keep the historical
     // claiming behavior; only unidentifiable empty-typed drags step aside.
     return types.length > 0 || Boolean(dragManager.getCurrentPayload());
-  }, [disabled, onExternalFilesDrop]);
+  }, [disabled, extendedTargetRef, onExternalFilesDrop]);
 
   const handleDragEnter = useCallback((e: DropEvent) => {
     if (!e.dataTransfer) return;
@@ -175,12 +177,20 @@ export const ContextDropZone: React.FC<ContextDropZoneProps> = ({
 
   const handleDragOver = useCallback((e: DropEvent) => {
     if (!e.dataTransfer) return;
-    if (!shouldClaimDrag(e)) return;
+    if (!shouldClaimDrag(e)) {
+      if (dragCounterRef.current && Array.from(e.dataTransfer.types).includes('Files')) reset();
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
 
     if (Array.from(e.dataTransfer.types).includes('Files')) {
-      e.dataTransfer.dropEffect = disabled || !onExternalFilesDrop ? 'none' : 'copy';
+      e.dataTransfer.dropEffect = 'copy'; // shouldClaimDrag already checked capability and ownership.
+      if (!dragCounterRef.current) {
+        dragCounterRef.current = 1;
+        setIsDragOver(true);
+        setCanAccept(true);
+      }
       return;
     }
 
@@ -191,8 +201,8 @@ export const ContextDropZone: React.FC<ContextDropZoneProps> = ({
     } else {
       e.dataTransfer.dropEffect = 'none';
     }
-  }, [disabled, onExternalFilesDrop, shouldClaimDrag]);
-  
+  }, [reset, shouldClaimDrag]);
+
   const handleDragLeave = useCallback((e: DropEvent) => {
     if (!e.dataTransfer) return;
     e.preventDefault();
@@ -213,15 +223,12 @@ export const ContextDropZone: React.FC<ContextDropZoneProps> = ({
   
   const handleDrop = useCallback((e: DropEvent) => {
     if (!e.dataTransfer) return;
+    reset();
     if (!shouldClaimDrag(e)) return;
     e.preventDefault();
     e.stopPropagation();
     
     
-    dragCounterRef.current = 0;
-    setIsDragOver(false);
-    setCanAccept(false);
-
     if (Array.from(e.dataTransfer.types).includes('Files')) {
       if (!disabled && onExternalFilesDrop) {
         onExternalFilesDrop(Array.from(e.dataTransfer.files));
@@ -229,7 +236,7 @@ export const ContextDropZone: React.FC<ContextDropZoneProps> = ({
       return;
     }
     dragManager.handleDrop(dropTargetRef.current, nativeDragEvent(e));
-  }, [disabled, onExternalFilesDrop, shouldClaimDrag]);
+  }, [disabled, onExternalFilesDrop, reset, shouldClaimDrag]);
 
   useEffect(() => {
     const target = extendedTargetRef?.current;

@@ -8,6 +8,8 @@ import {
   ConfigPageSectionStack,
 } from '@/infrastructure/config/components/common';
 import { configManager } from '@/infrastructure/config/services/ConfigManager';
+import { api } from '@/infrastructure/api/service-api/ApiClient';
+import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
 import type { ConfigExport } from '@/infrastructure/config/types';
 import { confirmDanger } from '@/infrastructure/confirm-dialog';
 import { useNotification } from '@/shared/notification-system';
@@ -21,6 +23,7 @@ const BackupImportSettingsPage: React.FC = () => {
   const { t } = useTranslation('settings');
   const notification = useNotification();
   const backupAnchor = useSettingsSectionAnchor('backup');
+  const importAnchor = useSettingsSectionAnchor('external-import');
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState<'export' | 'import' | 'validate' | 'reset' | null>(null);
 
@@ -80,19 +83,32 @@ const BackupImportSettingsPage: React.FC = () => {
   }, [notification, t]);
 
   const handleResetAll = useCallback(async () => {
+    const scope = getActiveSurfaceScope();
     const ok = await confirmDanger(
       t('backupImport.resetConfirmTitle', { defaultValue: '重置所有 Flint 设置？' }),
-      t('backupImport.resetConfirmMessage', { defaultValue: '所有全局配置将被恢复为出厂默认值（后端会自动在 backups/ 生成回滚备份）。确定继续吗？' }),
+      t('backupImport.resetConfirmMessage'),
     );
-    if (!ok) return;
+    if (!ok || !scope.isCurrent()) return;
     setBusy('reset');
     try {
-      await configManager.resetConfig();
-      notification.success(t('backupImport.resetSuccess', { defaultValue: '已重置全部全局配置' }));
+      // Never fall back to a host's unguarded full reset, or replay a reset
+      // whose reply was lost. The host owns verification and replacement.
+      const receipt = await api.invoke<{ backupPath: string }>(
+        'reset_config_with_backup', { request: {} }, { retries: 0 },
+      );
+      if (!scope.isCurrent()) return;
+      if (typeof receipt?.backupPath !== 'string' || !receipt.backupPath.trim()) {
+        throw new Error(t('backupImport.backupReceiptMissing'));
+      }
+      notification.success(t('backupImport.resetVerified', { path: receipt.backupPath }));
     } catch (error) {
-      log.error('Failed to reset config', error);
-      notification.error(error instanceof Error ? error.message : t('backupImport.resetFailed', { defaultValue: '重置配置失败' }));
+      if (!scope.isCurrent()) return;
+      log.error('Failed to reset config with verified backup', error);
+      const detail = error && typeof error === 'object' && 'message' in error
+        ? String(error.message) : String(error);
+      notification.error(t('backupImport.safeResetFailed', { detail }));
     } finally {
+      if (scope.isCurrent()) configManager.clearCache();
       setBusy(null);
     }
   }, [notification, t]);
@@ -122,6 +138,7 @@ const BackupImportSettingsPage: React.FC = () => {
             </Button>
           </ConfigPageRow>
           <ConfigPageRow
+            id={importAnchor}
             label={t('backupImport.importLabel', { defaultValue: '导入配置备份' })}
             description={t('backupImport.importDesc', { defaultValue: '从之前导出的 JSON 备份恢复设置' })}
             align="center"

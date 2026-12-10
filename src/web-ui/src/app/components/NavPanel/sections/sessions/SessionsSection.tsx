@@ -61,6 +61,7 @@ import { useSessionComposerStore } from '@/flow_chat/store/sessionComposerStore'
 import { getActiveSurfaceId, getActiveSurfaceScope, surfaceScopedKey } from '@/infrastructure/peer-device/deviceSurface';
 import { EXTERNAL_SESSION_NAMES, isExternalSessionEcosystem } from '@/shared/types/external-session';
 import { getWorkspaceSessionHierarchy } from './sessionNavHierarchy';
+import { useRunningSessionIds } from '../../useRunningSessionProjection';
 import { useWorkspaceSessionCatalog } from './useWorkspaceSessionCatalog';
 import { useArchivedSessionMetadata } from './useArchivedSessionMetadata';
 import ArchivedSessionMenuItems from './ArchivedSessionMenuItems';
@@ -412,11 +413,7 @@ const SessionsSection: React.FC<SessionsSectionProps> = ({
     sessionNavStatusService.getOrderingSnapshot,
     sessionNavStatusService.getOrderingSnapshot,
   );
-  const runningSessionIds = useMemo(() => {
-    // The revision invalidates these reads from the live navigation service.
-    void orderingRevision;
-    return new Set([...flowChatState.sessions.keys()].filter(sessionNavStatusService.isRunning));
-  }, [flowChatState.sessions, orderingRevision]);
+  const runningSessionIds = useRunningSessionIds(workspaceScopes?.length ? undefined : workspaceId);
   const discoveryEnabledSources = discovery.enabledSources;
   const catalogSource = resolveWorkspaceSessionCatalogSource(sourceAgent, discoveryEnabledSources);
   const catalogSources = workspaceSessionCatalogSources(sourceAgent, discoveryEnabledSources);
@@ -821,6 +818,12 @@ const SessionsSection: React.FC<SessionsSectionProps> = ({
         ? [...flowChatState.sessions.values()].filter(session => session.persistedStatus === 'archived')
         : flowChatState.sessions.values(),
       workspaceScopes?.length ? workspaceScopes.map(scope => scope.workspaceId) : workspaceId ? [workspaceId] : [],
+      session => {
+        if (session.sessionId === flowChatState.activeSessionId || session.sessionId === defaultSessionAction?.sessionId) return true;
+        const draft = useSessionComposerStore.getState().getDraft(session.sessionId);
+        return Boolean((draft.value.trim() && draft.prefillSource !== 'assistant-bootstrap')
+          || draft.contexts.length || Object.keys(draft.pendingLargePastes).length);
+      },
     );
 
     const compareForCurrentView = (left: Session, right: Session) =>
@@ -841,7 +844,7 @@ const SessionsSection: React.FC<SessionsSectionProps> = ({
       topLevelSessions: [...parents].sort(compareForCurrentView),
       childrenByParent: childMap,
     };
-  }, [flowChatState.sessions, orderingRevision, runningSessionIds, sessionOrdering, sessionShow, workspaceId, workspaceScopes]);
+  }, [flowChatState.sessions, flowChatState.activeSessionId, defaultSessionAction?.sessionId, orderingRevision, runningSessionIds, sessionOrdering, sessionShow, workspaceId, workspaceScopes]);
 
   const topLevelSessions = useMemo(
     () => allTopLevelSessions.filter(session => matchesExternalDiscovery(session)
@@ -1643,6 +1646,7 @@ const SessionsSection: React.FC<SessionsSectionProps> = ({
                     stableKey={assistantIdentity.id}
                     name={assistantIdentity.name}
                     size={26}
+                    status={runningSessionIds.has(session.sessionId) ? 'running' : 'idle'}
                     active={isRowActive}
                   />
                 </span>
@@ -1773,6 +1777,7 @@ const SessionsSection: React.FC<SessionsSectionProps> = ({
                     ) : null}
                     <SessionStatusIndicator
                       sessionId={session.sessionId}
+                      running={runningSessionIds.has(session.sessionId)}
                       idleFallback={scheduledJobMark}
                     />
                     <div

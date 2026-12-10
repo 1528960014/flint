@@ -47,6 +47,7 @@ describe('history loading presentation handoff', () => {
     }) as MediaQueryList;
     vi.stubGlobal('matchMedia', () => media);
     vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
       if (this.matches('.history-session-loading__content')) return new DOMRect(0, 0, 800, 600);
       if (this.matches('.virtual-item-wrapper')) return new DOMRect(32, 100, 736, 600);

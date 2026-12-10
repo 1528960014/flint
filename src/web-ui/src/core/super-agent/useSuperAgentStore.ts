@@ -16,6 +16,7 @@ import type {
   ChiefConfigPatch,
   ChiefMemorySearchResponse,
   DelegationProgress,
+  DelegationRecord,
   DispatchMissionRequest,
   DispatchMissionResult,
   LaunchWorkflowDraftResult,
@@ -43,7 +44,27 @@ function isLocalSurfaceOnRemoteWorkspace(scope: SurfaceScope): boolean {
   return isRemoteWorkspace(workspaceManager.getState().currentWorkspace);
 }
 
+/** Lifecycle bindings from the last authoritative overview, not streaming progress. */
+export type ActiveDelegationBinding = Pick<DelegationRecord,
+  'delegationId' | 'sessionId' | 'turnId' | 'targetAssistantId' | 'targetWorkspaceId' | 'status'>;
+const NO_ACTIVE_DELEGATIONS: readonly ActiveDelegationBinding[] = [];
+
+function activeBindings(
+  rows: readonly DelegationRecord[] | undefined, previous: readonly ActiveDelegationBinding[],
+): readonly ActiveDelegationBinding[] {
+  const active = rows?.filter(row => row.status === 'starting' || row.status === 'running');
+  if (!active?.length) return NO_ACTIVE_DELEGATIONS;
+  // Overview order is by activity. Progress reordering is not a lifecycle change.
+  active.sort((a, b) => a.delegationId.localeCompare(b.delegationId));
+  return active.length === previous.length && active.every((row, i) => {
+    const prev = previous[i];
+    return prev.delegationId === row.delegationId && prev.sessionId === row.sessionId && prev.turnId === row.turnId && prev.status === row.status
+      && prev.targetWorkspaceId === row.targetWorkspaceId && prev.targetAssistantId === row.targetAssistantId;
+  }) ? previous : active;
+}
+
 interface SuperAgentState {
+  activeDelegations: readonly ActiveDelegationBinding[];
   overview: SuperAgentOverview | null;
   loading: boolean;
   error: string | null;
@@ -108,8 +129,10 @@ let unlistenWorker: (() => void) | null = null;
 let unlistenWorkspace: (() => void) | null = null;
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 
+const noOverview = { overview: null, activeDelegations: NO_ACTIVE_DELEGATIONS };
+
 const emptyProjection = {
-  overview: null,
+  ...noOverview,
   loading: false,
   error: null,
   busyAction: null,
@@ -136,7 +159,7 @@ export const useSuperAgentStore = create<SuperAgentState>((set, get) => {
       if (isLocalSurfaceOnRemoteWorkspace(flight.scope)) {
         refreshFlight = null;
         set({
-          overview: null,
+          ...noOverview,
           loading: false,
           error: SUPER_AGENT_REMOTE_WORKSPACE_UNSUPPORTED_ERROR,
         });
@@ -151,13 +174,16 @@ export const useSuperAgentStore = create<SuperAgentState>((set, get) => {
         refreshFlight = null;
         const message = error instanceof Error ? error.message : String(error);
         log.warn('Failed to refresh Super-Agent overview', { error: message });
-        set({ loading: false, error: message });
+        set({ activeDelegations: NO_ACTIVE_DELEGATIONS, loading: false, error: message });
         return null;
       }
       if (!isCurrent()) return null;
       if (flight.dirty) continue;
       refreshFlight = null;
-      set({ overview, loading: false, error: null });
+      // Progress patches below cannot start/settle/rebind a run. Keep their hot
+      // path independent of sidebar selectors (and of the size of mission history).
+      const activeDelegations = activeBindings(overview.delegations, get().activeDelegations);
+      set({ overview, activeDelegations, loading: false, error: null });
       return flight.scope.isCurrent() ? overview : null;
     }
     return null;
@@ -219,7 +245,7 @@ export const useSuperAgentStore = create<SuperAgentState>((set, get) => {
         cancelScheduledRefresh();
         refreshFlight = null;
         set({
-          overview: null,
+          ...noOverview,
           loading: false,
           error: SUPER_AGENT_REMOTE_WORKSPACE_UNSUPPORTED_ERROR,
         });
@@ -252,7 +278,7 @@ export const useSuperAgentStore = create<SuperAgentState>((set, get) => {
             refreshFlight = null;
             pendingHiddenRefresh = false;
             set({
-              overview: null,
+              ...noOverview,
               loading: false,
               error: SUPER_AGENT_REMOTE_WORKSPACE_UNSUPPORTED_ERROR,
             });
@@ -299,7 +325,7 @@ export const useSuperAgentStore = create<SuperAgentState>((set, get) => {
             refreshFlight = null;
             pendingHiddenRefresh = false;
             set({
-              overview: null,
+              ...noOverview,
               loading: false,
               error: SUPER_AGENT_REMOTE_WORKSPACE_UNSUPPORTED_ERROR,
             });

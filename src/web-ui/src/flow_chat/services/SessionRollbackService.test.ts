@@ -126,27 +126,55 @@ describe('SessionRollbackService', () => {
     expect(getSubmittedMessagePreviews(scope, 'session-1')).toEqual([]);
   });
 
-  it('omits a stale catalog revision when the current Turn is not represented', async () => {
-    const session = sessions.get('session-1');
-    session.turnCatalog.entries[0].turnId = 'retired-turn-7';
-    agentApiMock.rollbackSessionToTurn.mockResolvedValue({
-      status: 'completed',
-      restoredFiles: [],
-      retiredTurnIds: ['turn-7'],
-      composer: { kind: 'preserve' },
-    });
+  it('refuses a conflicting host identity instead of silently dropping its revision', async () => {
+    sessions.get('session-1').turnCatalog.entries[0].turnId = 'retired-turn-7';
+    await expect(rollbackSessionToTurn({
+      sessionId: 'session-1', targetTurnId: 'turn-7', kind: 'rollback',
+    })).rejects.toThrow('conflicts with the session catalog');
+    expect(agentApiMock.rollbackSessionToTurn).not.toHaveBeenCalled();
+    expect(retireRelaySessionTurns).not.toHaveBeenCalled();
+  });
 
-    await rollbackSessionToTurn({
-      sessionId: 'session-1',
-      targetTurnId: 'turn-7',
-      kind: 'rollback',
-    });
-
+  it('keeps the host revision even when an optimistic tail has no catalog entry', async () => {
+    sessions.get('session-1').dialogTurns.push({ id: 'local-preview' });
+    agentApiMock.rollbackSessionToTurn.mockRejectedValueOnce(new Error('stale catalog revision'));
+    await expect(rollbackSessionToTurn({
+      sessionId: 'session-1', targetTurnId: 'turn-7', kind: 'rollback',
+    })).rejects.toThrow('stale');
     expect(agentApiMock.rollbackSessionToTurn).toHaveBeenCalledWith(expect.objectContaining({
-      targetTurnId: 'turn-7',
-      expectedStorageTurnIndex: 7,
-      expectedCatalogRevision: undefined,
+      targetTurnId: 'turn-7', expectedStorageTurnIndex: 7, expectedCatalogRevision: 'catalog-3',
     }));
+    expect(retireRelaySessionTurns).not.toHaveBeenCalled();
+    expect(loadSessionHistory).not.toHaveBeenCalled();
+  });
+
+  it('does not report the first loaded tail item as turn zero when its ordinal is unknown', async () => {
+    const session = sessions.get('session-1');
+    session.turnCatalog = undefined;
+    const request = { sessionId: 'session-1', targetTurnId: 'turn-7', kind: 'rollback' } as const;
+    await expect(rollbackSessionToTurn(request)).rejects.toThrow('position is unavailable');
+    expect(agentApiMock.rollbackSessionToTurn).not.toHaveBeenCalled();
+
+    session.totalTurnCount = 6;
+    agentApiMock.rollbackSessionToTurn.mockResolvedValueOnce({
+      status: 'completed', restoredFiles: [], retiredTurnIds: ['turn-7'], composer: { kind: 'preserve' },
+    });
+    expect((await rollbackSessionToTurn(request)).fromTurnIndex).toBe(5);
+    expect(agentApiMock.rollbackSessionToTurn).toHaveBeenCalledWith(expect.objectContaining({
+      targetTurnId: 'turn-7', expectedStorageTurnIndex: 7, expectedCatalogRevision: undefined,
+    }));
+  });
+
+  it('reconciles instead of retiring a suffix after a contradictory completion receipt', async () => {
+    agentApiMock.rollbackSessionToTurn.mockResolvedValueOnce({
+      status: 'completed', boundaryStorageTurnIndex: 0, targetTurnId: 'turn-7',
+      restoredFiles: [], retiredTurnIds: [], composer: { kind: 'preserve' },
+    });
+    await expect(rollbackSessionToTurn({
+      sessionId: 'session-1', targetTurnId: 'turn-7', kind: 'rollback',
+    })).rejects.toBeInstanceOf(RollbackOutcomeUnknownError);
+    expect(retireRelaySessionTurns).not.toHaveBeenCalled();
+    expect(loadSessionHistory).toHaveBeenCalledOnce();
   });
 
   it('includes sparse cached and catalog-only history in a legacy peer rollback', async () => {

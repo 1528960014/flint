@@ -27,7 +27,6 @@
   --prism-specular-soft: inset 0 1px 0 rgba(255, 255, 255, 0.075);
   --prism-surface-sheen: linear-gradient(172deg, rgba(255, 255, 255, 0.04) 0%, rgba(255, 255, 255, 0) 42%);
   --prism-glass-composer: color-mix(in srgb, var(--openbitfun-color-surface-raised) 84%, transparent);
-  --prism-glass-popover: color-mix(in srgb, var(--openbitfun-color-surface-raised) 90%, transparent);
   --prism-glass-sidebar-active: linear-gradient(
     180deg,
     color-mix(in srgb, var(--openbitfun-color-content-primary) 9%, transparent) 0%,
@@ -43,7 +42,6 @@
   --flint-specular-subtle: var(--prism-specular-soft);
   --flint-hairline: var(--prism-border-etched);
   --flint-hairline-elevated: var(--prism-border-elevated);
-  --flint-glass-floating: var(--prism-glass-popover);
 
   --flint-shadow-card:
     var(--prism-specular-soft),
@@ -91,7 +89,6 @@
   --prism-specular-soft: inset 0 1px 0 rgba(255, 255, 255, 0.8);
   --prism-surface-sheen: linear-gradient(176deg, rgba(255, 255, 255, 0.72) 0%, rgba(255, 255, 255, 0) 48%);
   --prism-glass-composer: color-mix(in srgb, #ffffff 88%, transparent);
-  --prism-glass-popover: color-mix(in srgb, #ffffff 92%, transparent);
   --prism-glass-sidebar-active: linear-gradient(
     180deg,
     rgba(255, 255, 255, 0.86) 0%,
@@ -130,7 +127,6 @@
   --prism-specular-soft: inset 0 1px 0 rgba(255, 253, 248, 0.78);
   --prism-surface-sheen: linear-gradient(176deg, rgba(255, 253, 248, 0.72) 0%, rgba(255, 253, 248, 0) 48%);
   --prism-glass-composer: color-mix(in srgb, #fcfbf7 90%, transparent);
-  --prism-glass-popover: color-mix(in srgb, #fcfbf7 94%, transparent);
   --prism-glass-sidebar-active: linear-gradient(
     180deg,
     rgba(255, 253, 248, 0.88) 0%,
@@ -471,13 +467,12 @@
 
 /* ==================== Optical Cards, Popovers & User Message Bubbles ==================== */
 
-:root[data-openbitfun-appearance^='flint-prism-'] [data-openbitfun-component='menu'][data-openbitfun-part='root'],
+:root[data-openbitfun-appearance^='flint-prism-'] [data-openbitfun-component='menu'][role='menu'],
 :root[data-openbitfun-appearance^='flint-prism-'] [data-openbitfun-component='popover'][data-openbitfun-part='surface'],
-:root[data-openbitfun-appearance^='flint-prism-'] [data-openbitfun-component='select'][data-openbitfun-part='content'],
+:root[data-openbitfun-appearance^='flint-prism-'] [data-openbitfun-component='select-popup'][data-openbitfun-part='popover'],
 :root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-chat-input__slash-command-picker {
+  /* The shared floating material owns the edge, shadow and readable base. */
   background-image: var(--prism-surface-sheen);
-  border-color: var(--prism-border-elevated);
-  box-shadow: var(--flint-shadow-floating);
 }
 
 :root[data-openbitfun-appearance^='flint-prism-'] [data-openbitfun-component='flow-chat-tool-card'][data-openbitfun-part='root'][data-openbitfun-variant='prominent'],
@@ -521,7 +516,7 @@
 }
 
 :root[data-openbitfun-appearance^='flint-prism-'] .personal-overview__section-title {
-  letter-spacing: -0.015em;
+  letter-spacing: var(--openbitfun-type-heading-section-letter-spacing);
 }
 
 :root[data-openbitfun-appearance^='flint-prism-'] .overview-split-card__pane--action:hover {

@@ -6,6 +6,7 @@ export type HomeSelection =
   | null;
 
 export interface HomeHeatDay {
+  inRange?: boolean;
   date: string;
   total: number;
 }
@@ -25,6 +26,8 @@ export interface HomeModelBreakdownItem {
 }
 
 export interface HomeAgentNode {
+  attributionAvailable?: boolean;
+  focusTokens?: number;
   id: string;
   workspaceId: string;
   name: string;
@@ -36,7 +39,7 @@ export interface HomeAgentNode {
   status: 'online' | 'idle';
   engineLabel: string;
   tokens: number;
-  sessions: number;
+  sessions: number | null;
 }
 
 export interface HomeChannelNode {
@@ -52,6 +55,7 @@ export interface HomeChannelNode {
   costUSD: number;
   cacheRate: number | null;
   subModels: HomeModelBreakdownItem[];
+  hasUnpricedUsage?: boolean;
 }
 
 export interface HomeTopologyEdge {
@@ -99,18 +103,20 @@ export interface HomeTelemetrySnapshot {
   focusLabel: string | null;
   focusAgent: HomeAgentNode | null;
   focusChannel: HomeChannelNode | null;
-  sessions: number;
+  sessions: number | null;
   requests: number;
   cacheRead: number;
   cacheReportedInput: number;
-  cacheHitPct: number;
+  cacheHitPct: number | null;
   fresh: number;
+  unknownCacheInput?: number;
   input: number;
   cacheWrite: number;
   output: number;
   pricedCostSum: number;
   globalCostSum: number;
   unpricedChannels: number;
+  hasPricedUsage?: boolean;
   currentStreak: number;
   longestStreak: number;
   peakHour: number;

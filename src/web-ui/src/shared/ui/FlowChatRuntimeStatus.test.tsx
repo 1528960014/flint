@@ -32,6 +32,7 @@ describe('resident runtime status playback', () => {
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
     vi.clearAllMocks();
     exitAnimations = [];
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
     vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
     vi.stubGlobal('IntersectionObserver', undefined);
     Object.defineProperty(Element.prototype, 'animate', { configurable: true, value: animate });
@@ -46,6 +47,7 @@ describe('resident runtime status playback', () => {
     else delete (Element.prototype as Partial<Element>).animate;
     if (originalGetAnimations) Object.defineProperty(Element.prototype, 'getAnimations', originalGetAnimations);
     else delete (Element.prototype as Partial<Element>).getAnimations;
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 

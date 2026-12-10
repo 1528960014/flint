@@ -4,6 +4,7 @@ import { useI18n } from '@/infrastructure/i18n';
 import { getActiveSurfaceScope, onSurfaceActivated } from '@/infrastructure/peer-device/deviceSurface';
 import { createLogger } from '@/shared/utils/logger';
 import { EXTERNAL_SESSION_NAMES, isExternalSessionEcosystem } from '@/shared/types/external-session';
+import { ExternalSourceApiError } from '@/infrastructure/api/service-api/ExternalSourcesAPI';
 import { externalSessionImportAPI, type RemovedExternalSession } from '@/infrastructure/api/service-api/ExternalSessionImportAPI';
 import { openMainSession } from '../services/sessionActivation';
 import { flowChatStore } from '../store/FlowChatStore';
@@ -11,6 +12,11 @@ import type { Session } from '../types/flow-chat';
 import './ExternalHistoryNotice.scss';
 
 const log = createLogger('ExternalHistoryNotice');
+
+function RemovedSessionRecoveryUnavailable() {
+  const { t } = useI18n('scenes/ecosystem-compatibility');
+  return <span>{t('sessions.removed.unsupportedHost')}</span>;
+}
 
 /** Source IO belongs to session opening. Rendering this notice never refreshes it. */
 export function ExternalHistoryNotice({ session, active }: { session?: Session; active: boolean }) {
@@ -20,7 +26,7 @@ export function ExternalHistoryNotice({ session, active }: { session?: Session; 
   const sourceId = followed ? session.sessionId : session?.externalBranchOf?.sessionId;
   const workspaceId = session?.workspaceId ?? session?.config.workspaceId;
   const sourceName = (followed ? session?.importedSource : session?.externalBranchOf?.ecosystemId) ?? '';
-  const [feedback, setFeedback] = useState<{ key: string; message: string; removed?: RemovedExternalSession }>();
+  const [feedback, setFeedback] = useState<{ key: string; message?: string; removed?: RemovedExternalSession; recoveryUnsupported?: boolean }>();
   const [busyKey, setBusyKey] = useState<string>();
   const pending = useRef(false);
   const activation = useRef(0);
@@ -42,6 +48,13 @@ export function ExternalHistoryNotice({ session, active }: { session?: Session; 
   const missing = unavailable;
   const source = isExternalSessionEcosystem(sourceName) ? EXTERNAL_SESSION_NAMES[sourceName] : sourceName;
 
+  function reportUnavailableRecovery(error: unknown): boolean {
+    if (!(error instanceof ExternalSourceApiError)
+      || !['host_capability_unavailable', 'incompatible_version', 'unsupported'].includes(error.code)) return false;
+    setFeedback({ key, recoveryUnsupported: true });
+    return true;
+  }
+
   async function openSource() {
     if (!sourceId || !workspaceId || unsupportedSurface || !active || pending.current) return;
     const scope = getActiveSurfaceScope();
@@ -56,7 +69,9 @@ export function ExternalHistoryNotice({ session, active }: { session?: Session; 
         try {
           await externalSessionImportAPI.restoreRemoved(sourceId, workspaceId, notice.removed.ecosystemId);
         } catch (error) {
-          if (isCurrent()) setFeedback({ key, message: 'externalHistory.restoreFailed', removed: notice.removed });
+          if (isCurrent() && !reportUnavailableRecovery(error)) {
+            setFeedback({ key, message: 'externalHistory.restoreFailed', removed: notice.removed });
+          }
           log.debug('Removed source view could not be restored', { sourceId, error });
           return;
         }
@@ -76,7 +91,7 @@ export function ExternalHistoryNotice({ session, active }: { session?: Session; 
       setFeedback(undefined);
       await openMainSession(sourceId, { workspaceId });
     } catch (error) {
-      if (isCurrent()) setFeedback({ key, message: 'externalHistory.openFailed' });
+      if (isCurrent() && !reportUnavailableRecovery(error)) setFeedback({ key, message: 'externalHistory.openFailed' });
       log.debug('External source view could not be opened', { sourceId, error });
     } finally {
       if (requestActivation === activation.current) pending.current = false;
@@ -91,9 +106,10 @@ export function ExternalHistoryNotice({ session, active }: { session?: Session; 
     {unsupported && <span>{t('externalHistory.unsupported')}</span>}
     {missing && <span>{t(session?.externalHistory?.contentVersion
       ? 'externalHistory.unavailable' : 'externalHistory.unavailableWithoutCache')}</span>}
-    {notice && <span>{t(notice.message)}</span>}
+    {notice?.recoveryUnsupported && <RemovedSessionRecoveryUnavailable />}
+    {notice?.message && <span>{t(notice.message)}</span>}
     {!missing && session?.externalHistory?.incomplete && <span>{t('externalHistory.incomplete')}</span>}
-    {!followed && <Button variant="text" size="xs" disabled={unsupportedSurface || !workspaceId || busyKey === key}
+    {!followed && <Button variant="text" size="xs" disabled={unsupportedSurface || notice?.recoveryUnsupported || !workspaceId || busyKey === key}
       onClick={() => void openSource()}>{t(notice?.removed ? 'externalHistory.restoreSource' : 'externalHistory.openSource')}</Button>}
   </div>;
 }

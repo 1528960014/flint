@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useSceneStore, resetSceneStoreForTest } from '../../stores/sceneStore';
 import { resolveResourceWorkspace, useNavSceneStore } from '../../stores/navSceneStore';
 import { normalizeResourceLayout, useWorkspaceResourceState } from './workspaceResourceState';
@@ -9,6 +9,20 @@ import type { Session } from '@/flow_chat/types/flow-chat';
 import type { WorkspaceInfo } from '@/shared/types';
 import { workspaceManager } from '@/infrastructure/services/business/workspaceManager';
 import { startSessionSceneLifecycle } from '../../services/sessionSceneLifecycle';
+
+vi.mock('@/infrastructure/api/service-api/ApiClient', () => ({
+  api: {
+    invoke: vi.fn(async command => {
+      switch (command) {
+        case 'subscribe_permission_requests': return undefined;
+        case 'list_pending_permission_requests':
+        case 'dispatch_list_jobs': return [];
+        default: throw new Error(`Unexpected host command: ${command}`);
+      }
+    }),
+    listen: vi.fn(() => () => {}),
+  },
+}));
 
 const sessionTarget = { surfaceId: 'local', workspaceKey: 'project', sessionId: 'task' };
 
@@ -90,10 +104,12 @@ describe('workspace resource navigation', () => {
     useNavSceneStore.getState().goForward();
     expect(useNavSceneStore.getState().navSceneId).toBe('file-viewer');
   });
-  it('lets settings own their navigation and clears resources on a device switch', () => {
+  it('keeps the resource sidebar behind Settings and clears it on a device switch', () => {
     useNavSceneStore.getState().openWorkspaceResources('project');
     useSceneStore.getState().openScene('settings');
-    expect(useNavSceneStore.getState().navSceneId).toBe('settings');
+    expect(useSceneStore.getState().activeTabId).toBe('settings');
+    expect(useNavSceneStore.getState().navSceneId).toBe('file-viewer');
+    expect(useNavSceneStore.getState().showSceneNav).toBe(true);
     resetSceneStoreForTest();
     expect(useNavSceneStore.getState().showSceneNav).toBe(false);
     expect(useNavSceneStore.getState().resourceWorkspace).toBeNull();

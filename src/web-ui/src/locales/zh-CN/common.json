@@ -1,4 +1,8 @@
 {
+  "htmlPreview": {
+    "allowScripts": "允许此预览运行脚本",
+    "updateRequired": "请更新桌面运行时以使用受限 HTML 预览。"
+  },
   "app": {
     "version": "版本",
     "loading": "加载中...",
@@ -245,7 +249,8 @@
         "compactFailed": "压缩会话失败"
       },
       "diagnosticTarget": "搜索设备：{{host}}",
-      "retrySource": "重试此来源"
+      "retrySource": "重试此来源",
+      "browserAddress": "请输入要预览的HTTP或HTTPS网址。"
     },
     "displayModes": {
       "pro": "专业模式",

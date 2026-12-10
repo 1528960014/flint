@@ -35,8 +35,9 @@ vi.mock('@/app/scenes/workspace-resources/workspaceResourceState', () => ({
 vi.mock('./sessionPanelLayout', () => ({
   expandSessionAuxPane: vi.fn(),
 }));
-vi.mock('@/infrastructure/runtime', () => ({
-  isTauriRuntime: () => false,
+vi.mock(import('@/infrastructure/runtime'), async original => ({
+  ...await original(),
+  isDesktopRuntime: () => false,
 }));
 vi.mock('@/infrastructure/contexts/WorkspaceContext', () => ({
   useCurrentWorkspace: () => ({

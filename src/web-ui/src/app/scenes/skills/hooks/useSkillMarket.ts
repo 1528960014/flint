@@ -39,6 +39,7 @@ export function useSkillMarket({
   const [marketSkills, setMarketSkills] = useState<SkillMarketItem[]>([]);
   const [marketLoading, setMarketLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [pageFailure, setPageFailure] = useState<{ firstIndex: number; message: string } | null>(null);
   const [sourceErrors, setSourceErrors] = useState<string[]>([]);
   const [marketError, setMarketError] = useState<string | null>(null);
   const [downloadingPackage, setDownloadingPackage] = useState<string | null>(null);
@@ -97,6 +98,7 @@ export function useSkillMarket({
     setLoadingMore(false);
     setMarketError(null);
     if (!background) {
+      setPageFailure(null);
       setSourceErrors([]);
       setCurrentPage(0);
     }
@@ -135,6 +137,7 @@ export function useSkillMarket({
       setMarketLoading(false);
       setLoadingMore(false);
       setMarketError(null);
+      setPageFailure(null);
       setSourceErrors([]);
       setDownloadingPackage(null);
       setCurrentPage(0);
@@ -191,6 +194,7 @@ export function useSkillMarket({
     const capabilityEpoch = currentCapabilityEpoch();
     if (capabilityEpoch === null || loadingMore) return;
 
+    setPageFailure(null);
     const nextPage = Math.max(0, Math.min(page, totalPages - 1));
     const firstIndex = nextPage * pageSize;
     const neededCount = Math.min((nextPage + 1) * pageSize, MAX_TOTAL_SKILLS);
@@ -207,6 +211,12 @@ export function useSkillMarket({
       const result = await fetchSkills(searchQuery || undefined, limit);
       if (requestId !== marketRequestIdRef.current || !capabilityIsCurrent(capabilityEpoch)) return;
       const skillList = result.skills;
+      // Diagnostic-capable hosts can report a failed source in a successful response.
+      // No progress from an incomplete catalog is not a confirmed end of results.
+      if (result.sourceErrors.length && (skillList.length <= firstIndex || skillList.length <= displayMarketSkills.length)) {
+        setPageFailure({ firstIndex, message: result.sourceErrors.join('; ') });
+        return;
+      }
       setSourceErrors(result.sourceErrors);
       setMarketSkills(skillList);
       setHasMore(limit < MAX_TOTAL_SKILLS && skillList.length >= limit);
@@ -217,10 +227,17 @@ export function useSkillMarket({
     } catch (err) {
       if (requestId !== marketRequestIdRef.current || !capabilityIsCurrent(capabilityEpoch)) return;
       log.error('Failed to load more skills', err);
+      setPageFailure({ firstIndex, message: err instanceof Error ? err.message : String(err) });
     } finally {
       if (requestId === marketRequestIdRef.current && capabilityIsCurrent(capabilityEpoch)) setLoadingMore(false);
     }
   }, [capabilityIsCurrent, currentCapabilityEpoch, displayMarketSkills.length, fetchSkills, hasMore, loadedPages, loadingMore, pageSize, searchQuery, totalPages]);
+
+  const currentFailure = catalogCurrent && loadedCatalogRef.current?.query === (searchQuery || undefined)
+    ? pageFailure : null;
+  const retryPage = useCallback(() => {
+    if (currentFailure) return goToPage(Math.floor(currentFailure.firstIndex / pageSize));
+  }, [currentFailure, goToPage, pageSize]);
 
   const goToPrevPage = useCallback(() => goToPage(currentPage - 1), [currentPage, goToPage]);
   const goToNextPage = useCallback(() => goToPage(currentPage + 1), [currentPage, goToPage]);
@@ -269,6 +286,8 @@ export function useSkillMarket({
     marketSkills: paginatedSkills,
     marketLoading: enabled && (marketLoading || (!catalogCurrent && !currentMarketError)),
     loadingMore,
+    pageError: currentFailure?.message ?? null,
+    retryPage,
     marketError: currentMarketError,
     sourceErrors,
     downloadingPackage,

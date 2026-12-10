@@ -19,10 +19,12 @@ import { OverflowText,
   ScrollArea,
   Dialog,
   DialogBody,
+  hasOverlayLayers,
   Portal,
 } from '@openbitfun/ui';
 import { AlertCircle, BarChart3, Blocks, CheckSquare2, FileText, Inbox, Keyboard, MessageSquareText, MessagesSquare, Network, Users } from 'lucide-react';
 import { useShortcut } from '@/infrastructure/hooks/useShortcut';
+import { shortcutManager } from '@/infrastructure/services/ShortcutManager';
 import { useI18n } from '@/infrastructure/i18n';
 import { getActiveSurfaceScope, onSurfaceActivated } from '@/infrastructure/peer-device/deviceSurface';
 import { usePeerDeviceModeOptional } from '@/infrastructure/peer-device/peerDeviceContextState';
@@ -65,11 +67,11 @@ const SEARCH_DEBOUNCE_MS = 90;
 const SEARCH_LIMIT_PER_GROUP = 20;
 const SEARCH_QUERY_MAX_LENGTH = 512;
 
-const EMPTY_SNAPSHOT: GlobalSearchSnapshot = {
+const PENDING_SNAPSHOT: GlobalSearchSnapshot = {
   items: [],
   providerStatus: {},
   diagnostics: [],
-  isSearching: false,
+  isSearching: true,
   truncated: false,
 };
 
@@ -156,6 +158,12 @@ const GLOBAL_SEARCH_SCOPES: readonly GlobalSearchScope[] = [
   'themes',
 ];
 
+function cycleIndex(index: number, length: number, direction: 1 | -1): number {
+  if (!length) return -1;
+  if (index < 0) return direction === 1 ? 0 : length - 1;
+  return (index + direction + length) % length;
+}
+
 function renderHighlightedText(text: string, query: string): React.ReactNode {
   if (!query.trim()) return text;
   const segments = splitSearchHighlightSegments(text, query);
@@ -214,11 +222,25 @@ export const GlobalSearchContent: React.FC<GlobalSearchContentProps> = ({
   const peerDevice = usePeerDeviceModeOptional();
   const hostLabel = peerDevice?.peerMode.active
     ? peerDevice.peerMode.deviceName : tCommon('accountLogin.thisDevice');
-  const [snapshotState, setSnapshotState] = useState({ epoch: surfaceScope.epoch, value: EMPTY_SNAPSHOT });
-  const snapshot = snapshotState.epoch === surfaceScope.epoch ? snapshotState.value : EMPTY_SNAPSHOT;
-  const setSnapshot = useCallback((value: GlobalSearchSnapshot) => {
-    if (surfaceScope.isCurrent()) setSnapshotState({ epoch: surfaceScope.epoch, value });
-  }, [surfaceScope]);
+  const parsedQuery = useMemo(() => parseGlobalSearchQuery(query, scope), [query, scope]);
+  // '#'/force prefixes keep the raw query so '#' can match item numbers; the
+  // selected scope tab still shows. 'items'/'themes' scopes must not be
+  // overridden by an implicit 'all' reset on activation.
+  const effectiveScope = parsedQuery.scopeForcedByPrefix
+    ? parsedQuery.prefix === '#'
+      ? 'items'
+      : parsedQuery.prefix === '@' ? 'all' : parsedQuery.scope
+    : parsedQuery.scope;
+
+  const searchContext = JSON.stringify([
+    surfaceScope.epoch, query, effectiveScope, currentWorkspace?.id,
+    currentLanguage,
+    openedWorkspacesList.map(workspace => [workspace.id, workspace.rootPath, workspace.connectionId]),
+    assistantWorkspacesList.map(workspace => [workspace.id, workspace.rootPath]),
+  ]);
+  const [snapshotState, setSnapshotState] = useState<{ context: string; value: GlobalSearchSnapshot } | null>(null);
+  // Never offer Enter (or a click) the old query's results during debounce.
+  const snapshot = snapshotState?.context === searchContext ? snapshotState.value : PENDING_SNAPSHOT;
   const [retryRevision, setRetryRevision] = useState(0);
   const retryRef = useRef<{ context: string; providerId: string; previous: GlobalSearchSnapshot } | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -266,25 +288,9 @@ export const GlobalSearchContent: React.FC<GlobalSearchContentProps> = ({
     setScope('all');
     setActiveId(null);
     setDrilldownGroup(null);
-    setSnapshot(EMPTY_SNAPSHOT);
-  }, [active, initialQuery, setSnapshot]);
+    setSnapshotState(null);
+  }, [active, initialQuery, surfaceScope]);
 
-  const parsedQuery = useMemo(() => parseGlobalSearchQuery(query, scope), [query, scope]);
-  // '#'/force prefixes keep the raw query so '#' can match item numbers; the
-  // selected scope tab still shows. 'items'/'themes' scopes must not be
-  // overridden by an implicit 'all' reset on activation.
-  const effectiveScope = parsedQuery.scopeForcedByPrefix
-    ? parsedQuery.prefix === '#'
-      ? 'items'
-      : parsedQuery.prefix === '@' ? 'all' : parsedQuery.scope
-    : parsedQuery.scope;
-
-  const searchContext = JSON.stringify([
-    surfaceScope.epoch, query, effectiveScope, currentWorkspace?.id,
-    currentLanguage,
-    openedWorkspacesList.map(workspace => [workspace.id, workspace.rootPath, workspace.connectionId]),
-    assistantWorkspacesList.map(workspace => [workspace.id, workspace.rootPath]),
-  ]);
   const retryProvider = (providerId: string) => {
     if (!surfaceScope.isCurrent() || snapshot.isSearching) return;
     retryRef.current = { context: searchContext, providerId, previous: snapshot };
@@ -326,7 +332,11 @@ export const GlobalSearchContent: React.FC<GlobalSearchContentProps> = ({
           tCapabilities,
         },
         controller.signal,
-        value => { if (!controller.signal.aborted) setSnapshot(value); },
+        value => {
+          if (!controller.signal.aborted && surfaceScope.isCurrent()) {
+            setSnapshotState({ context: searchContext, value });
+          }
+        },
         retry,
       );
     }, delay);
@@ -340,7 +350,6 @@ export const GlobalSearchContent: React.FC<GlobalSearchContentProps> = ({
     active,
     surfaceScope,
     searchContext,
-    setSnapshot,
     retryRevision,
     currentWorkspace,
     openedWorkspacesList,
@@ -381,7 +390,7 @@ export const GlobalSearchContent: React.FC<GlobalSearchContentProps> = ({
     listRef.current
       ?.querySelector<HTMLElement>(`[data-search-result-id="${CSS.escape(activeId)}"]`)
       ?.scrollIntoView({ block: 'nearest' });
-  }, [activeId]);
+  }, [activeId, activeIndex]);
 
   const activateItem = useCallback(async (item: GlobalSearchItem) => {
     onBeforeActivate?.();
@@ -406,69 +415,53 @@ export const GlobalSearchContent: React.FC<GlobalSearchContentProps> = ({
   }, [onBeforeActivate, openAssistant, selectAssistantWorkspace, setActiveWorkspace, tCommon]);
 
   const handleInputKeyDown = useCallback((event: React.KeyboardEvent<HTMLInputElement>) => {
-    if (
-      (event.key === 'Enter' || event.key === 'Escape')
-      && isImeOwnedKeyboardEvent(event, inputCompositionActiveRef.current)
-    ) {
-      event.stopPropagation();
+    if (!active || diagnosticsVisible || event.defaultPrevented) return;
+    if (isImeOwnedKeyboardEvent(event, inputCompositionActiveRef.current)) {
+      event.stopPropagation(); // Let the IME move/commit its candidate, not the result grid.
       return;
     }
-    if (event.key === 'ArrowDown') {
-      event.preventDefault();
-      const nextIndex = Math.min(navigableItems.length - 1, Math.max(0, activeIndex + 1));
-      setActiveId(navigableItems[nextIndex]?.id ?? null);
-      return;
-    }
-    if (event.key === 'ArrowUp') {
-      event.preventDefault();
-      const nextIndex = Math.max(0, activeIndex <= 0 ? 0 : activeIndex - 1);
-      setActiveId(navigableItems[nextIndex]?.id ?? null);
-      return;
-    }
-    if (event.key === 'Home') {
-      event.preventDefault();
-      setActiveId(navigableItems[0]?.id ?? null);
-      return;
-    }
-    if (event.key === 'End') {
-      event.preventDefault();
-      setActiveId(navigableItems.at(-1)?.id ?? null);
-      return;
-    }
-    if (event.key === 'Tab' && !parsedQuery.scopeForcedByPrefix) {
-      event.preventDefault();
-      const currentIndex = GLOBAL_SEARCH_SCOPES.indexOf(effectiveScope);
-      const offset = event.shiftKey ? -1 : 1;
-      const nextIndex = (currentIndex + offset + GLOBAL_SEARCH_SCOPES.length) % GLOBAL_SEARCH_SCOPES.length;
-      setScope(GLOBAL_SEARCH_SCOPES[nextIndex]);
-      setDrilldownGroup(null);
-      setActiveId(null);
-      return;
-    }
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      const item = navigableItems[activeIndex >= 0 ? activeIndex : 0];
-      if (item) void activateItem(item);
-    }
-  }, [activateItem, activeIndex, effectiveScope, navigableItems, parsedQuery.scopeForcedByPrefix]);
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
 
-  const focusSearchInput = useCallback(() => {
-    window.requestAnimationFrame(() => inputRef.current?.focus());
-  }, []);
+    const moveResult = (direction: 1 | -1) => {
+      const nextIndex = cycleIndex(activeIndex, navigableItems.length, direction);
+      setActiveId(navigableItems[nextIndex]?.id ?? null);
+    };
+    if (event.key === 'ArrowDown') {
+      moveResult(1);
+    } else if (event.key === 'ArrowUp') {
+      moveResult(-1);
+    } else if (event.key === 'PageDown' || event.key === 'PageUp') {
+      const groups = resultPresentation.groups;
+      const currentGroup = navigableItems[activeIndex]?.group;
+      const index = groups.findIndex(group => group.id === currentGroup);
+      const nextIndex = cycleIndex(index, groups.length, event.key === 'PageDown' ? 1 : -1);
+      setActiveId(groups[nextIndex]?.items[0]?.id ?? null);
+    } else if (event.key === 'Home' || event.key === 'End') {
+      if (!navigableItems.length) return; // Keep native caret movement when there are no rows.
+      setActiveId(navigableItems[event.key === 'Home' ? 0 : navigableItems.length - 1].id);
+    } else if (event.key === 'Enter') {
+      const item = navigableItems[activeIndex >= 0 ? activeIndex : 0];
+      if (item && !event.repeat) void activateItem(item);
+    } else {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+  }, [activateItem, active, activeIndex, diagnosticsVisible, navigableItems, resultPresentation.groups]);
 
   const openGroupDetails = useCallback((groupId: GlobalSearchDrilldownGroupId) => {
     setDrilldownGroup(groupId);
     setActiveId(null);
     listRef.current?.scrollTo({ top: 0 });
-    focusSearchInput();
-  }, [focusSearchInput]);
+    inputRef.current?.focus();
+  }, []);
 
   const closeGroupDetails = useCallback(() => {
     setDrilldownGroup(null);
     setActiveId(null);
     listRef.current?.scrollTo({ top: 0 });
-    focusSearchInput();
-  }, [focusSearchInput]);
+    inputRef.current?.focus();
+  }, []);
 
   useEffect(() => {
     if (!active || snapshot.diagnostics.length === 0) {
@@ -478,7 +471,7 @@ export const GlobalSearchContent: React.FC<GlobalSearchContentProps> = ({
 
   const handleRootKeyDownCapture = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
     // The diagnostics layer owns Escape before the underlying group or dialog.
-    if (diagnosticsVisible || isImeOwnedKeyboardEvent(event, inputCompositionActiveRef.current)) return;
+    if (event.defaultPrevented || diagnosticsVisible || isImeOwnedKeyboardEvent(event, inputCompositionActiveRef.current)) return;
     if (event.key !== 'Escape' || !drilldownGroup) return;
     event.preventDefault();
     event.stopPropagation();
@@ -515,6 +508,7 @@ export const GlobalSearchContent: React.FC<GlobalSearchContentProps> = ({
                 setDrilldownGroup(null);
               }}
               onKeyDown={handleInputKeyDown}
+              onBlur={() => { inputCompositionActiveRef.current = false; }}
               onCompositionStart={() => {
                 inputCompositionActiveRef.current = true;
               }}
@@ -541,7 +535,8 @@ export const GlobalSearchContent: React.FC<GlobalSearchContentProps> = ({
               aria-haspopup="grid"
               aria-expanded="true"
               aria-controls={resultsId}
-              aria-activedescendant={activeId ? `${instanceId}-option-${activeId}` : undefined}
+              aria-keyshortcuts="ArrowDown ArrowUp PageDown PageUp Home End Enter"
+              aria-activedescendant={activeIndex >= 0 ? `${instanceId}-option-${activeId}` : undefined}
               maxLength={SEARCH_QUERY_MAX_LENGTH}
               autoFocus={autoFocus}
             />
@@ -550,6 +545,7 @@ export const GlobalSearchContent: React.FC<GlobalSearchContentProps> = ({
           <div className="global-search__scope-bar" data-openbitfun-component="global-search" data-openbitfun-part="scopeBar">
             <TabGroup
               className="global-search__scopes"
+              aria-label={tCommon('nav.search.footer.switchScope')}
               size="sm"
               value={effectiveScope}
               items={GLOBAL_SEARCH_SCOPES.map((candidate) => {
@@ -853,24 +849,51 @@ export const GlobalSearchContent: React.FC<GlobalSearchContentProps> = ({
             </div>
           ) : null}
           <span className="global-search__footer-keys" aria-hidden="true">
-            <KeyHint>↑↓</KeyHint> {tCommon('nav.search.footer.navigate')}
-            <KeyHint>↵</KeyHint> {tCommon('nav.search.footer.open')}
-            {!parsedQuery.scopeForcedByPrefix ? (
+            {navigableItems.length > 0 ? (
               <>
-                <KeyHint>Tab</KeyHint> {tCommon('nav.search.footer.switchScope')}
+                <span className="global-search__footer-hint">
+                  <KeyHint>↑↓</KeyHint>
+                  {resultPresentation.groups.length > 1 && <KeyHint>PgUp/PgDn</KeyHint>}
+                  {tCommon('nav.search.footer.navigate')}
+                </span>
+                <span className="global-search__footer-hint">
+                  <KeyHint>↵</KeyHint> {tCommon('nav.search.footer.open')}
+                </span>
               </>
             ) : null}
             {variant === 'modal' || drilldownGroup ? (
-              <>
-                <KeyHint>Esc</KeyHint>{' '}
-                {tCommon(drilldownGroup ? 'nav.search.footer.back' : 'nav.search.footer.close')}
-              </>
+              <span className="global-search__footer-hint">
+                <KeyHint>Esc</KeyHint> {tCommon(drilldownGroup ? 'nav.search.footer.back' : 'nav.search.footer.close')}
+              </span>
             ) : null}
           </span>
         </footer>
       </div>
   );
 };
+
+const INACTIVE_SURFACE = '[inert], [hidden], [aria-hidden="true"]';
+const MODAL_SURFACE = 'dialog[open], [aria-modal="true"], [role="alertdialog"]';
+
+// Include legacy modals such as Settings that aren't registered with the overlay stack.
+function hasOtherSearchSurface(owner: HTMLElement | null, selector = MODAL_SURFACE): boolean {
+  const doc = owner?.ownerDocument ?? document;
+  return Array.from(doc.querySelectorAll(selector))
+    .some(surface => !surface.contains(owner) && !surface.closest(INACTIVE_SURFACE));
+}
+
+/** The Dialog has released its retained, inert exit barrier by this point. */
+function restoreDismissedSearchFocus(): void {
+  const { open, returnFocusTo } = useGlobalSearchStore.getState();
+  if (open || !returnFocusTo) return;
+  useGlobalSearchStore.setState({ returnFocusTo: null });
+  const doc = returnFocusTo.ownerDocument;
+  if ((!doc.activeElement || doc.activeElement === doc.body)
+    && returnFocusTo.isConnected && !returnFocusTo.matches(':disabled')
+    && !returnFocusTo.closest(INACTIVE_SURFACE) && !hasOtherSearchSurface(returnFocusTo)) {
+    returnFocusTo.focus({ preventScroll: true });
+  }
+}
 
 const GlobalSearchRoot: React.FC = () => {
   const { t: tCommon } = useI18n('common');
@@ -879,35 +902,65 @@ const GlobalSearchRoot: React.FC = () => {
   const closeSearch = useGlobalSearchStore((state) => state.closeSearch);
   const toggleSearch = useGlobalSearchStore((state) => state.toggleSearch);
 
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const composingTarget = useRef<EventTarget | null>(null);
+  const canToggle = useCallback((event: KeyboardEvent) => {
+    const composing = composingTarget.current !== null && composingTarget.current === event.target;
+    if (event.defaultPrevented || event.repeat || isImeOwnedKeyboardEvent(event, composing)) return false;
+
+    // Window capture runs before Monaco chords and terminal line editing.
+    if (event.target instanceof Element
+      && event.target.closest('[data-shortcut-scope="editor"], [data-shortcut-scope="terminal"], .monaco-editor, .xterm')) return false;
+
+    const dialog = useGlobalSearchStore.getState().open ? dialogRef.current : null;
+    if (!dialog && hasOverlayLayers()) return false; // Includes retained modal exits.
+    if (dialog?.closest(INACTIVE_SURFACE)) return false;
+    // A portalled child (e.g. diagnostics) may own the keys even when focus
+    // remains in the search input. Exclude the search surface and its own slot.
+    return !hasOtherSearchSurface(dialog, dialog
+      ? `${MODAL_SURFACE}, [data-openbitfun-overlay-state="open"]`
+      : MODAL_SURFACE);
+  }, []);
+
   useShortcut(
     GLOBAL_SEARCH_SHORTCUT.id,
     GLOBAL_SEARCH_SHORTCUT.config,
     toggleSearch,
-    { priority: 20, description: GLOBAL_SEARCH_SHORTCUT.descriptionKey },
+    // Test ownership before ShortcutManager prevents default and selects a winner.
+    { priority: 20, description: GLOBAL_SEARCH_SHORTCUT.descriptionKey, when: canToggle },
   );
 
   useEffect(() => {
+    const startComposition = (event: CompositionEvent) => { composingTarget.current = event.target; };
+    const endComposition = () => { composingTarget.current = null; };
     const handleSecondaryShortcut = (event: KeyboardEvent) => {
-      if (
-        !event.altKey
-        || event.ctrlKey
-        || event.metaKey
-        || event.shiftKey
-        || event.key.toLocaleLowerCase() !== 'f'
-      ) {
-        return;
-      }
+      // A bubble fallback, not a second configurable command. A registered
+      // Alt+F binding or the focused control gets the first chance to claim it.
+      if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
+        || event.key.toLowerCase() !== 'f' || !shortcutManager.isShortcutEnabled() || !canToggle(event)) return;
       event.preventDefault();
+      event.stopPropagation();
       toggleSearch();
     };
+    document.addEventListener('compositionstart', startComposition, true);
+    document.addEventListener('compositionend', endComposition, true);
+    document.addEventListener('focusout', endComposition, true);
     document.addEventListener('keydown', handleSecondaryShortcut);
-    return () => document.removeEventListener('keydown', handleSecondaryShortcut);
-  }, [toggleSearch]);
+    return () => {
+      document.removeEventListener('compositionstart', startComposition, true);
+      document.removeEventListener('compositionend', endComposition, true);
+      document.removeEventListener('focusout', endComposition, true);
+      document.removeEventListener('keydown', handleSecondaryShortcut);
+    };
+  }, [canToggle, toggleSearch]);
 
   return (
     <Dialog
+      ref={dialogRef}
       open={open}
-      onOpenChange={(nextOpen) => { if (!nextOpen) closeSearch(); }}
+      restoreFocus={false}
+      onOpenChange={(nextOpen) => { if (!nextOpen) closeSearch('dismiss'); }}
+      onExitComplete={restoreDismissedSearchFocus}
       size="xl"
       aria-label={tCommon('nav.search.dialogLabel')}
       className="global-search-dialog"
@@ -918,7 +971,6 @@ const GlobalSearchRoot: React.FC = () => {
       <DialogBody className="global-search-modal-content" inset="none">
         <GlobalSearchContent
           active={open}
-          autoFocus
           initialQuery={initialQuery}
           onBeforeActivate={closeSearch}
           variant="modal"

@@ -42,7 +42,7 @@ function firstMeaningfulLine(code: string): string {
   return '';
 }
 
-function readOutput(result: unknown): string {
+function readOutput(result: unknown, resultForAssistant?: string): string {
   if (typeof result === 'string') return formatSessionViewPreviewText(result);
   if (!result || typeof result !== 'object') return '';
 
@@ -50,7 +50,9 @@ function readOutput(result: unknown): string {
   const stdout = asText(record.stdout);
   const stderr = asText(record.stderr);
   const combined = [stdout, stderr].filter((value) => value.length > 0).join('\n');
-  return formatSessionViewPreviewText(asText(record.output) || combined);
+  // Native PTC sends its formatted console/return text alongside the structured receipt.
+  const nativeOutput = typeof record.subtoolCalls === 'number' ? asText(resultForAssistant) : '';
+  return formatSessionViewPreviewText(asText(record.output) || combined || nativeOutput);
 }
 
 function readLanguage(input: unknown, result: unknown): string {
@@ -82,7 +84,8 @@ export const RunCodeToolCard: React.FC<ToolCardProps> = ({
 
   const code = asText(toolCall?.input?.code);
   const description = asText(toolCall?.input?.description).trim();
-  const output = useMemo(() => readOutput(toolResult?.result), [toolResult?.result]);
+  const output = useMemo(() => readOutput(toolResult?.result, toolResult?.resultForAssistant),
+    [toolResult?.result, toolResult?.resultForAssistant]);
   const language = readLanguage(toolCall?.input, toolResult?.result);
   const errorMessage = status === 'error'
     ? toolResult?.error || t('toolCards.runCode.failed')

@@ -41,8 +41,9 @@ vi.mock('@/infrastructure/peer-device/peerDeviceContextState', () => ({
       : { active: false },
   }),
 }));
-vi.mock('@/infrastructure/runtime', () => ({
-  isTauriRuntime: () => runtimeState.desktop,
+vi.mock(import('@/infrastructure/runtime'), async original => ({
+  ...await original(),
+  isDesktopRuntime: () => runtimeState.desktop,
 }));
 vi.mock('@/shared/notification-system', () => ({
   useNotification: () => notificationMocks,

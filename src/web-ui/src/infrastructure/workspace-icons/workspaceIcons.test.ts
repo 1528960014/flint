@@ -6,7 +6,7 @@ import { getWorkspaceIconState, invalidateWorkspaceIcons, loadWorkspaceIcon, sav
 const mocks = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn(() => () => {}), peer: vi.fn(), runtime: vi.fn(() => true) }));
 vi.mock('@/infrastructure/api/service-api/ApiClient', () => ({ api: { invoke: mocks.invoke, listen: mocks.listen } }));
 vi.mock('@/infrastructure/peer-device/PeerConnectionManager', () => ({ peerConnectionManager: { get: mocks.peer, subscribe: () => () => {} } }));
-vi.mock('@/infrastructure/runtime', () => ({ isTauriRuntime: mocks.runtime }));
+vi.mock('@/infrastructure/runtime', () => ({ isDesktopRuntime: mocks.runtime }));
 const snapshot = (color = 'blue') => ({ workspaceId: 'project', icon: { version: 1, revision: 1, mode: 'default', color }, imageUnavailable: false });
 
 describe('host-owned workspace icons', () => {

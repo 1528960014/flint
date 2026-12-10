@@ -4,6 +4,7 @@ import React, {
   Suspense,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -240,9 +241,13 @@ const AssistantConfigPage: React.FC = () => {
   const {
     document: identityDocument,
     saveStatus: identitySaveStatus,
+    loading: identityLoading,
+    hasUnsavedChanges: identityDirty,
     updateField: updateIdentityField,
     reload: reloadIdentityDocument,
   } = useAgentIdentityDocument(workspace ? { id: workspace.id, rootPath: workspace.rootPath } : null);
+
+  const identityUnavailable = identityLoading || (identitySaveStatus === 'error' && !identityDirty);
 
   const displayIdentity = useMemo(() => {
     const api = workspace?.identity;
@@ -257,8 +262,9 @@ const AssistantConfigPage: React.FC = () => {
   const currentHarnessType = workspace?.harnessType?.trim() || 'builtin';
   const currentHarnessModelId = workspace?.harnessModelId?.trim() || '';
 
-  const localProfile = useAssistantProfileStore(
-    (s) => (workspaceId ? s.profiles[workspaceId] : undefined) ?? DEFAULT_ASSISTANT_LOCAL_PROFILE_SETTINGS,
+  const localStatusDescriptionId = useId();
+  const markedActiveLocally = useAssistantProfileStore(
+    (s) => s.profiles[workspaceId]?.enabled ?? DEFAULT_ASSISTANT_LOCAL_PROFILE_SETTINGS.enabled,
   );
   const updateLocalProfile = useAssistantProfileStore((s) => s.updateProfile);
   const removeLocalProfile = useAssistantProfileStore((s) => s.removeProfile);
@@ -851,7 +857,7 @@ const AssistantConfigPage: React.FC = () => {
     }
   }, [currentHarnessModelId, currentHarnessType, t, updateWorkspaceInfo, workspace, workspaceId]);
 
-  const handleEnabledChange = useCallback((checked: boolean) => {
+  const handleLocalStatusChange = useCallback((checked: boolean) => {
     if (!workspaceId) return;
     updateLocalProfile(workspaceId, { enabled: checked });
   }, [updateLocalProfile, workspaceId]);
@@ -1162,6 +1168,7 @@ const AssistantConfigPage: React.FC = () => {
               className="acp-settings-hero__avatar-btn"
               data-testid="assistant-settings-avatar-trigger"
               aria-label={t('identity.avatarChange')}
+              disabled={identityUnavailable}
               onClick={() => setAvatarDialogOpen(true)}
             >
               <AssistantAvatar
@@ -1194,6 +1201,7 @@ const AssistantConfigPage: React.FC = () => {
                     type="button"
                     data-overflow-trigger
                     className="acp-settings-hero__name-btn"
+                    disabled={identityUnavailable}
                     onClick={startEditName}
                     title={t('hero.editNameTitle')}
                   >
@@ -1378,16 +1386,19 @@ const AssistantConfigPage: React.FC = () => {
                     <Power size={15} />
                   </span>
                   <div className="acp-settings-row__copy">
-                    <span className="acp-settings-row__label">{t('settings.rows.enabled.label')}</span>
-                    <span className="acp-settings-row__desc">{t('settings.rows.enabled.description')}</span>
+                    <span className="acp-settings-row__label">{t('settings.rows.localStatus.label')}</span>
+                    <span className="acp-settings-row__desc" id={localStatusDescriptionId}>
+                      {t('settings.rows.localStatus.description')}
+                    </span>
                   </div>
                 </div>
                 <div className="acp-settings-row__control">
                   <Switch
-                    checked={localProfile.enabled}
+                    checked={markedActiveLocally}
                     disabled={!workspaceId}
-                    aria-label={t('settings.rows.enabled.label')}
-                    onCheckedChange={handleEnabledChange}
+                    aria-label={t('settings.rows.localStatus.label')}
+                    aria-describedby={localStatusDescriptionId}
+                    onCheckedChange={handleLocalStatusChange}
                   />
                 </div>
               </div>

@@ -1,4 +1,8 @@
 {
+  "htmlPreview": {
+    "allowScripts": "允許此預覽執行指令碼",
+    "updateRequired": "請更新桌面執行環境以使用受限 HTML 預覽。"
+  },
   "app": {
     "version": "版本",
     "loading": "載入中...",

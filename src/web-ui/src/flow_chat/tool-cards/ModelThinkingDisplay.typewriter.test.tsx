@@ -92,6 +92,7 @@ it('keeps playback and its reveal gate when toggling between one and seven live 
   expect(h.host.querySelector('[data-testid="body"]')).toBe(inlineBody);
   expect(inlineBody.textContent).toBe(afterOpen);
   h.nextFrame();
+  h.nextFrame();
   expect(inlineBody.textContent!.length).toBeGreaterThan(afterOpen.length);
   expect(h.gate()).toBe('true');
 });

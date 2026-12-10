@@ -131,10 +131,7 @@ class TerminalActionManager {
     this.stopKeyboardEvent(event);
 
     if (shortcutAction === 'copy') {
-      void this.handleCopy({
-        terminalId,
-        selectedText: this.getSelectedTextFromTerminal(handler),
-      });
+      void this.handleCopy({ terminalId });
       return;
     }
 
@@ -178,60 +175,13 @@ class TerminalActionManager {
   }
 
   private resolveTerminalIdForEvent(event: KeyboardEvent): string | null {
-    const candidates: Array<Element | null> = [
-      event.target instanceof Element ? event.target : null,
-      typeof document !== 'undefined' && document.activeElement instanceof Element ? document.activeElement : null,
-      this.getSelectionElement(),
-    ];
-
-    for (const candidate of candidates) {
-      const terminalId = this.getTerminalIdFromElement(candidate);
-      if (terminalId) {
-        return terminalId;
-      }
-    }
-
-    let matchedTerminalId: string | null = null;
-    for (const [terminalId, handler] of this.handlers.entries()) {
-      const selectedText = this.getSelectedTextFromTerminal(handler);
-      if (!selectedText) {
-        continue;
-      }
-
-      if (matchedTerminalId) {
-        return null;
-      }
-
-      matchedTerminalId = terminalId;
-    }
-
-    return matchedTerminalId;
-  }
-
-  private getSelectionElement(): Element | null {
-    if (typeof window === 'undefined') {
-      return null;
-    }
-
-    const selection = window.getSelection();
-    const anchorNode = selection?.anchorNode;
-    if (!anchorNode) {
-      return null;
-    }
-
-    return anchorNode instanceof Element ? anchorNode : anchorNode.parentElement;
-  }
-
-  private getTerminalIdFromElement(element: Element | null): string | null {
-    if (!(element instanceof Element)) {
-      return null;
-    }
-
-    return element.closest('[data-terminal-id]')?.getAttribute('data-terminal-id') || null;
-  }
-
-  private getSelectedTextFromTerminal(handler: TerminalActionHandler): string {
-    return handler.getTerminal()?.getSelection() || '';
+    // xterm and DOM selections both survive blur; neither owns the next key.
+    // Consult focus only when the event has no more specific DOM target.
+    const target = event.target;
+    const owner = target instanceof Element && target !== document.body && target !== document.documentElement
+      ? target
+      : document.activeElement;
+    return owner?.closest('[data-terminal-id]')?.getAttribute('data-terminal-id') ?? null;
   }
 
   private handleCopy = async (data: { terminalId: string; selectedText?: string }): Promise<void> => {

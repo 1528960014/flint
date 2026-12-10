@@ -75,6 +75,23 @@ export async function uploadControllerFileToRuntime(
   if (bytes.byteLength > MAX_CONTROLLER_ATTACHMENT_BYTES) {
     throw new Error('File is too large to send');
   }
+  return uploadAttachmentBytes(options, bytes);
+}
+
+/** A pathless clipboard File is immutable and already on the controller. Do
+ * not try to rediscover its path by reading the current system clipboard. */
+export async function uploadClipboardDocument(
+  file: File,
+  target: Omit<UploadControllerFileOptions, 'path' | 'name'>,
+): Promise<string> {
+  if (file.size > MAX_CONTROLLER_ATTACHMENT_BYTES) throw new Error('File is too large to send');
+  return uploadAttachmentBytes({ ...target, name: file.name }, new Uint8Array(await file.arrayBuffer()));
+}
+
+async function uploadAttachmentBytes(
+  options: Omit<UploadControllerFileOptions, 'path'>,
+  bytes: Uint8Array,
+): Promise<string> {
   const hostPath = buildRuntimeAttachmentUri(
     options.workspaceId,
     randomHex(8),

@@ -388,6 +388,11 @@ function compileSkinCss(skin: StoredVisualSkin, partUrls: ReadonlyMap<string, st
   return rules.join('\n');
 }
 
+interface InitializeOptions {
+  afterAppearance?: Promise<void>;
+  deferCatalog?: boolean;
+}
+
 export class VisualSkinRuntime {
   private snapshot: VisualSkinSnapshot = {
     initialized: false,
@@ -404,6 +409,8 @@ export class VisualSkinRuntime {
   private readonly parser = new VisualSkinPackageParser();
   private readonly storage: VisualSkinStorage;
   private initializePromise: Promise<void> | null = null;
+  private catalogScan = 0;
+  private deletionRevision = 0;
   private mutationObserver: MutationObserver | null = null;
   private projectionObserver: MutationObserver | null = null;
   private skinObserversAttached = false;
@@ -436,10 +443,26 @@ export class VisualSkinRuntime {
     this.storage = storage;
   }
 
-  initialize(): Promise<void> {
+  initialize(options: InitializeOptions = {}): Promise<void> {
     if (this.initializePromise) return this.initializePromise;
-    this.initializePromise = this.initializeInternal();
+    this.initializePromise = this.initializeInternal(options);
     return this.initializePromise;
+  }
+
+  /** Refresh package metadata and diagnostics without touching the selected or displayed skin. */
+  async hydrateCatalog(): Promise<void> {
+    const scan = ++this.catalogScan;
+    while (!this.disposed) {
+      const revision = this.deletionRevision;
+      const listing = await this.storage.list();
+      // Imports start a fresh scan after put. Only the latest scan may publish.
+      if (scan !== this.catalogScan || this.disposed) return;
+      // A delete patches the (possibly still empty) catalog rather than scanning.
+      // Read again so the first hydration keeps survivors without reviving the deleted key.
+      if (revision !== this.deletionRevision) continue;
+      this.setSnapshot({ catalog: listing.skins.map(toVisualSkinCatalogEntry), invalidRecords: listing.invalidRecords });
+      return;
+    }
   }
 
   getSnapshot(): VisualSkinSnapshot { return this.snapshot; }
@@ -464,7 +487,7 @@ export class VisualSkinRuntime {
     await this.initialize();
     const parsed = await this.parser.parse(source);
     await this.storage.put(parsed);
-    await this.refreshCatalog();
+    await this.hydrateCatalog();
     await this.activate(parsed.manifest.id);
     return toVisualSkinCatalogEntry(parsed);
   }
@@ -523,6 +546,15 @@ export class VisualSkinRuntime {
     this.applyDisplayedSkin(skin);
   }
 
+  private publishSelection(skin: StoredVisualSkin | null): void {
+    this.setSnapshot({
+      initialized: true, status: 'ready', error: undefined,
+      activeSkinId: skin?.manifest.id ?? null, activeSkin: skin, previewSkinId: null,
+      projection: skin ? createProjectionReport(skin) : null,
+    });
+    this.collectPartImages();
+  }
+
   private async applySelection(id: string | null): Promise<void> {
     const before = this.snapshot;
     const previousSkin = this.appliedSkin;
@@ -537,8 +569,7 @@ export class VisualSkinRuntime {
       await this.storage.setSelection(id);
       committed = true;
       this.restoreDisplay(skin);
-      this.setSnapshot({ initialized: true, activeSkinId: id, activeSkin: skin, previewSkinId: null, projection: skin ? createProjectionReport(skin) : null, status: 'ready', error: undefined });
-      this.collectPartImages();
+      this.publishSelection(skin);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       log.error('Visual skin selection failed', { skinId: id, error: message });
@@ -565,6 +596,7 @@ export class VisualSkinRuntime {
       this.setSnapshot({ error: error instanceof Error ? error.message : String(error) });
       throw error;
     }
+    ++this.deletionRevision;
     const wasActive = this.snapshot.activeSkinId === id;
     const wasPreview = this.snapshot.previewSkinId === id;
     const activeSkin = wasActive ? null : this.snapshot.activeSkin;
@@ -583,19 +615,35 @@ export class VisualSkinRuntime {
     this.collectPartImages();
   }
 
-  private async initializeInternal(): Promise<void> {
+  private async readSavedSkin(deferCatalog: boolean): Promise<StoredVisualSkin | null> {
+    if (!deferCatalog) await this.hydrateCatalog();
+    const id = await this.storage.getSelection();
+    if (!id) return null;
+    if (!deferCatalog && this.snapshot.invalidRecords.some(record => record.key === id)) {
+      throw new Error(`Selected visual skin record is invalid: ${id}`);
+    }
+    const skin = await this.storage.get(id);
+    // Only a confirmed missing record warrants repairing the saved selection.
+    // A validation or read error leaves the record and its selection intact.
+    if (!skin) await this.storage.setSelection(null);
+    return skin;
+  }
+
+  private async initializeInternal({ afterAppearance, deferCatalog = false }: InitializeOptions): Promise<void> {
     try {
-      await this.refreshCatalog();
-      const selection = await this.storage.getSelection();
-      if (selection && this.snapshot.catalog.some(entry => entry.id === selection)) await this.applySelection(selection);
-      else if (selection && this.snapshot.invalidRecords.some(record => record.key === selection)) {
-        this.setSnapshot({ initialized: true, status: 'degraded', error: `Selected visual skin record is invalid: ${selection}` });
-      } else {
-        if (selection) await this.storage.setSelection(null);
-        this.setSnapshot({ initialized: true, status: 'ready', activeSkinId: null, activeSkin: null, previewSkinId: null, projection: null });
-      }
-      this.syncObservers();
+      // Even a failed storage read must not release waiting callers before the host appearance settles.
+      const [saved, appearance] = await Promise.allSettled([this.readSavedSkin(deferCatalog), afterAppearance]);
+      if (this.disposed) return;
+      if (appearance.status === 'rejected') throw appearance.reason;
+      if (saved.status === 'rejected') throw saved.reason;
+      if (saved.value) this.applyDisplayedSkin(saved.value);
+      this.publishSelection(saved.value);
     } catch (error) {
+      if (this.disposed) return;
+      if (this.appliedSkin) {
+        this.clearAppliedSkin();
+        this.collectPartImages();
+      }
       const message = error instanceof Error ? error.message : String(error);
       this.setSnapshot({ initialized: true, status: 'degraded', error: message });
     }
@@ -750,11 +798,6 @@ export class VisualSkinRuntime {
     this.syncObservers();
     this.partImages.retain([]);
     this.listeners.clear();
-  }
-
-  private async refreshCatalog(): Promise<void> {
-    const listing = await this.storage.list();
-    this.setSnapshot({ catalog: listing.skins.map(toVisualSkinCatalogEntry), invalidRecords: listing.invalidRecords });
   }
 
   private replaceStyle(cssText: string): void {

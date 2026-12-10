@@ -33,7 +33,10 @@ describe('WorkspaceBody presentation contract', () => {
   it('keeps navigation and scene tabs on the same toolbar row with the viewport attached below', () => {
     const sharedHeight = 'var(--openbitfun-layout-toolbar-md-height)';
     expect(layoutStylesheet).not.toMatch(/--openbitfun-layout-toolbar-md-height\s*:/);
-    expect(stylesheet).toContain(`$_nav-bar-height: ${sharedHeight};`);
+    // The compact nav uses the slot's intrinsic width, not an offset into another toolbar.
+    const compact = stylesheet.match(/\.openbitfun-workspace-body__collapsed-nav\s*\{([^}]+)\}/)?.[1];
+    expect(compact).toContain('flex: 0 0 auto;');
+    expect(compact).not.toMatch(/position:\s*(absolute|fixed)|z-index:/);
     expect(stylesheet).toMatch(/\.openbitfun-workspace-body__scene-surface\s*\{[^}]*padding:\s*0;/s);
     expect(stylesheet).toMatch(
       /\.openbitfun-workspace-body__scene-surface\s*\{[^}]*gap:\s*0;/s,

@@ -64,11 +64,15 @@ export const SessionStatusMark = memo(function SessionStatusMark({
   ) : null;
 });
 
+const RUNNING: SessionNavStatus = { kind: 'running', pendingCount: 0 };
+
 export const SessionStatusIndicator = memo(function SessionStatusIndicator({
   sessionId,
+  running,
   idleFallback,
 }: {
   sessionId: string;
+  running: boolean;
   /**
    * Rendered in the same trailing cell while the session has nothing to report,
    * so a second row mark can sit on the row's right edge without claiming a
@@ -77,5 +81,9 @@ export const SessionStatusIndicator = memo(function SessionStatusIndicator({
   idleFallback?: ReactNode;
 }) {
   const status = useSessionNavStatus(sessionId);
-  return <SessionStatusMark status={status} idleFallback={idleFallback} />;
+  // A delegated start can precede the local turn. Never obscure an
+  // actionable prompt or claim connectivity to an unreachable driver.
+  const projected = running && status.kind !== 'approval' && status.kind !== 'input' && status.kind !== 'syncing'
+    ? RUNNING : status;
+  return <SessionStatusMark status={projected} idleFallback={idleFallback} />;
 });

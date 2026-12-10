@@ -238,7 +238,8 @@
         "ask": "每次询问",
         "auto_approve": "自动审批",
         "full_access": "完全访问",
-        "readonly": "只读模式"
+        "readonly": "只读模式",
+        "globalRedirect": "审批策略由「设置→权限与安全」统一管理。"
       },
       "workspace": {
         "label": "工作目录",
@@ -252,7 +253,8 @@
       },
       "memoryMaintenance": {
         "label": "记忆维护",
-        "description": "自动从对话中提炼并整理长期记忆"
+        "description": "自动从对话中提炼并整理长期记忆",
+        "globalHint": "所有助理共用记忆维护开关，可在「设置→记忆」中调整。"
       },
       "automations": {
         "label": "自动化任务",
@@ -283,6 +285,10 @@
       "skills": {
         "label": "技能",
         "description": "管理为助理加载的可复用工作流技能"
+      },
+      "localStatus": {
+        "label": "在本机标记此助理为活跃",
+        "description": "此标记仅保存在本机，不会暂停后台任务，也不会阻止对话。"
       }
     },
     "harnesses": {
@@ -312,7 +318,8 @@
       "resetFailed": "重置默认助理失败",
       "engineSaved": "智能体引擎已更新",
       "modelSaved": "默认模型已更新",
-      "saveFailed": "保存设置失败"
+      "saveFailed": "保存设置失败",
+      "configure": "前往设置"
     },
     "superAgent": {
       "l1TierBadge": "L1 常驻助理",
@@ -333,6 +340,10 @@
       "threeTierMemoryNote": "三层隔离记忆：L0 工人交接自动压缩写入本助理私有记忆；L2 大助理通过事件直报（轨道 1）+ 1v1 冷静期蒸馏（轨道 2）单向只读吸收，绝不篡改私有文件。",
       "chiefMemoryRowLabel": "L2 大助理全局记忆与向量模型开关",
       "chiefMemoryRowDesc": "查看三张活表、热插拔大助理引擎或开关 Cloud/Ollama 向量检索"
+    },
+    "status": {
+      "enabled": "全局已开启",
+      "disabled": "全局已关闭"
     }
   },
   "chief": {
@@ -386,7 +397,10 @@
       "runPatrol": "巡检",
       "saved": "Super Agent 配置已保存",
       "patrolDone": "巡检完成，发现 {{count}} 条活跃提醒",
-      "patrolFailed": "巡检执行失败"
+      "patrolFailed": "巡检执行失败",
+      "startChat": "直接对话",
+      "editIdentity": "头像与人设",
+      "searchFailed": "全局记忆检索失败"
     },
     "vector": {
       "toggleLabel": "启用向量模型语义检索",

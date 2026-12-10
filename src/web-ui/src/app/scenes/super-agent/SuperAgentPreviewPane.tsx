@@ -19,6 +19,7 @@ import { AssistantAvatar } from '@/app/components/AssistantAvatar';
 import type { ApprovalItem, SuperAgentOverview } from '@/core/super-agent';
 import {
   artifactToPanelContent,
+  inferArtifactKindFromTarget,
   type SuperAgentArtifact,
   type SuperAgentArtifactKind,
 } from './superAgentArtifacts';
@@ -47,7 +48,7 @@ export interface SuperAgentPreviewPaneProps {
   onApproveSingle: (item: ApprovalItem, decision: 'approve' | 'reject') => void;
 }
 
-type PreviewKindFilter = 'all' | 'web' | 'diff' | 'doc' | 'code' | 'image';
+type PreviewKindFilter = 'all' | 'web' | 'diff' | 'doc' | 'code' | 'report' | 'image';
 
 function kindMatchesFilter(kind: SuperAgentArtifactKind, filter: PreviewKindFilter): boolean {
   if (filter === 'all') return true;
@@ -199,6 +200,7 @@ const SuperAgentPreviewPane: React.FC<SuperAgentPreviewPaneProps> = ({
     if (activeAssistantFilterId) {
       setAssistantFilter(null);
     }
+    if (!kindMatchesFilter(inferArtifactKindFromTarget(trimmed), kindFilter)) setKindFilter('all');
     onPinTarget(trimmed);
     setPinDraft('');
   };
@@ -234,6 +236,7 @@ const SuperAgentPreviewPane: React.FC<SuperAgentPreviewPaneProps> = ({
             ['web', '网页'],
             ['diff', 'Diff'],
             ['code', '代码'],
+            ['report', artifactKindLabel('report')],
             ['image', '图片'],
           ] as const).map(([key, label]) => (
             <button
@@ -241,6 +244,7 @@ const SuperAgentPreviewPane: React.FC<SuperAgentPreviewPaneProps> = ({
               type="button"
               className={`sa2-filter-chip ${kindFilter === key ? 'is-active' : ''}`}
               data-testid={`sa-preview-filter-${key}`}
+              aria-pressed={kindFilter === key}
               onClick={() => setKindFilter(key)}
             >
               {label}

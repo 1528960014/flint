@@ -356,7 +356,8 @@ export function abandonSettingsDraftsForContextSwitch(): void {
 
 if (typeof window !== 'undefined') {
   window.addEventListener('beforeunload', event => {
-    if (!Array.from(resources.values()).some(resource => resource.dirty)) return;
+    // Keep the host's close cancellable until even an in-flight save is settled.
+    if (!Array.from(resources.values()).some(resource => resource.dirty || resource.saving)) return;
     event.preventDefault();
     event.returnValue = '';
   });

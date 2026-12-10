@@ -36,6 +36,7 @@ vi.mock('../store/FlowChatStore', () => ({
 }));
 
 import {
+  extractPersistedTurnsTitleContext,
   extractSessionTitleContext,
   isLowSignalTitleInput,
   maybeRefineSessionTitleOnTurnComplete,
@@ -86,6 +87,14 @@ describe('sessionTitleAutoGenerator', () => {
       expect.objectContaining({ workspaceId: 'ws-1' }),
     );
     expect(mocks.updateSessionTitle).toHaveBeenCalledWith('acp-1', 'Prism 主题首页断层排查', 'generated');
+  });
+
+  it('uses the text of a structured first ACP message before it is persisted', async () => {
+    mocks.sessions.set('structured', { title: 'New Session', workspaceId: 'ws', dialogTurns: [] });
+    mocks.generateSessionTitle.mockResolvedValue('Review the changelog');
+    triggerAcpFirstTurnTitleGeneration('structured', [{ type: 'input_text', text: 'Review the changelog' }]);
+    await Promise.resolve();
+    expect(mocks.generateSessionTitle).toHaveBeenCalledWith('structured', 'Review the changelog', 24, expect.anything());
   });
 
   it('defers low-signal ACP openings and refines title once assistant reply completes', async () => {
@@ -159,6 +168,56 @@ describe('sessionTitleAutoGenerator', () => {
       }),
     );
     expect(mocks.updateSessionTitle).toHaveBeenCalledWith('hist-1', '局域网剪贴板接力板工具', 'generated');
+  });
+
+  // Older hosts can return a content block array/envelope instead of a string.
+  // Give each shape the same assistant reply: the reply alone is not a user's image.
+  const image = { type: 'input_image', image_url: 'data:image/png;base64,AA==' };
+  const reply = 'A reply long enough to trigger contextual title generation on the first turn.';
+  const turn = (userMessage: Record<string, unknown>) => ({
+    userMessage,
+    modelRounds: [{ items: [{ type: 'text', content: reply }], textItems: [{ content: reply }] }],
+  });
+  it.each([
+    ['structured prompt', { content: { role: 'user', content: [
+      image, { type: 'input_text', text: 'Review' }, { type: 'text', text: 'the changelog' },
+    ] } }, 'Review\nthe changelog'],
+    ['original display text', { content: '', metadata: { original_text: 'Describe this', images: [{ image_path: '/a.png' }] } }, 'Describe this'],
+    ['image block retained by daemon', { content: '', contentBlocks: [image] }, '[Image]'],
+    ['persisted image', { content: '', metadata: { images: [{ mime_type: 'image/png', id: 'a' }] } }, '[Image]'],
+    ['assistant alone', { content: '' }, null],
+    ['invalid attachment receipt', { content: '', hasImages: true, metadata: { images: [{}] } }, null],
+    ['non-image attachment', { content: '', metadata: { attachments: [{ mimeType: 'text/plain', id: 'a' }] } }, null],
+    ['mixed unsupported content', { content: [image, { type: 'tool_result', content: 'tool output' }] }, null],
+    ['not a user message', { content: { role: 'assistant', content: [{ type: 'text', text: 'assistant text' }] } }, null],
+  ] as const)('%s has the same live and historical title evidence', (_case, userMessage, expected) => {
+    const turns = [turn(userMessage)];
+    const value = expected === null ? null : { userMessage: expected, assistantReply: reply };
+    expect(extractSessionTitleContext({ dialogTurns: turns as any })).toEqual(value);
+    expect(extractPersistedTurnsTitleContext(turns as any)).toEqual(value);
+  });
+
+  it('sends authored text instead of an image placeholder when text arrives in the second turn', async () => {
+    mocks.sessions.set('mixed', { title: '[Image]', workspaceId: 'ws', dialogTurns: [] });
+    mocks.loadSessionTurns.mockResolvedValue([turn({ content: [image] }), turn({ content: 'Fix scrolling' })]);
+    mocks.generateSessionTitle.mockResolvedValue('Fix scrolling');
+    await regenerateSessionTitleWithAI('mixed');
+    expect(mocks.generateSessionTitle).toHaveBeenCalledWith('mixed', 'Fix scrolling', 24, expect.anything());
+  });
+
+  it('does not request a title for an assistant-only turn or an internal runtime child', async () => {
+    mocks.generateSessionTitle.mockResolvedValue('[Image]');
+    mocks.sessions.set('empty', { title: 'New Session', workspaceId: 'ws', dialogTurns: [turn({ content: '' })] });
+    maybeRefineSessionTitleOnTurnComplete('empty');
+    mocks.loadSessionTurns.mockResolvedValue([turn({ content: '' })]);
+    expect(await regenerateSessionTitleWithAI('empty')).toBeNull();
+
+    mocks.sessions.set('child', { title: 'New Session', sessionKind: 'subagent',
+      dialogTurns: [turn({ content: 'Inspect the failing assertion' })] });
+    triggerAcpFirstTurnTitleGeneration('child', 'Inspect the failing assertion');
+    maybeRefineSessionTitleOnTurnComplete('child');
+    expect(mocks.generateSessionTitle).not.toHaveBeenCalled();
+    expect(mocks.updateSessionTitle).not.toHaveBeenCalled();
   });
 
   it('extracts multi-turn user and assistant snippets cleanly', () => {

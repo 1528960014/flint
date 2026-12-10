@@ -1,3 +1,4 @@
+import { useI18n } from '@/infrastructure/i18n/hooks/useI18n';
 import React, { useMemo } from 'react';
 import { Moon, Sun } from 'lucide-react';
 import { formatFullDate, formatHourRange, formatPct, splitToken } from './homeFormat';
@@ -35,6 +36,8 @@ export const HomeHeatmapPanel: React.FC<HomeHeatmapPanelProps> = ({
   onRetry,
   onTooltipChange,
 }) => {
+  const { t } = useI18n('scenes/personal-overview');
+  const ready = !snapshot.loading && !snapshot.errorStatus;
   const maxDayTokens = useMemo(() => {
     let m = 1;
     for (const d of snapshot.heatDays) {
@@ -60,7 +63,7 @@ export const HomeHeatmapPanel: React.FC<HomeHeatmapPanelProps> = ({
     const rows: HomeTooltipState['rows'] = [
       {
         label: '当日消耗',
-        value: day.total > 0 ? `${splitToken(day.total).text} Tokens` : '休整日',
+        value: day.inRange === false ? t('usage.outsideRange') : !ready ? '—' : day.total > 0 ? `${splitToken(day.total).text} Tokens` : '休整日',
         mono: true,
       },
     ];
@@ -106,11 +109,11 @@ export const HomeHeatmapPanel: React.FC<HomeHeatmapPanelProps> = ({
         <div className="flint-home__heat-hero-left">
           <div className="flint-home__heat-headline">
             <div className="flint-home__heat-giant flint-home__num" data-testid="flint-home-streak">
-              {snapshot.currentStreak}
+              {ready ? snapshot.currentStreak : '—'}
               <span>天连续</span>
             </div>
             <span className="flint-home__heat-total-pill flint-home__num" data-testid="flint-home-total-tokens">
-              <strong>{totalTokensLabel}</strong> Tokens
+              <strong>{ready ? totalTokensLabel : '—'}</strong> Tokens
             </span>
             {snapshot.focusLabel && (
               <button
@@ -139,13 +142,13 @@ export const HomeHeatmapPanel: React.FC<HomeHeatmapPanelProps> = ({
                   重试
                 </button>
               </>
-            ) : (
+            ) : snapshot.loading ? t('usage.loading') : (
               <>
-                过去 52 周高密度产出 · 最长连续 {snapshot.longestStreak} 天 ·{' '}
+                {t('usage.periodStreak', { days: snapshot.longestStreak })} ·{' '}
                 <span className="flint-home__nowrap">
                   {snapshot.hasHourlyData
                     ? `${peakWindow.start}–${peakWindow.end} 灵感最盛`
-                    : '累计已同步本地全量账本'}
+                    : t('usage.emptyHours')}
                 </span>
               </>
             )}
@@ -171,6 +174,7 @@ export const HomeHeatmapPanel: React.FC<HomeHeatmapPanelProps> = ({
             type="button"
             className="flint-home__export-btn"
             data-testid="flint-home-open-poster"
+            disabled={!ready}
             onClick={onOpenPoster}
           >
             ↗ 海报
@@ -205,7 +209,7 @@ export const HomeHeatmapPanel: React.FC<HomeHeatmapPanelProps> = ({
               <span
                 key={day.date}
                 className={`flint-home__heat-cell is-lv-${level}`}
-                style={{ transform: `scale(${CELL_SCALES[level]})` }}
+                style={{ transform: `scale(${CELL_SCALES[level]})`, opacity: day.inRange === false ? 0.25 : undefined }}
                 onMouseEnter={(ev) => showDayTooltip(idx, ev.clientX, ev.clientY)}
                 onMouseMove={(ev) => showDayTooltip(idx, ev.clientX, ev.clientY)}
               />
@@ -237,7 +241,7 @@ export const HomeHeatmapPanel: React.FC<HomeHeatmapPanelProps> = ({
           <span className="flint-home__mono">
             {snapshot.hasHourlyData
               ? `黄金时段 ${peakWindow.start} – ${peakWindow.end}`
-              : '近 30 天暂无小时级记录'}
+              : t('usage.emptyHours')}
           </span>
         </div>
         <div
@@ -246,8 +250,8 @@ export const HomeHeatmapPanel: React.FC<HomeHeatmapPanelProps> = ({
         >
           {snapshot.hourly.map((pt, hIdx) => {
             const pct = snapshot.hasHourlyData
-              ? Math.max(8, Math.round((pt.tokens / maxHourTokens) * 100))
-              : 14;
+              ? (pt.tokens / maxHourTokens) * 100
+              : 0;
             const isPeak = snapshot.hasHourlyData && pt.tokens >= maxHourTokens * 0.78 && pt.tokens > 0;
             return (
               <span

@@ -6,7 +6,8 @@ import type {
   SuperAgentOverview,
 } from '@/core/super-agent';
 import { flowChatStore } from '@/flow_chat/store/FlowChatStore';
-import { matchesAssistantId, type AssistantViewItem } from './superAgentViewModel';
+import type { AnyFlowItem, DialogTurn, FlowToolItem, ModelRound } from '@/flow_chat/types/flow-chat';
+import { matchesAssistantId, stripMarkdownSummary, type AssistantViewItem } from './superAgentViewModel';
 
 export type SuperAgentArtifactKind = 'web' | 'diff' | 'markdown' | 'code' | 'image' | 'pdf' | 'report';
 
@@ -45,7 +46,7 @@ const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i;
 const HTML_EXT_RE = /\.(html?|htm)$/i;
 const MARKDOWN_EXT_RE = /\.(md|mdx|markdown)$/i;
 const PDF_EXT_RE = /\.pdf$/i;
-const URL_RE = /\bhttps?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})(?::\d{2,5})?(?:\/[^\s`'"<>()]*)*\b/g;
+const URL_RE = /\bhttps?:\/\/(?:[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}|localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d{2,5})?(?:\/[^\s`'"<>()]*)?\b/gi;
 
 export function inferArtifactKindFromTarget(target: string): SuperAgentArtifactKind {
   const trimmed = target.trim();
@@ -71,6 +72,86 @@ export function basenameOfPath(target: string): string {
   }
   const parts = cleaned.split(/[\\/]/);
   return parts[parts.length - 1] || cleaned;
+}
+
+// Legacy titles may contain decoder replacements or control bytes. Repair display
+// text only; never change the IDs, paths or URLs used to open the artifact.
+const DAMAGED_TITLE = /[\p{Cc}\p{Cs}\uFFFC-\uFFFF]|\u25a1{2,}/u;
+
+function previewTitle(raw: string | undefined, id: string, ...sources: (string | null | undefined)[]): string {
+  const title = raw?.trim();
+  if (title && !DAMAGED_TITLE.test(title)) return title;
+  // A surviving name is useful, but a dangling extension such as “,ts…” isn't.
+  const fragments = title?.split(DAMAGED_TITLE)
+    .map(part => part.trim().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ''))
+    .filter(part => /[\p{L}\p{N}]{3}|\p{Script=Han}{2}/u.test(part));
+  if (fragments?.length) return fragments.join(' ');
+
+  for (const source of sources) {
+    for (const line of source?.split(/\r?\n/) ?? []) {
+      if (DAMAGED_TITLE.test(line) || /^\s*(?:~~~|```)/.test(line) || !hasDeliveryText(line.trim())) continue;
+      const label = stripMarkdownSummary(line);
+      if (!/[\p{L}\p{N}]/u.test(label)) continue;
+      const chars = Array.from(label);
+      return chars.length > 80 ? chars.slice(0, 79).join('') + '…' : label;
+    }
+  }
+  return id;
+}
+
+function previewBody(raw: string | null | undefined, rawTitle: string): string {
+  const body = raw?.trim() ?? '';
+  if (!body.startsWith('#') && !body.startsWith(rawTitle)) return body;
+  const [line] = body.split('\n', 1);
+  const first = line.trimEnd();
+  if (!DAMAGED_TITLE.test(first)) return body;
+  // Drop a repeated corrupt title (we supply the H1), but keep legible words
+  // from a distinct report heading. Never rewrite examples inside the report.
+  const heading = /^(#{1,6})[ \t]+(.+)$/.exec(first);
+  if (!heading && first !== rawTitle) return body;
+  const label = heading && heading[2] !== rawTitle && previewTitle(heading[2], '');
+  return label ? heading[1] + ' ' + label + body.slice(first.length) : body.slice(line.length).trimStart();
+}
+
+// Match complete notices rather than keywords: an audit can quote the exact
+// provider diagnostic and then go on to explain its findings.
+const NON_DELIVERY_NOTICES = [
+  /^(?:individual quota reached|quota (?:reached|exceeded|exhausted)|insufficient[_ ]quota)[.!]?(?:\s+please upgrade your subscription to increase your limits[.!]?)?(?:\s+resets in [\ddhms :]+[.!]?)?$/i,
+  /^operation outcome is unknown(?::\s*the ACP agent did not confirm the stop)?[.!]?(?:\s+check the previous turn['’]s work before sending it again[.!]?)?$/i,
+  /^NOT_FOUND\s*\(code\s+404\)(?:\s*:\s*requested entity was not found)?[.!]?$/i,
+  /^(?:(?:worker(?: turn)?|mission|delegation|task|request|operation)\s+(?:was\s+)?)?(?:error|failed|cancelled|canceled|aborted|stopped|interrupted)(?: by (?:the )?user|:\s*[^\n.!?]+)?[.!]?$/i,
+  /^(?:(?:worker(?: turn)?|mission|delegation|task) )?(?:queued|starting|running|waiting|completed|done|succeeded)[.!]?$/i,
+  /^(?:任务|请求|操作)?(?:失败|已取消|已中断|配额不足|额度已用尽|配额超限)[。！]?$/u,
+  /^(?:host exited before the receiving turn settled|delegation requires a registered project workspace)[.!]?$/i,
+];
+
+function hasDeliveryText(body: string): boolean {
+  const text = body.replace(/^(?:⚠\uFE0F?|❌)\s*/u, '');
+  return Boolean(text) && !NON_DELIVERY_NOTICES.some(notice => notice.test(text));
+}
+
+function missionReportBody(mission: MissionRecord, delegation?: DelegationRecord): string {
+  const status = delegation?.status ?? mission.status;
+  // Queued attempts haven't delivered; on unsuccessful attempts lastReport is
+  // the stop/failure reason. Explicit artifacts and handoffs are independent.
+  if (status !== 'completed' && status !== 'running' && status !== 'waiting') return '';
+  const result = delegation?.lastReport?.trim();
+  // A dispatch summary isn't a delivery. Allow the legacy summary fallback only
+  // on completion, and never use it in place of an explicit error.
+  const body = previewBody(result || (status === 'completed' ? mission.summary : ''), mission.title);
+  if (body === mission.title.trim() || (status !== 'completed' && body === mission.summary?.trim())) return '';
+  if ((!result || status !== 'completed') && body === delegation?.summary?.trim()) return '';
+  return hasDeliveryText(body) ? body : '';
+}
+
+function isDiscoverableUrl(url: string): boolean {
+  try {
+    // Structured artifacts may carry a bare host; only normalize for the check.
+    const host = new URL(url.includes('://') ? url : 'http://' + url).hostname.replace(/\.$/, '');
+    return !/(?:^|\.)(?:test|example|invalid|example\.(?:com|net|org))$/i.test(host);
+  } catch {
+    return false;
+  }
 }
 
 function isAbsolutePathLike(p: string): boolean {
@@ -129,74 +210,96 @@ export function createPinnedPreviewItem(rawTarget: string): PinnedPreviewItem | 
   };
 }
 
-function extractSessionPathsAndUrls(sessionId: string): { filePaths: string[]; urls: string[] } {
-  const filePaths: string[] = [];
-  const urls: string[] = [];
-  const seenFiles = new Set<string>();
-  const seenUrls = new Set<string>();
-
-  const session = flowChatStore.getState().sessions.get(sessionId);
-  if (!session || !Array.isArray(session.dialogTurns)) {
-    return { filePaths, urls };
-  }
-
-  const recentTurns = session.dialogTurns.slice(-8);
-  for (const turn of recentTurns) {
-    const rounds = Array.isArray(turn.modelRounds) ? turn.modelRounds : [];
-    for (const round of rounds) {
-      const items = Array.isArray(round.items) ? round.items : [];
-      for (const item of items) {
-        if (item.type === 'tool') {
-          const toolName = (item.toolName || '').toLowerCase();
-          const input = item.toolCall?.input;
-          if (
-            input
-            && typeof input === 'object'
-            && (toolName.includes('write') || toolName.includes('edit') || toolName.includes('create') || toolName.includes('patch') || toolName.includes('file'))
-          ) {
-            const candidate =
-              input.file_path ?? input.filePath ?? input.path ?? input.Path ?? input.target_file;
-            if (typeof candidate === 'string' && candidate.trim() && !seenFiles.has(candidate.trim())) {
-              seenFiles.add(candidate.trim());
-              filePaths.push(candidate.trim());
-            }
-          }
-          const resultStr =
-            typeof item.toolResult?.resultForAssistant === 'string'
-              ? item.toolResult.resultForAssistant
-              : typeof item.toolResult?.result === 'string'
-                ? item.toolResult.result
-                : '';
-          if (resultStr) {
-            const matches = resultStr.match(URL_RE) ?? [];
-            for (const u of matches) {
-              const clean = u.replace(/[.,;:!?)]+$/, '');
-              if (!seenUrls.has(clean)) {
-                seenUrls.add(clean);
-                urls.push(clean);
-              }
-            }
-          }
-        } else if (item.type === 'text' && typeof item.content === 'string') {
-          const matches = item.content.match(URL_RE) ?? [];
-          for (const u of matches) {
-            const clean = u.replace(/[.,;:!?)]+$/, '');
-            if (!seenUrls.has(clean)) {
-              seenUrls.add(clean);
-              urls.push(clean);
-            }
-          }
-        }
-      }
-    }
-  }
-
-  return { filePaths: filePaths.slice(-10), urls: urls.slice(-6) };
+interface ArtifactTargets {
+  readonly filePaths: readonly string[];
+  readonly urls: readonly string[];
 }
 
+const NO_TARGETS: ArtifactTargets = { filePaths: [], urls: [] };
+
+// FlowChatStore replaces the changed content branch immutably. Key by those versions,
+// not session/turn IDs or timestamps (history replacement and peers can reuse both).
+// Weak keys don't keep a discarded transcript or any of its old versions alive.
+function byContentVersion<K extends object, V>(read: (source: K) => V): (source: K) => V {
+  const cache = new WeakMap<K, V>();
+  return source => {
+    const cached = cache.get(source);
+    if (cached !== undefined) return cached;
+    const value = read(source);
+    cache.set(source, value);
+    return value;
+  };
+}
+
+function extractUrls(value: unknown): readonly string[] {
+  if (typeof value !== 'string' || !value) return NO_TARGETS.urls;
+  const urls = new Set<string>();
+  for (const [match] of value.matchAll(URL_RE)) {
+    const url = match.replace(/[.,;:!?)]+$/, '');
+    if (isDiscoverableUrl(url)) urls.add(url);
+  }
+  return urls.size ? [...urls] : NO_TARGETS.urls;
+}
+
+// A tool can acquire new status/timing/arguments without replacing its result.
+const toolResultUrls = byContentVersion((result: NonNullable<FlowToolItem['toolResult']>) => {
+  const preferred = result.resultForAssistant;
+  return extractUrls(typeof preferred === 'string' ? preferred : result.result);
+});
+
+const itemTargets = byContentVersion((item: AnyFlowItem): ArtifactTargets => {
+  if (item.type === 'text') {
+    const urls = extractUrls(item.content);
+    return urls.length ? { filePaths: NO_TARGETS.filePaths, urls } : NO_TARGETS;
+  }
+  if (item.type !== 'tool') return NO_TARGETS;
+
+  const input = item.toolCall?.input;
+  let filePath: string | undefined;
+  if (input && typeof input === 'object' && /write|edit|create|patch|file/i.test(item.toolName)) {
+    const candidate = input.file_path ?? input.filePath ?? input.path ?? input.Path ?? input.target_file;
+    if (typeof candidate === 'string') filePath = candidate.trim();
+  }
+  const result = item.toolResult;
+  const urls = result && typeof result === 'object' ? toolResultUrls(result) : NO_TARGETS.urls;
+  return filePath || urls.length ? { filePaths: filePath ? [filePath] : NO_TARGETS.filePaths, urls } : NO_TARGETS;
+});
+
+function mergeTargets(parts: readonly ArtifactTargets[]): ArtifactTargets {
+  const filePaths = new Set<string>();
+  const urls = new Set<string>();
+  for (const part of parts) {
+    for (const path of part.filePaths) filePaths.add(path);
+    for (const url of part.urls) urls.add(url);
+  }
+  return filePaths.size || urls.size ? { filePaths: [...filePaths], urls: [...urls] } : NO_TARGETS;
+}
+
+const roundTargets = byContentVersion((items: AnyFlowItem[]) => mergeTargets(items.map(itemTargets)));
+const turnTargets = byContentVersion((rounds: ModelRound[]) =>
+  mergeTargets(rounds.map(round => Array.isArray(round.items) ? roundTargets(round.items) : NO_TARGETS)),
+);
+
+const sessionTargets = byContentVersion((turns: DialogTurn[]): ArtifactTargets => {
+  // A token sample can replace dialogTurns and the turn wrapper, but not its modelRounds.
+  // Merge in the CURRENT window's order; clipping individual turns loses first-seen deduplication.
+  const { filePaths, urls } = mergeTargets(turns.slice(-8).map(turn =>
+    Array.isArray(turn.modelRounds) ? turnTargets(turn.modelRounds) : NO_TARGETS,
+  ));
+  return { filePaths: filePaths.slice(-10), urls: urls.slice(-6) };
+});
+
+function extractSessionPathsAndUrls(sessionId: string): ArtifactTargets {
+  const turns = flowChatStore.getState().sessions.get(sessionId)?.dialogTurns;
+  return Array.isArray(turns) ? sessionTargets(turns) : NO_TARGETS;
+}
+
+type ArtifactOwner = Pick<AssistantViewItem, 'id' | 'name' | 'displayLabel' | 'workspaceId' | 'workspacePath'>;
+
 export interface CollectArtifactsParams {
-  overview: SuperAgentOverview | null;
-  assistants: AssistantViewItem[];
+  overview: Pick<SuperAgentOverview, 'missions' | 'workers' | 'delegations' | 'pendingApprovals'> | null;
+  assistants: readonly ArtifactOwner[];
+  findAssistant?: (candidateId: string) => ArtifactOwner | undefined;
   pinnedItems: PinnedPreviewItem[];
   projectWorkspaces?: Array<{ id: string; rootPath: string }>;
 }
@@ -212,6 +315,7 @@ export interface CollectArtifactsParams {
 export function collectSuperAgentArtifacts({
   overview,
   assistants,
+  findAssistant = id => assistants.find(a => matchesAssistantId(id, a)),
   pinnedItems,
   projectWorkspaces = [],
 }: CollectArtifactsParams): SuperAgentArtifact[] {
@@ -223,9 +327,6 @@ export function collectSuperAgentArtifacts({
     seenKey.add(dedupKey);
     artifacts.push(item);
   };
-
-  const findAssistant = (candidateId?: string | null) =>
-    assistants.find((a) => matchesAssistantId(candidateId, a));
 
   const resolveProjectWorkspaceId = (path?: string | null): string | undefined => {
     if (!path) return undefined;
@@ -239,10 +340,11 @@ export function collectSuperAgentArtifacts({
   // 1. Pinned custom URLs / files
   for (const pin of pinnedItems) {
     const isUrl = /^https?:\/\//i.test(pin.target);
+    const name = basenameOfPath(pin.target);
     pushUnique(`pin:${pin.target}`, {
       id: pin.id,
       kind: pin.kind,
-      title: pin.title,
+      title: previewTitle(pin.title || name, pin.id, name),
       subtitle: pin.target,
       sourceLabel: '已钉选',
       url: isUrl ? pin.target : undefined,
@@ -258,8 +360,14 @@ export function collectSuperAgentArtifacts({
     const baseRoot = mission.workspacePath || owner?.workspacePath;
     const wsId = resolveProjectWorkspaceId(baseRoot) ?? owner?.workspaceId;
     for (const art of mission.artifacts ?? []) {
-      const targetUrl = art.url?.trim() || undefined;
+      const url = art.url?.trim();
+      const targetUrl = url && isDiscoverableUrl(url) ? url : undefined;
       const targetPath = art.path?.trim() ? joinPath(baseRoot, art.path.trim()) : undefined;
+      if (art.kind === 'web' && url && !targetUrl && !targetPath) continue;
+      const summary = previewBody(art.summary, art.title);
+      if (art.kind === 'report' && !targetUrl && !targetPath && !hasDeliveryText(summary)) continue;
+      const target = targetUrl || targetPath;
+      const title = previewTitle(art.title || (target && basenameOfPath(target)), art.id, summary, mission.title);
       const dedup = targetUrl
         ? `url:${targetUrl}`
         : targetPath
@@ -268,8 +376,8 @@ export function collectSuperAgentArtifacts({
       pushUnique(dedup, {
         id: `mission-artifact:${mission.id}:${art.id}`,
         kind: art.kind,
-        title: art.title || basenameOfPath(targetUrl || targetPath || mission.title),
-        subtitle: art.summary || targetUrl || targetPath || mission.title,
+        title,
+        subtitle: summary || target || title,
         sourceLabel: `${owner?.displayLabel ?? mission.leadAssistantId} · 交付产物`,
         assistantId: owner?.id ?? mission.leadAssistantId,
         assistantName: owner?.displayLabel ?? mission.leadAssistantId,
@@ -278,7 +386,7 @@ export function collectSuperAgentArtifacts({
         workspacePath: baseRoot ?? undefined,
         filePath: targetPath,
         url: targetUrl,
-        markdownBody: art.summary ? `# ${art.title}\n\n${art.summary}` : undefined,
+        markdownBody: summary ? `# ${title}\n\n${summary}` : undefined,
         updatedAt: art.createdAt || mission.updatedAt,
       });
     }
@@ -303,10 +411,13 @@ export function collectSuperAgentArtifacts({
     const wsId = resolveProjectWorkspaceId(repoPath) ?? owner?.workspaceId;
     const isDiff = apr.kind === 'merge_worktree' || Boolean(apr.diffStats || apr.mergeReview);
 
+    const summary = previewBody(apr.summary, apr.title);
+    if (!isDiff && summary && !hasDeliveryText(summary) && !apr.decisionNote?.trim()) continue;
+    const title = previewTitle(apr.title, apr.id, summary, mission?.title);
     const mdLines = [
-      `# ${apr.title}`,
+      `# ${title}`,
       '',
-      apr.summary || '等待确认。',
+      summary || '等待确认。',
       '',
       apr.diffStats ? `- **变更统计**：\`${apr.diffStats}\`` : '',
       apr.branch ? `- **分支**：\`${apr.branch}\`` : '',
@@ -320,8 +431,8 @@ export function collectSuperAgentArtifacts({
     pushUnique(`approval:${apr.id}`, {
       id: `approval:${apr.id}`,
       kind: isDiff ? 'diff' : 'report',
-      title: apr.title,
-      subtitle: apr.diffStats || apr.branch || apr.summary || '待拍板交付',
+      title,
+      subtitle: apr.diffStats || apr.branch || summary || '待拍板交付',
       sourceLabel: `待拍板 · ${owner?.displayLabel ?? apr.leadAssistantId}`,
       assistantId: owner?.id ?? apr.leadAssistantId,
       assistantName: owner?.displayLabel ?? apr.leadAssistantId,
@@ -350,7 +461,7 @@ export function collectSuperAgentArtifacts({
       pushUnique(`file:${fullPath}`, {
         id: `worker-file:${w.id}:${rawFile}`,
         kind,
-        title: basenameOfPath(fullPath),
+        title: previewTitle(basenameOfPath(fullPath), w.id, mission?.title),
         subtitle: fullPath,
         sourceLabel: `${owner?.displayLabel ?? w.leadAssistantId} · ${w.roleName}`,
         assistantId: owner?.id ?? w.leadAssistantId,
@@ -364,15 +475,22 @@ export function collectSuperAgentArtifacts({
       });
     }
 
-    if (w.handoff?.summary) {
+    if (!w.handoff) continue;
+    const summary = previewBody(w.handoff.summary, w.title);
+    const failedHandoff = w.handoff.outcome
+      ? w.handoff.outcome !== 'succeeded'
+      : w.status === 'failed' || w.status === 'interrupted' || w.status === 'stopped';
+    const hasChanges = files.length > 0 || Boolean(w.handoff.diffStats || w.handoff.pitfalls?.length);
+    if (hasDeliveryText(summary) && (!failedHandoff || hasChanges)) {
+      const title = previewTitle(w.title || w.roleName, w.id, summary, mission?.title, w.roleName);
       const mdLines = [
-        `# ${w.title || w.roleName}`,
+        `# ${title}`,
         '',
-        w.handoff.summary,
+        summary,
         '',
         w.handoff.diffStats ? `**变更统计**：\`${w.handoff.diffStats}\`` : '',
         files.length > 0 ? `\n## 改动文件\n${files.map((f) => `- \`${f}\``).join('\n')}` : '',
-        w.handoff.pitfalls.length > 0
+        w.handoff.pitfalls?.length > 0
           ? `\n## 注意事项\n${w.handoff.pitfalls.map((p) => `- ${p}`).join('\n')}`
           : '',
       ].filter(Boolean);
@@ -380,8 +498,8 @@ export function collectSuperAgentArtifacts({
       pushUnique(`worker-report:${w.id}`, {
         id: `worker-report:${w.id}`,
         kind: 'report',
-        title: `${w.title || w.roleName} · 交付报告`,
-        subtitle: w.handoff.summary,
+        title: `${title} · 交付报告`,
+        subtitle: summary,
         sourceLabel: `${owner?.displayLabel ?? w.leadAssistantId} · ${w.roleName}`,
         assistantId: owner?.id ?? w.leadAssistantId,
         assistantName: owner?.displayLabel ?? w.leadAssistantId,
@@ -409,7 +527,7 @@ export function collectSuperAgentArtifacts({
         pushUnique(`url:${url}`, {
           id: `session-url:${mission.id}:${url}`,
           kind: 'web',
-          title: basenameOfPath(url),
+          title: previewTitle(basenameOfPath(url), mission.id, mission.title),
           subtitle: url,
           sourceLabel: `${owner?.displayLabel ?? mission.leadAssistantId} · 实时链接`,
           assistantId: owner?.id ?? mission.leadAssistantId,
@@ -428,7 +546,7 @@ export function collectSuperAgentArtifacts({
         pushUnique(`file:${fullPath}`, {
           id: `session-file:${mission.id}:${rawFile}`,
           kind,
-          title: basenameOfPath(fullPath),
+          title: previewTitle(basenameOfPath(fullPath), mission.id, mission.title),
           subtitle: fullPath,
           sourceLabel: `${owner?.displayLabel ?? mission.leadAssistantId} · 会话产物`,
           assistantId: owner?.id ?? mission.leadAssistantId,
@@ -442,10 +560,11 @@ export function collectSuperAgentArtifacts({
       }
     }
 
-    const reportBody = delegation?.lastReport?.trim() || mission.summary?.trim();
+    const reportBody = missionReportBody(mission, delegation);
     if (reportBody) {
+      const title = previewTitle(mission.title, mission.id, reportBody, delegation?.title, mission.summary);
       const mdLines = [
-        `# ${mission.title}`,
+        `# ${title}`,
         '',
         `**负责助理**：${owner?.displayLabel ?? mission.leadAssistantId}`,
         mission.workspacePath ? `**目标目录**：\`${mission.workspacePath}\`` : '',
@@ -458,7 +577,7 @@ export function collectSuperAgentArtifacts({
       pushUnique(`mission-report:${mission.id}`, {
         id: `mission-report:${mission.id}`,
         kind: 'report',
-        title: mission.title,
+        title,
         subtitle: reportBody,
         sourceLabel: `${owner?.displayLabel ?? mission.leadAssistantId} · 任务简报`,
         assistantId: owner?.id ?? mission.leadAssistantId,

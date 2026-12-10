@@ -14,7 +14,9 @@
     "notRepository": "当前目录不是 Git 仓库",
     "initButton": "初始化仓库",
     "hint": "点击按钮后将通过 AI 助手帮你完成初始化",
-    "chatPrompt": "请帮我在当前工作区初始化 Git 仓库。"
+    "chatPrompt": "请帮我在当前工作区初始化 Git 仓库。",
+    "chatUnavailable": "无法打开此仓库所属工作区的会话。",
+    "draftPreserved": "打开会话时输入框内容已变更，已保留你的草稿。"
   },
   "loading": {
     "text": "加载Git信息...",
@@ -408,7 +410,9 @@
     "branchNotFound": "Branch {{branch}} not found",
     "branchAlreadyExists": "Branch {{branch}} already exists",
     "branchNotMerged": "Branch {{branch}} is not fully merged. Use force delete if needed.",
-    "cannotDeleteCurrentBranch": "Cannot delete the currently checked out branch {{branch}}"
+    "cannotDeleteCurrentBranch": "Cannot delete the currently checked out branch {{branch}}",
+    "checkoutChanged": "当前检出的分支或最新提交已变更，未执行重置。",
+    "historyRefMismatch": "返回的历史与所选分支顶端不符。请刷新分支；若仍不匹配，请更新所连接的主机。"
   },
   "notifications": {
     "stageSuccess": "已暂存 {{count}} 个文件",
@@ -442,7 +446,8 @@
     "deleteFile": "警告：确定要删除文件 \"{{file}}\" 吗？\n\n此操作不可恢复！",
     "discardAllChanges": "警告：此操作将会：\n\n1. 回退所有暂存区的更改\n2. 回退所有工作区的更改\n3. 删除所有未跟踪的文件\n\n此操作不可恢复！确定要继续吗？",
     "resetToCommit": "确定要重置到提交 {{hash}} 吗？\n\n这将移动当前分支指针到此提交。",
-    "deleteBranch": "确定要删除分支 \"{{branch}}\" 吗？"
+    "deleteBranch": "确定要删除分支 \"{{branch}}\" 吗？",
+    "resetOnBranch": "要将当前检出的分支{{branch}}重置到{{hash}}吗？这会移动分支指针并重置暂存区。"
   },
   "trust": {
     "title": "信任此仓库？",

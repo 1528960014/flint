@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Button, Disclosure, Input, Select, Switch } from '@openbitfun/ui';
 import { useTranslation } from 'react-i18next';
-import { useSuperAgentStore, type VectorProviderKind } from '@/core/super-agent';
+import { useSuperAgentStore, type VectorModelConfig, type VectorProviderKind } from '@/core/super-agent';
 import {
   ConfigPageRow,
   ConfigPageSection,
@@ -24,32 +24,42 @@ function defaultEndpoint(kind: VectorProviderKind): string {
   }
 }
 
+type VectorForm = Pick<VectorModelConfig, 'enabled' | 'providerKind' | 'endpoint' | 'model'> & {
+  dimensions: string;
+  apiKey: string;
+};
+
 function UnifiedChiefVectorSection() {
   const { t } = useTranslation('settings');
   const notification = useNotification();
-  const overview = useSuperAgentStore((s) => s.overview);
+  const vector = useSuperAgentStore((s) => s.overview?.vectorConfig);
   const ensureSubscribed = useSuperAgentStore((s) => s.ensureSubscribed);
   const updateVectorConfig = useSuperAgentStore((s) => s.updateVectorConfig);
 
   useEffect(() => ensureSubscribed(), [ensureSubscribed]);
 
-  const vector = overview?.vectorConfig;
-  const [enabled, setEnabled] = useState(vector?.enabled ?? false);
-  const [providerKind, setProviderKind] = useState<VectorProviderKind>(vector?.providerKind ?? 'cloud_open_ai');
-  const [endpoint, setEndpoint] = useState(vector?.endpoint ?? '');
-  const [model, setModel] = useState(vector?.model ?? '');
-  const [dimensions, setDimensions] = useState(vector?.dimensions ? String(vector.dimensions) : '');
-  const [apiKey, setApiKey] = useState('');
+  const saved: VectorForm = {
+    enabled: vector?.enabled ?? false,
+    providerKind: vector?.providerKind ?? 'cloud_open_ai',
+    endpoint: vector?.endpoint ?? '',
+    model: vector?.model ?? '',
+    dimensions: vector?.dimensions != null ? String(vector.dimensions) : '',
+    apiKey: '',
+  };
+  const [draft, setDraft] = useState<{ base: VectorForm; values: VectorForm } | null>(null);
   const [saving, setSaving] = useState(false);
+  const { enabled, providerKind, endpoint, model, dimensions, apiKey } = draft?.values ?? saved;
+  const locked = saving || !vector;
 
-  useEffect(() => {
-    if (!vector) return;
-    setEnabled(vector.enabled);
-    setProviderKind(vector.providerKind);
-    setEndpoint(vector.endpoint);
-    setModel(vector.model);
-    setDimensions(vector.dimensions ? String(vector.dimensions) : '');
-  }, [vector]);
+  function edit(patch: Partial<VectorForm>) {
+    // Pin the whole form on first edit, not each field to a different overview revision.
+    setDraft(current => {
+      const base = current?.base ?? saved;
+      const values = { ...(current?.values ?? base), ...patch };
+      const changed = (Object.keys(base) as (keyof VectorForm)[]).some(key => base[key] !== values[key]);
+      return changed ? { base, values } : null;
+    });
+  }
 
   const handleSave = useCallback(async () => {
     setSaving(true);
@@ -62,7 +72,7 @@ function UnifiedChiefVectorSection() {
         dimensions: dimensions.trim() ? Number.parseInt(dimensions, 10) || null : null,
         apiKey: apiKey.trim() || null,
       });
-      setApiKey('');
+      setDraft(null);
       notification.success(t('memoryExtra.chiefVectorSaved', { defaultValue: '已保存 Chief 混合语义检索配置' }));
     } catch {
       notification.error(t('memoryExtra.chiefVectorSaveFailed', { defaultValue: '保存混合语义检索配置失败' }));
@@ -78,13 +88,13 @@ function UnifiedChiefVectorSection() {
         description={t('memoryExtra.chiefVectorDesc', { defaultValue: '统一管理 Chief 语义向量检索服务与索引维度' })}
       >
         <ConfigPageRow label={t('memoryExtra.chiefVectorEnable', { defaultValue: '启用 Chief 向量混合检索' })} align="center">
-          <Switch checked={enabled} disabled={saving} onChange={(e) => setEnabled(e.target.checked)} />
+          <Switch checked={enabled} disabled={locked} onChange={(e) => edit({ enabled: e.target.checked })} />
         </ConfigPageRow>
         <ConfigPageRow label={t('memoryExtra.chiefVectorProvider', { defaultValue: 'Embedding 来源' })} align="center">
           <Select
             size="sm"
             value={providerKind}
-            disabled={saving}
+            disabled={locked}
             options={[
               { value: 'local_ollama', label: t('memoryExtra.providerLocalOllama', { defaultValue: '本地 Ollama' }) },
               { value: 'local_open_ai_compat', label: t('memoryExtra.providerLocalOpenAI', { defaultValue: '本地 OpenAI 兼容服务' }) },
@@ -92,8 +102,7 @@ function UnifiedChiefVectorSection() {
             ]}
             onValueChange={(raw) => {
               const next = String(Array.isArray(raw) ? raw[0] : raw) as VectorProviderKind;
-              setProviderKind(next);
-              if (!endpoint.trim()) setEndpoint(defaultEndpoint(next));
+              edit({ providerKind: next, ...(!endpoint.trim() ? { endpoint: defaultEndpoint(next) } : {}) });
             }}
           />
         </ConfigPageRow>
@@ -101,27 +110,27 @@ function UnifiedChiefVectorSection() {
           <Input
             size="sm"
             value={endpoint}
-            disabled={saving}
+            disabled={locked}
             placeholder={defaultEndpoint(providerKind)}
-            onChange={(e) => setEndpoint(e.target.value)}
+            onChange={(e) => edit({ endpoint: e.target.value })}
           />
         </ConfigPageRow>
         <ConfigPageRow label={t('memoryExtra.chiefVectorModel', { defaultValue: 'Embedding 模型名称' })} align="center">
           <Input
             size="sm"
             value={model}
-            disabled={saving}
+            disabled={locked}
             placeholder="bge-m3 / text-embedding-3-small"
-            onChange={(e) => setModel(e.target.value)}
+            onChange={(e) => edit({ model: e.target.value })}
           />
         </ConfigPageRow>
         <ConfigPageRow label={t('memoryExtra.chiefVectorDimensions', { defaultValue: '向量维度（可选）' })} align="center">
           <Input
             size="sm"
             value={dimensions}
-            disabled={saving}
+            disabled={locked}
             placeholder="1024"
-            onChange={(e) => setDimensions(e.target.value)}
+            onChange={(e) => edit({ dimensions: e.target.value })}
           />
         </ConfigPageRow>
         {providerKind === 'cloud_open_ai' && (
@@ -130,14 +139,19 @@ function UnifiedChiefVectorSection() {
               size="sm"
               type="password"
               value={apiKey}
-              disabled={saving}
+              disabled={locked}
               placeholder="sk-..."
-              onChange={(e) => setApiKey(e.target.value)}
+              onChange={(e) => edit({ apiKey: e.target.value })}
             />
           </ConfigPageRow>
         )}
         <ConfigPageRow label={t('memoryExtra.chiefVectorSaveLabel', { defaultValue: '保存向量检索配置' })} align="center">
-          <Button size="sm" variant="primary" loading={saving} onClick={() => void handleSave()}>
+          {draft && (
+            <Button size="sm" variant="outline" disabled={locked} onClick={() => setDraft(null)}>
+              {t('changeActions.discard')}
+            </Button>
+          )}
+          <Button size="sm" variant="primary" disabled={locked || !draft} loading={saving} onClick={() => void handleSave()}>
             {t('memoryExtra.chiefVectorSaveBtn', { defaultValue: '保存配置' })}
           </Button>
         </ConfigPageRow>

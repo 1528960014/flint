@@ -1,6 +1,7 @@
 import type { Session } from '@/flow_chat/types/flow-chat';
 import { resolveSessionRelationship } from '@/flow_chat/utils/sessionMetadata';
 import { sessionOwningWorkspaceId } from '@/flow_chat/utils/sessionOrdering';
+import { isBlankLiveSession, isInternalNavigationSession } from '../../sessionCatalogVisibility';
 
 /** Fast parent-id resolver: avoid full relationship normalization for ordinary normal sessions. */
 function resolveParentSessionId(session: Session): string | undefined {
@@ -14,6 +15,7 @@ function resolveParentSessionId(session: Session): string | undefined {
 export function getWorkspaceSessionHierarchy(
   sessions: Iterable<Session>,
   workspaceIds: readonly string[],
+  keepLocalDraft?: (session: Session) => boolean,
 ): { topLevelSessions: Session[]; childrenByParent: Map<string, Session[]> } {
   const hasWorkspaceScope = workspaceIds.length > 0;
   const workspaceIdSet = hasWorkspaceScope ? new Set(workspaceIds) : null;
@@ -21,7 +23,7 @@ export function getWorkspaceSessionHierarchy(
   const knownIds = new Set<string>();
 
   for (const session of sessions) {
-    if (session.isTransient || session.sessionKind === 'subagent') continue;
+    if (isInternalNavigationSession(session) || (isBlankLiveSession(session) && !keepLocalDraft?.(session))) continue;
     const ownerId = sessionOwningWorkspaceId(session);
     const inScope = hasWorkspaceScope
       ? (ownerId ? workspaceIdSet!.has(ownerId) : false)

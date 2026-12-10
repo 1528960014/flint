@@ -26,10 +26,15 @@
 
   &--collapsed {
     justify-content: flex-start;
-    padding-inline: 7px;
-    // The collapsed toolbar floats above the scene surface. Keep the sidebar
-    // recipe for the expanded navigation only so this does not paint a tile.
+    // The scene clips its top-left corner. Larger skin radii need real layout
+    // space, not a translated hit target over the first tab.
+    --_nav-corner-inset: max(0px, calc(var(--openbitfun-layout-split-view-content-panel-radius) - var(--openbitfun-layout-toolbar-md-height) / 2));
+    padding-inline: var(--_nav-corner-inset) 0;
     background: transparent;
+
+    .openbitfun-nav-bar__panel-toggle {
+      color: var(--openbitfun-color-content-primary);
+    }
   }
 
   &--has-brand:not(&--macos) {
@@ -90,8 +95,14 @@
   }
 
   &--macos#{&}--collapsed {
-    padding-left: 7px;
-    padding-right: 2px;
+    // Native traffic lights occupy the left edge until AppKit enters fullscreen.
+    // Padding moves the following tabs with the button, including in reduced motion.
+    padding-left: max(72px, var(--_nav-corner-inset));
+    padding-right: 0;
+
+    .openbitfun-app-layout--fullscreen-chrome & {
+      padding-left: var(--_nav-corner-inset);
+    }
   }
 
   &__brand {
@@ -208,8 +219,11 @@
 // Electron frameless windows (`titleBarStyle: 'hidden' | 'hiddenInset'`) drag
 // natively via `-webkit-app-region: drag`. Interactive controls opt out.
 html[data-openbitfun-desktop-host='electron'] .openbitfun-nav-bar {
-  -webkit-app-region: drag;
+  &:not(.openbitfun-nav-bar--collapsed) {
+    -webkit-app-region: drag;
+  }
 
+  &--collapsed,
   button,
   input,
   textarea,

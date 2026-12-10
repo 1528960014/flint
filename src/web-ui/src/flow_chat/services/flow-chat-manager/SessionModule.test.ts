@@ -110,8 +110,8 @@ vi.mock('@/infrastructure/i18n', () => ({
 vi.mock('@/infrastructure/services/business/workspaceManager', () => ({
   workspaceManager: {
     getState: () => ({
-      currentWorkspace: { id: 'workspace-1', rootPath: '/home/wsp/projects/Test', workspaceKind: 'normal' },
-      openedWorkspaces: new Map([['workspace-1', { id: 'workspace-1', rootPath: '/home/wsp/projects/Test', workspaceKind: 'normal' }]]),
+      currentWorkspace: { id: 'workspace-1', rootPath: '/home/devuser/projects/Test', workspaceKind: 'normal' },
+      openedWorkspaces: new Map([['workspace-1', { id: 'workspace-1', rootPath: '/home/devuser/projects/Test', workspaceKind: 'normal' }]]),
       recentWorkspaces: [],
     }),
   },
@@ -407,7 +407,7 @@ describe('createChatSession', () => {
   it('rejects an unknown explicit ID without selecting the active folder', async () => {
     const { context } = createContext(createSession());
     await expect(createChatSession(context, {
-      workspaceId: 'missing-workspace', workspacePath: '/home/wsp/projects/Test',
+      workspaceId: 'missing-workspace', workspacePath: '/home/devuser/projects/Test',
     }, 'Standard')).rejects.toThrow('Workspace ID is unavailable');
     expect(agentApiMocks.createSession).not.toHaveBeenCalled();
   });
@@ -461,11 +461,11 @@ describe('createChatSession', () => {
     });
 
     const { context } = createContext(createSession({
-      workspacePath: '/home/wsp/projects/Test',
+      workspacePath: '/home/devuser/projects/Test',
     }));
 
-    const firstCreate = createChatSession(context, { workspacePath: '/home/wsp/projects/Test' }, 'Standard');
-    const secondCreate = createChatSession(context, { workspacePath: '/home/wsp/projects/Test' }, 'Standard');
+    const firstCreate = createChatSession(context, { workspacePath: '/home/devuser/projects/Test' }, 'Standard');
+    const secondCreate = createChatSession(context, { workspacePath: '/home/devuser/projects/Test' }, 'Standard');
 
     await Promise.resolve();
     expect(agentApiMocks.createSession).not.toHaveBeenCalled();
@@ -591,14 +591,14 @@ describe('createChatSession', () => {
       };
     });
     const { context, flowChatStore } = createContext(createSession({
-      workspacePath: '/home/wsp/projects/Test',
+      workspacePath: '/home/devuser/projects/Test',
     }));
     agentApiMocks.createSession.mockResolvedValueOnce({
       sessionId: 'created-1',
       modelId: 'model-b',
     });
 
-    await createChatSession(context, { workspacePath: '/home/wsp/projects/Test' }, 'Standard');
+    await createChatSession(context, { workspacePath: '/home/devuser/projects/Test' }, 'Standard');
 
     expect(agentApiMocks.createSession).toHaveBeenCalledWith(expect.objectContaining({
       config: expect.objectContaining({
@@ -612,7 +612,7 @@ describe('createChatSession', () => {
       expect.any(String),
       64000,
       'Standard',
-      '/home/wsp/projects/Test',
+      '/home/devuser/projects/Test',
       undefined,
       undefined,
       expect.any(Object),
@@ -629,7 +629,7 @@ describe('createChatSession', () => {
       'ai.default_models': { primary: 'model-b' },
     });
     const { context, flowChatStore } = createContext(createSession({
-      workspacePath: '/home/wsp/projects/Test',
+      workspacePath: '/home/devuser/projects/Test',
     }));
     agentApiMocks.createSession.mockResolvedValueOnce({
       sessionId: 'created-1',
@@ -637,7 +637,7 @@ describe('createChatSession', () => {
     });
 
     await createChatSession(context, {
-      workspacePath: '/home/wsp/projects/Test',
+      workspacePath: '/home/devuser/projects/Test',
       modelName: 'model-a',
     }, 'Standard');
 
@@ -653,7 +653,7 @@ describe('createChatSession', () => {
       expect.any(String),
       32000,
       'Standard',
-      '/home/wsp/projects/Test',
+      '/home/devuser/projects/Test',
       undefined,
       undefined,
       expect.any(Object),
@@ -699,7 +699,7 @@ describe('createChatSession', () => {
       expect.any(String),
       128128,
       'Standard',
-      '/home/wsp/projects/Test',
+      '/home/devuser/projects/Test',
       undefined,
       undefined,
       expect.any(Object),
@@ -1899,7 +1899,7 @@ describe('SessionModule historical session coordination', () => {
       workspaceId: 'worktree-not-in-catalog',
       workspacePath: '/worktrees/task',
       projectWorkspaceId: 'workspace-1',
-      projectWorkspacePath: '/home/wsp/projects/Test',
+      projectWorkspacePath: '/home/devuser/projects/Test',
       config: {
         workspaceId: 'worktree-not-in-catalog',
         executionTarget: { kind: 'managedWorktree', worktreeId: 'worktree-1', rootPath: '/worktrees/task' },
@@ -1933,7 +1933,7 @@ describe('SessionModule historical session coordination', () => {
       workspaceId: 'worktree-not-in-catalog',
       workspacePath: '/worktrees/task',
       projectWorkspaceId: 'workspace-1',
-      projectWorkspacePath: '/home/wsp/projects/Test',
+      projectWorkspacePath: '/home/devuser/projects/Test',
       config: {
         executionTarget: { kind: 'managedWorktree', worktreeId: 'worktree-1', rootPath: '/worktrees/task' },
       },
@@ -1946,7 +1946,7 @@ describe('SessionModule historical session coordination', () => {
     expect(agentApiMocks.createSession).toHaveBeenCalledWith(expect.objectContaining({
       sessionId: 'history-1',
       workspaceId: 'workspace-1',
-      projectWorkspacePath: '/home/wsp/projects/Test',
+      projectWorkspacePath: '/home/devuser/projects/Test',
       executionTarget: { kind: 'existingWorktree', worktreeId: 'worktree-1' },
     }));
   });
@@ -1980,7 +1980,7 @@ describe('SessionModule historical session coordination', () => {
       isHistorical: false,
       historyState: 'ready',
       projectWorkspaceId: 'another-project',
-      config: { executionTarget: { kind: 'local', rootPath: '/home/wsp/projects/Test' } },
+      config: { executionTarget: { kind: 'local', rootPath: '/home/devuser/projects/Test' } },
       dialogTurns: [{ id: 'turn-1', status: 'completed' } as any],
     }));
     agentApiMocks.ensureCoordinatorSession.mockResolvedValueOnce(undefined);

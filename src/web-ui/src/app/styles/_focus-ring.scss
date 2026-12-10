@@ -1,0 +1,14 @@
+// Draw on the paint owner (not on both a compound control and its trigger).
+// Use the inset variant where scroll/overflow clips an outside outline.
+@mixin ring($inset: false) {
+  outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
+  @if $inset {
+    outline-offset: calc(-1 * var(--openbitfun-focus-width));
+  } @else {
+    outline-offset: var(--openbitfun-focus-offset);
+  }
+
+  @media (forced-colors: active) {
+    outline-color: Highlight;
+  }
+}

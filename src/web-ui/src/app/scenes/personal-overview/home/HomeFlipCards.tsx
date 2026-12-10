@@ -1,3 +1,4 @@
+import { useI18n } from '@/infrastructure/i18n/hooks/useI18n';
 import React, { useEffect, useRef, useState } from 'react';
 import { channelColorVar, formatPct, formatUsd, splitToken } from './homeFormat';
 import type { HomeTelemetrySnapshot } from './homeTelemetryTypes';
@@ -43,10 +44,12 @@ function useAnimatedValue(target: number, durationMs = 280): number {
 }
 
 export const HomeFlipCards: React.FC<HomeFlipCardsProps> = ({ snapshot }) => {
+  const { t } = useI18n('scenes/personal-overview');
+  const ready = !snapshot.loading && !snapshot.errorStatus;
   const [flipCache, setFlipCache] = useState(false);
   const [flipCost, setFlipCost] = useState(false);
 
-  const animatedCachePct = Math.round(useAnimatedValue(snapshot.cacheHitPct, 300));
+  const animatedCachePct = Math.round(useAnimatedValue(snapshot.cacheHitPct ?? 0, 300));
   const animatedCostUsd = useAnimatedValue(snapshot.pricedCostSum, 320);
 
   const mainPct = Math.round(
@@ -55,16 +58,18 @@ export const HomeFlipCards: React.FC<HomeFlipCardsProps> = ({ snapshot }) => {
   const subPct = Math.max(0, 100 - mainPct);
 
   let costFoot: string;
-  if (snapshot.focusChannel && !snapshot.focusChannel.priced) {
-    costFoot = `${snapshot.focusChannel.name} · 零外部 API 账单`;
+  if (!ready) {
+    costFoot = t(snapshot.loading ? 'usage.loading' : 'usage.failed');
+  } else if (snapshot.focusChannel && !snapshot.focusChannel.priced) {
+    costFoot = `${snapshot.focusChannel.name} · ${t('usage.unpriced')}`;
   } else if (snapshot.focusChannel && snapshot.focusChannel.priced) {
-    costFoot = `占总账单 ${formatPct(snapshot.pricedCostSum, snapshot.globalCostSum)} · ${snapshot.focusChannel.name}`;
+    costFoot = `占总估算 ${formatPct(snapshot.pricedCostSum, snapshot.globalCostSum)} · ${snapshot.focusChannel.name}`;
   } else if (snapshot.unpricedChannels > 0) {
-    costFoot = `不含 ${snapshot.unpricedChannels} 条自建未定价渠道`;
-  } else if (snapshot.channels.length === 0) {
+    costFoot = t('usage.excludesUnpriced', { channels: snapshot.unpricedChannels });
+  } else if (snapshot.costLedger.length === 0) {
     costFoot = '暂未产生渠道账单记录';
   } else {
-    costFoot = '按主流模型参考价实时估算';
+    costFoot = t('usage.referenceCost');
   }
 
   const fourRows = [
@@ -74,7 +79,7 @@ export const HomeFlipCards: React.FC<HomeFlipCardsProps> = ({ snapshot }) => {
     { label: '模型输出', val: snapshot.output, color: 'var(--flint-home-c4)' },
   ];
 
-  const maxLedger = Math.max(1, ...snapshot.costLedger.map((item) => item.tokens));
+  const maxLedger = Math.max(1, ...snapshot.costLedger.map(item => item.tokens));
   const costBackTitle = snapshot.focusChannel ? '渠道模型账单' : '渠道费用明细';
   const activeChannels = snapshot.channels.filter((ch) => ch.focusTokens > 0);
 
@@ -106,15 +111,15 @@ export const HomeFlipCards: React.FC<HomeFlipCardsProps> = ({ snapshot }) => {
             </div>
             <div className="flint-home__flip-mid">
               <div className="flint-home__flip-big flint-home__flip-big--ok flint-home__num" data-testid="flint-home-cache-pct">
-                {animatedCachePct}%
+                {ready && snapshot.cacheHitPct !== null ? `${animatedCachePct}%` : '—'}
               </div>
               <div className="flint-home__flip-meter">
-                <span style={{ width: `${snapshot.cacheHitPct}%`, background: 'var(--flint-home-ok)' }} />
-                <span style={{ width: `${Math.max(0, 100 - snapshot.cacheHitPct)}%`, background: 'var(--flint-home-c1)' }} />
+                <span style={{ width: `${snapshot.cacheHitPct ?? 0}%`, background: 'var(--flint-home-ok)' }} />
+                <span style={{ width: `${Math.max(0, snapshot.cacheHitPct === null ? 0 : 100 - snapshot.cacheHitPct)}%`, background: 'var(--flint-home-c1)' }} />
               </div>
             </div>
             <div className="flint-home__flip-foot flint-home__num">
-              新增 Fresh <strong>{splitToken(snapshot.fresh).text}</strong> · 主/子 {mainPct}%/{subPct}%
+              新增 Fresh <strong>{ready && snapshot.cacheReportedInput ? splitToken(snapshot.fresh).text : '—'}</strong> · 主/子 {ready && snapshot.focusMain + snapshot.focusSub > 0 ? `${mainPct}%/${subPct}%` : '—'}
             </div>
           </div>
 
@@ -124,8 +129,9 @@ export const HomeFlipCards: React.FC<HomeFlipCardsProps> = ({ snapshot }) => {
               <span className="flint-home__flip-hint">↺ 翻回</span>
             </div>
             <div className="flint-home__back-list">
+              {!!snapshot.unknownCacheInput && <small>{t('usage.cacheCoverage', { tokens: splitToken(snapshot.unknownCacheInput).text })}</small>}
               {fourRows.map((row) => {
-                const w = snapshot.focusTotal > 0 ? Math.max(4, Math.round((row.val / snapshot.focusTotal) * 100)) : 0;
+                const w = snapshot.focusTotal > 0 ? (row.val / snapshot.focusTotal) * 100 : 0;
                 return (
                   <div className="flint-home__back-row" key={row.label}>
                     <div className="flint-home__back-row-top">
@@ -134,7 +140,7 @@ export const HomeFlipCards: React.FC<HomeFlipCardsProps> = ({ snapshot }) => {
                         {row.label}
                       </span>
                       <span className="flint-home__back-row-val flint-home__num">
-                        {splitToken(row.val).text}
+                        {ready ? splitToken(row.val).text : '—'}
                       </span>
                     </div>
                     <div className="flint-home__back-track">
@@ -167,15 +173,12 @@ export const HomeFlipCards: React.FC<HomeFlipCardsProps> = ({ snapshot }) => {
             </div>
             <div className="flint-home__flip-mid">
               <div className="flint-home__flip-big flint-home__num" data-testid="flint-home-est-cost">
-                {formatUsd(animatedCostUsd)}
+                {ready && snapshot.hasPricedUsage !== false ? formatUsd(animatedCostUsd) : '—'}
               </div>
               <div className="flint-home__flip-meter">
                 {activeChannels.length > 0 ? (
                   activeChannels.map((ch) => {
-                    const share = Math.max(
-                      3,
-                      Math.round((ch.focusTokens / Math.max(1, snapshot.focusTotal)) * 100),
-                    );
+                    const share = (ch.focusTokens / Math.max(1, snapshot.focusTotal)) * 100;
                     return (
                       <span
                         key={ch.id}
@@ -198,14 +201,14 @@ export const HomeFlipCards: React.FC<HomeFlipCardsProps> = ({ snapshot }) => {
             </div>
             <div className="flint-home__back-list">
               {snapshot.costLedger.length > 0 ? (
-                snapshot.costLedger.map((item) => {
-                  const w = Math.max(6, Math.round((item.tokens / maxLedger) * 100));
+                snapshot.costLedger.map((item, idx) => {
+                  const w = (item.tokens / maxLedger) * 100;
                   const col = channelColorVar(item.series);
                   const valText = item.priced
                     ? formatUsd(item.costUSD)
-                    : `${splitToken(item.tokens).text} · 自建`;
+                    : `${splitToken(item.tokens).text} · ${t('usage.unpriced')}`;
                   return (
-                    <div className="flint-home__back-row" key={item.label}>
+                    <div className="flint-home__back-row" key={`${item.label}-${idx}`}>
                       <div className="flint-home__back-row-top">
                         <span className="flint-home__back-row-label">
                           <span className="flint-home__back-dot" style={{ background: col }} />

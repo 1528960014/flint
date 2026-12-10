@@ -9,7 +9,7 @@
  * - a peer through a raw `host_invoke` device RPC (no control attachment, no
  *   event fan-out; the host's Product Operation Registry still decides what
  *   it may run);
- * - this machine through its own Tauri transport.
+ * - this machine through a separate adapter for the actual local host.
  *
  * Only the catalog reads below may use this path, plus one acknowledgement
  * write (`acknowledgeOnDevice`): clearing a session's read state touches no
@@ -19,7 +19,7 @@
  * capability gates, permission mailboxes and surface fences.
  */
 
-import { TauriTransportAdapter } from '@/infrastructure/api/adapters/tauri-adapter';
+import { createTransportAdapter, type ITransportAdapter } from '@/infrastructure/api/adapters';
 import { remoteConnectAPI } from '@/infrastructure/api/service-api/RemoteConnectAPI';
 import {
   translateAgentIdentityCommand,
@@ -50,11 +50,11 @@ export class DeviceCatalogCommandError extends Error {
   }
 }
 
-let localTransport: TauriTransportAdapter | null = null;
+let localTransport: ITransportAdapter | null = null;
 
 /** Never disposed with a surface: background reads outlive every switch. */
-export function deviceCatalogLocalTransport(): TauriTransportAdapter {
-  localTransport ??= new TauriTransportAdapter();
+export function deviceCatalogLocalTransport(): ITransportAdapter {
+  localTransport ??= createTransportAdapter();
   return localTransport;
 }
 

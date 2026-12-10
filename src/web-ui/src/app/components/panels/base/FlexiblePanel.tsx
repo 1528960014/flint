@@ -3,7 +3,6 @@ import React, { useCallback, memo } from 'react';
 import { OverflowText, Icon, IconButton, Tooltip } from '@openbitfun/ui';
 import { AlertCircle } from 'lucide-react';
 
-import { MarkdownRenderer } from '@/infrastructure/markdown';
 import { useI18n } from '@/infrastructure/i18n';
 import { createLogger } from '@/shared/utils/logger';
 import { globalEventBus } from '@/infrastructure/event-bus';
@@ -27,6 +26,12 @@ const CodeEditor = lazyWithRecovery(() =>
 );
 
 const LatexEditor = lazyWithRecovery(() => import('@/tools/editor/components/LatexEditor'));
+
+const MarkdownRenderer = lazyWithRecovery(() =>
+  import('@/infrastructure/markdown/MarkdownRenderer').then(module => ({
+    default: module.MarkdownRenderer,
+  }))
+);
 
 const MarkdownEditor = lazyWithRecovery(() =>
   import('@/tools/editor/components/MarkdownEditor').then(module => ({
@@ -300,7 +305,7 @@ const FlexiblePanel: React.FC<ExtendedFlexiblePanelProps> = memo(({
       case 'markdown-viewer':
         return (
           <div className="openbitfun-flexible-panel__markdown-content" data-openbitfun-component="flexible-panel" data-openbitfun-part="markdown">
-            <MarkdownRenderer content={typeof content.data === 'string' ? content.data : ''} />
+            {renderLazyEditor(<MarkdownRenderer content={typeof content.data === 'string' ? content.data : ''} />)}
           </div>
         );
 

@@ -82,6 +82,10 @@ describe('navigation icon integration', () => {
       fileURLToPath(new URL('./sections/workspaces/WorkspaceItem.tsx', import.meta.url)),
       'utf8',
     );
+    const sidebarAvatarSource = readFileSync(
+      fileURLToPath(new URL('./sections/workspaces/SidebarAssistantAvatar.tsx', import.meta.url)),
+      'utf8',
+    );
     const assistantStart = source.indexOf('openbitfun-nav-panel__assistant-item-avatar');
     const assistantEnd = source.indexOf('</span>', assistantStart);
     const assistantMarkup = source.slice(assistantStart, assistantEnd);
@@ -91,8 +95,9 @@ describe('navigation icon integration', () => {
 
     expect(assistantStart).toBeGreaterThanOrEqual(0);
     expect(assistantEnd).toBeGreaterThan(assistantStart);
-    expect(assistantMarkup).toMatch(
-      /<AssistantAvatar\s+size=\{28\}\s+presetId=\{workspace\.identity\?\.avatar\}\s+emoji=\{workspace\.identity\?\.emoji\}\s+stableKey=\{workspace\.assistantId \|\| workspace\.id\}\s+name=\{workspaceDisplayName\}\s+\/>/,
+    expect(assistantMarkup).toContain('<SidebarAssistantAvatar workspace={workspace} name={workspaceDisplayName} />');
+    expect(sidebarAvatarSource).toMatch(
+      /<AssistantAvatar\s+size=\{28\}\s+presetId=\{workspace\.identity\?\.avatar\}\s+emoji=\{workspace\.identity\?\.emoji\}\s+stableKey=\{workspace\.assistantId \|\| workspace\.id\}\s+name=\{name\}\s/,
     );
     expect(assistantMarkup).not.toContain('SessionGroupAssistant');
 

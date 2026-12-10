@@ -1,17 +1,10 @@
-import { useEffect, useRef, type RefObject } from 'react';
-import { isDesktopHostRuntime } from '@/infrastructure/desktop-host';
-import { isDragPositionOverElement } from '@/tools/file-system/services/workspaceFileTransfer';
+import { useLayoutEffect, useRef, type RefObject } from 'react';
+import { isDesktopHostRuntime, type DesktopFileDropPayload } from '@/infrastructure/desktop-host';
 import { createLogger } from '@/shared/utils/logger';
+import { physicalDropClientPoint, registerDesktopFileDropTarget } from './desktopFileDropTarget';
 
 const log = createLogger('useLocalFileDrop');
 const DROP_DEDUPE_MS = 500;
-
-type DragPosition = { x: number; y: number };
-type LocalFileDragPayload =
-  | { type: 'enter'; paths: string[]; position: DragPosition }
-  | { type: 'over'; position: DragPosition }
-  | { type: 'drop'; paths: string[]; position: DragPosition }
-  | { type: 'leave' };
 
 export interface LocalFileDropControllerOptions {
   getTarget: () => HTMLElement | null;
@@ -23,54 +16,54 @@ export interface LocalFileDropControllerOptions {
 }
 
 export interface LocalFileDropController {
-  handle(payload: LocalFileDragPayload): Promise<void>;
+  handle(payload: DesktopFileDropPayload): Promise<void>;
   dispose(): void;
 }
 
 export function createLocalFileDropController(
   options: LocalFileDropControllerOptions,
 ): LocalFileDropController {
-  let enterPaths: string[] = [];
+  const readTarget = () => options.isEnabled() ? options.getTarget() : null;
+  const dropTarget = registerDesktopFileDropTarget(readTarget, { acceptsBrowserFiles: true });
+  let entered: { target: HTMLElement; paths: string[] } | null = null;
   let disposed = false;
+  let dragSession = 0;
   let hoverGeneration = 0;
   let lastDrop: { signature: string; at: number } | null = null;
 
   const clear = () => {
-    enterPaths = [];
+    entered = null;
     options.onDragOver?.(false);
   };
 
   return {
     async handle(payload) {
-      const generation = ++hoverGeneration;
-      const enabled = options.isEnabled();
       if (disposed) return;
-      if (payload.type === 'leave') {
+      const generation = ++hoverGeneration;
+      const target = readTarget();
+      if (payload.type === 'leave' || !target) {
+        dragSession++;
         clear();
         return;
       }
-      if (!enabled) {
-        if (payload.type === 'drop') clear();
-        return;
-      }
       if (payload.type === 'enter') {
-        enterPaths = [...payload.paths];
+        dragSession++;
+        entered = { target, paths: [...payload.paths] };
       }
 
-      const scaleFactor = await options.getScaleFactor();
-      const target = options.getTarget();
-      const hit = isDragPositionOverElement(payload.position, scaleFactor, target);
-      if (disposed || !options.isEnabled()) return;
-      if (payload.type === 'over' || payload.type === 'enter') {
-        if (generation !== hoverGeneration) return;
-        options.onDragOver?.(hit);
-        return;
-      }
+      const session = dragSession;
+      const fallback = entered?.target === target ? entered.paths : [];
+      if (payload.type === 'drop') entered = null;
+      const point = payload.clientPosition
+        ?? physicalDropClientPoint(payload.position, await options.getScaleFactor());
+      if (disposed || session !== dragSession) return;
+      if (payload.type !== 'drop' && generation !== hoverGeneration) return;
 
-      const shouldHandle = hit;
-      const paths = payload.paths.length > 0 ? payload.paths : [...enterPaths];
-      clear();
-      if (!shouldHandle || paths.length === 0) return;
+      const hit = dropTarget.hitAt(target, point);
+      if (generation === hoverGeneration) options.onDragOver?.(payload.type !== 'drop' && hit !== null);
+      if (payload.type !== 'drop' || !hit) return;
+      const paths = payload.paths.length ? payload.paths : fallback;
+      if (!paths.length) return;
 
       const signature = paths.join('\0');
       const now = options.now?.() ?? Date.now();
@@ -79,7 +72,9 @@ export function createLocalFileDropController(
       await options.onDropPaths(paths);
     },
     dispose() {
+      if (disposed) return;
       disposed = true;
+      dropTarget.unregister();
       clear();
     },
   };
@@ -98,45 +93,40 @@ export function useLocalFileDrop({
   onDragOver,
   onDropPaths,
 }: UseLocalFileDropOptions): void {
-  const enabledRef = useRef(enabled);
   const onDragOverRef = useRef(onDragOver);
   const onDropPathsRef = useRef(onDropPaths);
-  enabledRef.current = enabled;
   onDragOverRef.current = onDragOver;
   onDropPathsRef.current = onDropPaths;
 
-  useEffect(() => {
-    if (!isDesktopHostRuntime()) return;
+  useLayoutEffect(() => {
+    if (!enabled || !isDesktopHostRuntime()) return;
 
     let cancelled = false;
     let unlisten: (() => void) | undefined;
-    let controller: LocalFileDropController | undefined;
+    let hostScaleFactor: () => Promise<number>;
+    const controller = createLocalFileDropController({
+      getTarget: () => targetRef.current,
+      getScaleFactor: () => hostScaleFactor(),
+      isEnabled: () => enabled,
+      onDragOver: (isOver) => onDragOverRef.current?.(isOver),
+      onDropPaths: (paths) => onDropPathsRef.current(paths),
+    });
 
     const setup = async () => {
       try {
         const { subscribeDesktopFileDrop } = await import('@/infrastructure/desktop-host');
         if (cancelled) return;
 
-        let getScaleFactor: () => Promise<number> = async () =>
-          typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-
-        controller = createLocalFileDropController({
-          getTarget: () => targetRef.current,
-          getScaleFactor: () => getScaleFactor(),
-          isEnabled: () => enabledRef.current,
-          onDragOver: (isOver) => onDragOverRef.current?.(isOver),
-          onDropPaths: (paths) => onDropPathsRef.current(paths),
-        });
-        const subscription = await subscribeDesktopFileDrop((payload) => {
-          if (!controller) return;
-          void controller.handle(payload).catch((error) => {
+        const subscription = await subscribeDesktopFileDrop((payload, getScaleFactor) => {
+          hostScaleFactor = getScaleFactor;
+          return controller.handle(payload).catch((error) => {
             log.warn('Failed to handle local file drag-drop event', error);
           });
         });
-        getScaleFactor = subscription.getScaleFactor;
         unlisten = subscription.unlisten;
         if (cancelled) unlisten();
       } catch (error) {
+        controller.dispose();
         log.warn('Local file drag-drop listener not available', error);
       }
     };
@@ -144,8 +134,8 @@ export function useLocalFileDrop({
     void setup();
     return () => {
       cancelled = true;
-      controller?.dispose();
+      controller.dispose();
       unlisten?.();
     };
-  }, [targetRef]);
+  }, [enabled, targetRef]);
 }

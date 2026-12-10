@@ -21,6 +21,7 @@ import {
   builtinLocales,
   DEFAULT_LOCALE,
   DEFAULT_FALLBACK_LOCALE,
+  resolveLocaleId,
   DEFAULT_NAMESPACE,
   WEB_UI_BOOTSTRAP_NAMESPACES,
   getLocaleFallbackChain,
@@ -29,10 +30,11 @@ import {
 } from '../presets';
 import { useI18nStore } from '../store/i18nStore';
 import { i18nAPI } from '@/infrastructure/api/service-api/I18nAPI';
+import { api } from '@/infrastructure/api/service-api/ApiClient';
 
 import { createLogger } from '@/shared/utils/logger';
 import { createModuleLoader } from '@/shared/utils/moduleLoader';
-import { logDuration, measureSync, nowMs, elapsedMs } from '@/shared/utils/timing';
+import { logDuration, nowMs, elapsedMs } from '@/shared/utils/timing';
 
 /** Stable ISO calendar keys for aggregation in a named time zone. */
 export function createCalendarDateKeyFormatter(timeZone: string): (date: Date) => string {
@@ -124,92 +126,82 @@ class BoundedFormatterCache<T> {
   }
 }
 
-// Bootstrap namespaces are already eager imports below. Exclude them from the
-// lazy graph so Rollup does not emit a second, ineffective dynamic import edge.
-const lazyLocaleModules = import.meta.glob([
-  '../../../locales/**/*.json',
-  '!../../../locales/*/common.json',
-  '!../../../locales/*/components.json',
-  '!../../../locales/*/errors.json',
-  '!../../../locales/*/flow-chat.json',
-  '!../../../locales/*/panels/files.json',
-  '!../../../locales/*/panels/git.json',
-  '!../../../locales/*/settings/models.json',
-  '!../../../locales/*/tools.json',
-], {
-  import: 'default',
-}) as Record<string, () => Promise<Record<string, unknown>>>;
+type Messages = Record<string, unknown>;
 
+// Give complete catalogs their own module identity. Traditional Chinese also
+// imports a few named exports from the plain Simplified Chinese JSON modules.
+const localeModules = import.meta.glob<Messages>('../../../locales/**/*.json', {
+  import: 'default', query: '?locale-catalog',
+});
 const localeNamespaceLoaders = Object.fromEntries(
-  Object.entries(lazyLocaleModules).map(([path, load]) => [path, createModuleLoader(load)]),
+  Object.entries(localeModules).map(([path, load]) => [path, createModuleLoader(load)]),
 );
 
-// Keep the bootstrap set explicit because these namespaces are used by
-// synchronous i18nService.t(...) call sites during module initialization.
-const bootstrapLocaleModules = import.meta.glob([
-  '../../../locales/*/common.json',
-  '../../../locales/*/components.json',
-  '../../../locales/*/errors.json',
-  '../../../locales/*/flow-chat.json',
-  '../../../locales/*/panels/files.json',
-  '../../../locales/*/panels/git.json',
-  '../../../locales/*/settings/models.json',
-  '../../../locales/*/tools.json',
-], {
-  eager: true,
-  import: 'default',
-}) as Record<string, Record<string, unknown>>;
-
-function parseLocaleModulePath(modulePath: string): { locale: string; namespace: string } | null {
-  const match = modulePath.match(/locales\/([^/]+)\/(.+)\.json$/);
-  if (!match) return null;
-
-  const [, locale, namespace] = match;
-  return { locale, namespace };
+async function loadLocaleNamespace(locale: string, namespace: string): Promise<Messages> {
+  if (namespace === 'shared') return SHARED_TERMS_BY_LOCALE[locale as LocaleId] ?? {};
+  return localeNamespaceLoaders[`../../../locales/${locale}/${namespace}.json`]?.() ?? {};
 }
 
-function addNamespaceResource(
-  resources: Resource,
-  locale: string,
-  namespace: string,
-  messages: Record<string, unknown>,
-): void {
-  resources[locale] = {
-    ...(resources[locale] ?? {}),
-    [namespace]: messages,
-  };
+function startupLanguage(): LocaleId {
+  const injected = typeof window !== 'undefined'
+    ? (window as Window & { __OPENBITFUN_BOOTSTRAP_LOCALE__?: string }).__OPENBITFUN_BOOTSTRAP_LOCALE__
+    : undefined;
+  const preload = typeof injected === 'string' ? resolveLocaleId(injected) : null;
+  if (preload) return preload;
+  // The HTML shell also resolves navigator.language. Do not let that inferred
+  // lang override a controller-local choice when there is no native preload.
+  try {
+    const raw = typeof window !== 'undefined' && window.localStorage.getItem('openbitfun-i18n-state');
+    const persisted: unknown = raw && JSON.parse(raw)?.state?.currentLanguage;
+    if (typeof persisted === 'string' && isLocaleSupported(persisted)) return persisted;
+  } catch { /* Storage may be unavailable in a restricted WebView. */ }
+  return resolveLocaleId(typeof document === 'undefined' ? null : document.documentElement?.lang) ?? DEFAULT_LOCALE;
 }
 
-function buildResources(): Resource {
-  const resources = Object.entries(bootstrapLocaleModules).reduce<Resource>((acc, [modulePath, messages]) => {
-    const parsed = parseLocaleModulePath(modulePath);
-    if (!parsed) return acc;
+// en-US and zh-CN have bootstrap key parity. For zh-TW import only the
+// sections with missing keys. Explicit destructuring lets Vite tree-shake
+// these dynamic imports; reading properties of a glob result does not.
+// The coverage test checks every bootstrap leaf against the fallback chain.
+async function loadTraditionalChineseFallbacks() {
+  const [common, components, chat, git, models] = await Promise.all([
+    import('../../../locales/zh-CN/common.json').then(({ nav }) => ({ nav })),
+    import('../../../locales/zh-CN/components.json').then(({ inspector, itemsPanel }) => ({ inspector, itemsPanel })),
+    import('../../../locales/zh-CN/flow-chat.json').then(({ modelSelector, turnCheckpoint }) => ({ modelSelector, turnCheckpoint })),
+    import('../../../locales/zh-CN/panels/git.json').then(({ init, errors, confirm }) => ({ init, errors, confirm })),
+    import('../../../locales/zh-CN/settings/models.json').then((
+      { actions, proxyMovedHint, openNetworkProxyPage, mediaMovedHint, openMediaVoicePage },
+    ) => ({ actions, proxyMovedHint, openNetworkProxyPage, mediaMovedHint, openMediaVoicePage })),
+  ]);
+  return { common, components, 'flow-chat': chat, 'panels/git': git, 'settings/models': models };
+}
 
-    addNamespaceResource(acc, parsed.locale, parsed.namespace, messages);
-    return acc;
-  }, {});
-
-  for (const [locale, sharedTerms] of Object.entries(SHARED_TERMS_BY_LOCALE)) {
-    addNamespaceResource(resources, locale, 'shared', sharedTerms);
+async function loadBootstrapResources(locale: LocaleId): Promise<Resource> {
+  const chain = getLocaleFallbackChain(locale);
+  const resources: Resource = {};
+  for (const id of [locale, ...chain]) {
+    // Empty fallback bundles stop i18next's backend from eagerly fetching
+    // complete fallback dictionaries just to initialize a covered namespace.
+    resources[id] = Object.fromEntries(WEB_UI_BOOTSTRAP_NAMESPACES.map(ns => [
+      ns, ns === 'shared' ? SHARED_TERMS_BY_LOCALE[id] : {},
+    ]));
   }
-
+  const [bundles, fallbacks] = await Promise.all([
+    Promise.all(WEB_UI_BOOTSTRAP_NAMESPACES.map(async ns => [ns, await loadLocaleNamespace(locale, ns)] as const)),
+    locale === 'zh-TW' ? loadTraditionalChineseFallbacks() : null,
+  ]);
+  resources[locale] = Object.fromEntries(bundles);
+  if (fallbacks) Object.assign(resources['zh-CN'], fallbacks);
   return resources;
 }
 
-async function loadLocaleNamespace(locale: string, namespace: string): Promise<Record<string, unknown>> {
-  if (namespace === 'shared') {
-    return SHARED_TERMS_BY_LOCALE[locale as LocaleId] ?? {};
+const bootstrapLoaders = new Map<LocaleId, () => Promise<Resource>>();
+function bootstrapFor(locale: LocaleId): Promise<Resource> {
+  let load = bootstrapLoaders.get(locale);
+  if (!load) {
+    load = createModuleLoader(() => loadBootstrapResources(locale));
+    bootstrapLoaders.set(locale, load);
   }
-
-  const bootstrapResource = bootstrapLocaleModules[`../../../locales/${locale}/${namespace}.json`];
-  if (bootstrapResource) return bootstrapResource;
-
-  const resourceModule = localeNamespaceLoaders[`../../../locales/${locale}/${namespace}.json`];
-  if (!resourceModule) {
-    return {};
-  }
-
-  return resourceModule();
+  return load();
 }
 
 const lazyNamespaceBackend: BackendModule = {
@@ -224,25 +216,35 @@ const lazyNamespaceBackend: BackendModule = {
   },
 };
 
-const resourcesResult = measureSync(() => buildResources());
-const resources = resourcesResult.value;
-logDuration(log, 'I18n resources prepared', resourcesResult.durationMs, {
-  data: {
-    localeCount: Object.keys(resources).length,
-    bootstrapModuleCount: Object.keys(bootstrapLocaleModules).length,
-    lazyModuleCount: Object.keys(lazyLocaleModules).length,
-  },
-});
+// ESM dependents (including module-scope t() call sites) only evaluate once
+// this locale is ready. The already painted HTML splash and React provider
+// need no additional loading state.
+async function loadInitialLanguage() {
+  const selected = startupLanguage();
+  let failure: unknown;
+  for (const locale of getLocaleFallbackChain(selected, true)) {
+    try { return { locale, resources: await bootstrapFor(locale) }; }
+    catch (error) {
+      failure = error;
+      log.warn('Unable to load startup language resources', { locale, error });
+    }
+  }
+  throw failure;
+}
 
- 
+const { locale: initialLocale, resources: initialResources } = await loadInitialLanguage();
+
 export class I18nService {
   private i18nInstance: I18nInstance;
-  private currentLocaleId: LocaleId = DEFAULT_LOCALE;
+  private currentLocaleId: LocaleId = initialLocale;
   private listeners: Map<I18nEventType, Set<I18nEventListener>> = new Map();
   private hooks: I18nHooks = {};
   private initialized: boolean = false;
   // Monotonic counter to detect mid-flight locale changes and avoid racey overrides.
-  private localeChangeSeq: number = 0;
+  private localeChangeSeq = 0;
+  private userChangeSeq = 0;
+  private pendingUserChange = false;
+  private readonly completeBootstrapLocales = new Set<LocaleId>([initialLocale]);
   private readonly dateFormatterCache = new BoundedFormatterCache<Intl.DateTimeFormat>();
   private readonly numberFormatterCache = new BoundedFormatterCache<Intl.NumberFormat>();
   // Reuse the resolved zone for the lifetime of its formatter so a new
@@ -256,9 +258,10 @@ export class I18nService {
       .use(lazyNamespaceBackend)
       .use(initReactI18next)
       .init({
-        resources,
+        resources: Object.fromEntries(Object.entries(initialResources).map(([id, namespaces]) => [id, { ...namespaces }])),
         partialBundledLanguages: true,
-        lng: DEFAULT_LOCALE,
+        lng: initialLocale,
+        load: 'currentOnly',
         fallbackLng: (code) => getLocaleFallbackChain(code ?? DEFAULT_FALLBACK_LOCALE),
         defaultNS: DEFAULT_NAMESPACE,
         // Shared terms are an explicit namespace, not a global fallback. Product
@@ -288,21 +291,6 @@ export class I18nService {
 
     const startedAt = nowMs();
     try {
-      let localeToUse: LocaleId = DEFAULT_LOCALE;
-      const preInjectedLocale = document.documentElement.getAttribute('lang');
-      if (preInjectedLocale && isLocaleSupported(preInjectedLocale)) {
-        log.debug('Using pre-injected locale', { locale: preInjectedLocale });
-        localeToUse = preInjectedLocale as LocaleId;
-      }
-
-      if (localeToUse !== this.currentLocaleId) {
-        await this.loadNamespacesForLocale(WEB_UI_BOOTSTRAP_NAMESPACES, localeToUse);
-        await this.i18nInstance.changeLanguage(localeToUse);
-        this.currentLocaleId = localeToUse;
-        this.clearFormatterCaches();
-      }
-      
-      
       const store = useI18nStore.getState();
       WEB_UI_BOOTSTRAP_NAMESPACES.forEach((namespace) => store.addLoadedNamespace(namespace));
       store.setCurrentLanguage(this.currentLocaleId);
@@ -337,6 +325,8 @@ export class I18nService {
 
   private async loadAndApplyBackendLocale(seqAtInitEnd: number, localeAtInitEnd: LocaleId): Promise<void> {
     const startedAt = nowMs();
+    const userSeq = this.userChangeSeq;
+    if (this.pendingUserChange) return;
     try {
       const savedLocale = await this.loadCurrentLocale();
       if (!savedLocale || savedLocale === this.currentLocaleId) {
@@ -344,7 +334,7 @@ export class I18nService {
       }
 
       // If the user changed language after initialization, do not override it with a stale backend value.
-      if (this.localeChangeSeq !== seqAtInitEnd || this.currentLocaleId !== localeAtInitEnd) {
+      if (this.localeChangeSeq !== seqAtInitEnd || this.userChangeSeq !== userSeq || this.currentLocaleId !== localeAtInitEnd) {
         return;
       }
 
@@ -369,7 +359,9 @@ export class I18nService {
       });
 
       const locale = await Promise.race([
-        i18nAPI.getCurrentLanguage(),
+        // This is reconciliation, not initial language detection. The UI API's
+        // synthetic zh-CN default on transport failure is not a persisted choice.
+        api.invoke<string>('i18n_get_current_language'),
         timeoutPromise,
       ]);
 
@@ -432,18 +424,19 @@ export class I18nService {
       log.error('Unsupported locale', { locale });
       throw new Error(`Unsupported locale: ${locale}`);
     }
-    if (locale === this.currentLocaleId) {
-      log.debug('Locale unchanged, skipping', { locale });
-      return;
-    }
+    if (locale === this.currentLocaleId && !this.pendingUserChange && !useI18nStore.getState().isChanging) return;
 
     // Desktop ProductControl persists first, applies backend effects, asks the
     // live Web UI to apply this locale, and only then acknowledges success.
     // Web/server adapters without that effect channel still receive the same
     // persistence result and apply locally below.
-    await this.saveCurrentLocale(locale);
-    if (this.currentLocaleId !== locale) {
-      await this.applyLanguage(locale);
+    const request = ++this.userChangeSeq;
+    this.pendingUserChange = true;
+    try {
+      await this.saveCurrentLocale(locale);
+      if (request === this.userChangeSeq) await this.applyLanguage(locale);
+    } finally {
+      if (request === this.userChangeSeq) this.pendingUserChange = false;
     }
   }
 
@@ -458,7 +451,9 @@ export class I18nService {
       throw new Error(`Unsupported locale: ${locale}`);
     }
 
+    const sequence = ++this.localeChangeSeq;
     if (locale === this.currentLocaleId) {
+      useI18nStore.getState().setChanging(false);
       log.debug('Locale unchanged, skipping', { locale });
       return;
     }
@@ -467,13 +462,13 @@ export class I18nService {
     const store = useI18nStore.getState();
 
     try {
-      this.localeChangeSeq += 1;
       store.setChanging(true);
 
       
       if (this.hooks.beforeChange) {
         await this.hooks.beforeChange(locale, oldLocale);
       }
+      if (sequence !== this.localeChangeSeq) return;
       this.emitEvent('i18n:before-change', locale, oldLocale);
 
       const loadedNamespaces = new Set<I18nNamespace>([
@@ -482,7 +477,9 @@ export class I18nService {
       ]);
       await this.loadNamespacesForLocale([...loadedNamespaces], locale);
 
+      if (sequence !== this.localeChangeSeq) return;
       await this.i18nInstance.changeLanguage(locale);
+      if (sequence !== this.localeChangeSeq) return;
       this.currentLocaleId = locale;
       this.clearFormatterCaches();
 
@@ -496,6 +493,7 @@ export class I18nService {
       if (this.hooks.afterChange) {
         await this.hooks.afterChange(locale, oldLocale);
       }
+      if (sequence !== this.localeChangeSeq) return;
       this.emitEvent('i18n:after-change', locale, oldLocale);
 
       log.info('Language changed', { locale, previousLocale: oldLocale });
@@ -504,7 +502,7 @@ export class I18nService {
       this.emitEvent('i18n:error', locale, oldLocale, undefined, error as Error);
       throw error;
     } finally {
-      store.setChanging(false);
+      if (sequence === this.localeChangeSeq) store.setChanging(false);
     }
   }
 
@@ -533,7 +531,9 @@ export class I18nService {
     }
 
     try {
-      await this.loadNamespacesForLocale([namespace], this.currentLocaleId);
+      const locale = this.currentLocaleId;
+      await this.loadNamespacesForLocale([namespace], locale);
+      if (locale !== this.currentLocaleId) return this.loadNamespace(namespace);
       store.addLoadedNamespace(namespace);
       this.emitEvent('i18n:namespace-loaded', this.currentLocaleId, undefined, namespace);
     } catch (error) {
@@ -549,6 +549,7 @@ export class I18nService {
   }
 
   private hasNamespaceResources(namespace: I18nNamespace, locale: LocaleId): boolean {
+    if (WEB_UI_BOOTSTRAP_NAMESPACES.some(ns => ns === namespace) && !this.completeBootstrapLocales.has(locale)) return false;
     return getLocaleFallbackChain(locale, true)
       .every((localeId) => this.i18nInstance.hasResourceBundle(localeId, namespace));
   }
@@ -557,10 +558,26 @@ export class I18nService {
     namespaces: readonly I18nNamespace[],
     locale: LocaleId,
   ): Promise<void> {
+    const bootstrapRequested = namespaces.filter(namespace => WEB_UI_BOOTSTRAP_NAMESPACES.some(ns => ns === namespace));
+    if (bootstrapRequested.some(namespace => !this.hasNamespaceResources(namespace, locale))) {
+      const resources = await bootstrapFor(locale);
+      for (const [id, bundles] of Object.entries(resources)) {
+        for (const [ns, messages] of Object.entries(bundles)) {
+          if (id !== locale && this.i18nInstance.hasResourceBundle(id, ns)) {
+            // A previous locale may already own a full bundle; never downgrade it.
+            this.i18nInstance.addResourceBundle(id, ns, messages, true, false);
+          } else {
+            this.i18nInstance.addResourceBundle(id, ns, messages, true, true);
+          }
+        }
+      }
+      this.completeBootstrapLocales.add(locale);
+    }
+    const lazyNamespaces = namespaces.filter(namespace => !bootstrapRequested.includes(namespace));
     const localeChain = getLocaleFallbackChain(locale, true);
     await Promise.all(
       localeChain.flatMap((localeId) =>
-        namespaces.map(async (namespace) => {
+        lazyNamespaces.map(async (namespace) => {
           if (this.i18nInstance.hasResourceBundle(localeId, namespace)) {
             return;
           }

@@ -8,6 +8,8 @@ import {
 import { isTauriRuntime } from '@/infrastructure/runtime';
 
 export interface StagedUpdateInfo {
+  checksumVerified?: boolean;
+  applyMode?: string;
   stageDir: string;
   source: string;
   releaseTag?: string | null;
@@ -32,6 +34,7 @@ export interface RemoteReleaseInfo {
 }
 
 export interface DownloadProgressState {
+  taskId?: string | null;
   phase: 'idle' | 'downloading' | 'verifying' | 'extracting' | 'ready' | 'error' | string;
   releaseTag?: string | null;
   downloadedBytes: number;
@@ -74,7 +77,7 @@ export class AppUpdateAPI {
     }
   }
 
-  async downloadUpdate(releaseTag?: string): Promise<AppUpdateStatus> {
+  async startDownload(releaseTag?: string): Promise<AppUpdateStatus> {
     try {
       return await api.invoke('app_update_download', {
         request: releaseTag ? { releaseTag } : {},
@@ -82,6 +85,40 @@ export class AppUpdateAPI {
     } catch (error) {
       throw createTauriCommandError('app_update_download', error, { releaseTag });
     }
+  }
+
+  async cancelDownload(taskId: string): Promise<void> {
+    await api.invoke('app_update_download', { request: { action: 'cancel', taskId } });
+  }
+
+  // No renderer RPC is kept open for the duration of a network download.
+  // Old Tauri hosts still return a final status rather than a task receipt.
+  async downloadUpdate(releaseTag?: string): Promise<AppUpdateStatus> {
+    const receipt = await this.startDownload(releaseTag);
+    const taskId = receipt.download?.taskId;
+    if (!taskId) return receipt;
+    const active = (p: DownloadProgressState) => ['downloading', 'verifying', 'extracting'].includes(p.phase);
+    let terminal = false;
+    let wake: (() => void) | undefined;
+    const off = await this.onDownloadProgress(progress => {
+      if (progress.taskId === taskId && !active(progress)) {
+        terminal = true;
+        wake?.();
+      }
+    });
+    try {
+      for (;;) {
+        const status = await this.getStatus(); // also closes the subscribe/finish race
+        if (status.download.taskId !== taskId) throw new Error('Update task is no longer available');
+        if (!active(status.download)) return status;
+        if (!terminal) await new Promise<void>(resolve => {
+          const timer = setTimeout(resolve, 5_000); // recovery after event lag/reconnect
+          wake = () => { clearTimeout(timer); resolve(); };
+        });
+        terminal = false;
+        wake = undefined;
+      }
+    } finally { off(); }
   }
 
   async applyStagedAndRestart(): Promise<void> {

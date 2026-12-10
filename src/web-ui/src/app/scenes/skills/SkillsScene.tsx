@@ -1221,6 +1221,17 @@ const SkillsScene: React.FC = () => {
                       }}
                     />
                   )}
+                  {!market.marketLoading && !market.marketError && market.pageError !== null && (
+                    <div className="skills-pagination__controls" data-openbitfun-reading-surface="before" role="alert">
+                      <span>{t('market.errorPrefix')}{market.pageError}</span>
+                      <Button variant="outline" size="sm" onClick={() => {
+                        focusPage.current = true;
+                        void market.retryPage();
+                      }}>
+                        {t('list.retry')}
+                      </Button>
+                    </div>
+                  )}
                 </div>
               </div>
             )}

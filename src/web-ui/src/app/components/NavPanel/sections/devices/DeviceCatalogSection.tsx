@@ -13,7 +13,7 @@ import { useI18n } from '@/infrastructure/i18n';
 import { isSurfaceChangedError } from '@/infrastructure/peer-device/deviceSurface';
 import { peerReplyLostMessage } from '@/infrastructure/peer-device/peerReplyLost';
 import { usePeerDeviceModeOptional } from '@/infrastructure/peer-device/peerDeviceContextState';
-import { deviceWorkspaceCatalog, type DeviceCatalogSnapshot } from '@/infrastructure/peer-device/deviceWorkspaceCatalog';
+import { deviceWorkspaceCatalog, type DeviceCatalogSnapshot, type DeviceCatalogSessions } from '@/infrastructure/peer-device/deviceWorkspaceCatalog';
 import { peerConnectionManager } from '@/infrastructure/peer-device/PeerConnectionManager';
 import { useDeviceWorkspaceCatalog } from '@/infrastructure/peer-device/useDeviceWorkspaceCatalog';
 import { workspaceManager } from '@/infrastructure/services/business/workspaceManager';
@@ -32,6 +32,7 @@ import { remoteWorkspaceBadge } from '../workspaces/remoteWorkspaceBadge';
 import { createDeviceSession, openDeviceAssistant, openDeviceProjectResources, openDeviceWorkspaceAction } from './openOnDevice';
 import { beginDeviceOpen, endDeviceOpen, useDeviceOpenIntent } from '@/infrastructure/peer-device/deviceOpenIntent';
 import type { SidebarDeviceSlot } from './useSidebarDevices';
+import { catalogWorkspaceRunning } from './catalogSessionStatus';
 import { BackgroundSessionList, type BackgroundActions } from './BackgroundSessionList';
 import { setWorkspaceSessionsCollapsed, useWorkspaceSessionsCollapsed } from '../workspaces/workspaceDisclosure';
 import { useWorkspaceSessionViewStore } from '../../workspaceSessionView';
@@ -59,9 +60,10 @@ function useCatalogActions(surfaceId: string): CatalogActions {
   return { pendingKey: intent?.surfaceId === surfaceId ? intent.key : null, run };
 }
 
-const CatalogAssistantRow: React.FC<{ slot: SidebarDeviceSlot; workspace: WorkspaceInfo; actions: CatalogActions }> = ({
-  slot, workspace, actions,
-}) => {
+const CatalogAssistantRow: React.FC<{
+  slot: SidebarDeviceSlot; workspace: WorkspaceInfo; actions: CatalogActions; activities?: DeviceCatalogSessions['activities'];
+}> = ({ slot, workspace, actions, activities }) => {
+  const running = useMemo(() => catalogWorkspaceRunning(activities), [activities]);
   const { t } = useI18n('common');
   const peer = usePeerDeviceModeOptional();
   const name = resolveAssistantName(workspace);
@@ -79,7 +81,7 @@ const CatalogAssistantRow: React.FC<{ slot: SidebarDeviceSlot; workspace: Worksp
           data-openbitfun-product-component="workspace-item" data-openbitfun-product-part="action"
           onClick={event => { event.stopPropagation(); open(); }}>
           <span className="openbitfun-nav-panel__assistant-item-avatar" aria-hidden="true">
-            <AssistantAvatar size={22} name={name} />
+            <AssistantAvatar size={22} name={name} status={running ? 'running' : 'idle'} active={running} />
           </span>
         </button>
         <Tooltip content={t('nav.sessions.openAssistant')} placement="right" followCursor>
@@ -309,7 +311,8 @@ const DeviceCatalogSection: React.FC<{ slot: SidebarDeviceSlot }> = ({ slot }) =
       )}
       {assistants.map(group => (
         <div key={group.workspace.id} className="openbitfun-nav-panel__workspace-drop-target">
-          <CatalogAssistantRow slot={slot} workspace={group.workspace} actions={actions} />
+          <CatalogAssistantRow slot={slot} workspace={group.workspace} actions={actions}
+            activities={catalog.sessions[group.workspace.id]?.activities} />
         </div>
       ))}
       {projects.length > 0 && (

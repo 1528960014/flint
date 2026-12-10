@@ -21,6 +21,7 @@ import {
   isHostIssuedTurnCatalogRevision,
   resolveMaterializedSessionTurnIdentity,
   resolveStorageTurnIndex,
+  resolveTurnOrdinal,
 } from '../utils/flowChatTurnIdentity';
 import type { Session, SessionHistoryViewState } from '../types/flow-chat';
 import type { SessionTurnCatalog } from '@/shared/types/session-history';
@@ -105,24 +106,23 @@ function assertSessionIdleForHistoryMutation(sessionId: string): void {
   }
 }
 
-function validProjectedCatalogRevision(
-  session: Session,
-  catalog: SessionTurnCatalog | undefined,
+function rollbackCatalogRevision(
+  sessionId: string,
+  turnId: string,
+  storageIndex: number | undefined,
+  catalogs: Array<SessionTurnCatalog | null | undefined>,
 ): string | undefined {
-  if (
-    !catalog
-    || catalog.sessionId !== session.sessionId
-    || !isHostIssuedTurnCatalogRevision(catalog.revision)
-  ) {
-    return undefined;
+  // Local replica revisions are not host tokens. But a known host revision
+  // must never be dropped just because the live tail no longer matches it.
+  const catalog = catalogs.find(c => c?.sessionId === sessionId
+    && isHostIssuedTurnCatalogRevision(c.revision));
+  if (!catalog) return undefined;
+  if (storageIndex !== undefined && catalog.entries.some(e =>
+    (e.turnId === turnId && e.storageTurnIndex !== storageIndex)
+    || (e.storageTurnIndex === storageIndex && e.turnId !== undefined && e.turnId !== turnId))) {
+    throw new Error('Rollback target conflicts with the session catalog; reload its history');
   }
-  const coversProjectedTurns = session.dialogTurns.every((turn) => {
-    const storageTurnIndex = resolveStorageTurnIndex(session, turn);
-    return storageTurnIndex !== undefined && catalog.entries.some(
-      entry => entry.storageTurnIndex === storageTurnIndex && entry.turnId === turn.id,
-    );
-  });
-  return coversProjectedTurns ? catalog.revision : undefined;
+  return catalog.revision;
 }
 
 function projectedRollbackTurnIds(
@@ -190,13 +190,29 @@ export async function rollbackSessionToTurn(
       historyView,
       request.targetTurnId,
     );
-    if (!target) {
+    if (!target || !request.targetTurnId.trim()) {
       throw new Error('Rollback target is no longer available');
     }
     const expectedStorageTurnIndex = target.storageTurnIndex;
-    const expectedCatalogRevision = validProjectedCatalogRevision(session, target.catalog);
-    const fromTurnIndex = target.ordinal
-      ?? session.dialogTurns.findIndex(turn => turn.id === request.targetTurnId);
+    if (expectedStorageTurnIndex !== undefined
+      && (!Number.isSafeInteger(expectedStorageTurnIndex) || expectedStorageTurnIndex < 0)) {
+      throw new Error('Invalid rollback target storage index');
+    }
+    const expectedCatalogRevision = rollbackCatalogRevision(
+      session.sessionId, request.targetTurnId, expectedStorageTurnIndex,
+      [target.catalog, session.turnCatalog, historyView?.catalog],
+    );
+    // A window offset is not a global ordinal. Only infer from the live tail
+    // when the projection tells us where that tail starts.
+    const fromTurnIndex = target.ordinal ?? (
+      !session.isPartial || (session.totalTurnCount !== undefined
+        && session.totalTurnCount >= session.dialogTurns.length)
+        ? resolveTurnOrdinal(session, request.targetTurnId)
+        : undefined
+    );
+    if (fromTurnIndex === undefined || !Number.isSafeInteger(fromTurnIndex) || fromTurnIndex < 0) {
+      throw new Error('Rollback target position is unavailable; reload its history');
+    }
     // Capture identities before the RPC. Older peers omit retiredTurnIds or
     // report only active/queued Turns; a completed targeted rollback still
     // confirms that this already-observed suffix is no longer visible.
@@ -228,6 +244,14 @@ export async function rollbackSessionToTurn(
       throw new Error(`Rollback requires recovery: ${outcome.reason}`);
     }
 
+    // A contradictory receipt cannot authorize retiring projected turns.
+    // Older hosts may omit the boundary/target fields altogether.
+    if ((outcome.sessionId !== undefined && outcome.sessionId !== request.sessionId)
+      || (outcome.targetTurnId !== undefined && outcome.targetTurnId !== request.targetTurnId)
+      || (expectedStorageTurnIndex !== undefined && outcome.boundaryStorageTurnIndex !== undefined
+        && outcome.boundaryStorageTurnIndex !== expectedStorageTurnIndex)) {
+      return await reconcileUnknownRollback(request.sessionId, scope, lease, 'Rollback receipt boundary mismatch');
+    }
     outcome.retiredTurnIds.forEach(turnId => retiredTurnIds.add(turnId));
     markSessionTurnsRetired(request.sessionId, retiredTurnIds);
     // A device surface renders a host replica that reloading does not rewrite.
@@ -251,7 +275,7 @@ export async function rollbackSessionToTurn(
     }
     return {
       restoredFiles: outcome.restoredFiles,
-      fromTurnIndex: Math.max(0, fromTurnIndex),
+      fromTurnIndex,
       composerText: outcome.composer.kind === 'replace' ? outcome.composer.text : undefined,
     };
   } catch (error) {

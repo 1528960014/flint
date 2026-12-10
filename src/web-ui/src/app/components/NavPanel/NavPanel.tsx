@@ -24,7 +24,12 @@ import type { InteractionMotion } from '@/shared/utils/motionPreference';
 import MainNav from './MainNav';
 import PersistentFooterActions from './components/PersistentFooterActions';
 import SidebarSparkWidget from '../../scenes/sparks/components/SidebarSparkWidget';
+import { onSurfaceActivated } from '@/infrastructure/peer-device/deviceSurface';
+import { createLogger } from '@/shared/utils/logger';
+import { retireInternalSessionTabs } from './retireInternalSessionTabs';
 import './NavPanel.scss';
+
+const log = createLogger('NavPanel');
 
 interface NavPanelProps {
   className?: string;
@@ -35,6 +40,13 @@ const NavPanel: React.FC<NavPanelProps> = ({ className = '' }) => {
   const showSceneNav = useNavSceneStore(s => s.showSceneNav);
   const navSceneId = useNavSceneStore(s => s.navSceneId);
   const navigationMotion = useNavSceneStore(s => s.navigationMotion);
+
+  // A legacy pin can exist before any FlowChat history has been loaded.
+  useEffect(() => {
+    const retire = () => { void retireInternalSessionTabs().catch(error => log.warn('Could not retire an internal session tab', { error })); };
+    retire();
+    return onSurfaceActivated(retire);
+  }, []);
 
   // Retain the scene while its layer exits, including when navSceneId clears.
   const [mountedSceneId, setMountedSceneId] = useState<SceneTabId | null>(navSceneId);

@@ -24,6 +24,8 @@ import {
   buildRuntimeAttachmentUri,
   canUploadControllerFiles,
   getControllerFileMetadata,
+  MAX_CONTROLLER_ATTACHMENT_BYTES,
+  uploadClipboardDocument,
   uploadControllerFileToRuntime,
 } from './controllerFileTransfer';
 
@@ -121,6 +123,33 @@ describe('controller file transfer', () => {
     });
     expect(begin.transferId).toMatch(/^[0-9a-f]{64}$/);
     expect(new TextDecoder().decode(appended[0])).toBe('hello');
+  });
+
+  it('sends the exact pathless clipboard File bytes without resolving a controller path', async () => {
+    const appended = installUploadHost();
+    const bytes = Uint8Array.of(0, 37, 255, 10);
+    const file = new File([bytes], 'report.pdf', { type: 'application/pdf' });
+    const uri = await uploadClipboardDocument(file, {
+      workspaceId: 'ws-1', scope: scope('peer-1'), isCurrent: () => true,
+    });
+
+    expect(uri).toBe(mocks.hostInvoke.mock.calls[0][1].request.path);
+    expect(uri.endsWith('/report.pdf')).toBe(true);
+    expect(appended).toEqual([bytes]);
+    expect(mocks.controllerRequest).not.toHaveBeenCalled();
+  });
+
+  it('refuses oversized or stale clipboard documents before writing to the host', async () => {
+    const file = new File(['original'], 'report.pdf');
+    const target = { workspaceId: 'ws-1', scope: scope('peer-1'), isCurrent: () => false };
+    await expect(uploadClipboardDocument(file, target)).rejects.toThrow('Composer target changed');
+    Object.defineProperty(file, 'size', { value: MAX_CONTROLLER_ATTACHMENT_BYTES + 1 });
+    const read = vi.spyOn(file, 'arrayBuffer');
+    await expect(uploadClipboardDocument(file, { ...target, isCurrent: () => true }))
+      .rejects.toThrow('File is too large');
+    expect(read).not.toHaveBeenCalled();
+    expect(mocks.hostInvoke).not.toHaveBeenCalled();
+    expect(mocks.controllerRequest).not.toHaveBeenCalled();
   });
 
   it('stops before sending bytes once the rendered surface changed', async () => {

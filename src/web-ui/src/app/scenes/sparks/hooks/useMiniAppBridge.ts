@@ -62,6 +62,80 @@ interface AiStreamPayload {
 /** Distinguishes runners of the same app (installed app vs. draft preview). */
 let composerTokenSeq = 0;
 
+// WindowProxy survives in-frame navigation. Pin tuple-origin deliveries to the
+// runner's declared entry origin and never retarget an in-flight reply through the ref.
+// Legacy sandboxed Blob entries have no serializable target origin: this load fence
+// does not turn their shared "null" origin into a per-document credential.
+function bindSparkFrame(
+  ref: RefObject<HTMLIFrameElement>,
+  frame: HTMLIFrameElement,
+  appId: string,
+  onRetire: () => void,
+) {
+  const peer = frame.contentWindow;
+  const src = frame.getAttribute('src');
+  const sandbox = frame.getAttribute('sandbox');
+  const entry = frame.dataset.sparkOrigin;
+  let origin: string | undefined;
+  let initialDocument: Document | null = null;
+
+  if (entry && frame.dataset.appId === appId && src) {
+    try {
+      const base = new URL(entry);
+      const url = new URL(src, frame.ownerDocument.baseURI);
+      const host = (base.protocol === 'spark:' ? '' : 'spark.') + appId.toLowerCase() + '.localhost';
+      if (['http:', 'https:', 'spark:'].includes(base.protocol) && base.host.toLowerCase() === host
+        && url.protocol === base.protocol && url.host === base.host) {
+        origin = base.protocol + '//' + base.host;
+      }
+    } catch { /* No bridge for an invalid entry URL. */ }
+  } else if (frame.dataset.appId === appId && src?.startsWith('blob:')
+    && sandbox != null && !sandbox.split(/\s+/).includes('allow-same-origin')) {
+    origin = 'null';
+  } else if (sandbox === null && !entry && !frame.dataset.appId) {
+    // A directly readable, host-owned frame can be checked by Document identity.
+    initialDocument = frame.contentDocument;
+    if (initialDocument) {
+      const url = new URL(initialDocument.URL);
+      if (url.origin !== 'null') origin = url.origin;
+    }
+  }
+
+  let retired = false;
+  let loaded = false;
+  let heardFromFrame = false;
+  const current = () => !retired && ref.current === frame && frame.isConnected
+    && peer !== null && frame.contentWindow === peer && frame.getAttribute('src') === src
+    && frame.getAttribute('sandbox') === sandbox
+    && (initialDocument ? frame.contentDocument === initialDocument : origin !== undefined);
+  function retire() {
+    if (retired) return;
+    retired = true;
+    frame.removeEventListener('load', onLoad);
+    onRetire();
+  }
+  function onLoad() {
+    // MiniAppRunner gives every host-requested entry a new iframe (keyed by URL).
+    // A second load of the same element must not silently re-arm its bridge.
+    if (loaded) retire();
+    loaded = true;
+  }
+  frame.addEventListener('load', onLoad);
+  return {
+    frame, current, retire,
+    accepts(event: MessageEvent) {
+      if (!current() || event.source !== peer || (origin !== undefined && event.origin !== origin)) return false;
+      heardFromFrame = true;
+      return true;
+    },
+    send(message: unknown) {
+      if (!current() || !heardFromFrame || !peer) return false;
+      peer.postMessage(message, origin && origin !== 'null' ? origin : '*');
+      return true;
+    },
+  };
+}
+
 export function useMiniAppBridge(
   iframeRef: RefObject<HTMLIFrameElement>,
   app: Spark,
@@ -123,9 +197,26 @@ export function useMiniAppBridge(
     composerTokenSeq += 1;
     composerTokenRef.current = `${app.id}#${composerTokenSeq}`;
   }
+  const deliveryRef = useRef<ReturnType<typeof bindSparkFrame> | null>(null);
+  useLayoutEffect(() => {
+    const frame = iframeRef.current;
+    if (deliveryRef.current?.frame === frame) return;
+    deliveryRef.current?.retire();
+    deliveryRef.current = frame ? bindSparkFrame(iframeRef, frame, app.id, () => {
+      agentSessionIdsRef.current.clear();
+      hydratedAgentSessionIdsRef.current.clear();
+      rejectPendingMiniAppComposerMessages(composerTokenRef.current, 'Spark document closed');
+      useMiniAppStore.getState().releaseComposer(app.id, composerTokenRef.current);
+    }) : null;
+  });
+  useLayoutEffect(() => () => {
+    deliveryRef.current?.retire();
+    deliveryRef.current = null;
+  }, [iframeRef, app.id]);
   useLayoutEffect(() => {
     const handler = async (event: MessageEvent) => {
-      if (!iframeRef.current || event.source !== iframeRef.current.contentWindow) return;
+      const delivery = deliveryRef.current;
+      if (!delivery?.accepts(event)) return;
       const msg = event.data as JSONRPC & { method?: string };
       if (!msg?.method) return;
 
@@ -133,12 +224,9 @@ export function useMiniAppBridge(
       const scope = runScopeRef.current;
       const appId = scope.appId;
       const reply = (result: unknown) =>
-        iframeRef.current?.contentWindow?.postMessage({ jsonrpc: '2.0', id, result }, '*');
+        delivery.send({ jsonrpc: '2.0', id, result });
       const replyError = (message: string) =>
-        iframeRef.current?.contentWindow?.postMessage(
-          { jsonrpc: '2.0', id, error: { code: -32000, message } },
-          '*',
-        );
+        delivery.send({ jsonrpc: '2.0', id, error: { code: -32000, message } });
 
       if (!surfaceScope.isCurrent() || isMiniAppClosing(appId, surfaceScope)) {
         replyError('Spark is closing or its device surface is no longer active.');
@@ -147,12 +235,7 @@ export function useMiniAppBridge(
 
       if (method === 'openbitfun/request-appearance') {
         const payload = buildMiniAppAppearancePayload(appearanceRef.current);
-        if (payload && iframeRef.current?.contentWindow) {
-          iframeRef.current.contentWindow.postMessage(
-            { type: 'openbitfun:event', event: 'appearanceChange', payload },
-            '*',
-          );
-        }
+        if (payload) delivery.send({ type: 'openbitfun:event', event: 'appearanceChange', payload });
         return;
       }
 
@@ -160,12 +243,7 @@ export function useMiniAppBridge(
         // Reply with the current locale id (e.g. "zh-CN" / "en-US"). The Spark
         // can use this both as the initial value and to look up its own i18n bundle.
         reply({ locale: localeRef.current });
-        if (iframeRef.current?.contentWindow) {
-          iframeRef.current.contentWindow.postMessage(
-            { type: 'openbitfun:event', event: 'localeChange', payload: { locale: localeRef.current } },
-            '*',
-          );
-        }
+        delivery.send({ type: 'openbitfun:event', event: 'localeChange', payload: { locale: localeRef.current } });
         return;
       }
 
@@ -355,6 +433,7 @@ export function useMiniAppBridge(
               enableTools: params.enableTools as boolean | undefined,
               model: typeof params.model === 'string' ? params.model : undefined,
             });
+            if (!delivery.current()) return;
             surfaceScope.assertCurrent('bind Spark session');
             const sessionWasRegistered = flowChatStore
               .getState()
@@ -381,6 +460,7 @@ export function useMiniAppBridge(
               // session was registered. Never acknowledge an empty history as
               // a successful topic restore or overwrite its durable pointer.
               await flowChatStore.loadSessionHistory(result.sessionId, { includeInternal: true });
+              if (!delivery.current()) return;
               surfaceScope.assertCurrent('restore Spark session history');
             }
             hydratedAgentSessionIdsRef.current.add(result.sessionId);
@@ -419,6 +499,7 @@ export function useMiniAppBridge(
             )) {
               await openMainSession(requestedSessionId);
             }
+            if (!delivery.current()) return;
             surfaceScope.assertCurrent('run Spark Agent');
             const result = await sparkAPI.agentRun(
               appId,
@@ -439,6 +520,7 @@ export function useMiniAppBridge(
                 imageContexts: params.imageContexts as ImageContextData[] | undefined,
               },
             );
+            if (!delivery.current()) return;
             agentSessionIdsRef.current.add(result.sessionId);
             if (typeof params.chatRequestId === 'string') {
               acceptMiniAppComposerMessage(composerTokenRef.current, params.chatRequestId);
@@ -688,22 +770,14 @@ export function useMiniAppBridge(
 
   useEffect(() => {
     const payload = buildMiniAppAppearancePayload(currentAppearance);
-    if (!payload || !iframeRef.current?.contentWindow) return;
-    iframeRef.current.contentWindow.postMessage(
-      { type: 'openbitfun:event', event: 'appearanceChange', payload },
-      '*',
-    );
+    if (payload) deliveryRef.current?.send({ type: 'openbitfun:event', event: 'appearanceChange', payload });
   }, [currentAppearance, iframeRef]);
 
   // Push locale changes to the iframe so MiniApps can re-render their UI strings
   // without reloading. MiniApps subscribe via `app.on('localeChange', fn)`.
   useEffect(() => {
     if (!bridgeReady) return;
-    if (!iframeRef.current?.contentWindow) return;
-    iframeRef.current.contentWindow.postMessage(
-      { type: 'openbitfun:event', event: 'localeChange', payload: { locale: currentLanguage } },
-      '*',
-    );
+    deliveryRef.current?.send({ type: 'openbitfun:event', event: 'localeChange', payload: { locale: currentLanguage } });
   }, [bridgeReady, currentLanguage, iframeRef]);
 
   // Forward submissions from the shared floating ChatInput into the iframe as
@@ -746,29 +820,15 @@ export function useMiniAppBridge(
         ...(detail.requestId !== undefined ? { requestId: detail.requestId } : {}),
         ...(detail.source !== undefined ? { source: detail.source } : {}),
       };
-      iframeRef.current?.contentWindow?.postMessage(
-        { type: 'openbitfun:event', event: 'chat:userMessage', payload },
-        '*',
-      );
+      if (!deliveryRef.current?.send({ type: 'openbitfun:event', event: 'chat:userMessage', payload }) && detail.requestId) {
+        completeMiniAppComposerMessage(composerTokenRef.current, detail.requestId, 'Spark document is no longer available');
+      }
     };
     window.addEventListener(MINIAPP_COMPOSER_MESSAGE_EVENT, handler);
     return () => {
       window.removeEventListener(MINIAPP_COMPOSER_MESSAGE_EVENT, handler);
     };
   }, [app.id, iframeRef, surfaceScope]);
-
-  // A composer claim may not outlive the iframe.
-  useEffect(() => {
-    const currentAppId = app.id;
-    const token = composerTokenRef.current;
-    return () => {
-      rejectPendingMiniAppComposerMessages(
-        token,
-        'Spark closed before the floating chat message completed',
-      );
-      useMiniAppStore.getState().releaseComposer(currentAppId, token);
-    };
-  }, [app.id]);
 
   // Listen for AI stream events from Tauri and forward them to the iframe.
   useEffect(() => {
@@ -777,9 +837,8 @@ export function useMiniAppBridge(
       if (payload.appId === app.id && (payload.type === 'done' || payload.type === 'error')) {
         trackMiniAppStream(app.id, payload.streamId, surfaceScope, false);
       }
-      if (!iframeRef.current?.contentWindow) return;
       if (payload.appId !== currentAppId) return;
-      iframeRef.current.contentWindow.postMessage(
+      deliveryRef.current?.send(
         {
           type: 'openbitfun:event',
           event: 'ai:stream',
@@ -789,7 +848,6 @@ export function useMiniAppBridge(
             data: payload.data,
           },
         },
-        '*',
       );
     });
 
@@ -829,7 +887,6 @@ export function useMiniAppBridge(
       api.listen<{ sessionId?: string; parentSessionId?: string; [key: string]: unknown }>(
         `agentic://${eventName}`,
         (payload) => {
-          if (!iframeRef.current?.contentWindow) return;
           const eventSessionId = payload?.sessionId;
           if (!eventSessionId) return;
           const parentSessionId = payload.parentSessionId;
@@ -839,13 +896,12 @@ export function useMiniAppBridge(
               && typeof parentSessionId === 'string'
               && agentSessionIdsRef.current.has(parentSessionId));
           if (!ownsSession) return;
-          iframeRef.current.contentWindow.postMessage(
+          deliveryRef.current?.send(
             {
               type: 'openbitfun:event',
               event: 'agent:event',
               payload: { sourceEvent: eventName, ...payload },
             },
-            '*',
           );
         },
       ),
@@ -864,8 +920,7 @@ export function useMiniAppBridge(
     const unlisten = api.listen<{ appId: string; event: string; data: unknown }>(
       eventName,
       (payload) => {
-        if (!iframeRef.current?.contentWindow) return;
-        iframeRef.current.contentWindow.postMessage(
+        deliveryRef.current?.send(
           {
             type: 'openbitfun:event',
             event: 'worker:event',
@@ -874,7 +929,6 @@ export function useMiniAppBridge(
               data: payload.data,
             },
           },
-          '*',
         );
       },
     );

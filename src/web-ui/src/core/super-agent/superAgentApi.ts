@@ -193,8 +193,8 @@ async function withFallback<T>(command: string, args: unknown, fallback: () => T
 }
 
 export const superAgentApi = {
-  overview(): Promise<SuperAgentOverview> {
-    return withFallback('flint_super_agent_overview', { request: {} }, () => readLocalOverview());
+  overview(missionId?: string): Promise<SuperAgentOverview> {
+    return withFallback('flint_super_agent_overview', { request: missionId ? { missionId } : {} }, () => readLocalOverview());
   },
 
   listAssistantSessions(request: ListAssistantSessionsRequest): Promise<ListAssistantSessionsResponse> {

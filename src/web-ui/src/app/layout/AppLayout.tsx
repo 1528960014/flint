@@ -554,8 +554,7 @@ const AppLayout: React.FC<AppLayoutProps> = ({ className = '' }) => {
   React.useEffect(() => {
     let switchPanelTimer: ReturnType<typeof setTimeout> | null = null;
     const handleSwitchToFilesPanel = () => {
-      switchLeftPanelTab('files');
-      if (state.layout.leftPanelCollapsed) toggleLeftPanel();
+      switchLeftPanelTab('files'); // Also expands the sidebar.
       if (state.layout.rightPanelCollapsed && !isStandaloneSettingsActive()) {
         if (switchPanelTimer !== null) {
           clearTimeout(switchPanelTimer);
@@ -575,7 +574,7 @@ const AppLayout: React.FC<AppLayoutProps> = ({ className = '' }) => {
         switchPanelTimer = null;
       }
     };
-  }, [state.layout.leftPanelCollapsed, state.layout.rightPanelCollapsed, switchLeftPanelTab, toggleLeftPanel, toggleAvailableRightPanel]);
+  }, [state.layout.rightPanelCollapsed, switchLeftPanelTab, toggleAvailableRightPanel]);
 
   // Toolbar send message
   React.useEffect(() => {

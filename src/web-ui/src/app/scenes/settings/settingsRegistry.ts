@@ -598,12 +598,9 @@ export const SETTINGS_PAGE_MANIFESTS: readonly SettingsPageManifest[] = [
     icon: DatabaseBackup,
     labelKey: 'navigation.pages.backup.label',
     descriptionKey: 'navigation.pages.backup.description',
-    keywords: ['backup', 'export', 'import', 'reset', 'external import', 'integrations', 'ecosystem', 'opencode', 'claude code', 'codex', 'cursor', '导入', '导出', '备份', '重置', '外部导入', '迁移'],
-    namespaces: ['settings', 'scenes/ecosystem-compatibility', 'settings/external-apps', 'settings/acp-agents'],
-    searchPhrases: [
-      phrase('scenes/ecosystem-compatibility', 'title'),
-      phrase('scenes/ecosystem-compatibility', 'applications.title'),
-    ],
+    keywords: ['backup', 'export', 'import', 'reset', '导入', '导出', '备份', '重置'],
+    namespaces: ['settings'],
+    searchPhrases: [phrase('settings', 'backupImport.title')],
     sections: [
       {
         id: 'backup',
@@ -612,10 +609,11 @@ export const SETTINGS_PAGE_MANIFESTS: readonly SettingsPageManifest[] = [
         searchPhrases: [phrase('settings', 'advanced.data.export'), phrase('settings', 'advanced.data.import')],
       },
       {
+        // Keep the historical deep link, but land on the actual JSON import row.
         id: 'external-import',
-        labelKey: 'navigation.sections.external-import',
-        keywords: ['external import', 'claude code', 'codex', 'opencode', '外部导入', '迁移'],
-        searchPhrases: [phrase('scenes/ecosystem-compatibility', 'title')],
+        labelKey: 'backupImport.importLabel',
+        keywords: ['import', 'json', 'restore', '导入'],
+        searchPhrases: [phrase('settings', 'backupImport.importDesc')],
       },
     ],
     load: () => import('./pages/data/BackupImportSettingsPage'),

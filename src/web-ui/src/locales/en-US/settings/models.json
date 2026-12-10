@@ -649,7 +649,8 @@
     "newConfig": "New Configuration",
     "addModel": "Add Model",
     "addProvider": "Add Provider",
-    "createFirst": "Create First Configuration"
+    "createFirst": "Create First Configuration",
+    "retry": "Retry"
   },
   "deleteConfirm": {
     "title": "Delete model configuration?",
@@ -1176,5 +1177,9 @@
     "unsupported": "This host does not support side-question model defaults.",
     "failed": "Could not load or save the side-question model setting. Your saved choice is retained.",
     "retry": "Retry"
-  }
+  },
+  "proxyMovedHint": "Network proxy settings are now under Application & Environment → Network & Proxy.",
+  "openNetworkProxyPage": "Open Network & Proxy",
+  "mediaMovedHint": "Image generation, voice input (STT), and real-time voice calls are now managed on a separate page.",
+  "openMediaVoicePage": "Open Voice & Media"
 }

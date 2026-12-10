@@ -1,5 +1,4 @@
- 
-
+/// <reference types="vitest/importMeta" />
 import { api } from './ApiClient';
 import { createTauriCommandError } from '../errors/TauriCommandError';
 import type { ConnectionTestMessageCode } from '@/shared/utils/aiConnectionTestMessages';
@@ -54,7 +53,23 @@ export interface ProbeModelReasoningCapabilitiesResult {
   reasoning_off_strategy?: ReasoningOffStrategy | string;
   default_thinking_enabled?: boolean;
   detected_via: string;
+  source?: string;
+  /** Unverified suggestions must not be persisted as discovered capabilities. */
+  suggested_reasoning_efforts?: string[];
   error_hint?: string;
+}
+
+function verifiedReasoningProbe(result: ProbeModelReasoningCapabilitiesResult): ProbeModelReasoningCapabilitiesResult {
+  if (result.source !== 'heuristic' && result.detected_via !== 'catalog_heuristic') return result;
+  // Older daemons placed name-based guesses directly in the supported list.
+  // Both the manual probe and quick-add UI treat this list as verified.
+  return {
+    model_id: result.model_id,
+    detected_via: 'fallback',
+    source: 'heuristic',
+    suggested_reasoning_efforts: result.supported_reasoning_efforts,
+    supported_reasoning_efforts: [],
+  };
 }
 
 export interface AIModelCatalogEntry {
@@ -454,10 +469,10 @@ export class AIApi {
       };
     }
     try {
-      return await api.invoke<ProbeModelReasoningCapabilitiesResult>(
+      return verifiedReasoningProbe(await api.invoke<ProbeModelReasoningCapabilitiesResult>(
         'probe_model_reasoning_capabilities',
         { request: config },
-      );
+      ));
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       return {
@@ -613,3 +628,18 @@ export class AIApi {
 }
 
 export const aiApi = new AIApi();
+
+if (import.meta.env.DEV && import.meta.vitest) {
+  const { it, expect } = import.meta.vitest;
+  it('keeps heuristic effort suggestions out of verified model settings', () => {
+    const model = { model_id: 'o3-local', supported_reasoning_efforts: ['low'], reasoning_off_strategy: 'omit' };
+    for (const wire of [{ detected_via: 'catalog_heuristic' }, { detected_via: 'fallback', source: 'heuristic' }]) {
+      const result = verifiedReasoningProbe({ ...model, ...wire });
+      expect(result.suggested_reasoning_efforts).toEqual(['low']);
+      expect(result.supported_reasoning_efforts).toEqual([]);
+      expect(result.reasoning_off_strategy).toBeUndefined();
+    }
+    const declared = { ...model, detected_via: 'model_metadata', source: 'server_catalog' };
+    expect(verifiedReasoningProbe(declared)).toBe(declared);
+  });
+}

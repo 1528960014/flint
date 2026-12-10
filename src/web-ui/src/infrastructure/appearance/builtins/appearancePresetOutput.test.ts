@@ -1,5 +1,6 @@
 import { themeCssVariables, themes, type ThemeTokenName } from '@openbitfun/theme-openbitfun';
 import { describe, expect, it } from 'vitest';
+import { compositeOver, parseColor, relativeLuminance } from '../srgb';
 import { SUBAGENT_AVATAR_IDS } from '../../../flow_chat/subagent-identity/catalog';
 import { APPEARANCE_ROOT_TOKEN_NAMES } from '../appearanceTokenContract';
 
@@ -24,18 +25,10 @@ import {
 } from './paletteHelpers';
 
 function statusContrast(content: string, tint: string, background: string): number {
-  const parse = (value: string): number[] => value.startsWith('#')
-    ? [1, 3, 5].map(offset => Number.parseInt(value.slice(offset, offset + 2), 16))
-    : value.match(/[\d.]+/g)!.map(Number);
-  const backdrop = parse(background);
-  const surface = parse(tint);
-  const alpha = surface[3] ?? 1;
-  const luminance = (rgb: number[]): number => rgb.map(channel => {
-    const normalized = channel / 255;
-    return normalized <= 0.04045 ? normalized / 12.92 : ((normalized + 0.055) / 1.055) ** 2.4;
-  }).reduce((sum, channel, index) => sum + channel * [0.2126, 0.7152, 0.0722][index], 0);
-  const first = luminance(parse(content));
-  const second = luminance(backdrop.map((channel, index) => surface[index] * alpha + channel * (1 - alpha)));
+  const parse = (css: string) => parseColor(css, false)!;
+  const bg = compositeOver(parse(tint), parse(background));
+  const first = relativeLuminance(compositeOver(parse(content), bg));
+  const second = relativeLuminance(bg);
   return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
 }
 
@@ -59,18 +52,24 @@ describe('builtin appearance preset output', () => {
     const settings = getBuiltinAppearance('openbitfun-light')?.renderers?.['theme-tokens']?.settings;
     for (const tokens of [settings?.tokens, settings?.scopes?.chrome].filter(Boolean)) {
       for (const [name, value] of Object.entries(themes.light)) {
-        if (name.startsWith('color.field.') || name === 'color.actionCard.background' || name.startsWith('color.composer.')) expect(tokens?.[themeCssVariables[name as ThemeTokenName]]).toBe(value);
+        // Paint states stay public. Text-bearing placeholders use the preset's AA ink.
+        if ((name.startsWith('color.field.') && name !== 'color.field.placeholder')
+          || name === 'color.actionCard.background' || name.startsWith('color.composer.')) {
+          expect(tokens?.[themeCssVariables[name as ThemeTokenName]]).toBe(value);
+        }
       }
     }
     expect(settings?.tokens['--openbitfun-color-number-badge-background']).toBe(themes.light['color.numberBadge.background']);
-    expect(settings?.tokens['--openbitfun-color-key-hint-content']).toBe(themes.light['color.keyHint.content']);
+    expect(statusContrast(settings!.tokens['--openbitfun-color-key-hint-content']!,
+      settings!.tokens['--openbitfun-color-key-hint-background']!, settings!.tokens['--openbitfun-color-surface-raised']!))
+      .toBeGreaterThanOrEqual(4.5);
     expect(settings?.tokens['--openbitfun-color-scrollbar-thumb']).toBe(themes.light['color.scrollbar.thumb']);
     expect(settings?.tokens['--openbitfun-color-field-border']).toBe('rgba(0, 0, 0, 0.08)');
     expect(settings?.tokens['--openbitfun-color-field-border-hover']).toBe('rgba(0, 0, 0, 0.20)');
     expect(settings?.tokens['--openbitfun-color-field-border-active']).toBe('rgba(0, 0, 0, 0.20)');
     expect(settings?.tokens['--openbitfun-color-field-border-focus']).toBe(themes.light['color.field.borderFocus']);
     expect(settings?.tokens['--openbitfun-color-field-group-background']).toBe('rgba(0, 0, 0, 0.03)');
-    expect(settings?.tokens['--openbitfun-color-field-placeholder']).toBe('rgba(0, 0, 0, 0.40)');
+    expect(settings?.tokens['--openbitfun-color-field-placeholder']).toBe(settings?.tokens['--openbitfun-color-content-muted']);
     for (const palette of builtinAppearancePalettes) {
       if (palette.id === 'openbitfun-light') continue;
       const tokens = getBuiltinAppearanceThemeTokens(palette.id);
@@ -79,7 +78,7 @@ describe('builtin appearance preset output', () => {
       expect(tokens['--openbitfun-color-field-border-focus']).toBe(palette.colors.accent[500]);
       expect(tokens['--openbitfun-color-field-border-active']).toBe(palette.colors.accent[500]);
       expect(tokens['--openbitfun-color-field-group-background']).toBe(palette.colors.background.tertiary);
-      expect(tokens['--openbitfun-color-field-placeholder']).toBe(palette.colors.text.muted);
+      expect(tokens['--openbitfun-color-field-placeholder']).toBe(tokens['--openbitfun-color-content-muted']);
     }
   });
   it('uses the public Button palette in default appearances without changing shared action colors', () => {
@@ -88,12 +87,19 @@ describe('builtin appearance preset output', () => {
       const settings = appearance?.renderers?.['theme-tokens']?.settings;
       for (const [name, value] of Object.entries(themes[mode])) {
         if (!name.startsWith('component.button.')) continue;
-        expect(settings?.tokens[themeCssVariables[name as ThemeTokenName]]).toBe(value);
+        const actual = settings?.tokens[themeCssVariables[name as ThemeTokenName]];
+        if (['component.button.content', 'component.button.textContent', 'component.button.textContentHover'].includes(name)) {
+          // Foregrounds remain readable on top of the published Button paint.
+          expect(statusContrast(actual!, settings!.tokens['--openbitfun-component-button-fill-background-hover']!,
+            settings!.tokens['--openbitfun-color-surface-raised']!)).toBeGreaterThanOrEqual(4.5);
+        } else {
+          expect(actual).toBe(value);
+        }
       }
     }
     const light = getBuiltinAppearanceThemeTokens('openbitfun-light');
     expect(light['--openbitfun-component-button-content']).toBe('rgba(0, 0, 0, 0.80)');
-    expect(light['--openbitfun-component-button-text-content']).toBe('#059cb0');
+    expect(light['--openbitfun-component-button-text-content']).toBe(light['--openbitfun-color-link-default']);
     expect(light['--openbitfun-color-action-primary-background']).toBe('#101a27');
     expect(light['--openbitfun-color-action-neutral-content']).toBe('rgba(0, 0, 0, 0.80)');
   });
@@ -103,7 +109,8 @@ describe('builtin appearance preset output', () => {
       if (palette.id === 'openbitfun-light' || palette.id === 'openbitfun-dark') continue;
       const tokens = getBuiltinAppearanceThemeTokens(palette.id);
       expect(tokens['--openbitfun-component-button-primary-background']).toBe(tokens['--openbitfun-color-action-primary-background']);
-      expect(tokens['--openbitfun-component-button-text-content']).toBe(tokens['--openbitfun-color-accent-default']);
+      expect(statusContrast(tokens['--openbitfun-component-button-text-content']!, tokens['--openbitfun-color-action-neutral-surface-hover']!,
+        tokens['--openbitfun-color-surface-raised']!), palette.id).toBeGreaterThanOrEqual(4.5);
       expect(tokens['--openbitfun-component-button-content']).toBe(tokens['--openbitfun-color-action-neutral-content']);
     }
   });
@@ -112,10 +119,11 @@ describe('builtin appearance preset output', () => {
     const settings = getBuiltinAppearance('openbitfun-light')!.renderers!['theme-tokens']!.settings;
     for (const tokens of [settings.tokens, ...(settings.scopes?.chrome ? [settings.scopes.chrome] : [])]) {
       expect(tokens['--openbitfun-color-action-neutral-content']).toBe(themes.light['color.action.neutral.content']);
-      expect(tokens['--openbitfun-color-content-caption']).toBe(themes.light['color.content.caption']);
+      expect(tokens['--openbitfun-color-content-caption']).toBe(tokens['--openbitfun-color-content-muted']);
     }
     for (const palette of builtinAppearancePalettes.filter(p => p.id !== 'openbitfun-light')) {
-      expect(getBuiltinAppearanceThemeTokens(palette.id)['--openbitfun-color-action-neutral-content']).toBe(palette.colors.text.secondary);
+      const tokens = getBuiltinAppearanceThemeTokens(palette.id);
+      expect(tokens['--openbitfun-color-action-neutral-content']).toBe(tokens['--openbitfun-component-button-content']);
     }
   });
 
@@ -391,7 +399,6 @@ describe('builtin appearance preset output', () => {
     expect(tokens).toMatchObject({
       '--openbitfun-color-surface-canvas': '#ffffff',
       '--openbitfun-color-content-primary': 'rgba(0, 0, 0, 0.80)',
-      '--openbitfun-color-content-secondary': 'rgba(0, 0, 0, 0.60)',
       '--openbitfun-color-content-disabled': 'rgba(0, 0, 0, 0.30)',
       '--openbitfun-color-border-subtle': 'rgba(16, 26, 39, 0.08)',
       '--openbitfun-color-border-default': 'rgba(16, 26, 39, 0.15)',
@@ -404,9 +411,13 @@ describe('builtin appearance preset output', () => {
       '--openbitfun-component-config-page-section-shadow': 'none',
       '--openbitfun-component-config-page-divider': 'rgba(16, 26, 39, 0.08)',
     });
+    expect(statusContrast(tokens!['--openbitfun-color-content-secondary']!,
+      tokens!['--openbitfun-color-action-quiet-hover']!, tokens!['--openbitfun-color-surface-canvas']!)).toBeGreaterThanOrEqual(4.5);
+    expect(statusContrast(chromeTokens!['--openbitfun-color-content-primary']!,
+      chromeTokens!['--openbitfun-color-action-neutral-surface-pressed']!, chromeTokens!['--openbitfun-color-surface-chrome']!))
+      .toBeGreaterThanOrEqual(4.5);
     expect(chromeTokens).toMatchObject({
       '--openbitfun-color-surface-canvas': '#1c1c1f',
-      '--openbitfun-color-content-primary': '#f3f3f5',
       '--openbitfun-color-action-quiet-hover': 'rgba(255, 255, 255, 0.06)',
     });
   });

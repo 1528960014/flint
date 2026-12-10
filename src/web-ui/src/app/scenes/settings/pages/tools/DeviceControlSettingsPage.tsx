@@ -42,6 +42,9 @@ type SlipwingBrowserConnectionStatus = {
   status: 'connected' | 'stale' | 'disconnected' | string;
   connected: boolean;
   routeSaved: boolean;
+  routeForgotten?: boolean;
+  connectionReleased?: boolean;
+  disconnectNote?: string;
   session: string | null;
   cdpUrl: string | null;
   tabs: number | null;
@@ -71,7 +74,9 @@ type SlipwingStatusPayload = {
 };
 
 const CHROME_REMOTE_DEBUGGING_URL = 'chrome://inspect/#remote-debugging';
-const BROWSER_CONNECT_TIMEOUT_MS = 130_000;
+// End-to-end ceiling: the daemon bounds the approval operation, then Electron
+// has time to return its result over stdio before the renderer stops waiting.
+const BROWSER_CONNECT_TIMEOUT_MS = 135_000;
 
 type ComputerUseStatusPayload = {
   computerUseEnabled: boolean;
@@ -192,7 +197,9 @@ const DeviceControlSettingsPage: React.FC = () => {
       notificationService.success(t('messages.saveSuccess'), { duration: 2000 });
     } catch (error) {
       log.error('slipwing_set_default_mode failed', error);
-      notificationService.error(t('messages.saveFailed'));
+      // Applying the runtime preference can fail after the config was saved.
+      // Preserve the host's diagnostic and leave the control available to retry.
+      notificationService.error(error instanceof Error ? error.message : String(error || t('messages.saveFailed')));
     } finally {
       setSlipwingBusy(false);
     }
@@ -254,12 +261,25 @@ const DeviceControlSettingsPage: React.FC = () => {
     try {
       const nextSlipwing = await api.invoke<SlipwingStatusPayload>('slipwing_browser_disconnect');
       setSlipwingStatus(nextSlipwing);
-      notificationService.success(t('computerUse.slipwing.browserDisconnectSuccess'), { duration: 2500 });
+      const receipt = nextSlipwing.browserConnection;
+      if (receipt?.routeSaved || receipt?.connected || receipt?.routeForgotten === false) {
+        throw new Error(receipt.error || t('computerUse.slipwing.browserDisconnectFailed'));
+      }
+      if (receipt?.connectionReleased === true) {
+        notificationService.success(t('computerUse.slipwing.browserDisconnectSuccess'), { duration: 2500 });
+      } else if (receipt?.routeForgotten) {
+        // The bundled CLI removes its saved route; it does not detach Chrome.
+        // Older hosts have neither receipt field: update status, don't claim release.
+        notificationService.info(receipt.disconnectNote || t('messages.saveSuccess'), { duration: 4000 });
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error ?? '');
       log.error('slipwing_browser_disconnect failed', error);
       setBrowserConnectError(message || t('computerUse.slipwing.browserDisconnectFailed'));
       notificationService.error(t('computerUse.slipwing.browserDisconnectFailed'));
+      // A legacy CLI can forget the route without releasing the CDP session.
+      // Re-read the route rather than leaving the switch at its previous state.
+      await refreshComputerUseStatus();
     } finally {
       setBrowserConnectBusy(false);
     }

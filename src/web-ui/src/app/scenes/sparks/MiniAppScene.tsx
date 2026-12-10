@@ -10,6 +10,7 @@ import { api } from '@/infrastructure/api/service-api/ApiClient';
 import type { Spark, SparkDraft } from '@/infrastructure/api/service-api/SparkAPI';
 import { useAppearance } from '@/infrastructure/appearance';
 import { useCurrentWorkspace } from '@/infrastructure/contexts/WorkspaceContext';
+import { useNotification } from '@/shared/notification-system';
 import { createLogger } from '@/shared/utils/logger';
 import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
 
@@ -47,6 +48,7 @@ interface MiniAppSceneProps {
 }
 
 const MiniAppScene: React.FC<MiniAppSceneProps> = ({ appId }) => {
+  const notification = useNotification();
   const markCustomizationActive = useMiniAppStore((state) => state.markCustomizationActive);
   const markCustomizationIdle = useMiniAppStore((state) => state.markCustomizationIdle);
   const composerClaim = useMiniAppStore((state) => state.composerClaims[appId]);
@@ -201,7 +203,9 @@ const MiniAppScene: React.FC<MiniAppSceneProps> = ({ appId }) => {
               disabled={!app || loading}
               aria-label="画中画 (PiP)"
               icon={<Icon glyph={PictureInPicture2} size="sm" />}
-              onClick={() => void openSparkPipWindow({ appId, title: appName })}
+              onClick={() => void openSparkPipWindow({ appId, title: appName }).catch((err: unknown) => {
+                notification.error(`画中画打开失败：${err instanceof Error ? err.message : String(err)}`);
+              })}
             />
           </MiniAppActionTooltip>
         </div>

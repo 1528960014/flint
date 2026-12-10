@@ -17,8 +17,11 @@ import {
   isChiefAssistantWorkspace,
   pickExecutionOptions,
   resolveChiefDisplayName,
+  superAgentApi,
   useSuperAgentStore,
   type ApprovalItem,
+  type AssistantProfileCard,
+  type DelegationRecord,
   type DispatchMissionRequest,
   type MissionRecord,
   type UpdateAssistantProfileRequest,
@@ -26,6 +29,7 @@ import {
 } from '@/core/super-agent';
 import {
   getActiveSurfaceId,
+  getActiveSurfaceScope,
   isSurfaceChangedError,
 } from '@/infrastructure/peer-device/deviceSurface';
 import { useWorkspaceContext } from '@/infrastructure/contexts/WorkspaceContext';
@@ -81,6 +85,66 @@ export interface SuperAgentSceneProps {
 
 function actionErrorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : typeof error === 'string' ? error : fallback;
+}
+
+type RosterMember = Omit<AssistantViewItem, 'activeCount' | 'pendingApprovalCount' | 'currentTask' | 'status'>;
+
+function buildRosterIndex(members: RosterMember[]) {
+  const byId = new Map<string, number[]>();
+  const byName = new Map<string, number[]>();
+  const byWorkspace = new Map<string, number[]>();
+  function append<K>(map: Map<K, number[]>, key: K, slot: number) {
+    const slots = map.get(key);
+    if (slots) slots.push(slot);
+    else map.set(key, [slot]);
+  }
+  members.forEach(({ id, name, workspaceId }, slot) => {
+    append(byId, id, slot);
+    if (workspaceId !== undefined && workspaceId !== id) append(byId, workspaceId, slot);
+    append(byName, name.trim().toLowerCase(), slot);
+    if (workspaceId) append(byWorkspace, workspaceId, slot);
+  });
+
+  // Mirror matchesAssistantId: trim the candidate, but only case-fold names.
+  function aliases(candidate: string) {
+    const key = candidate?.trim();
+    return [key ? byId.get(key) : undefined, key ? byName.get(key.toLowerCase()) : undefined] as const;
+  }
+  function owners(candidate: string, workspaceSlots?: number[]): Iterable<number> {
+    const [exact, names] = aliases(candidate);
+    if (!workspaceSlots && !names) return exact ?? [];
+    if (!workspaceSlots && !exact) return names ?? [];
+    // A row counts once per member, even if several of its aliases match.
+    return new Set([...(exact ?? []), ...(names ?? []), ...(workspaceSlots ?? [])]);
+  }
+  return {
+    owners,
+    delegationOwners: (d: DelegationRecord) => owners(
+      d.targetAssistantId, d.targetWorkspaceId ? byWorkspace.get(d.targetWorkspaceId) : undefined,
+    ),
+    first(candidate: string): RosterMember | undefined {
+      const [exact, names] = aliases(candidate);
+      // First in roster order, not necessarily the exact-id match.
+      return members[Math.min(exact?.[0] ?? members.length, names?.[0] ?? members.length)];
+    },
+  };
+}
+
+function indexActivity<T extends { title: string }>(
+  rows: readonly T[] | undefined,
+  isActive: (row: T) => boolean,
+  owners: (row: T) => Iterable<number>,
+) {
+  const activity: Array<{ count: number; firstTitle: string } | undefined> = [];
+  for (const row of rows ?? []) {
+    if (!isActive(row)) continue;
+    for (const slot of owners(row)) {
+      const prior = activity[slot];
+      if (prior) prior.count += 1;
+      else activity[slot] = { count: 1, firstTitle: row.title };
+    }
+  }
+  return activity;
 }
 
 const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) => {
@@ -224,10 +288,8 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
   // Build unified assistant roster:
   // - `assistants`: live peer assistants (excludes L2 Chief itself and ghost profiles without local workspaces)
   // - `allKnownAssistants`: includes historical profiles so old missions/memories still resolve names & colors
-  const { assistants, allKnownAssistants } = useMemo<{
-    assistants: AssistantViewItem[];
-    allKnownAssistants: AssistantViewItem[];
-  }>(() => {
+  const profiles = overview?.profiles;
+  const { members, liveCount } = useMemo(() => {
     const rawLive: Array<{
       id: string;
       name: string;
@@ -236,12 +298,12 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
       avatarEmoji?: string;
       workspaceId?: string;
       workspacePath?: string;
-      profile?: NonNullable<typeof overview>['profiles'][number];
+      profile?: AssistantProfileCard;
     }> = [];
     const rawHistorical: typeof rawLive = [];
     const seen = new Set<string>();
 
-    const profilesById = new Map((overview?.profiles ?? []).map((p) => [p.assistantId, p]));
+    const profilesById = new Map((profiles ?? []).map((p) => [p.assistantId, p]));
     // Use opened/active assistant workspaces for the live team roster so closed/inactive
     // recent workspaces (e.g. a previously closed "助理 8") do not reappear in Super Agent.
     // Falls back to allAssistantWorkspacesList only when a test mock omits assistantWorkspacesList.
@@ -296,7 +358,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
       });
     }
 
-    for (const profile of overview?.profiles ?? []) {
+    for (const profile of profiles ?? []) {
       if (!seen.has(profile.assistantId)) {
         seen.add(profile.assistantId);
         rawHistorical.push({
@@ -308,12 +370,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
       }
     }
 
-    const workers = overview?.workers ?? [];
-    const delegations = overview?.delegations ?? [];
-    const approvals = overview?.pendingApprovals ?? [];
-    const missions = overview?.missions ?? [];
-
-    const buildViewItems = (items: typeof rawLive): AssistantViewItem[] => {
+    const buildMembers = (items: typeof rawLive): RosterMember[] => {
       const nameCounts = new Map<string, number>();
       for (const item of items) {
         nameCounts.set(item.name, (nameCounts.get(item.name) ?? 0) + 1);
@@ -324,31 +381,6 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
         const duplicate = (nameCounts.get(item.name) ?? 0) > 1;
         const disambig = duplicate ? engineLabel : '';
         const displayLabel = disambig ? `${item.name} · ${disambig}` : item.name;
-        const stub = { id: item.id, workspaceId: item.workspaceId, name: item.name };
-
-        const activeWorkers = workers.filter(
-          (w) => matchesAssistantId(w.leadAssistantId, stub) && isActiveWorkerStatus(w.status),
-        );
-        const activeDelegations = delegations.filter(
-          (d) =>
-            (matchesAssistantId(d.targetAssistantId, stub) || d.targetWorkspaceId === item.workspaceId)
-            && isActiveDelegationStatus(d.status),
-        );
-        const pendingApprovals = approvals.filter(
-          (a) => matchesAssistantId(a.leadAssistantId, stub) && a.status === 'pending',
-        );
-        const activeCount = activeWorkers.length + activeDelegations.length;
-        const status: AssistantViewItem['status'] =
-          activeCount > 0 ? 'running' : pendingApprovals.length > 0 ? 'warn' : 'idle';
-
-        const runningMission = missions.find(
-          (m) => matchesAssistantId(m.leadAssistantId, stub) && (m.status === 'running' || m.status === 'needs_approval'),
-        );
-        const currentTask =
-          activeDelegations[0]?.title
-          ?? activeWorkers[0]?.title
-          ?? runningMission?.title
-          ?? '';
 
         const specialty =
           item.profile?.specialties?.length
@@ -372,33 +404,62 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
           workspaceId: item.workspaceId,
           workspacePath: item.workspacePath,
           specialty,
-          status,
-          activeCount,
-          pendingApprovalCount: pendingApprovals.length,
-          currentTask,
           profile: item.profile,
         };
       });
     };
 
-    const liveItems = buildViewItems(rawLive);
-    const historicalItems = buildViewItems(rawHistorical);
     return {
-      assistants: liveItems,
-      allKnownAssistants: [...liveItems, ...historicalItems],
+      members: [...buildMembers(rawLive), ...buildMembers(rawHistorical)],
+      liveCount: rawLive.length,
     };
-  }, [allAssistantWorkspacesList, assistantWorkspacesList, overview, t]);
+  }, [allAssistantWorkspacesList, assistantWorkspacesList, profiles, t]);
+
+  const rosterIndex = useMemo(() => buildRosterIndex(members), [members]);
+  const workers = overview?.workers;
+  const delegations = overview?.delegations;
+  const approvals = overview?.pendingApprovals;
+  const missions = overview?.missions;
+  const workerActivity = useMemo(() => indexActivity(
+    workers, (w) => isActiveWorkerStatus(w.status), (w) => rosterIndex.owners(w.leadAssistantId),
+  ), [workers, rosterIndex]);
+  const delegationActivity = useMemo(() => indexActivity(
+    delegations, (d) => isActiveDelegationStatus(d.status), rosterIndex.delegationOwners,
+  ), [delegations, rosterIndex]);
+  const approvalActivity = useMemo(() => indexActivity(
+    approvals, (a) => a.status === 'pending', (a) => rosterIndex.owners(a.leadAssistantId),
+  ), [approvals, rosterIndex]);
+  const missionActivity = useMemo(() => indexActivity(
+    missions, (m) => m.status === 'running' || m.status === 'needs_approval', (m) => rosterIndex.owners(m.leadAssistantId),
+  ), [missions, rosterIndex]);
+
+  const { assistants, allKnownAssistants } = useMemo(() => {
+    const allKnownAssistants = members.map((member, slot): AssistantViewItem => {
+      const worker = workerActivity[slot];
+      const delegation = delegationActivity[slot];
+      const activeCount = (worker?.count ?? 0) + (delegation?.count ?? 0);
+      const pendingApprovalCount = approvalActivity[slot]?.count ?? 0;
+      return {
+        ...member,
+        activeCount,
+        pendingApprovalCount,
+        status: activeCount > 0 ? 'running' : pendingApprovalCount > 0 ? 'warn' : 'idle',
+        currentTask: delegation?.firstTitle ?? worker?.firstTitle ?? missionActivity[slot]?.firstTitle ?? '',
+      };
+    });
+    return { assistants: allKnownAssistants.slice(0, liveCount), allKnownAssistants };
+  }, [members, liveCount, workerActivity, delegationActivity, approvalActivity, missionActivity]);
 
   const dispatchAssistants = useMemo<AssistantDispatchOption[]>(
     () =>
-      assistants.map((a) => ({
+      members.slice(0, liveCount).map((a) => ({
         id: a.id,
         label: a.displayLabel,
         engine: a.engine,
         workspaceId: a.workspaceId,
         workspacePath: a.workspacePath,
       })),
-    [assistants],
+    [members, liveCount],
   );
 
   const projectRepos = useMemo<ProjectRepoOption[]>(
@@ -413,27 +474,28 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
 
   const upstreamMissionOptions = useMemo<UpstreamMissionOption[]>(
     () =>
-      (overview?.missions ?? [])
+      (missions ?? [])
         .filter((m) => m.status === 'running' || m.status === 'planned' || m.status === 'needs_approval')
         .map((m) => {
-          const owner = allKnownAssistants.find((a) => matchesAssistantId(m.leadAssistantId, a));
+          const owner = rosterIndex.first(m.leadAssistantId);
           return {
             id: m.id,
             label: `${owner?.displayLabel ?? m.leadAssistantId} · ${m.title}`,
           };
         }),
-    [allKnownAssistants, overview?.missions],
+    [rosterIndex, missions],
   );
 
   const artifacts = useMemo(() => {
     void chatArtifactVersion;
     return collectSuperAgentArtifacts({
       overview,
-      assistants: allKnownAssistants,
+      assistants: members,
+      findAssistant: rosterIndex.first,
       pinnedItems: pinnedPreviews,
-      projectWorkspaces: projectRepos.map((r) => ({ id: r.id, rootPath: r.rootPath })),
+      projectWorkspaces: projectRepos,
     });
-  }, [allKnownAssistants, chatArtifactVersion, overview, pinnedPreviews, projectRepos]);
+  }, [members, rosterIndex, chatArtifactVersion, overview, pinnedPreviews, projectRepos]);
 
   const artifactCountByMission = useMemo(() => {
     const counts = new Map<string, number>();
@@ -448,12 +510,12 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
     const counts = new Map<string, number>();
     for (const item of artifacts) {
       if (!item.assistantId) continue;
-      const owner = allKnownAssistants.find((a) => matchesAssistantId(item.assistantId, a));
+      const owner = rosterIndex.first(item.assistantId);
       const key = owner?.id ?? item.assistantId;
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }
     return counts;
-  }, [allKnownAssistants, artifacts]);
+  }, [rosterIndex, artifacts]);
 
   const pendingApprovals = useMemo(
     () =>
@@ -662,8 +724,14 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
     setDispatchOpen(true);
   }, [assistants, t]);
 
-  const handleRetryMission = useCallback(async (mission: MissionRecord) => {
+  const handleRetryMission = useCallback(async (selected: MissionRecord) => {
     try {
+      // A display preview must never become the mandate of a new run.
+      const scope = getActiveSurfaceScope();
+      const source = overview?.historyTotals ? await superAgentApi.overview(selected.id) : overview;
+      scope.assertCurrent('retry mission');
+      const mission = source?.missions.find((m) => m.id === selected.id);
+      if (!mission) return;
       const targetAssistant =
         assistants.find((a) => matchesAssistantId(mission.leadAssistantId, a))
         ?? assistants[0];
@@ -671,8 +739,8 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
         notificationService.error('暂无可用助理承接重派任务');
         return;
       }
-      const prior = overview?.delegations?.find((d) => d.missionId === mission.id)
-        ?? overview?.workers.find((w) => w.missionId === mission.id && !w.supersededBy)?.mandate;
+      const prior = source?.delegations?.find((d) => d.missionId === mission.id)
+        ?? source?.workers.find((w) => w.missionId === mission.id && !w.supersededBy)?.mandate;
       const result = await dispatchMission({
         ...pickExecutionOptions(prior),
         callerTier: 'chief',

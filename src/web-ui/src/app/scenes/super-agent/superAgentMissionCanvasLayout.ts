@@ -91,21 +91,90 @@ export interface CanvasGraphEdge {
   midY: number;
 }
 
-export interface CanvasGroupBox {
-  id: string;
-  label: string;
+export interface CanvasRect {
   x: number;
   y: number;
   width: number;
   height: number;
 }
 
+export interface CanvasGroupBox extends CanvasRect {
+  id: string;
+  label: string;
+  memberIds: string[];
+}
+
 export interface CanvasGraphLayout {
   nodes: CanvasGraphNode[];
   edges: CanvasGraphEdge[];
   groups: CanvasGroupBox[];
-  width: number;
-  height: number;
+}
+
+export interface CanvasPoint { x: number; y: number }
+export interface CanvasCamera extends CanvasPoint { zoom: number }
+
+export const MIN_ZOOM = 0.25;
+export const MAX_ZOOM = 2.5;
+export const HOME_CAMERA: CanvasCamera = { x: 0, y: 0, zoom: 1 };
+
+export function viewportToWorld(camera: CanvasCamera, point: CanvasPoint): CanvasPoint {
+  return { x: (point.x - camera.x) / camera.zoom, y: (point.y - camera.y) / camera.zoom };
+}
+
+export function zoomCanvasAt(camera: CanvasCamera, anchor: CanvasPoint, requested: number): CanvasCamera {
+  // A fit-only overview may be smaller than the interactive zoom range. Scrolling
+  // out there must not unexpectedly zoom *in*; zooming in returns to manual zoom.
+  if (camera.zoom < MIN_ZOOM && requested <= camera.zoom) return camera;
+  const zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, requested));
+  if (zoom === camera.zoom) return camera;
+  const world = viewportToWorld(camera, anchor);
+  return { x: anchor.x - world.x * zoom, y: anchor.y - world.y * zoom, zoom };
+}
+
+export function canvasBounds(rects: readonly CanvasRect[]): CanvasRect {
+  if (!rects.length) return { x: 0, y: 0, width: 0, height: 0 };
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const r of rects) {
+    minX = Math.min(minX, r.x);
+    minY = Math.min(minY, r.y);
+    maxX = Math.max(maxX, r.x + r.width);
+    maxY = Math.max(maxY, r.y + r.height);
+  }
+  return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+}
+
+export function fitCanvasView(rects: readonly CanvasRect[], width: number, height: number): CanvasCamera {
+  if (!rects.length || width <= 0 || height <= 0) return HOME_CAMERA;
+  const bounds = canvasBounds(rects);
+  const padX = Math.min(48, width * 0.1);
+  const padTop = Math.min(32, height * 0.1);
+  const padBottom = Math.min(80, height * 0.2); // reserve space for the camera/team dock
+  const availH = height - padTop - padBottom;
+  // Don't round or impose the manual 25% floor: even a very sparse graph must fit.
+  const zoom = Math.min(1, (width - 2 * padX) / bounds.width, availH / bounds.height);
+  return {
+    x: width / 2 - (bounds.x + bounds.width / 2) * zoom,
+    y: padTop + availH / 2 - (bounds.y + bounds.height / 2) * zoom,
+    zoom,
+  };
+}
+
+export function canvasGrid(camera: CanvasCamera) {
+  // At low/high zoom show every other grid line (or subdivide). All tiers share
+  // the same world origin. Account for the dot being at the CSS tile's center.
+  const base = 22 * camera.zoom;
+  const size = base * 2 ** Math.ceil(Math.log2(14 / base));
+  const phase = (pan: number) => ((pan % size - size / 2) % size + size) % size;
+  return { size, x: phase(camera.x), y: phase(camera.y) };
+}
+
+export function parallelGroupFrame(members: readonly CanvasRect[]): CanvasRect {
+  const b = canvasBounds(members);
+  return { x: b.x - 16, y: b.y - 30, width: b.width + 32, height: b.height + 46 };
+}
+
+function parallelGroup(id: string, label: string, members: CanvasGraphNode[]): CanvasGroupBox {
+  return { id, label, memberIds: members.map((n) => n.id), ...parallelGroupFrame(members) };
 }
 
 export const NODE_W = 256;
@@ -192,13 +261,17 @@ function workerStatusLabel(status: WorkerRunRecord['status']): string {
   }
 }
 
+function bezierHandle(x1: number, x2: number) {
+  return Math.max(44, Math.abs(x2 - x1) * 0.48);
+}
+
 export function buildBezierPath(
   x1: number,
   y1: number,
   x2: number,
   y2: number,
 ): { path: string; midX: number; midY: number } {
-  const dx = Math.max(44, Math.abs(x2 - x1) * 0.48);
+  const dx = bezierHandle(x1, x2);
   const path = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
   return {
     path,
@@ -484,7 +557,7 @@ function layoutDraftGraph(
 ): CanvasGraphLayout {
   const steps = draft.steps;
   if (steps.length === 0) {
-    return { nodes: [], edges: [], groups: [], width: 560, height: 280 };
+    return { nodes: [], edges: [], groups: [] };
   }
 
   const byId = new Map(steps.map((s) => [s.id, s]));
@@ -596,38 +669,10 @@ function layoutDraftGraph(
 
   const groups: CanvasGroupBox[] = [];
   if (steps.length >= 2 && edges.length === 0) {
-    const minX = Math.min(...nodes.map((n) => n.x)) - 16;
-    const minY = Math.min(...nodes.map((n) => n.y)) - 30;
-    const maxX = Math.max(...nodes.map((n) => n.x + n.width)) + 16;
-    const maxY = Math.max(...nodes.map((n) => n.y + n.height)) + 16;
-    groups.push({
-      id: 'draft-parallel-group',
-      label: `并行草案 · ${steps.length} 路并发`,
-      x: minX,
-      y: minY,
-      width: maxX - minX,
-      height: maxY - minY,
-    });
+    groups.push(parallelGroup('draft-parallel-group', `并行草案 · ${steps.length} 路并发`, nodes));
   }
 
-  const maxRight = Math.max(
-    ...nodes.map((n) => n.x + n.width),
-    ...groups.map((g) => g.x + g.width),
-    420,
-  );
-  const maxBottom = Math.max(
-    ...nodes.map((n) => n.y + n.height),
-    ...groups.map((g) => g.y + g.height),
-    220,
-  );
-
-  return {
-    nodes,
-    edges,
-    groups,
-    width: maxRight + PAD_X,
-    height: maxBottom + PAD_Y,
-  };
+  return { nodes, edges, groups };
 }
 
 function layoutLiveGraph(
@@ -636,7 +681,7 @@ function layoutLiveGraph(
 ): CanvasGraphLayout {
   const entries = scope.entries;
   if (entries.length === 0) {
-    return { nodes: [], edges: [], groups: [], width: 560, height: 280 };
+    return { nodes: [], edges: [], groups: [] };
   }
 
   const entryById = new Map(entries.map((e) => [e.mission.id, e]));
@@ -791,18 +836,7 @@ function layoutLiveGraph(
   if (scope.isParallelRace) {
     const raceNodes = nodes.filter((n) => n.kind === 'mission');
     if (raceNodes.length >= 2) {
-      const minX = Math.min(...raceNodes.map((n) => n.x)) - 16;
-      const minY = Math.min(...raceNodes.map((n) => n.y)) - 30;
-      const maxX = Math.max(...raceNodes.map((n) => n.x + n.width)) + 16;
-      const maxY = Math.max(...raceNodes.map((n) => n.y + n.height)) + 16;
-      groups.push({
-        id: `group:${scope.id}`,
-        label: `并行赛马 · ${raceNodes.length} 路`,
-        x: minX,
-        y: minY,
-        width: maxX - minX,
-        height: maxY - minY,
-      });
+      groups.push(parallelGroup(`group:${scope.id}`, `并行赛马 · ${raceNodes.length} 路`, raceNodes));
 
       const synthTone: CanvasNodeTone =
         scope.runningCount > 0
@@ -963,24 +997,7 @@ function layoutLiveGraph(
     });
   }
 
-  const maxRight = Math.max(
-    ...nodes.map((n) => n.x + n.width),
-    ...groups.map((g) => g.x + g.width),
-    420,
-  );
-  const maxBottom = Math.max(
-    ...nodes.map((n) => n.y + n.height),
-    ...groups.map((g) => g.y + g.height),
-    220,
-  );
-
-  return {
-    nodes,
-    edges,
-    groups,
-    width: maxRight + PAD_X,
-    height: maxBottom + PAD_Y,
-  };
+  return { nodes, edges, groups };
 }
 
 /**
@@ -1021,22 +1038,44 @@ export function applyNodePositionOverrides(
     return { ...edge, path, midX, midY };
   });
 
-  const maxRight = Math.max(...nodes.map((n) => n.x + n.width), 420);
-  const maxBottom = Math.max(...nodes.map((n) => n.y + n.height), 220);
-
-  return {
-    nodes,
-    edges,
-    // Hide static auto-layout parallel bounding boxes once user freely repositions nodes
-    groups: [],
-    width: Math.max(layout.width, maxRight + PAD_X),
-    height: Math.max(layout.height, maxBottom + PAD_Y),
-  };
+  const groups = layout.groups.map((group) => ({
+    ...group,
+    ...parallelGroupFrame(group.memberIds.map((id) => nodeById.get(id)!)),
+  }));
+  return { nodes, edges, groups };
 }
 
-/**
- * Finds the closest removable draft edge to a stage point by sampling each cubic bezier curve.
- */
+function segmentDistance(p: CanvasPoint, a: CanvasPoint, d: CanvasPoint) {
+  const dx = d.x - a.x, dy = d.y - a.y;
+  const length2 = dx * dx + dy * dy;
+  const t = length2 ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / length2)) : 0;
+  return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+}
+
+function halfway(a: CanvasPoint, b: CanvasPoint): CanvasPoint {
+  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+}
+
+// Fixed sample points leave large dead zones on long edges. Prune by the
+// control hull and flatten only nearby segments to sub-pixel screen tolerance.
+function bezierHitDistance(
+  p: CanvasPoint, a: CanvasPoint, b: CanvasPoint, c: CanvasPoint, d: CanvasPoint,
+  limit: number, tolerance: number,
+): number {
+  if (p.x < Math.min(a.x, b.x, c.x, d.x) - limit || p.x > Math.max(a.x, b.x, c.x, d.x) + limit
+    || p.y < Math.min(a.y, b.y, c.y, d.y) - limit || p.y > Math.max(a.y, b.y, c.y, d.y) + limit) {
+    return limit;
+  }
+  if (segmentDistance(b, a, d) <= tolerance && segmentDistance(c, a, d) <= tolerance) {
+    return Math.min(limit, segmentDistance(p, a, d));
+  }
+  const ab = halfway(a, b), bc = halfway(b, c), cd = halfway(c, d);
+  const abc = halfway(ab, bc), bcd = halfway(bc, cd);
+  const mid = halfway(abc, bcd);
+  const left = bezierHitDistance(p, a, ab, abc, mid, limit, tolerance);
+  return bezierHitDistance(p, mid, bcd, cd, d, left, tolerance);
+}
+
 export function findNearestSpliceEdge(
   edges: CanvasGraphEdge[],
   nodes: CanvasGraphNode[],
@@ -1054,27 +1093,16 @@ export function findNearestSpliceEdge(
     const toNode = nodeById.get(edge.to);
     if (!fromNode || !toNode) continue;
 
-    const x0 = fromNode.x + fromNode.width;
-    const y0 = fromNode.y + fromNode.height / 2;
-    const x3 = toNode.x;
-    const y3 = toNode.y + toNode.height / 2;
-    const dx = Math.max(44, Math.abs(x3 - x0) * 0.48);
-    const x1 = x0 + dx;
-    const y1 = y0;
-    const x2 = x3 - dx;
-    const y2 = y3;
-
-    // Sample 14 interior points along the bezier (avoid endpoints so dropping on a node wins)
-    for (let i = 2; i <= 14; i++) {
-      const t = i / 16;
-      const mt = 1 - t;
-      const px = mt * mt * mt * x0 + 3 * mt * mt * t * x1 + 3 * mt * t * t * x2 + t * t * t * x3;
-      const py = mt * mt * mt * y0 + 3 * mt * mt * t * y1 + 3 * mt * t * t * y2 + t * t * t * y3;
-      const dist = Math.hypot(stageX - px, stageY - py);
-      if (dist < bestDist) {
-        bestDist = dist;
-        bestEdge = edge;
-      }
+    const a = { x: fromNode.x + fromNode.width, y: fromNode.y + fromNode.height / 2 };
+    const d = { x: toNode.x, y: toNode.y + toNode.height / 2 };
+    const dx = bezierHandle(a.x, d.x);
+    const distance = bezierHitDistance(
+      { x: stageX, y: stageY }, a, { x: a.x + dx, y: a.y }, { x: d.x - dx, y: d.y }, d,
+      bestDist, maxDistance / 64,
+    );
+    if (distance < bestDist) {
+      bestDist = distance;
+      bestEdge = edge;
     }
   }
 

@@ -1,4 +1,4 @@
-@use '../styles/nav-panel-font-scope.scss' as nav-font;
+@use '../styles/focus-ring' as focus;
 @use '../styles/workspace-shell-surfaces' as shell-surfaces;
 
 /*
@@ -64,9 +64,6 @@ $chevron-box-slack: 5px;
   .global-search-dialog {
     // The outer surface owns elevation; only the glass layer is clipped.
     background: transparent;
-    box-shadow:
-      0 0 0 1px var(--flint-hairline-elevated),
-      var(--flint-shadow-floating);
   }
 
   .global-search-dialog__material {
@@ -76,11 +73,9 @@ $chevron-box-slack: 5px;
     inset: 0;
     border-radius: inherit;
     clip-path: inset(0 round var(--openbitfun-overlay-dialog-surface-radius));
-    background: color-mix(
-      in srgb,
-      color-mix(in srgb, var(--openbitfun-color-surface-raised) 90%, var(--openbitfun-color-content-on-dark)) 58%,
-      transparent
-    );
+    // Use the same reading material as menus; a white wash over a dark
+    // palette made secondary text depend on the window behind the dialog.
+    background: var(--flint-glass-floating, var(--openbitfun-color-surface-raised));
     -webkit-backdrop-filter: var(--openbitfun-effect-blur-strong);
     backdrop-filter: var(--openbitfun-effect-blur-strong);
     // Retain the glass plane when hover marquees promote content to new layers.
@@ -161,12 +156,14 @@ $chevron-box-slack: 5px;
 
   &__empty {
     display: flex;
-    min-height: 220px;
+    box-sizing: border-box;
     align-items: center;
     justify-content: center;
-    padding: 32px;
-    color: var(--openbitfun-color-content-muted);
-    font-size: var(--openbitfun-type-label-md-font-size);
+    padding: var(--openbitfun-layout-empty-padding-block) var(--openbitfun-layout-empty-padding-inline);
+    color: var(--openbitfun-color-content-secondary);
+    font-size: var(--openbitfun-type-body-md-font-size);
+    line-height: var(--openbitfun-type-body-sm-line-height);
+    overflow-wrap: anywhere;
     text-align: center;
   }
 
@@ -218,8 +215,7 @@ $chevron-box-slack: 5px;
     }
 
     &:focus-visible {
-      outline: 2px solid var(--openbitfun-color-accent-default);
-      outline-offset: 1px;
+      @include focus.ring($inset: true);
     }
   }
 
@@ -327,8 +323,7 @@ $chevron-box-slack: 5px;
     }
 
     &:focus-visible {
-      outline: 2px solid var(--openbitfun-color-accent-default);
-      outline-offset: 2px;
+      @include focus.ring($inset: true);
     }
 
     &--action {
@@ -469,7 +464,16 @@ $chevron-box-slack: 5px;
   &__footer-keys {
     display: inline-flex;
     align-items: center;
-    gap: 9px;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    column-gap: var(--openbitfun-space-3);
+    row-gap: var(--openbitfun-space-1);
+  }
+
+  &__footer-hint {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--openbitfun-space-1);
     white-space: nowrap;
   }
 
@@ -517,8 +521,7 @@ $chevron-box-slack: 5px;
   }
 
   &:focus-visible {
-    outline: 1px solid var(--openbitfun-color-accent-default);
-    outline-offset: 1px;
+    @include focus.ring($inset: true);
   }
 
   &__icon {
@@ -535,6 +538,20 @@ $chevron-box-slack: 5px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
+  }
+}
+
+.global-search [data-openbitfun-component='key-hint'],
+.openbitfun-nav-panel__search-trigger [data-openbitfun-component='key-hint'] {
+  box-sizing: border-box;
+  min-inline-size: 2.2em;
+  min-block-size: 1.6em;
+  padding-inline: var(--openbitfun-space-1);
+  border: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-default);
+  font-variant-numeric: tabular-nums;
+
+  @media (forced-colors: active) {
+    border-color: ButtonText;
   }
 }
 
@@ -568,8 +585,7 @@ $chevron-box-slack: 5px;
 
     .global-search__prefix-hint,
     .global-search__result-context,
-    .global-search__result-tools,
-    .global-search__footer-keys {
+    .global-search__result-tools {
       display: none;
     }
 
@@ -666,11 +682,12 @@ $chevron-box-slack: 5px;
     }
   }
 
-  .global-search__empty {
+  // The row (not the status two levels inside it) is the overview grid item.
+  .global-search__results > [role='row']:only-child {
     grid-column: 1 / -1;
-    min-height: 240px;
-    color: var(--openbitfun-color-content-muted);
-    font-size: var(--openbitfun-type-body-md-font-size);
+    display: grid;
+    align-items: center;
+    min-block-size: 100%;
   }
 
   .global-search__group {
@@ -781,14 +798,7 @@ $chevron-box-slack: 5px;
     }
 
     &.is-selected {
-      border-color: var(--flint-hairline-elevated);
-      background: var(--openbitfun-color-action-neutral-surface-hover);
-      box-shadow: var(--flint-specular-subtle);
-    }
-
-    &:focus-visible {
-      outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
-      outline-offset: var(--openbitfun-focus-offset);
+      background: var(--openbitfun-color-selection-surface);
     }
 
     &--action {
@@ -802,6 +812,13 @@ $chevron-box-slack: 5px;
       padding: 0 var(--openbitfun-space-4);
       border-radius: var(--openbitfun-radius-md);
     }
+  }
+
+  // DOM focus stays on the combobox during arrow navigation. Indicate its
+  // active descendant on the visible card/row, never just on pointer hover.
+  .global-search__action-card[data-selected='true'],
+  .global-search__result.is-selected {
+    @include focus.ring($inset: true);
   }
 
   .global-search__action-card-title-row {
@@ -885,9 +902,12 @@ $chevron-box-slack: 5px;
   }
 
   .global-search__footer {
-    flex-basis: var(--openbitfun-control-height-md);
+    border-block-start: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-default);
+    flex-basis: auto;
     min-height: var(--openbitfun-control-height-md);
-    margin-top: var(--openbitfun-space-4);
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    margin-top: var(--openbitfun-space-3);
     padding: 0;
     background: transparent;
     color: var(--openbitfun-color-content-muted);
@@ -931,7 +951,6 @@ $chevron-box-slack: 5px;
     }
 
     .global-search__footer {
-      flex-basis: var(--openbitfun-control-height-md);
       min-height: var(--openbitfun-control-height-md);
       padding: 0;
     }
@@ -942,7 +961,6 @@ $chevron-box-slack: 5px;
   .global-search--modal {
 
     .global-search__footer {
-      flex-basis: var(--openbitfun-control-height-sm);
       min-height: var(--openbitfun-control-height-sm);
     }
   }
@@ -979,8 +997,9 @@ $chevron-box-slack: 5px;
     padding-inline: var(--global-search-modal-inline-end-inset);
     border-block-end: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-subtle);
 
-    &:focus-within {
-      border-block-end-color: var(--openbitfun-color-border-default);
+    &:has(input:focus-visible) {
+      border-block-end-color: var(--openbitfun-color-focus-ring);
+      box-shadow: inset 0 calc(-1 * var(--openbitfun-border-width-default)) var(--openbitfun-color-focus-ring);
     }
   }
 
@@ -1028,8 +1047,7 @@ $chevron-box-slack: 5px;
     }
 
     .global-search__result-context,
-    .global-search__result-tools,
-    .global-search__footer-keys {
+    .global-search__result-tools {
       display: none;
     }
   }
@@ -1095,9 +1113,9 @@ $chevron-box-slack: 5px;
   overflow-y: auto;
   padding: 10px 14px;
   background: var(--openbitfun-color-surface-raised);
-  border: 1px solid var(--openbitfun-color-border-subtle);
-  border-radius: var(--openbitfun-radius-md);
-  box-shadow: var(--openbitfun-shadow-overlay);
+  border: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-strong);
+  border-radius: var(--openbitfun-overlay-menu-surface-radius);
+  box-shadow: var(--flint-shadow-floating, var(--openbitfun-shadow-overlay));
   color: var(--openbitfun-color-content-primary);
   font-family: var(--openbitfun-type-body-sm-font-family);
   font-size: var(--openbitfun-type-meta-font-size);
@@ -1111,7 +1129,7 @@ $chevron-box-slack: 5px;
 
 .global-search__diagnostic {
   padding-block: 8px;
-  border-top: 1px solid var(--openbitfun-color-border-subtle);
+  border-block-start: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-default);
   overflow-wrap: anywhere;
 
   strong {

@@ -165,13 +165,38 @@ describe('SceneViewport transitions', () => {
     )).toBe(false);
   });
 
-  it('shares one mounted Session host across workspace tab identities', () => {
+  it('keeps a cold background session out of welcome, then retains it after its first visit', async () => {
+    sceneHarness.state = {
+      openTabs: [{ id: 'session:restored', lastUsed: 1 }],
+      activeTabId: null, navigationMotion: 'instant', navigationSequence: 1,
+    };
+    await act(async () => root.render(<SceneViewport />));
+    expect(container.querySelector('[data-testid="welcome-scene"]')).not.toBeNull();
+    expect(container.querySelector('[data-scene-id="session"]')).toBeNull();
+
+    sceneHarness.state.activeTabId = 'session:restored';
+    sceneHarness.state.navigationSequence++;
+    act(() => root.render(<SceneViewport />));
+    await act(async () => { await vi.dynamicImportSettled(); });
+    const session = container.querySelector('[data-testid="session-scene-content"]');
+    expect(session).not.toBeNull();
+    sceneHarness.state.activeTabId = null;
+    sceneHarness.state.navigationSequence++;
+    act(() => root.render(<SceneViewport />));
+    expect(container.querySelector('[data-testid="session-scene-content"]')).toBe(session);
+    expect(session?.closest('[data-scene-id="session"]')?.hasAttribute('inert')).toBe(true);
+  });
+
+  it('shares one mounted Session host across workspace tab identities', async () => {
     sceneHarness.state.openTabs = [
       { id: 'session:workspace-a', lastUsed: 1 },
       { id: 'session:workspace-b', lastUsed: 2 },
     ];
     sceneHarness.state.activeTabId = 'session:workspace-a';
-    act(() => root.render(<SceneViewport />));
+    await act(async () => {
+      root.render(<SceneViewport />);
+      await vi.dynamicImportSettled();
+    });
     const host = container.querySelector('[data-testid="session-scene-content"]');
     expect(container.querySelectorAll('[data-testid="session-scene-content"]')).toHaveLength(1);
     sceneHarness.state.activeTabId = 'session:workspace-b';

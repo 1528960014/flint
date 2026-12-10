@@ -22,6 +22,8 @@ import type {
 
 // API adapter for Tauri/Server Mode compatibility
 import { api } from '@/infrastructure/api/service-api/ApiClient';
+import { getActiveSurfaceId, isLocalSurface } from '@/infrastructure/peer-device/deviceSurface';
+import { isElectronDesktopHost } from '@/infrastructure/desktop-host/runtime';
 import { reportSshOperationTimeout } from './sshOperationEvents';
 
 /**
@@ -36,7 +38,14 @@ import { reportSshOperationTimeout } from './sshOperationEvents';
  * Commands without a progress or stop surface keep the default deadline: it is
  * what keeps an unresponsive host from freezing the UI with no way out.
  */
-const NO_REQUEST_DEADLINE = { timeout: 0 } as const;
+const NO_REQUEST_DEADLINE = 0;
+
+function electronDeadline(timeoutMs: number | undefined) {
+  // Host-only envelope metadata must never become a peer product argument.
+  return timeoutMs !== undefined && isElectronDesktopHost() && isLocalSurface(getActiveSurfaceId())
+    ? { __flintDaemonTimeoutMs: timeoutMs }
+    : {};
+}
 
 /** Run a connection-scoped request and report a timeout to the provider. */
 async function withTimeoutSignal<T>(connectionId: string, request: () => Promise<T>): Promise<T> {
@@ -238,6 +247,7 @@ export const sshApi = {
     onProgress?: (downloaded: number, total: number) => void,
     transferId?: string,
     isCancelled?: () => boolean,
+    timeoutMs: number | undefined = transferId ? NO_REQUEST_DEADLINE : undefined,
   ): Promise<void> {
     const tid = transferId ?? crypto.randomUUID();
     let unlisten: (() => void) | null = null;
@@ -265,7 +275,8 @@ export const sshApi = {
         remotePath,
         localPath,
         transferId: tid,
-      }, transferId ? NO_REQUEST_DEADLINE : undefined);
+        ...electronDeadline(timeoutMs),
+      }, timeoutMs !== undefined ? { timeout: timeoutMs } : undefined);
     } finally {
       unlisten?.();
     }
@@ -290,6 +301,7 @@ export const sshApi = {
     onProgress?: (uploaded: number, total: number) => void,
     transferId?: string,
     isCancelled?: () => boolean,
+    timeoutMs: number | undefined = transferId ? NO_REQUEST_DEADLINE : undefined,
   ): Promise<{ wasDirectory: boolean }> {
     const tid = transferId ?? crypto.randomUUID();
     let unlisten: (() => void) | null = null;
@@ -315,7 +327,8 @@ export const sshApi = {
         localPath,
         remotePath,
         transferId: tid,
-      }, transferId ? NO_REQUEST_DEADLINE : undefined);
+        ...electronDeadline(timeoutMs),
+      }, timeoutMs !== undefined ? { timeout: timeoutMs } : undefined);
     } finally {
       unlisten?.();
     }

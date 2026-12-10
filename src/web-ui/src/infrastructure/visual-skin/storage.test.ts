@@ -133,6 +133,28 @@ describe('visual skin IndexedDB storage', () => {
     expect(localStorage.length).toBe(0);
   });
 
+  it('validates the selected ID on direct read without scanning or deleting a mismatched record', async () => {
+    const fixture = createIndexedDbFixture();
+    vi.stubGlobal('indexedDB', fixture.indexedDB);
+    const storage = createVisualSkinStorage();
+    const skin = await parsedSkin();
+    await storage.setSelection('wrong-key');
+    fixture.stores.get('packages')!.set('wrong-key', skin);
+    const list = vi.spyOn(storage, 'list');
+    const runtime = new VisualSkinRuntime(storage);
+    try {
+      await runtime.initialize({ deferCatalog: true });
+      expect(list).not.toHaveBeenCalled();
+      expect(runtime.getSnapshot()).toMatchObject({ status: 'degraded', activeSkinId: null });
+      expect(await storage.getSelection()).toBe('wrong-key');
+      await runtime.hydrateCatalog();
+      expect(runtime.getSnapshot().invalidRecords).toContainEqual(
+        expect.objectContaining({ key: 'wrong-key' }),
+      );
+      expect(fixture.stores.get('packages')!.get('wrong-key')).toEqual(skin);
+    } finally { runtime.dispose(); }
+  });
+
   it('reports unavailable persistence without falling back to localStorage or memory', async () => {
     vi.stubGlobal('indexedDB', undefined);
     const read = vi.spyOn(Storage.prototype, 'getItem');

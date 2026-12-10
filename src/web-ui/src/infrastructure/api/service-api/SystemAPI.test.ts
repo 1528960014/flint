@@ -4,8 +4,8 @@ import { SystemAPI } from './SystemAPI';
 const invokeMock = vi.hoisted(() => vi.fn());
 const copyTextToClipboardMock = vi.hoisted(() => vi.fn());
 const openUrlMock = vi.hoisted(() => vi.fn());
-const isTauriRuntimeMock = vi.hoisted(() => vi.fn(() => true));
-vi.mock('@/infrastructure/runtime', () => ({ isTauriRuntime: isTauriRuntimeMock }));
+const isDesktopRuntimeMock = vi.hoisted(() => vi.fn(() => true));
+vi.mock('@/infrastructure/runtime', () => ({ isDesktopRuntime: isDesktopRuntimeMock }));
 vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: openUrlMock }));
 
 vi.mock('./ApiClient', () => ({
@@ -26,7 +26,7 @@ describe('SystemAPI', () => {
     invokeMock.mockReset();
     copyTextToClipboardMock.mockReset();
     openUrlMock.mockReset();
-    isTauriRuntimeMock.mockReturnValue(true);
+    isDesktopRuntimeMock.mockReturnValue(true);
   });
 
   afterEach(() => {
@@ -42,7 +42,7 @@ describe('SystemAPI', () => {
   });
 
   it('opens web-client links synchronously in a controller tab without desktop or peer calls', async () => {
-    isTauriRuntimeMock.mockReturnValue(false);
+    isDesktopRuntimeMock.mockReturnValue(false);
     const open = vi.fn();
     vi.stubGlobal('window', { open });
     const url = 'https://example.com/docs';
@@ -55,7 +55,7 @@ describe('SystemAPI', () => {
 
   it.each(['javascript:alert(1)', 'data:text/html,test', 'file:///private/file', '/relative-path'])(
     'rejects unsupported web-client URL %s', async url => {
-      isTauriRuntimeMock.mockReturnValue(false);
+      isDesktopRuntimeMock.mockReturnValue(false);
       const open = vi.fn();
       vi.stubGlobal('window', { open });
       await expect(systemAPI.openExternal(url)).rejects.toThrow('Failed to open external URL');

@@ -168,6 +168,11 @@ function waitForOverlayExitAnimation(overlay: HTMLElement, handoff: LogoHandoff 
   });
 }
 
+/** Start the animation in the ready turn itself, for both fast and slow boots. */
+export function handoffStartupOverlay(workspaceLoading: boolean, layoutReady: boolean): Promise<void> | null {
+  return workspaceLoading || !layoutReady ? null : hideStartupOverlay();
+}
+
 export function hideStartupOverlay(): Promise<void> {
   const overlay = getOverlay();
   if (!overlay) {

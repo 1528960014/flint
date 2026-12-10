@@ -335,13 +335,17 @@ describe('ModelThinkingDisplay reasoning summary', () => {
   it('starts compact on a new device activation even when session and item IDs match', async () => {
     const originalSurface = getActiveSurfaceId();
     const item = { ...summaryItem('Live reasoning'), reasoningKind: 'reasoning' as const };
+    const session = { sessionId: 'shared-session', workspaceId: 'shared-workspace' };
+    const display = <ModelThinkingDisplay thinkingItem={item} />;
     try {
-      await act(async () => root.render(<ModelThinkingDisplay thinkingItem={item} />));
+      await act(async () => root.render(<FlowChatContext.Provider value={session}>{display}</FlowChatContext.Provider>));
       const toggle = container.querySelector<HTMLButtonElement>('[data-testid="chat-thinking-toggle"]')!;
       await act(async () => toggle.click());
       expect(toggle.getAttribute('aria-expanded')).toBe('true');
-      activateSurface('thinking-test-peer');
-      await act(async () => root.render(<ModelThinkingDisplay thinkingItem={item} />));
+      await act(async () => {
+        activateSurface('thinking-test-peer');
+        root.render(<FlowChatContext.Provider value={{ ...session }}>{display}</FlowChatContext.Provider>);
+      });
       expect(toggle.getAttribute('aria-expanded')).toBe('false');
       expect(container.querySelector('[data-testid="chat-thinking-toggle"]')).toBe(toggle);
     } finally { activateSurface(originalSurface); }

@@ -1,3 +1,4 @@
+import { useI18n } from '@/infrastructure/i18n/hooks/useI18n';
 import React, { useEffect, useRef } from 'react';
 import { channelCssRgb, formatUsd, splitToken } from './homeFormat';
 import type { HomeTelemetrySnapshot } from './homeTelemetryTypes';
@@ -34,7 +35,7 @@ function drawRoundRect(
   ctx.closePath();
 }
 
-function drawPosterCanvas(canvas: HTMLCanvasElement, snap: HomeTelemetrySnapshot): void {
+function drawPosterCanvas(canvas: HTMLCanvasElement, snap: HomeTelemetrySnapshot, unpriced: string): void {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   const W = canvas.width;
@@ -79,7 +80,7 @@ function drawPosterCanvas(canvas: HTMLCanvasElement, snap: HomeTelemetrySnapshot
 
   ctx.fillStyle = 'rgb(158, 170, 194)';
   ctx.font = '500 18px "Inter", "Microsoft YaHei UI", sans-serif';
-  ctx.fillText(`Tokens · 连续活跃 ${snap.currentStreak} 天 · ${snap.sessions} 次会话`, 56, 174);
+  ctx.fillText(`Tokens · 连续活跃 ${snap.currentStreak} 天 · ${snap.sessions ?? '—'} 次会话`, 56, 174);
 
   // Right Top Badges
   drawRoundRect(ctx, 610, 56, 142, 92, 14);
@@ -92,7 +93,7 @@ function drawPosterCanvas(canvas: HTMLCanvasElement, snap: HomeTelemetrySnapshot
   ctx.fillText('CACHE HIT', 626, 80);
   ctx.fillStyle = 'rgb(52, 211, 153)';
   ctx.font = '800 32px "JetBrains Mono", sans-serif';
-  ctx.fillText(`${snap.cacheHitPct}%`, 626, 126);
+  ctx.fillText(snap.cacheHitPct === null ? '—' : `${snap.cacheHitPct}%`, 626, 126);
 
   drawRoundRect(ctx, 766, 56, 142, 92, 14);
   ctx.fillStyle = 'rgba(255, 255, 255, 0.04)';
@@ -104,7 +105,7 @@ function drawPosterCanvas(canvas: HTMLCanvasElement, snap: HomeTelemetrySnapshot
   ctx.fillText('EST. COST', 782, 80);
   ctx.fillStyle = 'rgb(242, 245, 252)';
   ctx.font = '800 32px "JetBrains Mono", sans-serif';
-  ctx.fillText(formatUsd(snap.pricedCostSum), 782, 126);
+  ctx.fillText(snap.hasPricedUsage === false ? '—' : formatUsd(snap.pricedCostSum), 782, 126);
 
   // 52-week dot constellation
   let maxY = 1;
@@ -135,7 +136,7 @@ function drawPosterCanvas(canvas: HTMLCanvasElement, snap: HomeTelemetrySnapshot
   ctx.fillText('算力渠道流量分布', 56, 366);
 
   const channels = snap.channels
-    .slice()
+    .filter(ch => ch.focusTokens > 0)
     .sort((a, b) => b.focusTokens - a.focusTokens)
     .slice(0, 5);
   const maxC = channels[0] ? Math.max(1, channels[0].focusTokens) : 1;
@@ -169,7 +170,7 @@ function drawPosterCanvas(canvas: HTMLCanvasElement, snap: HomeTelemetrySnapshot
     ctx.textAlign = 'right';
     ctx.fillText(splitToken(ch.focusTokens).text, 816, y);
     ctx.fillStyle = 'rgb(158, 170, 194)';
-    ctx.fillText(ch.priced ? formatUsd(ch.costUSD) : '自建', 904, y);
+    ctx.fillText(ch.priced ? formatUsd(ch.costUSD) : unpriced, 904, y);
     ctx.textAlign = 'left';
   });
 }
@@ -180,12 +181,14 @@ export const HomePosterModal: React.FC<HomePosterModalProps> = ({
   onClose,
   onNotify,
 }) => {
+  const { t } = useI18n('scenes/personal-overview');
+  const unpriced = t('usage.unpriced');
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
     if (!open || !canvasRef.current) return;
-    drawPosterCanvas(canvasRef.current, snapshot);
-  }, [open, snapshot]);
+    drawPosterCanvas(canvasRef.current, snapshot, unpriced);
+  }, [open, snapshot, unpriced]);
 
   useEffect(() => {
     if (!open) return;
@@ -209,7 +212,7 @@ export const HomePosterModal: React.FC<HomePosterModalProps> = ({
   };
 
   const handleCopy = () => {
-    const text = `Flint 算力战报：累计 ${splitToken(snapshot.focusTotal).text} Tokens · 连续活跃 ${snapshot.currentStreak} 天 · 缓存命中率 ${snapshot.cacheHitPct}% · 估算费用 ${formatUsd(snapshot.pricedCostSum)}`;
+    const text = `Flint 算力战报：累计 ${splitToken(snapshot.focusTotal).text} Tokens · 连续活跃 ${snapshot.currentStreak} 天 · 缓存命中率 ${snapshot.cacheHitPct === null ? '—' : `${snapshot.cacheHitPct}%`} · 估算费用 ${snapshot.hasPricedUsage === false ? unpriced : formatUsd(snapshot.pricedCostSum)}`;
     if (navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(text).then(
         () => onNotify('已复制战报摘要文案'),

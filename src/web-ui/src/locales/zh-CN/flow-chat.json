@@ -3735,7 +3735,8 @@
       "members": "{{strategy}} · {{total}} 个模型",
       "orderedDescription": "分配时选择首个可用模型，当前模型可用时保持绑定。",
       "balancedDescription": "将不同会话分配给各个模型，当前模型可用时保持绑定。"
-    }
+    },
+    "back": "返回"
   },
   "reasoningEffort": {
     "title": "推理深度",

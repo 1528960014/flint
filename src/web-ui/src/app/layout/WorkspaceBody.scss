@@ -4,9 +4,6 @@
  */
 @use '../styles/workspace-shell-surfaces' as shell-surfaces;
 
-$_nav-collapsed-width: 76px;
-$_nav-bar-height: var(--openbitfun-layout-toolbar-md-height);
-
 .openbitfun-workspace-body {
   --nav-visible-width: clamp(var(--nav-min-width), var(--nav-width), calc(100% - var(--nav-min-scene-width)));
 
@@ -149,12 +146,9 @@ $_nav-bar-height: var(--openbitfun-layout-toolbar-md-height);
 }
 
 .openbitfun-workspace-body__collapsed-nav {
-  position: absolute;
-  top: 0;
-  left: 0;
-  z-index: var(--openbitfun-layer-dropdown);
-  width: $_nav-collapsed-width;
-  height: $_nav-bar-height;
+  // Part of the visible header slot, not a floating toolbar over another drag region.
+  flex: 0 0 auto;
+  -webkit-app-region: no-drag;
 }
 
 .openbitfun-workspace-body__nav-divider {
@@ -204,52 +198,6 @@ $_nav-bar-height: var(--openbitfun-layout-toolbar-md-height);
   box-shadow: var(--flint-shadow-scene-edge), var(--flint-specular-subtle);
 }
 
-
-// The compact toolbar remains reachable when the navigation panel is hidden.
-.openbitfun-workspace-body__nav-area.is-collapsed + .openbitfun-workspace-body__scene-area {
-  .openbitfun-workspace-body__scene-surface .openbitfun-scene-top-bar > [data-openbitfun-part='leading'] {
-    padding-inline-start: calc(#{$_nav-collapsed-width} + var(--openbitfun-space-1));
-  }
-}
-
-// Move during AppKit's transition, before the traffic lights return. Only
-// the moving toolbar accepts pointer events; no clipping hides the controls.
-.openbitfun-app-layout--macos .openbitfun-workspace-body__collapsed-nav {
-  width: calc(#{$_nav-collapsed-width} + 72px);
-  pointer-events: none;
-
-  > .openbitfun-nav-bar {
-    box-sizing: border-box;
-    width: $_nav-collapsed-width;
-    pointer-events: auto;
-    transform: translateX(72px);
-    transition: transform var(--openbitfun-motion-duration-content-swap) var(--openbitfun-motion-easing-standard);
-  }
-}
-
-.openbitfun-app-layout--macos.openbitfun-app-layout--fullscreen-chrome .openbitfun-workspace-body__collapsed-nav {
-  > .openbitfun-nav-bar {
-    transform: translateX(0);
-  }
-}
-
-.openbitfun-app-layout--macos .openbitfun-workspace-body__nav-area.is-collapsed + .openbitfun-workspace-body__scene-area {
-  .openbitfun-workspace-body__scene-surface .openbitfun-scene-top-bar > [data-openbitfun-part='leading'] {
-    transition: padding-inline-start var(--openbitfun-motion-duration-content-swap) var(--openbitfun-motion-easing-standard);
-  }
-}
-
-// Reserve traffic-light space only while the native window is not fullscreen.
-.openbitfun-app-layout--macos:not(.openbitfun-app-layout--fullscreen-chrome) .openbitfun-workspace-body__nav-area.is-collapsed + .openbitfun-workspace-body__scene-area {
-  .openbitfun-workspace-body__scene-surface .openbitfun-scene-top-bar > [data-openbitfun-part='leading'] {
-    padding-inline-start: calc(#{$_nav-collapsed-width} + var(--openbitfun-space-1) + 72px);
-  }
-}
-
-.openbitfun-workspace-body__nav-area.is-collapsed .openbitfun-nav-bar--macos .openbitfun-nav-bar__logo-menu {
-  display: none;
-}
-
 .openbitfun-workspace-body__nav-panel {
   width: 100%;
   max-width: 100%;
@@ -258,9 +206,7 @@ $_nav-bar-height: var(--openbitfun-layout-toolbar-md-height);
 
 @media (prefers-reduced-motion: reduce) {
   .openbitfun-workspace-body__nav-area,
-  .openbitfun-workspace-body__nav-divider,
-  .openbitfun-app-layout--macos .openbitfun-workspace-body__collapsed-nav > .openbitfun-nav-bar,
-  .openbitfun-app-layout--macos .openbitfun-workspace-body__nav-area.is-collapsed + .openbitfun-workspace-body__scene-area .openbitfun-workspace-body__scene-surface .openbitfun-scene-top-bar > [data-openbitfun-part='leading'] {
+  .openbitfun-workspace-body__nav-divider {
     transition: none;
     transform: none;
   }

@@ -110,6 +110,18 @@ describe('assistant latest session navigation', () => {
     expect(mocks.createDraft).not.toHaveBeenCalled();
   });
 
+  it('never opens a legacy AgentSpawn as the assistant tab, including from a stale default pointer', async () => {
+    const child = session('sub_reviewworker_1234abcd', 30, { title: '[Image]', sessionKind: 'normal' });
+    const owner = session('flint-delegation-visible', 20, { title: '[Image]' });
+    for (const value of [child, owner]) mocks.sessions.set(value.sessionId, value);
+    mocks.readDefault.mockResolvedValue({ supported: true, sessionId: child.sessionId });
+    mocks.loadPage.mockResolvedValue(page([child, owner]));
+    await openLatestAssistantSession(workspace, activateWorkspace);
+    expect(mocks.open).toHaveBeenCalledTimes(1);
+    expect(mocks.open).toHaveBeenCalledWith(owner.sessionId, expect.anything());
+    expect(mocks.createDraft).not.toHaveBeenCalled();
+  });
+
   it('resumes a newer in-memory draft instead of an older saved session', async () => {
     const saved = session('saved', 10);
     const draft = session('draft', 20);

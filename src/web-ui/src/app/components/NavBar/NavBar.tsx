@@ -30,14 +30,16 @@ const INTERACTIVE_SELECTOR =
 interface NavBarProps {
   className?: string;
   isCollapsed?: boolean;
-  onExpandNav?: () => void;
+  navId: string;
+  onToggleNav: () => void;
   onMaximize?: () => void;
 }
 
 const NavBar: React.FC<NavBarProps> = ({
   className = '',
   isCollapsed = false,
-  onExpandNav,
+  navId,
+  onToggleNav,
   onMaximize,
 }) => {
   const { t } = useI18n('common');
@@ -89,21 +91,28 @@ const NavBar: React.FC<NavBarProps> = ({
   const hasCenteredBrand = !isCollapsed && !title;
   const rootClassName = `openbitfun-nav-bar${isCollapsed ? ' openbitfun-nav-bar--collapsed' : ''}${hasCenteredBrand ? ' openbitfun-nav-bar--has-brand' : ''}${isMacOS ? ' openbitfun-nav-bar--macos' : ''} ${className}`;
 
+  const toggleLabel = isCollapsed ? t('header.expandLeftPanel') : t('header.collapseLeftPanel');
+  const panelToggle = (
+    <Tooltip content={toggleLabel} placement="bottom" followCursor>
+      <button
+        type="button"
+        className="openbitfun-nav-bar__panel-toggle"
+        data-openbitfun-component="nav-bar"
+        data-openbitfun-part="panelToggle"
+        onClick={onToggleNav}
+        aria-label={toggleLabel}
+        aria-controls={navId}
+        aria-expanded={!isCollapsed}
+      >
+        <Icon name="sidebar-left" size="sm" />
+      </button>
+    </Tooltip>
+  );
+
   if (isCollapsed) {
     return (
-      <div data-openbitfun-component="nav-bar" data-openbitfun-part="root" data-openbitfun-paint-layer="none" data-openbitfun-state="collapsed" data-openbitfun-theme-scope="chrome" className={rootClassName} role="toolbar" aria-label={t('nav.aria.navControl')} onMouseDown={handleBarMouseDown} onDoubleClick={handleBarDoubleClick}>
-        <Tooltip content={t('header.expandLeftPanel')} placement="bottom" followCursor>
-          <button
-            type="button"
-            className="openbitfun-nav-bar__panel-toggle"
-            data-openbitfun-component="nav-bar"
-            data-openbitfun-part="panelToggle"
-            onClick={onExpandNav}
-            aria-label={t('header.expandLeftPanel')}
-          >
-            <Icon name="sidebar-left" size="sm" />
-          </button>
-        </Tooltip>
+      <div data-openbitfun-component="nav-bar" data-openbitfun-part="root" data-openbitfun-paint-layer="none" data-openbitfun-state="collapsed" data-openbitfun-theme-scope="chrome" className={rootClassName} role="toolbar" aria-label={t('nav.aria.navControl')}>
+        {panelToggle}
       </div>
     );
   }
@@ -166,18 +175,7 @@ const NavBar: React.FC<NavBarProps> = ({
           </>
         )}
 
-        <Tooltip content={t('header.collapseLeftPanel')} placement="bottom" followCursor>
-          <button
-            type="button"
-            className="openbitfun-nav-bar__panel-toggle"
-            data-openbitfun-component="nav-bar"
-            data-openbitfun-part="panelToggle"
-            onClick={onExpandNav}
-            aria-label={t('header.collapseLeftPanel')}
-          >
-            <Icon name="sidebar-left" size="sm" />
-          </button>
-        </Tooltip>
+        {panelToggle}
       </div>
     </div>
   );

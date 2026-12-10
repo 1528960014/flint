@@ -6,7 +6,7 @@ import { resolveSkinColors } from './flintSkin';
 import type { FlintSkin, SkinColors } from './skinTypes';
 
 export function skinPackage(id: string, skin: FlintSkin, mode: AppearanceMode): AppearancePackage {
-  return buildBuiltinAppearance(createFlintPalette(id, skin.name, mode, resolveSkinColors(skin, mode)));
+  return buildBuiltinAppearance(createFlintPalette(id, skin.name, mode, resolveSkinColors(skin, mode)), 'imported');
 }
 
 export function resolveSkinMode(skin: FlintSkin, system: AppearanceMode): AppearanceMode {

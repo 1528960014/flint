@@ -13,7 +13,7 @@ import './SceneTopBar.scss';
 const log = createLogger('SceneTopBar');
 
 const INTERACTIVE_SELECTOR =
-  'button, input, textarea, select, a, [role="button"], [role="tab"], [role="menu"], [contenteditable]:not([contenteditable="false"]), [draggable="true"], .window-controls';
+  'button, input, textarea, select, a, [role="button"], [role="tab"], [role="menu"], [role="dialog"], [contenteditable]:not([contenteditable="false"]), [draggable="true"], .window-controls, [data-openbitfun-part="tabDevice"], [data-openbitfun-part="collapsedNav"]';
 
 function blocksWindowChromeInteraction(
   event: React.MouseEvent<HTMLDivElement>,
@@ -34,6 +34,8 @@ interface SceneTopBarProps {
   className?: string;
   panelOpen?: boolean;
   panelMaximized?: boolean;
+  /** In-flow first control of the visible pane, never an overlay on the caption. */
+  collapsedNav?: React.ReactNode;
   mainTabs?: React.ReactNode;
   columnClassName?: string;
   mainSceneId?: SceneTabId | null;
@@ -57,6 +59,7 @@ const SceneTopBar: React.FC<SceneTopBarProps> = ({
   className = '',
   panelOpen = false,
   panelMaximized = false,
+  collapsedNav,
   mainTabs, mainSceneId, columnClassName,
   panelTabs,
   panelToggle,
@@ -111,6 +114,7 @@ const SceneTopBar: React.FC<SceneTopBarProps> = ({
       data-tab-drag-active={tabDragActive || undefined}
       data-tab-drop-target={tabDragActive ? tabDropTarget ?? undefined : undefined}
       leading={panelMaximized ? undefined : <>
+        {collapsedNav}
         {mainTabs ?? <SceneBar showDropHint={false} />}
         <SceneChromeHost sceneId={mainSceneId}
           className="openbitfun-scene-top-bar__actions"
@@ -120,6 +124,7 @@ const SceneTopBar: React.FC<SceneTopBarProps> = ({
       </>}
       size="md"
       trailing={<>
+        {panelMaximized && collapsedNav}
         <SuperAgentShellCapsule />
         {panelToggle && !panelMaximized && <ToolbarSeparator className="openbitfun-scene-top-bar__panel-divider" />}
         <div className="openbitfun-scene-top-bar__panel-region">

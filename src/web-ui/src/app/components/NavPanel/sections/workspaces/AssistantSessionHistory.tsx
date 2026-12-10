@@ -2,15 +2,20 @@ import { useCallback, useEffect, useState } from 'react';
 import { Button } from '@openbitfun/ui';
 import { useI18n } from '@/infrastructure/i18n';
 import { getActiveSurfaceScope, isSurfaceChangedError } from '@/infrastructure/peer-device/deviceSurface';
+import { useSuperAgentStore, type ActiveDelegationBinding } from '@/core/super-agent/useSuperAgentStore';
+import { createLogger } from '@/shared/utils/logger';
+import { delegationTargetsWorkspace } from '../../sessionNavigationProjection';
 import { flowChatStore } from '@/flow_chat/store/FlowChatStore';
 import { prepareSessionDraftForCommand } from '@/flow_chat/services/sessionDraftService';
-import { sessionBelongsToWorkspaceNavRow } from '@/flow_chat/utils/sessionOrdering';
+import { sessionBelongsToWorkspaceNavRow, sessionOwningWorkspaceId } from '@/flow_chat/utils/sessionOrdering';
 import { resolveSessionRelationship } from '@/flow_chat/utils/sessionMetadata';
 import { notificationService } from '@/shared/notification-system';
 import type { WorkspaceInfo } from '@/shared/types';
 import SessionsSection from '../sessions/SessionsSection';
 import { readAssistantDefaultSession, saveAssistantDefaultSession } from './assistantSessionPreferences';
 import './AssistantSessionHistory.scss';
+
+const log = createLogger('AssistantSessionHistory');
 
 interface Props {
   workspace: WorkspaceInfo;
@@ -24,6 +29,35 @@ export default function AssistantSessionHistory({ workspace, isActive, isVisible
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
+
+  const surface = getActiveSurfaceScope();
+  const { id: workspaceId, assistantId } = workspace;
+  useEffect(() => {
+    if (!isVisible) return;
+    // The history may already be expanded when a headless dispatch creates a
+    // Session. Adopt only newly bound metadata; don't open it or load turns.
+    let known = new Map<string, ActiveDelegationBinding['status']>();
+    const discover = (bindings: readonly ActiveDelegationBinding[]) => {
+      if (!surface.isCurrent()) return;
+      const next = new Map<string, ActiveDelegationBinding['status']>();
+      for (const run of bindings) {
+        const id = run.sessionId;
+        if (!id || !delegationTargetsWorkspace(run, { id: workspaceId, assistantId })) continue;
+        next.set(id, run.status);
+        const existing = flowChatStore.getState().sessions.get(id);
+        if (known.get(id) === run.status || (existing && !existing.externalPlaceholder && sessionOwningWorkspaceId(existing))) continue;
+        // A start can be bound before persistence. The running transition gets one retry.
+        void flowChatStore.ensurePersistedSessionMetadata(id, workspaceId, existing?.externalPlaceholder).catch(error => {
+          if (surface.isCurrent()) log.warn('Could not adopt delegated session metadata', { sessionId: id, error });
+        });
+      }
+      known = next;
+    };
+    discover(useSuperAgentStore.getState().activeDelegations);
+    return useSuperAgentStore.subscribe((state, previous) => {
+      if (state.activeDelegations !== previous.activeDelegations) discover(state.activeDelegations);
+    });
+  }, [assistantId, isVisible, surface, workspaceId]);
 
   const loadPreference = useCallback(async () => {
     const scope = getActiveSurfaceScope();

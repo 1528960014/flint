@@ -21,6 +21,7 @@ import { scheduleDeferredStartupSystems } from './startup/deferredStartupSystems
 import { shouldScheduleDeferredStartupSystems } from './startup/deferredStartupGate';
 import {
   getStartupOverlayElapsedMs,
+  handoffStartupOverlay,
   hideStartupOverlay,
   isStartupOverlayPresent,
 } from './startup/startupOverlay';
@@ -42,6 +43,9 @@ import { attachCreationRuntime, recordCreationActivationError } from '@/infrastr
 import { createCreationUiApi } from './creation/creationUiApi';
 import { usePeerDeviceModeOptional } from '@/infrastructure/peer-device/peerDeviceContextState';
 import { useOrchestrationStore } from '@/core/orchestration/useOrchestrationStore';
+import { useSceneStore } from './stores/sceneStore';
+import { selectedSessionTab } from './workbench/scenePaneModel';
+import { isSessionSceneId } from './components/SceneBar/types';
 
 const log = createLogger('App');
 
@@ -56,6 +60,12 @@ interface AppLayoutStartupGateProps {
 const LazyAppLayout = lazy(async () => {
   startupTrace.markPhase('app_layout_import_start');
   try {
+    // Overlap a restored session's code with layout import and history I/O.
+    // A pinned but unselected tab must not warm chat on the welcome screen.
+    const scenes = useSceneStore.getState();
+    if (isSessionSceneId(scenes.activeTabId) || isSessionSceneId(scenes.pendingTabId) || selectedSessionTab(scenes)) {
+      void import('./scenes/session/SessionScene').catch(() => {}); // The scene boundary owns retry/UI.
+    }
     const module = await importWithRetry(() => import('./layout/AppLayout'));
     clearStartupModuleReloadAttempt();
     startupTrace.markPhase('app_layout_import_end');
@@ -94,8 +104,6 @@ const LazyGlobalSearchRoot = lazyWithRecovery(() => import('./global-search/Glob
  * - With a workspace: show workspace panels
  * - Header is always present; elements toggle by state
  */
-// Minimum time (ms) the splash is shown, so the handoff remains intentional without delaying a ready shell.
-const MIN_SPLASH_MS = 650;
 // Keep hidden tray setup out of the first post-handoff interaction window.
 // Close-to-tray initializes it on demand if the user closes earlier.
 const DEFERRED_TRAY_INIT_DELAY_MS = 1500;
@@ -266,34 +274,23 @@ function App() {
     };
   }, [interactiveShellReady, openBitFunControlReady, peerSurfaceActive]);
 
-  // Once the workspace finishes loading, wait for the remaining min-display
-  // time and then begin the exit animation.
+  // A committed layout and a loaded workspace are sufficient: let the real
+  // exit animation, not a minimum splash duration, own the handoff.
   useEffect(() => {
-    if (workspaceLoading || !appLayoutReady) return;
-    const elapsed = getStartupOverlayElapsedMs();
-    const scheduledDelayMs = Math.max(0, MIN_SPLASH_MS - elapsed);
+    const handoff = handoffStartupOverlay(workspaceLoading, appLayoutReady);
+    if (!handoff) return;
     let cancelled = false;
-    const timer = window.setTimeout(() => {
-      startupTrace.markPhase('startup_overlay_hide_start', {
-        elapsedMs: getStartupOverlayElapsedMs(),
-        minSplashMs: MIN_SPLASH_MS,
-        scheduledDelayMs,
-      });
-      void hideStartupOverlay().then(() => {
-        if (!cancelled) {
-          setStartupOverlayVisible(false);
-          startupTrace.markPhase('startup_overlay_hidden');
-          // WebKit can suspend animation frames in an occluded/reloaded window.
-          // The completed handoff still proves the layout and workspace mounted;
-          // do not leave product control and customization waiting for a paint.
-          releaseInteractiveShellReadyIfReady('startup-overlay-hidden', false);
-        }
-      });
-    }, scheduledDelayMs);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
+    startupTrace.markPhase('startup_overlay_hide_start', {
+      elapsedMs: getStartupOverlayElapsedMs(),
+    });
+    void handoff.then(() => {
+      if (cancelled) return;
+      setStartupOverlayVisible(false);
+      startupTrace.markPhase('startup_overlay_hidden');
+      // An occluded WebKit window can suspend frames even after layout commits.
+      releaseInteractiveShellReadyIfReady('startup-overlay-hidden', false);
+    });
+    return () => { cancelled = true; };
   }, [workspaceLoading, appLayoutReady, releaseInteractiveShellReadyIfReady]);
 
   useEffect(() => {

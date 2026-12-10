@@ -50,6 +50,17 @@ describe('Flint Skin v1', () => {
     expect(resolveSkinMode(sample, 'light')).toBe('dark');
   });
 
+  it('leaves authored reading colors alone, even if the builtin contrast target would change them', () => {
+    const { renderers } = skinPackage('flint-skin.author', {
+      ...sample, colors: { ...sample.colors, textMuted: '#414141', accentForeground: '#787878' },
+    }, 'dark');
+    expect(renderers!['theme-tokens']!.settings.tokens).toMatchObject({
+      '--openbitfun-color-content-muted': '#414141',
+      '--openbitfun-color-field-placeholder': '#414141',
+      '--openbitfun-color-action-primary-content': '#787878',
+    });
+  });
+
   it('projects derivations and selection consistently, with an opaque Monaco background', () => {
     const skin = { ...sample, colors: { canvas: '#202020', codeBackground: '#cccccc80', accent: '#e0a442',
       accentForeground: '#1f1000', selection: '#22446680', terminalBackground: '#212223', terminalForeground: '#eeeeee',

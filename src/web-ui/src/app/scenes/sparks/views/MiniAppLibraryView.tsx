@@ -73,7 +73,7 @@ import {
   SPARK_CATEGORIES,
   type SparkCategory,
 } from '../utils/miniAppIcons';
-import { pickLocalizedString } from '../utils/pickLocalizedString';
+import { pickDefaultMiniAppName, pickLocalizedString, pickLocalizedTags } from '../utils/pickLocalizedString';
 import './MiniAppLibraryView.scss';
 
 const log = createLogger('MiniAppLibraryView');
@@ -93,7 +93,8 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
 }) => {
   const [surfaceScope] = useState(getActiveSurfaceScope);
   const canImportSparkBundle = isDesktopRuntime() && surfaceScope.surfaceId === LOCAL_SURFACE_ID;
-  const apps = useMiniAppStore((state) => state.apps);
+  const catalogApps = useMiniAppStore((state) => state.apps);
+  const apps = useMemo(() => catalogApps.map(normalizeLibraryApp), [catalogApps]);
   const catalogSurfaceId = useMiniAppStore((state) => state.catalogSurfaceId);
   const loading = useMiniAppStore((state) => state.loading);
   const customizingAppIds = useMiniAppStore((state) => state.customizingAppIds);
@@ -124,7 +125,8 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
   const [category, setCategory] = useState<MiniAppCategory>('all');
   const [deleteAnchor, setDeleteAnchor] = useState<ReturnType<typeof captureConfirmationAnchor>>(undefined);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
-  const [selectedApp, setSelectedApp] = useState<SparkMeta | null>(initialDetailApp ?? null);
+  const [selectedEntry, setSelectedApp] = useState<SparkMeta | null>(initialDetailApp ?? null);
+  const selectedApp = useMemo(() => selectedEntry && normalizeLibraryApp(selectedEntry), [selectedEntry]);
   const [importMenuOpen, setImportMenuOpen] = useState(false);
   const [importInspection, setImportInspection] = useState<SparkBundleInspectResponse | null>(null);
   const [importingBundle, setImportingBundle] = useState(false);
@@ -333,7 +335,7 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
     const byId = new Map(apps.map((app) => [app.id, app]));
     return pinnedIds
       .map((id) => byId.get(id))
-      .filter((app): app is SparkMeta => Boolean(app));
+      .filter((app) => app !== undefined);
   }, [apps, pinnedIds]);
 
   const continueApps = useMemo(() => {
@@ -364,7 +366,7 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
     } catch (error) {
       log.warn('Failed to stop Spark worker', { appId, error });
       notification.error(t('stopFailed', {
-        name: pickLocalizedString(activity.app, currentLanguage, 'name'),
+        name: pickLocalizedString(normalizeLibraryApp(activity.app), currentLanguage, 'name'),
         error: String(error),
       }));
     }
@@ -871,18 +873,53 @@ function libraryStatuses(
   return statuses;
 }
 
-function matchesQuery(app: SparkMeta, query: string, language: string): boolean {
+function catalogText(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function catalogTags(value: unknown): string[] {
+  return Array.isArray(value) ? value.map(catalogText).filter(Boolean) : [];
+}
+
+// Present old/partial catalog rows without rewriting the store or the install.
+// Cards, sorting and search must all resolve the same usable display text.
+function normalizeLibraryApp(app: SparkMeta & { title?: unknown }) {
+  const title = catalogText(app.title);
+  const locales = app.i18n?.locales;
+  return {
+    ...app,
+    title,
+    name: catalogText(app.name) || title || catalogText(app.id),
+    display_name: catalogText(app.display_name) || undefined,
+    description: catalogText(app.description),
+    category: catalogText(app.category),
+    icon: catalogText(app.icon),
+    tags: catalogTags(app.tags),
+    i18n: locales && typeof locales === 'object' && !Array.isArray(locales)
+      ? { locales: Object.fromEntries(Object.entries(locales).map(([locale, entry]) => [
+          locale,
+          {
+            name: catalogText(entry?.name),
+            description: catalogText(entry?.description),
+            tags: catalogTags(entry?.tags),
+          },
+        ])) }
+      : undefined,
+  };
+}
+
+function matchesQuery(app: ReturnType<typeof normalizeLibraryApp>, query: string, language: string): boolean {
   const keyword = query.trim().toLowerCase();
   if (!keyword) return true;
-  const localizedName = pickLocalizedString(app, language, 'name').toLowerCase();
-  const localizedDescription = pickLocalizedString(app, language, 'description').toLowerCase();
   return [
-    localizedName,
-    localizedDescription,
     app.name,
+    app.title,
     app.display_name ?? '',
+    pickDefaultMiniAppName(app, language),
     app.description,
-    ...(app.tags ?? []),
+    pickLocalizedString(app, language, 'description'),
+    ...app.tags,
+    ...pickLocalizedTags(app, language),
   ].some((value) => value.toLowerCase().includes(keyword));
 }
 

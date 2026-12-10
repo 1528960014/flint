@@ -1,8 +1,12 @@
 import type { FlowItem, FlowTextItem, FlowToolItem } from '../types/flow-chat';
+import { awaitsApproval } from '../grouping/activityClassification';
 import { READ_TOOL_NAMES, SEARCH_TOOL_NAMES } from '../tool-cards/toolCardMetadata';
 import { splitFilePathAndContent } from '@/shared/utils/partialJsonParser';
 import { isCodexVisualUri, visualArtifactUri, visualSidecarUri, visualReceiptPath, visualArtifactRoot } from '@/tools/visualize/reference';
 import { DEFERRED_TOOL_GATEWAY_NAME, projectEffectiveToolItem, skillInvocationName } from './toolInvocationIdentity';
+
+// Native RunCode gives each nested invocation an id of the form <parent>:ptc:<sequence>.
+const ptcChildId = /:ptc:\d+$/;
 
 /** Shared by leaf cards and transcript composition so hidden cards leave no row. */
 export function isToolCardVisible(toolItem: FlowToolItem): boolean {
@@ -10,6 +14,11 @@ export function isToolCardVisible(toolItem: FlowToolItem): boolean {
   const item = projectEffectiveToolItem(toolItem);
   const failed = item.status === 'error'
     || (item.status === 'completed' && item.toolResult?.success === false);
+  if (ptcChildId.test(item.id) || ptcChildId.test(item.toolCall?.id)) {
+    // Keep the child's receipt for replay, but the program owns the transcript row.
+    // Permission prompts and actual question/answer cards still need their own UI.
+    return awaitsApproval(item) || (item.toolName === 'AskUserQuestion' && !failed);
+  }
   if (failed) return !READ_TOOL_NAMES.has(item.toolName) && !SEARCH_TOOL_NAMES.has(item.toolName);
 
   if (item.status === 'pending_confirmation' || item.status === 'rejected' || item.status === 'cancelled'

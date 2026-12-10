@@ -153,9 +153,11 @@ describe('FileOperationToolCard', () => {
     activateSurface('local');
     dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
       pretendToBeVisual: true,
+      url: 'http://localhost/',
     });
     vi.stubGlobal('window', dom.window);
     vi.stubGlobal('document', dom.window.document);
+    vi.stubGlobal('localStorage', dom.window.localStorage);
     vi.stubGlobal('HTMLElement', dom.window.HTMLElement);
     vi.stubGlobal('CustomEvent', dom.window.CustomEvent);
     vi.stubGlobal('ResizeObserver', class {
@@ -390,7 +392,6 @@ describe('FileOperationToolCard', () => {
   });
 
   it('replaces an existing remote diff in the same Workbench resource', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     mocks.snapshotsAvailable = false;
     const tabUtils = await vi.importActual<typeof import('../../shared/utils/tabUtils')>(
       '../../shared/utils/tabUtils',
@@ -404,6 +405,7 @@ describe('FileOperationToolCard', () => {
     useContentResourceStore.setState({ resources: {} });
     resetSceneStoreForTest();
     mocks.createDiffEditorTab.mockImplementation(tabUtils.createDiffEditorTab);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const config = {
       toolName: 'Edit', displayName: 'Edit', icon: 'EDIT',
       requiresConfirmation: false, resultDisplayType: 'detailed', displayMode: 'standard',

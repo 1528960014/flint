@@ -238,7 +238,8 @@
         "ask": "Ask every time",
         "auto_approve": "Auto-approve",
         "full_access": "Full access",
-        "readonly": "Read-only"
+        "readonly": "Read-only",
+        "globalRedirect": "Approval policies are managed in Settings → Permissions & Security."
       },
       "workspace": {
         "label": "Working directory",
@@ -252,7 +253,8 @@
       },
       "memoryMaintenance": {
         "label": "Memory maintenance",
-        "description": "Automatically distill and consolidate long-term memories from sessions"
+        "description": "Automatically distill and consolidate long-term memories from sessions",
+        "globalHint": "Manage memory maintenance for all assistants in Settings → Memory."
       },
       "automations": {
         "label": "Automations",
@@ -283,6 +285,10 @@
       "skills": {
         "label": "Skills",
         "description": "Manage reusable workflow skills available to this assistant"
+      },
+      "localStatus": {
+        "label": "Mark this assistant as active on this device",
+        "description": "This label is stored on this device. It does not pause background tasks or prevent conversations."
       }
     },
     "harnesses": {
@@ -312,7 +318,8 @@
       "resetFailed": "Could not reset primary assistant",
       "engineSaved": "Agent engine updated",
       "modelSaved": "Default model updated",
-      "saveFailed": "Could not save setting"
+      "saveFailed": "Could not save setting",
+      "configure": "Open settings"
     },
     "superAgent": {
       "l1TierBadge": "L1 Persistent Assistant",
@@ -333,6 +340,10 @@
       "threeTierMemoryNote": "3-tier isolated memory: L0 worker handoffs compress into this assistant private memory; L2 Chief reads Track 1 events + Track 2 1v1 cooldown distillations unidirectionally without mutating private files.",
       "chiefMemoryRowLabel": "L2 Chief Global Memory & Vector Model Switch",
       "chiefMemoryRowDesc": "Inspect the 3 living tables, hot-swap Chief engine, or toggle Cloud/Ollama vector search"
+    },
+    "status": {
+      "enabled": "Enabled globally",
+      "disabled": "Disabled globally"
     }
   },
   "chief": {
@@ -386,7 +397,10 @@
       "runPatrol": "Patrol",
       "saved": "Super Agent configuration saved",
       "patrolDone": "Patrol finished with {{count}} active alert(s)",
-      "patrolFailed": "Failed to run Chief patrol"
+      "patrolFailed": "Failed to run Chief patrol",
+      "startChat": "Start chat",
+      "editIdentity": "Avatar and persona",
+      "searchFailed": "Failed to search Chief memory"
     },
     "vector": {
       "toggleLabel": "Enable Vector Semantic Recall",

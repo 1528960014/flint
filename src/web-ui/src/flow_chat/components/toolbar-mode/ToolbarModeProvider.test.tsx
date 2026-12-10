@@ -53,24 +53,25 @@ describe('ToolbarModeProvider (desktop-host decoupled)', () => {
     delete window.__FLINT_DESKTOP_HOST__;
   });
 
-  it('morphs, toggles compact/expanded, and restores bounds via the Electron desktop-host bridge', async () => {
+  it.each([1, 1.5])('restores original Electron DIP bounds even after moving from a %sx display', async (sourceScale) => {
+    let displayScale = sourceScale;
     const windowBridge = {
       getGeometry: vi.fn(async () => ({
-        x: 100,
-        y: 80,
-        innerWidth: 1360,
-        innerHeight: 880,
-        outerWidth: 1360,
-        outerHeight: 880,
-        scaleFactor: 1,
+        x: -1100 * displayScale,
+        y: 80 * displayScale,
+        innerWidth: 1360 * displayScale,
+        innerHeight: 880 * displayScale,
+        outerWidth: 1376 * displayScale,
+        outerHeight: 920 * displayScale,
+        scaleFactor: displayScale,
         isMaximized: false,
         isDecorated: false,
       })),
       getCurrentMonitorWorkArea: vi.fn(async () => ({
         position: { x: 0, y: 0 },
-        size: { width: 1920, height: 1080 },
-        workArea: { position: { x: 0, y: 0 }, size: { width: 1920, height: 1040 } },
-        scaleFactor: 1,
+        size: { width: 1920 * displayScale, height: 1080 * displayScale },
+        workArea: { position: { x: 0, y: 0 }, size: { width: 1920 * displayScale, height: 1040 * displayScale } },
+        scaleFactor: displayScale,
       })),
       setMinSize: vi.fn(async () => {}),
       setSize: vi.fn(async () => {}),
@@ -114,8 +115,8 @@ describe('ToolbarModeProvider (desktop-host decoupled)', () => {
     expect(latestContext?.isExpanded).toBe(true);
     expect(setTransientGeometryMock).toHaveBeenCalledWith(true);
     expect(windowBridge.setSize).toHaveBeenCalledWith({
-      width: TOOLBAR_EXPANDED_SIZE.width,
-      height: TOOLBAR_EXPANDED_SIZE.height,
+      width: TOOLBAR_EXPANDED_SIZE.width * sourceScale,
+      height: TOOLBAR_EXPANDED_SIZE.height * sourceScale,
       unit: 'physical',
     });
     expect(windowBridge.setAlwaysOnTop).toHaveBeenCalledWith(true);
@@ -123,6 +124,8 @@ describe('ToolbarModeProvider (desktop-host decoupled)', () => {
     // Undecorated window should not trigger redundant setDecorations(false)
     expect(windowBridge.setDecorations).not.toHaveBeenCalled();
 
+    // The floating toolbar has been moved to a 100% display.
+    displayScale = 1;
     await act(async () => {
       await latestContext!.toggleExpanded();
     });
@@ -144,12 +147,12 @@ describe('ToolbarModeProvider (desktop-host decoupled)', () => {
     expect(windowBridge.setSize).toHaveBeenLastCalledWith({
       width: 1360,
       height: 880,
-      unit: 'physical',
+      unit: 'logical',
     });
     expect(windowBridge.setPosition).toHaveBeenLastCalledWith({
-      x: 100,
+      x: -1100,
       y: 80,
-      unit: 'physical',
+      unit: 'logical',
     });
     expect(windowBridge.setMinSize).toHaveBeenLastCalledWith({
       width: MAIN_WINDOW_MIN_SIZE.width,

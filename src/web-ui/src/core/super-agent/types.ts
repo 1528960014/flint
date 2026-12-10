@@ -569,6 +569,8 @@ export interface LaunchWorkflowDraftResult {
 }
 
 export interface SuperAgentOverview {
+  /** Absent on hosts that return the full ledger. */
+  historyTotals?: { missions: number; workers: number; delegations: number; recentTerminalWindow?: number };
   supportsQueuedExecutionEdits?: boolean;
   chiefConfig: ChiefConfig;
   templates: SubagentTemplate[];

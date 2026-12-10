@@ -24,7 +24,7 @@ export type ProductActionId =
   | 'surface.files.open'
   | 'surface.agents.open'
   | 'surface.skills.open'
-  | 'surface.ecosystemCompatibility.open'
+  | 'surface.ecosystemCompatibility.open' // Compatibility alias, not a searchable action.
   | 'surface.miniapps.open'
   | 'surface.todos.open'
   | 'settings.open'
@@ -148,14 +148,6 @@ export const PRODUCT_ACTION_CATALOG: readonly ProductActionDefinition[] = [
     aliases: ['keyboard', 'shortcuts', 'hotkeys', 'keybindings'],
     icon: 'keyboard',
     defaultPriority: 60,
-  },
-  {
-    id: 'surface.ecosystemCompatibility.open',
-    labelKey: 'nav.search.actions.openIntegrations',
-    descriptionKey: 'nav.search.actionDescriptions.openIntegrations',
-    aliases: ['external import', 'external imports', 'ecosystem compatibility', 'external connections', 'integrations', 'external ai apps', 'opencode', 'claude code', 'codex'],
-    icon: 'network',
-    defaultPriority: 58,
   },
   {
     id: 'session.inspector.toggle',

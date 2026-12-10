@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { VisualSkinStorage } from './storage';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { VisualSkinPackageParser } from './parser';
+import type { VisualSkinStorage, VisualSkinStorageListing } from './storage';
 import type { StoredVisualSkin } from './types';
 import { VisualSkinRuntime } from './runtime';
 
@@ -10,7 +11,7 @@ class MemoryVisualSkinStorage implements VisualSkinStorage {
   private readonly values = new Map<string, StoredVisualSkin>();
   private selection: string | null = null;
 
-  async list() { return { skins: [...this.values.values()], invalidRecords: [] }; }
+  async list(): Promise<VisualSkinStorageListing> { return { skins: [...this.values.values()], invalidRecords: [] }; }
   async get(id: string) { return this.values.get(id) ?? null; }
   async put(value: StoredVisualSkin) { this.values.set(value.manifest.id, value); }
   async delete(id: string) { this.values.delete(id); if (this.selection === id) this.selection = null; }
@@ -31,6 +32,22 @@ const packageSource = {
     dark: { tokens: { 'color.content.primary': '#fefefe' } },
   },
 };
+
+function packageBytes(id: string): ArrayBuffer {
+  return new TextEncoder().encode(JSON.stringify({
+    ...packageSource, manifest: { ...packageSource.manifest, id },
+  })).buffer;
+}
+
+async function install(storage: VisualSkinStorage, id: string) {
+  await storage.put(await new VisualSkinPackageParser().parse(packageBytes(id)));
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { promise, resolve };
+}
 
 const projectionPackageSource = {
   manifest: {
@@ -81,6 +98,112 @@ describe('VisualSkinRuntime', () => {
     document.documentElement.removeAttribute('data-color-scheme');
     document.documentElement.removeAttribute('data-contrast');
     document.querySelectorAll('style[data-openbitfun-skin-runtime]').forEach(node => node.remove());
+  });
+
+  it('shares the selected package read before appearance, then paints once in the final scheme', async () => {
+    const storage = new MemoryVisualSkinStorage();
+    await install(storage, 'saved');
+    await storage.setSelection('saved');
+    const key = vi.spyOn(storage, 'getSelection');
+    const get = vi.spyOn(storage, 'get');
+    const set = vi.spyOn(storage, 'setSelection');
+    const list = vi.spyOn(storage, 'list');
+    const runtime = runtimeWith(storage);
+    const appearance = deferred<void>();
+    const ready = runtime.initialize({ afterAppearance: appearance.promise, deferCatalog: true });
+    expect(runtime.initialize()).toBe(ready);
+    expect(key).toHaveBeenCalledTimes(1);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(get.mock.calls).toEqual([['saved']]);
+    expect(runtime.getSnapshot().initialized).toBe(false);
+    expect(document.documentElement.hasAttribute('data-openbitfun-skin-id')).toBe(false);
+    expect(document.querySelector('style[data-openbitfun-skin-runtime]')).toBeNull();
+
+    document.documentElement.setAttribute('data-color-scheme', 'dark');
+    appearance.resolve();
+    await ready;
+    expect(runtime.initialize()).toBe(ready);
+    expect(runtime.getSnapshot()).toMatchObject({ initialized: true, activeSkinId: 'saved', status: 'ready', catalog: [] });
+    expect(document.documentElement.getAttribute('data-openbitfun-skin-id')).toBe('saved');
+    expect(document.querySelector('style[data-openbitfun-skin-runtime]')?.textContent).toContain('--openbitfun-color-content-primary:#fefefe');
+    expect(key).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(set).not.toHaveBeenCalled();
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  it('skips all package I/O on startup without a selection; hydration only publishes diagnostics and catalog entries', async () => {
+    const storage = new MemoryVisualSkinStorage();
+    await install(storage, 'active');
+    await install(storage, 'preview');
+    const installed = await storage.list();
+    const key = vi.spyOn(storage, 'getSelection');
+    const get = vi.spyOn(storage, 'get');
+    const set = vi.spyOn(storage, 'setSelection');
+    const list = vi.spyOn(storage, 'list');
+    const runtime = runtimeWith(storage);
+    await runtime.initialize({ afterAppearance: Promise.resolve(), deferCatalog: true });
+    expect(get).not.toHaveBeenCalled();
+    expect(list).not.toHaveBeenCalled();
+    expect(runtime.getSnapshot()).toMatchObject({ initialized: true, activeSkinId: null, status: 'ready', catalog: [] });
+
+    expect(set).not.toHaveBeenCalled();
+    await runtime.activate('active');
+    await runtime.preview('preview');
+    const before = runtime.getSnapshot();
+    const style = document.querySelector('style[data-openbitfun-skin-runtime]');
+    const invalidRecords = [{ key: 'broken', error: 'Invalid record' }];
+    list.mockResolvedValueOnce({ ...installed, invalidRecords });
+    await runtime.hydrateCatalog();
+    expect(runtime.getSnapshot()).toEqual({
+      ...before,
+      catalog: [expect.objectContaining({ id: 'active' }), expect.objectContaining({ id: 'preview' })],
+      invalidRecords,
+    });
+    expect(document.documentElement.getAttribute('data-openbitfun-skin-id')).toBe('preview');
+    expect(document.querySelector('style[data-openbitfun-skin-runtime]')).toBe(style);
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(key).toHaveBeenCalledTimes(1);
+    expect(get.mock.calls).toEqual([['active'], ['preview']]);
+    expect(set.mock.calls).toEqual([['active']]);
+  });
+
+  it.each(['missing', 'invalid'] as const)('repairs a missing selection but preserves a rejected package: %s', async kind => {
+    const storage = new MemoryVisualSkinStorage();
+    await storage.setSelection('saved');
+    const get = vi.spyOn(storage, 'get');
+    if (kind === 'invalid') get.mockRejectedValueOnce(new Error('Invalid package'));
+    const set = vi.spyOn(storage, 'setSelection');
+    const runtime = runtimeWith(storage);
+    await runtime.initialize({ afterAppearance: Promise.resolve(), deferCatalog: true });
+    expect(get.mock.calls).toEqual([['saved']]);
+    expect(set.mock.calls).toEqual(kind === 'missing' ? [[null]] : []);
+    expect(await storage.getSelection()).toBe(kind === 'missing' ? null : 'saved');
+    expect(runtime.getSnapshot()).toMatchObject({
+      initialized: true, status: kind === 'missing' ? 'ready' : 'degraded', activeSkinId: null,
+    });
+  });
+
+  it.each(['import', 'remove'] as const)('ignores a catalog scan that finishes after a newer %s', async operation => {
+    const storage = new MemoryVisualSkinStorage();
+    await install(storage, 'first');
+    await install(storage, 'other');
+    const runtime = runtimeWith(storage);
+    await runtime.initialize({ deferCatalog: true });
+    const old = await storage.list();
+    const scan = deferred<VisualSkinStorageListing>();
+    vi.spyOn(storage, 'list').mockReturnValueOnce(scan.promise);
+    const hydrating = runtime.hydrateCatalog();
+
+    if (operation === 'import') await runtime.importPackage(packageBytes('second'));
+    else await runtime.remove('first');
+    scan.resolve({ ...old, invalidRecords: [{ key: 'stale', error: 'Old diagnostics' }] });
+    await hydrating;
+    expect(runtime.getSnapshot().catalog.map(entry => entry.id)).toEqual(
+      operation === 'import' ? ['first', 'other', 'second'] : ['other'],
+    );
+    expect(runtime.getSnapshot().invalidRecords).toEqual([]);
+    expect(runtime.getSnapshot().activeSkinId).toBe(operation === 'import' ? 'second' : null);
   });
 
   it('imports and activates a skin without waiting on its own initializer', async () => {

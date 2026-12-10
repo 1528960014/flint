@@ -60,9 +60,9 @@ describe('remarkCjkEmphasis', () => {
   });
 
   it('recovers bold that closes before an ASCII path', () => {
-    expect(inlineTokens(parse('**工作区定位：**E:/Desk/小熊交付'))).toEqual([
+    expect(inlineTokens(parse('**工作区定位：**C:/Workspaces/示例项目'))).toEqual([
       { type: 'strong', value: '工作区定位：' },
-      { type: 'text', value: 'E:/Desk/小熊交付' },
+      { type: 'text', value: 'C:/Workspaces/示例项目' },
     ]);
   });
 

@@ -106,7 +106,7 @@ describe('startup performance contract', () => {
     const source = readSource('../../../index.html');
     const appSource = readSource('../App.tsx');
 
-    expect(appSource).toContain('const MIN_SPLASH_MS = 650;');
+    expect(appSource).not.toContain('MIN_SPLASH_MS');
     expect(source).toContain('animation: openbitfun-startup-overlay-exit 0.2s ease-in-out both;');
     expect(source).toContain('animation-duration: 0.12s;');
   });
@@ -203,7 +203,7 @@ describe('startup performance contract', () => {
     );
 
     expect(mainSource).toContain("before_render_step', 'appearance_initialize'");
-    expect(mainSource).toContain('await appearanceService.initialize()');
+    expect(mainSource).toContain('await appearanceService.initialize({ deferCatalog: true })');
     expect(mainSource).not.toContain('themeService');
     expect(appearanceServiceSource).toContain('selectedAppearanceId');
     expect(appearanceServiceSource).toContain('getSystemAppearanceId()');
@@ -241,8 +241,11 @@ describe('startup performance contract', () => {
     expect(toolbarModeProviderSource).toContain(
       "await import('@/infrastructure/api/service-api/SystemAPI')"
     );
-    expect(toolbarModeProviderSource).toContain('win.innerSize()');
-    expect(toolbarModeProviderSource).not.toContain('win.outerSize(),');
+    const geometryBridgeSource = readSource('../../infrastructure/desktop-host/window.ts');
+    expect(geometryBridgeSource).toContain('appWindow.innerSize()');
+    expect(geometryBridgeSource).toContain('innerWidth: innerSize.width');
+    expect(toolbarModeProviderSource).toContain('width: savedCoord(windowGeometry.innerWidth)');
+    expect(toolbarModeProviderSource).toContain('height: savedCoord(windowGeometry.innerHeight)');
     expect(windowEventStart).toBeGreaterThan(-1);
     expect(invokeHandlerStart).toBeGreaterThan(windowEventStart);
     expect(windowEventSource).toContain('matches!(event, tauri::WindowEvent::CloseRequested { .. })');
@@ -258,7 +261,7 @@ describe('startup performance contract', () => {
     expect(
       toolbarModeProviderSource.indexOf('setMainWindowTransientGeometry(true)')
     ).toBeLessThan(
-      toolbarModeProviderSource.indexOf('win.setSize(new PhysicalSize(geometry.width')
+      toolbarModeProviderSource.indexOf('setWindowSize({ width: geometry.width')
     );
   });
 
@@ -338,7 +341,8 @@ describe('startup performance contract', () => {
     expect(source).not.toMatch(/import\s+AppLayout\s+from\s+['"]\.\/layout\/AppLayout['"]/);
     expect(source).toContain("import('./layout/AppLayout')");
     expect(source).toContain('app_layout_ready');
-    expect(source).toContain('!appLayoutReady');
+    expect(source).toContain('handoffStartupOverlay(workspaceLoading, appLayoutReady)');
+    expect(readSource('./startupOverlay.ts')).toContain('workspaceLoading || !layoutReady');
   });
 
   it('recovers development module load failures without trapping the error boundary behind the startup overlay', () => {
@@ -564,7 +568,7 @@ describe('startup performance contract', () => {
     const source = readSource('../App.tsx');
 
     expect(source).toContain('userCloseRequestedRef');
-    expect(source).toContain("listen('openbitfun_main_window_close_requested'");
+    expect(source).toContain("listenDesktopEvent('openbitfun_main_window_close_requested'");
     expect(source).toContain('user-close-requested');
     expect(source).toContain('startup-complete');
     expect(source).toContain('startup-watchdog');
@@ -585,7 +589,8 @@ describe('startup performance contract', () => {
 
     expect(getStart).toBeGreaterThan(-1);
     expect(clearStart).toBeGreaterThan(getStart);
-    expect(getSource).toContain('resolve_thread_goal_storage_path');
+    expect(getSource).toContain('desktop_session_storage_root(');
+    expect(getSource).toContain('load_session_thread_goal_from_disk(&storage_root, session_id)');
     expect(getSource).not.toContain('ensure_session_for_thread_goal');
     expect(getSource).not.toContain('restore_session');
   });

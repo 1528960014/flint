@@ -36,6 +36,9 @@ vi.mock('../SceneBar/SceneBar', async () => {
     />,
   };
 });
+vi.mock('./SuperAgentShellCapsule', () => ({
+  default: () => <div role="dialog"><p>Delivery details</p></div>,
+}));
 vi.mock('./SceneChrome', () => ({
   SceneChromeHost: (props: React.HTMLAttributes<HTMLDivElement>) => <div {...props}>
     <button><svg><path d="M0 0L1 1" /></svg>Scene action</button>
@@ -232,6 +235,19 @@ describe('SceneTopBar', () => {
       }
       act(() => toolbar.querySelector<HTMLButtonElement>('[aria-label="Close scene 0"]')!.click());
       expect(sceneState.closeTab).toHaveBeenCalledOnce();
+      expect(startDragging).not.toHaveBeenCalled();
+      expect(maximize).not.toHaveBeenCalled();
+    });
+
+    it('excludes dialog contents and tab device labels from caption gestures', async () => {
+      act(() => root.render(<SceneTopBar onMaximize={maximize}
+        mainTabs={<div data-openbitfun-part="tabDevice"><span>Device name</span></div>} />));
+
+      for (const selector of ['[role="dialog"] p', '[data-openbitfun-part="tabDevice"] span']) {
+        const target = host.querySelector(selector)!;
+        await mouseDown(target);
+        doubleClick(target);
+      }
       expect(startDragging).not.toHaveBeenCalled();
       expect(maximize).not.toHaveBeenCalled();
     });

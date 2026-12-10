@@ -95,7 +95,7 @@ import {
   type VirtualItemHeightEstimateContext,
 } from './virtualMessageListLayout';
 import { getKnownVirtualItemHeightPx } from './virtualItemHeightEstimators';
-import { resolveVisibleFlowChatTurnIds } from './flowChatVisibleTurns';
+import { createVisibleTurnFrame } from './flowChatVisibleTurns';
 import type { FlowChatViewportSnapshot } from './flowChatViewportSnapshot';
 import { getVirtualItemBookmarkKey, getVirtualItemStableKey } from './virtualItemIdentity';
 import { useConversationTimeline } from '../../timeline/useConversationTimeline';
@@ -585,7 +585,6 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
   /** Assigned below, once the boundary evaluation it stands for exists. */
   const evaluateHistoryBoundariesRef = useRef<() => void>(() => {});
   const searchNavigationRequestIdRef = useRef(0);
-  const visibleTurnUpdateFrameRef = useRef<number | null>(null);
 
   useLayoutEffect(() => () => {
     searchNavigationRequestIdRef.current += 1;
@@ -611,8 +610,6 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
   const readerInteractionRef = useRef<(kind: TimelineReaderInteraction) => void>(() => {});
   const interactionKeys = useTimelineInteraction(scrollerElementRef, reader, () => viewportOwner.currentOwner() === 'follow-output', undefined, kind => readerInteractionRef.current(kind), isViewportActive);
   const displayedTailTurnId = virtualItems.at(-1)?.turnId;
-  const displayedTailStart = useMemo(() => virtualItems.findIndex(item => item.turnId === displayedTailTurnId),
-    [virtualItems, displayedTailTurnId]);
   const pinnedKeys = useMemo(() => {
     const keys = new Set(interactionKeys);
     if (submissionKey) keys.add(submissionKey);
@@ -635,10 +632,36 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
       .map(([groupId, expanded]) => `${groupId}:${expanded ? 1 : 0}`)
       .join(','),
   ].join('|'), [availableWidthPx, activeSession?.isHistorical, exploreGroupStates]);
+  // A Turn's chronological number and its virtual row index differ. Keep
+  // both in the same lookup and retain it through unrelated streamed rows.
+  const userMessageItemsRef = useRef<Array<{
+    item: (typeof virtualItems)[number];
+    index: number;
+    turnIndex: number;
+  }>>([]);
+  const { userMessageItems, displayedTailStart } = useMemo(() => {
+    let displayedTailStart = -1;
+    const next: typeof userMessageItemsRef.current = [];
+    virtualItems.forEach((item, index) => {
+      // Some Turns (e.g. host repairs) begin with content instead of a header.
+      if (displayedTailStart < 0 && item.turnId === displayedTailTurnId) displayedTailStart = index;
+      if (item.type === 'user-message' || item.type === 'background-run') {
+        next.push({ item, index, turnIndex: next.length + 1 });
+      }
+    });
+    const previous = userMessageItemsRef.current;
+    if (previous.length === next.length
+      && next.every((entry, position) => entry.item === previous[position].item && entry.index === previous[position].index)) {
+      return { userMessageItems: previous, displayedTailStart };
+    }
+    userMessageItemsRef.current = next;
+    return { userMessageItems: next, displayedTailStart };
+  }, [virtualItems, displayedTailTurnId]);
+  const turnHeaders = useMemo(() => new Map(userMessageItems.map(entry => [entry.item.turnId, entry])), [userMessageItems]);
+
   const preparedTurn = preparedTurnNavigationRef.current;
   const preparedTarget = preparedTurn && preparedTurn.behavior !== 'smooth'
-    ? virtualItems.find(item => item.turnId === preparedTurn.turnId
-      && (item.type === 'user-message' || item.type === 'background-run')) : undefined;
+    ? turnHeaders.get(preparedTurn.turnId)?.item : undefined;
   const virtualizer = useFlowChatVirtualizer({
     endOrigin,
     footerRef: footerElementRef,
@@ -698,23 +721,6 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
       viewportRect: retainedViewportRectRef.current,
     });
   }, [reader, snapshotItemSizes]);
-
-  // Streaming replaces `virtualItems` every flush while its Turn boundaries
-  // stay the same. Keep the previous array then, so callbacks and observers
-  // derived from it are not rebuilt for each streamed chunk.
-  const userMessageItemsRef = useRef<Array<{ item: (typeof virtualItems)[number]; index: number }>>([]);
-  const userMessageItems = useMemo(() => {
-    const next = virtualItems
-      .map((item, index) => ({ item, index }))
-      .filter(({ item }) => item.type === 'user-message' || item.type === 'background-run');
-    const previous = userMessageItemsRef.current;
-    if (previous.length === next.length
-      && next.every((entry, position) => entry.item === previous[position].item && entry.index === previous[position].index)) {
-      return previous;
-    }
-    userMessageItemsRef.current = next;
-    return next;
-  }, [virtualItems]);
 
   const isStreamingOutput = useMemo(() => {
     if (viewportMode === 'history-reading') return false;
@@ -784,7 +790,6 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
     });
   }, [readContentEndScrollTop, virtualizer]);
 
-  const userMessageIndexes = useMemo(() => new Map(userMessageItems.map(({ item, index }) => [item.turnId, index])), [userMessageItems]);
   const resolveTurnTopScrollTop = useCallback((turnId: string) => {
     const scroller = scrollerElementRef.current;
     const element = getRenderedUserMessageElement(turnId);
@@ -815,7 +820,7 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
       refreshLeadingExtent(null); // Clear a live Turn's floor on an explicit history handoff.
       return readContentEndScrollTop(scroller);
     }
-    const index = tailTurnId === undefined ? undefined : userMessageIndexes.get(tailTurnId);
+    const index = tailTurnId === undefined ? undefined : turnHeaders.get(tailTurnId)?.index;
     const bounds = index === undefined ? null : virtualizer.getItemBounds(index);
     // This is a property of the current Turn, not a consumable send receipt.
     // CSS consumes/restores trailing flex space as cards grow/fold. Keeping the
@@ -829,7 +834,7 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
     // Reading only changes layout, never ownership or scroll position. Follow,
     // jump and the native scrollbar share this actual reachable endpoint.
     return readContentEndScrollTop(scroller);
-  }, [endOrigin, readContentEndScrollTop, refreshLeadingExtent, resolveTurnTopScrollTop, tailTurnId, userMessageIndexes, virtualizer]);
+  }, [endOrigin, readContentEndScrollTop, refreshLeadingExtent, resolveTurnTopScrollTop, tailTurnId, turnHeaders, virtualizer]);
 
   const readLayoutRevision = useCallback(() => {
     const scroller = scrollerElementRef.current;
@@ -858,7 +863,7 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
       setLiveLayout(true);
       return null;
     }
-    const item = virtualItems.find(candidate => candidate.turnId === intent.turnId && candidate.type === 'user-message');
+    const item = turnHeaders.get(intent.turnId)?.item;
     const turn = activeSessionRef.current?.dialogTurns.find(candidate => candidate.id === intent.turnId);
     if (!item || item.type !== 'user-message' || item.data.id !== intent.messageId
       || (turn && turn.userMessage.id !== intent.messageId)) return null;
@@ -884,7 +889,7 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
     captureLeadingExtent(readFlowChatScrollTop(scroller), true);
     updateSubmissionKey(null);
     return readFlowChatScrollTop(scroller);
-  }, [captureLeadingExtent, endOrigin, getRenderedUserMessageElement, resolveTurnTopScrollTop, updateSubmissionKey, viewportOwner, virtualItems, virtualizer]);
+  }, [captureLeadingExtent, endOrigin, getRenderedUserMessageElement, resolveTurnTopScrollTop, turnHeaders, updateSubmissionKey, viewportOwner, virtualizer]);
   const outputTurns = useMemo(() => new Set(virtualItems.filter(item => item.type !== 'user-message').map(item => item.turnId)), [virtualItems]);
 
   const {
@@ -1182,26 +1187,7 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
     viewportAnchor.openSettleWindow('items');
   }, [viewportAnchor, virtualItems]);
 
-  const updateVisibleTurnInfoFromViewport = useCallback(() => {
-    const scroller = scrollerElementRef.current;
-    if (!scroller) return;
-    const scrollerRect = scroller.getBoundingClientRect();
-    const viewportEntries = Array.from(
-      scroller.querySelectorAll<HTMLElement>('.virtual-item-wrapper[data-turn-id]'),
-    ).map(element => {
-      const rect = element.getBoundingClientRect();
-      return {
-        turnId: element.dataset.turnId ?? null,
-        itemType: element.dataset.itemType ?? null,
-        top: rect.top,
-        bottom: rect.bottom,
-      };
-    });
-    const visibleTurnIds = resolveVisibleFlowChatTurnIds(
-      viewportEntries,
-      scrollerRect.top,
-      scrollerRect.bottom,
-    );
+  const publishVisibleTurns = useCallback((visibleTurnIds: string[]) => {
     if (isFollowingOutputNow()) navigatedTurnIdRef.current = null;
     const navigatedTurnId = navigatedTurnIdRef.current;
     // A top gap can expose the preceding Turn; a content-end clamp can expose
@@ -1210,9 +1196,7 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
     const currentTurnId = navigatedTurnId && visibleTurnIds.includes(navigatedTurnId)
       ? navigatedTurnId
       : visibleTurnIds[0] ?? null;
-    const currentTurn = currentTurnId
-      ? userMessageItems.find(({ item }) => item.turnId === currentTurnId)
-      : undefined;
+    const currentTurn = currentTurnId ? turnHeaders.get(currentTurnId) : undefined;
     const store = modernStore.getState();
 
     if (!currentTurn || currentTurn.item.type !== 'user-message') {
@@ -1221,7 +1205,7 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
     }
 
     const nextVisibleTurnInfo = {
-      turnIndex: userMessageItems.indexOf(currentTurn) + 1,
+      turnIndex: currentTurn.turnIndex,
       totalTurns: userMessageItems.length,
       userMessage: currentTurn.item.data.content ?? '',
       turnId: currentTurn.item.turnId,
@@ -1235,15 +1219,13 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
       && previous.visibleTurnIds.length === visibleTurnIds.length
       && previous.visibleTurnIds.every((turnId, index) => turnId === visibleTurnIds[index]);
     if (!unchanged) store.setVisibleTurnInfo(nextVisibleTurnInfo);
-  }, [isFollowingOutputNow, modernStore, userMessageItems]);
+  }, [isFollowingOutputNow, modernStore, turnHeaders, userMessageItems.length]);
 
-  const scheduleVisibleTurnInfoUpdate = useCallback(() => {
-    if (visibleTurnUpdateFrameRef.current !== null) return;
-    visibleTurnUpdateFrameRef.current = requestAnimationFrame(() => {
-      visibleTurnUpdateFrameRef.current = null;
-      updateVisibleTurnInfoFromViewport();
-    });
-  }, [updateVisibleTurnInfoFromViewport]);
+  const publishVisibleTurnsRef = useRef(publishVisibleTurns);
+  useLayoutEffect(() => { publishVisibleTurnsRef.current = publishVisibleTurns; }, [publishVisibleTurns]);
+  const [{ schedule: scheduleVisibleTurnInfoUpdate, cancel: cancelVisibleTurnInfoUpdate }] = useState(() =>
+    createVisibleTurnFrame(() => scrollerElementRef.current, ids => publishVisibleTurnsRef.current(ids)),
+  );
 
   const setNavigatedTurn = useCallback((turnId: string | null) => {
     navigatedTurnIdRef.current = turnId;
@@ -1448,15 +1430,12 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
   }, []);
 
   useEffect(() => () => {
-    if (visibleTurnUpdateFrameRef.current !== null) {
-      cancelAnimationFrame(visibleTurnUpdateFrameRef.current);
-      visibleTurnUpdateFrameRef.current = null;
-    }
+    cancelVisibleTurnInfoUpdate();
     if (viewportSnapshotFrameRef.current !== null) {
       cancelAnimationFrame(viewportSnapshotFrameRef.current);
       viewportSnapshotFrameRef.current = null;
     }
-  }, []);
+  }, [cancelVisibleTurnInfoUpdate]);
 
   useLayoutEffect(() => {
     scheduleViewportSnapshot();
@@ -1786,7 +1765,7 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
       const sample = onViewportSnapshotRef.current ? getGeometry() : geometrySample;
       const currentSample = sample && readFlowChatScrollTop(scrollerElement) === sample.scrollTop ? sample : undefined;
       viewportAnchor.captureAnchorForScroll(currentSample);
-      scheduleVisibleTurnInfoUpdate();
+      scheduleVisibleTurnInfoUpdate(currentSample);
       if (onViewportSnapshotRef.current) {
         publishViewportSnapshot(currentSample);
       }
@@ -1996,10 +1975,8 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
     turnId: string,
     options?: TurnNavigationOptions,
   ): FlowChatTurnNavigationStatus => {
-    const targetIndex = virtualItems.findIndex(item => (
-      item.turnId === turnId && (item.type === 'user-message' || item.type === 'background-run')
-    ));
-    if (targetIndex < 0) {
+    const targetIndex = turnHeaders.get(turnId)?.index;
+    if (targetIndex === undefined) {
       return 'rejected';
     }
     exitFollowOutput('scroll-to-turn');
@@ -2060,8 +2037,8 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
     resolveTurnTopScrollTop,
     scrollToContentEndThroughVirtualizer,
     setNavigatedTurn,
+    turnHeaders,
     viewportAnchor,
-    virtualItems,
     virtualizer,
   ]);
 
@@ -2529,7 +2506,6 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
   evaluateHistoryBoundariesRef.current = evaluateHistoryBoundaries;
 
   useEffect(() => {
-    scheduleVisibleTurnInfoUpdate();
     evaluateHistoryBoundaries();
   }, [
     evaluateHistoryBoundaries,
@@ -2549,13 +2525,14 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
      * that could not move.
      */
     isOpenViewportSettled,
-    scheduleVisibleTurnInfoUpdate,
     virtualizer.rows,
   ]);
 
+  // A prepend or a newly mounted window invalidates a queued scroll sample
+  // before paint, even if the native scroll offset did not move.
   useLayoutEffect(() => {
     scheduleVisibleTurnInfoUpdate();
-  }, [isFollowingOutput, scheduleVisibleTurnInfoUpdate, virtualItems]);
+  }, [isFollowingOutput, isOpenViewportSettled, scheduleVisibleTurnInfoUpdate, virtualItems, virtualizer.rows]);
 
   useEffect(() => {
     if (userMessageItems.length === 0) {

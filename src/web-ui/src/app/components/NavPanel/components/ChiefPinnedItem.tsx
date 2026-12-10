@@ -36,7 +36,8 @@ const ChiefPinnedItem: React.FC = () => {
   const { t } = useI18n('common');
   const activeTabId = useSceneStore((s) => s.activeTabId);
   const openScene = useSceneStore((s) => s.openScene);
-  const overview = useSuperAgentStore((s) => s.overview);
+  const badgeCount = useSuperAgentStore((s) =>
+    (s.overview?.poolStats.pendingApprovals ?? 0) + (s.overview?.poolStats.activeAlerts ?? 0));
   const ensureSubscribed = useSuperAgentStore((s) => s.ensureSubscribed);
   const optimisticNav = useOptimisticNavSelection();
 
@@ -47,8 +48,6 @@ const ChiefPinnedItem: React.FC = () => {
     : optimisticNav.topActionId
       ? optimisticNav.topActionId === 'super-agent'
       : activeTabId === 'super-agent';
-  const badgeCount =
-    (overview?.poolStats.pendingApprovals ?? 0) + (overview?.poolStats.activeAlerts ?? 0);
   const superAgentLabel = t('nav.items.superAgent');
 
   return (
@@ -106,7 +105,7 @@ export const ChiefAssistantItem: React.FC = () => {
   const contentScope = useContentResourceStore((s) => (
     activeTab?.contentId ? s.resources[activeTab.contentId]?.scope : undefined
   ));
-  const overview = useSuperAgentStore((s) => s.overview);
+  const chiefConfig = useSuperAgentStore((s) => s.overview?.chiefConfig);
   const {
     openedWorkspacesList,
     allAssistantWorkspacesList,
@@ -133,16 +132,16 @@ export const ChiefAssistantItem: React.FC = () => {
       return;
     }
     autoProvisionedRef.current = true;
-    void ensureChiefAssistantWorkspace(overview?.chiefConfig).catch(() => {
+    void ensureChiefAssistantWorkspace(chiefConfig).catch(() => {
       autoProvisionedRef.current = false;
     });
-  }, [chiefWorkspace, overview?.chiefConfig, workspacesLoading]);
+  }, [chiefWorkspace, chiefConfig, workspacesLoading]);
 
   const handleOpenChiefChat = useCallback(async () => {
     if (openingChief) return;
     setOpeningChief(true);
     try {
-      const workspace = chiefWorkspace ?? await ensureChiefAssistantWorkspace(overview?.chiefConfig);
+      const workspace = chiefWorkspace ?? await ensureChiefAssistantWorkspace(chiefConfig);
       await openLatestAssistantSession(
         workspace,
         setActiveWorkspace,
@@ -162,7 +161,7 @@ export const ChiefAssistantItem: React.FC = () => {
     } finally {
       setOpeningChief(false);
     }
-  }, [chiefWorkspace, openingChief, overview?.chiefConfig, setActiveWorkspace, t]);
+  }, [chiefWorkspace, openingChief, chiefConfig, setActiveWorkspace, t]);
 
   if (chiefWorkspace) {
     const isActive = isWorkspaceBackedSessionGroupActive(chiefWorkspace, activeWorkspace);
@@ -186,9 +185,9 @@ export const ChiefAssistantItem: React.FC = () => {
     );
   }
 
-  const currentEngine = overview?.chiefConfig.engine || 'Standard';
+  const currentEngine = chiefConfig?.engine || 'Standard';
   const engineLabel = localizeEngineLabel(currentEngine, tProfile);
-  const chiefName = resolveChiefDisplayName(overview?.chiefConfig.displayName, 'Chief 大助理');
+  const chiefName = resolveChiefDisplayName(chiefConfig?.displayName, 'Chief 大助理');
 
   return (
     <NavigationPanelItem

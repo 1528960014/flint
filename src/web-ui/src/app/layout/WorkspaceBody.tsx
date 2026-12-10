@@ -18,6 +18,7 @@ import NavPanel from '../components/NavPanel/NavPanel';
 import { SceneChromeProvider } from '../components/SceneTopBar';
 import WorkbenchLayout from '../workbench/WorkbenchLayout';
 import { SceneViewport } from '../scenes';
+import { PluginInstallerPrerequisite } from '../scenes/SceneViewport';
 import SettingsModalOverlay from '../scenes/settings/SettingsModalOverlay';
 import TerminalActionBridge from '../scenes/terminal/TerminalActionBridge';
 import { useApp } from '../hooks/useApp';
@@ -105,7 +106,7 @@ const WorkspaceBody: React.FC<WorkspaceBodyProps> = ({
     maxWidth: NAV_MAX_WIDTH,
     minSceneWidth: PANEL_COMMON_CONFIG.MIN_CENTER_WIDTH,
     collapseThreshold: COLLAPSE_THRESHOLD,
-    collapsed: isNavCollapsed,
+    collapsed: isNavCollapsed || isSettingsModalOpen,
     onWidthChange: setNavWidth,
     onCollapse: toggleLeftPanel,
     onResizeStateChange: setNavResizing,
@@ -134,11 +135,6 @@ const WorkspaceBody: React.FC<WorkspaceBodyProps> = ({
         data-openbitfun-theme-scope="chrome"
         aria-hidden="true"
       />
-      {isNavCollapsed && (
-        <div className="openbitfun-workspace-body__collapsed-nav" data-openbitfun-scene="workbench" data-openbitfun-part="collapsedNav">
-          <NavBar isCollapsed onExpandNav={toggleLeftPanel} onMaximize={onMaximize} />
-        </div>
-      )}
 
       {/* Left: nav history bar + navigation sidebar — always rendered for slide animation */}
       <div
@@ -150,11 +146,11 @@ const WorkspaceBody: React.FC<WorkspaceBodyProps> = ({
         data-openbitfun-part="navArea"
         data-openbitfun-theme-scope="chrome"
         data-openbitfun-state={isNavCollapsed ? 'collapsed' : undefined}
-        aria-hidden={isSettingsModalOpen || undefined}
-        {...(isSettingsModalOpen ? { inert: '' } : {})}
+        aria-hidden={isNavCollapsed || isSettingsModalOpen || undefined}
+        {...(isNavCollapsed || isSettingsModalOpen ? { inert: '' } : {})}
       >
         <VisualSkinSurfacePaint />
-        <NavBar onExpandNav={toggleLeftPanel} onMaximize={onMaximize} />
+        {!isNavCollapsed && <NavBar navId={navId} onToggleNav={toggleLeftPanel} onMaximize={onMaximize} />}
         <NavPanel className="openbitfun-workspace-body__nav-panel" />
         <div data-openbitfun-creation-slot="sidebar-footer" />
       </div>
@@ -162,7 +158,7 @@ const WorkspaceBody: React.FC<WorkspaceBodyProps> = ({
       <TerminalActionBridge />
 
       {/* Resize divider — placed at workspace-body level to avoid overflow:hidden clipping */}
-      {!isNavCollapsed && (
+      {!isNavCollapsed && !isSettingsModalOpen && (
         <div
           className="openbitfun-workspace-body__nav-divider"
           {...navResize}
@@ -208,6 +204,11 @@ const WorkspaceBody: React.FC<WorkspaceBodyProps> = ({
           <SceneChromeProvider activeSceneId={visibleWorkspaceSceneId}>
             <div data-openbitfun-creation-slot="scene-header" />
             <WorkbenchLayout
+              collapsedNav={isNavCollapsed && (
+                <div className="openbitfun-workspace-body__collapsed-nav" data-openbitfun-scene="workbench" data-openbitfun-part="collapsedNav">
+                  <NavBar isCollapsed navId={navId} onToggleNav={toggleLeftPanel} />
+                </div>
+              )}
               navigationResizing={navResizing}
               workspacePath={currentWorkspace?.rootPath}
               settingsPresentedAsModal={isSettingsModalOpen}
@@ -231,10 +232,13 @@ const WorkspaceBody: React.FC<WorkspaceBodyProps> = ({
         {sceneOverlay}
       </div>
 
-      <SettingsModalOverlay
-        isOpen={isSettingsModalOpen}
-        onClose={handleCloseSettingsModal}
-      />
+      <React.Suspense fallback={null}>
+        {isSettingsModalOpen && <PluginInstallerPrerequisite active />}
+        <SettingsModalOverlay
+          isOpen={isSettingsModalOpen}
+          onClose={handleCloseSettingsModal}
+        />
+      </React.Suspense>
     </div>
   );
 };

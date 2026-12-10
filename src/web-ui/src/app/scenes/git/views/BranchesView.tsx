@@ -2,17 +2,20 @@
  * BranchesView — Left: branch list (switch/create/delete). Right: commit history for selected branch.
  */
 
-import { OverflowText, Button, Icon, IconButton, SearchField, Tooltip, ScrollArea } from '@openbitfun/ui';
-import React, { useCallback, useState, useEffect, useMemo } from 'react';
+import { captureConfirmationAnchor, OverflowText, Button, Icon, IconButton, SearchField, Tooltip, ScrollArea } from '@openbitfun/ui';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { RotateCcw, FileText } from 'lucide-react';
 
 import { useI18n } from '@/infrastructure/i18n/hooks/useI18n';
+import { confirmDanger } from '@/infrastructure/confirm-dialog';
+import type { GitWorkspaceScope } from '@/infrastructure/api/service-api/GitAPI';
+import { getActiveSurfaceScope, onSurfaceActivated, type SurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
 import { gitService } from '@/tools/git/services';
 import { useGitOperations, useGitState } from '@/tools/git/hooks';
 import { useNotification } from '@/shared/notification-system';
 import { CreateBranchDialog } from '@/tools/git/components/CreateBranchDialog';
-import type { GitBranch as GitBranchType, GitCommit as GitCommitType, GitFileChange } from '@/tools/git/types/repository';
+import type { GitBranch as GitBranchType, GitFileChange } from '@/tools/git/types/repository';
 import './BranchesView.scss';
 
 interface BranchesViewProps {
@@ -20,26 +23,58 @@ interface BranchesViewProps {
   workspaceId?: string;
 }
 
-const BranchesView: React.FC<BranchesViewProps> = ({ workspacePath, workspaceId }) => {
+// The host returns names relative to their namespace. A local branch can
+// legitimately have the same short name as a remote-tracking branch.
+function branchRef(branch: GitBranchType) {
+  return `refs/${branch.remote ? 'remotes' : 'heads'}/${branch.name}`;
+}
+
+function readCommits(scope: GitWorkspaceScope, ref: string, maxCount: number) {
+  const params = { ref, maxCount };
+  return gitService.getCommits(scope, params);
+}
+
+// Tag results as well as ignoring late responses: a new selection must never
+// paint the old list in the render before its fetch effect runs.
+function useGitList<T>(read: (() => Promise<T[]>) | null, revision: number) {
+  const [result, setResult] = useState<{ read: typeof read; revision: number; rows: T[] }>();
+  useEffect(() => {
+    if (!read) return;
+    let active = true;
+    const finish = (rows: T[]) => {
+      if (active) setResult({ read, revision, rows });
+    };
+    void read().then(finish, () => finish([]));
+    return () => { active = false; };
+  }, [read, revision]);
+  return result && result.read === read && result.revision === revision ? result.rows : null;
+}
+
+const BranchesView: React.FC<BranchesViewProps> = props => {
+  const surface = useSyncExternalStore(onSurfaceActivated, getActiveSurfaceScope, getActiveSurfaceScope);
+  return <WorkspaceBranches key={surface.key(surface.epoch, props.workspaceId, props.workspacePath)} {...props} surface={surface} />;
+};
+
+const WorkspaceBranches: React.FC<BranchesViewProps & { surface: SurfaceScope }> = ({ workspacePath, workspaceId, surface }) => {
   const { t } = useTranslation('panels/git');
   const { t: tComponents } = useI18n('components');
   const notification = useNotification();
 
-  const [branches, setBranches] = useState<GitBranchType[]>([]);
-  const [branchLoading, setBranchLoading] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const refresh = useCallback(() => setRevision(value => value + 1), []);
   const [branchSearchQuery, setBranchSearchQuery] = useState('');
-  const [selectedBranchName, setSelectedBranchName] = useState<string | null>(null);
+  const [requestedRef, setRequestedRef] = useState<string | null>(null);
   const [showCreateDialog, setShowCreateDialog] = useState(false);
   const [baseBranch, setBaseBranch] = useState('');
 
-  const [commits, setCommits] = useState<GitCommitType[]>([]);
-  const [commitLoading, setCommitLoading] = useState(false);
   const [commitSearchQuery, setCommitSearchQuery] = useState('');
   const [expandedCommits, setExpandedCommits] = useState<Set<string>>(new Set());
   const [isResetting, setIsResetting] = useState(false);
+  const resetPending = useRef(false);
 
+  const scope = useMemo(() => ({ workspaceId: workspaceId ?? '', repositoryPath: workspacePath }), [workspaceId, workspacePath]);
   const { isOperating, checkoutBranch, createBranch, deleteBranch } = useGitOperations({
-    repositoryPath: { workspaceId: workspaceId ?? '', repositoryPath: workspacePath },
+    repositoryPath: scope,
     autoRefresh: false,
   });
 
@@ -48,7 +83,6 @@ const BranchesView: React.FC<BranchesViewProps> = ({ workspacePath, workspaceId 
   // flag returned by `git branch`, so a switch performed anywhere — including a
   // manual switch that writes the shared state directly — moves the marker here
   // without waiting for this view to re-read the repository.
-  const scope = { workspaceId: workspaceId ?? '', repositoryPath: workspacePath };
   const { currentBranch: managerCurrentBranch } = useGitState({
     repositoryPath: scope,
     layers: ['basic'],
@@ -59,64 +93,34 @@ const BranchesView: React.FC<BranchesViewProps> = ({ workspacePath, workspaceId 
     debugSource: 'branches_view',
   });
 
-  // Fall back to the fetched list's own flag until the shared state carries a
-  // value, so the badge is not blank on first paint.
-  const effectiveCurrentBranch =
-    managerCurrentBranch ?? branches.find(b => b.current)?.name ?? null;
-  const displayBranches = useMemo(
-    () => branches.map(branch => (
-      branch.current === (branch.name === effectiveCurrentBranch)
-        ? branch
-        : { ...branch, current: branch.name === effectiveCurrentBranch }
-    )),
-    [branches, effectiveCurrentBranch],
-  );
+  const readBranches = useCallback(() => gitService.getBranches(scope, true), [scope]);
+  const branches = useGitList(workspacePath ? readBranches : null, revision);
+  const effectiveCurrentBranch = managerCurrentBranch ?? branches?.find(b => !b.remote && b.current)?.name;
+  const displayBranches = useMemo(() => {
+    const localNames = new Set(branches?.filter(b => !b.remote).map(b => b.name));
+    return (branches ?? []).map(branch => ({
+      ...branch,
+      ref: branchRef(branch),
+      label: branch.remote && localNames.has(branch.name) ? branchRef(branch) : branch.name,
+      current: !branch.remote && branch.name === effectiveCurrentBranch,
+    }));
+  }, [branches, effectiveCurrentBranch]);
 
-  const loadBranches = useCallback(async () => {
-    if (!workspacePath) return;
-    setBranchLoading(true);
-    try {
-      const result = await gitService.getBranches({ workspaceId: workspaceId ?? '', repositoryPath: workspacePath }, true);
-      const list = Array.isArray(result) ? result : [];
-      setBranches(list);
-      if (list.length > 0 && !selectedBranchName) {
-        const current = list.find(b => b.current);
-        setSelectedBranchName(current?.name ?? list[0]?.name ?? null);
-      }
-    } catch {
-      setBranches([]);
-    } finally {
-      setBranchLoading(false);
-    }
-  }, [selectedBranchName, workspacePath, workspaceId]);
+  const selected = displayBranches.find(b => b.ref === requestedRef)
+    ?? displayBranches.find(b => b.current) ?? displayBranches[0];
+  const selectedRef = selected?.ref;
+  const readHistory = useMemo(() => selectedRef ? () => readCommits(scope, selectedRef, 50) : null, [scope, selectedRef]);
+  const history = useGitList(readHistory, revision);
+  // Older hosts can silently ignore the ref and send HEAD. A changed branch
+  // tip has the same symptom: never label those commits as the selected ref.
+  const expectedTip = selected?.lastCommit;
+  const historyMismatch = !!history?.length && !!expectedTip && /^[a-f\d]{7,64}$/i.test(expectedTip)
+    && !history[0].hash.startsWith(expectedTip);
+  const commits = useMemo(() => historyMismatch ? [] : history?.slice().reverse() ?? [], [history, historyMismatch]);
 
-  const loadCommits = useCallback(
-    async (branchRef: string | null) => {
-      if (!workspacePath || !branchRef) {
-        setCommits([]);
-        return;
-      }
-      setCommitLoading(true);
-      try {
-        const result = await gitService.getCommits({ workspaceId: workspaceId ?? '', repositoryPath: workspacePath }, { maxCount: 50 });
-        const list = Array.isArray(result) ? result : [];
-        setCommits([...list].reverse());
-      } catch {
-        setCommits([]);
-      } finally {
-        setCommitLoading(false);
-      }
-    },
-    [workspacePath, workspaceId]
-  );
-
-  useEffect(() => {
-    loadBranches();
-  }, [loadBranches]);
-
-  useEffect(() => {
-    loadCommits(selectedBranchName);
-  }, [selectedBranchName, loadCommits]);
+  // Invalidate outstanding confirmations even for A -> B -> A or unmount.
+  const resetEpoch = useRef(0);
+  useLayoutEffect(() => () => { resetEpoch.current += 1; }, [selectedRef, effectiveCurrentBranch, history, isOperating]);
 
   const filteredBranches = branchSearchQuery.trim()
     ? displayBranches.filter(b => (b.name ?? '').toLowerCase().includes(branchSearchQuery.toLowerCase()))
@@ -131,20 +135,18 @@ const BranchesView: React.FC<BranchesViewProps> = ({ workspacePath, workspaceId 
       )
     : commits;
 
-  const handleSelectBranch = useCallback((name: string) => {
-    setSelectedBranchName(name);
-  }, []);
-
   const handleSwitchBranch = useCallback(
-    async (name: string) => {
-      const result = await checkoutBranch(name);
+    async (branch: GitBranchType) => {
+      // Select on intent, not on completion: a late checkout must not undo a
+      // newer history selection.
+      setRequestedRef(branchRef(branch));
+      const result = await checkoutBranch(branch.remote ? branchRef(branch) : branch.name);
       if (result.success) {
-        notification.success(t('quickSwitch.notifications.switchSuccess', { branch: name }));
-        loadBranches();
-        setSelectedBranchName(name);
+        notification.success(t('quickSwitch.notifications.switchSuccess', { branch: branch.name }));
+        refresh();
       } else notification.error(result.error || t('quickSwitch.errors.switchFailed'));
     },
-    [checkoutBranch, notification, t, loadBranches]
+    [checkoutBranch, notification, t, refresh]
   );
 
   const handleCreateFrom = useCallback((base: string) => {
@@ -158,10 +160,10 @@ const BranchesView: React.FC<BranchesViewProps> = ({ workspacePath, workspaceId 
       if (result.success) {
         setShowCreateDialog(false);
         setBaseBranch('');
-        loadBranches();
+        refresh();
       }
     },
-    [createBranch, baseBranch, loadBranches]
+    [createBranch, baseBranch, refresh]
   );
 
   const handleDeleteBranch = useCallback(
@@ -173,11 +175,11 @@ const BranchesView: React.FC<BranchesViewProps> = ({ workspacePath, workspaceId 
       if (!confirm(t('confirm.deleteBranch', { branch: name }))) return;
       const result = await deleteBranch(name, false);
       if (result.success) {
-        loadBranches();
-        if (selectedBranchName === name) setSelectedBranchName(branches.find(b => b.name !== name)?.name ?? null);
+        refresh();
+        setRequestedRef(ref => ref === `refs/heads/${name}` ? null : ref);
       } else notification.error(result.error || 'Delete failed');
     },
-    [deleteBranch, notification, t, loadBranches, selectedBranchName, branches]
+    [deleteBranch, notification, t, refresh]
   );
 
   const toggleCommitExpand = useCallback((hash: string) => {
@@ -204,24 +206,48 @@ const BranchesView: React.FC<BranchesViewProps> = ({ workspacePath, workspaceId 
     [notification, t]
   );
 
-  const handleResetToCommit = useCallback(
-    async (hash: string) => {
-      if (!workspacePath) return;
-      if (!confirm(t('confirm.resetToCommit', { hash: hash.substring(0, 7) }))) return;
-      setIsResetting(true);
-      try {
-        const result = await gitService.resetToCommit({ workspaceId: workspaceId ?? '', repositoryPath: workspacePath }, hash, 'mixed');
-        if (result.success) {
-          notification.success(t('notifications.resetSuccess', { hash: hash.substring(0, 7) }));
-          loadBranches();
-          loadCommits(selectedBranchName);
-        } else notification.error(result.error || 'Reset failed');
-      } finally {
-        setIsResetting(false);
+  const canReset = !!selected?.current && !!history?.length && !historyMismatch && !isOperating;
+  const handleResetToCommit = async (hash: string, trigger: HTMLElement) => {
+    if (!canReset || !selectedRef || !history?.some(c => c.hash === hash) || resetPending.current) return;
+    const epoch = resetEpoch.current;
+    const stillCurrent = () => epoch === resetEpoch.current && surface.isCurrent();
+    if (!stillCurrent()) return;
+
+    resetPending.current = true;
+    setIsResetting(true);
+    try {
+      const confirmed = await confirmDanger(t('actions.resetToCommit'), t('confirm.resetOnBranch', { branch: selected.name, hash: hash.substring(0, 7) }), {
+        anchor: captureConfirmationAnchor(trigger),
+      });
+      if (!confirmed || !stillCurrent()) return;
+
+      // Reset mutates HEAD, not the browsed ref. The checkout or its tip can
+      // change outside this view without the shared branch badge catching up.
+      const local = (await gitService.getBranches(scope, false)).find(b => !b.remote && b.current);
+      if (!stillCurrent()) return;
+      const tip = local && branchRef(local) === selectedRef
+        ? local.lastCommit ?? (await readCommits(scope, selectedRef, 1))[0]?.hash
+        : null;
+      if (!stillCurrent()) return;
+      if (!tip || tip !== history[0].hash) {
+        notification.warning(t('errors.checkoutChanged'));
+        refresh();
+        return;
       }
-    },
-    [workspacePath, notification, t, selectedBranchName, loadBranches, loadCommits, workspaceId]
-  );
+
+      const result = await gitService.resetToCommit(scope, hash, 'mixed');
+      if (!stillCurrent()) return;
+      if (result.success) {
+        notification.success(t('notifications.resetSuccess', { hash: hash.substring(0, 7) }));
+        refresh();
+      } else notification.error(result.error || t('errors.resetCommitFailed'));
+    } catch {
+      if (stillCurrent()) notification.error(t('errors.resetCommitFailed'));
+    } finally {
+      resetPending.current = false;
+      setIsResetting(false);
+    }
+  };
 
   if (!workspacePath) {
     return (
@@ -256,7 +282,8 @@ const BranchesView: React.FC<BranchesViewProps> = ({ workspacePath, workspaceId 
               size="sm"
               variant="primary"
               leadingIcon={<Icon name="plus" size="sm" />}
-              onClick={() => handleCreateFrom(effectiveCurrentBranch ?? selectedBranchName ?? '')}
+              disabled={isOperating || isResetting}
+              onClick={() => handleCreateFrom(effectiveCurrentBranch ?? selected?.label ?? '')}
               title={t('dialog.createNewBranch.title')}
             >
               {t('dialog.createNewBranch.confirm')}
@@ -264,28 +291,28 @@ const BranchesView: React.FC<BranchesViewProps> = ({ workspacePath, workspaceId 
           </div>
         </div>
         <ScrollArea data-openbitfun-component="branches-view" data-openbitfun-part="list" className="openbitfun-git-scene-branches__list">
-          {branchLoading ? (
+          {branches === null ? (
             <div data-openbitfun-component="branches-view" data-openbitfun-part="empty" className="openbitfun-git-scene-branches__empty">{t('common.loading')}</div>
           ) : filteredBranches.length === 0 ? (
             <div data-openbitfun-component="branches-view" data-openbitfun-part="empty" className="openbitfun-git-scene-branches__empty">
               {branchSearchQuery ? t('empty.noMatchingBranches') : t('empty.noBranches')}
             </div>
           ) : (
-            filteredBranches.map((branch, idx) => (
+            filteredBranches.map((branch) => (
               <div data-overflow-trigger
                 data-openbitfun-component="branches-view"
                 data-openbitfun-part="branch"
                 data-openbitfun-state={[
                   branch.current && 'current',
-                  selectedBranchName === branch.name && 'selected',
+                  selectedRef === branch.ref && 'selected',
                 ].filter(Boolean).join(' ') || undefined}
-                key={branch.name ?? idx}
-                className={`openbitfun-git-scene-branches__row ${branch.current ? 'openbitfun-git-scene-branches__row--current' : ''} ${selectedBranchName === branch.name ? 'openbitfun-git-scene-branches__row--selected' : ''}`}
-                onClick={() => handleSelectBranch(branch.name)}
+                key={branch.ref}
+                className={`openbitfun-git-scene-branches__row ${branch.current ? 'openbitfun-git-scene-branches__row--current' : ''} ${selectedRef === branch.ref ? 'openbitfun-git-scene-branches__row--selected' : ''}`}
+                onClick={() => setRequestedRef(branch.ref)}
               >
                 <div data-openbitfun-component="branches-view" data-openbitfun-part="branchInfo" className="openbitfun-git-scene-branches__info">
                   <Icon name="git" size="sm" />
-                  <OverflowText className="openbitfun-git-scene-branches__name">{branch.name}</OverflowText>
+                  <OverflowText className="openbitfun-git-scene-branches__name">{branch.label}</OverflowText>
                   {branch.current && <span className="openbitfun-git-scene-branches__current-badge">{t('branch.current')}</span>}
                 </div>
                 <div data-openbitfun-component="branches-view" data-openbitfun-part="branchActions" className="openbitfun-git-scene-branches__actions" onClick={e => e.stopPropagation()}>
@@ -294,8 +321,8 @@ const BranchesView: React.FC<BranchesViewProps> = ({ workspacePath, workspaceId 
                       <IconButton
                         aria-label={t('actions.switchBranch')}
                         size="sm"
-                        onClick={() => handleSwitchBranch(branch.name)}
-                        disabled={isOperating}
+                        onClick={() => handleSwitchBranch(branch)}
+                        disabled={isOperating || isResetting}
                         icon={<Icon name="commit" size="sm" />}
                       />
                     </Tooltip>
@@ -304,18 +331,18 @@ const BranchesView: React.FC<BranchesViewProps> = ({ workspacePath, workspaceId 
                     <IconButton
                       aria-label={t('actions.createBranchFrom')}
                       size="sm"
-                      onClick={() => handleCreateFrom(branch.name)}
-                      disabled={isOperating}
+                      onClick={() => handleCreateFrom(branch.label)}
+                      disabled={isOperating || isResetting}
                       icon={<Icon name="plus" size="sm" />}
                     />
                   </Tooltip>
-                  {!branch.current && (
+                  {!branch.current && !branch.remote && (
                     <Tooltip content={t('actions.deleteBranch')}>
                       <IconButton
                         aria-label={t('actions.deleteBranch')}
                         size="sm"
                         onClick={() => handleDeleteBranch(branch.name, !!branch.current)}
-                        disabled={isOperating}
+                        disabled={isOperating || isResetting}
                         icon={<Icon name="delete" size="sm" />}
                       />
                     </Tooltip>
@@ -330,7 +357,7 @@ const BranchesView: React.FC<BranchesViewProps> = ({ workspacePath, workspaceId 
       <div data-openbitfun-component="branches-view" data-openbitfun-part="right" className="openbitfun-git-scene-branches__right">
         <div data-openbitfun-component="branches-view" data-openbitfun-part="historyToolbar" className="openbitfun-git-scene-branches__history-toolbar">
           <span data-openbitfun-component="branches-view" data-openbitfun-part="historyTitle" className="openbitfun-git-scene-branches__history-title">
-            {selectedBranchName ? t('tabs.branchCommitHistory', { branch: selectedBranchName }) : t('tabs.commits')}
+            {selected ? t('tabs.branchCommitHistory', { branch: selected.label }) : t('tabs.commits')}
           </span>
           <SearchField
             size="sm"
@@ -344,10 +371,15 @@ const BranchesView: React.FC<BranchesViewProps> = ({ workspacePath, workspaceId 
           />
         </div>
         <ScrollArea data-openbitfun-component="branches-view" data-openbitfun-part="historyList" className="openbitfun-git-scene-branches__history-list">
-          {!selectedBranchName ? (
+          {!selected ? (
             <div data-openbitfun-component="branches-view" data-openbitfun-part="empty" className="openbitfun-git-scene-branches__empty">{t('empty.noCommits')}</div>
-          ) : commitLoading ? (
+          ) : history === null ? (
             <div data-openbitfun-component="branches-view" data-openbitfun-part="empty" className="openbitfun-git-scene-branches__empty">{t('common.loading')}</div>
+          ) : historyMismatch ? (
+            <div role="alert" className="openbitfun-git-scene-branches__empty">
+              {t('errors.historyRefMismatch')}
+              <Button size="sm" variant="outline" onClick={refresh}>{t('common.refresh')}</Button>
+            </div>
           ) : filteredCommits.length === 0 ? (
             <div data-openbitfun-component="branches-view" data-openbitfun-part="empty" className="openbitfun-git-scene-branches__empty">
               {commitSearchQuery ? t('empty.noMatchingCommits') : t('empty.noCommits')}
@@ -388,8 +420,8 @@ const BranchesView: React.FC<BranchesViewProps> = ({ workspacePath, workspaceId 
                         <IconButton
                           aria-label={t('actions.resetToCommit')}
                           size="sm"
-                          onClick={() => handleResetToCommit(commit.hash)}
-                          disabled={isResetting}
+                          onClick={event => handleResetToCommit(commit.hash, event.currentTarget)}
+                          disabled={!canReset || isResetting}
                           icon={<RotateCcw size={14} />}
                         />
                       </Tooltip>
@@ -428,7 +460,7 @@ const BranchesView: React.FC<BranchesViewProps> = ({ workspacePath, workspaceId 
           setBaseBranch('');
         }}
         isCreating={isOperating}
-        existingBranches={branches.map(b => b.name).filter((n): n is string => Boolean(n))}
+        existingBranches={displayBranches.map(b => b.name).filter((n): n is string => Boolean(n))}
       />
     </div>
   );

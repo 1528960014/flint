@@ -8,6 +8,7 @@ import { HomePosterModal } from './home/HomePosterModal';
 import { HomeTopologyPanel } from './home/HomeTopologyPanel';
 import type { HomeSelection, HomeTimeRange, HomeTooltipState } from './home/homeTelemetryTypes';
 import { useHomeTelemetry } from './home/useHomeTelemetry';
+import { onSurfaceActivated } from '@/infrastructure/peer-device/deviceSurface';
 import './home/FlintHomeDashboard.scss';
 
 function detectDocumentThemeMode(fallback: 'dark' | 'light'): 'dark' | 'light' {
@@ -41,6 +42,12 @@ const PersonalOverviewScene: React.FC<{ isActive?: boolean }> = ({ isActive = tr
       setPosterOpen(false);
     }
   }, [isActive]);
+
+  useEffect(() => onSurfaceActivated(() => {
+    setSelection(null);
+    setTooltip(null);
+    setPosterOpen(false);
+  }), []);
 
   const handleSelectNode = useCallback((type: 'agent' | 'channel', id: string) => {
     setTooltip(null);
@@ -145,7 +152,7 @@ const PersonalOverviewScene: React.FC<{ isActive?: boolean }> = ({ isActive = tr
       )}
 
       <HomePosterModal
-        open={posterOpen}
+        open={posterOpen && !snapshot.loading && !snapshot.errorStatus}
         snapshot={snapshot}
         onClose={() => setPosterOpen(false)}
         onNotify={handleNotify}

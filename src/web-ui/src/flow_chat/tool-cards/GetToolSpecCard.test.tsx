@@ -117,6 +117,52 @@ describe('GetToolSpecCard', () => {
     dom.window.close();
   });
 
+  function renderSummary(input: unknown, result?: unknown, resultForAssistant?: string) {
+    const item: FlowToolItem = {
+      id: 'spec', type: 'tool', toolName: 'GetToolSpec', timestamp: 1,
+      status: result === undefined ? 'running' : 'completed',
+      toolCall: { id: 'spec', input },
+      toolResult: result === undefined ? undefined : { success: true, result, resultForAssistant },
+    };
+    act(() => root.render(<GetToolSpecCard toolItem={item} config={config} />));
+    return container.querySelector('[data-openbitfun-part="summary"]')?.textContent;
+  }
+
+  it('keeps the requested names and order while running and when only some specs are found', () => {
+    const input = { names: ['MissingTool', 'Edit', 'Read', 'Edit'] };
+    expect(renderSummary(input)).toBe('MissingTool, Edit, Read');
+    expect(renderSummary(input, { tools: [{ name: 'Edit' }, { name: 'Read' }], missing: ['MissingTool'] }))
+      .toBe('MissingTool, Edit, Read');
+  });
+
+  it.each([
+    [{ name: 'Read' }, 'Read'],
+    [{ toolName: 'Write' }, 'Write'],
+    [{ tool_names: ['Grep', 'Glob'] }, 'Grep, Glob'],
+    [{ toolNames: ['Glob', 'LS'] }, 'Glob, LS'],
+  ] as const)('reads a single or batch request without a result: %j', (input, expected) => {
+    expect(renderSummary(input)).toBe(expected);
+  });
+
+  it('recovers targets from native result-only events and JSON history without exposing the schema', () => {
+    const receipt = {
+      tools: [{ name: 'Edit', parameters: { properties: { name: 'not-a-tool' } } }, { name: 'Read' }],
+      missing: ['NotInstalled'],
+    };
+    const json = JSON.stringify(receipt);
+    for (const result of [receipt, json, { output: json }]) {
+      expect(renderSummary({}, result)).toBe('Edit, Read, NotInstalled');
+    }
+    expect(renderSummary({}, null, json)).toBe('Edit, Read, NotInstalled');
+    expect(renderSummary({}, { tools: [], missing: ['NotInstalled'] })).toBe('NotInstalled');
+  });
+
+  it('leaves only the action when neither arguments nor result identify a tool', () => {
+    expect(renderSummary({}, 'GetToolSpec requires at least one tool name')).toBeUndefined();
+    expect(container.textContent).toContain('Read tool documentation');
+    expect(container.textContent).not.toContain('Unknown tool');
+  });
+
   it('renders a compact summary without expanded detail affordance', () => {
     act(() => {
       root.render(

@@ -19,11 +19,12 @@ import {
   compareSessionsForDisplay,
   sessionBelongsToWorkspaceNavRow,
 } from '@/flow_chat/utils/sessionOrdering';
-import { getActiveSurfaceId, isSurfaceChangedError } from '@/infrastructure/peer-device/deviceSurface';
+import { getActiveSurfaceId, getActiveSurfaceScope, isSurfaceChangedError } from '@/infrastructure/peer-device/deviceSurface';
 import { notificationService } from '@/shared/notification-system';
 import {
   localizeMissionStatus,
   localizeWorkerStatus,
+  superAgentApi,
   type DelegationRecord,
   type MissionRecord,
   type SuperAgentOverview,
@@ -116,7 +117,7 @@ const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
     return flowChatStore.subscribe(bump);
   }, []);
 
-  const resolved = useMemo(() => {
+  const listed = useMemo(() => {
     const missions = overview?.missions ?? [];
     const workers = overview?.workers ?? [];
     const delegations = overview?.delegations ?? [];
@@ -171,6 +172,50 @@ const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
 
     return { assistant, mission, worker, delegation, effectiveStatus };
   }, [assistants, overview, target]);
+
+  // The overview is a list, not a source of full reports/mandates. Hydrate
+  // only the selected detail on capable hosts; never replace live bindings or
+  // apply an old response after a target/surface switch.
+  const detailId = isActive && overview?.historyTotals && target.type !== 'assistant'
+    ? (target.type === 'mission' ? target.missionId : listed.worker?.missionId)
+    : undefined;
+  const revision = [listed.mission?.updatedAt, listed.delegation?.updatedAt, listed.worker?.updatedAt].join(':');
+  const [detail, setDetail] = useState<{
+    scope: ReturnType<typeof getActiveSurfaceScope>; id: string; revision: string;
+    mission?: MissionRecord; delegation?: DelegationRecord; workers: WorkerRunRecord[];
+  }>();
+  const scope = getActiveSurfaceScope();
+  useEffect(() => {
+    if (!detailId) { setDetail(undefined); return; }
+    let cancelled = false;
+    void superAgentApi.overview(detailId).then(data => {
+      if (!cancelled && scope.isCurrent()) setDetail({
+        scope, id: detailId, revision,
+        mission: data.missions.find(m => m.id === detailId),
+        delegation: data.delegations?.find(d => d.missionId === detailId),
+        workers: data.workers.filter(w => w.missionId === detailId),
+      });
+    }).catch((error: unknown) => {
+      if (!cancelled && scope.isCurrent() && !isSurfaceChangedError(error)) {
+        notificationService.error(error instanceof Error ? error.message : String(error));
+      }
+    });
+    return () => { cancelled = true; };
+  }, [detailId, revision, scope]);
+  const resolved = useMemo(() => {
+    if (!detail || detail.id !== detailId || detail.scope !== scope || detail.revision !== revision) return listed;
+    const worker = target.type === 'worker'
+      ? detail.workers.find(w => w.id === target.workerId)
+      : detail.workers.find(w => !w.supersededBy);
+    return {
+      ...listed,
+      mission: detail.mission ?? listed.mission,
+      worker: worker ?? listed.worker,
+      delegation: detail.delegation && listed.delegation
+        ? { ...listed.delegation, summary: detail.delegation.summary, lastReport: detail.delegation.lastReport }
+        : listed.delegation ?? detail.delegation,
+    };
+  }, [listed, detailId, detail, revision, scope, target]);
 
   const targetKey = useMemo(() => {
     if (target.type === 'assistant') return `assistant:${target.assistantId}`;

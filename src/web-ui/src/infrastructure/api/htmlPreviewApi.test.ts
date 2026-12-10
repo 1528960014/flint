@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { htmlPreviewApi } from './htmlPreviewApi';
 import { activateSurface } from '@/infrastructure/peer-device/deviceSurface';
 
@@ -12,7 +12,22 @@ beforeEach(() => {
   invoke.mockReset().mockResolvedValue(result);
 });
 
+afterEach(() => vi.unstubAllGlobals());
+
 describe('HTML preview workspace and device identity', () => {
+  it('rejects Electron peer previews before invoking even a legacy local-only daemon', async () => {
+    vi.stubGlobal('window', {
+      __FLINT_DESKTOP_HOST__: { host: 'electron', transport: { invoke, listen: vi.fn() } },
+    });
+    activateSurface('peer-a');
+    await expect(htmlPreviewApi.create(request)).rejects.toThrow(/peer devices/);
+    expect(invoke).not.toHaveBeenCalled();
+
+    activateSurface('local');
+    await expect(htmlPreviewApi.create(request)).resolves.toEqual(result);
+    expect(invoke).toHaveBeenCalledWith('html_preview_create', { request: { ...request, peerDeviceMode: false } });
+  });
+
   it('keeps local and SSH previews on the controller using the saved workspace ID', async () => {
     await htmlPreviewApi.create(request);
     expect(invoke).toHaveBeenCalledWith('html_preview_create', { request: { ...request, peerDeviceMode: false } });

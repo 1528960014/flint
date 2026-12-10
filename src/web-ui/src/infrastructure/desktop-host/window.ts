@@ -169,7 +169,7 @@ export function onDesktopWindowFocusChanged(
 }
 
 export async function subscribeDesktopFileDrop(
-  handler: (payload: DesktopFileDropPayload) => void,
+  handler: (payload: DesktopFileDropPayload, getScaleFactor: () => Promise<number>) => void,
 ): Promise<{
   unlisten: DesktopHostUnlisten;
   getScaleFactor: () => Promise<number>;
@@ -177,37 +177,22 @@ export async function subscribeDesktopFileDrop(
   const bridge = getDesktopHostBridge();
   if (bridge) {
     const win = bridge.window;
-    const unlisten = win?.onDragDropEvent
-      ? await Promise.resolve(win.onDragDropEvent(handler))
-      : () => {};
-    return {
-      unlisten,
-      // Electron's preload emits drag positions scaled by `window.devicePixelRatio`
-      // (`displayScale * zoomFactor`), whereas `win.scaleFactor()` only reports
-      // the OS display scale. Prefer `window.devicePixelRatio` when available so
-      // hit-testing stays aligned even when page zoom != 100%.
-      getScaleFactor: async () => {
-        if (
-          typeof window !== 'undefined' &&
-          typeof window.devicePixelRatio === 'number' &&
-          Number.isFinite(window.devicePixelRatio) &&
-          window.devicePixelRatio > 0
-        ) {
-          return window.devicePixelRatio;
-        }
-        return win?.scaleFactor ? win.scaleFactor() : 1;
-      },
+    // For consumers of the physical position, DPR includes both display scale and page zoom.
+    const getScaleFactor = async () => {
+      const dpr = window.devicePixelRatio;
+      if (Number.isFinite(dpr) && dpr > 0) return dpr;
+      return win?.scaleFactor ? win.scaleFactor() : 1;
     };
+    const unlisten = win?.onDragDropEvent
+      ? await win.onDragDropEvent(payload => handler(payload, getScaleFactor), { includeClientPosition: true })
+      : () => {};
+    return { unlisten, getScaleFactor };
   }
 
   const webview = tauriWebview.getCurrentWebview();
-  const unlisten = await webview.onDragDropEvent(event => {
-    handler(event.payload as DesktopFileDropPayload);
-  });
-  return {
-    unlisten,
-    getScaleFactor: () => webview.window.scaleFactor(),
-  };
+  const getScaleFactor = () => webview.window.scaleFactor();
+  const unlisten = await webview.onDragDropEvent(event => handler(event.payload, getScaleFactor));
+  return { unlisten, getScaleFactor };
 }
 
 export function getDesktopPathForFile(file: File): string | null {

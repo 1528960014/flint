@@ -23,6 +23,10 @@ import React, {
 import type { SceneTabId } from '../components/SceneBar/types';
 import { getSceneViewId, isSessionSceneId, parseSessionSceneTabId } from '../components/SceneBar/types';
 import type { ConversationSessionRef } from '@/flow_chat/contexts/conversationViewScope';
+import {
+  getHistorySessionOpenTransitionSnapshot,
+  subscribeHistorySessionOpenTransition,
+} from '@/flow_chat/services/sessionOpenIntent';
 import { useSceneManager } from '../hooks/useSceneManager';
 import { useI18n } from '@/infrastructure/i18n/hooks/useI18n';
 import { useDialogCompletionNotify } from '../hooks/useDialogCompletionNotify';
@@ -40,16 +44,35 @@ import type { SnapRect } from '../workbench/snap/snapTree';
 import type { SnapMemberId } from '../workbench/snap/workbenchSnapStore';
 import { useSceneStore } from '../stores/sceneStore';
 import SettingsScene from './settings/SettingsScene';
+import { useSettingsStore } from './settings/settingsStore';
+import { prepareLocalPluginInstaller } from './extensions/localPlugins';
 import { DEFAULT_SETTINGS_PAGE_ID, preloadSettingsPage } from './settings/settingsRegistry';
 import { backgroundTaskScheduler } from '@/shared/utils/backgroundTaskScheduler';
-import SessionScene from './session/SessionScene';
 import WelcomeScene from './welcome/WelcomeScene';
-import ContentResourceView from '../workbench/ContentResourceView';
 import { useContentResourceStore } from '../workbench/contentResourceStore';
 import './SceneViewport.scss';
 
-// Session is the primary interaction path. Keep it in the main scene bundle so
-// first open does not stall on a lazy chunk fetch/parse before FlowChat mounts.
+const SessionScene = lazyWithRecovery(() => import('./session/SessionScene'));
+const ContentResourceView = lazyWithRecovery(() => import('../workbench/ContentResourceView'));
+
+// Share the render's loader without gating restore or marking a scene ready.
+// A failed speculative import can be retried when the scene actually mounts.
+function useSessionIntentPreload(): void {
+  useEffect(() => {
+    const warm = () => { void SessionScene.preload().catch(() => {}); };
+    const onHistoryIntent = () => { if (getHistorySessionOpenTransitionSnapshot()) warm(); };
+    onHistoryIntent();
+    const stopHistory = subscribeHistorySessionOpenTransition(onHistoryIntent);
+    // A restored pinned tab can start disk/peer hydration before a history
+    // record exists; its pending destination already identifies the view.
+    if (isSessionSceneId(useSceneStore.getState().pendingTabId)) warm();
+    const stopPending = useSceneStore.subscribe((next, previous) => {
+      if (next.pendingTabId !== previous.pendingTabId && isSessionSceneId(next.pendingTabId)) warm();
+    });
+    return () => { stopPending(); stopHistory(); };
+  }, []);
+}
+
 const TerminalScene   = lazyWithRecovery(() => import('./terminal/TerminalScene'));
 const GitScene        = lazyWithRecovery(() => import('./git/GitScene'));
 const PersonalOverviewScene = lazyWithRecovery(() => import('./personal-overview/PersonalOverviewScene'));
@@ -62,6 +85,18 @@ const MiniAppGalleryScene = lazyWithRecovery(() => import('./sparks/MiniAppGalle
 const TodosScene      = lazyWithRecovery(() => import('./todos/TodosScene'));
 const MiniAppScene    = lazyWithRecovery(() => import('./sparks/MiniAppScene'));
 const PluginWorkbenchScene = lazyWithRecovery(() => import('./extensions/PluginWorkbenchScene'));
+
+// The plugin form needs a synchronous validation result on its first submit.
+// Both settings hosts share this prerequisite and the page's Suspense boundary.
+const ReadyPluginInstaller = lazyWithRecovery(async () => {
+  await prepareLocalPluginInstaller();
+  return { default: () => null };
+});
+
+export function PluginInstallerPrerequisite({ active }: { active: boolean }) {
+  const needed = useSettingsStore(state => active && state.activePageId === 'tools.modules');
+  return needed ? <ReadyPluginInstaller /> : null;
+}
 
 const SCENE_ENTRY_DURATION_MS = 120;
 
@@ -316,6 +351,7 @@ const SceneViewport: React.FC<SceneViewportProps> = ({
   const pendingTransition = primaryTransition.pendingTransition;
   useDialogCompletionNotify();
   useSceneWarmup();
+  useSessionIntentPreload();
   const primarySnapSessionRef = useRef<SceneTabId | null>(null);
   const snapSessionMembers: SceneTabId[] = snapActive && snap
     ? Object.entries(snap.members)
@@ -378,10 +414,16 @@ const SceneViewport: React.FC<SceneViewportProps> = ({
       pinnedTabIds.add(transition.outgoingTabId);
     }
   }
-  // Keep primary session host warm when open.
-  if (candidateTabIds.includes('session')) {
-    pinnedTabIds.add('session');
-  }
+  // Retain a visited chat (including its draft/scroll position), but do not
+  // instantiate a restored background tab just to display the welcome screen.
+  const sessionOpen = candidateTabIds.includes('session');
+  const presentingSession = pinnedTabIds.has('session');
+  const visitedSession = useRef(false);
+  useLayoutEffect(() => {
+    if (!sessionOpen) visitedSession.current = false;
+    else if (presentingSession) visitedSession.current = true;
+  }, [sessionOpen, presentingSession]);
+  if (sessionOpen && visitedSession.current) pinnedTabIds.add('session');
 
   // Bounded LRU eviction for inactive non-dirty scenes (cap at 6 inactive retained scenes).
   const MAX_RETAINED_INACTIVE_SCENES = 6;
@@ -395,7 +437,7 @@ const SceneViewport: React.FC<SceneViewportProps> = ({
   }
   const retainedInactiveIds = new Set(
     candidateTabIds
-      .filter(id => !pinnedTabIds.has(id))
+      .filter(id => id !== 'session' && !pinnedTabIds.has(id))
       .sort((a, b) => (lastUsedByViewId.get(b) ?? 0) - (lastUsedByViewId.get(a) ?? 0))
       .slice(0, MAX_RETAINED_INACTIVE_SCENES),
   );
@@ -651,7 +693,12 @@ function renderScene(
     case 'git':
       return <GitScene workspacePath={workspacePath} isActive={isActive} />;
     case 'settings':
-      return <SettingsScene isActive={isActive} />;
+      return (
+        <>
+          <PluginInstallerPrerequisite active={isActive} />
+          <SettingsScene isActive={isActive} />
+        </>
+      );
     case 'personal-overview':
       return <PersonalOverviewScene isActive={isActive} />;
     case 'agents':

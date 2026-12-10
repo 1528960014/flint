@@ -146,6 +146,19 @@ describe('RunCodeToolCard', () => {
     expect(container.textContent).toContain('drwxr-xr-x  4 user  staff');
   });
 
+  it('shows the native program result on the parent card without a child transcript row', () => {
+    render(runCodeItem({
+      toolResult: {
+        success: true,
+        result: { subtoolCalls: 1, subtoolNames: ['Read'], logs: ['checked file'], returnValue: 42 },
+        resultForAssistant: 'Console:\nchecked file\n\nResult:\n42',
+      },
+    }));
+    expand();
+    expect(container.textContent).toContain('checked file');
+    expect(container.textContent).toContain('Result:\n42');
+  });
+
   it('reads output out of a result that only carries stdout', () => {
     render(runCodeItem({
       toolResult: { success: true, result: { stdout: 'hello from the program' } },

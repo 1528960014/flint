@@ -42,7 +42,7 @@ vi.mock('@/shared/notification-system', () => ({
 }));
 
 vi.mock('@/infrastructure/runtime', () => ({
-  isTauriRuntime: () => true,
+  isDesktopRuntime: () => true,
 }));
 
 vi.mock('@/infrastructure/peer-device/peerDeviceContextState', () => ({

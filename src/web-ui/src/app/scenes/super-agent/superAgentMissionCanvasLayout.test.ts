@@ -10,10 +10,15 @@ import type {
 import {
   applyNodePositionOverrides,
   buildMissionCanvasGraph,
+  canvasBounds,
+  canvasGrid,
   collectCanvasScopes,
+  fitCanvasView,
   findNearestSpliceEdge,
   spliceDraftStepOnEdge,
+  viewportToWorld,
   wouldCreateStepCycle,
+  zoomCanvasAt,
 } from './superAgentMissionCanvasLayout';
 import { stripMarkdownSummary, type AssistantViewItem } from './superAgentViewModel';
 
@@ -105,6 +110,15 @@ describe('superAgentMissionCanvasLayout', () => {
     const synth = graph.nodes.find((n) => n.kind === 'synthesis');
     expect(synth).toBeDefined();
     expect(graph.edges.filter((e) => e.to === synth!.id)).toHaveLength(2);
+
+    const moved = applyNodePositionOverrides(graph, {
+      'mission:m-race-1': { x: -2000, y: -1500 },
+      'mission:m-race-2': { x: 5000, y: 3000 },
+      [synth!.id]: { x: -9000, y: -8000 },
+    });
+    expect(moved.groups[0]).toMatchObject({
+      x: -2016, y: -1530, width: 7000 + 256 + 32, height: 4500 + 108 + 46,
+    });
   });
 
   it('lays out fork-and-join draft DAG across columns and detects dependency cycles', () => {
@@ -231,6 +245,52 @@ describe('superAgentMissionCanvasLayout', () => {
     expect(expanded.edges.some((e) => e.from === 'worker:w-1' && e.to === 'approval:apr-1')).toBe(true);
   });
 
+  it('fits every corner and centers the true signed bounds, even below manual zoom for an overview', () => {
+    const boxes = [{ x: -2000, y: -1500, width: 256, height: 108 }, { x: 5000, y: 3000, width: 256, height: 108 }];
+    const c = fitCanvasView(boxes, 900, 600);
+    expect(c.zoom).toBeGreaterThan(0);
+    expect(c.zoom).toBeLessThan(0.25);
+    for (const b of boxes) {
+      expect(c.x + b.x * c.zoom).toBeGreaterThanOrEqual(48 - 1e-8);
+      expect(c.x + (b.x + b.width) * c.zoom).toBeLessThanOrEqual(852 + 1e-8);
+      expect(c.y + b.y * c.zoom).toBeGreaterThanOrEqual(32 - 1e-8);
+      expect(c.y + (b.y + b.height) * c.zoom).toBeLessThanOrEqual(520 + 1e-8);
+    }
+    expect(c.x + (-2000 + 7256 / 2) * c.zoom).toBeCloseTo(450);
+    expect(c.y + (-1500 + 4608 / 2) * c.zoom).toBeCloseTo((32 + 520) / 2);
+    expect(zoomCanvasAt(c, { x: 10, y: 20 }, c.zoom / 2)).toBe(c);
+    expect(zoomCanvasAt(c, { x: 10, y: 20 }, c.zoom * 1.1).zoom).toBe(0.25);
+  });
+
+  it('clamps manual zoom to 25–250% without moving the world point under the cursor', () => {
+    const camera = { x: 5000.125, y: -1500.375, zoom: 1.1375 };
+    const anchor = { x: 171.75, y: 83.25 };
+    const world = viewportToWorld(camera, anchor);
+    for (const [requested, expected] of [[0.01, 0.25], [1.613, 1.613], [10, 2.5]]) {
+      const next = zoomCanvasAt(camera, anchor, requested);
+      expect(next.zoom).toBe(expected);
+      expect(next.x + world.x * next.zoom).toBeCloseTo(anchor.x, 9);
+      expect(next.y + world.y * next.zoom).toBeCloseTo(anchor.y, 9);
+    }
+  });
+
+  it('tiles fractional grid periods about the world origin in every quadrant', () => {
+    for (const zoom of [0.09, 0.25, 0.793, 1, 2.5]) {
+      const camera = { x: -1000000.375, y: 87654.25, zoom };
+      const grid = canvasGrid(camera);
+      expect(grid.size).toBeGreaterThanOrEqual(14);
+      expect(grid.size).toBeLessThan(28);
+      const tier = Math.log2(grid.size / (22 * zoom));
+      expect(tier).toBeCloseTo(Math.round(tier));
+      for (const [pan, phase] of [[camera.x, grid.x], [camera.y, grid.y]]) {
+        expect(phase).toBeGreaterThanOrEqual(0);
+        expect(phase).toBeLessThan(grid.size);
+        const periods = (pan - phase - grid.size / 2) / grid.size;
+        expect(periods).toBeCloseTo(Math.round(periods), 8);
+      }
+    }
+  });
+
   it('strips raw markdown formatting tokens from mission summaries', () => {
     const cleaned = stripMarkdownSummary('### 一、核心改动\n1. **重构技能页** (`[mod.rs](file:///a/b/mod.rs)`)');
     expect(cleaned).not.toContain('###');
@@ -265,12 +325,20 @@ describe('superAgentMissionCanvasLayout', () => {
     })[0];
 
     const base = buildMissionCanvasGraph({ scope, assistantLookup: ASSISTANTS });
-    const moved = applyNodePositionOverrides(base, { 'draft:s2': { x: 480, y: 220 } });
-    const s2 = moved.nodes.find((n) => n.id === 'draft:s2')!;
-    expect(s2.x).toBe(480);
-    expect(s2.y).toBe(220);
+    const moved = applyNodePositionOverrides(base, {
+      'draft:s1': { x: -2000, y: -1500 }, 'draft:s2': { x: 5000, y: 3000 },
+    });
+    expect(canvasBounds(moved.nodes)).toEqual({ x: -2000, y: -1500, width: 7256, height: 4608 });
 
     const edge = moved.edges[0];
+    expect(edge).toMatchObject({ midX: 1628, midY: 804 });
+    expect(edge.path).toMatch(/^M -1744 -1446 C .* 5000 3054$/);
+    // Hit the rendered cubic *between* the old fixed samples. On a long edge
+    // those samples can be hundreds of pixels apart.
+    const [ax, ay, bx, by, cx, cy, dx, dy] = edge.path.match(/-?[\d.]+/g)!.map(Number);
+    const t = 0.341, u = 1 - t;
+    const at = (a: number, b: number, c: number, d: number) => u ** 3 * a + 3 * u ** 2 * t * b + 3 * u * t ** 2 * c + t ** 3 * d;
+    expect(findNearestSpliceEdge(moved.edges, moved.nodes, at(ax, bx, cx, dx), at(ay, by, cy, dy), 2)).toBe(edge);
     const hit = findNearestSpliceEdge(moved.edges, moved.nodes, edge.midX, edge.midY, 26);
     expect(hit?.id).toBe(edge.id);
     const miss = findNearestSpliceEdge(moved.edges, moved.nodes, 0, 0, 12);

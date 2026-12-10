@@ -69,6 +69,7 @@ export const ToolbarModeContext = createContext<ToolbarModeContextType | undefin
 
 // Saved window state for restoring full mode.
 export interface SavedWindowState {
+  unit: 'logical' | 'physical';
   x: number;
   y: number;
   width: number;

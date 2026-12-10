@@ -649,7 +649,8 @@
     "newConfig": "新建配置",
     "addModel": "添加模型",
     "addProvider": "添加服务商",
-    "createFirst": "创建第一个配置"
+    "createFirst": "创建第一个配置",
+    "retry": "重试"
   },
   "deleteConfirm": {
     "title": "删除模型配置？",
@@ -1176,5 +1177,9 @@
     "unsupported": "此宿主不支持侧问默认模型设置。",
     "failed": "无法读取或保存侧问模型设置，已保留原有选择。",
     "retry": "重试"
-  }
+  },
+  "proxyMovedHint": "网络代理已移至「应用与环境→网络与代理」。",
+  "openNetworkProxyPage": "前往网络与代理",
+  "mediaMovedHint": "图像生成、语音输入（STT）与实时语音通话已移至独立页面。",
+  "openMediaVoicePage": "前往语音与媒体"
 }

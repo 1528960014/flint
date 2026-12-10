@@ -341,7 +341,7 @@ export function buildChiefFirstTurnPrompt(params: {
 
   return [
     `[Super Agent 全局上下文 | 身份：${chiefDisplayName} (L2 总管)]`,
-    `当前态势：总任务 ${overview?.missions.length ?? 0}，运行中 ${runningCount}，待拍板 ${pendingApprovals}，活跃提醒 ${activeAlerts}。`,
+    `当前态势：总任务 ${overview?.historyTotals?.missions ?? overview?.missions.length ?? 0}，运行中 ${runningCount}，待拍板 ${pendingApprovals}，活跃提醒 ${activeAlerts}。`,
     `可用助理团队：\n${roster}`,
     `调度指引：`,
     `- 你可以直接回答用户问题，也可以主动调用 super_agent_* 工具协同团队。`,

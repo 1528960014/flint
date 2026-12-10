@@ -1,4 +1,5 @@
 import { api } from '@/infrastructure/api/service-api/ApiClient';
+import { isElectronDesktopHost } from '@/infrastructure/desktop-host/runtime';
 import type {
   DispatchApprovalPolicy,
   DispatchCancelResponse,
@@ -89,6 +90,7 @@ export const dispatchApi = {
     // step itself. A client timeout would only misreport a live submit.
     return api.invoke<DispatchSubmitResponse>('dispatch_submit', {
       request,
+      ...(isElectronDesktopHost() ? { __flintDaemonTimeoutMs: 0 } : {}),
     }, { timeout: 0 });
   },
 

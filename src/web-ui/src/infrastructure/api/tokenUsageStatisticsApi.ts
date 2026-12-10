@@ -38,6 +38,10 @@ export interface TokenUsageStatisticsRequest {
   includeSubagent?: boolean;
   filterKind?: UsageStatisticsFilterKind;
   filterQuery?: string;
+  /** Exact identities (not display-name substring searches). */
+  assistantId?: string;
+  workspaceId?: string;
+  channelKey?: string;
 }
 
 export interface UsageStatisticsEntry {
@@ -49,11 +53,31 @@ export interface UsageStatisticsEntry {
   attributionStatus: UsageAttributionStatus;
   requests: number;
   tokens: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  cachedTokens?: number;
+  cacheWriteTokens?: number;
+  cacheReportedInputTokens?: number;
+  sessions?: number;
+  unknownUsageRequests?: number;
+  authentication?: string;
+  referenceCostUsd?: number;
   /** Cache hit ratio (0.0..=1.0) when any request reported cache telemetry. */
   cacheHitRate: number | null;
 }
 
+export interface UsageChannel extends UsageStatisticsEntry {
+  models?: UsageStatisticsEntry[];
+  protocol?: string | null;
+}
+
+export interface AssistantChannelUsage extends UsageStatisticsEntry {
+  assistantKey: string;
+  channelKey: string;
+}
+
 export interface UsageTrendPoint {
+  totalTokens?: number;
   /** Bucket start as an ISO timestamp; alignment uses the requested time zone. */
   bucket: string;
   inputTokens: number;
@@ -77,6 +101,15 @@ export interface UsageStatistics {
   totalCacheReportedInputTokens: number;
   byModel: UsageStatisticsEntry[];
   byGroup: UsageStatisticsEntry[];
+  byChannel?: UsageChannel[];
+  unroutedModels?: UsageStatisticsEntry[];
+  byAssistant?: UsageStatisticsEntry[];
+  byAssistantChannel?: AssistantChannelUsage[];
+  totalSessions?: number;
+  mainTokens?: number;
+  /** Local hour-of-day totals across the entire filtered range. */
+  hourOfDay?: number[];
+  freshInputTokens?: number;
   byEndpoint: UsageStatisticsEntry[];
   trend: UsageTrendPoint[];
   granularity: UsageGranularity;
@@ -85,6 +118,12 @@ export interface UsageStatistics {
 // ============ API client ============
 
 export const tokenUsageStatisticsApi = {
+  listenUpdates(invalidate: () => void): () => void {
+    const recorded = api.listen('token_usage://recorded', invalidate);
+    const reset = api.listen('token_usage://reset', invalidate);
+    return () => { recorded(); reset(); };
+  },
+
   async getStatistics(
     request: TokenUsageStatisticsRequest
   ): Promise<UsageStatistics> {

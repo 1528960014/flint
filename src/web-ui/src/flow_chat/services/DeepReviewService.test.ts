@@ -38,7 +38,10 @@ vi.mock('@/infrastructure/api', () => ({
     getDiff: (...args: any[]) => mockGitGetDiff(...args),
     resolveRevision: (...args: any[]) => mockGitResolveRevision(...args),
   },
+  systemAPI: { checkPathExists: vi.fn(async () => true) },
   workspaceAPI: {
+    getWorkspaceFileMetadata: vi.fn(async () => ({ isSymlink: false, isFile: true, size: 'untracked content'.length })),
+    readWorkspaceFile: (workspaceId: string, filePath: string) => mockWorkspaceReadFile(workspaceId, filePath),
     readFileContent: (...args: any[]) => mockWorkspaceReadFile(...args),
   },
 }));

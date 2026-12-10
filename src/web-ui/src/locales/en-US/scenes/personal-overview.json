@@ -52,7 +52,16 @@
   "usage": {
     "loading": "Loading token activity…",
     "failed": "Could not load usage from the active host. Check the connection and try again.",
-    "unsupported": "This host does not support usage statistics. Update the host to view token activity."
+    "unsupported": "This host does not support usage statistics. Update the host to view token activity.",
+    "outsideRange": "Outside selected dates",
+    "emptyHours": "No hourly usage available in this range",
+    "periodStreak": "52-week view · longest streak in range: {{days}} days",
+    "unpriced": "Subscription or no metered price",
+    "excludesUnpriced": "Excludes subscription or unpriced usage on {{channels}} channels",
+    "referenceCost": "Reference API rates, not an invoice",
+    "cacheCoverage": "Cache data unavailable for {{tokens}} input tokens",
+    "nextAssistants": "Next assistants",
+    "nextChannels": "Next channels"
   },
   "activity": {
     "title": "Token activity"

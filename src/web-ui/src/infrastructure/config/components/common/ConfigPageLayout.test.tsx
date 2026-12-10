@@ -156,7 +156,7 @@ describe('ConfigPageLayout', () => {
     const header = readStyleFixture('ConfigPageHeader.scss');
 
     expect(tokens).toContain('$config-page-content-max-width: 680px;');
-    expect(layout).toContain('--config-page-section-gap: 36px;');
+    expect(layout).toContain('--config-page-section-gap: 24px;');
     expect(layout).toContain('--row-grid-cols: minmax(0, 1fr) minmax(0, 150px);');
     expect(layout).toContain('gap: 40px;');
     const sectionBodyRule = layout.match(/\.openbitfun-config-page-section__body\s*\{([\s\S]*?)\}/)?.[1];

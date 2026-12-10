@@ -1,8 +1,10 @@
+import { useEffect } from "react";
 import ReactDOM from "react-dom/client";
 // Register the design-system layer order before any product module can import
 // component CSS. CSS layers keep their first-seen order for the document.
 import "@openbitfun/ui/styles.css";
 import AppErrorBoundary from "./app/components/AppErrorBoundary";
+import { isStartupOverlayPresent } from "./app/startup/startupOverlay";
 import { STARTUP_OVERLAY_HIDDEN_EVENT } from "./app/startup/startupSignals";
 import { I18nProvider } from "./infrastructure/i18n/providers/I18nProvider";
 import { OpenBitFunDesignSystemProvider } from "./infrastructure/design-system";
@@ -20,7 +22,7 @@ import {
 } from './infrastructure/diagnostics';
 import { elapsedMs, logElapsed, measureAsyncAndLog, nowMs } from './shared/utils/timing';
 import { startupTrace } from './shared/utils/startupTrace';
-import { scheduleAfterStartupSignal } from './shared/utils/startupTaskScheduling';
+import { scheduleAfterStartupPaint, scheduleAfterStartupSignal } from './shared/utils/startupTaskScheduling';
 import { installInteractionModalityTracking } from './shared/utils/motionPreference';
 import { installTextInputGuard } from '../../shared/text-input/textInputGuard';
 import { installGlobalErrorHandlers } from './shared/utils/globalErrorHandlers';
@@ -101,28 +103,57 @@ async function initializeBeforeRender(): Promise<void> {
 
   log.info('Initializing OpenBitFun');
 
-  await traceStartupStep('before_render_step', 'appearance_initialize', async () => {
+  const appearanceInitializePromise = traceStartupStep('before_render_step', 'appearance_initialize', async () => {
     await measureAsyncAndLog(log, 'Startup step completed', async () => {
-      const { appearanceService, localSkinFiles } = await import('./infrastructure/appearance');
-      await appearanceService.initialize();
-      void localSkinFiles.start();
+      const { appearanceService } = await import('./infrastructure/appearance');
+      await appearanceService.initialize({ deferCatalog: true });
     }, {
       data: { step: 'appearanceService.initialize' },
     });
   });
-  log.info('Theme system initialized');
-  await traceStartupStep('before_render_step', 'visual_skin_initialize', async () => {
-    await measureAsyncAndLog(log, 'Startup step completed', () => skinRuntime.initialize(), {
-      data: { step: 'skinRuntime.initialize' },
-    });
+  const skinInitializePromise = traceStartupStep('before_render_step', 'visual_skin_initialize', async () => {
+    await measureAsyncAndLog(log, 'Startup step completed', () => skinRuntime.initialize({
+      afterAppearance: appearanceInitializePromise,
+      deferCatalog: true,
+    }), { data: { step: 'skinRuntime.initialize' } });
   });
-  log.info('Visual skin runtime initialized');
+  // A failed skin read must not release React while appearance is still applying.
+  const results = await Promise.allSettled([appearanceInitializePromise, skinInitializePromise]);
+  for (const result of results) {
+    if (result.status === 'rejected') throw result.reason;
+  }
   logElapsed(log, 'Startup phase completed', phaseStartedAt, {
     data: { phase: 'initializeBeforeRender' },
   });
   startupTrace.markPhase('before_render_end', {
     durationMs: elapsedMs(phaseStartedAt),
   });
+}
+
+function DeferredAppearanceCatalogs() {
+  useEffect(() => {
+    const discover = async () => {
+      const { appearanceService, localSkinFiles } = await import('./infrastructure/appearance');
+      await Promise.all([
+        appearanceService.hydrateCatalog(),
+        skinRuntime.hydrateCatalog(),
+        localSkinFiles.start(),
+      ]);
+    };
+    const onError = (error: unknown) => log.warn('Deferred appearance discovery failed', { error });
+    // App may first commit a hidden layout fallback. Wait for visible shell
+    // pixels, not just that commit. Desktop cards have no splash signal.
+    const schedule = () => scheduleAfterStartupPaint(discover, { onError });
+    if (!isStartupOverlayPresent()) return schedule();
+    let cancelPaint: (() => void) | undefined;
+    const onHidden = () => { cancelPaint = schedule(); };
+    window.addEventListener(STARTUP_OVERLAY_HIDDEN_EVENT, onHidden, { once: true });
+    return () => {
+      window.removeEventListener(STARTUP_OVERLAY_HIDDEN_EVENT, onHidden);
+      cancelPaint?.();
+    };
+  }, []);
+  return null;
 }
 
 /** Rest of startup runs after the shell is interactive so first-screen latency stays reasonable. */
@@ -239,18 +270,19 @@ async function startApplication(): Promise<void> {
   });
   const { default: WindowContent } = await windowModule;
   const renderStartedAt = nowMs();
+  ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
+    <AppErrorBoundary>
+      <I18nProvider>
+        <OpenBitFunDesignSystemProvider>
+          <WindowContent />
+          <DeferredAppearanceCatalogs />
+        </OpenBitFunDesignSystemProvider>
+      </I18nProvider>
+    </AppErrorBoundary>
+  );
   if (isDesktopCardWindow) {
     const windowStep = 'scheduleDesktopCardRender';
     const windowPhase = 'desktop_card_render_scheduled';
-    ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
-      <AppErrorBoundary>
-        <I18nProvider>
-          <OpenBitFunDesignSystemProvider>
-            <WindowContent />
-          </OpenBitFunDesignSystemProvider>
-        </I18nProvider>
-      </AppErrorBoundary>
-    );
     logElapsed(log, 'Startup step completed', renderStartedAt, {
       data: {
         step: windowStep,
@@ -264,15 +296,6 @@ async function startApplication(): Promise<void> {
     return;
   }
 
-  ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
-    <AppErrorBoundary>
-      <I18nProvider>
-        <OpenBitFunDesignSystemProvider>
-          <WindowContent />
-        </OpenBitFunDesignSystemProvider>
-      </I18nProvider>
-    </AppErrorBoundary>
-  );
   logElapsed(log, 'Startup step completed', renderStartedAt, {
     data: {
       step: 'scheduleInitialRender',

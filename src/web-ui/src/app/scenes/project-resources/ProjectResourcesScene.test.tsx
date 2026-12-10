@@ -21,7 +21,10 @@ vi.mock('@/infrastructure/i18n', () => ({
 vi.mock('@/infrastructure/contexts/WorkspaceContext', () => ({
   useWorkspaceContext: () => ({ openedWorkspaces: mocks.workspaces, activeWorkspace: mocks.active, setActiveWorkspace: mocks.activate }),
 }));
-vi.mock('@/infrastructure/runtime', () => ({ isTauriRuntime: () => true }));
+vi.mock(import('@/infrastructure/runtime'), async original => ({
+  ...await original(),
+  isDesktopRuntime: () => true,
+}));
 vi.mock('@/infrastructure/api/service-api/PermissionAPI', () => ({ permissionAPI: {
   listProjectGrants: mocks.grants, getProjectRules: mocks.rules,
 } }));

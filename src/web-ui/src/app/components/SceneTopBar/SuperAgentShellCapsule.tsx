@@ -52,24 +52,6 @@ export const SuperAgentShellCapsule: React.FC = () => {
     return ensureSubscribed();
   }, [ensureSubscribed]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (event: MouseEvent) => {
-      if (rootRef.current && event.target instanceof Node && !rootRef.current.contains(event.target)) {
-        setOpen(false);
-      }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false);
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [open]);
-
   const profileNames = useMemo(() => {
     const map = new Map<string, string>();
     for (const p of overview?.profiles ?? []) {
@@ -149,20 +131,39 @@ export const SuperAgentShellCapsule: React.FC = () => {
 
   const hasUnreadDelivery = latestDeliveryTs > seenDeliveryStamp && recentDeliveries.length > 0;
   const shouldShow =
-    runningCount > 0
+    open
+    || runningCount > 0
     || pendingApprovals.length > 0
     || activeAlerts.length > 0
     || hasUnreadDelivery;
 
-  const handleToggle = useCallback(() => {
-    setOpen((prev) => {
-      const next = !prev;
-      if (next && latestDeliveryTs > 0) {
-        setSeenDeliveryStamp(latestDeliveryTs);
-      }
-      return next;
-    });
+  const closeInbox = useCallback(() => {
+    setSeenDeliveryStamp((seen) => Math.max(seen, latestDeliveryTs));
+    setOpen(false);
   }, [latestDeliveryTs]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (rootRef.current && event.target instanceof Node && !rootRef.current.contains(event.target)) {
+        closeInbox();
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') closeInbox();
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open, closeInbox]);
+
+  const handleToggle = useCallback(() => {
+    if (open) closeInbox();
+    else setOpen(true);
+  }, [open, closeInbox]);
 
   const handleQuickApprove = useCallback(
     async (item: ApprovalItem, decision: 'approve' | 'reject') => {
@@ -183,9 +184,9 @@ export const SuperAgentShellCapsule: React.FC = () => {
   );
 
   const handleOpenSuperAgent = useCallback(() => {
-    setOpen(false);
+    closeInbox();
     openScene('super-agent');
-  }, [openScene]);
+  }, [closeInbox, openScene]);
 
   // Keep the global topbar completely clean when Super Agent is idle or already active.
   if (!shouldShow || activeTabId === 'super-agent') {

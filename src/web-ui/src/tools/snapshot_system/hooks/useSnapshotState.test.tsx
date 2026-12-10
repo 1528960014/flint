@@ -24,7 +24,16 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: mocks.t }) }));
 vi.mock('@/flow_chat/store/FlowChatStore', () => ({
   flowChatStore: {
     getState: () => ({ sessions: mocks.sessions }),
-    subscribe: (listener: (state: { sessions: Map<string, Session> }) => void) => {
+    subscribeSelector: <T,>(selector: (state: { sessions: Map<string, Session> }) => T, callback: (selected: T) => void) => {
+      let previous: T | undefined;
+      let initialized = false;
+      const listener = (state: { sessions: Map<string, Session> }) => {
+        const selected = selector(state);
+        if (initialized && Object.is(selected, previous)) return;
+        previous = selected;
+        initialized = true;
+        callback(selected);
+      };
       mocks.listeners.add(listener);
       return () => mocks.listeners.delete(listener);
     },

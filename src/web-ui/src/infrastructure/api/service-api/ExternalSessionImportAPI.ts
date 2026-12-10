@@ -1,4 +1,5 @@
-import { invokeExternalSourceCommand } from './ExternalSourcesAPI';
+import { isDesktopHostRuntime } from '@/infrastructure/desktop-host/runtime';
+import { invokeExternalCatalogCommand, invokeExternalSourceCommand } from './ExternalSourcesAPI';
 import type { ExternalSessionEcosystem } from '@/shared/types/external-session';
 
 export type { ExternalSessionEcosystem } from '@/shared/types/external-session';
@@ -9,11 +10,17 @@ export interface RemovedExternalSession {
   workspaceId: string;
   workspaceName: string;
 }
+// Removed-session recovery was owned by the retired external-source service,
+// not the native session store. Negotiate desktop support before either RPC.
+function invokeRecovery<T>(command: string, request: Record<string, unknown>): Promise<T> {
+  return isDesktopHostRuntime()
+    ? invokeExternalCatalogCommand<T>(command, { request })
+    : invokeExternalSourceCommand<T>(command, { request });
+}
+
 export const externalSessionImportAPI = {
   async listRemoved(ecosystemId: ExternalSessionEcosystem): Promise<RemovedExternalSession[]> {
-    const entries = await invokeExternalSourceCommand<unknown>('list_removed_external_sessions', {
-      request: { ecosystemId },
-    });
+    const entries = await invokeRecovery<unknown>('list_removed_external_sessions', { ecosystemId });
     if (!Array.isArray(entries) || entries.some(entry => !entry || typeof entry !== 'object'
       || entry.ecosystemId !== ecosystemId
       || !['sessionId', 'sessionName', 'workspaceId', 'workspaceName'].every(key => typeof entry[key] === 'string')
@@ -24,8 +31,6 @@ export const externalSessionImportAPI = {
   },
 
   restoreRemoved(sessionId: string, targetWorkspaceId: string, ecosystemId: ExternalSessionEcosystem): Promise<void> {
-    return invokeExternalSourceCommand('restore_removed_external_session', {
-      request: { sessionId, targetWorkspaceId, ecosystemId },
-    });
+    return invokeRecovery('restore_removed_external_session', { sessionId, targetWorkspaceId, ecosystemId });
   },
 };

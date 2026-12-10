@@ -69,6 +69,7 @@ vi.mock('./modern/FlowChatContext', () => ({
 }));
 
 import { FlowToolCard } from './FlowToolCard';
+import { buildFlowItemGroups } from '../grouping/roundGroups';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -86,6 +87,37 @@ describe('FlowToolCard deferred identity', () => {
     act(() => root.unmount());
     container.remove();
     permissionContextMock.pendingPermissionToolCallIds.clear();
+  });
+
+  it.each([
+    ['RunCode', 'outer:ptc:1', 'old-call-id', 'error'],
+    ['ExecCommand', 'history-row', 'outer:ptc:1', 'completed'],
+  ] as const)('does not render a second failure for a nested %s receipt', (toolName, id, callId, status) => {
+    const parent: FlowToolItem = {
+      id: 'outer', type: 'tool', toolName: 'RunCode', status: 'error', timestamp: 1,
+      toolCall: { id: 'outer', input: { code: 'await tools.ExecCommand({cmd: "check"})', description: 'Run checks' } },
+      toolResult: { success: false, result: null, error: 'command failed' },
+    };
+    const child: FlowToolItem = { ...parent, toolName, id, status, toolCall: { id: callId, input: { cmd: 'check' } } };
+
+    // Filter before grouping (no phantom row), and also at the standalone card boundary.
+    expect(buildFlowItemGroups({ items: [parent, child] })).toEqual([{ type: 'critical', item: parent }]);
+    act(() => root.render(<><FlowToolCard toolItem={parent} /><FlowToolCard toolItem={child} /></>));
+    const cards = container.querySelectorAll('[data-selected-card]');
+    expect(cards).toHaveLength(1);
+    expect(cards[0].getAttribute('data-selected-card')).toBe('RunCode');
+    expect(JSON.parse(cards[0].getAttribute('data-input')!).description).toBe('Run checks');
+  });
+
+  it.each([
+    ['Write', 'pending_confirmation'],
+    ['AskUserQuestion', 'running'],
+  ] as const)('keeps an actionable nested %s visible', (toolName, status) => {
+    const id = 'outer:ptc:2';
+    const item: FlowToolItem = { id, type: 'tool', toolName, status, timestamp: 1, toolCall: { id, input: {} } };
+    expect(buildFlowItemGroups({ items: [item] })).toEqual([{ type: 'critical', item }]);
+    act(() => root.render(<FlowToolCard toolItem={item} />));
+    expect(container.querySelector('[data-selected-card]')?.getAttribute('data-selected-card')).toBe(toolName);
   });
 
   it('reuses the native Read card on hydration without granting imported calls a native approval', () => {

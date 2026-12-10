@@ -1,3 +1,6 @@
+/// <reference types="vitest/importMeta" />
+// @vitest-environment jsdom
+import { getDesktopHostKind } from '@/infrastructure/desktop-host/runtime';
 import { workspaceIdRequest } from './legacyWorkspaceCompatibility';
 import { invokePrepared } from './invokePrepared';
 import { getActiveSurfaceScope, isSurfaceChangedError, type SurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
@@ -550,6 +553,8 @@ export type ExternalSourceRuntimeState =
   | 'unsupported';
 
 export interface ExternalSourceControlSnapshot {
+  /** A legacy catalog was read, but this host cannot supply a control snapshot. */
+  status?: 'unsupported';
   schemaVersion: 1;
   executionDomainId: string;
   refreshGeneration: number;
@@ -957,6 +962,7 @@ function normalizeSnapshot(value: unknown): ExternalSourceCatalogSnapshot {
   if (!value || typeof value !== 'object') {
     throw new ExternalSourceApiError('internal', 'External source response was not usable', true);
   }
+  assertAvailableResponse(value, 'get_external_source_snapshot');
   const candidate = value as ExternalSourceCatalogSnapshot & {
     hostCapabilities?: Partial<ExternalSourceCatalogSnapshot['hostCapabilities']>;
     integrationPolicy?: unknown;
@@ -1198,7 +1204,7 @@ export async function invokeExternalSourceCommand<T>(
   args: Record<string, unknown>,
 ): Promise<T> {
   try {
-    return await invokePrepared<T>(command, async () => {
+    const result = await invokePrepared<T>(command, async () => {
       const request = args.request as Record<string, unknown> | undefined;
       if (typeof request?.workspaceId === 'string') {
         const { workspaceId, ...rest } = request;
@@ -1210,6 +1216,13 @@ export async function invokeExternalSourceCommand<T>(
       }
       return args;
     });
+    // A runtime can answer a capability query with a tagged result rather
+    // than an IPC rejection. A void mutation must not consume that as success.
+    if (result && typeof result === 'object' && 'status' in result
+      && result.status === 'unsupported' && 'code' in result && result.code === 'host_capability_unavailable') {
+      throw capabilityUnavailable(command);
+    }
+    return result;
   } catch (error) {
     if (isSurfaceChangedError(error)) throw error;
     const parsed = parseOperationError(error);
@@ -1250,12 +1263,63 @@ export async function invokeExternalSourceCommand<T>(
   }
 }
 
+const CONTROL_SNAPSHOT = 'get_external_source_control_snapshot';
+
+function capabilityUnavailable(command: string): ExternalSourceApiError {
+  return new ExternalSourceApiError(
+    'host_capability_unavailable',
+    `This runtime does not support the external source operation: ${command}`,
+    false,
+  );
+}
+
+function assertAvailableResponse(response: unknown, command: string): void {
+  if (!response || typeof response !== 'object') return;
+  const wire = response as { status?: unknown; control?: { executionDomainId?: unknown } };
+  if (wire.status === 'unsupported'
+    // Older bundled daemons fabricated a catalog under this execution domain.
+    // Don't infer support from their empty lists and all-true capability bits.
+    || (wire.status === undefined && wire.control?.executionDomainId === 'local-daemon')) {
+    throw capabilityUnavailable(command);
+  }
+}
+
+/** The paired desktop builds no longer include the external-source service.
+ * Electron retains one negotiation endpoint; never probe a mutation to learn
+ * whether it exists. A server or selected peer is independent of the shell.
+ */
+export async function invokeExternalCatalogCommand<T>(
+  command: string,
+  args: Record<string, unknown>,
+): Promise<T> {
+  const scope = getActiveSurfaceScope();
+  if (scope.surfaceId === 'local') {
+    const host = getDesktopHostKind();
+    if (host === 'tauri') throw capabilityUnavailable(command);
+    if (host === 'electron' && command !== CONTROL_SNAPSHOT) {
+      const availability = await invokeExternalSourceCommand<{
+        status?: string; supportedCommands?: unknown;
+      }>(CONTROL_SNAPSHOT, { request: { capabilitiesOnly: true } });
+      scope.assertCurrent('check external source capabilities');
+      if (availability?.status !== 'supported'
+        || !Array.isArray(availability.supportedCommands)
+        || !availability.supportedCommands.includes(command)) {
+        throw capabilityUnavailable(command);
+      }
+    }
+  }
+  const result = await invokeExternalSourceCommand<T>(command, args);
+  scope.assertCurrent(command);
+  assertAvailableResponse(result, command);
+  return result;
+}
+
 async function invokeSnapshot(
   command: string,
   args: Record<string, unknown>,
 ): Promise<ExternalSourceCatalogSnapshot> {
   const scope = getActiveSurfaceScope();
-  await invokeExternalSourceCommand<unknown>(command, args);
+  await invokeExternalCatalogCommand<unknown>(command, args);
   scope.assertCurrent('refresh external source catalog');
   const request = args.request && typeof args.request === 'object'
     ? args.request as Record<string, unknown>
@@ -1272,7 +1336,7 @@ async function invokeSurfaceSnapshot(
   command: string,
   args: Record<string, unknown>,
 ): Promise<ExternalSourceSurfaceSnapshot> {
-  return normalizeSurfaceSnapshot(await invokeExternalSourceCommand<unknown>(command, args));
+  return normalizeSurfaceSnapshot(await invokeExternalCatalogCommand<unknown>(command, args));
 }
 
 function legacySurfaceSnapshot(catalog: ExternalSourceCatalogSnapshot): ExternalSourceSurfaceSnapshot {
@@ -1282,6 +1346,7 @@ function legacySurfaceSnapshot(catalog: ExternalSourceCatalogSnapshot): External
     canRevealSourceLocation: false,
   };
   const control: ExternalSourceControlSnapshot = {
+    status: 'unsupported',
     schemaVersion: 1,
     executionDomainId: catalog.sources[0]?.record.executionDomainId ?? 'legacy-host',
     refreshGeneration: catalog.generation,
@@ -1310,7 +1375,7 @@ async function invokeCompatibleSurfaceSnapshot(
     if (!(error instanceof ExternalSourceApiError) || error.code !== 'incompatible_version') {
       throw error;
     }
-    const catalog = normalizeSnapshot(await invokeExternalSourceCommand<unknown>(
+    const catalog = normalizeSnapshot(await invokeExternalCatalogCommand<unknown>(
       'get_external_source_snapshot',
       args,
     ));
@@ -1356,7 +1421,7 @@ function emitExternalAgentCatalogUpdated(scope: SurfaceScope, workspaceId?: stri
 
 export const externalSourcesAPI = {
   planMcpImport(workspaceId?: string) {
-    return invokeExternalSourceCommand<ExternalMcpImportPlanV1>(
+    return invokeExternalCatalogCommand<ExternalMcpImportPlanV1>(
       'plan_external_mcp_import_command',
       { request: { workspaceId: normalizeOptionalWorkspaceId(workspaceId) } },
     );
@@ -1368,7 +1433,7 @@ export const externalSourcesAPI = {
     selections: ExternalMcpImportSelectionV1[],
   ) {
     const scope = getActiveSurfaceScope();
-    const result = await invokeExternalSourceCommand<ExternalMcpImportApplyResultV1>(
+    const result = await invokeExternalCatalogCommand<ExternalMcpImportApplyResultV1>(
       'apply_external_mcp_import_command',
       {
         request: {
@@ -1393,7 +1458,7 @@ export const externalSourcesAPI = {
   },
 
   revealSourceLocation(workspaceId: string | undefined, sourceKey: string) {
-    return invokeExternalSourceCommand<void>('reveal_external_source_location', {
+    return invokeExternalCatalogCommand<void>('reveal_external_source_location', {
       request: {
         workspaceId: normalizeOptionalWorkspaceId(workspaceId),
         sourceKey,
@@ -1404,7 +1469,7 @@ export const externalSourcesAPI = {
   async getDiscoverySnapshot(workspaceId?: string, forceRefresh = false): Promise<ExternalSourceCatalogSnapshot> {
     const scope = getActiveSurfaceScope();
     try {
-      const value = await invokeExternalSourceCommand<{
+      const value = await invokeExternalCatalogCommand<{
         schemaVersion: number;
         automaticDiscovery: boolean;
         canChangeAutomaticDiscovery: boolean;
@@ -1451,7 +1516,7 @@ export const externalSourcesAPI = {
   async setAutomaticDiscovery(workspaceId: string | undefined, enabled: boolean, expectedPreferenceRevision: number) {
     const scope = getActiveSurfaceScope();
     const path = normalizeOptionalWorkspaceId(workspaceId);
-    await invokeExternalSourceCommand('update_external_integration_policy_command', {
+    await invokeExternalCatalogCommand('update_external_integration_policy_command', {
       request: {
         workspaceId: normalizeOptionalWorkspaceId(workspaceId),
         mutation: { expectedPreferenceRevision, scope: path ? 'workspace' : 'user',
@@ -1472,7 +1537,7 @@ export const externalSourcesAPI = {
     workspaceId: string,
     forceRefresh = false,
   ) {
-    const snapshot = await invokeExternalSourceCommand<WorkspaceReferenceSnapshot>(
+    const snapshot = await invokeExternalCatalogCommand<WorkspaceReferenceSnapshot>(
       'get_workspace_reference_snapshot',
       {
         request: {
@@ -1503,7 +1568,7 @@ export const externalSourcesAPI = {
     },
     shellReviewDecision?: PromptCommandShellReviewDecision,
   ) {
-    const outcome = await invokeExternalSourceCommand<unknown>(
+    const outcome = await invokeExternalCatalogCommand<unknown>(
       'expand_external_prompt_command_command',
       {
         request: {
@@ -1528,7 +1593,7 @@ export const externalSourcesAPI = {
     workspaceId: string | undefined,
     nativeCommands: NativePromptCommandDescriptor[],
   ) {
-    return invokeExternalSourceCommand<NativePromptCommandConflictSnapshot>(
+    return invokeExternalCatalogCommand<NativePromptCommandConflictSnapshot>(
       'get_native_prompt_command_conflicts_command',
       {
         request: {
@@ -1545,7 +1610,7 @@ export const externalSourcesAPI = {
     selectedCandidateId: string,
     expectedPreferenceRevision: number,
   ) {
-    return invokeExternalSourceCommand<NativePromptCommandConflictSnapshot>(
+    return invokeExternalCatalogCommand<NativePromptCommandConflictSnapshot>(
       'set_native_prompt_command_conflict_choice_command',
       {
         request: {
@@ -1846,7 +1911,7 @@ export const externalSourcesAPI = {
    * disagree about what counts as new.
    */
   async getEcosystemAwareness(workspaceId?: string): Promise<string[]> {
-    const response = await invokeExternalSourceCommand<{
+    const response = await invokeExternalCatalogCommand<{
       unacknowledgedEcosystemIds?: unknown;
     }>('get_external_ecosystem_awareness_command', {
       request: { workspaceId: normalizeOptionalWorkspaceId(workspaceId) },
@@ -1857,7 +1922,7 @@ export const externalSourcesAPI = {
 
   /** Clears the "new external application" hint for these ecosystems. */
   acknowledgeEcosystems(workspaceId: string | undefined, ecosystemIds: string[]) {
-    return invokeExternalSourceCommand<void>('acknowledge_external_ecosystems_command', {
+    return invokeExternalCatalogCommand<void>('acknowledge_external_ecosystems_command', {
       request: {
         workspaceId: normalizeOptionalWorkspaceId(workspaceId),
         ecosystemIds,
@@ -1865,3 +1930,66 @@ export const externalSourcesAPI = {
     });
   },
 };
+
+if (import.meta.env.DEV && import.meta.vitest) {
+  const { expect, it, vi } = import.meta.vitest;
+
+  it('does not issue absent desktop discovery, policy or removed-session commands', async () => {
+    const { api } = await import('./ApiClient');
+    const { externalSessionImportAPI } = await import('./ExternalSessionImportAPI');
+    const control = { status: 'unsupported', supportedCommands: [], hostCapabilities: READ_ONLY_HOST_CAPABILITIES };
+    const invoke = vi.spyOn(api, 'invoke').mockResolvedValue(control);
+    vi.stubGlobal('__FLINT_DESKTOP_HOST__', { host: 'electron', transport: { invoke: vi.fn(), listen: vi.fn() } });
+    try {
+      for (const run of [
+        () => externalSourcesAPI.getSnapshot(undefined, true),
+        () => externalSourcesAPI.getDiscoverySnapshot(),
+        () => externalSourcesAPI.setSafeMode(undefined, true, 0),
+        () => externalSourcesAPI.setSourceEnabled(undefined, 'source', true, 0),
+        () => externalSessionImportAPI.listRemoved('codex'),
+        () => externalSessionImportAPI.restoreRemoved('id', 'ws', 'codex'),
+      ]) {
+        await expect(run()).rejects.toMatchObject({ code: 'host_capability_unavailable', retryable: false });
+      }
+      expect(invoke.mock.calls.map(([command]) => command)).toEqual(Array(6).fill(CONTROL_SNAPSHOT));
+      // Old daemon's synthetic reply is not evidence that a scan completed.
+      invoke.mockResolvedValueOnce({ control: { executionDomainId: 'local-daemon' }, catalog: { sources: [] } });
+      await expect(externalSourcesAPI.getSnapshot()).rejects.toMatchObject({ code: 'host_capability_unavailable' });
+    } finally {
+      invoke.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('does not probe the retired catalog or removed-session commands on local Tauri', async () => {
+    const { api } = await import('./ApiClient');
+    const { externalSessionImportAPI } = await import('./ExternalSessionImportAPI');
+    const invoke = vi.spyOn(api, 'invoke');
+    vi.stubGlobal('__TAURI_INTERNALS__', { invoke: vi.fn() });
+    try {
+      await expect(externalSourcesAPI.getSnapshot()).rejects.toMatchObject({ code: 'host_capability_unavailable' });
+      await expect(externalSessionImportAPI.listRemoved('codex')).rejects.toMatchObject({ code: 'host_capability_unavailable' });
+      expect(invoke).not.toHaveBeenCalled();
+    } finally {
+      invoke.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('retains a genuinely scanned empty catalog advertised by the host', async () => {
+    const { api } = await import('./ApiClient');
+    const invoke = vi.spyOn(api, 'invoke').mockResolvedValue({
+      schemaVersion: 1, automaticDiscovery: true, canChangeAutomaticDiscovery: false,
+      hasScanned: true, preferenceRevision: 2, discoverableCapabilities: {},
+      catalog: { generation: 3, preferenceRevision: 2, sources: [], commands: [] },
+    });
+    try {
+      const catalog = await externalSourcesAPI.getDiscoverySnapshot();
+      expect(catalog.discovery?.hasScanned).toBe(true);
+      expect(catalog.sources).toEqual([]);
+      expect(catalog.generation).toBe(3);
+    } finally {
+      invoke.mockRestore();
+    }
+  });
+}

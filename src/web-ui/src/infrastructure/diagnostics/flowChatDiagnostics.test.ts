@@ -11,7 +11,7 @@ vi.mock('./flowChatDiagnosticsTransport', () => ({
 }));
 
 vi.mock('@/infrastructure/runtime', () => ({
-  isTauriRuntime: () => true,
+  isDesktopRuntime: () => true,
 }));
 
 import { flowChatDiagnostics } from './flowChatDiagnostics';

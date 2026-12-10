@@ -20,6 +20,7 @@ import type { DialogTurn, Session } from '../types/flow-chat';
 import { sessionOwningWorkspaceId } from '../utils/sessionOrdering';
 import { sessionProjectWorkspacePath } from '../utils/sessionWorkspace';
 import { isDefaultSessionTitle } from '../utils/sessionTitle';
+import { resolvePersistedUserMessageText } from '../utils/userInputText';
 
 const log = createLogger('sessionTitleAutoGenerator');
 
@@ -76,71 +77,104 @@ function collectTurnAssistantText(turn: DialogTurn): string {
   return chunks.join('\n').trim();
 }
 
-export function extractSessionTitleContext(
-  session: Pick<Session, 'dialogTurns'>,
-): { userMessage: string; assistantReply?: string } | null {
-  const turns = session.dialogTurns ?? [];
-  if (turns.length === 0) return null;
+type TitleUserMessage = {
+  content?: unknown;
+  contentBlocks?: unknown; // Daemon's lossless copy of a structured user message.
+  metadata?: Record<string, unknown>;
+  images?: unknown;
+  attachments?: unknown;
+};
 
-  const userParts: string[] = [];
-  const assistantParts: string[] = [];
+const IMAGE_ONLY = Symbol('image-only user message');
 
-  for (const turn of turns.slice(0, 2)) {
-    const userText = (turn.userMessage?.content ?? '').trim();
-    const persistedImages = (turn.userMessage?.metadata as { images?: unknown[] } | undefined)?.images;
-    if (userText) {
-      userParts.push(userText);
-    } else if (turn.userMessage?.hasImages || (Array.isArray(persistedImages) && persistedImages.length > 0)) {
-      userParts.push('[Image]');
-    }
-    const assistantText = collectTurnAssistantText(turn);
-    if (assistantText) {
-      assistantParts.push(assistantText);
-    }
-  }
-
-  const userMessage = userParts.join('\n').trim();
-  const assistantReply = assistantParts.join('\n').trim() || undefined;
-  if (!userMessage && !assistantReply) return null;
-
-  return {
-    userMessage: userMessage || '[Image]',
-    assistantReply,
-  };
+function record(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown> : undefined;
 }
 
-export function extractPersistedTurnsTitleContext(
-  turns: DialogTurnData[],
-): { userMessage: string; assistantReply?: string } | null {
-  if (!turns || turns.length === 0) return null;
+function hasImageReference(value: unknown): boolean {
+  const image = record(value);
+  if (!image) return false;
+  const mime = image.mimeType ?? image.mime_type;
+  if (mime != null && (typeof mime !== 'string' || !mime.startsWith('image/'))) return false;
+  const source = record(image.source);
+  return [image.imagePath, image.image_path, image.dataUrl, image.data_url, image.image_url, image.imageUrl]
+    .some(ref => {
+      const url = typeof ref === 'string' ? ref : record(ref)?.url;
+      return typeof url === 'string' && !!url.trim() && (!url.startsWith('data:') || url.startsWith('data:image/'));
+    })
+    || (typeof mime === 'string' && typeof image.id === 'string' && !!image.id.trim())
+    || (typeof source?.media_type === 'string' && source.media_type.startsWith('image/')
+      && typeof source.data === 'string' && !!source.data.trim());
+}
 
-  const userParts: string[] = [];
-  const assistantParts: string[] = [];
-
-  for (const turn of turns.slice(0, 2)) {
-    const userText = (turn.userMessage?.content ?? '').trim();
-    const persistedImages = (turn.userMessage?.metadata as { images?: unknown[] } | undefined)?.images;
-    if (userText) {
-      userParts.push(userText);
-    } else if (Array.isArray(persistedImages) && persistedImages.length > 0) {
-      userParts.push('[Image]');
-    }
-    for (const round of turn.modelRounds ?? []) {
-      for (const textItem of round.textItems ?? []) {
-        const content = (textItem.content ?? '').trim();
-        if (content) assistantParts.push(content);
-      }
+/** Read only authored text and verified image references. A tool result may have
+ * its own content/text fields; never descend into it or stringify a wire object. */
+function userTitlePart(message: TitleUserMessage | undefined): string | typeof IMAGE_ONLY | undefined {
+  if (!message) return;
+  const raw = typeof message.content === 'string' && message.content.trim()
+    ? message.content : message.contentBlocks ?? message.content;
+  const envelope = record(raw);
+  if (envelope?.role != null && envelope.role !== 'user') return;
+  const content = envelope && (envelope.type == null || envelope.type === 'message') && 'content' in envelope
+    ? envelope.content : raw;
+  const blocks = Array.isArray(content) ? content : content == null ? [] : [content];
+  const text: string[] = [];
+  let hasImage = false;
+  let hasOther = false;
+  for (const block of blocks) {
+    const part = record(block);
+    const userPart = part?.role == null || part.role === 'user';
+    const authored = typeof block === 'string' ? block
+      : userPart && (part?.type == null || part.type === 'text' || part.type === 'input_text') ? part?.text : undefined;
+    if (typeof authored === 'string') {
+      if (authored.trim()) text.push(authored.trim());
+    } else if (userPart && (part?.type === 'input_image' || part?.type === 'image_url' || part?.type === 'image')
+      && hasImageReference(part)) {
+      hasImage = true;
+    } else {
+      hasOther = true;
     }
   }
 
-  const userMessage = userParts.join('\n').trim();
-  const assistantReply = assistantParts.join('\n').trim() || undefined;
-  if (!userMessage && !assistantReply) return null;
+  const userText = resolvePersistedUserMessageText(text.join('\n'), message.metadata).trim();
+  if (userText) return userText;
+  for (const items of [message.images, message.metadata?.images, message.attachments, message.metadata?.attachments]) {
+    if (items == null) continue;
+    if (!Array.isArray(items) || !items.every(hasImageReference)) return;
+    if (items.length) hasImage = true;
+  }
+  if (hasImage && !hasOther) return IMAGE_ONLY;
+}
 
-  return {
-    userMessage: userMessage || '[Image]',
-    assistantReply,
-  };
+function extractTitleContext<T extends { kind?: string; userMessage?: TitleUserMessage }>(
+  turns: readonly T[],
+  assistantText: (turn: T) => string,
+): { userMessage: string; assistantReply?: string } | null {
+  const userParts: string[] = [];
+  const replies: string[] = [];
+  let imageOnly = false;
+  for (const turn of turns.slice(0, 2)) {
+    if (turn.kind && turn.kind !== 'user_dialog') continue;
+    const part = userTitlePart(turn.userMessage);
+    if (part === IMAGE_ONLY) imageOnly = true;
+    else if (part) userParts.push(part);
+    const reply = assistantText(turn);
+    if (reply) replies.push(reply);
+  }
+  // Older hosts take the first line as the title: never prefix real text with an image marker.
+  const userMessage = userParts.length ? userParts.join('\n') : imageOnly ? '[Image]' : '';
+  return userMessage ? { userMessage, assistantReply: replies.join('\n') || undefined } : null;
+}
+
+export function extractSessionTitleContext(session: Pick<Session, 'dialogTurns'>) {
+  return extractTitleContext(session.dialogTurns ?? [], collectTurnAssistantText);
+}
+
+export function extractPersistedTurnsTitleContext(turns: DialogTurnData[]) {
+  return extractTitleContext(turns ?? [], turn => (turn.modelRounds ?? [])
+    .flatMap(round => (round.textItems ?? []).map(item => typeof item.content === 'string' ? item.content.trim() : ''))
+    .filter(Boolean).join('\n'));
 }
 
 function isAutoTitleEnabled(): boolean {
@@ -160,6 +194,15 @@ function getTitleRequestWorkspaceOptions(session: Session) {
   };
 }
 
+// An older host can echo the image-only placeholder even for authored text.
+// Never replace that text with a transport marker; real image-only turns keep their fallback.
+function titleFromReceipt(receipt: string | null | undefined, userMessage: string): string | null {
+  const title = receipt?.trim();
+  if (!title || ((title === '[Image]' || title === '[图片]') &&
+      userMessage !== '[Image]' && userMessage !== '[图片]')) return null;
+  return title;
+}
+
 function wasManuallyRenamed(session: Session | undefined, expectedTitle: string | undefined): boolean {
   if (!session) return true;
   if (session.titleStatus === 'generated' && expectedTitle && session.title && session.title !== expectedTitle) {
@@ -174,21 +217,22 @@ function wasManuallyRenamed(session: Session | undefined, expectedTitle: string 
  */
 export function triggerAcpFirstTurnTitleGeneration(
   sessionId: string,
-  userMessage: string,
+  userMessage: unknown,
   hasImages: boolean = false,
 ): void {
   if (!isAutoTitleEnabled()) return;
+  const store = FlowChatStore.getInstance();
+  const session = store.getState().sessions.get(sessionId);
+  if (!session || session.sessionKind === 'subagent') return;
 
-  const trimmed = userMessage.trim();
+  const part = userTitlePart({ content: userMessage });
+  const trimmed = typeof part === 'string' ? part : '';
   if ((!trimmed && hasImages) || isLowSignalTitleInput(trimmed)) {
     pendingContextualTitleSessions.add(sessionId);
     return;
   }
 
   if (inflightTitleSessions.has(sessionId)) return;
-  const store = FlowChatStore.getInstance();
-  const session = store.getState().sessions.get(sessionId);
-  if (!session) return;
 
   const expectedTitle = session.title;
   inflightTitleSessions.add(sessionId);
@@ -198,7 +242,7 @@ export function triggerAcpFirstTurnTitleGeneration(
       ...getTitleRequestWorkspaceOptions(session),
     })
     .then((generatedTitle) => {
-      const normalized = generatedTitle?.trim();
+      const normalized = titleFromReceipt(generatedTitle, trimmed);
       if (!normalized) return;
       const latest = store.getState().sessions.get(sessionId);
       if (wasManuallyRenamed(latest, expectedTitle)) return;
@@ -225,7 +269,7 @@ export function maybeRefineSessionTitleOnTurnComplete(sessionId: string): void {
 
   const store = FlowChatStore.getInstance();
   const session = store.getState().sessions.get(sessionId);
-  if (!session) return;
+  if (!session || session.sessionKind === 'subagent') return;
 
   const turnCount = session.dialogTurns.length;
   if (turnCount === 0 || turnCount > 2) return;
@@ -262,7 +306,7 @@ export function maybeRefineSessionTitleOnTurnComplete(sessionId: string): void {
       ...getTitleRequestWorkspaceOptions(session),
     })
     .then((generatedTitle) => {
-      const normalized = generatedTitle?.trim();
+      const normalized = titleFromReceipt(generatedTitle, snippet.userMessage);
       if (!normalized) return;
       const latest = store.getState().sessions.get(sessionId);
       if (wasManuallyRenamed(latest, expectedTitle)) return;
@@ -314,7 +358,7 @@ export async function regenerateSessionTitleWithAI(sessionId: string): Promise<s
         ...getTitleRequestWorkspaceOptions(session),
       },
     );
-    const normalized = generatedTitle?.trim();
+    const normalized = titleFromReceipt(generatedTitle, snippet.userMessage);
     if (!normalized) return null;
     refinedSessionIds.add(sessionId);
     pendingContextualTitleSessions.delete(sessionId);

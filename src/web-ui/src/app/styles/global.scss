@@ -3,10 +3,7 @@
  * Uses component library design tokens.
  */
 
-/* ========== Import design tokens ========== */
-/* ========== Global CSS variables ========== */
-:root {
-}
+@use './focus-ring' as focus;
 
 /* ========== Global base styles ========== */
 
@@ -35,13 +32,13 @@ body {
 
 /* Link styles */
 a {
-  color: var(--openbitfun-color-accent-default);
+  color: var(--openbitfun-color-link-default);
   text-decoration: none;
   transition: color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard);
 }
 
 a:hover {
-  color: color-mix(in srgb, var(--openbitfun-color-accent-default) 40%, transparent);
+  color: var(--openbitfun-color-link-hover);
   text-decoration: underline;
 }
 
@@ -58,23 +55,54 @@ a:hover {
 
 /* Focus styles */
 :focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--openbitfun-color-accent-default) 40%, transparent);
-  outline-offset: 2px;
-  border-radius: var(--openbitfun-radius-sm);
+  @include focus.ring;
 }
 }
 
-/* Font preference: compact number stepper — avoid stacking global accent ring on the input */
-.font-pref-panel__number-input:focus,
-.font-pref-panel__number-input:focus-visible {
-  outline: none;
-  outline-offset: 0;
+// Draw on the visible field, not the inner editor or a focused clear button.
+// Embedded fields leave their decorative paint to their container.
+[data-openbitfun-component='input']:not([data-openbitfun-paint-layer='none']):has(> input:focus-visible),
+[data-openbitfun-component='textarea'] > textarea:focus-visible,
+:is(.form-input, .form-select, .form-textarea, .form-range):focus-visible,
+.form-file:has(input[type='file']:focus-visible) .form-file-label {
+  @include focus.ring;
 }
 
-.font-pref-panel__flow-select:focus,
-.font-pref-panel__flow-select:focus-visible {
-  outline: none;
-  outline-offset: 0;
+// Compact navigation and scroll viewports clip outside rings. Native rows
+// paint themselves; ActionItem and TabGroup deliberately paint a wrapper.
+.openbitfun-nav-bar :is(.openbitfun-nav-bar__btn, .openbitfun-nav-bar__panel-toggle):focus-visible,
+.openbitfun-nav-panel :is(button:not([data-openbitfun-part='trigger'], [role='tab']), [role='treeitem'], [role='button']):focus-visible {
+  @include focus.ring($inset: true);
+}
+
+:is(.openbitfun-nav-panel, [data-openbitfun-component='menu']) [data-openbitfun-component='action-item']:has(> [data-openbitfun-part='trigger']:focus-visible),
+[data-openbitfun-component='listbox-option']:focus-visible {
+  @include focus.ring($inset: true);
+  box-shadow: none;
+}
+
+.openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab']:focus-visible::before {
+  @include focus.ring($inset: true);
+}
+
+// Keep Empty's shared spacing, but distinguish its heading and allow long
+// localized copy and actions to fit narrow utility panes.
+:where([data-openbitfun-component='empty']) {
+  > [data-openbitfun-part='title'] {
+    color: var(--openbitfun-color-content-secondary);
+    font-weight: var(--openbitfun-type-label-selected-font-weight);
+  }
+
+  > :is([data-openbitfun-part='title'], [data-openbitfun-part='description']) {
+    max-inline-size: min(42ch, 100%);
+    overflow-wrap: anywhere;
+    text-wrap: pretty;
+  }
+
+  > [data-openbitfun-part='actions'] {
+    max-inline-size: 100%;
+    flex-wrap: wrap;
+  }
 }
 
 @layer openbitfun.base {

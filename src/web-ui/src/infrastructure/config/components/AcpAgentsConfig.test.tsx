@@ -673,9 +673,9 @@ describe('AcpAgentsConfig', () => {
 
   it('renders saved remote servers as global agent rows without override controls', async () => {
     listSavedConnectionsMock.mockResolvedValue([{
-      id: 'huawei-server',
-      name: 'huawei-server',
-      host: '119.8.182.138',
+      id: 'ssh-192-0-2-10',
+      name: 'ssh-192-0-2-10',
+      host: '192.0.2.10',
       port: 22,
       username: 'ssh-root',
       authType: { type: 'Password' },
@@ -689,24 +689,24 @@ describe('AcpAgentsConfig', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(container.textContent).not.toContain('huawei-server');
+    expect(container.textContent).not.toContain('ssh-192-0-2-10');
     await openView(container, 'views.ssh');
 
-    expect(container.textContent).toContain('huawei-server');
-    expect(container.textContent).toContain('ssh-root@119.8.182.138');
+    expect(container.textContent).toContain('ssh-192-0-2-10');
+    expect(container.textContent).toContain('ssh-root@192.0.2.10');
     expect(container.textContent).toContain('remote.refreshDetection');
     expect(container.textContent).not.toContain('remote.env');
     expect(probeClientRequirementsMock).toHaveBeenCalledWith({
-      remoteConnectionId: 'huawei-server',
+      remoteConnectionId: 'ssh-192-0-2-10',
       force: undefined,
     });
   });
 
   it('hides a saved remote server without deleting its SSH connection', async () => {
     listSavedConnectionsMock.mockResolvedValue([{
-      id: 'huawei-server',
-      name: 'Huawei Server',
-      host: '119.8.182.138',
+      id: 'ssh-192-0-2-10',
+      name: 'Documentation SSH',
+      host: '192.0.2.10',
       port: 22,
       username: 'ssh-root',
       authType: { type: 'Password' },
@@ -732,21 +732,21 @@ describe('AcpAgentsConfig', () => {
     });
 
     expect(listSavedConnectionsMock).toHaveBeenCalledTimes(1);
-    expect(container.textContent).not.toContain('Huawei Server');
+    expect(container.textContent).not.toContain('Documentation SSH');
     expect(JSON.parse(localStorage.getItem('openbitfun:settings:acp-agents:hidden-remote-connections:v1') || '[]'))
-      .toEqual(['huawei-server']);
+      .toEqual(['ssh-192-0-2-10']);
     expect(container.textContent).toContain('remote.showHiddenConnections');
   });
 
   it('restores a hidden remote server from the hidden list', async () => {
     localStorage.setItem(
       'openbitfun:settings:acp-agents:hidden-remote-connections:v1',
-      JSON.stringify(['huawei-server'])
+      JSON.stringify(['ssh-192-0-2-10'])
     );
     listSavedConnectionsMock.mockResolvedValue([{
-      id: 'huawei-server',
-      name: 'Huawei Server',
-      host: '119.8.182.138',
+      id: 'ssh-192-0-2-10',
+      name: 'Documentation SSH',
+      host: '192.0.2.10',
       port: 22,
       username: 'ssh-root',
       authType: { type: 'Password' },
@@ -783,18 +783,18 @@ describe('AcpAgentsConfig', () => {
 
     expect(localStorage.getItem('openbitfun:settings:acp-agents:hidden-remote-connections:v1'))
       .toBe('[]');
-    expect(container.textContent).toContain('Huawei Server');
+    expect(container.textContent).toContain('Documentation SSH');
   });
 
   it('does not probe hidden remote servers until they are restored', async () => {
     localStorage.setItem(
       'openbitfun:settings:acp-agents:hidden-remote-connections:v1',
-      JSON.stringify(['huawei-server'])
+      JSON.stringify(['ssh-192-0-2-10'])
     );
     listSavedConnectionsMock.mockResolvedValue([{
-      id: 'huawei-server',
-      name: 'Huawei Server',
-      host: '119.8.182.138',
+      id: 'ssh-192-0-2-10',
+      name: 'Documentation SSH',
+      host: '192.0.2.10',
       port: 22,
       username: 'ssh-root',
       authType: { type: 'Password' },
@@ -810,7 +810,7 @@ describe('AcpAgentsConfig', () => {
     await openView(container, 'views.ssh');
 
     expect(probeClientRequirementsMock).not.toHaveBeenCalledWith({
-      remoteConnectionId: 'huawei-server',
+      remoteConnectionId: 'ssh-192-0-2-10',
       force: undefined,
     });
   });

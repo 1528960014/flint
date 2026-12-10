@@ -20,7 +20,10 @@ vi.mock('@/shared/notification-system', () => ({
   useNotification: () => ({ success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() }),
 }));
 vi.mock('@/infrastructure/confirm-dialog', () => ({ confirmDanger: mocks.confirm }));
-vi.mock('@/infrastructure/runtime', () => ({ isTauriRuntime: () => mocks.desktop }));
+vi.mock(import('@/infrastructure/runtime'), async original => ({
+  ...await original(),
+  isDesktopRuntime: () => mocks.desktop,
+}));
 vi.mock('@/infrastructure/i18n', () => ({ i18nService: { formatNumber: String, formatDate: () => 'date' } }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),

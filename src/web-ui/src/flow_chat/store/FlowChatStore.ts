@@ -4,6 +4,10 @@ import { forgetAgentCanvasSession, removeBtwSessionFromAgentCanvas } from '@/app
 import { resolveLegacySessionWorkspace } from '@/infrastructure/api/service-api/legacyWorkspaceCompatibility';
 import { externalHistoryFromMetadata } from '../utils/externalHistory';
 import { shouldIncludeInternalSession } from '../utils/internalSession';
+import {
+  isInternalHistoryRecord, isInternalNavigationSession, isInternalRuntimeSessionId,
+  isPublishedHistoryRecord, publishedSessionPage,
+} from '@/app/components/NavPanel/sessionCatalogVisibility';
 /**
  * Flow Chat global state store
  * Prevents state loss when components remount
@@ -3002,7 +3006,8 @@ export class FlowChatStore {
     });
     
     this.setState(prev => {
-      const relationship = normalizeSessionRelationship({ sessionKind: 'normal' });
+      const internal = isInternalRuntimeSessionId(sessionId);
+      const relationship = normalizeSessionRelationship({ sessionKind: internal ? 'subagent' : 'normal' });
       const titleState = deriveSessionTitleState(titleDescriptor);
       const session: Session = {
         sessionId,
@@ -3049,7 +3054,7 @@ export class FlowChatStore {
       return {
         ...prev,
         sessions: newSessions,
-        activeSessionId: sessionId
+        activeSessionId: internal ? prev.activeSessionId : sessionId
       };
     });
   }
@@ -3098,7 +3103,10 @@ export class FlowChatStore {
         return prev;
       }
 
-      const relationship = normalizeSessionRelationship(meta);
+      // A missed link on a mixed-version host must not turn the child's first
+      // live event into a normal (and selectable) remote placeholder.
+      const relationship = normalizeSessionRelationship(isInternalRuntimeSessionId(sessionId)
+        ? { ...meta, sessionKind: 'subagent' } : meta);
       const session: Session = {
         sessionId,
         title: title || i18nService.t('flow-chat:session.new'),
@@ -3207,7 +3215,11 @@ export class FlowChatStore {
 
   public switchSession(sessionId: string): void {
     const previousSessionId = this.state.activeSessionId;
-    const targetSessionExists = this.state.sessions.has(sessionId);
+    // Native child runs are addressable in their parent's tool / auxiliary pane,
+    // not a primary selection that would open a workspace tab.
+    const targetSession = this.state.sessions.get(sessionId);
+    if (targetSession?.sessionKind === 'subagent' || isInternalRuntimeSessionId(sessionId)) return;
+    const targetSessionExists = Boolean(targetSession);
     if (targetSessionExists && previousSessionId === sessionId) {
       return;
     }
@@ -4302,8 +4314,8 @@ export class FlowChatStore {
         if (resolvedOptions && 'nextActiveSessionId' in resolvedOptions) {
           newActiveSessionId = resolvedOptions.nextActiveSessionId ?? null;
         } else {
-          const remainingSessions = Array.from(newSessions.keys());
-          newActiveSessionId = remainingSessions.length > 0 ? remainingSessions[0] : null;
+          newActiveSessionId = Array.from(newSessions.values())
+            .find(session => !isInternalNavigationSession(session))?.sessionId ?? null;
         }
       }
 
@@ -4555,6 +4567,17 @@ export class FlowChatStore {
       }
 
       const updatedDialogTurns = [...session.dialogTurns, dialogTurn];
+      const link = dialogTurn.userMessage.metadata?.sessionRelationship;
+      const childRelationship = link?.kind === 'subagent' ? normalizeSessionRelationship({
+        sessionKind: 'subagent', subagentType: link.subagentType ?? session.subagentType,
+        parentToolCallId: link.parentToolCallId ?? session.parentToolCallId,
+        btwOrigin: {
+          ...session.btwOrigin,
+          parentSessionId: link.parentSessionId ?? session.parentSessionId,
+          parentDialogTurnId: link.parentDialogTurnId ?? session.btwOrigin?.parentDialogTurnId,
+        },
+        continuationPolicy: session.continuationPolicy,
+      }) : undefined;
       const updatedCanonicalTurnCount = canonicalSessionTurns({
         dialogTurns: updatedDialogTurns,
       }).length;
@@ -4572,6 +4595,7 @@ export class FlowChatStore {
       const previousTotalTurnCount = projectedSessionTurnCount(session);
       const updatedSession = {
         ...session,
+        ...childRelationship,
         dialogTurns: updatedDialogTurns,
         loadedTurnCount: updatedCanonicalTurnCount,
         totalTurnCount: Math.max(
@@ -6498,7 +6522,7 @@ export class FlowChatStore {
     let changed = false;
     for (const page of pages) {
       for (const metadata of page.sessions) {
-        if (metadata.status === 'archived') continue;
+        if (metadata.status === 'archived' || !isPublishedHistoryRecord(metadata)) continue;
         const existing = sessions.get(metadata.sessionId);
         if (existing && options.onlyMissing) continue;
         let seeded = container.seededSessions.has(metadata.sessionId);
@@ -6617,7 +6641,7 @@ export class FlowChatStore {
   public async adoptHostSessionMetadata(workspaceId: string, sessions: readonly SessionMetadata[]): Promise<void> {
     if (sessions.length === 0) return;
     const { workspacePath, remoteConnectionId, remoteSshHost } = this.workspaceForId(workspaceId);
-    await this.processPersistedSessionMetadataList([...sessions], workspacePath, remoteConnectionId, remoteSshHost);
+    await this.processPersistedSessionMetadataList(sessions.filter(isPublishedHistoryRecord), workspacePath, remoteConnectionId, remoteSshHost);
   }
 
   /**
@@ -6695,13 +6719,15 @@ export class FlowChatStore {
 
     // Legacy or ACP persisted records may omit workspaceId on disk even though
     // the caller loaded them from an authoritative workspace storage directory.
-    const enrichedMetadata = metadata.workspaceId
-      ? metadata
-      : {
-          ...metadata,
-          workspaceId,
-          projectWorkspaceId: metadata.projectWorkspaceId ?? workspaceId,
-        };
+    const enrichedMetadata = {
+      ...metadata,
+      workspaceId: metadata.workspaceId ?? workspaceId,
+      projectWorkspaceId: metadata.projectWorkspaceId ?? metadata.workspaceId ?? workspaceId,
+      // Direct loads remain available to a parent inspector. Very old records
+      // can lack the relationship consumed by the FlowChat projection.
+      ...(isInternalHistoryRecord(metadata) && !metadata.relationship?.kind && !metadata.customMetadata?.kind
+        ? { relationship: { ...metadata.relationship, kind: 'subagent' as const } } : {}),
+    };
 
     await this.processPersistedSessionMetadataList(
       [enrichedMetadata],
@@ -6881,6 +6907,7 @@ export class FlowChatStore {
         };
       }
 
+      page = publishedSessionPage(page);
       await this.processPersistedSessionMetadataList(
         page.sessions,
         workspacePath,
@@ -6956,6 +6983,7 @@ export class FlowChatStore {
 
       const processSession = async (metadata: any) => {
         try {
+          if (!isPublishedHistoryRecord(metadata)) return;
           logPersistedDispatchMetadataOverlap(metadata, 'metadata-list');
           scope.assertCurrent('initializeFromDiskSession');
           const existingSession = this.state.sessions.get(metadata.sessionId);

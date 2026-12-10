@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => ({ openScene: vi.fn(), desktop: true }));
 vi.mock('@/infrastructure/i18n', () => ({ useI18n: () => ({
   t: (key: string, options?: { name?: string; id?: string }) => `${key}${options?.name ? `:${options.name}` : options?.id ? `:${options.id}` : ''}`,
 }) }));
-vi.mock('@/infrastructure/runtime', () => ({ isTauriRuntime: () => mocks.desktop }));
+vi.mock('@/infrastructure/runtime', () => ({ isDesktopRuntime: () => mocks.desktop }));
 vi.mock('@/shared/notification-system', () => ({ notificationService: { error: vi.fn() } }));
 vi.mock('@/app/stores/sceneStore', async () => {
   const { create } = await import('zustand');

@@ -1,4 +1,8 @@
-import { isSessionSceneId } from '@/app/components/SceneBar/types';
+import { createElement } from 'react';
+import { Input } from '@openbitfun/ui';
+import { confirmDialog } from '@/infrastructure/confirm-dialog';
+import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
+import { captureContentScope, openContentInBestTarget } from '@/shared/services/workbenchContentService';
 import { isGlobalOverlaySceneId } from '@/app/scenes/registry';
 import { useSceneStore } from '@/app/stores/sceneStore';
 import { useSettingsStore } from '@/app/scenes/settings/settingsStore';
@@ -37,21 +41,35 @@ export async function activateProductAction(
     case 'project.new':
       window.dispatchEvent(new Event('nav:new-project'));
       return;
-    case 'surface.browser.open':
-      if (isSessionSceneId(sceneStore.activeTabId)) {
-        window.dispatchEvent(new CustomEvent('agent-create-tab', {
-          detail: {
-            type: 'browser',
-            title: options.t?.('scenes.browser') ?? 'Browser',
-            checkDuplicate: true,
-            duplicateCheckKey: 'browser-panel',
-            replaceExisting: false,
-          },
-        }));
-      } else {
-        sceneStore.openScene('browser');
+    case 'surface.browser.open': {
+      // The preview needs a URL; an empty tab has no editable address bar.
+      const surface = getActiveSurfaceScope();
+      const scope = captureContentScope();
+      const addressHint = options.t?.('nav.search.browserAddress') ?? 'Enter an HTTP or HTTPS address to preview.';
+      let address = '';
+      const confirmed = await confirmDialog({
+        title: options.t?.('nav.search.actions.openBrowser') ?? 'Open browser',
+        message: addressHint,
+        preview: createElement(Input, {
+          type: 'url', 'aria-label': addressHint, placeholder: 'https://',
+          onValueChange: value => { address = value.trim(); },
+        }),
+      });
+      if (!confirmed || !surface.isCurrent()) return;
+      let url: URL;
+      try {
+        url = new URL(address);
+        if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Unsupported URL');
+      } catch {
+        notificationService.info(addressHint, { duration: 3500 });
+        return;
       }
+      openContentInBestTarget({
+        type: 'browser', title: options.t?.('scenes.browser') ?? 'Browser',
+        data: { url: url.href },
+      }, { scope, resourceKey: 'browser-panel:' + url.href, isCurrent: surface.isCurrent });
       return;
+    }
     case 'surface.terminal.open': {
       window.dispatchEvent(new CustomEvent('terminal-create-requested'));
       return;
@@ -66,6 +84,8 @@ export async function activateProductAction(
       sceneStore.openScene('skills');
       return;
     case 'surface.ecosystemCompatibility.open':
+      useSettingsStore.getState().openDestination({ pageId: 'data.backup', sectionId: 'external-import' });
+      sceneStore.openScene('settings');
       return;
     case 'surface.miniapps.open':
       sceneStore.openScene('sparks');

@@ -2,7 +2,8 @@ import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { LoadingState } from '@openbitfun/ui';
 import { useTranslation } from 'react-i18next';
-import { htmlPreviewApi } from '@/infrastructure/api/htmlPreviewApi';
+import { isElectronDesktopHost } from '@/infrastructure/desktop-host/runtime';
+import { htmlPreviewApi, type HtmlPreviewCreateResponse } from '@/infrastructure/api/htmlPreviewApi';
 import {
   getActiveSurfaceScope,
   isSurfaceChangedError,
@@ -23,7 +24,8 @@ const HtmlPreviewContent: React.FC<HtmlPreviewPanelProps> = ({
   workspaceId,
 }) => {
   const { t } = useTranslation('common');
-  const [url, setUrl] = useState<string>();
+  const [allowScripts, setAllowScripts] = useState(false);
+  const [preview, setPreview] = useState<HtmlPreviewCreateResponse>();
   const [error, setError] = useState<string>();
 
   useEffect(() => {
@@ -34,17 +36,17 @@ const HtmlPreviewContent: React.FC<HtmlPreviewPanelProps> = ({
         .release(id)
         .catch((reason) => log.warn('Failed to release HTML preview', reason));
     };
-    setUrl(undefined);
+    setPreview(undefined);
     setError(undefined);
     void htmlPreviewApi
-      .create({ filePath, workspaceId })
+      .create({ filePath, workspaceId, ...(allowScripts ? { allowScripts: true } : {}) })
       .then((result) => {
         if (cancelled) {
           release(result.sessionId);
           return;
         }
         sessionId = result.sessionId;
-        setUrl(result.url);
+        setPreview(result);
       })
       .catch((reason: unknown) => {
         if (!cancelled && !isSurfaceChangedError(reason)) {
@@ -56,7 +58,7 @@ const HtmlPreviewContent: React.FC<HtmlPreviewPanelProps> = ({
       cancelled = true;
       if (sessionId) release(sessionId);
     };
-  }, [filePath, workspaceId]);
+  }, [filePath, workspaceId, allowScripts]);
 
   if (error) {
     return (
@@ -66,20 +68,37 @@ const HtmlPreviewContent: React.FC<HtmlPreviewPanelProps> = ({
       </div>
     );
   }
-  if (!url) {
+  if (!preview) {
     return (
       <div className="openbitfun-html-preview__loading" style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
         <LoadingState size="md">{t('loading.scenes')}</LoadingState>
       </div>
     );
   }
+  if (isElectronDesktopHost() && preview.confinedPreview !== true) {
+    return <div role="alert">{t('htmlPreview.updateRequired')}</div>;
+  }
+  // An older gateway cannot opt into scripts; the response must acknowledge
+  // this specific confined session. Never relax an already loaded iframe.
+  const scriptsEnabled = allowScripts && preview.confinedPreview === true && preview.scriptsAllowed === true;
   return (
-    <iframe
-      src={url}
-      title={filePath || 'HTML Preview'}
-      style={{ width: '100%', height: '100%', border: 'none', background: '#ffffff' }}
-      sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
-    />
+    <div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
+      {preview.confinedPreview === true && <label>
+        <input type="checkbox" checked={allowScripts} onChange={event => {
+          setPreview(undefined);
+          setAllowScripts(event.target.checked);
+        }} />
+        {t('htmlPreview.allowScripts')}
+      </label>}
+      <iframe
+        key={preview.sessionId}
+        src={preview.url}
+        title={filePath || 'HTML Preview'}
+        style={{ width: '100%', height: '100%', border: 'none', background: '#ffffff' }}
+        sandbox={scriptsEnabled ? 'allow-scripts' : ''}
+        referrerPolicy="no-referrer"
+      />
+    </div>
   );
 };
 

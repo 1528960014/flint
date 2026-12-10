@@ -52,7 +52,16 @@
   "usage": {
     "loading": "正在加载 Token 活动…",
     "failed": "无法加载当前主机的用量，请检查连接后重试。",
-    "unsupported": "当前主机不支持用量统计，请更新主机后查看 Token 活动。"
+    "unsupported": "当前主机不支持用量统计，请更新主机后查看 Token 活动。",
+    "outsideRange": "不在所选日期内",
+    "emptyHours": "此区间暂无小时用量",
+    "periodStreak": "52 周视图 · 区间内最长连续 {{days}} 天",
+    "unpriced": "订阅或未定价",
+    "excludesUnpriced": "不含 {{channels}} 条渠道的订阅或未定价用量",
+    "referenceCost": "按 API 参考价估算，非实际账单",
+    "cacheCoverage": "另有 {{tokens}} 个输入 Token 未上报缓存明细",
+    "nextAssistants": "下一页助理",
+    "nextChannels": "下一页渠道"
   },
   "activity": {
     "title": "Token 活动"

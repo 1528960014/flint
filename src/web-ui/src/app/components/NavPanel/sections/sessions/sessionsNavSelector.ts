@@ -1,5 +1,7 @@
 import type { FlowChatState, Session } from '../../../../../flow_chat/types/flow-chat';
 
+import { sessionOwningWorkspaceId } from '@/flow_chat/utils/sessionOrdering';
+
 type DispatchTargetKind = 'local' | 'ssh' | 'device';
 
 interface SessionNavSignature {
@@ -11,6 +13,7 @@ interface SessionNavSignature {
   parentToolCallId: string | undefined;
   subagentType: string | undefined;
   workspacePath: string | undefined;
+  ownerWorkspaceId: string | undefined;
   mode: string | undefined;
   needsUserAttention: Session['needsUserAttention'];
   hasUnreadCompletion: Session['hasUnreadCompletion'];
@@ -37,6 +40,7 @@ function readSessionNavSignature(session: Session): SessionNavSignature {
     parentToolCallId: session.parentToolCallId,
     subagentType: session.subagentType,
     workspacePath: session.workspacePath,
+    ownerWorkspaceId: sessionOwningWorkspaceId(session),
     mode: session.mode,
     needsUserAttention: session.needsUserAttention,
     hasUnreadCompletion: session.hasUnreadCompletion,
@@ -64,6 +68,7 @@ function sameSessionNavSignature(previous: SessionNavSignature, session: Session
     && previous.parentToolCallId === session.parentToolCallId
     && previous.subagentType === session.subagentType
     && previous.workspacePath === session.workspacePath
+    && previous.ownerWorkspaceId === sessionOwningWorkspaceId(session)
     && previous.mode === session.mode
     && previous.needsUserAttention === session.needsUserAttention
     && previous.hasUnreadCompletion === session.hasUnreadCompletion

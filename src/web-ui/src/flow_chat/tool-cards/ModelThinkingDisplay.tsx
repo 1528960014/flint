@@ -239,9 +239,9 @@ export const ModelThinkingDisplay: React.FC<ModelThinkingDisplayProps> = React.m
   }, [isVisuallyStreaming, streamingViewportExpanded, revealStreamingContent, streamIdentity, resume]);
 
   const contentLengthText = useMemo(() => {
-    if (!isContentExpanded || content.length === 0) return '';
+    if (content.length === 0) return '';
     return t('toolCards.think.thinkingCharacters', { count: countUnicodeCodePoints(content) });
-  }, [content, isContentExpanded, t]);
+  }, [content, t]);
 
   const headerMeta = useMemo(() => (
     <>

@@ -147,7 +147,8 @@ describe('desktop leading extent lifecycle', () => {
     const read = vi.fn(() => ({ top: 2039.75 - view.scroller.scrollTop,
       bottom: 3239.75 - view.scroller.scrollTop, height: 1200 }) as DOMRect);
     row.getBoundingClientRect = read; view.extent.append(row);
-    view.api.refresh(1000); read.mockClear();
+    view.api.capture(2100, true);
+    read.mockClear();
     for (let offset = 2100; offset <= 2400; offset += 10) view.api.capture(offset);
     expect(read).not.toHaveBeenCalled();
     expect(view.api.snapshot()).toEqual({ key: 'block:member', offset: -360.25 });

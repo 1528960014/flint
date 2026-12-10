@@ -1,3 +1,4 @@
+import { useI18n } from '@/infrastructure/i18n/hooks/useI18n';
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { SceneGraphCharacter } from '@/shared/character-engine';
 import { useCharacterPacks } from '@/infrastructure/config/services/CharacterPackService';
@@ -266,6 +267,17 @@ export interface HomeTopologyPanelProps {
   onTooltipChange: (next: HomeTooltipState | null) => void;
 }
 
+const EMPTY_EDGES: readonly HomeTopologyEdge[] = [];
+
+// Keep the animated DOM/canvas budget independent of ledger cardinality.
+function useNodePage<T>(rows: T[], size: number) {
+  const [requested, setRequested] = useState(0);
+  const pages = Math.max(1, Math.ceil(rows.length / size));
+  const page = Math.min(requested, pages - 1);
+  const items = useMemo(() => rows.slice(page * size, (page + 1) * size), [rows, size, page]);
+  return { items, pages, page, next: () => setRequested((page + 1) % pages) };
+}
+
 export const HomeTopologyPanel: React.FC<HomeTopologyPanelProps> = ({
   snapshot,
   selection,
@@ -275,6 +287,7 @@ export const HomeTopologyPanel: React.FC<HomeTopologyPanelProps> = ({
   onClearSelection,
   onTooltipChange,
 }) => {
+  const { t } = useI18n('scenes/personal-overview');
   const { assistantPackId } = useCharacterPacks();
   const baseUid = useId().replace(/:/g, '');
   const stageRef = useRef<HTMLDivElement>(null);
@@ -287,6 +300,19 @@ export const HomeTopologyPanel: React.FC<HomeTopologyPanelProps> = ({
   const [stageBox, setStageBox] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [geoms, setGeoms] = useState<EdgeGeom[]>([]);
   const [ports, setPorts] = useState<PortAnchor[]>([]);
+  const [inView, setInView] = useState(() => typeof IntersectionObserver === 'undefined');
+  const stageVisible = isActive && inView;
+  const agentPage = useNodePage(snapshot.agents, 6);
+  const channelPage = useNodePage(snapshot.channels, 5);
+  const visibleAgents = agentPage.items;
+  const visibleChannels = channelPage.items;
+  const edges = useMemo(() => {
+    const agents = new Set(visibleAgents.map(a => a.id));
+    const channels = new Set(visibleChannels.map(c => c.id));
+    const visible = snapshot.edges.filter(e => agents.has(e.agentId) && channels.has(e.channelId));
+    return visible.length ? visible : EMPTY_EDGES;
+  }, [visibleAgents, visibleChannels, snapshot.edges]);
+  const hasNodes = snapshot.agents.length > 0 || snapshot.channels.length > 0;
 
   const geomsRef = useRef<EdgeGeom[]>([]);
   const selectionRef = useRef<HomeSelection>(selection);
@@ -362,7 +388,7 @@ export const HomeTopologyPanel: React.FC<HomeTopologyPanelProps> = ({
     const byA = new Map<string, HomeTopologyEdge[]>();
     const byC = new Map<string, HomeTopologyEdge[]>();
     let maxEdge = 1;
-    for (const edge of snapshot.edges) {
+    for (const edge of edges) {
       if (edge.tokens > maxEdge) maxEdge = edge.tokens;
       const listA = byA.get(edge.agentId) ?? [];
       listA.push(edge);
@@ -391,7 +417,7 @@ export const HomeTopologyPanel: React.FC<HomeTopologyPanelProps> = ({
       prevMap.set(prev.edge.key, prev);
     }
 
-    const ordered = snapshot.edges.slice().sort((a, b) => a.tokens - b.tokens);
+    const ordered = edges.slice().sort((a, b) => a.tokens - b.tokens);
     const nextGeoms: EdgeGeom[] = [];
 
     ordered.forEach((edge, idx) => {
@@ -435,7 +461,7 @@ export const HomeTopologyPanel: React.FC<HomeTopologyPanelProps> = ({
     });
 
     const nextPorts: PortAnchor[] = [];
-    for (const ag of snapshot.agents) {
+    for (const ag of visibleAgents) {
       const pos = agentAnchors.get(ag.id);
       if (!pos) continue;
       nextPorts.push({
@@ -447,7 +473,7 @@ export const HomeTopologyPanel: React.FC<HomeTopologyPanelProps> = ({
         kind: 'agent',
       });
     }
-    for (const ch of snapshot.channels) {
+    for (const ch of visibleChannels) {
       const pos = channelAnchors.get(ch.id);
       if (!pos) continue;
       nextPorts.push({
@@ -463,10 +489,33 @@ export const HomeTopologyPanel: React.FC<HomeTopologyPanelProps> = ({
     geomsRef.current = nextGeoms;
     setGeoms(nextGeoms);
     setPorts(nextPorts);
-  }, [relatedAgents, relatedChannels, selection, snapshot.agents, snapshot.channels, snapshot.edges, themeMode]);
+  }, [relatedAgents, relatedChannels, selection, visibleAgents, visibleChannels, edges, themeMode]);
 
   useEffect(() => {
-    const rafId = window.requestAnimationFrame(computeGeometry);
+    const stage = stageRef.current;
+    if (!stage || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver((entries) => {
+      const latest = entries[entries.length - 1];
+      if (latest) setInView(latest.isIntersecting);
+    });
+    observer.observe(stage);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!stageVisible) return;
+    if (!hasNodes) {
+      if (geomsRef.current.length) {
+        geomsRef.current = [];
+        setGeoms(geomsRef.current);
+      }
+      setPorts(current => current.length ? [] : current);
+      return;
+    }
+    // With no edges, only static node ports need a layout on change/resize.
+    // Do not wake the frame loop to position them.
+    const rafId = edges.length ? window.requestAnimationFrame(computeGeometry) : null;
+    if (rafId === null) computeGeometry();
     const stage = stageRef.current;
     let observer: ResizeObserver | null = null;
     if (stage && typeof ResizeObserver !== 'undefined') {
@@ -477,15 +526,18 @@ export const HomeTopologyPanel: React.FC<HomeTopologyPanelProps> = ({
     }
     window.addEventListener('resize', computeGeometry);
     return () => {
-      window.cancelAnimationFrame(rafId);
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
       observer?.disconnect();
       window.removeEventListener('resize', computeGeometry);
     };
-  }, [computeGeometry]);
+  }, [computeGeometry, edges.length, hasNodes, stageVisible]);
 
-  // 60fps Canvas Comet Particle Stream
+  // Empty is a transition, not an animation: clear stale pixels once, even
+  // when focus, visibility or telemetry changes again while there are no edges.
+  const hasDrawableEdges = edges.length > 0 && geoms.length > 0;
+  const playback = !hasDrawableEdges ? 'empty' : stageVisible ? 'playing' : 'paused';
   useEffect(() => {
-    if (!isActive) return;
+    if (playback === 'paused') return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -494,12 +546,12 @@ export const HomeTopologyPanel: React.FC<HomeTopologyPanelProps> = ({
     const reducedMotion = typeof window !== 'undefined'
       && typeof window.matchMedia === 'function'
       && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (reducedMotion) {
+    if (playback === 'empty' || reducedMotion) {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       return;
     }
 
-    let rafId = 0;
+    let rafId: number | null = null;
     let lastTs = 0;
     let lastDrawTs = 0;
     let windowFocused = typeof document === 'undefined' || typeof document.hasFocus !== 'function'
@@ -508,14 +560,14 @@ export const HomeTopologyPanel: React.FC<HomeTopologyPanelProps> = ({
     const MIN_FRAME_INTERVAL_MS = 33;
 
     const pauseLoop = () => {
-      if (rafId) {
+      if (rafId !== null) {
         window.cancelAnimationFrame(rafId);
-        rafId = 0;
+        rafId = null;
       }
     };
 
     const tick = (ts: number) => {
-      rafId = 0;
+      rafId = null;
       if (document.hidden || !windowFocused) {
         lastTs = 0;
         return;
@@ -658,7 +710,7 @@ export const HomeTopologyPanel: React.FC<HomeTopologyPanelProps> = ({
     const syncPlayback = () => {
       if (document.hidden || !windowFocused) {
         pauseLoop();
-      } else if (!rafId) {
+      } else if (rafId === null) {
         lastTs = 0;
         lastDrawTs = 0;
         rafId = window.requestAnimationFrame(tick);
@@ -682,12 +734,12 @@ export const HomeTopologyPanel: React.FC<HomeTopologyPanelProps> = ({
       window.removeEventListener('blur', onBlur);
       window.removeEventListener('focus', onFocus);
     };
-  }, [isActive]);
+  }, [playback]);
 
   const maxChannelTokens = useMemo(() => {
     let m = 1;
     for (const ch of snapshot.channels) {
-      if (ch.tokens > m) m = ch.tokens;
+      if (ch.focusTokens > m) m = ch.focusTokens;
     }
     return m;
   }, [snapshot.channels]);
@@ -706,7 +758,7 @@ export const HomeTopologyPanel: React.FC<HomeTopologyPanelProps> = ({
           mono: true,
         },
         { label: '主力模型', value: edge.primaryModel },
-        { label: '估算费用', value: edge.priced ? formatUsd(edge.costUSD) : '自建免费', mono: true },
+        { label: '估算费用', value: edge.priced ? formatUsd(edge.costUSD) : t('usage.unpriced'), mono: true },
       ],
     });
   };
@@ -724,7 +776,11 @@ export const HomeTopologyPanel: React.FC<HomeTopologyPanelProps> = ({
     >
       <div className="flint-home__topo-head">
         <span className="flint-home__topo-col-title">助理展台</span>
+        {agentPage.pages > 1 && <button type="button" className="flint-home__reset-link-btn"
+          aria-label={t('usage.nextAssistants')} onClick={agentPage.next}>{agentPage.page + 1}/{agentPage.pages} ›</button>}
         <div className="flint-home__topo-head-right">
+          {channelPage.pages > 1 && <button type="button" className="flint-home__reset-link-btn"
+            aria-label={t('usage.nextChannels')} onClick={channelPage.next}>{channelPage.page + 1}/{channelPage.pages} ›</button>}
           {hasSelection ? (
             <button
               type="button"
@@ -744,7 +800,7 @@ export const HomeTopologyPanel: React.FC<HomeTopologyPanelProps> = ({
         {/* Left Column: Real Assistant Figurine Pedestals */}
         <div className="flint-home__topo-col">
           {snapshot.agents.length > 0 ? (
-            snapshot.agents.map((ag, idx) => {
+            visibleAgents.map((ag, idx) => {
               const isSelected = selection?.type === 'agent' && selection.id === ag.id;
               const isDim = Boolean(hasSelection && !relatedAgents.has(ag.id));
               return (
@@ -777,7 +833,7 @@ export const HomeTopologyPanel: React.FC<HomeTopologyPanelProps> = ({
                         <AgentDioramaActor
                           agent={ag}
                           assistantPackId={assistantPackId}
-                          animate={isActive && (ag.status === 'online' || isSelected)}
+                          animate={playback === 'playing' && (ag.status === 'online' || isSelected)}
                         />
                       </div>
                       <span
@@ -789,11 +845,11 @@ export const HomeTopologyPanel: React.FC<HomeTopologyPanelProps> = ({
                       <div className="flint-home__agent-info-top">
                         <span className="flint-home__node-name">{ag.name}</span>
                         <span className="flint-home__node-val flint-home__num">
-                          {splitToken(ag.tokens).text}
+                          {ag.attributionAvailable === false || snapshot.loading || snapshot.errorStatus ? '—' : splitToken(ag.focusTokens ?? ag.tokens).text}
                         </span>
                       </div>
                       <div className="flint-home__node-sub flint-home__num">
-                        {ag.sessions} 次会话 · {ag.engineLabel}
+                        {ag.sessions ?? '—'} 次会话 · {ag.engineLabel}
                       </div>
                     </div>
                   </div>
@@ -810,10 +866,10 @@ export const HomeTopologyPanel: React.FC<HomeTopologyPanelProps> = ({
         {/* Right Column: Real Compute Channels */}
         <div className="flint-home__topo-col flint-home__topo-col--right">
           {snapshot.channels.length > 0 ? (
-            snapshot.channels.map((ch) => {
+            visibleChannels.map((ch) => {
               const isSelected = selection?.type === 'channel' && selection.id === ch.id;
               const isDim = Boolean(hasSelection && !relatedChannels.has(ch.id));
-              const barW = ch.tokens > 0 ? Math.max(8, Math.round((ch.tokens / maxChannelTokens) * 100)) : 0;
+              const barW = ch.focusTokens > 0 ? (ch.focusTokens / maxChannelTokens) * 100 : 0;
               return (
                 <button
                   key={ch.id}
@@ -841,7 +897,7 @@ export const HomeTopologyPanel: React.FC<HomeTopologyPanelProps> = ({
                       <span className="flint-home__node-name">{ch.name}</span>
                     </span>
                     <span className="flint-home__node-val flint-home__num">
-                      {splitToken(ch.tokens).text}
+                      {snapshot.loading || snapshot.errorStatus ? '—' : splitToken(ch.focusTokens).text}
                     </span>
                   </div>
                   <div className="flint-home__node-sub">{ch.protocol}</div>

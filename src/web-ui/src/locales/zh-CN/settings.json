@@ -86,7 +86,7 @@
       },
       "backup": {
         "label": "导入与备份",
-        "description": "导出/导入或重置 Flint 配置，以及从其他 AI 应用迁移数据"
+        "description": "导出、导入、校验或重置Flint配置。"
       },
       "archivedSessions": {
         "label": "已归档会话",
@@ -896,9 +896,12 @@
     "resetDesc": "恢复全部全局配置为出厂默认值",
     "resetBtn": "重置全部设置",
     "resetConfirmTitle": "重置所有 Flint 设置？",
-    "resetConfirmMessage": "所有全局配置将被恢复为出厂默认值（后端会自动在 backups/ 生成回滚备份）。确定继续吗？",
+    "resetConfirmMessage": "Flint会先在配置目录的backups/中保存并校验回滚备份。备份失败将中止重置。确认重置全部设置吗？",
     "resetSuccess": "已重置全部全局配置",
-    "resetFailed": "重置配置失败"
+    "resetFailed": "重置配置失败",
+    "resetVerified": "设置已重置。回滚备份：{{path}}",
+    "safeResetFailed": "无法确认带备份的安全重置，未尝试无备份重置。主机回执：{{detail}}",
+    "backupReceiptMissing": "主机未返回已校验的备份路径。"
   },
   "diagnosticsExtra": {
     "advancedTracingTitle": "高级追踪（模型报文与 FlowChat 诊断）",

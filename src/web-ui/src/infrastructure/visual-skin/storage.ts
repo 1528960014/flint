@@ -1,7 +1,7 @@
 import { assertValidVisualSkinPackage } from './validator';
 import type { StoredVisualSkin, VisualSkinCatalogEntry, InvalidVisualSkinRecord } from './types';
 
-function readStoredVisualSkin(value: unknown): StoredVisualSkin | null {
+function readStoredVisualSkin(value: unknown, key?: IDBValidKey): StoredVisualSkin | null {
   if (value === undefined) return null;
   assertValidVisualSkinPackage(value);
   const skin = value as StoredVisualSkin;
@@ -14,6 +14,9 @@ function readStoredVisualSkin(value: unknown): StoredVisualSkin | null {
     if (asset.id !== id || asset.source.kind !== 'data' || asset.dataUrl !== asset.source.data) {
       throw new Error(`Stored visual skin asset is invalid: ${id}`);
     }
+  }
+  if (key !== undefined && skin.manifest.id !== key) {
+    throw new Error('Stored visual skin key does not match its manifest');
   }
   return skin;
 }
@@ -70,8 +73,8 @@ class IndexedDbVisualSkinStorage implements VisualSkinStorage {
         const cursor = request.result;
         if (!cursor) { resolve(result); return; }
         try {
-          const skin = readStoredVisualSkin(cursor.value);
-          if (!skin || skin.manifest.id !== cursor.key) throw new Error('Stored visual skin key does not match its manifest');
+          const skin = readStoredVisualSkin(cursor.value, cursor.key);
+          if (!skin) throw new Error('Stored visual skin metadata is invalid');
           result.skins.push(skin);
         } catch (error) {
           result.invalidRecords.push({ key: cursor.key, error: error instanceof Error ? error.message : String(error) });
@@ -88,7 +91,7 @@ class IndexedDbVisualSkinStorage implements VisualSkinStorage {
     return new Promise((resolve, reject) => {
       const request = database.transaction(INDEXED_DB_STORE, 'readonly').objectStore(INDEXED_DB_STORE).get(id);
       request.onsuccess = () => {
-        try { resolve(readStoredVisualSkin(request.result)); }
+        try { resolve(readStoredVisualSkin(request.result, id)); }
         catch (error) { reject(error); }
       };
       request.onerror = () => reject(request.error ?? new Error('Unable to read visual skin'));

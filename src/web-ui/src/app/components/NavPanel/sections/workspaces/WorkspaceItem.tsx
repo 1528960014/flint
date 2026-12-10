@@ -26,7 +26,7 @@ import { useTranslation } from 'react-i18next';
 import { RetainedMountBoundary } from '@/shared/presence';
 import { InputDialog } from '@/app/components/InputDialog';
 import { WorkspaceIcon } from '@/app/components/WorkspaceIcon/WorkspaceIcon';
-import { AssistantAvatar } from '@/app/components/AssistantAvatar';
+import { SidebarAssistantAvatar } from './SidebarAssistantAvatar';
 import {
   isChiefAssistantWorkspace,
   useSuperAgentStore,
@@ -984,13 +984,7 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
             data-workspace-id={workspace.id}
           >
             <span className="openbitfun-nav-panel__assistant-item-avatar" data-openbitfun-product-component="workspace-item" data-openbitfun-product-part="icon" aria-hidden="true">
-              <AssistantAvatar
-                size={28}
-                presetId={workspace.identity?.avatar}
-                emoji={workspace.identity?.emoji}
-                stableKey={workspace.assistantId || workspace.id}
-                name={workspaceDisplayName}
-              />
+              <SidebarAssistantAvatar workspace={workspace} name={workspaceDisplayName} />
             </span>
           </button>
           <Tooltip content={t('nav.sessions.openAssistant')} placement="right" followCursor>

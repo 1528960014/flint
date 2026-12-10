@@ -10,7 +10,7 @@ import { expandLargePastes, pickReferencedLargePastes } from '../utils/largePast
  * Separated from bottom bar, supports session-level state awareness
  */
 
-import React, { useRef, useCallback, useEffect, useReducer, useState, useMemo, useSyncExternalStore } from 'react';
+import React, { useRef, useCallback, useEffect, useLayoutEffect, useReducer, useState, useMemo, useSyncExternalStore } from 'react';
 import { sessionAPI, type UsageContextEstimate } from '@/infrastructure/api/service-api/SessionAPI';
 import type { UsageReportUiParams } from '../session-drivers/types';
 import { useTranslation } from 'react-i18next';
@@ -377,6 +377,79 @@ export interface ChatInputProps {
    * standard composer. The registration never replaces ChatInput's UI.
    */
   registration?: ChatInputRegistration;
+}
+
+type ChatInputLayoutRequest = 'editor' | 'width' | 'confirm-collapse' | 'container-height';
+
+interface ChatInputLayoutMeasurements {
+  refreshWidth: () => boolean;
+  /** A compact collapse needs a second single-line sample on the next frame. */
+  measureEditor: (confirmCollapse: boolean) => boolean | void;
+  reportHeight: (height: number) => void;
+}
+
+export function useChatInputLayoutFrame(
+  editorRef: React.RefObject<HTMLElement>,
+  containerRef: React.RefObject<HTMLElement>,
+  measurements: ChatInputLayoutMeasurements,
+) {
+  const latest = useRef(measurements);
+  useLayoutEffect(() => { latest.current = measurements; });
+  const requestRef = useRef<((reason: ChatInputLayoutRequest) => void) | null>(null);
+
+  useEffect(() => {
+    const editor = editorRef.current;
+    const container = containerRef.current;
+    const heightTarget = container?.closest<HTMLElement>('.openbitfun-chat-input-drop-zone') ?? container;
+    let lastHeight: number | null = null;
+    let frame: number | null = null;
+    let pending = new Set<ChatInputLayoutRequest>();
+
+    function request(reason: ChatInputLayoutRequest) {
+      if (requestRef.current !== request) return;
+      pending.add(reason);
+      if (frame !== null) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        const batch = pending;
+        pending = new Set();
+        const { refreshWidth, measureEditor, reportHeight } = latest.current;
+        // Read the outer box before temporarily changing the editor's styles.
+        const height = heightTarget && batch.has('container-height') ? heightTarget.offsetHeight : null;
+        const widthChanged = batch.has('width') && refreshWidth();
+        const confirming = batch.has('confirm-collapse');
+        if (widthChanged || confirming || batch.has('editor')) {
+          if (measureEditor(confirming)) request('confirm-collapse');
+        }
+        if (height !== null && height !== lastHeight) {
+          lastHeight = height;
+          reportHeight(height);
+        }
+      });
+    }
+    requestRef.current = request;
+
+    // DOM-only edits (e.g. Shift+Enter or IME) need not change the React value.
+    const mutations = new MutationObserver(() => request('editor'));
+    if (editor) mutations.observe(editor, { childList: true, characterData: true, subtree: true });
+    const resize = new ResizeObserver(() => request('container-height'));
+    if (heightTarget) {
+      resize.observe(heightTarget);
+      request('container-height');
+    }
+
+    return () => {
+      mutations.disconnect();
+      resize.disconnect();
+      requestRef.current = null;
+      if (frame !== null) cancelAnimationFrame(frame);
+    };
+  }, [containerRef, editorRef]);
+
+  // Let RichTextInput commit its controlled value before reading the live DOM.
+  useEffect(() => { requestRef.current?.('editor'); }, [measurements.measureEditor]);
+
+  return useCallback(() => requestRef.current?.('width'), []);
 }
 
 type BoostSubmenuId = 'skills';
@@ -746,12 +819,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   });
   const liveCapsuleInputWidthRef = useRef<number | null>(null);
   const lockedCapsuleInputWidthRef = useRef<number | null>(null);
-  const collapseVerificationRafRef = useRef<number | null>(null);
-  const layoutMeasurementRafRef = useRef<number | null>(null);
-  const measureIsMultiLineRef = useRef<
-    ((source?: 'value-effect' | 'mutation-observer' | 'collapse-confirmation' | 'layout-change') => void) | null
-  >(null);
-
   const checkDomEmpty = useCallback(() => {
     const el = richTextInputRef.current;
     if (!el) { setShowPlaceholder(true); return; }
@@ -821,32 +888,20 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     return measuredWidth;
   }, [compactComposer]);
 
-  const refreshCapsuleInputWidth = useCallback((remeasureText: boolean) => {
+  const refreshCapsuleInputWidth = useCallback(() => {
+    // A resize notification may already be queued when a pane drag starts.
+    if (layoutResizeSuspended) return false;
     const measuredWidth = measureCapsuleInputWidth();
-    if (measuredWidth == null) {
-      return;
-    }
-
+    if (measuredWidth == null) return false;
     const previousWidth = liveCapsuleInputWidthRef.current;
     liveCapsuleInputWidthRef.current = measuredWidth;
-
-    if (!remeasureText || previousWidth === measuredWidth) {
-      return;
-    }
-
-    if (layoutMeasurementRafRef.current !== null) {
-      cancelAnimationFrame(layoutMeasurementRafRef.current);
-    }
-    layoutMeasurementRafRef.current = requestAnimationFrame(() => {
-      layoutMeasurementRafRef.current = null;
-      measureIsMultiLineRef.current?.('layout-change');
-      checkDomEmpty();
-    });
-  }, [checkDomEmpty, measureCapsuleInputWidth]);
+    return previousWidth !== measuredWidth;
+  }, [layoutResizeSuspended, measureCapsuleInputWidth]);
 
   // Shared measurement: temporarily unconstrain the editor and use the capsule input
   // width so the result is consistent between capsule ↔ multi-line transitions.
-  const measureIsMultiLine = useCallback((source: 'value-effect' | 'mutation-observer' | 'collapse-confirmation' | 'layout-change' = 'value-effect') => {
+  const measureIsMultiLine = useCallback((confirmCollapse: boolean) => {
+    checkDomEmpty();
     if (isNewSessionComposer && !compactComposer) { setIsMultiLine(true); return; }
     const hasNewline = inputState.value.includes('\n');
     if (hasNewline || hasAttachments || showTargetSwitcher) {
@@ -947,69 +1002,19 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     // compact expands, expanded collapses, and the cycle repeats.
     const singleLineThreshold = paddingBlock + singleLineHeight * 1.5;
     const nextIsMultiLine = naturalHeightMeasured > singleLineThreshold;
-    const shouldVerifyCollapse =
-      isMultiLine &&
-      !nextIsMultiLine &&
-      source !== 'collapse-confirmation';
-    let nextLockedWidth: number | null;
-    if (nextIsMultiLine) {
-      nextLockedWidth =
-        previousLockedWidth == null
-          ? stableCapsuleCandidateWidth
-          : Math.min(previousLockedWidth, stableCapsuleCandidateWidth);
-      if (collapseVerificationRafRef.current !== null) {
-        cancelAnimationFrame(collapseVerificationRafRef.current);
-        collapseVerificationRafRef.current = null;
-      }
-    } else {
-      nextLockedWidth = null;
-    }
-    if (shouldVerifyCollapse) {
-      if (collapseVerificationRafRef.current !== null) {
-        cancelAnimationFrame(collapseVerificationRafRef.current);
-      }
-      collapseVerificationRafRef.current = requestAnimationFrame(() => {
-        collapseVerificationRafRef.current = null;
-        measureIsMultiLineRef.current?.('collapse-confirmation');
-      });
-      return;
-    }
-    lockedCapsuleInputWidthRef.current = nextLockedWidth;
+    if (isMultiLine && !nextIsMultiLine && !confirmCollapse) return true;
+    lockedCapsuleInputWidthRef.current = nextIsMultiLine
+      ? Math.min(previousLockedWidth ?? stableCapsuleCandidateWidth, stableCapsuleCandidateWidth)
+      : null;
     setIsMultiLine(nextIsMultiLine);
-  }, [inputState.value, hasAttachments, isMultiLine, isNewSessionComposer, compactComposer, measureCapsuleInputWidth, showTargetSwitcher]);
-  measureIsMultiLineRef.current = measureIsMultiLine;
+  }, [checkDomEmpty, inputState.value, hasAttachments, isMultiLine, isNewSessionComposer, compactComposer, measureCapsuleInputWidth, showTargetSwitcher]);
 
-  // Re-measure when value or attachments change (handles typing / deleting)
-  useEffect(() => {
-    // Defer one frame so RichTextInput has synced the new value to the contenteditable DOM.
-    const rafId = requestAnimationFrame(() => {
-      measureIsMultiLine('value-effect');
-      checkDomEmpty();
-    });
-    return () => cancelAnimationFrame(rafId);
-  }, [measureIsMultiLine, checkDomEmpty]);
-
-  // Also watch DOM mutations on the editor so that Shift+Enter in an empty input
-  // (which adds a <br> without changing the React value) triggers expansion,
-  // and so that residual <br> after deletion is detected for placeholder visibility.
-  useEffect(() => {
-    const el = richTextInputRef.current;
-    if (!el) return;
-    let rafId: number;
-    const observer = new MutationObserver(() => {
-      cancelAnimationFrame(rafId);
-      rafId = requestAnimationFrame(() => {
-        // Session restoration can change attachments after this observer mounts.
-        measureIsMultiLineRef.current?.('mutation-observer');
-        checkDomEmpty();
-      });
-    });
-    observer.observe(el, { childList: true, subtree: true });
-    return () => {
-      observer.disconnect();
-      cancelAnimationFrame(rafId);
-    };
-  }, [checkDomEmpty]);
+  const setChatInputHeight = useChatInputState(state => state.setInputHeight);
+  const requestWidthMeasurement = useChatInputLayoutFrame(richTextInputRef, containerRef, {
+    measureEditor: measureIsMultiLine,
+    refreshWidth: refreshCapsuleInputWidth,
+    reportHeight: setChatInputHeight,
+  });
 
   useEffect(() => {
     if (layoutResizeSuspended) return;
@@ -1027,7 +1032,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       return;
     }
 
-    let rafId: number | null = null;
     // Only width feeds the capsule measurement. Expanded composers still need
     // a compact clone (two forced layouts). The box height animates on
     // every capsule ↔ multi-line flip, so reacting to height would run that clone
@@ -1044,47 +1048,22 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         }
         lastObservedWidths.set(entry.target, width);
       }
-      if (!widthChanged) {
-        return;
-      }
-      if (rafId !== null) {
-        cancelAnimationFrame(rafId);
-      }
-      rafId = requestAnimationFrame(() => {
-        rafId = null;
-        refreshCapsuleInputWidth(true);
-      });
+      if (widthChanged) requestWidthMeasurement();
     });
 
     observedElements.forEach(element => observer.observe(element));
-    refreshCapsuleInputWidth(false);
+    requestWidthMeasurement();
 
-    return () => {
-      observer.disconnect();
-      if (rafId !== null) {
-        cancelAnimationFrame(rafId);
-      }
-    };
+    return () => observer.disconnect();
   }, [
     compactComposer,
     currentImageCount,
     derivedState?.sendButtonMode,
     isMultiLine,
     layoutResizeSuspended,
-    refreshCapsuleInputWidth,
+    requestWidthMeasurement,
     showTargetSwitcher,
   ]);
-
-  useEffect(() => {
-    return () => {
-      if (collapseVerificationRafRef.current !== null) {
-        cancelAnimationFrame(collapseVerificationRafRef.current);
-      }
-      if (layoutMeasurementRafRef.current !== null) {
-        cancelAnimationFrame(layoutMeasurementRafRef.current);
-      }
-    };
-  }, []);
 
   const { transition, setQueuedInput } = useSessionStateMachineActions(effectiveTargetSessionId);
 
@@ -1287,8 +1266,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const [targetModeToolsResolved, setTargetModeToolsResolved] = useState(false);
   const [userDefaultModeId, setUserDefaultModeId] = useState<string | null>(null);
   const { computerUseEnabled } = useComputerUseEnabled();
-
-  const setChatInputHeight = useChatInputState(state => state.setInputHeight);
 
   useEffect(() => {
     if (effectiveTargetSession) setTokenUsage(getSessionContextUsageDisplay(effectiveTargetSession));
@@ -5701,32 +5678,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     },
     [openScene]
   );
-  useEffect(() => {
-    const dropZone = containerRef.current?.closest('.openbitfun-chat-input-drop-zone') as HTMLElement | null;
-    const el = dropZone ?? containerRef.current;
-    if (!el) return;
-    let rafId: number | null = null;
-    let lastHeight = el.offsetHeight;
-    setChatInputHeight(lastHeight);
-    const observer = new ResizeObserver(() => {
-      const nextHeight = el.offsetHeight;
-      if (nextHeight === lastHeight) return;
-      lastHeight = nextHeight;
-      if (rafId !== null) return;
-      rafId = requestAnimationFrame(() => {
-        rafId = null;
-        setChatInputHeight(lastHeight);
-      });
-    });
-    observer.observe(el);
-    return () => {
-      if (rafId !== null) cancelAnimationFrame(rafId);
-      observer.disconnect();
-    };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-
   const handleToggleBoostDropdown = useCallback((e: React.MouseEvent) => {
     e.stopPropagation();
     if (!modeState.dropdownOpen && !isAcpTargetSession) {

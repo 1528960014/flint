@@ -7,6 +7,8 @@ import { useSuperAgentStore, type SuperAgentOverview } from '@/core/super-agent'
 import { useSceneStore } from '@/app/stores/sceneStore';
 import { SuperAgentShellCapsule } from './SuperAgentShellCapsule';
 
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
 function makeOverview(overrides: Partial<SuperAgentOverview> = {}): SuperAgentOverview {
   const now = new Date().toISOString();
   return {
@@ -88,6 +90,38 @@ describe('SuperAgentShellCapsule', () => {
   it('stays hidden when Super Agent is idle or already on the super-agent scene', async () => {
     await act(async () => root.render(<SuperAgentShellCapsule />));
     expect(container.querySelector('[data-testid="sa-shell-capsule-btn"]')).toBeNull();
+  });
+
+  it('keeps a lone completed delivery unread while its inbox is open and marks it read on close', async () => {
+    const now = new Date().toISOString();
+    const title = 'Completed review';
+    useSuperAgentStore.setState({
+      overview: makeOverview({
+        delegations: [{
+          delegationId: 'dlg_completed',
+          missionId: 'msn_completed',
+          targetAssistantId: 'assistant',
+          status: 'completed',
+          title,
+          summary: 'Review finished',
+          createdAt: now,
+          updatedAt: now,
+        }],
+      }),
+    });
+    await act(async () => root.render(<SuperAgentShellCapsule />));
+
+    const button = () => container.querySelector<HTMLButtonElement>('[data-testid="sa-shell-capsule-btn"]');
+    expect(button()?.textContent).toContain('1 新交付');
+    act(() => button()!.click());
+    expect(container.querySelector('[role="dialog"]')?.textContent).toContain(title);
+    expect(button()?.textContent).toContain('1 新交付');
+
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(button()).toBeNull();
   });
 
   it('surfaces active delegations, pending approvals, and opens the delivery inbox popover', async () => {

@@ -382,7 +382,8 @@
               "launch-at-login": "Choose whether Flint launches automatically after desktop sign-in",
               "prevent-sleep": "Prevent idle system sleep while Flint is running",
               "close-behavior": "Choose whether clicking the window close button minimizes to tray, quits, or asks each time",
-              "notifications": "Independently toggle turn-completion and permission-request notifications"
+              "notifications": "Independently toggle turn-completion and permission-request notifications",
+              "remote-devices": "Manage remote devices and SSH connections"
             }
           },
           "appearance": {
@@ -443,6 +444,7 @@
               "credentials-endpoint": "Configure API keys, base URLs, API formats with live derived URL preview, and fallback channels",
               "subscription-auth": "Sign in to Codex, ZCode, OpenCode, Grok, Hermes, and multi-account subscription pools",
               "default-models": "Choose Primary, Fast, Economy, image-understanding, image-generation, and speech-recognition defaults",
+              "media-voice": "Configure media generation and voice models",
               "reasoning": "Choose reasoning presets or a custom thinking budget per model",
               "smart-routing": "Configure Smart Mode routing with Primary, Economy, and router classifier models",
               "model-pools": "Manage multi-member model pools, routing strategies, health status, and session selection",
@@ -604,6 +606,7 @@
               "session-model-options": "Choose models and client-declared configuration options inside ACP sessions",
               "session-commands": "Browse and execute session commands exposed by an external ACP agent",
               "antigravity-accounts": "Sign in, switch Antigravity accounts, or configure an API key",
+              "accounts-pool": "Manage ACP subscription accounts and account pools",
               "dialog-permissions": "Start or cancel ACP dialog turns and answer external-agent permission prompts locally or remotely"
             }
           },

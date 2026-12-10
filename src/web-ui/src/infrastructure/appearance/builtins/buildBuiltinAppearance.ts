@@ -3,6 +3,7 @@ import { themeCssVariables, themes, type ThemeTokenName } from '@openbitfun/them
 import type { AppearancePalette } from './AppearancePalette';
 import { withLegacyButtonTokens } from './buttonThemeCompatibility';
 import { blendColor } from './flintPalette';
+import { tunePresetReadingTokens } from './presetReadingContrast';
 import { createSubagentAvatarTokens } from './subagentAvatarTokens';
 import type {
   AppearanceColorValue,
@@ -456,9 +457,15 @@ function createWidgetAppearanceVars(
   })) as Record<WidgetAppearanceVariableName, string>;
 }
 
-export function buildBuiltinAppearance(palette: AppearancePalette): AppearancePackage {
+export function buildBuiltinAppearance(palette: AppearancePalette, source: 'builtin' | 'imported' = 'builtin'): AppearancePackage {
   const themeTokens = createAppearanceOwnedTokens(palette);
   const chromeThemeTokens = createChromeThemeTokens(palette);
+  if (source === 'builtin') {
+    tunePresetReadingTokens(themeTokens, palette.type === 'dark', Boolean(chromeThemeTokens));
+    if (chromeThemeTokens) {
+      tunePresetReadingTokens(chromeThemeTokens, (palette.colors.chrome?.type ?? palette.type) === 'dark');
+    }
+  }
   const purple = palette.colors.purple ?? {
     100: palette.colors.element.subtle,
     200: palette.colors.element.soft,
@@ -468,14 +475,14 @@ export function buildBuiltinAppearance(palette: AppearancePalette): AppearancePa
   const colors = {
     'bg-primary': color(palette.colors.background.primary),
     'bg-elevated': color(palette.colors.background.elevated),
-    'text-primary': color(palette.colors.text.primary),
-    'text-secondary': color(palette.colors.text.secondary),
-    'text-muted': color(palette.colors.text.muted),
+    'text-primary': color(themeTokens['--openbitfun-color-content-primary']),
+    'text-secondary': color(themeTokens['--openbitfun-color-content-secondary']),
+    'text-muted': color(themeTokens['--openbitfun-color-content-muted']),
     'accent': color(palette.colors.accent[500]),
     'accent-active': color(palette.colors.accent[600]),
     'border-subtle': color(palette.colors.border.subtle),
     'border-base': color(palette.colors.border.base),
-    'border-strong': color(palette.colors.border.strong),
+    'border-strong': color(themeTokens['--openbitfun-color-border-strong']),
     'element-subtle': color(palette.colors.element.subtle),
     'element-soft': color(palette.colors.element.soft),
     'element-base': color(palette.colors.element.base),

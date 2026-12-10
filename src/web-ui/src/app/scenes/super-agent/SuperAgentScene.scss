@@ -1583,11 +1583,19 @@
   overflow: hidden;
 }
 
+// The result list owns vertical scrolling. Its contents must never borrow
+// height from the input or either filter row.
+.sa2-preview-pin-form,
+.sa2-preview-filters,
+.sa2-preview-assistants {
+  flex: 0 0 auto;
+}
+
 .sa2-preview-pin-form {
   display: flex;
   align-items: center;
   gap: 4px;
-  height: 30px;
+  min-height: 30px;
   padding: 0 4px 0 9px;
   border-radius: 8px;
   border: 1px solid var(--openbitfun-color-border-subtle);
@@ -1615,20 +1623,15 @@
 
 .sa2-preview-filters {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   align-items: center;
   gap: 3px;
-  overflow-x: auto;
-  scrollbar-width: none;
-  padding-bottom: 1px;
-
-  &::-webkit-scrollbar {
-    display: none;
-  }
 
   .sa2-filter-chip {
     flex: 0 0 auto;
-    height: 22px;
+    min-height: 22px;
+    line-height: 1.4;
+    white-space: nowrap;
     padding: 0 8px;
     font-size: 11px;
     border-radius: 6px;
@@ -1636,7 +1639,7 @@
 }
 
 .sa2-preview-list {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-height: 0;
   overflow-y: auto;
   display: flex;
@@ -2421,17 +2424,19 @@
 .sa2-preview-assistants {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  overflow-x: auto;
   gap: 4px;
   padding-top: 4px;
   border-top: 1px solid var(--openbitfun-color-border-subtle);
 }
 
 .sa2-preview-assistant-chip {
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 22px;
+  min-height: 22px;
+  line-height: 1.4;
   padding: 0 7px 0 4px;
   border-radius: 999px;
   border: 1px solid var(--openbitfun-color-border-subtle);
@@ -2462,6 +2467,7 @@
 }
 
 .sa2-preview-assistant-clear {
+  flex: 0 0 auto;
   width: 20px;
   height: 20px;
 }
@@ -2654,11 +2660,6 @@
   justify-content: center;
   gap: 16px;
   padding: 28px 20px;
-  background-image: radial-gradient(
-    color-mix(in srgb, var(--openbitfun-color-border-strong) 42%, transparent) 1px,
-    transparent 1px
-  );
-  background-size: 20px 20px;
 }
 
 .sa2-mc-empty__head {
@@ -2727,13 +2728,14 @@
   flex: 1 1 auto;
   min-height: 220px;
   position: relative;
-  overflow: hidden;
+  // Only the viewport clips. It must not also be a focus-scrollable camera.
+  overflow: clip;
   cursor: grab;
   background-image: radial-gradient(
     color-mix(in srgb, var(--openbitfun-color-border-strong) 42%, transparent) 1px,
     transparent 1px
   );
-  background-size: 20px 20px;
+  background-size: 22px 22px;
 
   &.is-panning {
     cursor: grabbing;
@@ -2747,13 +2749,18 @@
 }
 
 .sa2-mc-stage {
-  position: relative;
-  transform-origin: top left;
-  will-change: transform;
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  overflow: visible;
+  transform-origin: 0 0;
 }
 
 .sa2-mc-group-box {
   position: absolute;
+  box-sizing: border-box;
   border-radius: 14px;
   border: 1px dashed color-mix(in srgb, var(--openbitfun-color-accent-default) 38%, transparent);
   background: color-mix(in srgb, var(--openbitfun-color-accent-default) 3%, transparent);
@@ -2771,7 +2778,12 @@
 
 .sa2-mc-edges {
   position: absolute;
-  inset: 0;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  max-width: none;
+  max-height: none;
   pointer-events: none;
   overflow: visible;
 }
@@ -2821,13 +2833,12 @@
     stroke: var(--openbitfun-color-status-success-content);
     stroke-width: 3.5;
     stroke-dasharray: none;
-    filter: drop-shadow(0 0 6px color-mix(in srgb, var(--openbitfun-color-status-success-content) 55%, transparent));
   }
 }
 
 .sa2-mc-splice-badge {
   position: absolute;
-  transform: translate(-50%, -50%);
+  transform: translate(-50%, calc(-100% - 12px));
   padding: 3px 9px;
   border-radius: 999px;
   border: 1px solid var(--openbitfun-color-status-success-content);
@@ -2879,6 +2890,7 @@
 
 .sa2-mc-node {
   position: absolute;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -2902,7 +2914,6 @@
   &.is-dragging {
     cursor: grabbing;
     z-index: 20;
-    will-change: transform;
     transition: none;
     border-color: var(--openbitfun-color-accent-default);
     box-shadow:

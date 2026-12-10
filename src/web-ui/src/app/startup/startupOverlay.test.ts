@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { STARTUP_OVERLAY_HIDDEN_EVENT } from './startupSignals';
 import {
   getStartupOverlayElapsedMs,
+  handoffStartupOverlay,
   hideStartupOverlay,
   isStartupOverlayPresent,
 } from './startupOverlay';
@@ -41,6 +42,26 @@ describe('startupOverlay', () => {
 
     expect(isStartupOverlayPresent()).toBe(false);
     expect(document.getElementById('root')?.hasAttribute('data-startup-stage')).toBe(false);
+  });
+
+  it.each([5, 1_500])('hands control to the ready shell at %ims without advancing the clock', async elapsed => {
+    vi.useFakeTimers();
+    vi.spyOn(performance, 'now').mockReturnValue(100 + elapsed);
+    window.__OPENBITFUN_STARTUP_OVERLAY_STARTED_AT__ = 100;
+    document.body.innerHTML = '<div id="root" data-startup-stage="loading"></div><div id="openbitfun-startup-overlay"></div>';
+    const overlay = document.getElementById('openbitfun-startup-overlay')!;
+    expect(handoffStartupOverlay(true, true)).toBeNull();
+    expect(handoffStartupOverlay(false, false)).toBeNull();
+    expect(overlay.hasAttribute('inert')).toBe(false);
+
+    const handoff = handoffStartupOverlay(false, true);
+    expect(handoff).not.toBeNull();
+    expect(overlay.hasAttribute('inert')).toBe(true);
+    expect(document.getElementById('root')?.dataset.startupStage).toBe('exiting');
+    overlay.dispatchEvent(new Event('animationend'));
+    await handoff;
+    expect(isStartupOverlayPresent()).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('releases startup-control focus before hiding the exiting overlay', async () => {

@@ -2,6 +2,13 @@ import * as tauriFs from '@tauri-apps/plugin-fs';
 import { getDesktopHostBridge, isTauriDesktopHost } from './runtime';
 import type { DesktopFsDirEntry, DesktopHostUnlisten } from './types';
 
+// An optional preload capability; older Electron shells use the recovery scan.
+declare module './types' {
+  interface DesktopHostFs {
+    watchThemes?(listener: (kind: 'changed' | 'invalidated') => void): Promise<DesktopHostUnlisten>;
+  }
+}
+
 const APP_DATA_OPTIONS = { baseDir: tauriFs.BaseDirectory.AppData };
 
 export interface DesktopAppDataStat {
@@ -133,18 +140,23 @@ export async function readDesktopAppDataFile(
 
 /**
  * Subscribe to native AppData directory changes when supported by the host.
- * Returns `null` when the host does not expose native fs watching (e.g. Electron
- * preload), allowing callers to fall back to metadata polling.
+ * Electron deliberately exposes only the fixed themes root, never a path watcher.
  */
 export async function watchDesktopAppDataDir(
   relativeDir: string,
   onChange: () => void,
-  options?: { delayMs?: number },
+  options?: { delayMs?: number; onInvalidated?: () => void },
 ): Promise<DesktopHostUnlisten | null> {
   const bridge = getDesktopHostBridge();
   if (bridge) {
-    return null;
+    if (relativeDir !== 'themes' || !bridge.fs?.watchThemes) return null;
+    return bridge.fs.watchThemes(kind => {
+      if (kind === 'changed') onChange();
+      else options?.onInvalidated?.();
+    });
   }
+  // Attach before the first scan so a change during startup cannot be lost.
+  await ensureDesktopAppDataDir(relativeDir);
   return tauriFs.watch(
     relativeDir,
     event => {

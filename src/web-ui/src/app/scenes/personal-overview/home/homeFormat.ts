@@ -27,7 +27,8 @@ export function splitToken(n: number): SplitTokenText {
 
 export function formatUsd(v: number): string {
   const n = Number.isFinite(v) ? Math.max(0, v) : 0;
-  if (n <= 0.005) return '$0';
+  if (!n) return '$0';
+  if (n < 0.01) return '< $0.01';
   if (n >= 100) return `$${Math.round(n).toLocaleString('en-US')}`;
   if (n >= 10) return `$${n.toFixed(1)}`;
   return `$${n.toFixed(2)}`;
@@ -46,7 +47,7 @@ export function formatFullDate(iso: string): string {
 
 export function formatHourRange(peakHour: number): { start: string; end: string } {
   const h = ((Math.floor(peakHour) % 24) + 24) % 24;
-  const start = `${String((h + 23) % 24).padStart(2, '0')}:00`;
+  const start = `${String(h).padStart(2, '0')}:00`;
   const end = `${String((h + 1) % 24).padStart(2, '0')}:00`;
   return { start, end };
 }

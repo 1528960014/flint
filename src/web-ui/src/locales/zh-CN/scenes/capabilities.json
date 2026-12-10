@@ -382,7 +382,8 @@
               "launch-at-login": "控制登录桌面系统后是否自动启动 Flint",
               "prevent-sleep": "开启或关闭运行期间阻止电脑空闲自动睡眠",
               "close-behavior": "选择点击主窗口关闭按钮时最小化到托盘、直接退出或每次询问",
-              "notifications": "分别开启或关闭任务完成通知与权限请求通知"
+              "notifications": "分别开启或关闭任务完成通知与权限请求通知",
+              "remote-devices": "管理远程设备和 SSH 连接"
             }
           },
           "appearance": {
@@ -443,6 +444,7 @@
               "credentials-endpoint": "配置 API Key、Base URL、请求格式（含实时派生 URL 预览）与备用通道",
               "subscription-auth": "登录 Codex、ZCode、OpenCode、Grok、Hermes 等订阅账号与多号订阅池",
               "default-models": "选择主模型、快速模型、经济模型以及图像理解、图像生成和语音识别默认模型",
+              "media-voice": "配置媒体生成与语音模型",
               "reasoning": "按模型能力选择推理预设或自定义思考预算",
               "smart-routing": "配置智能模式路由：联动主模型、经济模型与路由分类模型",
               "model-pools": "管理多成员模型池、路由策略、健康状态与会话模型选择",
@@ -604,6 +606,7 @@
               "session-model-options": "在 ACP 会话中选择外部智能体暴露的模型与客户端配置项",
               "session-commands": "浏览并执行外部 ACP 智能体在会话中公开的斜杠或专属命令",
               "antigravity-accounts": "登录或切换 Antigravity 账户，或配置 API 密钥",
+              "accounts-pool": "管理 ACP 订阅账号与账号池",
               "dialog-permissions": "发起或取消 ACP 会话轮次，并在本地或远程回答外部智能体的权限请求"
             }
           },

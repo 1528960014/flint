@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Input, NumberInput, Select, Switch } from '@openbitfun/ui';
 import {
   voiceInputAPI,
@@ -7,12 +7,16 @@ import {
   type VoiceVocabularyEntry,
 } from '@/infrastructure/api/service-api/VoiceInputAPI';
 import {
+  ConfigLoadingState,
   ConfigPageRow,
   ConfigPageSection,
+  ConfigRetryState,
 } from '@/infrastructure/config/components/common';
 import { aiExperienceConfigService } from '@/infrastructure/config/services/AIExperienceConfigService';
 import type { VoiceInputSettings } from '@/infrastructure/config/types';
 import { useWorkspaceContext } from '@/infrastructure/contexts/WorkspaceContext';
+import { useI18n } from '@/infrastructure/i18n/hooks/useI18n';
+import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
 import { useNotification } from '@/shared/notification-system';
 import { createLogger } from '@/shared/utils/logger';
 import {
@@ -113,9 +117,14 @@ function normalizeShortcutEvent(event: KeyboardEvent): string | null {
 
 export const VoiceInputSettingsSection: React.FC = () => {
   const notification = useNotification();
+  const { t: tCommon } = useI18n('common');
+  const { t: tErrors } = useI18n('errors');
   const { currentWorkspace, openedWorkspacesList } = useWorkspaceContext();
 
   const [config, setConfig] = useState<Required<VoiceInputSettings>>(DEFAULT_VOICE_INPUT);
+  const [readState, setReadState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const readId = useRef(0);
+  const saveInFlight = useRef(false);
   const [saving, setSaving] = useState(false);
   const [catalog, setCatalog] = useState<VoiceCatalogResponse | null>(null);
   const [devices, setDevices] = useState<Array<{ deviceId: string; label: string }>>([]);
@@ -145,17 +154,25 @@ export const VoiceInputSettingsSection: React.FC = () => {
     }
   }, []);
 
+  const readConfig = useCallback(async (forceRefresh: boolean) => {
+    const id = ++readId.current;
+    const scope = getActiveSurfaceScope();
+    try {
+      const exp = await aiExperienceConfigService.getSettingsAsync({ forceRefresh, requireLoaded: true });
+      if (id !== readId.current || !scope.isCurrent()) return;
+      setConfig({ ...DEFAULT_VOICE_INPUT, ...exp.voice_input });
+      setReadState('ready');
+    } catch (error) {
+      if (id !== readId.current || !scope.isCurrent()) return;
+      log.warn('Failed to load voice input config', error);
+      setReadState('error');
+    }
+  }, []);
+
   useEffect(() => {
     let active = true;
     void (async () => {
-      try {
-        const exp = await aiExperienceConfigService.getSettingsAsync();
-        if (active && exp?.voice_input) {
-          setConfig({ ...DEFAULT_VOICE_INPUT, ...exp.voice_input });
-        }
-      } catch (error) {
-        log.warn('Failed to load voice input config', error);
-      }
+      await readConfig(false);
       if (active) {
         await Promise.all([refreshCatalog(), refreshVocabulary()]);
       }
@@ -176,8 +193,9 @@ export const VoiceInputSettingsSection: React.FC = () => {
     })();
     return () => {
       active = false;
+      readId.current += 1;
     };
-  }, [refreshCatalog, refreshVocabulary]);
+  }, [readConfig, refreshCatalog, refreshVocabulary]);
 
   const hasActiveDownload = useMemo(() => {
     return Boolean(
@@ -196,6 +214,10 @@ export const VoiceInputSettingsSection: React.FC = () => {
   }, [hasActiveDownload, refreshCatalog]);
 
   const updateConfig = useCallback(async (patch: Partial<VoiceInputSettings>, silent = false) => {
+    if (saveInFlight.current || readState !== 'ready') return;
+    const id = readId.current;
+    const scope = getActiveSurfaceScope();
+    saveInFlight.current = true;
     const next: Required<VoiceInputSettings> = {
       ...config,
       ...patch,
@@ -209,16 +231,20 @@ export const VoiceInputSettingsSection: React.FC = () => {
     setSaving(true);
     try {
       await aiExperienceConfigService.saveSettings({ voice_input: patch });
-      if (!silent) {
+      if (!silent && id === readId.current && scope.isCurrent()) {
         notification.success('已保存语音输入设置');
       }
     } catch (error) {
+      if (id !== readId.current || !scope.isCurrent()) return;
       log.error('Failed to save voice_input config', error);
       notification.error('保存语音输入设置失败');
+      // A preset writes several fields; a failed save can still have persisted some of them.
+      await readConfig(true);
     } finally {
+      saveInFlight.current = false;
       setSaving(false);
     }
-  }, [config, notification]);
+  }, [config, notification, readConfig, readState]);
 
   useEffect(() => {
     if (!capturingShortcut) return;
@@ -382,9 +408,27 @@ export const VoiceInputSettingsSection: React.FC = () => {
     void updateConfig({ provider: 'local' });
   }, [config.cloud_base_url, config.cloud_model_id, updateConfig]);
 
+  const title = '语音输入（STT）';
+  if (readState !== 'ready') {
+    return (
+      <ConfigPageSection title={title}>
+        {readState === 'loading' ? <ConfigLoadingState label={tCommon('status.loading')} /> : (
+          <ConfigRetryState
+            message={tErrors('config.loadError')}
+            retryLabel={tCommon('actions.retry')}
+            onRetry={() => {
+              setReadState('loading');
+              void readConfig(true);
+            }}
+          />
+        )}
+      </ConfigPageSection>
+    );
+  }
+
   return (
     <ConfigPageSection
-      title="语音输入（STT）"
+      title={title}
       description="支持本地离线 sherpa-onnx、Google Gemini 多模态直传（一步识别+纠错）与 OpenAI 兼容云端识别"
     >
       <ConfigPageRow label="启用语音输入" description="在输入框右下角显示麦克风按钮并启用快捷键听写" align="center">
@@ -474,6 +518,7 @@ export const VoiceInputSettingsSection: React.FC = () => {
                                   type="button"
                                   size="sm"
                                   variant="primary"
+                                  disabled={saving}
                                   onClick={() => void updateConfig({ model_id: model.id })}
                                 >
                                   设为默认
@@ -549,6 +594,7 @@ export const VoiceInputSettingsSection: React.FC = () => {
                     type="button"
                     size="sm"
                     variant="outline"
+                    disabled={saving}
                     onClick={() =>
                       void updateConfig({
                         cloud_base_url: preset.baseUrl,
@@ -568,6 +614,7 @@ export const VoiceInputSettingsSection: React.FC = () => {
                 <Input
                   size="sm"
                   type="password"
+                  disabled={saving}
                   value={config.cloud_api_key}
                   placeholder="AQ.... 或 AIzaSy..."
                   onChange={e => setConfig(prev => ({ ...prev, cloud_api_key: e.target.value }))}
@@ -581,6 +628,7 @@ export const VoiceInputSettingsSection: React.FC = () => {
               >
                 <Input
                   size="sm"
+                  disabled={saving}
                   value={config.cloud_base_url}
                   placeholder="https://generativelanguage.googleapis.com"
                   onChange={e => setConfig(prev => ({ ...prev, cloud_base_url: e.target.value }))}
@@ -595,6 +643,7 @@ export const VoiceInputSettingsSection: React.FC = () => {
                 <div className="flint-voice-inline-group">
                   <Input
                     size="sm"
+                    disabled={saving}
                     value={config.cloud_model_id}
                     placeholder="gemini-flash-lite-latest"
                     onChange={e => setConfig(prev => ({ ...prev, cloud_model_id: e.target.value }))}
@@ -604,7 +653,7 @@ export const VoiceInputSettingsSection: React.FC = () => {
                     type="button"
                     size="sm"
                     variant="outline"
-                    disabled={testingCloud}
+                    disabled={saving || testingCloud}
                     onClick={() => void handleTestCloud()}
                   >
                     {testingCloud ? '测试中…' : '测试连通'}
@@ -621,6 +670,7 @@ export const VoiceInputSettingsSection: React.FC = () => {
                     type="button"
                     size="sm"
                     variant="outline"
+                    disabled={saving}
                     onClick={() =>
                       void updateConfig({
                         cloud_base_url: preset.baseUrl,
@@ -635,6 +685,7 @@ export const VoiceInputSettingsSection: React.FC = () => {
               <ConfigPageRow label="API Base URL" description="兼容 OpenAI /v1/audio/transcriptions 协议" align="center">
                 <Input
                   size="sm"
+                  disabled={saving}
                   value={config.cloud_base_url}
                   placeholder="https://api.siliconflow.cn/v1"
                   onChange={e => setConfig(prev => ({ ...prev, cloud_base_url: e.target.value }))}
@@ -645,6 +696,7 @@ export const VoiceInputSettingsSection: React.FC = () => {
                 <Input
                   size="sm"
                   type="password"
+                  disabled={saving}
                   value={config.cloud_api_key}
                   placeholder="sk-..."
                   onChange={e => setConfig(prev => ({ ...prev, cloud_api_key: e.target.value }))}
@@ -655,6 +707,7 @@ export const VoiceInputSettingsSection: React.FC = () => {
                 <div className="flint-voice-inline-group">
                   <Input
                     size="sm"
+                    disabled={saving}
                     value={config.cloud_model_id}
                     placeholder="FunAudioLLM/SenseVoiceSmall"
                     onChange={e => setConfig(prev => ({ ...prev, cloud_model_id: e.target.value }))}
@@ -664,7 +717,7 @@ export const VoiceInputSettingsSection: React.FC = () => {
                     type="button"
                     size="sm"
                     variant="outline"
-                    disabled={testingCloud}
+                    disabled={saving || testingCloud}
                     onClick={() => void handleTestCloud()}
                   >
                     {testingCloud ? '测试中…' : '测试连通'}
@@ -718,6 +771,7 @@ export const VoiceInputSettingsSection: React.FC = () => {
                 type="button"
                 size="sm"
                 variant={capturingShortcut ? 'primary' : 'outline'}
+                disabled={saving}
                 onClick={() => setCapturingShortcut(v => !v)}
               >
                 {capturingShortcut
@@ -729,6 +783,7 @@ export const VoiceInputSettingsSection: React.FC = () => {
                   type="button"
                   size="sm"
                   variant="quiet"
+                  disabled={saving}
                   onClick={() => void updateConfig({ shortcut_code: '' })}
                 >
                   禁用

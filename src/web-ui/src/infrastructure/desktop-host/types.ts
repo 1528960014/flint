@@ -75,10 +75,17 @@ export type DesktopWindowResizeDirection =
   | 'SouthEast'
   | 'SouthWest';
 
+interface FileDropCoordinates {
+  /** Physical pixels, also understood by older renderers. */
+  position: { x: number; y: number };
+  /** Original DOM client coordinates when supplied by Electron. */
+  clientPosition?: { x: number; y: number };
+}
+
 export type DesktopFileDropPayload =
-  | { type: 'enter'; paths: string[]; position: { x: number; y: number } }
-  | { type: 'over'; position: { x: number; y: number } }
-  | { type: 'drop'; paths: string[]; position: { x: number; y: number } }
+  | ({ type: 'enter'; paths: string[] } & FileDropCoordinates)
+  | ({ type: 'over' } & FileDropCoordinates)
+  | ({ type: 'drop'; paths: string[] } & FileDropCoordinates)
   | { type: 'leave' };
 
 export type DesktopCoordinateUnit = 'physical' | 'logical';
@@ -226,6 +233,7 @@ export interface DesktopHostWindow {
   onFocusChanged?(listener: (focused: boolean) => void): DesktopHostUnlisten | Promise<DesktopHostUnlisten>;
   onDragDropEvent?(
     listener: (payload: DesktopFileDropPayload) => void,
+    options?: { includeClientPosition?: boolean },
   ): DesktopHostUnlisten | Promise<DesktopHostUnlisten>;
 }
 

@@ -10,7 +10,7 @@ vi.mock('@/infrastructure/i18n', () => ({
   useI18n: () => ({ t: createTestI18nT('common') }),
 }));
 vi.mock('@/infrastructure/api', () => ({ systemAPI: {} }));
-vi.mock('@/infrastructure/runtime', () => ({ isTauriRuntime: () => false }));
+vi.mock('@/infrastructure/runtime', () => ({ isDesktopRuntime: () => false }));
 
 it('uses the generated product name and keeps the upstream license without upstream promotion', () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);

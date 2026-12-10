@@ -326,6 +326,10 @@
       "applyFailed": "Failed to apply update: {{detail}}",
       "stagedDiscarded": "Staged update removed",
       "discardFailed": "Failed to discard staged update: {{detail}}"
+    },
+    "autoCheck": {
+      "label": "Automatically check for updates",
+      "description": "Check for a new release automatically when Flint starts. You can still check manually."
     }
   }
 }

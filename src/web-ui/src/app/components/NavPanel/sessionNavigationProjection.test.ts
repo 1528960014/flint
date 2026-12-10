@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import type { ActiveDelegationBinding } from '@/core/super-agent/useSuperAgentStore';
+import type { Session } from '@/flow_chat/types/flow-chat';
+import type { SessionActivitySummary } from '@/shared/types/session-history';
 import type { SceneTabId } from '../SceneBar/types';
 import { sessionSceneWorkspaceKey } from '@/app/services/sessionSceneTarget';
 import {
@@ -10,6 +13,8 @@ import {
   isWorkspaceBackedSessionGroupActive,
   isWorkspaceBackedSessionGroupSelected,
   projectWorkspaceBackedSessionGroups,
+  projectRunningSessions,
+  delegationTargetsWorkspace,
 } from './sessionNavigationProjection';
 
 const createWorkspace = (
@@ -27,6 +32,40 @@ const createWorkspace = (
   lastAccessed: '2026-08-16T00:00:00.000Z',
   tags: [],
   ...overrides,
+});
+
+describe('running session projection', () => {
+  const start: ActiveDelegationBinding = { delegationId: 'dispatch', targetAssistantId: 'assistant',
+    targetWorkspaceId: 'owner', status: 'starting' };
+  const run: ActiveDelegationBinding = { ...start, sessionId: 'reused-session', turnId: 'new', status: 'running' };
+  const project = (runs: ActiveDelegationBinding[], summary?: SessionActivitySummary) =>
+    projectRunningSessions([], () => false, runs, () => summary);
+
+  it('lights an unbound start only on its target; never guesses the fresh or reused session ID', () => {
+    expect([...project([start]).byWorkspace.keys()]).toEqual(['owner']);
+    expect(project([start]).sessionIds.size).toBe(0);
+    expect([...project([run]).sessionIds]).toEqual(['reused-session']);
+    expect(delegationTargetsWorkspace(start, { id: 'other', assistantId: 'assistant' })).toBe(false);
+    expect(delegationTargetsWorkspace({ ...start, targetWorkspaceId: null },
+      { id: 'legacy-workspace', assistantId: 'assistant' })).toBe(true);
+    expect([...project([]).sessionIds]).toEqual([]);
+  });
+
+  it.each(['completed', 'error', 'cancelled'] as const)('retires only the matching %s turn before the overview catches up', status => {
+    const summary: SessionActivitySummary = { sessionId: 'reused-session', execution: 'idle',
+      pendingApprovals: 0, pendingQuestions: 0, lastTurn: { turnId: 'new', turnIndex: 1, status } };
+    expect(project([run], summary).sessionIds.size).toBe(0);
+    expect(project([run], summary).byWorkspace.size).toBe(0);
+    expect(project([{ ...run, turnId: 'next' }], summary).sessionIds.has('reused-session')).toBe(true);
+  });
+
+  it('keeps the owner running if a different ordinary turn is still live after delegation settles', () => {
+    const session = { sessionId: 'manual', workspaceId: 'owner' } as Session;
+    const projection = projectRunningSessions([session], id => id === 'manual', [], () => undefined);
+    expect([...projection.byWorkspace.keys()]).toEqual(['owner']);
+    expect([...projection.sessionIds]).toEqual(['manual']);
+    expect(projectRunningSessions([session], () => false, [], () => undefined).byWorkspace.size).toBe(0);
+  });
 });
 
 describe('isWorkspaceBackedSessionGroupSelected', () => {

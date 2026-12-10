@@ -86,7 +86,7 @@
       },
       "backup": {
         "label": "Import & Backup",
-        "description": "Export, import, or reset Flint settings and migrate data from other AI apps"
+        "description": "Export, import, validate, or reset Flint settings."
       },
       "archivedSessions": {
         "label": "Archived Sessions",
@@ -896,9 +896,12 @@
     "resetDesc": "Restore all global settings to factory defaults",
     "resetBtn": "Reset All Settings",
     "resetConfirmTitle": "Reset all Flint settings?",
-    "resetConfirmMessage": "All global settings will be restored to factory defaults (a rollback backup is automatically saved under backups/). Continue?",
+    "resetConfirmMessage": "Flint will save and verify a rollback copy of the current configuration in backups/ before resetting all settings. If the backup fails, nothing will be reset. Continue?",
     "resetSuccess": "All global settings reset to defaults",
-    "resetFailed": "Failed to reset settings"
+    "resetFailed": "Failed to reset settings",
+    "resetVerified": "Settings reset. Rollback backup: {{path}}",
+    "safeResetFailed": "Could not confirm a reset with a verified backup. No unprotected reset was attempted. Host response: {{detail}}",
+    "backupReceiptMissing": "The host did not report a verified backup path."
   },
   "diagnosticsExtra": {
     "advancedTracingTitle": "Advanced Tracing (Model Exchange & FlowChat Diagnostics)",

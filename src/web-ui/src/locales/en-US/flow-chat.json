@@ -3735,7 +3735,8 @@
       "members": "{{strategy}} · Models: {{total}}",
       "orderedDescription": "Uses the first available member when assigning a model; keeps the current healthy binding.",
       "balancedDescription": "Distributes new session bindings across members; keeps the current healthy binding."
-    }
+    },
+    "back": "Back"
   },
   "reasoningEffort": {
     "title": "Reasoning Effort",

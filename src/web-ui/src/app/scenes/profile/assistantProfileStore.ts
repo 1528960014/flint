@@ -11,6 +11,7 @@ export type AssistantPermissionMode =
 export interface AssistantLocalProfileSettings {
   reasoningEffort: AssistantReasoningEffort;
   permissionMode: AssistantPermissionMode;
+  /** Local status marker only. Keep the v1 storage key; this is not a runtime permission. */
   enabled: boolean;
 }
 

@@ -1,9 +1,9 @@
-import { useEffect, useRef, type RefObject } from 'react';
+import { useLayoutEffect, useRef, type RefObject } from 'react';
+import { physicalDropClientPoint, registerDesktopFileDropTarget } from '@/infrastructure/files/desktopFileDropTarget';
 import { createLogger } from '@/shared/utils/logger';
 import type { WorkspaceInfo } from '@/shared/types';
 import {
-  isDragPositionOverElement,
-  resolveDropTargetDirectoryFromDragPosition,
+  resolveWorkspaceDropDirectory,
   uploadLocalPathsToWorkspaceDirectory,
   type TransferProgressState,
   type WorkspaceTransferResult,
@@ -35,13 +35,10 @@ export function useWorkspaceFileDrop({
   onComplete,
   onError,
 }: UseWorkspaceFileDropOptions): void {
-  const lastEnterPathsRef = useRef<string[]>([]);
-  const lastDropTargetRef = useRef<string | null>(null);
-  const isDragOverPanelRef = useRef(false);
   const dropProcessingRef = useRef(false);
   const lastDropSignatureRef = useRef<{ signature: string; at: number } | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (
       typeof window === 'undefined'
       || (!('__TAURI__' in window) && !('__FLINT_DESKTOP_HOST__' in window))
@@ -53,6 +50,10 @@ export function useWorkspaceFileDrop({
 
     let unlisten: (() => void) | undefined;
     let cancelled = false;
+    let entered: { panel: HTMLElement; paths: string[] } | null = null;
+    let dragSession = 0;
+    let latestEvent = 0;
+    const dropTarget = registerDesktopFileDropTarget(() => panelRef.current);
 
     const setup = async () => {
       try {
@@ -62,95 +63,50 @@ export function useWorkspaceFileDrop({
           return;
         }
 
-        let getScaleFactor: () => Promise<number> = async () =>
-          typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-
-        const subscription = await subscribeDesktopFileDrop(async (payload) => {
+        const subscription = await subscribeDesktopFileDrop(async (payload, getScaleFactor) => {
           if (cancelled) {
             return;
           }
 
-          if (payload.type === 'leave') {
-            isDragOverPanelRef.current = false;
-            onDragOver?.(false);
+          const panel = panelRef.current;
+          if (payload.type === 'enter' || payload.type === 'leave' || !panel) {
+            dragSession++;
+            entered = panel && payload.type === 'enter' ? { panel, paths: [...payload.paths] } : null;
+            if (payload.type === 'leave' || !panel) onDragOver?.(false);
             return;
           }
 
-          if (payload.type === 'enter') {
-            lastEnterPathsRef.current = [...payload.paths];
-            return;
-          }
+          const session = dragSession;
+          const event = ++latestEvent;
+          // Consume enter paths on release, even if this panel rejects the drop.
+          const fallback = entered?.panel === panel ? entered.paths : [];
+          const paths = payload.type === 'drop' && payload.paths.length ? payload.paths : fallback;
+          if (payload.type === 'drop') entered = null;
 
-          if (payload.type === 'over') {
-            const factor = await getScaleFactor();
-            const panelEl = panelRef.current;
-            const overPanel = isDragPositionOverElement(payload.position, factor, panelEl);
-            isDragOverPanelRef.current = overPanel;
+          const point = payload.clientPosition
+            ?? physicalDropClientPoint(payload.position, await getScaleFactor());
+          if (cancelled || dragSession !== session) return;
+          // A newer hover supersedes a pending hover, but not a release.
+          if (payload.type === 'over' && event !== latestEvent) return;
+          const targetDir = resolveWorkspaceDropDirectory(
+            dropTarget.hitAt(panel, point), workspacePath, panel,
+          );
+          if (event === latestEvent) onDragOver?.(payload.type === 'over' && targetDir !== null);
+          if (payload.type === 'over') return;
 
-            if (overPanel) {
-              lastDropTargetRef.current = resolveDropTargetDirectoryFromDragPosition(
-                payload.position,
-                factor,
-                workspacePath,
-                panelEl
-              );
-            }
-            onDragOver?.(overPanel);
-            return;
-          }
-
-          if (payload.type !== 'drop') {
-            return;
-          }
-
-          const factor = await getScaleFactor();
-          const panelEl = panelRef.current;
-          const overPanel = isDragPositionOverElement(payload.position, factor, panelEl)
-            || isDragOverPanelRef.current;
-
-          if (!overPanel) {
-            lastEnterPathsRef.current = [];
-            lastDropTargetRef.current = null;
-            isDragOverPanelRef.current = false;
-            return;
-          }
-
-          const paths = payload.paths.length > 0
-            ? payload.paths
-            : [...lastEnterPathsRef.current];
-
+          if (targetDir === null || dropProcessingRef.current) return;
           if (paths.length === 0) {
             log.warn('Ignoring file drop with empty paths');
             return;
           }
 
-          const signature = `${paths.join('\0')}->${lastDropTargetRef.current ?? workspacePath}`;
+          const signature = JSON.stringify([targetDir, paths]);
           const now = Date.now();
           const lastDrop = lastDropSignatureRef.current;
-          if (
-            lastDrop
-            && lastDrop.signature === signature
-            && now - lastDrop.at < DROP_DEDUPE_MS
-          ) {
+          if (lastDrop && lastDrop.signature === signature && now - lastDrop.at < DROP_DEDUPE_MS) {
             return;
           }
           lastDropSignatureRef.current = { signature, at: now };
-
-          if (dropProcessingRef.current) {
-            return;
-          }
-
-          const targetDir = lastDropTargetRef.current
-            ?? resolveDropTargetDirectoryFromDragPosition(
-              payload.position,
-              factor,
-              workspacePath,
-              panelEl
-            );
-
-          lastEnterPathsRef.current = [];
-          lastDropTargetRef.current = null;
-          isDragOverPanelRef.current = false;
 
           dropProcessingRef.current = true;
           // One id per drop session: it keys the progress card and reaches the
@@ -174,12 +130,12 @@ export function useWorkspaceFileDrop({
             dropProcessingRef.current = false;
           }
         });
-        getScaleFactor = subscription.getScaleFactor;
         unlisten = subscription.unlisten;
         if (cancelled) {
           unlisten();
         }
       } catch (error) {
+        dropTarget.unregister();
         log.warn('File drag-drop listener not available', error);
       }
     };
@@ -189,9 +145,8 @@ export function useWorkspaceFileDrop({
     return () => {
       cancelled = true;
       unlisten?.();
-      lastEnterPathsRef.current = [];
-      lastDropTargetRef.current = null;
-      isDragOverPanelRef.current = false;
+      dropTarget.unregister();
+      onDragOver?.(false);
     };
   }, [
     workspacePath,

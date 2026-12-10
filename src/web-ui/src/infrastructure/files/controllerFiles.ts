@@ -127,13 +127,16 @@ export async function uploadBytesToHost(options: UploadBytesToHostOptions): Prom
     return status;
   };
 
-  let status = await call({
-    action: 'begin',
-    totalBytes: bytes.byteLength,
-    sha256: await sha256Hex(bytes),
-    expectedHash: options.expectedHash ?? '',
-  });
+  // Reconcile a lost acknowledgement with the original transfer's host cursor.
+  const receiptAfter = async (error: unknown): Promise<UploadStatus> => {
+    try { return await call({ action: 'status' }); } catch { throw error; }
+  };
   try {
+    const sha256 = await sha256Hex(bytes);
+    let status = await call({
+      action: 'begin', totalBytes: bytes.byteLength, sha256,
+      expectedHash: options.expectedHash ?? '',
+    }).catch(receiptAfter);
     options.onProgress?.(status.nextOffset, bytes.byteLength);
     while (!status.completed && status.nextOffset < bytes.byteLength) {
       const offset = status.nextOffset;
@@ -141,27 +144,28 @@ export async function uploadBytesToHost(options: UploadBytesToHostOptions): Prom
       try {
         status = await call({ action: 'append', offset, contentBase64: encodeBase64(chunk) });
       } catch (error) {
-        const resolved = await call({ action: 'status' });
+        const resolved = await receiptAfter(error);
         if (resolved.nextOffset === offset) throw error;
         status = resolved;
       }
-      if (status.nextOffset <= offset) {
-        throw new Error('Upload made no progress');
-      }
+      if (status.nextOffset <= offset) throw new Error('Upload made no progress');
       options.onProgress?.(status.nextOffset, bytes.byteLength);
     }
     if (!status.completed) {
-      status = await call({ action: 'finish' });
+      status = await call({ action: 'finish' }).catch(async error => {
+        const receipt = await receiptAfter(error);
+        if (!receipt.completed) throw error;
+        return receipt;
+      });
+    }
+    if (!status.completed || status.nextOffset !== bytes.byteLength) {
+      throw new Error('Upload is incomplete');
     }
   } catch (error) {
-    // Release the staged bytes; the cancel outcome does not change the error.
-    void api.invoke('workspace_file_upload', {
-      request: { ...identity, action: 'cancel' },
-    }).catch(() => undefined);
+    // Never send the old transfer ID/path to a newly selected peer. If the
+    // origin is still current, wait for it to retire the staging file.
+    try { await call({ action: 'cancel' }); } catch { /* Preserve the original failure. */ }
     throw error;
-  }
-  if (!status.completed || status.nextOffset !== bytes.byteLength) {
-    throw new Error('Upload is incomplete');
   }
 }
 

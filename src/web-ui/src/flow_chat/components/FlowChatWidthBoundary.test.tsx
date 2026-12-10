@@ -89,10 +89,12 @@ describe('FlowChat content-width boundary', () => {
     render();
     expect(renderedWidth()).toBe('1116px');
     paneWidth = 550; act(() => resized());
+    frame();
     expect(renderedWidth()).toBe('550px');
     expect(host.querySelector<HTMLElement>('.flow-chat-width-boundary')!.hidden).toBe(true);
     expect(flowChatWidthStore.getState().preferredWidth).toBe(1400);
     paneWidth = 1700; act(() => resized());
+    frame();
     expect(renderedWidth()).toBe('1400px');
     pointer('pointerdown', 0); pointer('pointerup', 0);
     expect(flowChatWidthStore.getState().preferredWidth).toBe(1400);
@@ -105,7 +107,7 @@ describe('FlowChat content-width boundary', () => {
     if (reason === 'Escape') key('Escape');
     else if (reason === 'blur') act(() => window.dispatchEvent(new Event('blur')));
     else if (reason === 'inactive') render(false);
-    else if (reason === 'resize') { paneWidth = 1300; act(() => resized()); }
+    else if (reason === 'resize') { paneWidth = 1300; act(() => resized()); frame(); }
     else if (reason === 'setting') act(() => flowChatWidthStore.getState().setPreferredWidth(800));
     else if (reason === 'unmount') act(() => root.render(null));
     else pointer(reason, 80);

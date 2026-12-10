@@ -1,4 +1,8 @@
 {
+  "htmlPreview": {
+    "allowScripts": "Allow scripts for this preview",
+    "updateRequired": "Update the desktop runtime to open a confined HTML preview."
+  },
   "app": {
     "version": "Version",
     "loading": "Loading...",
@@ -245,7 +249,8 @@
         "compactFailed": "Failed to compact the conversation"
       },
       "diagnosticTarget": "Search device: {{host}}",
-      "retrySource": "Retry this source"
+      "retrySource": "Retry this source",
+      "browserAddress": "Enter an HTTP or HTTPS address to preview."
     },
     "displayModes": {
       "pro": "Expert Mode",

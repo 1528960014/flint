@@ -1,11 +1,20 @@
 import { getControllerStorage } from '@/core/modules/moduleRegistry';
-import { parseFlintPluginDeclaration, type FlintPluginDeclaration } from '@/core/modules/panelSpec';
+import type { FlintPluginDeclaration } from '@/core/modules/panelSpec';
+import { createModuleLoader } from '@/shared/utils/moduleLoader';
 import { moduleRegistry, type FlintPluginModule } from '../modules';
 
 const catalogKey = 'flint:plugin-declarations:v1';
 const maxDeclarations = 16;
 const sources = new Map<string, string>();
 const storage = getControllerStorage();
+
+type Parser = typeof import('@/core/modules/panelSpec').parseFlintPluginDeclaration;
+let parser: Parser | undefined;
+const loadParser = createModuleLoader(async () => {
+  const { parseFlintPluginDeclaration } = await import('@/core/modules/panelSpec');
+  parser = parseFlintPluginDeclaration;
+  return parser;
+});
 
 function register(declaration: FlintPluginDeclaration) {
   const { pluginId, panel, placement } = declaration;
@@ -14,38 +23,50 @@ function register(declaration: FlintPluginDeclaration) {
   moduleRegistry.register(definition);
 }
 
-function restoreCatalog(): boolean {
+export let localPluginCatalogReadable = false;
+
+async function restoreCatalog(): Promise<void> {
   try {
     const raw = storage?.getItem(catalogKey);
-    if (!raw) return true;
-    const entries: unknown = JSON.parse(raw);
-    if (!Array.isArray(entries) || entries.length > maxDeclarations) return false;
-    const parsed = entries.map((source: unknown) => {
-      if (typeof source !== 'string') throw new Error('Invalid declaration catalog');
-      return { source, declaration: parseFlintPluginDeclaration(source) };
-    });
-    const ids = new Set(moduleRegistry.getSnapshot().map(entry => entry.definition.id));
-    for (const { declaration } of parsed) {
-      if (ids.has(declaration.pluginId)) return false;
-      ids.add(declaration.pluginId);
+    const entries: unknown = raw == null ? [] : JSON.parse(raw);
+    if (!Array.isArray(entries) || entries.length > maxDeclarations) return;
+    if (entries.length) {
+      if (!entries.every((entry): entry is string => typeof entry === 'string')) return;
+      const parse = await loadParser();
+      const ids = new Set(moduleRegistry.getSnapshot().map(entry => entry.definition.id));
+      // Validate the entire catalog before publishing even one module.
+      const parsed = entries.map(source => {
+        const declaration = parse(source);
+        if (ids.has(declaration.pluginId)) throw new Error('Duplicate plugin ID');
+        ids.add(declaration.pluginId);
+        return { source, declaration };
+      });
+      for (const { source, declaration } of parsed) {
+        register(declaration);
+        sources.set(declaration.pluginId, source);
+      }
     }
-    for (const { source, declaration } of parsed) {
-      register(declaration);
-      sources.set(declaration.pluginId, source);
-    }
-    return true;
-  } catch { return false; }
+    localPluginCatalogReadable = true;
+  } catch {
+    // Never overwrite an unreadable catalog, including after a failed import.
+  }
 }
 
-export const localPluginCatalogReadable = restoreCatalog();
+const catalogReady = restoreCatalog();
+
+/** The settings form consumes install results synchronously. Prepare its parser
+ * only on the installer route (or above for a non-empty saved catalog). */
+export async function prepareLocalPluginInstaller(): Promise<void> {
+  await Promise.all([catalogReady, loadParser()]);
+}
 
 export function installLocalPlugin(source: string): 'invalid' | 'duplicate' | 'limit' | 'storage' | 'ok' {
+  if (!localPluginCatalogReadable || !parser || !storage) return 'storage';
   let declaration: FlintPluginDeclaration;
-  try { declaration = parseFlintPluginDeclaration(source); }
+  try { declaration = parser(source); }
   catch { return 'invalid'; }
   if (moduleRegistry.getSnapshot().some(entry => entry.definition.id === declaration.pluginId)) return 'duplicate';
   if (sources.size >= maxDeclarations) return 'limit';
-  if (!localPluginCatalogReadable || !storage) return 'storage';
   try { storage.setItem(catalogKey, JSON.stringify([...sources.values(), source])); }
   catch { return 'storage'; }
   sources.set(declaration.pluginId, source);

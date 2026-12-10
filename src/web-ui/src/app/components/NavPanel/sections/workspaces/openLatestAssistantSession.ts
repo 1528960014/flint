@@ -11,6 +11,7 @@ import { sessionNavStatusService } from '@/flow_chat/services/sessionNavStatusSe
 import { resolveSessionTitle } from '@/flow_chat/utils/sessionTitle';
 import { i18nService } from '@/infrastructure/i18n';
 import { sessionBelongsToWorkspaceNavRow } from '@/flow_chat/utils/sessionOrdering';
+import { isBlankLiveSession, isInternalNavigationSession } from '../../sessionCatalogVisibility';
 import { resolveSessionRelationship } from '@/flow_chat/utils/sessionMetadata';
 import { flowChatSessionConfigForWorkspace } from '@/app/utils/projectSessionWorkspace';
 import type { Session } from '@/flow_chat/types/flow-chat';
@@ -20,16 +21,21 @@ import * as assistantSessionPreferences from './assistantSessionPreferences';
 function isAssistantMainSession(session: Session, workspaceId: string): boolean {
   return (
     sessionBelongsToWorkspaceNavRow(session, workspaceId)
-    && !session.isTransient
+    && !isInternalNavigationSession(session)
     && session.persistedStatus !== 'archived'
-    && session.sessionKind !== 'subagent'
     && !resolveSessionRelationship(session).parentSessionId
   );
 }
 
+// A reserved default may intentionally name a blank session. Automatic entry,
+// on the other hand, can resume a local draft but not an untouched create-event shell.
+function isLatestCandidate(session: Session, workspaceId: string): boolean {
+  return isAssistantMainSession(session, workspaceId) && (!!session.draft || !isBlankLiveSession(session));
+}
+
 function findLatestInMemoryAssistantSession(workspaceId: string): Session | undefined {
   return Array.from(flowChatStore.getState().sessions.values())
-    .filter(session => isAssistantMainSession(session, workspaceId))
+    .filter(session => isLatestCandidate(session, workspaceId))
     .sort((a, b) => (
       Math.max(b.lastActiveAt ?? b.createdAt, 0) - Math.max(a.lastActiveAt ?? a.createdAt, 0)
       || b.createdAt - a.createdAt
@@ -70,7 +76,7 @@ export function prewarmAssistantLatestSession(workspace: WorkspaceInfo): void {
       ? flowChatStore.getState().sessions.get(cachedPref.sessionId)
       : findLatestInMemoryAssistantSession(workspace.id);
     if (
-      targetSession
+      targetSession && isAssistantMainSession(targetSession, workspace.id)
       && targetSession.sessionId !== flowChatStore.getState().activeSessionId
     ) {
       flowChatManager.prewarmHistoricalSession?.(targetSession.sessionId);
@@ -158,7 +164,7 @@ export async function openLatestAssistantSession(
       // A page includes children; an orphaned child must not become the entry session.
       if (page.sessions.some(metadata => {
         const session = flowChatStore.getState().sessions.get(metadata.sessionId);
-        return session && isMainSession(session);
+        return session && isLatestCandidate(session, workspace.id);
       })) break;
       cursor = page.hasMore ? page.nextCursor : undefined;
     } while (cursor);
@@ -168,7 +174,7 @@ export async function openLatestAssistantSession(
       persistedActivity.get(session.sessionId) ?? 0,
     );
     const latest = Array.from(flowChatStore.getState().sessions.values())
-      .filter(isMainSession)
+      .filter(session => isLatestCandidate(session, workspace.id))
       .sort((a, b) => activity(b) - activity(a) || b.createdAt - a.createdAt)[0];
     const sessionId = latest?.sessionId ?? await flowChatManager.createChatDraft(
       flowChatSessionConfigForWorkspace(workspace), 'Claw',

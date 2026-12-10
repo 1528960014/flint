@@ -18,8 +18,9 @@ vi.mock('@/infrastructure/i18n', async () => {
   return { useI18n: () => ({ t: createTestI18nT('common') }) };
 });
 
-vi.mock('@/infrastructure/runtime', () => ({
-  isTauriRuntime: () => mocks.native,
+vi.mock(import('@/infrastructure/runtime'), async original => ({
+  ...await original(),
+  isDesktopRuntime: () => mocks.native,
 }));
 
 vi.mock('@/infrastructure/api/service-api/ACPClientAPI', () => ({

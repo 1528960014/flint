@@ -10,7 +10,7 @@ import { activateSurface } from '@/infrastructure/peer-device/deviceSurface';
 const mocks = vi.hoisted(() => {
   Object.defineProperty(window, '__TAURI__', { configurable: true, value: {} });
   return {
-    invoke: vi.fn(), setConfig: vi.fn(), setEnabled: vi.fn(), getConfig: vi.fn(), error: vi.fn(),
+    invoke: vi.fn(), setConfig: vi.fn(), setEnabled: vi.fn(), getConfig: vi.fn(), error: vi.fn(), success: vi.fn(),
     t: (key: string) => key,
     workspace: null as { workspaceKind: string } | null,
     computerUseEnabled: false,
@@ -55,7 +55,7 @@ vi.mock('../../../../../infrastructure/config/services/PermissionConfigService',
 }));
 vi.mock('@/infrastructure/peer-device/peerDeviceContextState', () => ({ usePeerDeviceModeOptional: () => null }));
 vi.mock('@/infrastructure/confirm-dialog', () => ({ confirmDanger: vi.fn() }));
-vi.mock('@/shared/notification-system', () => ({ useNotification: () => ({}), notificationService: { dismiss: vi.fn(), success: vi.fn(), error: mocks.error, info: vi.fn(), warning: vi.fn() } }));
+vi.mock('@/shared/notification-system', () => ({ useNotification: () => ({}), notificationService: { dismiss: vi.fn(), success: mocks.success, error: mocks.error, info: vi.fn(), warning: vi.fn() } }));
 vi.mock('../../../../../infrastructure/config/components/GlobalPermissionRulesDialog', () => ({ GlobalPermissionRulesDialog: () => null }));
 vi.mock('../ai/SessionTitleSection', () => ({ default: () => null }));
 vi.mock('../ai/DefaultHarnessSection', () => ({ default: () => <div>default-harness-config</div> }));
@@ -82,6 +82,7 @@ beforeEach(() => {
   mocks.getConfig.mockReset().mockResolvedValue(null);
   mocks.setConfig.mockReset().mockResolvedValue(undefined);
   mocks.error.mockReset();
+  mocks.success.mockReset();
   mocks.invoke.mockReset().mockImplementation(async (command: string) => {
     if (command === 'computer_use_get_status') return { computerUseEnabled: false, accessibilityGranted: true, screenCaptureGranted: false, platformNote: null };
     return { success: true };
@@ -256,6 +257,41 @@ describe('Browser and desktop control settings', () => {
     expect(mocks.invoke.mock.calls.filter(([name]) => String(name).startsWith('browser_control_'))).toHaveLength(0);
   });
 
+  it('does not report an unapplied mode or a route-only disconnect as success', async () => {
+    mocks.computerUseEnabled = true;
+    let routeSaved = true;
+    const modeError = 'Configuration saved, but Slipwing could not apply the mode preference';
+    const releaseError = 'Route forgotten; connection release not confirmed';
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === 'slipwing_set_default_mode') throw new Error(modeError);
+      if (command === 'slipwing_browser_disconnect') {
+        routeSaved = false;
+        throw new Error(releaseError);
+      }
+      if (command === 'computer_use_get_status') return {
+        computerUseEnabled: true,
+        slipwing: { supported: true, bundled: true, nodeSupported: true, running: true,
+          defaultMode: 'watch', defaultBrowser: 'clean', browserConnection: {
+            status: routeSaved ? 'connected' : 'disconnected', connected: routeSaved, routeSaved,
+          } },
+      };
+      return {};
+    });
+    await render();
+    const mode = Array.from(container.querySelectorAll('select')).find(s => s.value === 'watch')!;
+    await act(async () => {
+      mode.value = 'record';
+      mode.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(mocks.error).toHaveBeenCalledWith(modeError);
+    expect(mode.value).toBe('watch');
+    const toggle = container.querySelector<HTMLInputElement>('input[aria-label="computerUse.slipwing.browserConnectToggle"]')!;
+    await act(async () => toggle.click());
+    expect(toggle.checked).toBe(false);
+    expect(container.textContent).toContain(releaseError);
+    expect(mocks.success).not.toHaveBeenCalled();
+  });
+
   it('retains an explicit unsupported state when a CLI peer rejects control commands', async () => {
     mocks.invoke.mockRejectedValue(new Error('Command is not supported on CLI peer host'));
     await render();
@@ -263,7 +299,7 @@ describe('Browser and desktop control settings', () => {
     expect(container.textContent).not.toContain('browserControl.');
   });
 
-  it('displays browser connection status and toggles Chrome connection and default browser', async () => {
+  it.each([true, false, undefined])('toggles the Chrome route and only confirms an explicit release (%s)', async released => {
     mocks.computerUseEnabled = true;
     const baseSlipwing = {
       supported: true,
@@ -314,7 +350,10 @@ describe('Browser and desktop control settings', () => {
         return connectedSlipwing;
       }
       if (command === 'slipwing_browser_disconnect') {
-        return baseSlipwing;
+        return { ...baseSlipwing, browserConnection: {
+          ...baseSlipwing.browserConnection, routeForgotten: released === undefined ? undefined : true,
+          connectionReleased: released,
+        } };
       }
       if (command === 'slipwing_set_default_browser') {
         return { ...connectedSlipwing, defaultBrowser: 'chrome' };
@@ -334,13 +373,15 @@ describe('Browser and desktop control settings', () => {
     expect(mocks.invoke).toHaveBeenCalledWith(
       'slipwing_browser_connect',
       { request: { setAsDefault: false } },
-      { timeout: 130_000, retries: 0 },
+      { timeout: 135_000, retries: 0 },
     );
     expect(container.textContent).toContain('computerUse.slipwing.browserStatusConnectedTabs');
 
     // Toggle OFF -> disconnects
     await act(async () => { toggle.click(); });
     expect(mocks.invoke).toHaveBeenCalledWith('slipwing_browser_disconnect');
+    const confirmations = mocks.success.mock.calls.filter(([message]) => message === 'computerUse.slipwing.browserDisconnectSuccess');
+    expect(confirmations).toHaveLength(released === true ? 1 : 0);
     expect(container.textContent).toContain('computerUse.slipwing.browserStatusDisconnected');
   });
 });

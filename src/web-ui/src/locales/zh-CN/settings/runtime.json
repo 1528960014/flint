@@ -435,5 +435,8 @@
     "hostShell": "宿主外壳",
     "designRules": "设计规则",
     "acceptance": "验收检查"
+  },
+  "executionAdvanced": {
+    "summary": "高级引擎、工具协议与审核容量"
   }
 }

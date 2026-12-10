@@ -141,6 +141,102 @@ describe('AppearanceService', () => {
     expect(Object.prototype.hasOwnProperty.call(globalThis, '__OPENBITFUN_BOOTSTRAP_APPEARANCE_SELECTION__')).toBe(false);
   });
 
+  function storedPackage(id: string): StoredAppearancePackage {
+    return {
+      manifest: {
+        schema: 'openbitfun.appearance', schemaVersion: APPEARANCE_SCHEMA_VERSION,
+        id, name: id, version: '1.0.0', mode: 'dark',
+      },
+      archive: new ArrayBuffer(1), archiveSchemaVersion: APPEARANCE_SCHEMA_VERSION,
+      importedAt: '2026-08-01T00:00:00.000Z', assets: {},
+    };
+  }
+
+  it('restores the configured package by ID with no scan and can retry a failed hydration', async () => {
+    const { runtime, service, storage } = createService();
+    const id = 'sample.selected';
+    await storage.put(storedPackage(id));
+    configMocks.getConfig.mockResolvedValue(id);
+    const get = vi.spyOn(storage, 'get');
+    const list = vi.spyOn(storage, 'listCatalog').mockRejectedValueOnce(new Error('catalog offline'));
+
+    await service.initialize({ deferCatalog: true });
+    expect(get.mock.calls).toEqual([[id]]);
+    expect(list).not.toHaveBeenCalled();
+    const selected = service.getSnapshot();
+    expect(selected).toMatchObject({ status: 'ready', persistedSelectionId: id, current: { id } });
+    expect(selected.appearances.some(entry => entry.id === id)).toBe(false);
+
+    await expect(service.hydrateCatalog()).rejects.toThrow('catalog offline');
+    expect(service.getSnapshot()).toBe(selected);
+    await service.hydrateCatalog();
+    expect(service.getSnapshot().appearances).toContainEqual(expect.objectContaining({ id }));
+    expect(service.getSnapshot().current).toBe(selected.current);
+    expect(runtime.initialize).toHaveBeenCalledOnce();
+    expect(runtime.applyPackage).not.toHaveBeenCalled();
+    expect(configMocks.setConfig).not.toHaveBeenCalled();
+  });
+
+  it('preserves a usable selection on eager initialization if the catalog is unreadable', async () => {
+    const { service, storage } = createService();
+    const id = 'sample.selected';
+    await storage.put(storedPackage(id));
+    configMocks.getConfig.mockResolvedValue(id);
+    vi.spyOn(storage, 'listCatalog').mockRejectedValue(new Error('catalog offline'));
+
+    await service.initialize();
+    expect(service.getSnapshot()).toMatchObject({ status: 'ready', selectedAppearanceId: id, current: { id } });
+    expect(configMocks.setConfig).not.toHaveBeenCalled();
+  });
+
+  it('merges a late catalog without replaying startup over a newer selection or preview', async () => {
+    const { service, storage, runtime } = createService();
+    const id = 'sample.new-selection';
+    await storage.put(storedPackage(id));
+    configMocks.getConfig.mockResolvedValue('system');
+    await service.initialize({ deferCatalog: true });
+    const entries = await storage.listCatalog();
+    const scan = deferred<typeof entries>();
+    const list = vi.spyOn(storage, 'listCatalog').mockReturnValueOnce(scan.promise);
+    const hydration = service.hydrateCatalog();
+    await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+
+    await service.select(id);
+    await service.previewSkin({
+      schema: 'flint.skin', version: 1, name: 'Preview', appearance: 'light', colors: {},
+    }, 'light');
+    const preview = runtime.getSnapshot();
+    scan.resolve(entries);
+    await hydration;
+
+    expect(service.getSnapshot()).toMatchObject({
+      selectedAppearanceId: id, persistedSelectionId: id, current: { id: 'flint-preview' },
+    });
+    expect(service.getSnapshot().current).toBe(preview);
+    expect(service.getSnapshot().appearances).toContainEqual(expect.objectContaining({ id }));
+    expect(configMocks.setConfig.mock.calls).toEqual([['appearance.selection', id]]);
+  });
+
+  it('does not resurrect a package deleted while the startup index read is in flight', async () => {
+    const { service, storage } = createService();
+    const id = 'sample.removed';
+    await storage.put(storedPackage(id));
+    configMocks.getConfig.mockResolvedValue('system');
+    await service.initialize({ deferCatalog: true });
+    const stale = await storage.listCatalog();
+    const scan = deferred<typeof stale>();
+    const list = vi.spyOn(storage, 'listCatalog').mockReturnValueOnce(scan.promise);
+    const hydration = service.hydrateCatalog();
+    await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+
+    await service.deletePackage(id);
+    scan.resolve(stale);
+    await hydration;
+
+    expect(service.getSnapshot().appearances.some(entry => entry.id === id)).toBe(false);
+    expect(configMocks.setConfig).not.toHaveBeenCalled();
+  });
+
   it('reads immutable Electron preload hints exactly once without deleting them', () => {
     const source = Object.freeze({
       __OPENBITFUN_BOOTSTRAP_APPEARANCE_ID__: 'openbitfun-dark',

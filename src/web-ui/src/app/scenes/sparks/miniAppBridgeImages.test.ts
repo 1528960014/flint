@@ -16,30 +16,70 @@ type Sdk = {
   chat: { onUserMessage: (handler: (payload: Message) => Promise<unknown>) => void };
 };
 const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
-function harness() {
-  const handlers = new Set<(event: { data: unknown }) => void>();
+type FrameEvent = { data?: unknown; source?: unknown; persisted?: boolean };
+function harness(autoReply = true) {
+  const handlers = new Map<string, Set<(event: FrameEvent) => void>>();
+  const emit = (name: string, event: FrameEvent) => handlers.get(name)?.forEach(handler => handler(event));
   const requests: Rpc[] = [];
   const run = vi.fn(async (params: Record<string, unknown>) => ({ sessionId: params.sessionId || 'new-session', turnId: 'turn-1' }));
-  const deliver = (data: unknown) => [...handlers].forEach(handler => handler({ data }));
+  const deliver = (data: unknown, source: unknown = window.parent) => emit('message', { data, source });
   const window: { app?: Sdk; [key: string]: unknown } = {
-    addEventListener: (_name: string, handler: (event: { data: unknown }) => void) => handlers.add(handler),
-    removeEventListener: (_name: string, handler: (event: { data: unknown }) => void) => handlers.delete(handler),
+    addEventListener: (name: string, handler: (event: FrameEvent) => void) => {
+      if (!handlers.has(name)) handlers.set(name, new Set());
+      handlers.get(name)!.add(handler);
+    },
+    removeEventListener: (name: string, handler: (event: FrameEvent) => void) => handlers.get(name)?.delete(handler),
     parent: { postMessage: (request: Rpc) => {
       requests.push(request);
-      if (!request.id) return;
+      if (!autoReply || !request.id) return;
       void Promise.resolve().then(() => request.method === 'agent.run' ? run(request.params) : null).then(
         result => deliver({ id: request.id, result }),
         error => deliver({ id: request.id, error: { message: error.message } }),
       );
     } },
   };
-  vm.runInNewContext(script, { window, document: { documentElement: { setAttribute() {}, style: { setProperty() {} } } } });
+  vm.runInNewContext(script, { window, setTimeout, clearTimeout, document: { documentElement: { setAttribute() {}, style: { setProperty() {} } } } });
   const send = (payload: Message) => deliver({ type: 'openbitfun:event', event: 'chat:userMessage', payload });
-  return { app: window.app!, send, requests, run };
+  return { app: window.app!, send, requests, run, deliver, emit, handlers };
 }
 const images = Array.from({ length: 5 }, (_, index) => ({
   id: `ref-${index}`, data_url: `data:image/png;base64,${btoa(`image-${index}`)}`, mime_type: 'image/png',
 }));
+
+describe('injected SDK RPC lifetime', () => {
+  it('bounds lost replies, accepts only the parent, and releases capacity after timeout and pagehide', async () => {
+    vi.useFakeTimers();
+    try {
+      const { app, requests, deliver, handlers, emit } = harness(false);
+      const results = Array.from({ length: 256 }, () => app.agent.run('wait').catch((e: Error) => e.message));
+      const rpc = requests.filter(request => request.id);
+      expect(rpc).toHaveLength(results.length);
+      expect(handlers.get('message')?.size).toBe(1);
+      await expect(app.agent.run('overflow')).rejects.toThrow(/too many pending/i);
+      deliver({ id: rpc[1].id, result: 'wrong frame' }, {});
+      deliver({ id: rpc[1].id, result: { sessionId: 'second' } });
+      deliver({ id: rpc[0].id, error: { message: 'first failed' } });
+      expect(await results[1]).toEqual({ sessionId: 'second' });
+      expect(await results[0]).toBe('first failed');
+      await vi.runAllTimersAsync();
+      expect(await Promise.all(results.slice(2))).toEqual(Array(254).fill('Spark RPC timed out: agent.run'));
+
+      const pending = app.agent.run('unload').catch((e: Error) => e.message);
+      emit('pagehide', { persisted: true });
+      expect(await pending).toMatch(/closed/);
+      expect(handlers.get('message')?.size).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+      await expect(app.agent.run('after unload')).rejects.toThrow(/closed/);
+      emit('pageshow', { persisted: true });
+      expect(handlers.get('message')?.size).toBe(1);
+      const restored = app.agent.run('restored');
+      deliver({ id: requests.at(-1)!.id, result: { sessionId: 'restored' } });
+      await expect(restored).resolves.toEqual({ sessionId: 'restored' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe('injected MiniApp SDK image message ownership', () => {
   it('preserves all five images for legacy async text-only handlers and releases them after completion', async () => {

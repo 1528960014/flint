@@ -64,7 +64,7 @@ import './McpSettingsPage.scss';
 
 const log = createLogger('McpSettingsPage');
 
-type MCPServerLifecycleAction = 'start' | 'stop' | 'restart' | 'authorize';
+type MCPServerLifecycleAction = 'start' | 'stop' | 'restart';
 
 interface ServerCapabilitiesSnapshot {
   loading: boolean;
@@ -165,6 +165,8 @@ const McpSettingsPage: React.FC = () => {
   const desktopConfigAvailable = isDesktopRuntime() && !remoteConnectionActive;
 
   const oauthPollTimerRef = useRef<number | null>(null);
+  const authGenerationRef = useRef(0);
+  const startingOAuthServerRef = useRef<string | null>(null);
   const serverLoadRequestIdRef = useRef(0);
   const jsonLoadRequestIdRef = useRef(0);
   const serverLifecycleActionsRef = useRef(new Map<string, MCPServerLifecycleAction>());
@@ -216,14 +218,22 @@ const McpSettingsPage: React.FC = () => {
   const canEditConfig =
     !jsonLoading && !jsonLoadFailed && !mcpSaving && Boolean(jsonConfigFingerprint) && editableConfig !== null;
 
-  useLayoutEffect(() => {
-    if (capabilityRef.current.available !== desktopConfigAvailable) {
-      capabilityRef.current = {
-        available: desktopConfigAvailable,
-        epoch: capabilityRef.current.epoch + 1,
-      };
+  const invalidateAuthRequest = useCallback(() => {
+    if (oauthPollTimerRef.current !== null) {
+      window.clearTimeout(oauthPollTimerRef.current);
+      oauthPollTimerRef.current = null;
     }
-  }, [desktopConfigAvailable]);
+    startingOAuthServerRef.current = null;
+    return ++authGenerationRef.current;
+  }, []);
+
+  useLayoutEffect(() => {
+    capabilityRef.current.available = desktopConfigAvailable;
+    return () => {
+      capabilityRef.current = { available: false, epoch: capabilityRef.current.epoch + 1 };
+      invalidateAuthRequest();
+    };
+  }, [desktopConfigAvailable, invalidateAuthRequest]);
 
   const currentCapabilityEpoch = useCallback(
     (): number | null => (capabilityRef.current.available ? capabilityRef.current.epoch : null),
@@ -235,26 +245,29 @@ const McpSettingsPage: React.FC = () => {
     [],
   );
 
-  const stopOAuthPolling = useCallback(() => {
-    if (oauthPollTimerRef.current !== null) {
-      window.clearInterval(oauthPollTimerRef.current);
-      oauthPollTimerRef.current = null;
-    }
-  }, []);
+  // Every dialog operation owns its continuations, including reads for the same server.
+  const beginAuthRequest = (capabilityEpoch: number) => {
+    const generation = invalidateAuthRequest();
+    return () => authGenerationRef.current === generation && capabilityIsCurrent(capabilityEpoch);
+  };
 
   const closeAuthDialog = useCallback(() => {
-    stopOAuthPolling();
+    invalidateAuthRequest();
     setAuthDialogOpen(false);
     setAuthValue('');
+    setAuthSubmitting(false);
     setOauthStarting(false);
     setOauthCancelling(false);
-  }, [stopOAuthPolling]);
+  }, [invalidateAuthRequest]);
+
+  const serverActionPending = (serverId: string) =>
+    startingOAuthServerRef.current === serverId || serverLifecycleActionsRef.current.has(serverId);
 
   const beginServerLifecycleAction = (
     serverId: string,
     action: MCPServerLifecycleAction,
   ): boolean => {
-    if (serverLifecycleActionsRef.current.has(serverId)) return false;
+    if (serverActionPending(serverId)) return false;
     serverLifecycleActionsRef.current.set(serverId, action);
     setServerLifecycleActions((current) => ({ ...current, [serverId]: action }));
     return true;
@@ -385,8 +398,6 @@ const McpSettingsPage: React.FC = () => {
     }, 1000);
     return () => window.clearTimeout(timer);
   }, [desktopConfigAvailable, loadServers, mcpLoading, servers]);
-
-  useEffect(() => () => stopOAuthPolling(), [stopOAuthPolling]);
 
   const loadServerCapabilities = useCallback(async (server: MCPServerInfo) => {
     const status = server.status.toLowerCase();
@@ -533,55 +544,39 @@ const McpSettingsPage: React.FC = () => {
     }
   };
 
-  const handleOAuthSessionUpdate = async (
-    serverId: string,
-    session: MCPRemoteOAuthSessionSnapshot | null,
-    capabilityEpoch: number,
-  ) => {
-    if (!capabilityIsCurrent(capabilityEpoch)) return;
-    setOauthSession(session);
-
-    const status = session?.status;
-    if (!status || !['authorized', 'failed', 'cancelled'].includes(status)) {
-      return;
-    }
-
-    stopOAuthPolling();
-
-    if (status === 'authorized') {
-      notification.success(session?.message || tMcp('messages.remoteOAuthAuthorized', { serverId }), {
-        title: tMcp('notifications.saveSuccess'),
-        duration: 4000,
-      });
-      await loadServers();
-      if (!capabilityIsCurrent(capabilityEpoch)) return;
-      closeAuthDialog();
-      return;
-    }
-
-    if (status === 'failed') {
-      notification.error(session?.message || tMcp('messages.remoteOAuthFailed', { serverId }), {
-        title: tMcp('notifications.operationFailed'),
-        duration: 6000,
-      });
-    }
-  };
-
-  const pollOAuthSession = (serverId: string, capabilityEpoch: number) => {
-    if (!capabilityIsCurrent(capabilityEpoch)) return;
-    stopOAuthPolling();
-    oauthPollTimerRef.current = window.setInterval(async () => {
-      if (!capabilityIsCurrent(capabilityEpoch)) {
-        stopOAuthPolling();
-        return;
-      }
+  // Schedule the next poll only after the previous read settles. A slow host
+  // cannot deliver an older snapshot after a terminal result for this request.
+  const pollOAuthSession = (serverId: string, isCurrent: () => boolean) => {
+    if (!isCurrent()) return;
+    oauthPollTimerRef.current = window.setTimeout(async () => {
+      if (!isCurrent()) return;
+      oauthPollTimerRef.current = null;
       try {
         const session = await MCPAPI.getRemoteOAuthSession({ serverId });
-        if (!capabilityIsCurrent(capabilityEpoch)) return;
-        await handleOAuthSessionUpdate(serverId, session, capabilityEpoch);
+        if (!isCurrent()) return;
+        setOauthSession(session);
+        switch (session?.status) {
+          case 'authorized':
+            notification.success(session.message || tMcp('messages.remoteOAuthAuthorized', { serverId }), {
+              title: tMcp('notifications.saveSuccess'),
+              duration: 4000,
+            });
+            await loadServers();
+            if (isCurrent()) closeAuthDialog();
+            break;
+          case 'failed':
+            notification.error(session.message || tMcp('messages.remoteOAuthFailed', { serverId }), {
+              title: tMcp('notifications.operationFailed'),
+              duration: 6000,
+            });
+            break;
+          case 'cancelled':
+            break;
+          default:
+            pollOAuthSession(serverId, isCurrent);
+        }
       } catch (error) {
-        if (!capabilityIsCurrent(capabilityEpoch)) return;
-        stopOAuthPolling();
+        if (!isCurrent()) return;
         notification.error(getErrorMessage(error), {
           title: tMcp('notifications.operationFailed'),
           duration: 5000,
@@ -620,25 +615,26 @@ const McpSettingsPage: React.FC = () => {
   function handleOpenAuthDialog(server: MCPServerInfo, loadExistingOAuthSession = true) {
     const capabilityEpoch = currentCapabilityEpoch();
     if (capabilityEpoch === null) return;
+    const isCurrent = beginAuthRequest(capabilityEpoch);
     setAuthDialogServer(server);
+    setAuthSubmitting(false);
     setAuthDialogOpen(true);
     setAuthValue('');
     setOauthSession(null);
     setOauthStarting(false);
     setOauthCancelling(false);
-    stopOAuthPolling();
 
     if (server.oauthEnabled && loadExistingOAuthSession) {
       void (async () => {
         try {
           const session = await MCPAPI.getRemoteOAuthSession({ serverId: server.id });
-          if (!capabilityIsCurrent(capabilityEpoch)) return;
+          if (!isCurrent()) return;
           setOauthSession(session);
           if (session && !['authorized', 'failed', 'cancelled'].includes(session.status)) {
-            pollOAuthSession(server.id, capabilityEpoch);
+            pollOAuthSession(server.id, isCurrent);
           }
         } catch (error) {
-          if (!capabilityIsCurrent(capabilityEpoch)) return;
+          if (!isCurrent()) return;
           log.warn('Failed to load remote OAuth session', { serverId: server.id, error });
         }
       })();
@@ -648,23 +644,25 @@ const McpSettingsPage: React.FC = () => {
   async function startRemoteOAuthFlow(server: MCPServerInfo) {
     const capabilityEpoch = currentCapabilityEpoch();
     if (capabilityEpoch === null) return;
-    if (!beginServerLifecycleAction(server.id, 'authorize')) return;
+    if (serverActionPending(server.id)) return;
+    const isCurrent = beginAuthRequest(capabilityEpoch);
+    startingOAuthServerRef.current = server.id;
     setOauthStarting(true);
     try {
       const session = await MCPAPI.startRemoteOAuth({ serverId: server.id });
-      if (!capabilityIsCurrent(capabilityEpoch)) return;
+      if (!isCurrent()) return;
       setOauthSession(session);
       if (session.authorizationUrl) {
         await systemAPI.openExternal(session.authorizationUrl);
-        if (!capabilityIsCurrent(capabilityEpoch)) return;
+        if (!isCurrent()) return;
       }
-      pollOAuthSession(server.id, capabilityEpoch);
+      pollOAuthSession(server.id, isCurrent);
       notification.success(
         session.message || tMcp('messages.remoteOAuthStarted', { serverId: server.id }),
         { title: tMcp('notifications.startSuccess'), duration: 3000 },
       );
     } catch (error) {
-      if (!capabilityIsCurrent(capabilityEpoch)) return;
+      if (!isCurrent()) return;
       const msg = getErrorMessage(error);
       setOauthSession({
         serverId: server.id,
@@ -676,8 +674,8 @@ const McpSettingsPage: React.FC = () => {
         duration: 8000,
       });
     } finally {
-      endServerLifecycleAction(server.id, 'authorize');
-      if (capabilityIsCurrent(capabilityEpoch)) {
+      if (isCurrent()) {
+        startingOAuthServerRef.current = null;
         setOauthStarting(false);
       }
     }
@@ -696,18 +694,19 @@ const McpSettingsPage: React.FC = () => {
       oauthSession &&
       !['authorized', 'failed', 'cancelled'].includes(oauthSession.status)
     ) {
+      const isCurrent = beginAuthRequest(capabilityEpoch);
       setOauthCancelling(true);
       void (async () => {
         try {
           await MCPAPI.cancelRemoteOAuth({ serverId: authDialogServer.id });
         } catch (error) {
-          if (!capabilityIsCurrent(capabilityEpoch)) return;
+          if (!isCurrent()) return;
           log.warn('Failed to cancel remote OAuth session', {
             serverId: authDialogServer.id,
             error,
           });
         } finally {
-          if (capabilityIsCurrent(capabilityEpoch)) {
+          if (isCurrent()) {
             setOauthCancelling(false);
             closeAuthDialog();
           }
@@ -733,13 +732,14 @@ const McpSettingsPage: React.FC = () => {
       return;
     }
 
+    const isCurrent = beginAuthRequest(capabilityEpoch);
     setAuthSubmitting(true);
     try {
       await MCPAPI.updateRemoteAuth({
         serverId: authDialogServer.id,
         authorizationValue: trimmed,
       });
-      if (!capabilityIsCurrent(capabilityEpoch)) return;
+      if (!isCurrent()) return;
       notification.success(
         tMcp('messages.remoteAuthUpdated', { serverId: authDialogServer.id }),
         { title: tMcp('notifications.saveSuccess'), duration: 3000 },
@@ -747,13 +747,13 @@ const McpSettingsPage: React.FC = () => {
       closeAuthDialog();
       await loadServers();
     } catch (error) {
-      if (!capabilityIsCurrent(capabilityEpoch)) return;
+      if (!isCurrent()) return;
       notification.error(getErrorMessage(error), {
         title: tMcp('notifications.saveFailed'),
         duration: 8000,
       });
     } finally {
-      if (capabilityIsCurrent(capabilityEpoch)) {
+      if (isCurrent()) {
         setAuthSubmitting(false);
       }
     }
@@ -773,12 +773,13 @@ const McpSettingsPage: React.FC = () => {
     }
 
     if (isRemoteServer(server) && server.oauthEnabled === true && server.authConfigured === false) {
-      if (serverLifecycleActionsRef.current.has(server.id)) return;
+      if (serverActionPending(server.id)) return;
       handleOpenAuthDialog(server, false);
       void startRemoteOAuthFlow(server);
       return;
     }
 
+    const authGeneration = authGenerationRef.current;
     let shouldStartOAuth = false;
     if (!beginServerLifecycleAction(server.id, 'start')) return;
     try {
@@ -801,6 +802,7 @@ const McpSettingsPage: React.FC = () => {
     } catch (error) {
       if (!capabilityIsCurrent(capabilityEpoch)) return;
       if (isRemoteServer(server) && isLikelyRemoteAuthError(error)) {
+        if (authGeneration !== authGenerationRef.current) return;
         handleOpenAuthDialog(server, false);
         shouldStartOAuth = server.oauthEnabled === true;
       } else {
@@ -810,7 +812,7 @@ const McpSettingsPage: React.FC = () => {
         );
       }
     } finally {
-      endServerLifecycleAction(server.id, 'start');
+      if (capabilityIsCurrent(capabilityEpoch)) endServerLifecycleAction(server.id, 'start');
     }
     if (shouldStartOAuth && capabilityIsCurrent(capabilityEpoch)) {
       void startRemoteOAuthFlow(server);
@@ -854,12 +856,13 @@ const McpSettingsPage: React.FC = () => {
     }
 
     if (isRemoteServer(server) && server.oauthEnabled === true && server.authConfigured === false) {
-      if (serverLifecycleActionsRef.current.has(server.id)) return;
+      if (serverActionPending(server.id)) return;
       handleOpenAuthDialog(server, false);
       void startRemoteOAuthFlow(server);
       return;
     }
 
+    const authGeneration = authGenerationRef.current;
     let shouldStartOAuth = false;
     if (!beginServerLifecycleAction(server.id, 'restart')) return;
     try {
@@ -873,6 +876,7 @@ const McpSettingsPage: React.FC = () => {
     } catch (error) {
       if (!capabilityIsCurrent(capabilityEpoch)) return;
       if (isRemoteServer(server) && isLikelyRemoteAuthError(error)) {
+        if (authGeneration !== authGenerationRef.current) return;
         handleOpenAuthDialog(server, false);
         shouldStartOAuth = server.oauthEnabled === true;
       } else {
@@ -882,7 +886,7 @@ const McpSettingsPage: React.FC = () => {
         );
       }
     } finally {
-      endServerLifecycleAction(server.id, 'restart');
+      if (capabilityIsCurrent(capabilityEpoch)) endServerLifecycleAction(server.id, 'restart');
     }
     if (shouldStartOAuth && capabilityIsCurrent(capabilityEpoch)) {
       void startRemoteOAuthFlow(server);
@@ -1154,7 +1158,9 @@ const McpSettingsPage: React.FC = () => {
             <div className="mcp-settings-page__list" data-testid="mcp-server-list">
               {servers.map((server) => {
                 const isExpanded = expandedServerIds.has(server.id);
-                const pendingAction = serverLifecycleActions[server.id];
+                const pendingAction = authDialogOpen && authDialogServer?.id === server.id && oauthStarting
+                  ? 'authorize'
+                  : serverLifecycleActions[server.id];
                 const oauthPending =
                   authDialogOpen &&
                   authDialogServer?.id === server.id &&
@@ -1585,7 +1591,7 @@ const McpSettingsPage: React.FC = () => {
             variant="fill"
             size="sm"
             onClick={handleCloseAuthDialog}
-            disabled={authSubmitting || oauthStarting || oauthCancelling}
+            disabled={authSubmitting || oauthCancelling}
           >
             {isOAuthFlowActive ? tMcp('actions.cancelRemoteOAuth') : tMcp('actions.cancel')}
           </Button>

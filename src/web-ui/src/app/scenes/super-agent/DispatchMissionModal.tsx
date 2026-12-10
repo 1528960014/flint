@@ -654,7 +654,7 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
                 <Input
                   size="sm"
                   value={customWorkspacePath}
-                  placeholder="例如：E:\Desk\prototype 或 C:\path\to\repo（可留空）"
+                  placeholder="例如：C:\Workspaces\demo 或 C:\path\to\repo（可留空）"
                   onChange={(e) => setCustomWorkspacePath(e.target.value)}
                   data-testid="sa-dispatch-path-input"
                 />

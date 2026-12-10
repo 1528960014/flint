@@ -9,6 +9,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { MessageCircle, Plug } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { ContextItem } from '../../shared/types/context';
+import { getDesktopPathForFile } from '@/infrastructure/desktop-host';
+import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { getRichTextExternalSyncAction } from './richTextInputSync';
 import { splitLargePasteText } from '../utils/largePasteMetadata';
 import {
@@ -321,7 +323,11 @@ export type RichTextInputElement = HTMLDivElement & {
 };
 
 export interface ClipboardFilePaste {
+  paths?: string[];
+  /** Event-owned document blobs when the renderer doesn't expose a native path. */
+  documents?: File[];
   fallbackImages: File[];
+  /** The remaining payload includes a non-image file with no usable path. */
   hasNonImageFiles: boolean;
 }
 
@@ -1569,22 +1575,38 @@ export const RichTextInput = React.forwardRef<HTMLDivElement, RichTextInputProps
   }, [createInlineTokenElement, handleInput, internalRef]);
 
   const handlePaste = useCallback((e: React.ClipboardEvent) => {
+    // The native fallback claims file hints only when the event has no Files.
+    if (e.defaultPrevented || !e.clipboardData) return;
     e.preventDefault();
-    
-    const items = Array.from(e.clipboardData.items);
-    const containsFiles = items.some(item => item.kind === 'file')
-      || Array.from(e.clipboardData.types ?? []).includes('Files');
-    if (containsFiles) {
-      const fallbackImages = items
-        .filter(item => item.kind === 'file' && item.type.startsWith('image/'))
-        .map(item => item.getAsFile())
-        .filter((file): file is File => Boolean(file));
-      const hasNonImageFiles = items.some(
-        item => item.kind === 'file' && !item.type.startsWith('image/'),
-      );
 
+    const items = Array.from(e.clipboardData.items ?? []).filter(item => item.kind === 'file');
+    const files = Array.from(e.clipboardData.files ?? []);
+    let hasNonImageFiles = false;
+    if (!files.length) {
+      for (const item of items) {
+        const file = item.getAsFile();
+        if (file) files.push(file);
+        else if (!item.type.startsWith('image/')) hasNonImageFiles = true;
+      }
+    }
+    if (files.length || items.length || Array.from(e.clipboardData.types ?? []).includes('Files')) {
+      const paths: string[] = [];
+      const fallbackImages: File[] = [];
+      const documents: File[] = [];
+      const capturePaths = onPasteFiles && isDesktopRuntime();
+      // Native File handles and their controller paths belong to this gesture.
+      for (const file of files) {
+        const path = capturePaths && getDesktopPathForFile(file);
+        if (path) paths.push(path);
+        else if (file.type.startsWith('image/')) fallbackImages.push(file);
+        else documents.push(file);
+      }
       if (onPasteFiles) {
-        void onPasteFiles({ fallbackImages, hasNonImageFiles });
+        void onPasteFiles({
+          ...(paths.length ? { paths } : {}),
+          ...(documents.length ? { documents } : {}),
+          fallbackImages, hasNonImageFiles,
+        });
       } else {
         // Preserve the standalone editor fallback when no host owns native
         // clipboard path resolution.
