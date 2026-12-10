@@ -9,10 +9,10 @@
 //! - Settings in `app.json`:  `ai.fingerprint_browser`
 
 use std::collections::{HashMap, VecDeque};
-use std::io::Write;
+use std::io::{self, Write};
 use std::net::TcpListener;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Child, Stdio};
+use std::process::{Child, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
@@ -33,6 +33,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::config::ConfigStore;
+use crate::extensions::owned_process::{spawn_std, TreeGuard};
 use crate::DaemonEventBus;
 
 pub const FINGERPRINT_BROWSER_PROGRESS_EVENT: &str = "fingerprint-browser:download-progress";
@@ -51,9 +52,226 @@ pub struct PreviewTargetInfo {
     pub title: String,
 }
 
+// Only a tree handle returned by a local spawn confers process ownership.
+// A profile id, executable, reported PID or attached Slipwing route does not.
+enum BrowserProcess {
+    Owned { root: Child, tree: TreeGuard },
+    // The older status RPC fixture supplies an already-waited std Child.
+    // Never adopt a live child that was not born in one of our trees.
+    #[cfg(test)]
+    ExitedFixture(ExitStatus),
+}
+
+impl BrowserProcess {
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        match self {
+            #[cfg(unix)]
+            Self::Owned { root, tree } => {
+                // Reaping the last group member frees its PGID for reuse. Disarm
+                // the guard while the unreaped root still reserves that number.
+                if !root_exited_without_reaping(root)? {
+                    return Ok(None);
+                }
+                tree.terminate()?;
+                root.wait().map(Some)
+            }
+            #[cfg(not(unix))]
+            Self::Owned { root, .. } => root.try_wait(),
+            #[cfg(test)]
+            Self::ExitedFixture(status) => Ok(Some(*status)),
+        }
+    }
+
+    fn terminate(&mut self) -> io::Result<()> {
+        match self {
+            Self::Owned { root, tree } => {
+                tree.terminate()?;
+                root.wait().map(|_| ())
+            }
+            #[cfg(test)]
+            Self::ExitedFixture(_) => Ok(()),
+        }
+    }
+}
+
+// Child::try_wait reaps on Unix. Observe only the still-owned child's state;
+// never reconstruct a process handle or a signal target from a numeric PID.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn root_exited_without_reaping(root: &Child) -> io::Result<bool> {
+    let stat = std::fs::read(format!("/proc/{}/stat", root.id()))?;
+    // The parenthesized command may contain spaces, ')' and non-UTF-8 bytes.
+    let state = stat
+        .rsplit(|b| *b == b')')
+        .next()
+        .and_then(|fields| fields.strip_prefix(b" "))
+        .and_then(|fields| fields.first())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing child process state"))?;
+    Ok(matches!(state, b'Z' | b'X'))
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+fn root_exited_without_reaping(root: &Child) -> io::Result<bool> {
+    let output = process_manager::create_command("/bin/ps")
+        .args(["-o", "stat=", "-p", &root.id().to_string()])
+        .output()?;
+    if output.status.success() {
+        if let Some(state) = output.stdout.iter().find(|b| !b.is_ascii_whitespace()) {
+            return Ok(*state == b'Z');
+        }
+    }
+    Err(io::Error::other("cannot query owned browser process state"))
+}
+
 struct ManagedChild {
-    child: Child,
+    child: BrowserProcess,
     info: RunningBrowserInstance,
+}
+
+type LaunchResult = Result<RunningBrowserInstance, String>;
+type LaunchWait = tokio::sync::watch::Receiver<Option<LaunchResult>>;
+
+struct LaunchAttempt {
+    mode: LaunchMode,
+    headed: bool,
+    result: tokio::sync::watch::Sender<Option<LaunchResult>>,
+}
+
+enum BrowserSlot {
+    Starting {
+        attempt: Arc<LaunchAttempt>,
+        process: Option<ManagedChild>,
+    },
+    Ready(ManagedChild),
+}
+
+impl BrowserSlot {
+    fn stop(&mut self) -> Result<(), String> {
+        let process = match self {
+            Self::Starting { attempt, process } => {
+                // Cancel publication even if reaping fails and the slot has to
+                // remain owned for a subsequent stop. Waiters must not hang
+                // after the launching RPC future is dropped.
+                if attempt.result.borrow().is_none() {
+                    attempt.result.send_replace(Some(Err(
+                        "Fingerprint browser startup was stopped".into(),
+                    )));
+                }
+                process.as_mut()
+            }
+            Self::Ready(p) => Some(p),
+        };
+        if let Some(p) = process {
+            // The browser root may have exited while its renderers are still
+            // running. Terminate the owned tree even when try_wait saw an exit.
+            p.child.terminate().map_err(|e| {
+                format!("Failed to stop fingerprint Chromium profile '{}': {e}", p.info.profile_id)
+            })?;
+        }
+        Ok(())
+    }
+}
+
+enum LaunchReservation<'a> {
+    Ready(RunningBrowserInstance),
+    Wait(LaunchWait),
+    Owner(LaunchGuard<'a>),
+}
+
+// The reservation owns cleanup even when the launching RPC future is dropped.
+struct LaunchGuard<'a> {
+    runtime: &'a DaemonFingerprintBrowserRuntime,
+    profile: String,
+    attempt: Arc<LaunchAttempt>,
+}
+
+impl LaunchGuard<'_> {
+    fn with_slot<T>(
+        &self,
+        f: impl FnOnce(&mut Option<ManagedChild>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut slots = self
+            .runtime
+            .instances
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        match slots.get_mut(&self.profile) {
+            Some(BrowserSlot::Starting { attempt, process })
+                if Arc::ptr_eq(attempt, &self.attempt) =>
+            {
+                f(process)
+            }
+            _ => Err("Fingerprint browser startup was stopped".into()),
+        }
+    }
+
+    fn finish(&self, result: Result<Option<String>, String>) -> LaunchResult {
+        let mut slots = self
+            .runtime
+            .instances
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let Some(slot @ BrowserSlot::Starting { .. }) = slots.get_mut(&self.profile) else {
+            return Err("Fingerprint browser startup was stopped".into());
+        };
+        let BrowserSlot::Starting { attempt, process } = slot else {
+            unreachable!()
+        };
+        if !Arc::ptr_eq(attempt, &self.attempt) {
+            return Err("Fingerprint browser startup was superseded".into());
+        }
+        if let Some(Err(cancelled)) = attempt.result.borrow().as_ref() {
+            return Err(cancelled.clone());
+        }
+        let result = result.and_then(|ws| {
+            let managed = process
+                .as_mut()
+                .ok_or("Fingerprint Chromium was not spawned")?;
+            if let Some(status) = managed.child.try_wait().map_err(|e| e.to_string())? {
+                return Err(format!(
+                    "Fingerprint Chromium exited during startup: {status}"
+                ));
+            }
+            managed.info.ws_endpoint = ws;
+            Ok(managed.info.clone())
+        });
+        self.attempt.result.send_replace(Some(result.clone()));
+        if result.is_ok() {
+            *slot = BrowserSlot::Ready(process.take().expect("validated spawned process"));
+        } else {
+            slot.stop()?;
+            slots.remove(&self.profile);
+        }
+        result
+    }
+}
+
+impl Drop for LaunchGuard<'_> {
+    fn drop(&mut self) {
+        let mut slots = self
+            .runtime
+            .instances
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(slot) = slots.get_mut(&self.profile) {
+            if matches!(slot, BrowserSlot::Starting { attempt, .. } if Arc::ptr_eq(attempt, &self.attempt))
+            {
+                match slot.stop() {
+                    Ok(()) => {
+                        slots.remove(&self.profile);
+                    }
+                    Err(e) => warn!("Failed to clean up fingerprint browser startup: {e}"),
+                }
+            }
+        }
+    }
+}
+
+async fn launch_outcome(mut wait: LaunchWait) -> LaunchResult {
+    let ready = wait
+        .wait_for(Option::is_some)
+        .await
+        .map_err(|_| "Fingerprint browser launch owner exited")?;
+    ready.as_ref().expect("waited for result").clone()
 }
 
 struct InstallGuard(Arc<AtomicBool>);
@@ -69,8 +287,9 @@ impl Drop for InstallGuard {
 pub struct DaemonFingerprintBrowserRuntime {
     user_data_dir: PathBuf,
     config_store: Arc<ConfigStore>,
-    instances: StdMutex<HashMap<String, ManagedChild>>,
+    instances: StdMutex<HashMap<String, BrowserSlot>>,
     installing: Arc<AtomicBool>,
+    browser_command: fn(&Path, &[String]) -> std::process::Command,
 }
 
 impl Drop for DaemonFingerprintBrowserRuntime {
@@ -86,6 +305,11 @@ impl DaemonFingerprintBrowserRuntime {
             config_store,
             instances: StdMutex::new(HashMap::new()),
             installing: Arc::new(AtomicBool::new(false)),
+            browser_command: |exe, args| {
+                let mut cmd = process_manager::create_command(exe);
+                cmd.args(args);
+                cmd
+            },
         }
     }
 
@@ -150,48 +374,99 @@ impl DaemonFingerprintBrowserRuntime {
     }
 
     pub fn prune_and_list_running(&self) -> Vec<RunningBrowserInstance> {
-        let Ok(mut map) = self.instances.lock() else {
-            return Vec::new();
-        };
-        map.retain(|_, managed| match managed.child.try_wait() {
-            Ok(Some(_)) => false,
-            Ok(None) => true,
-            Err(_) => false,
+        let mut map = self.instances.lock().unwrap_or_else(|p| p.into_inner());
+        let mut list = Vec::new();
+        map.retain(|profile, slot| {
+            let BrowserSlot::Ready(p) = slot else {
+                return true;
+            };
+            match p.child.try_wait() {
+                Ok(None) => list.push(p.info.clone()),
+                Ok(Some(_)) => match slot.stop() {
+                    Ok(()) => return false,
+                    Err(e) => warn!("Failed to clean up exited fingerprint browser: {e}"),
+                },
+                Err(e) => warn!("Failed to query fingerprint browser profile '{profile}': {e}"),
+            }
+            // On cleanup/query failure keep ownership for retry, but don't
+            // advertise a browser whose root is not known to be running.
+            true
         });
-        let mut list: Vec<_> = map.values().map(|m| m.info.clone()).collect();
         list.sort_by(|a, b| a.profile_id.cmp(&b.profile_id));
         list
     }
 
     pub fn stop_profile(&self, profile_id: &str) -> Result<bool, String> {
-        let mut map = self
-            .instances
-            .lock()
-            .map_err(|_| "Fingerprint browser runtime lock poisoned".to_string())?;
-        let Some(mut managed) = map.remove(profile_id) else {
+        let mut map = self.instances.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(slot) = map.get_mut(profile_id) else {
             return Ok(false);
         };
-        let _ = managed.child.kill();
-        let _ = managed.child.wait();
-        info!(
-            "Stopped fingerprint browser profile '{}' (pid {})",
-            profile_id, managed.info.pid
-        );
+        slot.stop()?;
+        map.remove(profile_id);
         Ok(true)
     }
 
     pub fn stop_all(&self) {
-        let Ok(mut map) = self.instances.lock() else {
-            return;
-        };
-        for (profile_id, mut managed) in map.drain() {
-            let _ = managed.child.kill();
-            let _ = managed.child.wait();
-            info!(
-                "Stopped fingerprint browser profile '{}' on shutdown (pid {})",
-                profile_id, managed.info.pid
-            );
+        self.instances
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|_, slot| {
+                if let Err(e) = slot.stop() {
+                    warn!("Failed to stop fingerprint browser: {e}");
+                    return true;
+                }
+                false
+            });
+    }
+
+    fn reserve(
+        &self,
+        id: &str,
+        mode: LaunchMode,
+        headed: bool,
+    ) -> Result<LaunchReservation<'_>, String> {
+        let mut map = self.instances.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(slot) = map.get_mut(id) {
+            match slot {
+                BrowserSlot::Starting { attempt, .. } => {
+                    return if attempt.mode == mode
+                        && (mode == LaunchMode::Cdp || attempt.headed == headed)
+                    {
+                        Ok(LaunchReservation::Wait(attempt.result.subscribe()))
+                    } else {
+                        Err(format!(
+                            "Fingerprint browser profile '{id}' is starting in another mode"
+                        ))
+                    };
+                }
+                BrowserSlot::Ready(p) => {
+                    if p.child.try_wait().map_err(|e| e.to_string())?.is_none()
+                        && p.info.mode == mode
+                        && (mode == LaunchMode::Cdp || p.info.headed == headed)
+                    {
+                        return Ok(LaunchReservation::Ready(p.info.clone()));
+                    }
+                    slot.stop()?;
+                }
+            }
         }
+        let attempt = Arc::new(LaunchAttempt {
+            mode,
+            headed,
+            result: tokio::sync::watch::channel(None).0,
+        });
+        map.insert(
+            id.to_owned(),
+            BrowserSlot::Starting {
+                attempt: attempt.clone(),
+                process: None,
+            },
+        );
+        Ok(LaunchReservation::Owner(LaunchGuard {
+            runtime: self,
+            profile: id.to_owned(),
+            attempt,
+        }))
     }
 
     #[cfg(test)]
@@ -199,11 +474,16 @@ impl DaemonFingerprintBrowserRuntime {
         &self,
         profile_id: String,
         info: RunningBrowserInstance,
-        child: Child,
+        mut child: Child,
     ) {
-        if let Ok(mut map) = self.instances.lock() {
-            map.insert(profile_id, ManagedChild { child, info });
-        }
+        let status = child.try_wait().unwrap().expect("expected an exited test fixture");
+        self.instances.lock().unwrap().insert(
+            profile_id,
+            BrowserSlot::Ready(ManagedChild {
+                child: BrowserProcess::ExitedFixture(status),
+                info,
+            }),
+        );
     }
 
     /// Computes Slipwing / `agent-browser` environment variables when the
@@ -289,7 +569,7 @@ impl DaemonFingerprintBrowserRuntime {
         remove_data_dir: bool,
         events: &DaemonEventBus,
     ) -> Result<(), String> {
-        let _ = self.stop_profile(profile_id);
+        self.stop_profile(profile_id)?;
         let store = self.profile_store();
         let id_owned = profile_id.to_string();
         tokio::task::spawn_blocking(move || store.delete_profile(&id_owned, remove_data_dir))
@@ -646,7 +926,48 @@ impl DaemonFingerprintBrowserRuntime {
         headed: bool,
         initial_url: Option<&str>,
     ) -> Result<RunningBrowserInstance, String> {
-        let cfg = self.load_config().await;
+        // An explicit profile is reservable before the first await. In particular,
+        // stop cannot race an asynchronous settings/profile lookup and miss it.
+        let (target_id, config) = match profile_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(id) => (id.to_owned(), None),
+            None => {
+                let cfg = self.load_config().await;
+                (cfg.default_profile_id.clone(), Some(cfg))
+            }
+        };
+        let effective_headed = mode == LaunchMode::Login || headed;
+        let guard = match self.reserve(&target_id, mode, effective_headed)? {
+            LaunchReservation::Ready(info) => return Ok(info),
+            LaunchReservation::Wait(wait) => return launch_outcome(wait).await,
+            LaunchReservation::Owner(guard) => guard,
+        };
+        let cfg = match config {
+            Some(cfg) => cfg,
+            None => self.load_config().await,
+        };
+        let result = self
+            .spawn_reserved(
+                &guard,
+                &cfg,
+                &self.profile_store(),
+                mode,
+                effective_headed,
+                initial_url,
+            )
+            .await;
+        guard.finish(result)
+    }
+
+    async fn spawn_reserved(
+        &self,
+        guard: &LaunchGuard<'_>,
+        cfg: &FingerprintBrowserConfig,
+        store: &FingerprintProfileStore,
+        mode: LaunchMode,
+        effective_headed: bool,
+        initial_url: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        let target_id = &guard.profile;
         let (executable, _, _) = self
             .resolve_effective_kernel(cfg.custom_executable_path.as_deref())
             .ok_or_else(|| {
@@ -654,12 +975,6 @@ impl DaemonFingerprintBrowserRuntime {
                     .to_string()
             })?;
 
-        let store = self.profile_store();
-        let target_id = profile_id
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&cfg.default_profile_id)
-            .to_string();
         let profile = {
             let store_clone = store.clone();
             let id_clone = target_id.clone();
@@ -669,28 +984,12 @@ impl DaemonFingerprintBrowserRuntime {
                 .ok_or_else(|| format!("Fingerprint profile not found: {target_id}"))?
         };
 
-        let _ = self.prune_and_list_running();
-
-        // Reuse an already-running compatible instance for the same profile.
-        if let Ok(map) = self.instances.lock() {
-            if let Some(existing) = map.get(&profile.id) {
-                if existing.info.mode == mode
-                    && (mode == LaunchMode::Cdp || existing.info.headed == headed)
-                {
-                    return Ok(existing.info.clone());
-                }
-            }
+        if &profile.id != target_id {
+            return Err("Fingerprint profile identity changed during startup".into());
         }
-        // Stop any previous instance for this profile so `--user-data-dir` lock is released.
-        let _ = self.stop_profile(&profile.id);
-
         let profile_dir = store.user_data_dir_for(&profile.id);
         std::fs::create_dir_all(&profile_dir).map_err(|e| e.to_string())?;
 
-        let effective_headed = match mode {
-            LaunchMode::Login => true,
-            LaunchMode::Cdp => headed,
-        };
         let cdp_port = match mode {
             LaunchMode::Cdp => Some(allocate_loopback_port()?),
             LaunchMode::Login => None,
@@ -703,59 +1002,42 @@ impl DaemonFingerprintBrowserRuntime {
             initial_url,
         );
 
-        let mut cmd = process_manager::create_command(&executable);
-        cmd.args(&args)
-            .stdin(Stdio::null())
+        let mut cmd = (self.browser_command)(&executable, &args);
+        cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
 
-        let child = cmd
-            .spawn()
-            .map_err(|e| format!("Failed to spawn fingerprint Chromium: {e}"))?;
-        let pid = child.id();
-
-        let (cdp_url, ws_endpoint) = if let Some(port) = cdp_port {
-            let base_url = format!("http://127.0.0.1:{port}");
-            let ws = probe_cdp_ws_endpoint(port, Duration::from_secs(15)).await;
-            if ws.is_none() {
-                warn!(
-                    "Fingerprint Chromium profile '{}' started (pid {}) on port {}, but /json/version did not respond within 15s",
-                    profile.id, pid, port
-                );
-            }
-            (Some(base_url), ws)
-        } else {
-            (None, None)
+        // Commit the child to the reserved slot in the same critical section as
+        // spawn: stop can neither miss the process nor reap a later generation.
+        guard.with_slot(|process| {
+            let (root, tree) = spawn_std(&mut cmd)
+                .map_err(|e| format!("Failed to spawn managed fingerprint Chromium: {e}"))?;
+            let info = RunningBrowserInstance {
+                profile_id: profile.id,
+                profile_name: profile.name,
+                pid: root.id(),
+                mode,
+                headed: effective_headed,
+                cdp_port,
+                cdp_url: cdp_port.map(|p| format!("http://127.0.0.1:{p}")),
+                ws_endpoint: None,
+                user_data_dir: profile_dir.to_string_lossy().into_owned(),
+                started_at: chrono::Utc::now().to_rfc3339(),
+            };
+            *process = Some(ManagedChild {
+                child: BrowserProcess::Owned { root, tree },
+                info,
+            });
+            Ok(())
+        })?;
+        let Some(port) = cdp_port else {
+            return Ok(None);
         };
-
-        let info = RunningBrowserInstance {
-            profile_id: profile.id.clone(),
-            profile_name: profile.name.clone(),
-            pid,
-            mode,
-            headed: effective_headed,
-            cdp_port,
-            cdp_url,
-            ws_endpoint,
-            user_data_dir: profile_dir.to_string_lossy().to_string(),
-            started_at: chrono::Utc::now().to_rfc3339(),
-        };
-
-        if let Ok(mut map) = self.instances.lock() {
-            map.insert(
-                profile.id.clone(),
-                ManagedChild {
-                    child,
-                    info: info.clone(),
-                },
-            );
+        tokio::select! {
+            _ = launch_outcome(guard.attempt.result.subscribe()) => Err("Fingerprint browser startup was stopped".into()),
+            ws = probe_cdp_ws_endpoint(port, Duration::from_secs(15)) => ws.map(Some)
+                .ok_or_else(|| format!("Fingerprint Chromium CDP endpoint on port {port} was not ready within 15s")),
         }
-
-        info!(
-            "Launched fingerprint Chromium profile '{}' ({:?}, pid {}, cdp={:?})",
-            info.profile_id, info.mode, info.pid, info.cdp_url
-        );
-        Ok(info)
     }
 
     pub async fn open_preview_target(
@@ -869,7 +1151,10 @@ impl DaemonFingerprintBrowserRuntime {
                 .instances
                 .lock()
                 .map_err(|_| "Fingerprint browser runtime lock poisoned".to_string())?;
-            map.get(profile_id).and_then(|m| m.info.cdp_port)
+            match map.get(profile_id) {
+                Some(BrowserSlot::Ready(p)) => p.info.cdp_port,
+                _ => None,
+            }
         };
         let Some(port) = port else {
             return Ok(false);
@@ -1244,7 +1529,9 @@ fn allocate_loopback_port() -> Result<u16, String> {
 }
 
 async fn probe_cdp_ws_endpoint(port: u16, timeout: Duration) -> Option<String> {
+    ensure_rustls_crypto_provider();
     let client = reqwest::Client::builder()
+        .no_proxy()
         .timeout(Duration::from_millis(800))
         .build()
         .ok()?;
@@ -1257,6 +1544,7 @@ async fn probe_cdp_ws_endpoint(port: u16, timeout: Duration) -> Option<String> {
                     if let Some(ws) = json
                         .get("webSocketDebuggerUrl")
                         .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
                         .map(|s| s.to_string())
                     {
                         return Some(ws);
@@ -1286,6 +1574,280 @@ mod tests {
         ));
         fs::create_dir_all(&dir).expect("create temp dir");
         dir
+    }
+
+    fn renderer_command(marker: &Path) -> std::process::Command {
+        let mut cmd = process_manager::create_command(std::env::current_exe().unwrap());
+        cmd.args([
+            "--exact",
+            "fingerprint_browser_runtime::tests::offline_renderer_child",
+        ])
+        .env("FLINT_TEST_RENDERER_PORT_FILE", marker)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+        cmd
+    }
+
+    #[test]
+    fn offline_renderer_child() {
+        let Some(marker) = std::env::var_os("FLINT_TEST_RENDERER_PORT_FILE") else {
+            return;
+        };
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        fs::write(marker, listener.local_addr().unwrap().port().to_string()).unwrap();
+        // Bounded even on test failure. No connections are made to this listener:
+        // rebinding it proves this particular process released its resource.
+        std::thread::sleep(Duration::from_secs(60));
+    }
+
+    #[test]
+    fn offline_chromium_child() {
+        let Some(dir) = std::env::var_os("FLINT_TEST_BROWSER_DIR").map(PathBuf::from) else {
+            return;
+        };
+        let _renderer = renderer_command(&dir.join(format!("renderer-{}", std::process::id())))
+            .spawn()
+            .unwrap();
+        let Ok(port) = std::env::var("FLINT_TEST_BROWSER_PORT") else {
+            // Login-mode fixture: leave the renderer alive on normal browser exit.
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while !dir.join("exit-browser").exists() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            return;
+        };
+        let port = port.parse::<u16>().unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
+        fs::write(
+            dir.join(format!("spawned-{}", std::process::id())),
+            port.to_string(),
+        )
+        .unwrap();
+        // Hold the port without advertising a CDP endpoint until the test releases it.
+        while !dir.join("release").exists() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        for mut stream in listener.incoming().flatten() {
+            use std::io::Read;
+            let mut request = [0u8; 1024];
+            if stream.read(&mut request).unwrap_or(0) == 0 {
+                continue;
+            }
+            let body = format!(r#"{{"webSocketDebuggerUrl":"ws://127.0.0.1:{port}/browser"}}"#);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    }
+
+    async fn launch_fixture() -> (Arc<DaemonFingerprintBrowserRuntime>, PathBuf) {
+        let dir = fresh_temp_dir("profile-race");
+        let config = Arc::new(ConfigStore::new(dir.join("app.json")));
+        let exe = std::env::current_exe().unwrap();
+        config
+            .set_path(
+                "ai.fingerprint_browser",
+                json!({"customExecutablePath": exe}),
+                &DaemonEventBus::new(4),
+            )
+            .await
+            .unwrap();
+        let mut runtime = DaemonFingerprintBrowserRuntime::new(dir, config);
+        runtime.browser_command = |exe, args| {
+            let flag = |name: &str| args.iter().find_map(|v| v.strip_prefix(name));
+            let mut cmd = process_manager::create_command(exe);
+            cmd.args([
+                "--exact",
+                "fingerprint_browser_runtime::tests::offline_chromium_child",
+            ])
+            .env("FLINT_TEST_BROWSER_DIR", flag("--user-data-dir=").unwrap())
+            .env_remove("FLINT_TEST_BROWSER_PORT");
+            if let Some(port) = flag("--remote-debugging-port=") {
+                cmd.env("FLINT_TEST_BROWSER_PORT", port);
+            }
+            cmd
+        };
+        let profile_dir = runtime
+            .profile_store()
+            .user_data_dir_for(DEFAULT_FINGERPRINT_PROFILE_ID);
+        (Arc::new(runtime), profile_dir)
+    }
+
+    fn launch(
+        runtime: &Arc<DaemonFingerprintBrowserRuntime>,
+    ) -> tokio::task::JoinHandle<LaunchResult> {
+        let r = runtime.clone();
+        tokio::spawn(async move {
+            r.launch_profile(
+                Some(DEFAULT_FINGERPRINT_PROFILE_ID),
+                LaunchMode::Cdp,
+                false,
+                None,
+            )
+            .await
+        })
+    }
+
+    async fn wait_for_start_and_waiter(
+        r: &DaemonFingerprintBrowserRuntime,
+        dir: &Path,
+    ) -> RunningBrowserInstance {
+        tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                let instance = {
+                    let slots = r.instances.lock().unwrap();
+                    match slots.get(DEFAULT_FINGERPRINT_PROFILE_ID) {
+                        Some(BrowserSlot::Starting {
+                            attempt,
+                            process: Some(p),
+                        }) if attempt.result.receiver_count() >= 2
+                            && dir.join(format!("spawned-{}", p.info.pid)).exists() =>
+                        {
+                            Some(p.info.clone())
+                        }
+                        _ => None,
+                    }
+                };
+                if let Some(instance) = instance {
+                    return instance;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("spawned child plus an overlapping launch")
+    }
+
+    async fn wait_for_listener(marker: &Path) -> u16 {
+        tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                if let Some(port) = fs::read_to_string(marker).ok().and_then(|s| s.parse().ok()) {
+                    assert_eq!(
+                        TcpListener::bind(("127.0.0.1", port)).unwrap_err().kind(),
+                        std::io::ErrorKind::AddrInUse
+                    );
+                    return port;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("fixture published its listening port")
+    }
+
+    async fn wait_for_release(port: u16) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match TcpListener::bind(("127.0.0.1", port)) {
+                    Ok(_) => return,
+                    Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::AddrInUse),
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("managed descendant survived cleanup");
+    }
+
+    #[tokio::test]
+    async fn concurrent_profile_launches_share_one_ready_process() {
+        let (r, dir) = launch_fixture().await;
+        let a = launch(&r);
+        let b = launch(&r);
+        wait_for_start_and_waiter(&r, &dir).await;
+        assert!(r.prune_and_list_running().is_empty());
+        fs::write(dir.join("release"), b"").unwrap();
+        let first = a.await.unwrap().unwrap();
+        assert!(first.ws_endpoint.is_some());
+        assert_eq!(b.await.unwrap().unwrap(), first);
+        assert_eq!(r.prune_and_list_running(), vec![first]);
+        assert_eq!(
+            fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with("spawned-"))
+                .count(),
+            1
+        );
+        r.stop_profile(DEFAULT_FINGERPRINT_PROFILE_ID).unwrap();
+        fs::remove_dir_all(r.user_data_dir()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn stop_during_cdp_probe_reaps_child_and_cancels_waiters() {
+        let (r, dir) = launch_fixture().await;
+        let a = launch(&r);
+        let b = launch(&r);
+        let starting = wait_for_start_and_waiter(&r, &dir).await;
+        let renderer = wait_for_listener(&dir.join(format!("renderer-{}", starting.pid))).await;
+        assert!(r.stop_profile(DEFAULT_FINGERPRINT_PROFILE_ID).unwrap());
+        let _released = TcpListener::bind(("127.0.0.1", starting.cdp_port.unwrap()))
+            .expect("stopped child released its listener");
+        wait_for_release(renderer).await;
+        fs::write(dir.join("release"), b"").unwrap();
+        let replacement = launch(&r);
+        for task in [a, b] {
+            let error = tokio::time::timeout(Duration::from_secs(2), task)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap_err();
+            assert!(
+                error.contains("stopped") || error.contains("superseded"),
+                "{error}"
+            );
+        }
+        let ready = replacement.await.unwrap().unwrap();
+        let renderer = wait_for_listener(&dir.join(format!("renderer-{}", ready.pid))).await;
+        assert_eq!(r.prune_and_list_running(), vec![ready]);
+        r.stop_all();
+        wait_for_release(renderer).await;
+        fs::remove_dir_all(r.user_data_dir()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn prune_reaps_orphan_renderer_and_shutdown_spares_unowned_browser() {
+        let (runtime, dir) = launch_fixture().await;
+        let root = runtime.user_data_dir().to_owned();
+        let marker = root.join("unmanaged-browser");
+        // Same executable, not spawned by this runtime. Neither a stale profile,
+        // a matching process name, nor daemon shutdown grants us ownership.
+        let mut external = tokio::process::Command::from(renderer_command(&marker))
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let external_port = wait_for_listener(&marker).await;
+        let first = runtime
+            .launch_profile(None, LaunchMode::Login, true, None)
+            .await
+            .unwrap();
+        let orphan = wait_for_listener(&dir.join(format!("renderer-{}", first.pid))).await;
+        fs::write(dir.join("exit-browser"), b"").unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !runtime.prune_and_list_running().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("browser root exited and was pruned");
+        wait_for_release(orphan).await;
+        assert!(!runtime.stop_profile(&first.profile_id).unwrap());
+
+        fs::remove_file(dir.join("exit-browser")).unwrap();
+        let next = runtime
+            .launch_profile(None, LaunchMode::Login, true, None)
+            .await
+            .unwrap();
+        let renderer = wait_for_listener(&dir.join(format!("renderer-{}", next.pid))).await;
+        drop(runtime);
+        wait_for_release(renderer).await;
+        assert!(external.try_wait().unwrap().is_none());
+        assert_eq!(wait_for_listener(&marker).await, external_port);
+        external.kill().await.unwrap();
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

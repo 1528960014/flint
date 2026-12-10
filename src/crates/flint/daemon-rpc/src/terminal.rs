@@ -13,6 +13,9 @@ use crate::config::unwrap_request;
 use crate::workspace::WorkspaceStore;
 use crate::{DaemonEventBus, DaemonRouter};
 use chrono::Utc;
+use openbitfun_core::service::remote_ssh::remote_terminal::{
+    PtyReadEvent as SshPtyEvent, PtyTermination,
+};
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -587,7 +590,7 @@ pub struct SessionResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalSessionMetrics {
-    pub exit_code: Option<i32>,
+    pub exit_code: Option<i64>,
     pub acknowledged_chars: usize,
     pub history_bytes: usize,
     pub cursor: u64,
@@ -645,6 +648,12 @@ pub struct AcknowledgeRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecuteCommandRequest {
+    #[serde(
+        default,
+        alias = "connection_id",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub connection_id: Option<String>,
     #[serde(default, alias = "session_id", alias = "id")]
     pub session_id: Option<String>,
     pub command: String,
@@ -748,7 +757,8 @@ pub enum TerminalEvent {
     },
     Exit {
         session_id: String,
-        exit_code: Option<i32>,
+        // Preserve both signed local statuses and RFC 4254 uint32 values as JSON numbers.
+        exit_code: Option<i64>,
     },
     TitleChanged {
         session_id: String,
@@ -1449,10 +1459,6 @@ impl InteractivePtySession {
         })
     }
 
-    async fn write_input(&self, data: &str) -> Result<(), String> {
-        self.write_bytes(data.as_bytes()).await
-    }
-
     async fn write_bytes(&self, bytes: &[u8]) -> Result<(), String> {
         if bytes.is_empty() {
             return Ok(());
@@ -1515,10 +1521,6 @@ impl InteractivePtySession {
             self.cols.load(Ordering::Relaxed),
             self.rows.load(Ordering::Relaxed),
         )
-    }
-
-    async fn interrupt(&self) -> Result<(), String> {
-        self.write_bytes(&[0x03]).await
     }
 
     async fn drop_handles(&self) {
@@ -1611,6 +1613,293 @@ impl Drop for InteractivePtySession {
     }
 }
 
+// The RPC router transports handler failures as strings. Keep SSH failure classes
+// stable at that boundary and on the structured terminal Error event. Never
+// forward transport errors: they can contain host, command or credential details.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SshPtyError {
+    NotConnected,
+    ConflictingTarget,
+    InvalidCwd,
+    OpenFailed,
+    Disconnected,
+    MissingExitStatus,
+    ExitSignal,
+    Closed,
+    CaptureUnsupported,
+}
+
+impl SshPtyError {
+    fn detail(self) -> (&'static str, &'static str) {
+        match self {
+            Self::NotConnected => (
+                "SSH_NOT_CONNECTED",
+                "No authenticated SSH transport is active for this connection",
+            ),
+            Self::ConflictingTarget => (
+                "SSH_TARGET_MISMATCH",
+                "Specify either an SSH connection or a host terminal target",
+            ),
+            Self::InvalidCwd => (
+                "SSH_INVALID_CWD",
+                "The remote working directory contains terminal control characters",
+            ),
+            Self::OpenFailed => (
+                "SSH_PTY_OPEN_FAILED",
+                "Could not start the remote pseudo-terminal",
+            ),
+            Self::Disconnected => (
+                "SSH_PTY_DISCONNECTED",
+                "The SSH terminal channel was disconnected",
+            ),
+            Self::ExitSignal => (
+                "SSH_PTY_EXIT_SIGNAL",
+                "The remote process was terminated by a signal without a numeric exit status",
+            ),
+            Self::MissingExitStatus => (
+                "SSH_PTY_NO_EXIT_STATUS",
+                "The SSH terminal channel ended without a reported exit status",
+            ),
+            Self::Closed => (
+                "SSH_PTY_CLOSED",
+                "The SSH terminal is no longer accepting requests",
+            ),
+            Self::CaptureUnsupported => (
+                "SSH_PTY_CAPTURE_UNSUPPORTED",
+                "Use terminal_send_command or terminal_write on this SSH session",
+            ),
+        }
+    }
+
+    fn emit(self, events: &DaemonEventBus, session_id: &str) {
+        let (code, message) = self.detail();
+        emit_terminal_event(
+            events,
+            &TerminalEvent::Error {
+                session_id: Some(session_id.to_owned()),
+                code: Some(code.to_owned()),
+                message: message.to_owned(),
+            },
+        );
+    }
+}
+
+impl std::fmt::Display for SshPtyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (code, message) = self.detail();
+        write!(f, "{code}: {message}")
+    }
+}
+
+/// The string-only JSON-RPC edge preserves the SSH error code as a stable prefix.
+#[derive(Debug, PartialEq, Eq)]
+pub enum TerminalCreateError {
+    Local(String),
+    Ssh(SshPtyError),
+}
+impl From<String> for TerminalCreateError {
+    fn from(message: String) -> Self {
+        Self::Local(message)
+    }
+}
+impl std::fmt::Display for TerminalCreateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Local(message) => f.write_str(message),
+            Self::Ssh(error) => error.fmt(f),
+        }
+    }
+}
+impl std::error::Error for TerminalCreateError {}
+
+#[async_trait::async_trait]
+trait SshPtyChannel: Send {
+    async fn read(&mut self) -> Result<SshPtyEvent, SshPtyError>;
+    async fn write(&mut self, data: &[u8]) -> Result<(), SshPtyError>;
+    async fn resize(&mut self, cols: u16, rows: u16) -> Result<(), SshPtyError>;
+    async fn close(self: Box<Self>, force: bool);
+}
+
+#[async_trait::async_trait]
+trait SshPtyProvider: Send + Sync {
+    async fn open(
+        &self,
+        id: &str,
+        cols: u16,
+        rows: u16,
+        cwd: Option<&str>,
+    ) -> Result<(Box<dyn SshPtyChannel>, String), SshPtyError>;
+}
+
+struct ConnectedSsh;
+
+struct ConnectedChannel {
+    pty: Option<openbitfun_core::service::remote_ssh::PTYSession>,
+    manager: openbitfun_core::service::remote_ssh::SSHConnectionManager,
+}
+
+impl ConnectedChannel {
+    fn pty(&self) -> &openbitfun_core::service::remote_ssh::PTYSession {
+        self.pty.as_ref().expect("live SSH channel")
+    }
+
+    async fn release(pty: openbitfun_core::service::remote_ssh::PTYSession, force: bool) {
+        if let Some(channel) = pty.into_channel().await {
+            // Graceful close half-closes stdin first. Kill/drop closes the
+            // channel immediately without typing into the foreground program.
+            if !force {
+                let _ = timeout(KILL_EXIT_WAIT, channel.eof()).await;
+            }
+            let _ = timeout(KILL_EXIT_WAIT, channel.close()).await;
+        }
+    }
+}
+
+impl Drop for ConnectedChannel {
+    fn drop(&mut self) {
+        // Cancellation during initialization or publication must not strand a
+        // shell on the authenticated transport. Normal exits await release.
+        if let (Some(pty), Ok(runtime)) = (self.pty.take(), tokio::runtime::Handle::try_current()) {
+            runtime.spawn(Self::release(pty, true));
+        }
+    }
+}
+
+// Only accept path data here, not terminal control input. Quote the suffix
+// of ~/ as data too; never expand a remote home from the daemon environment.
+fn remote_cd(cwd: &str) -> Result<String, SshPtyError> {
+    use openbitfun_core::service::remote_ssh::shell_quote_posix;
+    if cwd.chars().any(char::is_control) {
+        return Err(SshPtyError::InvalidCwd);
+    }
+    let path = if cwd == "~" {
+        "\"$HOME\"".into()
+    } else if let Some(rest) = cwd.strip_prefix("~/") {
+        format!("\"$HOME\"/{}", shell_quote_posix(rest))
+    } else if cwd.starts_with('/') {
+        shell_quote_posix(cwd)
+    } else {
+        shell_quote_posix(&format!("./{cwd}"))
+    };
+    Ok(format!("cd {path} || exit 1\n"))
+}
+
+#[async_trait::async_trait]
+impl SshPtyProvider for ConnectedSsh {
+    async fn open(
+        &self,
+        id: &str,
+        cols: u16,
+        rows: u16,
+        cwd: Option<&str>,
+    ) -> Result<(Box<dyn SshPtyChannel>, String), SshPtyError> {
+        let state = openbitfun_core::service::remote_ssh::get_remote_workspace_manager()
+            .ok_or(SshPtyError::NotConnected)?;
+        let manager = state
+            .get_ssh_manager()
+            .await
+            .ok_or(SshPtyError::NotConnected)?;
+        if manager.is_local_process_connection(id).await || !manager.is_connected(id).await {
+            return Err(SshPtyError::NotConnected);
+        }
+        let initial_cd = cwd.map(remote_cd).transpose()?;
+        let cwd = match cwd {
+            Some(dir) => dir.to_owned(),
+            None => manager
+                .get_server_info(id)
+                .await
+                .map(|info| info.home_dir)
+                .filter(|home| !home.is_empty())
+                .unwrap_or_else(|| "~".into()),
+        };
+        // open_pty only opens a channel on the current live handle and checks
+        // its identity again before returning. Never ensure_connected/reconnect
+        // from a saved profile or use the legacy local/Docker/WSL surrogate.
+        let pty = match manager.open_pty(id, cols.into(), rows.into()).await {
+            Ok(pty) => pty,
+            Err(_) if !manager.is_connected(id).await => return Err(SshPtyError::NotConnected),
+            Err(_) => return Err(SshPtyError::OpenFailed),
+        };
+        let mut channel = Box::new(ConnectedChannel {
+            pty: Some(pty),
+            manager,
+        });
+        if let Some(cmd) = initial_cd {
+            if !matches!(
+                timeout(Duration::from_secs(5), channel.write(cmd.as_bytes())).await,
+                Ok(Ok(()))
+            ) {
+                channel.close(true).await;
+                return Err(SshPtyError::OpenFailed);
+            }
+        }
+        Ok((channel, cwd))
+    }
+}
+
+#[async_trait::async_trait]
+impl SshPtyChannel for ConnectedChannel {
+    async fn read(&mut self) -> Result<SshPtyEvent, SshPtyError> {
+        let event = self.pty().read_event().await;
+        if matches!(event, SshPtyEvent::End(PtyTermination::Unreported))
+            && !self.manager.is_connected(self.pty().connection_id()).await
+        {
+            return Err(SshPtyError::Disconnected);
+        }
+        Ok(event)
+    }
+    async fn write(&mut self, data: &[u8]) -> Result<(), SshPtyError> {
+        self.pty()
+            .write(data)
+            .await
+            .map_err(|_| SshPtyError::Disconnected)
+    }
+    async fn resize(&mut self, cols: u16, rows: u16) -> Result<(), SshPtyError> {
+        self.pty()
+            .resize(cols.into(), rows.into())
+            .await
+            .map_err(|_| SshPtyError::Disconnected)
+    }
+    async fn close(mut self: Box<Self>, force: bool) {
+        if let Some(pty) = self.pty.take() {
+            Self::release(pty, force).await;
+        }
+    }
+}
+
+enum SshPtyOp {
+    Write(Vec<u8>),
+    Resize(u16, u16),
+}
+type SshPtyRequest = (SshPtyOp, oneshot::Sender<Result<(), SshPtyError>>);
+
+struct SshPtyHandle {
+    connection_id: String,
+    tx: mpsc::Sender<SshPtyRequest>,
+    stop: tokio_util::sync::CancellationToken,
+    force: Arc<AtomicBool>,
+    close_lease: tokio::sync::Semaphore,
+}
+
+impl SshPtyHandle {
+    async fn request(&self, op: SshPtyOp) -> Result<(), String> {
+        let (reply, done) = oneshot::channel();
+        self.tx
+            .send((op, reply))
+            .await
+            .map_err(|_| SshPtyError::Closed.to_string())?;
+        done.await
+            .unwrap_or(Err(SshPtyError::Closed))
+            .map_err(|e| e.to_string())
+    }
+}
+
+impl Drop for SshPtyHandle {
+    fn drop(&mut self) {
+        self.stop.cancel();
+    }
+}
+
 async fn wait_for_exit_flag(exited: &AtomicBool, exit_notify: &Notify, limit: Duration) -> bool {
     if exited.load(Ordering::Acquire) {
         return true;
@@ -1642,12 +1931,46 @@ impl SessionStatus {
 struct SessionMeta {
     cwd: String,
     status: SessionStatus,
-    exit_code: Option<i32>,
+    exit_code: Option<i64>,
     exited_at_ms: Option<i64>,
     cols: u16,
     rows: u16,
     acknowledged_chars: usize,
     history: TerminalReplayHistory,
+}
+
+enum SessionPty {
+    Local(InteractivePtySession),
+    Ssh(SshPtyHandle),
+}
+
+impl SessionPty {
+    async fn write_bytes(&self, data: &[u8]) -> Result<(), String> {
+        match self {
+            Self::Local(pty) => pty.write_bytes(data).await,
+            Self::Ssh(pty) => pty.request(SshPtyOp::Write(data.to_vec())).await,
+        }
+    }
+
+    async fn resize(&self, cols: u16, rows: u16) -> Result<(u16, u16), String> {
+        match self {
+            Self::Local(pty) => pty.resize(cols, rows).await,
+            Self::Ssh(pty) => {
+                pty.request(SshPtyOp::Resize(cols, rows)).await?;
+                Ok((cols, rows))
+            }
+        }
+    }
+}
+
+enum SessionPump {
+    Local(mpsc::Receiver<Vec<u8>>, oneshot::Receiver<Option<i32>>),
+    Ssh(
+        Box<dyn SshPtyChannel>,
+        mpsc::Receiver<SshPtyRequest>,
+        tokio_util::sync::CancellationToken,
+        Arc<AtomicBool>,
+    ),
 }
 
 struct ManagedSession {
@@ -1662,13 +1985,20 @@ struct ManagedSession {
     pid: Option<u32>,
     created_at_ms: i64,
     meta: Mutex<SessionMeta>,
-    pty: Option<InteractivePtySession>,
+    pty: Option<SessionPty>,
     has_shell_integration: AtomicBool,
     exited: AtomicBool,
     exit_notify: Notify,
 }
 
 impl ManagedSession {
+    fn connection_id(&self) -> Option<&str> {
+        match &self.pty {
+            Some(SessionPty::Ssh(ssh)) => Some(&ssh.connection_id),
+            _ => None,
+        }
+    }
+
     async fn snapshot(&self) -> SessionResponse {
         let meta = self.meta.lock().await;
         SessionResponse {
@@ -1682,7 +2012,7 @@ impl ManagedSession {
             status: meta.status.as_str().to_string(),
             cols: meta.cols,
             rows: meta.rows,
-            connection_id: None,
+            connection_id: self.connection_id().map(str::to_owned),
             source: self.source.clone(),
         }
     }
@@ -1712,9 +2042,25 @@ impl ManagedSession {
     }
 
     async fn terminate(&self, immediate: bool) {
-        if let Some(pty) = &self.pty {
-            pty.terminate(&self.shell_type, immediate, &self.exited, &self.exit_notify)
-                .await;
+        match &self.pty {
+            Some(SessionPty::Local(pty)) => {
+                pty.terminate(&self.shell_type, immediate, &self.exited, &self.exit_notify)
+                    .await;
+            }
+            Some(SessionPty::Ssh(pty)) => {
+                if immediate {
+                    pty.force.store(true, Ordering::Release);
+                }
+                pty.stop.cancel();
+                loop {
+                    let done = self.exit_notify.notified();
+                    if self.exited.load(Ordering::Acquire) {
+                        break;
+                    }
+                    done.await;
+                }
+            }
+            None => {}
         }
     }
 }
@@ -2025,15 +2371,21 @@ async fn pump_pty_session(
     }
 
     drop(data_rx);
-    if let Some(pty) = &session.pty {
+    let killed = if let Some(SessionPty::Local(pty)) = &session.pty {
         pty.drop_handles().await;
-    }
+        pty.killed.load(Ordering::Acquire)
+    } else {
+        false
+    };
+    finish_pty_session(&session, &events, exit_code.map(i64::from), killed).await;
+}
 
-    let killed = session
-        .pty
-        .as_ref()
-        .is_some_and(|pty| pty.killed.load(Ordering::Acquire));
-
+async fn finish_pty_session(
+    session: &ManagedSession,
+    events: &DaemonEventBus,
+    exit_code: Option<i64>,
+    killed: bool,
+) {
     {
         let mut meta = session.meta.lock().await;
         meta.exit_code = exit_code;
@@ -2049,16 +2401,84 @@ async fn pump_pty_session(
         }
     }
 
-    session.exited.store(true, Ordering::Release);
-    session.exit_notify.notify_waiters();
-
     emit_terminal_event(
-        &events,
+        events,
         &TerminalEvent::Exit {
             session_id: session.id.clone(),
             exit_code,
         },
     );
+    session.exited.store(true, Ordering::Release);
+    session.exit_notify.notify_waiters();
+}
+
+// One owner per SSH channel. No manager locks across reads/writes and no
+// detached reader retaining the session map. Cancellation also wins if a
+// full SSH window has stalled an in-flight write.
+async fn pump_ssh_session(
+    session: std::sync::Weak<ManagedSession>,
+    events: DaemonEventBus,
+    mut channel: Box<dyn SshPtyChannel>,
+    mut requests: mpsc::Receiver<SshPtyRequest>,
+    stop: tokio_util::sync::CancellationToken,
+    force: Arc<AtomicBool>,
+) {
+    let mut decoder = Utf8StreamDecoder::new();
+    let mut osc = OscStreamParser::new();
+    let result = loop {
+        tokio::select! {
+            _ = stop.cancelled() => break Ok(None),
+            req = requests.recv() => {
+                let Some((op, ack)) = req else { break Ok(None) };
+                let result = tokio::select! {
+                    _ = stop.cancelled() => break Ok(None),
+                    r = timeout(Duration::from_secs(15), async {
+                        match op {
+                            SshPtyOp::Write(data) => channel.write(&data).await,
+                            SshPtyOp::Resize(cols, rows) => channel.resize(cols, rows).await,
+                        }
+                    }) => r.unwrap_or(Err(SshPtyError::Disconnected)),
+                };
+                let _ = ack.send(result);
+                if let Err(err) = result { break Err(err) }
+            }
+            event = channel.read() => match event {
+                Ok(SshPtyEvent::Data(bytes)) => {
+                    let Some(session) = session.upgrade() else { break Ok(None) };
+                    let text = decoder.decode_chunk(&bytes);
+                    if !text.is_empty() {
+                        process_pty_text(&session, &events, &mut osc, text).await;
+                    }
+                }
+                Ok(SshPtyEvent::End(PtyTermination::Status(code))) => break Ok(Some(i64::from(code))),
+                Ok(SshPtyEvent::End(PtyTermination::Signal)) => break Err(SshPtyError::ExitSignal),
+                Ok(SshPtyEvent::End(PtyTermination::Unreported)) => break Ok(None),
+                Err(error) => break Err(error),
+            }
+        }
+    };
+    drop(requests); // resolve pending callers even if transport cleanup takes time
+    channel.close(force.load(Ordering::Acquire)).await;
+    if let Some(session) = session.upgrade() {
+        let tail = decoder.flush();
+        if !tail.is_empty() {
+            process_pty_text(&session, &events, &mut osc, tail).await;
+        }
+        match result {
+            Err(error) => error.emit(&events, &session.id),
+            Ok(None) if !stop.is_cancelled() => {
+                SshPtyError::MissingExitStatus.emit(&events, &session.id)
+            }
+            _ => {}
+        }
+        finish_pty_session(
+            &session,
+            &events,
+            result.ok().flatten(),
+            stop.is_cancelled(),
+        )
+        .await;
+    }
 }
 
 async fn drain_reader_to_bytes<R>(mut reader: R) -> Vec<u8>
@@ -2077,10 +2497,11 @@ where
     out
 }
 
-/// Thread-safe manager for interactive local terminal sessions and one-shot shell execution.
+/// Manager for local and authenticated SSH interactive sessions and local one-shot execution.
 pub struct TerminalManager {
     sessions: Mutex<HashMap<String, Arc<ManagedSession>>>,
     workspaces: Option<Arc<WorkspaceStore>>,
+    ssh: Arc<dyn SshPtyProvider>,
 }
 
 impl Default for TerminalManager {
@@ -2095,6 +2516,7 @@ impl TerminalManager {
         Self {
             sessions: Mutex::new(HashMap::new()),
             workspaces: None,
+            ssh: Arc::new(ConnectedSsh),
         }
     }
 
@@ -2103,8 +2525,8 @@ impl TerminalManager {
     /// is omitted.
     pub fn with_workspace_store(workspaces: Arc<WorkspaceStore>) -> Self {
         Self {
-            sessions: Mutex::new(HashMap::new()),
             workspaces: Some(workspaces),
+            ..Self::new()
         }
     }
 
@@ -2161,18 +2583,7 @@ impl TerminalManager {
         &self,
         request: CreateSessionRequest,
         events: DaemonEventBus,
-    ) -> Result<SessionResponse, String> {
-        if let Some(connection_id) = request
-            .connection_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-        {
-            return Err(format!(
-                "Remote SSH terminal connection '{connection_id}' is not supported by the local daemon"
-            ));
-        }
-
+    ) -> Result<SessionResponse, TerminalCreateError> {
         self.prune_exited_sessions().await;
 
         let session_id = request
@@ -2186,21 +2597,87 @@ impl TerminalManager {
         {
             let guard = self.sessions.lock().await;
             if guard.contains_key(&session_id) {
-                return Err(format!("Terminal session '{session_id}' already exists"));
+                return Err(format!("Terminal session '{session_id}' already exists").into());
             }
         }
 
-        let (shell_type, shell_path) = resolve_shell(
-            request.shell_id.as_deref(),
-            request.shell_type.as_deref(),
-        )?;
-
-        let cwd_path = self.resolve_create_working_directory(&request).await?;
-        let cwd = cwd_path.to_string_lossy().into_owned();
         let cols = request.cols.filter(|&c| c > 0).unwrap_or(DEFAULT_COLS);
         let rows = request.rows.filter(|&r| r > 0).unwrap_or(DEFAULT_ROWS);
-        let env = request.env.unwrap_or_default();
         let source = normalize_session_source(request.source.as_deref());
+        // The empty string is the existing explicit-local sentinel. A nonempty
+        // but malformed ID (including just whitespace) is never a local request.
+        let connection = request
+            .connection_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(str::trim);
+        // hostWorkspaceTarget describes the owner of an explicitly *host* PTY.
+        // Its nested connection ID is not a request to run the shell on SSH.
+        if connection.is_some() && request.host_workspace_target.is_some() {
+            SshPtyError::ConflictingTarget.emit(&events, &session_id);
+            return Err(TerminalCreateError::Ssh(SshPtyError::ConflictingTarget));
+        }
+        let (pty, pump, shell_type, shell_path, cwd, env, pid) = if let Some(id) = connection {
+            // Remote paths are target data: never resolve/canonicalize on the daemon.
+            let cwd = request
+                .working_directory
+                .as_deref()
+                .filter(|p| !p.is_empty());
+            let (channel, cwd) = self.ssh.open(id, cols, rows, cwd).await.map_err(|e| {
+                e.emit(&events, &session_id);
+                TerminalCreateError::Ssh(e)
+            })?;
+            let (tx, rx) = mpsc::channel(32);
+            let stop = tokio_util::sync::CancellationToken::new();
+            let force = Arc::new(AtomicBool::new(false));
+            (
+                SessionPty::Ssh(SshPtyHandle {
+                    connection_id: id.to_owned(),
+                    tx,
+                    stop: stop.clone(),
+                    force: force.clone(),
+                    close_lease: tokio::sync::Semaphore::new(1),
+                }),
+                SessionPump::Ssh(channel, rx, stop, force),
+                ShellType::Custom("Remote".into()),
+                String::new(),
+                cwd,
+                HashMap::new(),
+                None,
+            )
+        } else {
+            let (shell_type, shell_path) =
+                resolve_shell(request.shell_id.as_deref(), request.shell_type.as_deref())?;
+            let cwd_path = self.resolve_create_working_directory(&request).await?;
+            let cwd = cwd_path.to_string_lossy().into_owned();
+            let env = request.env.unwrap_or_default();
+            let sid = session_id.clone();
+            let st = shell_type.clone();
+            let sp = shell_path.clone();
+            let child_env = env.clone();
+            let out = tokio::task::spawn_blocking(move || {
+                InteractivePtySession::spawn(PtySpawnSpec {
+                    session_id: &sid,
+                    shell_type: &st,
+                    shell_path: &sp,
+                    cwd: &cwd_path,
+                    cols,
+                    rows,
+                    env: &child_env,
+                })
+            })
+            .await
+            .map_err(|err| format!("Terminal PTY spawn task failed: {err}"))??;
+            (
+                SessionPty::Local(out.pty),
+                SessionPump::Local(out.data_rx, out.exit_rx),
+                shell_type,
+                shell_path,
+                cwd,
+                env,
+                out.pid,
+            )
+        };
         let name = request
             .name
             .as_deref()
@@ -2209,26 +2686,6 @@ impl TerminalManager {
             .map(str::to_string)
             .unwrap_or_else(|| shell_type.display_name().to_string());
 
-        let sid_clone = session_id.clone();
-        let st_clone = shell_type.clone();
-        let sp_clone = shell_path.clone();
-        let cwd_clone = cwd_path.clone();
-        let env_clone = env.clone();
-        let spawn_out = tokio::task::spawn_blocking(move || {
-            InteractivePtySession::spawn(PtySpawnSpec {
-                session_id: &sid_clone,
-                shell_type: &st_clone,
-                shell_path: &sp_clone,
-                cwd: &cwd_clone,
-                cols,
-                rows,
-                env: &env_clone,
-            })
-        })
-        .await
-        .map_err(|err| format!("Terminal PTY spawn task failed: {err}"))??;
-
-        let pid = spawn_out.pid;
         let session = Arc::new(ManagedSession {
             id: session_id.clone(),
             name,
@@ -2255,7 +2712,7 @@ impl TerminalManager {
                 acknowledged_chars: 0,
                 history: TerminalReplayHistory::default(),
             }),
-            pty: Some(spawn_out.pty),
+            pty: Some(pty),
             has_shell_integration: AtomicBool::new(false),
             exited: AtomicBool::new(false),
             exit_notify: Notify::new(),
@@ -2271,10 +2728,14 @@ impl TerminalManager {
             }
         };
         if duplicate {
-            drop(spawn_out.data_rx);
-            drop(spawn_out.exit_rx);
-            session.terminate(true).await;
-            return Err(format!("Terminal session '{session_id}' already exists"));
+            match pump {
+                SessionPump::Ssh(channel, ..) => channel.close(true).await,
+                SessionPump::Local(data, exit) => {
+                    drop((data, exit));
+                    session.terminate(true).await;
+                }
+            }
+            return Err(format!("Terminal session '{session_id}' already exists").into());
         }
 
         emit_terminal_event(
@@ -2294,12 +2755,21 @@ impl TerminalManager {
             },
         );
 
-        tokio::spawn(pump_pty_session(
-            Arc::clone(&session),
-            events,
-            spawn_out.data_rx,
-            spawn_out.exit_rx,
-        ));
+        match pump {
+            SessionPump::Local(data, exit) => {
+                tokio::spawn(pump_pty_session(Arc::clone(&session), events, data, exit));
+            }
+            SessionPump::Ssh(channel, requests, stop, force) => {
+                tokio::spawn(pump_ssh_session(
+                    Arc::downgrade(&session),
+                    events,
+                    channel,
+                    requests,
+                    stop,
+                    force,
+                ));
+            }
+        }
 
         Ok(session.snapshot().await)
     }
@@ -2363,10 +2833,11 @@ impl TerminalManager {
                 "Terminal session '{session_id}' is not accepting input"
             ));
         }
-        let pty = session.pty.as_ref().ok_or_else(|| {
-            format!("Terminal session '{session_id}' is not accepting input")
-        })?;
-        pty.write_input(data).await
+        let pty = session
+            .pty
+            .as_ref()
+            .ok_or_else(|| format!("Terminal session '{session_id}' is not accepting input"))?;
+        pty.write_bytes(data.as_bytes()).await
     }
 
     /// Sends a command line to the session's interactive shell without waiting for completion.
@@ -2384,17 +2855,22 @@ impl TerminalManager {
         }
         let mut payload = command.to_string();
         if !payload.ends_with('\n') {
-            if cfg!(windows) {
+            if session.connection_id().is_none() && cfg!(windows) {
                 payload.push_str("\r\n");
             } else {
                 payload.push('\n');
             }
         }
 
-        let pty = session.pty.as_ref().ok_or_else(|| {
-            format!("Terminal session '{session_id}' is not accepting input")
-        })?;
-        pty.write_input(&payload).await?;
+        let pty = session
+            .pty
+            .as_ref()
+            .ok_or_else(|| format!("Terminal session '{session_id}' is not accepting input"))?;
+        pty.write_bytes(payload.as_bytes()).await?;
+        if session.connection_id().is_some() {
+            // Only target shell integration can authoritatively report a remote cd.
+            return Ok(());
+        }
 
         let new_cwd = {
             let mut meta = session.meta.lock().await;
@@ -2476,7 +2952,7 @@ impl TerminalManager {
         })?;
 
         match normalized.as_str() {
-            "SIGINT" | "INT" => pty.interrupt().await,
+            "SIGINT" | "INT" => pty.write_bytes(&[0x03]).await,
             "SIGTSTP" | "TSTP" => pty.write_bytes(&[0x1a]).await,
             "SIGQUIT" | "QUIT" => pty.write_bytes(&[0x1c]).await,
             "EOF" => pty.write_bytes(&[0x04]).await,
@@ -2532,6 +3008,15 @@ impl TerminalManager {
         request: ExecuteCommandRequest,
         events: &DaemonEventBus,
     ) -> Result<ExecuteCommandResponse, String> {
+        // Never interpret an explicitly SSH-scoped one-shot as a host command,
+        // even when the caller did not supply an interactive session ID.
+        if request
+            .connection_id
+            .as_deref()
+            .is_some_and(|id| !id.is_empty())
+        {
+            return Err(SshPtyError::CaptureUnsupported.to_string());
+        }
         let command_text = request.command.trim();
         if command_text.is_empty() {
             return Err("Command must not be empty".to_string());
@@ -2547,6 +3032,12 @@ impl TerminalManager {
             None => None,
         };
 
+        if target_session
+            .as_ref()
+            .is_some_and(|s| s.connection_id().is_some())
+        {
+            return Err(SshPtyError::CaptureUnsupported.to_string());
+        }
         let (shell_type, shell_path, cwd_path, mut env) = if let Some(session) = &target_session {
             let cwd = session.meta.lock().await.cwd.clone();
             (
@@ -2674,19 +3165,41 @@ impl TerminalManager {
     ) -> Result<(), String> {
         let session = {
             let mut guard = self.sessions.lock().await;
-            guard
-                .remove(session_id)
-                .ok_or_else(|| format!("Terminal session '{session_id}' not found"))?
+            let session = guard
+                .get(session_id)
+                .cloned()
+                .ok_or_else(|| format!("Terminal session '{session_id}' not found"))?;
+            if session.connection_id().is_none() {
+                guard.remove(session_id);
+            }
+            session
         };
-
+        // Reserve the ID through Exit/Destroyed. Cancellation releases the lease
+        // so an ended session can still be pruned or explicitly closed.
+        let _lease = match &session.pty {
+            Some(SessionPty::Ssh(ssh)) => Some(
+                ssh.close_lease
+                    .try_acquire()
+                    .map_err(|_| SshPtyError::Closed.to_string())?,
+            ),
+            _ => None,
+        };
         session.terminate(immediate).await;
-
-        emit_terminal_event(
-            events,
-            &TerminalEvent::SessionDestroyed {
-                session_id: session_id.to_string(),
-            },
-        );
+        let destroyed = TerminalEvent::SessionDestroyed {
+            session_id: session_id.to_owned(),
+        };
+        if session.connection_id().is_some() {
+            let mut guard = self.sessions.lock().await;
+            if guard
+                .get(session_id)
+                .is_some_and(|s| Arc::ptr_eq(s, &session))
+            {
+                guard.remove(session_id);
+                emit_terminal_event(events, &destroyed);
+            }
+        } else {
+            emit_terminal_event(events, &destroyed);
+        }
         Ok(())
     }
 
@@ -2764,7 +3277,8 @@ impl TerminalManager {
         for (id, target) in to_remove {
             let should_remove = guard
                 .get(&id)
-                .is_some_and(|cur| Arc::ptr_eq(cur, &target) && cur.exited.load(Ordering::Acquire));
+                .is_some_and(|cur| Arc::ptr_eq(cur, &target) && cur.exited.load(Ordering::Acquire)
+                    && !matches!(&cur.pty, Some(SessionPty::Ssh(ssh)) if ssh.close_lease.available_permits() == 0));
             if should_remove {
                 guard.remove(&id);
                 removed += 1;
@@ -2846,7 +3360,10 @@ pub fn register_terminal_commands(router: &mut DaemonRouter, manager: Arc<Termin
             let manager = Arc::clone(&manager);
             async move {
                 let request = parse_create_request(&params)?;
-                let session = manager.create_session(request, events).await?;
+                let session = manager
+                    .create_session(request, events)
+                    .await
+                    .map_err(|e| e.to_string())?;
                 serialize_result(&session, "terminal session")
             }
         });
@@ -3081,6 +3598,405 @@ mod tests {
     use crate::HostEventEnvelope;
     use serde_json::json;
     use tokio::sync::broadcast;
+
+    #[tokio::test]
+    async fn ssh_unknown_connection_fails_before_local_shell_or_cwd_resolution() {
+        let manager = TerminalManager::new();
+        let events = DaemonEventBus::new(32);
+        let mut rx = events.subscribe();
+        let request = CreateSessionRequest {
+            session_id: Some("unknown-target".into()),
+            connection_id: Some("not-a-live-ssh-transport".into()),
+            shell_id: Some("not-a-local-shell".into()),
+            working_directory: Some("/remote/only/not-on-the-controller".into()),
+            ..Default::default()
+        };
+        let error = manager.create_session(request, events).await.unwrap_err();
+        assert_eq!(error, TerminalCreateError::Ssh(SshPtyError::NotConnected));
+        assert!(manager.list_sessions(None).await.is_empty());
+        let event: TerminalEvent = serde_json::from_value(rx.try_recv().unwrap().payload).unwrap();
+        assert!(
+            matches!(event, TerminalEvent::Error { code: Some(code), .. } if code == "SSH_NOT_CONNECTED")
+        );
+        assert!(rx.try_recv().is_err(), "no Ready, Created, or local output");
+        let request =
+            parse_execute_request(&json!({"connection_id":"missing","command":"echo never-local"}))
+                .unwrap();
+        assert_eq!(
+            manager
+                .execute_command(request, &DaemonEventBus::new(32))
+                .await
+                .unwrap_err(),
+            SshPtyError::CaptureUnsupported.to_string()
+        );
+    }
+
+    #[test]
+    fn ssh_cwd_is_posix_data_not_interactive_input() {
+        assert_eq!(remote_cd("/").unwrap(), "cd / || exit 1\n");
+        assert_eq!(remote_cd("~").unwrap(), "cd \"$HOME\" || exit 1\n");
+        assert_eq!(
+            remote_cd("~/a'b $(test)").unwrap(),
+            "cd \"$HOME\"/'a'\\''b $(test)' || exit 1\n"
+        );
+        assert_eq!(remote_cd("-").unwrap(), "cd ./- || exit 1\n");
+        for path in ["/tmp/bad\ncommand", "/tmp/\r", "/tmp/\x03", "/tmp/\x7f"] {
+            assert_eq!(remote_cd(path), Err(SshPtyError::InvalidCwd));
+        }
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum ObservedSshOp {
+        Write(Vec<u8>),
+        Resize(u16, u16),
+        Close(bool),
+    }
+
+    struct FixtureChannel {
+        rx: mpsc::UnboundedReceiver<Result<SshPtyEvent, SshPtyError>>,
+        ops: mpsc::UnboundedSender<ObservedSshOp>,
+    }
+    #[async_trait::async_trait]
+    impl SshPtyChannel for FixtureChannel {
+        async fn read(&mut self) -> Result<SshPtyEvent, SshPtyError> {
+            self.rx
+                .recv()
+                .await
+                .unwrap_or(Err(SshPtyError::Disconnected))
+        }
+        async fn write(&mut self, bytes: &[u8]) -> Result<(), SshPtyError> {
+            self.ops.send(ObservedSshOp::Write(bytes.to_vec())).unwrap();
+            if bytes == b"stall" {
+                return std::future::pending().await;
+            }
+            Ok(())
+        }
+        async fn resize(&mut self, cols: u16, rows: u16) -> Result<(), SshPtyError> {
+            self.ops.send(ObservedSshOp::Resize(cols, rows)).unwrap();
+            Ok(())
+        }
+        async fn close(self: Box<Self>, force: bool) {
+            let _ = self.ops.send(ObservedSshOp::Close(force));
+        }
+    }
+
+    struct OpenedChannel {
+        id: String,
+        cols: u16,
+        rows: u16,
+        cwd: String,
+        frames: mpsc::UnboundedSender<Result<SshPtyEvent, SshPtyError>>,
+        ops: mpsc::UnboundedReceiver<ObservedSshOp>,
+    }
+    struct FixtureSsh(mpsc::UnboundedSender<OpenedChannel>);
+    #[async_trait::async_trait]
+    impl SshPtyProvider for FixtureSsh {
+        async fn open(
+            &self,
+            id: &str,
+            cols: u16,
+            rows: u16,
+            cwd: Option<&str>,
+        ) -> Result<(Box<dyn SshPtyChannel>, String), SshPtyError> {
+            let (frames, rx) = mpsc::unbounded_channel();
+            let (tx, ops) = mpsc::unbounded_channel();
+            let cwd = cwd.unwrap_or("/remote/home").to_owned();
+            self.0
+                .send(OpenedChannel {
+                    id: id.into(),
+                    cols,
+                    rows,
+                    cwd: cwd.clone(),
+                    frames,
+                    ops,
+                })
+                .unwrap();
+            Ok((Box::new(FixtureChannel { rx, ops: tx }), cwd))
+        }
+    }
+
+    fn ssh_fixture() -> (
+        Arc<TerminalManager>,
+        DaemonEventBus,
+        mpsc::UnboundedReceiver<OpenedChannel>,
+    ) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        (
+            Arc::new(TerminalManager {
+                ssh: Arc::new(FixtureSsh(tx)),
+                ..TerminalManager::new()
+            }),
+            DaemonEventBus::new(128),
+            rx,
+        )
+    }
+
+    async fn open_fixture(
+        manager: &TerminalManager,
+        events: &DaemonEventBus,
+        id: &str,
+    ) -> SessionResponse {
+        manager
+            .create_session(
+                CreateSessionRequest {
+                    session_id: Some(id.into()),
+                    connection_id: Some("same-transport".into()),
+                    cols: Some(111),
+                    rows: Some(37),
+                    working_directory: Some("/remote/only path".into()),
+                    shell_id: Some("must-not-resolve-a-local-shell".into()),
+                    ..Default::default()
+                },
+                events.clone(),
+            )
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn ssh_sessions_share_transport_not_input_resize_history_or_exit() {
+        let (manager, events, mut opens) = ssh_fixture();
+        let mut bus = events.subscribe();
+        let a = open_fixture(&manager, &events, "a").await;
+        open_fixture(&manager, &events, "b").await;
+        let mut first = opens.try_recv().unwrap();
+        let mut second = opens.try_recv().unwrap();
+        assert_eq!(
+            (
+                first.id.as_str(),
+                first.cols,
+                first.rows,
+                first.cwd.as_str()
+            ),
+            ("same-transport", 111, 37, "/remote/only path")
+        );
+        assert_eq!(a.connection_id.as_deref(), Some(first.id.as_str()));
+        assert_eq!(a.initial_cwd.as_deref(), Some(first.cwd.as_str()));
+        assert_eq!(a.pid, None);
+
+        manager.write("a", "input").await.unwrap();
+        manager.resize("a", 153, 55, &events).await.unwrap();
+        manager.send_command("a", "cd /", &events).await.unwrap();
+        assert_eq!(
+            first.ops.try_recv().unwrap(),
+            ObservedSshOp::Write(b"input".to_vec())
+        );
+        assert_eq!(
+            first.ops.try_recv().unwrap(),
+            ObservedSshOp::Resize(153, 55)
+        );
+        assert_eq!(
+            first.ops.try_recv().unwrap(),
+            ObservedSshOp::Write(b"cd /\n".to_vec())
+        );
+        assert!(second.ops.try_recv().is_err());
+        assert_eq!(
+            manager.get_session("a").await.unwrap().cwd,
+            "/remote/only path"
+        );
+        assert_eq!(manager.get_session("b").await.unwrap().cols, 111);
+        let scoped_exec = parse_execute_request(
+            &json!({"sessionId":"a","command":"echo should-not-run-locally"}),
+        )
+        .unwrap();
+        assert_eq!(
+            manager
+                .execute_command(scoped_exec, &events)
+                .await
+                .unwrap_err(),
+            SshPtyError::CaptureUnsupported.to_string()
+        );
+
+        first
+            .frames
+            .send(Ok(SshPtyEvent::Data(vec![0xe4, 0xb8])))
+            .unwrap();
+        first
+            .frames
+            .send(Ok(SshPtyEvent::Data(vec![0xad, b'\n'])))
+            .unwrap();
+        first
+            .frames
+            .send(Ok(SshPtyEvent::End(PtyTermination::Status(37))))
+            .unwrap();
+        let emitted = collect_terminal_events_until(&mut bus, Duration::from_secs(3), |evts| {
+            evts.iter()
+                .any(|e| matches!(e, TerminalEvent::Exit { session_id, .. } if session_id == "a"))
+        })
+        .await;
+        assert!(matches!(
+            emitted.last(),
+            Some(TerminalEvent::Exit {
+                exit_code: Some(37),
+                ..
+            })
+        ));
+        assert!(emitted.iter().any(|e| matches!(e, TerminalEvent::Data {session_id, data} if session_id == "a" && data == "中\n")));
+        assert_eq!(
+            manager.session_metrics("a").await.unwrap().exit_code,
+            Some(37)
+        );
+        assert_eq!(manager.get_history("a", None).await.unwrap().data, "中\n");
+        assert!(manager
+            .get_history("b", None)
+            .await
+            .unwrap()
+            .data
+            .is_empty());
+        assert_eq!(first.ops.try_recv().unwrap(), ObservedSshOp::Close(false));
+        assert!(first.frames.is_closed());
+        manager.write("b", "still live").await.unwrap();
+        assert_eq!(
+            second.ops.try_recv().unwrap(),
+            ObservedSshOp::Write(b"still live".to_vec())
+        );
+
+        drop(second.frames); // transport disappears without any further RPC
+        let ended = collect_terminal_events_until(&mut bus, Duration::from_secs(3), |evts| {
+            evts.iter()
+                .any(|e| matches!(e, TerminalEvent::Exit {session_id, ..} if session_id == "b"))
+        })
+        .await;
+        assert!(ended.iter().any(|e| matches!(e, TerminalEvent::Error {code: Some(code), ..} if code == "SSH_PTY_DISCONNECTED")));
+        assert!(matches!(
+            ended.last(),
+            Some(TerminalEvent::Exit {
+                exit_code: None,
+                ..
+            })
+        ));
+        assert_eq!(second.ops.try_recv().unwrap(), ObservedSshOp::Close(false));
+        assert!(manager.write("b", "late").await.is_err());
+        assert_eq!(manager.prune_exited_sessions_with(0, -1).await, 2);
+    }
+
+    #[tokio::test]
+    async fn ssh_exit_events_preserve_uint32_without_inventing_status_on_signal_or_close() {
+        let (manager, events, mut opens) = ssh_fixture();
+        for (id, report, code, error) in [
+            (
+                "wide",
+                PtyTermination::Status(u32::MAX),
+                Some(i64::from(u32::MAX)),
+                None,
+            ),
+            (
+                "signal",
+                PtyTermination::Signal,
+                None,
+                Some("SSH_PTY_EXIT_SIGNAL"),
+            ),
+            (
+                "no-report",
+                PtyTermination::Unreported,
+                None,
+                Some("SSH_PTY_NO_EXIT_STATUS"),
+            ),
+        ] {
+            let mut bus = events.subscribe();
+            open_fixture(&manager, &events, id).await;
+            let channel = opens.try_recv().unwrap();
+            channel.frames.send(Ok(SshPtyEvent::End(report))).unwrap();
+            let emitted = collect_terminal_events_until(&mut bus, Duration::from_secs(2), |evts| {
+                matches!(evts.last(), Some(TerminalEvent::Exit { .. }))
+            })
+            .await;
+            assert!(
+                matches!(emitted.last(), Some(TerminalEvent::Exit {session_id, exit_code}) if session_id == id && *exit_code == code)
+            );
+            assert_eq!(manager.session_metrics(id).await.unwrap().exit_code, code);
+            let actual_error = emitted.iter().find_map(|e| match e {
+                TerminalEvent::Error { code, .. } => code.as_deref(),
+                _ => None,
+            });
+            assert_eq!(actual_error, error);
+        }
+    }
+
+    #[tokio::test]
+    async fn ssh_close_and_kill_release_channel_even_with_stalled_write() {
+        for immediate in [false, true] {
+            let (manager, events, mut opens) = ssh_fixture();
+            let mut bus = events.subscribe();
+            open_fixture(&manager, &events, "busy").await;
+            let mut channel = opens.try_recv().unwrap();
+            let writer = tokio::spawn({
+                let manager = Arc::clone(&manager);
+                async move { manager.write("busy", "stall").await }
+            });
+            assert_eq!(
+                channel.ops.recv().await,
+                Some(ObservedSshOp::Write(b"stall".to_vec()))
+            );
+            timeout(
+                Duration::from_secs(2),
+                manager.close_session("busy", immediate, &events),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert!(writer.await.unwrap().is_err());
+            assert_eq!(
+                channel.ops.try_recv().unwrap(),
+                ObservedSshOp::Close(immediate)
+            );
+            assert!(channel.frames.is_closed());
+            assert!(manager.list_sessions(None).await.is_empty());
+            let ended = collect_terminal_events_until(&mut bus, Duration::from_secs(1), |evts| {
+                matches!(evts.last(), Some(TerminalEvent::SessionDestroyed { .. }))
+            })
+            .await;
+            assert!(matches!(
+                ended.as_slice(),
+                [
+                    ..,
+                    TerminalEvent::Exit { .. },
+                    TerminalEvent::SessionDestroyed { .. }
+                ]
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn host_workspace_snapshot_does_not_turn_an_explicit_local_pty_into_ssh() {
+        let (manager, events, mut opens) = ssh_fixture();
+        let session = manager
+            .create_session(
+                CreateSessionRequest {
+                    connection_id: Some(String::new()),
+                    host_workspace_target: Some(HostTerminalWorkspaceTarget {
+                        root_path: "/fixture/ssh-workspace".into(),
+                        connection_id: Some("workspace-owner".into()),
+                    }),
+                    shell_type: Some(test_shell_type().into()),
+                    ..Default::default()
+                },
+                events.clone(),
+            )
+            .await
+            .unwrap();
+        assert!(session.connection_id.is_none());
+        assert!(opens.try_recv().is_err());
+        manager
+            .close_session(&session.id, true, &events)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn ssh_dropping_the_owner_reaps_an_idle_channel() {
+        let (manager, events, mut opens) = ssh_fixture();
+        open_fixture(&manager, &events, "idle").await;
+        let mut channel = opens.try_recv().unwrap();
+        drop(manager);
+        assert!(matches!(
+            timeout(Duration::from_secs(2), channel.ops.recv()).await,
+            Ok(Some(ObservedSshOp::Close(_)))
+        ));
+        timeout(Duration::from_secs(2), channel.frames.closed())
+            .await
+            .unwrap();
+    }
 
     fn test_shell_type() -> &'static str {
         if cfg!(windows) {
@@ -4159,7 +5075,10 @@ mod tests {
         assert_eq!(snap.cols, 140);
         assert_eq!(snap.rows, 48);
         let sess_arc = manager.require_session("term-graceful").await.unwrap();
-        assert_eq!(sess_arc.pty.as_ref().unwrap().size(), (140, 48));
+        let Some(SessionPty::Local(pty)) = &sess_arc.pty else {
+            panic!("expected a local PTY")
+        };
+        assert_eq!(pty.size(), (140, 48));
 
         let close_resp = router
             .dispatch(

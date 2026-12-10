@@ -5,16 +5,73 @@ use super::*;
 use flint_kernel::{SessionEntryKind, SessionMeta, SessionTree};
 use serde_json::json;
 
+// Keep only the receipt delta for a file-backed turn. Do not pin the model
+// transcript, assistant text, images or unrelated tool results in the view index.
+pub(super) struct CardEdit {
+    round: ModelRoundData,
+    legacy: bool,
+    manual: bool,
+}
+
+impl CardEdit {
+    pub(super) fn apply(&self, turn: &mut DialogTurnData) {
+        let tool = &self.round.tool_items[0];
+        if self.manual {
+            turn.kind = DialogTurnKind::ManualCompaction;
+            turn.status = TurnStatus::Completed;
+            turn.end_time = self.round.end_time;
+        }
+        if let Some(old) = turn
+            .model_rounds
+            .iter_mut()
+            .flat_map(|r| &mut r.tool_items)
+            .find(|t| {
+                t.id == tool.id
+                    || (self.legacy
+                        && t.tool_name == "ContextCompression"
+                        && t.tool_call.input["tokens_before"]
+                            == tool.tool_call.input["tokens_before"])
+            })
+        {
+            *old = tool.clone();
+        } else {
+            let pos = turn
+                .model_rounds
+                .partition_point(|r| r.start_time < self.round.start_time);
+            turn.model_rounds.insert(pos, self.round.clone());
+        }
+    }
+}
+
+pub(super) fn remove_inactive_cards(turn: &mut DialogTurnData, ids: &HashSet<String>) {
+    if ids.is_empty() {
+        return;
+    }
+    for round in &mut turn.model_rounds {
+        round
+            .tool_items
+            .retain(|t| t.tool_name != "ContextCompression" || !ids.contains(&t.id));
+    }
+    turn.model_rounds.retain(|r| {
+        !r.id
+            .strip_suffix("_round")
+            .is_some_and(|id| ids.contains(id))
+    });
+}
+
 pub(super) fn project_kernel_compactions(
     dir: &Path,
     meta: &mut SessionMetadata,
-    turns: &mut Vec<DialogTurnData>,
+    turns: &mut Vec<ViewTurn>,
     revert: Option<usize>,
-) -> Result<(), String> {
+    scan: &mut ViewScan,
+) -> Result<HashSet<String>, String> {
+    #[cfg(test)]
+    VIEW_KERNEL_SCANS.with(|n| n.set(n.get() + 1));
     let tree = match SessionTree::load_history_index(dir.join("session.jsonl")) {
         Ok(tree) => tree,
         Err(flint_kernel::SessionTreeError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(())
+            return Ok(HashSet::new())
         }
         Err(e) => return Err(format!("Failed to restore kernel history: {e}")),
     };
@@ -39,28 +96,37 @@ pub(super) fn project_kernel_compactions(
             }
         }
     }
+    let mut inactive_cards = HashSet::new();
     if branch.len() != tree.len() {
         let active: std::collections::HashSet<_> = branch.iter().map(|e| &e.id).collect();
-        let mut inactive_cards = std::collections::HashSet::new();
         let mut inactive_manual = std::collections::HashSet::new();
         for e in tree.entries().filter(|e| !active.contains(&e.id)) {
-            if let SessionEntryKind::Compaction { receipt: Some(r), .. } = &e.kind {
-                inactive_cards.insert(r.id.as_str());
+            if let SessionEntryKind::Compaction {
+                receipt: Some(r), ..
+            } = &e.kind
+            {
+                inactive_cards.insert(r.id.clone());
                 if r.trigger == "manual" {
-                    if let Some(id) = e.turn_id.as_deref() { inactive_manual.insert(id); }
+                    if let Some(id) = e.turn_id.as_deref() {
+                        inactive_manual.insert(id);
+                    }
                 }
             }
         }
-        turns.retain(|t| !(t.kind == DialogTurnKind::ManualCompaction && inactive_manual.contains(t.turn_id.as_str())
-            && !order.contains_key(t.turn_id.as_str())));
+        turns.retain(|t| {
+            !(t.kind == DialogTurnKind::ManualCompaction
+                && inactive_manual.contains(t.turn_id.as_str())
+                && !order.contains_key(t.turn_id.as_str()))
+        });
         for turn in turns.iter_mut() {
-            for round in &mut turn.model_rounds {
-                round.tool_items.retain(|t| t.tool_name != "ContextCompression" || !inactive_cards.contains(t.id.as_str()));
-            }
-            turn.model_rounds.retain(|r| !r.id.strip_suffix("_round").is_some_and(|id| inactive_cards.contains(id)));
+            remove_inactive_cards(&mut turn.body, &inactive_cards);
         }
-        if meta.current_context_usage.as_ref().and_then(|v| v["turnId"].as_str())
-            .is_some_and(|id| !order.contains_key(id)) {
+        if meta
+            .current_context_usage
+            .as_ref()
+            .and_then(|v| v["turnId"].as_str())
+            .is_some_and(|id| !order.contains_key(id))
+        {
             meta.current_context_usage = None;
         }
     }
@@ -98,22 +164,17 @@ pub(super) fn project_kernel_compactions(
             Some(i) => i,
             None => {
                 // A headless/manual operation may never have had a renderer turn.
-                turns.push(serde_json::from_value(json!({
+                turns.push(ViewTurn::new(None, serde_json::from_value(json!({
                     "turnId":tid, "turnIndex":index, "sessionId":meta.session_id, "timestamp":started,
                     "startTime":started, "endTime":finished, "status":"completed",
                     "kind": if manual { "manual_compaction" } else { "user_dialog" },
                     "userMessage":{"id":format!("{tid}_input"),"timestamp":started,
                         "content":if manual { "/compact" } else { user_previews.get(tid).copied().unwrap_or("") }},
-                })).map_err(|e| format!("Failed to restore compaction turn: {e}"))?);
+                })).map_err(|e| format!("Failed to restore compaction turn: {e}"))?));
                 turns.len() - 1
             }
         };
         let turn = &mut turns[i];
-        if manual {
-            turn.kind = DialogTurnKind::ManualCompaction;
-            turn.status = TurnStatus::Completed;
-            turn.end_time = Some(finished);
-        }
         let id = r.map(|r| &r.id).unwrap_or(&e.id);
         let tool: ToolItemData = serde_json::from_value(json!({
             "id":id, "toolName":"ContextCompression", "startTime":started, "endTime":finished, "status":"completed",
@@ -123,30 +184,19 @@ pub(super) fn project_kernel_compactions(
                 "tokens_before":tokens_before,"tokens_after":r.map(|r| r.tokens_after),
                 "summary_content":summary,"has_summary":true,"summary_source":r.map(|r| &r.summary_source)}}
         })).map_err(|e| format!("Invalid compression card: {e}"))?;
-        if let Some(old) = turn
-            .model_rounds
-            .iter_mut()
-            .flat_map(|r| &mut r.tool_items)
-            .find(|t| {
-                t.id == *id
-                    || (receipt.is_none()
-                        && t.tool_name == "ContextCompression"
-                        && t.tool_call.input["tokens_before"] == *tokens_before)
-            })
-        {
-            *old = tool;
-        } else {
-            // Use an independent chronological round: never append earlier maintenance
-            // to the *last* assistant reply in an already-finished multi-round turn.
-            let round: ModelRoundData = serde_json::from_value(json!({
-                "id":format!("{id}_round"),"turnId":tid,"timestamp":started,"startTime":started,
-                "endTime":finished,"status":"completed","toolItems":[tool]
-            }))
-            .map_err(|e| format!("Invalid compression round: {e}"))?;
-            let pos = turn
-                .model_rounds
-                .partition_point(|round| round.start_time < started);
-            turn.model_rounds.insert(pos, round);
+        let round = serde_json::from_value(json!({
+            "id":format!("{id}_round"),"turnId":tid,"timestamp":started,"startTime":started,
+            "endTime":finished,"status":"completed","toolItems":[tool]
+        }))
+        .map_err(|e| format!("Invalid compression round: {e}"))?;
+        let edit = CardEdit {
+            round,
+            legacy: receipt.is_none(),
+            manual,
+        };
+        edit.apply(&mut turn.body);
+        if scan.record_edits && turn.path.is_some() {
+            turn.edits.push(edit);
         }
         if let Some(r) = r {
             set_usage(
@@ -156,9 +206,8 @@ pub(super) fn project_kernel_compactions(
             );
         }
     }
-    if let Some(usage) = fs::read(dir.join(".state/meta.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<SessionMeta>(&b).ok())
+    if let Some(usage) = scan
+        .optional_json::<SessionMeta>(&dir.join(".state/meta.json"))
         .and_then(|m| m.last_model_usage)
     {
         if branch.iter().any(|e| e.id == usage.leaf_id)
@@ -173,7 +222,7 @@ pub(super) fn project_kernel_compactions(
         }
     }
     turns.sort_by_key(|t| (t.turn_index, t.timestamp));
-    Ok(())
+    Ok(inactive_cards)
 }
 
 fn set_usage(meta: &mut SessionMetadata, usage: Value) {

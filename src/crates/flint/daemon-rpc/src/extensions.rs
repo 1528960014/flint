@@ -21,6 +21,7 @@ use flint_kernel::{
     KernelTool, PermissionIntent, ToolCtx, ToolError, ToolExposure, ToolOutput, ToolUpdateSink,
 };
 use futures_util::StreamExt;
+use openbitfun_core::util::process_manager::create_tokio_command;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -34,6 +35,160 @@ use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{oneshot, Mutex, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 use uuid::Uuid;
+
+/// Tree ownership for daemon-launched extensions and isolated browser instances.
+/// The core process facade exposes whole-command output but not its streaming
+/// ProcessTreeChild. Keep the same ownership boundary here for std and Tokio
+/// children: a private process group on Unix, a kill-on-close Job on Windows.
+/// There is deliberately no constructor from a PID, executable name or CDP URL.
+pub(crate) mod owned_process {
+    use std::{io, process};
+
+    pub(crate) struct TreeGuard {
+        #[cfg(unix)]
+        pgid: Option<i32>,
+        #[cfg(windows)]
+        job: Option<std::os::windows::io::OwnedHandle>,
+    }
+
+    impl TreeGuard {
+        pub(crate) fn terminate(&mut self) -> io::Result<()> {
+            #[cfg(unix)]
+            if let Some(id) = self.pgid {
+                unsafe extern "C" { fn kill(pid: i32, sig: i32) -> i32; }
+                // SAFETY: the positive ID is the group leader we spawned with
+                // process_group(0); a negative pid signals only that group.
+                if unsafe { kill(-id, 9) } == -1 {
+                    let err = io::Error::last_os_error();
+                    if err.raw_os_error() != Some(3) { return Err(err); } // ESRCH
+                }
+                self.pgid = None;
+            }
+            #[cfg(windows)]
+            drop(self.job.take());
+            Ok(())
+        }
+    }
+
+    impl Drop for TreeGuard {
+        fn drop(&mut self) {
+            if let Err(error) = self.terminate() {
+                log::warn!("Failed to terminate an owned process group: {error}");
+            }
+        }
+    }
+
+    pub(crate) fn spawn_std(cmd: &mut process::Command) -> io::Result<(process::Child, TreeGuard)> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            let child = cmd.process_group(0).spawn()?;
+            let tree = TreeGuard { pgid: Some(child.id() as i32) };
+            Ok((child, tree))
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::{io::AsRawHandle, process::CommandExt};
+            let tree = windows_job::create()?;
+            let mut child = cmd.creation_flags(windows_job::FLAGS).spawn()?;
+            if let Err(err) = windows_job::attach(&tree, child.as_raw_handle()) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(err);
+            }
+            Ok((child, tree))
+        }
+    }
+
+    pub(crate) fn spawn_tokio(cmd: &mut tokio::process::Command) -> io::Result<(tokio::process::Child, TreeGuard)> {
+        cmd.kill_on_drop(true);
+        #[cfg(unix)]
+        {
+            let child = cmd.process_group(0).spawn()?;
+            let id = child.id().ok_or_else(|| io::Error::other("missing managed child PID"))?;
+            Ok((child, TreeGuard { pgid: Some(id as i32) }))
+        }
+        #[cfg(windows)]
+        {
+            let tree = windows_job::create()?;
+            let mut child = cmd.creation_flags(windows_job::FLAGS).spawn()?;
+            if let Err(err) = child.raw_handle().ok_or_else(|| io::Error::other("missing managed child handle"))
+                .and_then(|handle| windows_job::attach(&tree, handle))
+            {
+                let _ = child.start_kill();
+                return Err(err);
+            }
+            Ok((child, tree))
+        }
+    }
+
+    #[cfg(windows)]
+    mod windows_job {
+        use super::{io, TreeGuard};
+        use std::ffi::c_void;
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
+
+        // The child must not be able to start a wrapper's descendants before
+        // assignment. Fail closed on hosts which disallow nested Jobs.
+        pub(super) const FLAGS: u32 = 0x0800_0000 | 0x0000_0004; // NO_WINDOW | SUSPENDED
+
+        #[repr(C)]
+        #[derive(Default)]
+        struct BasicLimits {
+            process_time: i64,
+            job_time: i64,
+            flags: u32,
+            min_working_set: usize,
+            max_working_set: usize,
+            active_process_limit: u32,
+            affinity: usize,
+            priority: u32,
+            scheduling: u32,
+        }
+
+        #[repr(C)]
+        #[derive(Default)]
+        struct ExtendedLimits {
+            basic: BasicLimits,
+            io_counters: [u64; 6],
+            memory_limits_and_peaks: [usize; 4],
+        }
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn CreateJobObjectW(attrs: *const c_void, name: *const u16) -> RawHandle;
+            fn SetInformationJobObject(job: RawHandle, class: i32, info: *const ExtendedLimits, size: u32) -> i32;
+            fn AssignProcessToJobObject(job: RawHandle, process: RawHandle) -> i32;
+        }
+        #[link(name = "ntdll")]
+        unsafe extern "system" { fn NtResumeProcess(process: RawHandle) -> i32; }
+
+        pub(super) fn create() -> io::Result<TreeGuard> {
+            // SAFETY: no name, no inherited/borrowed security attributes.
+            let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            if raw.is_null() { return Err(io::Error::last_os_error()); }
+            // SAFETY: the new job handle is transferred exactly once.
+            let job = unsafe { OwnedHandle::from_raw_handle(raw) };
+            let mut limits = ExtendedLimits::default();
+            limits.basic.flags = 0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            // SAFETY: class 9 uses the repr(C) JOBOBJECT_EXTENDED_LIMIT_INFORMATION layout.
+            if unsafe { SetInformationJobObject(raw, 9, &limits, std::mem::size_of_val(&limits) as u32) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(TreeGuard { job: Some(job) })
+        }
+
+        pub(super) fn attach(tree: &TreeGuard, process: RawHandle) -> io::Result<()> {
+            let job = tree.job.as_ref().expect("new job").as_raw_handle();
+            // SAFETY: process is borrowed from the newly created suspended child, job remains owned.
+            if unsafe { AssignProcessToJobObject(job, process) } == 0 { return Err(io::Error::last_os_error()); }
+            // SAFETY: resume only our own child after successful assignment.
+            let status = unsafe { NtResumeProcess(process) };
+            if status < 0 { return Err(io::Error::other(format!("Cannot resume managed child ({status:#x})"))); }
+            Ok(())
+        }
+    }
+}
 
 // ─── Event Names ─────────────────────────────────────────────────────────────
 
@@ -509,27 +664,6 @@ fn workspace_params(req: &Value) -> (Option<&str>, Option<&str>) {
     )
 }
 
-fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
-    fs::create_dir_all(dst)
-        .map_err(|e| format!("Failed to create directory '{}': {e}", dst.display()))?;
-    let entries = fs::read_dir(src)
-        .map_err(|e| format!("Failed to read directory '{}': {e}", src.display()))?;
-    for entry in entries {
-        let entry = entry.map_err(|e| format!("Failed to read entry: {e}"))?;
-        let file_type = entry
-            .file_type()
-            .map_err(|e| format!("Failed to inspect '{}': {e}", entry.path().display()))?;
-        let target = dst.join(entry.file_name());
-        if file_type.is_dir() {
-            copy_dir_recursive(&entry.path(), &target)?;
-        } else if file_type.is_file() {
-            fs::copy(entry.path(), &target)
-                .map_err(|e| format!("Failed to copy '{}': {e}", entry.path().display()))?;
-        }
-    }
-    Ok(())
-}
-
 fn count_and_hash_dir(root: &Path) -> Result<(usize, String), String> {
     let mut files = Vec::new();
     collect_files_sorted(root, root, &mut files)?;
@@ -734,6 +868,15 @@ pub enum SkillLocation {
     Project,
 }
 
+impl SkillLocation {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Project => "project",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillImportOrigin {
@@ -764,6 +907,12 @@ pub struct SkillInfo {
     pub source_label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installation_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installation_id: Option<String>,
+    // Only discovery supplies this direct child of a native root. Never derive
+    // a deletion target from the canonicalized display path or from an RPC key.
+    #[serde(skip)]
+    managed_dir: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub import_origin: Option<SkillImportOrigin>,
     pub dir_name: String,
@@ -868,7 +1017,7 @@ struct SkillScanRoot {
     is_builtin: bool,
 }
 
-fn parse_skill_markdown(content: &str) -> Result<(String, String, bool, Option<String>), String> {
+pub(crate) fn parse_skill_markdown(content: &str) -> Result<(String, String, bool, Option<String>), String> {
     let fm = parse_front_matter(content)?;
     let name = fm
         .scalars
@@ -1060,6 +1209,72 @@ fn skill_scan_roots(store: &ExtensionsStore, workspace_root: Option<&Path>) -> V
     roots
 }
 
+fn plain_skill_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if meta.file_attributes() & 0x400 != 0 {
+                return false; // Includes junctions and other reparse points.
+            }
+        }
+        meta.is_dir() && !meta.file_type().is_symlink()
+    })
+}
+
+fn safe_native_skill_dir(path: &Path) -> bool {
+    path.is_absolute()
+        && !path
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+        && path.ancestors().all(plain_skill_dir)
+}
+
+fn read_skill_import(dir: &Path) -> Option<SkillImportOrigin> {
+    // A malformed or linked daemon record isn't a reason to fall back to a
+    // second, possibly stale identity from an older desktop installation.
+    for name in [".flint-import.json", ".openbitfun-import.json"] {
+        let path = dir.join(name);
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+            Ok(_) => {}
+        }
+        let raw = crate::skill_market_bridge::read_regular_text(&path, 16 * 1024).ok()?;
+        let origin: SkillImportOrigin = serde_json::from_str(&raw).ok()?;
+        return (origin.schema_version == 1
+            && !origin.import_id.trim().is_empty()
+            && !origin.source_key.trim().is_empty()
+            && !origin.source_path.trim().is_empty()
+            && !origin.source_id.trim().is_empty()
+            && !origin.fingerprint.trim().is_empty())
+        .then_some(origin);
+    }
+    None
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum NativeSkillRecord {
+    Install(Option<String>), // Local installs need not have a marketplace ID.
+    Import(SkillImportOrigin),
+}
+
+fn native_skill_record(dir: &Path, level: SkillLocation) -> Option<NativeSkillRecord> {
+    if let Some(receipt) = crate::skill_market_bridge::read_install_receipt(dir, level.as_str()) {
+        return Some(NativeSkillRecord::Install(receipt.installation_id));
+    }
+    for name in [
+        ".flint-skill-install.json",
+        crate::skill_market_bridge::SKILLHUB_ORIGIN_FILE,
+    ] {
+        if !matches!(fs::symlink_metadata(dir.join(name)), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
+            return None; // Don't downgrade an invalid install record to an import.
+        }
+    }
+    read_skill_import(dir).map(NativeSkillRecord::Import)
+}
+
 fn scan_skills(
     store: &ExtensionsStore,
     workspace_root: Option<&Path>,
@@ -1071,10 +1286,36 @@ fn scan_skills(
     let mut seen_keys = HashSet::new();
 
     for root in roots {
-        if !root.dir.is_dir() {
-            continue;
-        }
-        let Ok(entries) = fs::read_dir(&root.dir) else {
+        let native = !root.is_builtin && root.source_slot == "openbitfun";
+        // Anchor at the selected workspace/data directory, not at a caller's
+        // display path. System aliases above this boundary (e.g. macOS /var)
+        // are fine; a linked base, .flint, skills, or skill itself is not.
+        let scan_dir = if native || root.is_builtin {
+            let base = match root.level {
+                SkillLocation::User => store.base_dir(),
+                SkillLocation::Project => workspace_root.expect("project root requires workspace"),
+            };
+            if !base.is_absolute()
+                || base
+                    .components()
+                    .any(|c| c == std::path::Component::ParentDir)
+                || !plain_skill_dir(base)
+            {
+                continue;
+            }
+            let (Ok(anchor), Ok(relative)) = (fs::canonicalize(base), root.dir.strip_prefix(base))
+            else {
+                continue;
+            };
+            let dir = anchor.join(relative);
+            if !safe_native_skill_dir(&dir) {
+                continue;
+            }
+            dir
+        } else {
+            root.dir.clone()
+        };
+        let Ok(entries) = fs::read_dir(scan_dir) else {
             continue;
         };
         let mut child_dirs: Vec<PathBuf> = entries
@@ -1085,6 +1326,9 @@ fn scan_skills(
         child_dirs.sort();
 
         for skill_dir in child_dirs {
+            if (native || root.is_builtin) && !plain_skill_dir(&skill_dir) {
+                continue;
+            }
             let skill_md = skill_dir.join("SKILL.md");
             if !skill_md.is_file() {
                 continue;
@@ -1096,42 +1340,56 @@ fn scan_skills(
             let Some(dir_name) = skill_dir
                 .file_name()
                 .and_then(|n| n.to_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+                .filter(|s| !s.trim().is_empty())
             else {
                 continue;
             };
 
-            let level_prefix = match root.level {
-                SkillLocation::User => "user",
-                SkillLocation::Project => "project",
-            };
+            // Reserved native subdirectories (notably .system and stages)
+            // are never individual, removable Skills.
+            if native && dir_name.starts_with('.') {
+                continue;
+            }
+            let level_prefix = root.level.as_str();
             let key = format!("{level_prefix}::{}::{dir_name}", root.source_slot);
             if !seen_keys.insert(key.clone()) {
                 continue;
             }
 
-            let content = match fs::read_to_string(&skill_md) {
-                Ok(c) => c,
-                Err(err) => {
-                    diagnostics.push(SkillScanDiagnostic {
-                        path: display_path(&skill_md),
-                        source_id: root.source_id.to_string(),
-                        message: format!("Failed to read SKILL.md: {err}"),
-                        unsupported_field: None,
-                        compatibility_notice: false,
-                    });
-                    continue;
-                }
-            };
+            let content =
+                match crate::skill_market_bridge::read_regular_text(&skill_md, 1024 * 1024) {
+                    Ok(c) => c,
+                    Err(err) => {
+                        diagnostics.push(SkillScanDiagnostic {
+                            path: display_path(&skill_md),
+                            source_id: root.source_id.to_string(),
+                            message: format!("Failed to read SKILL.md: {err}"),
+                            unsupported_field: None,
+                            compatibility_notice: false,
+                        });
+                        continue;
+                    }
+                };
 
             match parse_skill_markdown(&content) {
                 Ok((name, description, allow_user_invocation, argument_hint)) => {
-                    let import_origin = fs::read_to_string(skill_dir.join(".flint-import.json"))
-                        .ok()
-                        .and_then(|raw| serde_json::from_str::<SkillImportOrigin>(&raw).ok());
-                    let installation_source =
-                        crate::skill_market_bridge::read_skillhub_installation_source(&skill_dir);
+                    let record = native
+                        .then(|| native_skill_record(&skill_dir, root.level))
+                        .flatten();
+                    let managed_dir = record.as_ref().map(|_| skill_dir.clone());
+                    let (installation_id, import_origin) = match record {
+                        Some(NativeSkillRecord::Install(id)) => (id, None),
+                        Some(NativeSkillRecord::Import(origin)) => (None, Some(origin)),
+                        None => (None, None),
+                    };
+                    let installation_source = installation_id.as_deref().and_then(|id| {
+                        let source = crate::skill_market_bridge::legacy_installation_source(id)?;
+                        // Old clients reconstruct skills.sh coordinates from source + name.
+                        // A renamed manifest must not claim a different package.
+                        (!id.starts_with("skills-sh:")
+                            || id.rsplit_once('@').is_some_and(|(_, slug)| slug == name))
+                        .then_some(source)
+                    });
                     skills.push(SkillInfo {
                         key,
                         name,
@@ -1143,6 +1401,8 @@ fn scan_skills(
                         source_id: root.source_id.to_string(),
                         source_label: root.source_label.to_string(),
                         installation_source,
+                        installation_id,
+                        managed_dir,
                         import_origin,
                         dir_name: dir_name.to_string(),
                         is_builtin: root.is_builtin,
@@ -1398,19 +1658,132 @@ fn validate_skill_directory(path: &str) -> SkillValidationResult {
     }
 }
 
-fn can_delete_owned_skill(skill: &SkillInfo) -> bool {
-    if skill.is_builtin {
-        return false;
+const STALE_SKILL_IMPORT: &str =
+    "skill_import_stale: External Skill source changed; refresh before importing";
+
+fn stage_added_skill(
+    base: &Path, level: SkillLocation, dir_name: &str, source: &Path,
+    reviewed: Option<SkillInfo>, expected: Option<&str>,
+) -> Result<(String, PathBuf), String> {
+    if !base.is_absolute() || base.components().any(|c| c == std::path::Component::ParentDir) {
+        return Err("Invalid Skill installation base".into());
     }
-    let source_id = skill.source_id.trim().to_ascii_lowercase();
-    if !source_id.is_empty() {
-        return matches!(
-            source_id.as_str(),
-            "openbitfun" | "openbitfun-system" | "flint"
-        );
+    if level == SkillLocation::User {
+        fs::create_dir_all(base).map_err(|e| e.to_string())?;
     }
-    let slot = skill.source_slot.trim().to_ascii_lowercase();
-    slot.starts_with("openbitfun") || slot.starts_with("flint")
+    if !plain_skill_dir(base) { return Err("Unsafe Skill installation base".into()); }
+    let mut root = fs::canonicalize(base).map_err(|e| e.to_string())?;
+    let parts: &[&str] = match level {
+        SkillLocation::Project => &[".flint", "skills"],
+        SkillLocation::User => &["skills"],
+    };
+    for part in parts {
+        root.push(part);
+        if root.starts_with(source) { return Err("Skill source overlaps installation directory".into()); }
+        match fs::create_dir(&root) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && plain_skill_dir(&root) => {}
+            Err(e) => return Err(format!("Cannot create Skill directory {}: {e}", root.display())),
+        }
+    }
+    let _guard = crate::skill_market_bridge::lock_skill_target(&root, level.as_str(), dir_name)?;
+    let target = root.join(dir_name);
+    if target.try_exists().map_err(|e| e.to_string())? {
+        return Err(format!("Skill '{dir_name}' already exists in {} level directory", level.as_str()));
+    }
+    let stage = root.join(format!(".flint-add-{}", Uuid::new_v4()));
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(&stage).map_err(|e| format!("Cannot reserve Skill stage: {e}"))?;
+    let result = (|| {
+        crate::skill_market_bridge::copy_skill_tree(source, &stage)?;
+        let manifest = crate::skill_market_bridge::read_regular_text(&stage.join("SKILL.md"), 1024 * 1024)?;
+        let (name, _, _, _) = parse_skill_markdown(&manifest)?;
+        if let Some(info) = reviewed {
+            let (_, fingerprint) = count_and_hash_dir(&stage)?;
+            if expected.is_some_and(|fp| fp != fingerprint) { return Err(STALE_SKILL_IMPORT.into()); }
+            let origin = SkillImportOrigin {
+                schema_version: 1, import_id: Uuid::new_v4().to_string(),
+                source_key: info.key, source_path: info.path, source_id: info.source_id,
+                source_label: info.source_label, source_slot: info.source_slot, fingerprint,
+            };
+            let marker = serde_json::to_value(origin).map_err(|e| e.to_string())?;
+            atomic_write_json(&stage.join(".flint-import.json"), &marker)?;
+        } else {
+            crate::skill_market_bridge::write_install_receipt(&stage, dir_name, level.as_str(), None)?;
+        }
+        crate::skill_market_bridge::publish_new_skill(&stage, &target).map_err(|e| format!("Cannot publish Skill '{dir_name}': {e}"))?;
+        Ok((name, target))
+    })();
+    if result.is_err() {
+        if let Err(e) = fs::remove_dir_all(&stage) {
+            log::warn!("Cannot remove Skill stage {}: {e}", stage.display());
+        }
+    }
+    result
+}
+
+fn remove_recorded_skill(
+    skill: &SkillInfo,
+    expected_import_id: Option<&str>,
+) -> Result<(), String> {
+    let dir = skill.managed_dir.as_deref().ok_or(
+        "Only Skills with a Flint install or import record in a native skills directory can be removed",
+    )?;
+    if !safe_native_skill_dir(dir) {
+        return Err("Skill directory changed; refresh before removing".into());
+    }
+    let root = dir.parent().ok_or("Invalid Skill root")?;
+    let _guard = crate::skill_market_bridge::lock_skill_target(root, skill.level.as_str(), &skill.dir_name)?;
+    let changed = "Skill ownership changed; refresh before removing";
+    let record = native_skill_record(dir, skill.level).ok_or(changed)?;
+    match &record {
+        NativeSkillRecord::Import(origin) if Some(origin) == skill.import_origin.as_ref() => {
+            if expected_import_id.is_some_and(|expected| expected != origin.import_id) {
+                return Err("Skill import identity does not match expectedImportId".into());
+            }
+        }
+        NativeSkillRecord::Install(id)
+            if id == &skill.installation_id
+                && skill.import_origin.is_none()
+                && expected_import_id.is_none() => {}
+        _ => return Err(changed.into()),
+    }
+
+    // Take the checked entry out of the public install slot before recursively
+    // removing anything. An update/reinstall into that slot must survive, and
+    // a manual copy swapped in since the check must never be recursively deleted.
+    let stage = root.join(format!(".flint-remove-{}", Uuid::new_v4()));
+    fs::create_dir(&stage).map_err(|e| format!("Cannot reserve Skill removal directory: {e}"))?;
+    let claimed = stage.join(dir.file_name().ok_or("Invalid Skill directory")?);
+    let result = (|| {
+        fs::rename(dir, &claimed).map_err(|e| format!("Cannot move Skill for removal: {e}"))?;
+        let removal = if safe_native_skill_dir(&claimed)
+            && native_skill_record(&claimed, skill.level).as_ref() == Some(&record)
+        {
+            fs::remove_dir_all(&claimed).map_err(|e| format!("Failed to delete skill folder: {e}"))
+        } else {
+            Err(changed.to_string())
+        };
+        if let Err(error) = removal {
+            if !safe_native_skill_dir(&stage)
+                || !matches!(fs::symlink_metadata(dir), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+                || fs::rename(&claimed, dir).is_err()
+            {
+                return Err(format!(
+                    "{error}; inspect {} before retrying",
+                    claimed.display()
+                ));
+            }
+            return Err(error);
+        }
+        Ok(())
+    })();
+    // Never recursively clean this wrapper: it may hold a preserved copy.
+    let _ = fs::remove_dir(&stage);
+    result
 }
 
 // ─── MCP DTOs & Implementation ───────────────────────────────────────────────
@@ -2115,16 +2488,55 @@ async fn handle_mcp_server_request(
     }
 }
 
+type McpStdioWriter = Mutex<Box<dyn AsyncWrite + Unpin + Send>>;
+
+struct McpStdioProcess {
+    // On cancellation or client Drop, terminate the tree before releasing the leader.
+    tree: owned_process::TreeGuard,
+    child: tokio::process::Child,
+}
+
+impl McpStdioProcess {
+    async fn terminate(mut self) {
+        if let Err(error) = self.tree.terminate() {
+            log::warn!("Failed to terminate MCP stdio process tree: {error}");
+            let _ = self.child.start_kill();
+        }
+        let _ = tokio::time::timeout(Duration::from_millis(500), self.child.wait()).await;
+    }
+}
+
+struct McpStdioHandles {
+    writer: Arc<McpStdioWriter>,
+    process: Option<McpStdioProcess>,
+}
+
+// Take the connection's handles once, independently of any blocked stdin write.
+struct McpStdioIo(std::sync::Mutex<Option<McpStdioHandles>>);
+
+impl McpStdioIo {
+    fn writer(&self) -> Option<Arc<McpStdioWriter>> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|io| Arc::clone(&io.writer))
+    }
+
+    fn take(&self) -> Option<McpStdioHandles> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+}
+
 struct StdioJsonRpcClient {
     next_id: AtomicU64,
     pending: Arc<PendingWaiterMap>,
-    writer: Arc<Mutex<Option<Box<dyn AsyncWrite + Unpin + Send>>>>,
+    io: Arc<McpStdioIo>,
     alive: Arc<AtomicBool>,
     stderr_tail: Arc<std::sync::Mutex<VecDeque<String>>>,
     request_ctx: Option<McpServerRequestContext>,
     reader_task: Mutex<Option<JoinHandle<()>>>,
     stderr_task: Mutex<Option<JoinHandle<()>>>,
-    child: Mutex<Option<tokio::process::Child>>,
 }
 
 impl StdioJsonRpcClient {
@@ -2132,7 +2544,7 @@ impl StdioJsonRpcClient {
     fn from_io<R, W>(
         reader: R,
         writer: W,
-        child: Option<tokio::process::Child>,
+        process: Option<McpStdioProcess>,
         stderr_task: Option<JoinHandle<()>>,
         stderr_tail: Arc<std::sync::Mutex<VecDeque<String>>>,
     ) -> Self
@@ -2140,13 +2552,13 @@ impl StdioJsonRpcClient {
         R: tokio::io::AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        Self::from_io_with_context(reader, writer, child, stderr_task, stderr_tail, None)
+        Self::from_io_with_context(reader, writer, process, stderr_task, stderr_tail, None)
     }
 
     fn from_io_with_context<R, W>(
         reader: R,
         writer: W,
-        child: Option<tokio::process::Child>,
+        process: Option<McpStdioProcess>,
         stderr_task: Option<JoinHandle<()>>,
         stderr_tail: Arc<std::sync::Mutex<VecDeque<String>>>,
         request_ctx: Option<McpServerRequestContext>,
@@ -2156,12 +2568,15 @@ impl StdioJsonRpcClient {
         W: AsyncWrite + Unpin + Send + 'static,
     {
         let pending: Arc<PendingWaiterMap> = Arc::new(std::sync::Mutex::new(HashMap::new()));
-        let writer_arc: Arc<Mutex<Option<Box<dyn AsyncWrite + Unpin + Send>>>> =
-            Arc::new(Mutex::new(Some(Box::new(writer))));
+        let handles = McpStdioHandles {
+            writer: Arc::new(Mutex::new(Box::new(writer))),
+            process,
+        };
+        let io = Arc::new(McpStdioIo(std::sync::Mutex::new(Some(handles))));
         let alive = Arc::new(AtomicBool::new(true));
 
         let reader_pending = Arc::clone(&pending);
-        let reader_writer = Arc::clone(&writer_arc);
+        let reader_io = Arc::clone(&io);
         let reader_alive = Arc::clone(&alive);
         let reader_stderr = Arc::clone(&stderr_tail);
         let reader_ctx = request_ctx.clone();
@@ -2196,7 +2611,7 @@ impl StdioJsonRpcClient {
                         if !req_id.is_null() {
                             let method_owned = method.to_string();
                             let params = item.get("params").cloned();
-                            let reply_writer = Arc::clone(&reader_writer);
+                            let reply_io = Arc::clone(&reader_io);
                             let reply_alive = Arc::clone(&reader_alive);
                             let reply_ctx = reader_ctx.clone();
                             tokio::spawn(async move {
@@ -2212,8 +2627,8 @@ impl StdioJsonRpcClient {
                                 }
                                 if let Ok(mut encoded) = serde_json::to_string(&reply) {
                                     encoded.push('\n');
-                                    let mut guard = reply_writer.lock().await;
-                                    if let Some(w) = guard.as_mut() {
+                                    if let Some(writer) = reply_io.writer() {
+                                        let mut w = writer.lock().await;
                                         let _ = w.write_all(encoded.as_bytes()).await;
                                         let _ = w.flush().await;
                                     }
@@ -2237,18 +2652,21 @@ impl StdioJsonRpcClient {
                     ))));
                 }
             }
+            // The runtime can retain this dead connection until a restart or stop.
+            if let Some(process) = reader_io.take().and_then(|io| io.process) {
+                process.terminate().await;
+            }
         });
 
         Self {
             next_id: AtomicU64::new(1),
             pending,
-            writer: writer_arc,
+            io,
             alive,
             stderr_tail,
             request_ctx,
             reader_task: Mutex::new(Some(reader_task)),
             stderr_task: Mutex::new(stderr_task),
-            child: Mutex::new(child),
         }
     }
 
@@ -2260,17 +2678,11 @@ impl StdioJsonRpcClient {
         inherit_parent_env: bool,
         request_ctx: Option<McpServerRequestContext>,
     ) -> Result<Self, String> {
-        let mut cmd = tokio::process::Command::new(command);
+        let mut cmd = create_tokio_command(command);
         cmd.args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        #[cfg(windows)]
-        {
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
+            .stderr(Stdio::piped());
         if !inherit_parent_env {
             cmd.env_clear();
         }
@@ -2281,8 +2693,7 @@ impl StdioJsonRpcClient {
             cmd.current_dir(dir);
         }
 
-        let mut child = cmd
-            .spawn()
+        let (mut child, tree) = owned_process::spawn_tokio(&mut cmd)
             .map_err(|e| format!("Failed to spawn MCP server '{command}': {e}"))?;
         let stdin = child
             .stdin
@@ -2310,7 +2721,7 @@ impl StdioJsonRpcClient {
         Ok(Self::from_io_with_context(
             stdout,
             stdin,
-            Some(child),
+            Some(McpStdioProcess { tree, child }),
             stderr_task,
             stderr_tail,
             request_ctx,
@@ -2327,10 +2738,10 @@ impl StdioJsonRpcClient {
         let mut line = serde_json::to_string(msg)
             .map_err(|e| JsonRpcWireError::transport(format!("JSON encode failed: {e}")))?;
         line.push('\n');
-        let mut guard = self.writer.lock().await;
-        let Some(writer) = guard.as_mut() else {
+        let Some(writer) = self.io.writer() else {
             return Err(JsonRpcWireError::transport("MCP stdio writer is closed"));
         };
+        let mut writer = writer.lock().await;
         if let Err(e) = writer.write_all(line.as_bytes()).await {
             self.alive.store(false, Ordering::SeqCst);
             return Err(JsonRpcWireError::transport(format!(
@@ -2420,17 +2831,18 @@ impl StdioJsonRpcClient {
             ctx.broker
                 .cancel_for_server(&ctx.server_id, "MCP stdio connection stopped");
         }
-        {
-            let mut w = self.writer.lock().await;
-            *w = None;
-        }
-        if let Some(mut child) = self.child.lock().await.take() {
-            if tokio::time::timeout(Duration::from_millis(500), child.wait())
-                .await
-                .is_err()
-            {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
+        if let Some(io) = self.io.take() {
+            // Give an idle server its stdin-EOF grace period. If a write is
+            // in flight, kill immediately instead of waiting for the pipe.
+            let stdin_closed = Arc::try_unwrap(io.writer).is_ok();
+            if let Some(process) = io.process {
+                if stdin_closed {
+                    if let Some(reader) = self.reader_task.lock().await.as_mut() {
+                        let _ = tokio::time::timeout(Duration::from_millis(500), reader).await;
+                    }
+                }
+                // Even if the wrapper closed stdout, its descendants may still run.
+                process.terminate().await;
             }
         }
         if let Some(h) = self.reader_task.lock().await.take() {
@@ -2450,6 +2862,7 @@ impl StdioJsonRpcClient {
 impl Drop for StdioJsonRpcClient {
     fn drop(&mut self) {
         self.alive.store(false, Ordering::SeqCst);
+        drop(self.io.take());
         if let Some(ctx) = self.request_ctx.as_ref() {
             ctx.broker
                 .cancel_for_server(&ctx.server_id, "MCP stdio connection dropped");
@@ -2462,11 +2875,6 @@ impl Drop for StdioJsonRpcClient {
         if let Ok(mut guard) = self.stderr_task.try_lock() {
             if let Some(h) = guard.take() {
                 h.abort();
-            }
-        }
-        if let Ok(mut guard) = self.child.try_lock() {
-            if let Some(mut child) = guard.take() {
-                let _ = child.start_kill();
             }
         }
         if let Ok(mut map) = self.pending.lock() {
@@ -6351,138 +6759,58 @@ fn register_skill_commands(router: &mut DaemonRouter, store: Arc<ExtensionsStore
         router.register("add_skill", move |params, events| {
             let store = Arc::clone(&store);
             async move {
-                let req = unwrap_request(&params);
-                let source_path = param_str(req, "sourcePath", "source_path")
-                    .ok_or_else(|| "Missing 'sourcePath' parameter".to_string())?;
-                let level = param_str(req, "level", "level").unwrap_or("user");
-                if !matches!(level, "user" | "project") {
-                    return Err("Invalid Skill target scope".to_string());
-                }
-                let source_key = param_str(req, "sourceKey", "source_key");
-                let target_name = param_str(req, "targetName", "target_name");
-                let expected_fp =
-                    param_str(req, "expectedSourceFingerprint", "expected_source_fingerprint");
-                let (ws_id, ws_path) = workspace_params(req);
-                let workspace_root = store.resolve_workspace_root(ws_id, ws_path)?;
-
-                if source_key.is_none() && (target_name.is_some() || expected_fp.is_some()) {
-                    return Err(
-                        "Reviewed or renamed Skill imports require their source identity"
-                            .to_string(),
-                    );
-                }
-
-                let src_for_val = source_path.to_string();
-                let (validation, actual_fp) = tokio::task::spawn_blocking(move || {
-                    let val = validate_skill_directory(&src_for_val);
-                    let fp = if val.valid {
-                        count_and_hash_dir(Path::new(&src_for_val)).map(|(_, fp)| fp)
-                    } else {
-                        Ok(String::new())
+                let (name, target, level, imported) = tokio::task::spawn_blocking(move || {
+                    let req = unwrap_request(&params);
+                    let source = Path::new(param_str(req, "sourcePath", "source_path")
+                        .ok_or("Missing 'sourcePath' parameter")?);
+                    let level = match param_str(req, "level", "level").unwrap_or("user") {
+                        "user" => SkillLocation::User,
+                        "project" => SkillLocation::Project,
+                        _ => return Err("Invalid Skill target scope".to_string()),
                     };
-                    (val, fp)
-                })
-                .await
-                .map_err(|e| format!("Skill validation task failed: {e}"))?;
-                if !validation.valid {
-                    return Err(validation
-                        .error
-                        .unwrap_or_else(|| "Invalid skill path".to_string()));
-                }
-                let skill_name = validation
-                    .name
-                    .ok_or_else(|| "Skill name missing after validation".to_string())?;
-
-                let source = Path::new(source_path);
-                let actual_fp = actual_fp?;
-                if expected_fp.is_some_and(|expected| expected != actual_fp) {
-                    return Err(
-                        "skill_import_stale: External Skill source changed; refresh before importing"
-                            .to_string(),
-                    );
-                }
-
-                let target_root = if level == "project" {
-                    let ws = workspace_root.as_deref().ok_or_else(|| {
-                        "No workspace open, cannot add project-level Skill".to_string()
-                    })?;
-                    ws.join(".flint").join("skills")
-                } else {
-                    store.user_skills_dir()
-                };
-
-                let folder_name = target_name
-                    .or_else(|| source.file_name().and_then(|n| n.to_str()))
-                    .ok_or_else(|| "Unable to get folder name".to_string())?;
-                if folder_name.contains('/')
-                    || folder_name.contains('\\')
-                    || folder_name == "."
-                    || folder_name == ".."
-                {
-                    return Err(format!("Invalid skill folder name '{folder_name}'"));
-                }
-
-                let target_path = target_root.join(folder_name);
-                if target_path.exists() {
-                    return Err(format!(
-                        "Skill '{folder_name}' already exists in {level} level directory"
-                    ));
-                }
-
-                let source_for_copy = source.to_path_buf();
-                let target_for_copy = target_path.clone();
-                tokio::task::spawn_blocking(move || copy_dir_recursive(&source_for_copy, &target_for_copy))
-                    .await
-                    .map_err(|e| format!("Skill copy task failed: {e}"))??;
-
-                if let Some(sk) = source_key {
-                    let (skills, _) = store.scan_skills_async(workspace_root).await?;
-                    if let Some(src_info) = skills.into_iter().find(|s| s.key == sk) {
-                        let origin = SkillImportOrigin {
-                            schema_version: 1,
-                            import_id: Uuid::new_v4().to_string(),
-                            source_key: sk.to_string(),
-                            source_path: display_path(source),
-                            source_id: src_info.source_id,
-                            source_label: src_info.source_label,
-                            source_slot: src_info.source_slot,
-                            fingerprint: actual_fp,
-                        };
-                        if let Ok(val) = serde_json::to_value(origin) {
-                            let import_meta = target_path.join(".flint-import.json");
-                            let _ = tokio::task::spawn_blocking(move || {
-                                atomic_write_json(&import_meta, &val)
-                            })
-                            .await;
-                        }
+                    // Malformed review fields must never downgrade the request to a folder add.
+                    let optional = |camel: &str, snake: &str| {
+                        req.get(camel).or_else(|| req.get(snake)).filter(|v| !v.is_null())
+                            .map(|v| v.as_str().filter(|s| !s.trim().is_empty())
+                                .ok_or_else(|| format!("Invalid {camel}")))
+                            .transpose()
+                    };
+                    let source_key = optional("sourceKey", "source_key")?;
+                    let alias = optional("targetName", "target_name")?;
+                    let expected = optional("expectedSourceFingerprint", "expected_source_fingerprint")?;
+                    if source_key.is_none() && (alias.is_some() || expected.is_some()) {
+                        return Err("Reviewed or renamed Skill imports require their source identity".into());
                     }
-                    events.emit(
-                        EVENT_SKILLS_CHANGED,
-                        serde_json::json!({
-                            "action": "import",
-                            "name": skill_name,
-                            "level": level,
-                            "path": display_path(&target_path),
-                        }),
-                    );
-                    return Ok(Value::String(
-                        "External Skill imported successfully".to_string(),
-                    ));
-                }
+                    let (ws_id, ws_path) = workspace_params(req);
+                    let ws = store.resolve_workspace_root(ws_id, ws_path)?;
+                    let dir_name = alias.or_else(|| source.file_name()?.to_str())
+                        .ok_or("Unable to get folder name")?;
+                    crate::skill_market_bridge::validate_slug(dir_name)
+                        .map_err(|_| format!("Invalid skill folder name '{dir_name}'"))?;
+                    let source = fs::canonicalize(source).map_err(|e| format!("Invalid Skill source: {e}"))?;
+                    let reviewed = if let Some(key) = source_key {
+                        let info = scan_skills(&store, ws.as_deref()).0.into_iter()
+                            .find(|s| s.key == key && !s.is_builtin && s.source_id != "openbitfun")
+                            .ok_or(STALE_SKILL_IMPORT)?;
+                        if fs::canonicalize(&info.path).map_err(|_| STALE_SKILL_IMPORT)? != source {
+                            return Err("External Skill path does not match the selected source".into());
+                        }
+                        Some(info)
+                    } else { None };
+                    let base = match level {
+                        SkillLocation::User => store.base_dir(),
+                        SkillLocation::Project => ws.as_deref().ok_or("No workspace open, cannot add project-level Skill")?,
+                    };
+                    let (name, target) = stage_added_skill(base, level, dir_name, &source, reviewed, expected)?;
+                    Ok::<_, String>((name, target, level.as_str(), source_key.is_some()))
+                }).await.map_err(|e| format!("Skill add task failed: {e}"))??;
 
-                events.emit(
-                    EVENT_SKILLS_CHANGED,
-                    serde_json::json!({
-                        "action": "add",
-                        "name": skill_name,
-                        "level": level,
-                        "path": display_path(&target_path),
-                    }),
-                );
-
-                Ok(Value::String(format!(
-                    "Skill '{skill_name}' added successfully"
-                )))
+                events.emit(EVENT_SKILLS_CHANGED, serde_json::json!({
+                    "action": if imported { "import" } else { "add" },
+                    "name": name, "level": level, "path": display_path(&target),
+                }));
+                Ok(Value::String(if imported { "External Skill imported successfully".into() }
+                    else { format!("Skill '{name}' added successfully") }))
             }
         });
     }
@@ -6496,7 +6824,12 @@ fn register_skill_commands(router: &mut DaemonRouter, store: Arc<ExtensionsStore
                 let req = unwrap_request(&params);
                 let skill_key = param_str(req, "skillKey", "skill_key")
                     .ok_or_else(|| "Missing 'skillKey' parameter".to_string())?;
-                let expected_import_id = param_str(req, "expectedImportId", "expected_import_id");
+                let expected_import_id = req.get("expectedImportId")
+                    .or_else(|| req.get("expected_import_id"))
+                    .filter(|value| !value.is_null())
+                    .map(|value| value.as_str().filter(|s| !s.trim().is_empty())
+                        .ok_or("Invalid expectedImportId"))
+                    .transpose()?;
                 let (ws_id, ws_path) = workspace_params(req);
                 let workspace_root = store.resolve_workspace_root(ws_id, ws_path)?;
 
@@ -6505,32 +6838,10 @@ fn register_skill_commands(router: &mut DaemonRouter, store: Arc<ExtensionsStore
                     .into_iter()
                     .find(|s| s.key == skill_key)
                     .ok_or_else(|| format!("Skill '{skill_key}' not found"))?;
-                if !can_delete_owned_skill(&skill) {
-                    return Err(
-                        "Only OpenBitFun-owned, non-built-in Skills can be deleted from OpenBitFun"
-                            .to_string(),
-                    );
-                }
-
-                if let Some(expected_id) = expected_import_id {
-                    let actual_id = skill
-                        .import_origin
-                        .as_ref()
-                        .map(|o| o.import_id.as_str());
-                    if actual_id != Some(expected_id) {
-                        return Err(
-                            "Skill import identity does not match expectedImportId".to_string()
-                        );
-                    }
-                }
-
-                let skill_path = PathBuf::from(&skill.path);
-                tokio::task::spawn_blocking(move || -> Result<(), String> {
-                    if skill_path.exists() {
-                        fs::remove_dir_all(&skill_path)
-                            .map_err(|e| format!("Failed to delete skill folder: {e}"))?;
-                    }
-                    Ok(())
+                let expected_import_id = expected_import_id.map(str::to_owned);
+                let skill = tokio::task::spawn_blocking(move || {
+                    remove_recorded_skill(&skill, expected_import_id.as_deref())?;
+                    Ok::<_, String>(skill)
                 })
                 .await
                 .map_err(|e| format!("Skill delete task failed: {e}"))??;
@@ -9259,6 +9570,266 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    fn skill_fixture(dir: &Path, name: &str) {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(
+            dir.join("SKILL.md"),
+            format!(
+                "---
+name: {name}
+description: Offline fixture
+---
+"
+            ),
+        )
+        .unwrap();
+    }
+
+    fn receipt_fixture(dir: &Path, level: &str, id: Option<&str>) {
+        fs::write(
+            dir.join(".flint-skill-install.json"),
+            serde_json::json!({
+                "version": 1, "dirName": dir.file_name().unwrap().to_str().unwrap(),
+                "level": level, "installationId": id,
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+
+    fn import_fixture(dir: &Path, marker: &str, id: &str) {
+        fs::write(
+            dir.join(marker),
+            serde_json::json!({
+                "schemaVersion": 1, "importId": id, "sourceKey": "user::home.codex::review",
+                "sourcePath": "original/review", "sourceId": "codex", "sourceLabel": "Codex",
+                "sourceSlot": "home.codex", "fingerprint": "old-fingerprint",
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+
+    fn scanned(skills: &[SkillInfo], key: &str) -> SkillInfo {
+        skills
+            .iter()
+            .find(|skill| skill.key == key)
+            .unwrap()
+            .clone()
+    }
+
+    #[test]
+    fn market_scan_projects_exact_ids_and_legacy_ui_coordinates_after_refresh() {
+        let (root, store, _, _) = fresh_temp_env("market-scan");
+        let ws = root.join("project");
+        let project = ws.join(".flint/skills/team--review");
+        let global = store.user_skills_dir().join("review");
+        let hub = "skillhub:https://hub.example#team--review";
+        let repo = "skills-sh:https://skills.example#team/tools@review";
+        skill_fixture(&project, "review");
+        skill_fixture(&global, "review");
+        receipt_fixture(&project, "project", Some(hub));
+        receipt_fixture(&global, "user", Some(repo));
+
+        let report = || scan_skills(&store, Some(&ws)).0;
+        let skills = report();
+        let project_key = "project::openbitfun::team--review";
+        let global_key = "user::openbitfun::review";
+        let project_row = serde_json::to_value(scanned(&skills, project_key)).unwrap();
+        let user_row = serde_json::to_value(scanned(&skills, global_key)).unwrap();
+        assert_eq!(project_row["level"], "project");
+        assert_eq!(project_row["installationId"], hub);
+        assert_eq!(project_row["installationSource"], hub);
+        assert_eq!(user_row["level"], "user");
+        assert_eq!(user_row["installationId"], repo);
+        assert_eq!(user_row["installationSource"], "team/tools");
+        assert_eq!(user_row["name"], "review");
+        assert!(user_row.get("managedDir").is_none());
+
+        fs::write(
+            global.join("SKILL.md"),
+            "---
+name: review
+description: Updated
+---
+",
+        )
+        .unwrap();
+        let updated_copy = scanned(&report(), global_key);
+        assert_eq!(updated_copy.description, "Updated");
+        assert_eq!(updated_copy.installation_id.as_deref(), Some(repo));
+
+        let updated = "skills-sh:https://other.example#next/tools@review";
+        receipt_fixture(&global, "user", Some(updated));
+        let refreshed = scanned(&report(), global_key);
+        assert_eq!(refreshed.installation_id.as_deref(), Some(updated));
+        assert_eq!(refreshed.installation_source.as_deref(), Some("next/tools"));
+        assert!(remove_recorded_skill(&scanned(&skills, global_key), None).is_err());
+        remove_recorded_skill(&scanned(&skills, project_key), None).unwrap();
+        assert!(!project.exists());
+        assert_eq!(report().len(), 1);
+        assert!(global.join("SKILL.md").is_file());
+
+        skill_fixture(&global, "unrelated-name");
+        let renamed = scanned(&report(), global_key);
+        assert_eq!(renamed.installation_id.as_deref(), Some(updated));
+        assert!(renamed.installation_source.is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn uninstall_accepts_local_receipts_old_market_markers_and_reviewed_imports() {
+        let (root, store, _, _) = fresh_temp_env("skill-uninstall");
+        let ws = root.join("ws");
+        let native = store.user_skills_dir();
+        let local = native.join("local");
+        let hub = native.join("old-hub");
+        let old = ws.join(".openbitfun/skills/old-copy");
+        let copy = ws.join(".flint/skills/copy");
+        for dir in [&local, &hub, &old, &copy] {
+            skill_fixture(dir, "review");
+        }
+        receipt_fixture(&local, "user", None);
+        let id = "skillhub:https://hub.example#old-hub";
+        fs::write(
+            hub.join(".openbitfun-skillhub.json"),
+            serde_json::json!({"version": 1, "installationSource": id}).to_string(),
+        )
+        .unwrap();
+        import_fixture(&old, ".openbitfun-import.json", "legacy-import");
+        import_fixture(&copy, ".flint-import.json", "current-import");
+        let skills = scan_skills(&store, Some(&ws)).0;
+        let hub_row = scanned(&skills, "user::openbitfun::old-hub");
+        assert_eq!(hub_row.installation_id.as_deref(), Some(id));
+        assert_eq!(hub_row.installation_source.as_deref(), Some(id));
+        remove_recorded_skill(&hub_row, None).unwrap();
+        let local_row = scanned(&skills, "user::openbitfun::local");
+        assert!(local_row.installation_source.is_none());
+        remove_recorded_skill(&local_row, None).unwrap();
+        let old_row = scanned(&skills, "project::openbitfun::old-copy");
+        assert!(remove_recorded_skill(&old_row, Some("stale-import")).is_err());
+        assert!(old.is_dir());
+        remove_recorded_skill(&old_row, Some("legacy-import")).unwrap();
+        let current = scanned(&skills, "project::openbitfun::copy");
+        import_fixture(&copy, ".flint-import.json", "replacement");
+        assert!(remove_recorded_skill(&current, None).is_err());
+        assert!(copy.is_dir());
+        remove_recorded_skill(
+            &scanned(&scan_skills(&store, Some(&ws)).0, &current.key),
+            Some("replacement"),
+        )
+        .unwrap();
+        assert!([local, hub, old, copy].iter().all(|path| !path.exists()));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn uninstall_rejects_untracked_external_builtin_and_invalid_scope_records() {
+        let (root, store, _, _) = fresh_temp_env("readonly-skills");
+        let ws = root.join("ws");
+        let manual = store.user_skills_dir().join("manual");
+        let wrong = ws.join(".flint/skills/wrong");
+        let bad = ws.join(".flint/skills/bad-import");
+        let external = ws.join(".codex/skills/foreign");
+        let builtin = store.user_skills_dir().join(".system/bundled");
+        for dir in [&manual, &external, &builtin, &wrong, &bad] {
+            skill_fixture(dir, "review");
+        }
+        receipt_fixture(&wrong, "user", None);
+        fs::write(bad.join(".flint-import.json"), "{}").unwrap();
+        import_fixture(&bad, ".openbitfun-import.json", "superseded");
+        for (dir, level) in [(&external, "project"), (&builtin, "user")] {
+            receipt_fixture(
+                dir,
+                level,
+                Some("skills-sh:https://skills.example#team/tools@review"),
+            );
+            import_fixture(dir, ".flint-import.json", "not-owned");
+        }
+        let skills = scan_skills(&store, Some(&ws)).0;
+        assert_eq!(skills.len(), 5);
+        for skill in skills {
+            assert!(skill.installation_source.is_none());
+            assert!(skill.installation_id.is_none());
+            assert!(skill.import_origin.is_none());
+            assert!(remove_recorded_skill(&skill, None).is_err());
+            assert!(Path::new(&skill.path).join("SKILL.md").is_file());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn uninstall_never_follows_linked_root_child_manifest_or_marker() {
+        #[cfg(unix)]
+        use std::os::unix::fs::{symlink as link_dir, symlink as link_file};
+        #[cfg(windows)]
+        use std::os::windows::fs::{symlink_dir as link_dir, symlink_file as link_file};
+
+        let (root, store, _, _) = fresh_temp_env("skill-links");
+        let ws = root.join("ws");
+        let project = ws.join(".flint/skills/demo");
+        let outside = root.join("outside/skills/demo");
+        for dir in [&project, &outside] {
+            skill_fixture(dir, "demo");
+            receipt_fixture(dir, "project", None);
+        }
+        let before = scanned(
+            &scan_skills(&store, Some(&ws)).0,
+            "project::openbitfun::demo",
+        );
+        let traversed = ws.join("../ws");
+        assert!(scan_skills(&store, Some(&traversed)).0.is_empty());
+
+        fs::rename(ws.join(".flint"), ws.join("previous")).unwrap();
+        let result = link_dir(root.join("outside"), ws.join(".flint"));
+        #[cfg(windows)]
+        if result
+            .as_ref()
+            .is_err_and(|e| e.raw_os_error() == Some(1314))
+        {
+            // Windows without Developer Mode or the symlink privilege.
+            fs::remove_dir_all(root).unwrap();
+            return;
+        }
+        result.unwrap();
+        assert!(remove_recorded_skill(&before, None).is_err());
+        assert!(scan_skills(&store, Some(&ws)).0.is_empty());
+
+        let native = store.user_skills_dir();
+        fs::create_dir(&native).unwrap();
+        link_dir(&outside, native.join("alias")).unwrap();
+        let linked = native.join("linked-origin");
+        skill_fixture(&linked, "demo");
+        import_fixture(&outside, ".flint-import.json", "outside-import");
+        link_file(
+            outside.join(".flint-import.json"),
+            linked.join(".flint-import.json"),
+        )
+        .unwrap();
+        let linked_receipt = native.join("linked-receipt");
+        skill_fixture(&linked_receipt, "demo");
+        receipt_fixture(&linked_receipt, "user", None);
+        let target = root.join("real-receipt");
+        fs::rename(linked_receipt.join(".flint-skill-install.json"), &target).unwrap();
+        link_file(&target, linked_receipt.join(".flint-skill-install.json")).unwrap();
+        let linked_md = native.join("linked-md");
+        fs::create_dir(&linked_md).unwrap();
+        link_file(outside.join("SKILL.md"), linked_md.join("SKILL.md")).unwrap();
+        receipt_fixture(&linked_md, "user", None);
+
+        let skills = scan_skills(&store, None).0;
+        assert_eq!(skills.len(), 2);
+        for key in [
+            "user::openbitfun::linked-origin",
+            "user::openbitfun::linked-receipt",
+        ] {
+            assert!(remove_recorded_skill(&scanned(&skills, key), None).is_err());
+        }
+        assert!(outside.join("SKILL.md").is_file());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[tokio::test]
     async fn skills_discovery_validation_crud_and_mode_overrides() {
         let (root, _store, router, events) = fresh_temp_env("skills");
@@ -9423,7 +9994,23 @@ mod tests {
             .await;
         assert!(reset.error.is_none());
 
-        // Delete user skill and verify removal.
+        // A manual copy is protected; the actual folder add supplied its own receipt.
+        let denied = router
+            .dispatch(
+                "delete_skill",
+                serde_json::json!({ "skillKey": "project::openbitfun::proj-linter", "workspacePath": ws }),
+                events.clone(),
+            )
+            .await;
+        assert!(denied.error.is_some());
+        assert!(proj_skill_dir.join("SKILL.md").is_file());
+        let installed = root.join("skills/staged-skill");
+        let receipt: Value = serde_json::from_slice(
+            &fs::read(installed.join(".flint-skill-install.json")).unwrap(),
+        ).unwrap();
+        assert_eq!(receipt["level"], "user");
+        assert_eq!(receipt["dirName"], "staged-skill");
+        assert!(receipt["installationId"].is_null());
         let deleted = router
             .dispatch(
                 "delete_skill",
@@ -10794,6 +11381,150 @@ mod tests {
 
         store.shutdown_all(&events).await;
         let _ = fs::remove_dir_all(&root);
+    }
+
+    const MCP_TREE_ROLE: &str = "FLINT_TEST_MCP_STDIO_TREE_ROLE";
+    const MCP_TREE_FIXTURE: [&str; 4] = [
+        "--exact",
+        "extensions::tests::mcp_stdio_tree_fixture",
+        "--ignored",
+        "--nocapture",
+    ];
+
+    #[test]
+    #[ignore = "subprocess fixture for the stdio process-tree tests"]
+    fn mcp_stdio_tree_fixture() {
+        match std::env::var(MCP_TREE_ROLE).as_deref() {
+            Ok("wrapper") => {
+                #[cfg(windows)]
+                {
+                    use std::os::windows::io::{AsRawHandle, RawHandle};
+                    #[link(name = "kernel32")]
+                    unsafe extern "system" {
+                        fn SetHandleInformation(handle: RawHandle, mask: u32, flags: u32) -> i32;
+                    }
+                    // Redirecting the listener's stdio does not prevent Windows from
+                    // inheriting extra copies of the wrapper's original pipe handles.
+                    for handle in [
+                        std::io::stdin().as_raw_handle(),
+                        std::io::stdout().as_raw_handle(),
+                    ] {
+                        // SAFETY: these are live handles in this dedicated wrapper. Clear
+                        // only HANDLE_FLAG_INHERIT before spawning its listener.
+                        let ok = unsafe { SetHandleInformation(handle, 1, 0) };
+                        assert_ne!(ok, 0, "{}", std::io::Error::last_os_error());
+                    }
+                }
+                let _descendant = openbitfun_core::util::process_manager::create_command(
+                    std::env::current_exe().unwrap(),
+                )
+                .args(MCP_TREE_FIXTURE)
+                .env(MCP_TREE_ROLE, "listener")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::inherit())
+                .spawn()
+                .unwrap();
+                // Exit on one line or EOF, without stopping the listener.
+                std::io::stdin().read_line(&mut String::new()).unwrap();
+            }
+            Ok("listener") => {
+                let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+                eprintln!("mcp-descendant: {}", listener.local_addr().unwrap());
+                // Independent of the wrapper and MCP pipes; bounded even on test failure.
+                std::thread::sleep(Duration::from_secs(60));
+            }
+            _ => {}
+        }
+    }
+
+    async fn spawn_mcp_stdio_wrapper() -> (StdioJsonRpcClient, std::net::SocketAddr) {
+        let exe = std::env::current_exe().unwrap();
+        let client = StdioJsonRpcClient::spawn(
+            exe.to_str().unwrap(),
+            &MCP_TREE_FIXTURE.map(str::to_owned),
+            &HashMap::from([(MCP_TREE_ROLE.to_owned(), "wrapper".to_owned())]),
+            None,
+            true,
+            None,
+        )
+        .await
+        .unwrap();
+        let addr = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(addr) = client.stderr_tail.lock().unwrap().iter().find_map(|line| {
+                    line.strip_prefix("mcp-descendant: ")?
+                        .parse::<std::net::SocketAddr>()
+                        .ok()
+                }) {
+                    break addr;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "No listener address{}",
+                format_stderr_tail(&client.stderr_tail)
+            )
+        });
+        assert!(
+            std::net::TcpListener::bind(addr).is_err(),
+            "descendant never held {addr}"
+        );
+        (client, addr)
+    }
+
+    async fn assert_mcp_descendant_port_released(addr: std::net::SocketAddr) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while std::net::TcpListener::bind(addr).is_err() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("MCP wrapper descendant still holds {addr}"));
+    }
+
+    #[tokio::test]
+    async fn mcp_stdio_close_releases_descendant_port() {
+        for hold_writer in [false, true] {
+            let (client, addr) = spawn_mcp_stdio_wrapper().await;
+            let _busy_writer = if hold_writer {
+                Some(client.io.writer().unwrap().lock_owned().await)
+            } else {
+                None
+            };
+            tokio::time::timeout(Duration::from_secs(5), client.close())
+                .await
+                .unwrap_or_else(|_| panic!("MCP close hung (hold_writer={hold_writer})"));
+            assert_mcp_descendant_port_released(addr).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn mcp_stdio_drop_releases_descendant_port() {
+        let (client, addr) = spawn_mcp_stdio_wrapper().await;
+        let _busy_writer = client.io.writer().unwrap().lock_owned().await;
+        drop(client);
+        assert_mcp_descendant_port_released(addr).await;
+    }
+
+    #[tokio::test]
+    async fn mcp_stdio_reader_eof_releases_descendant_port() {
+        let (client, addr) = spawn_mcp_stdio_wrapper().await;
+        let mut writer = client.io.writer().unwrap().lock_owned().await;
+        writer
+            .write_all(
+                b"exit
+",
+            )
+            .await
+            .unwrap();
+        writer.flush().await.unwrap();
+        // Keep both client and writer alive: only reader EOF can reclaim the tree.
+        assert_mcp_descendant_port_released(addr).await;
+        assert!(!client.is_alive());
     }
 
     #[tokio::test]

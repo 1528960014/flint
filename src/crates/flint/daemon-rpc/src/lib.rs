@@ -15,7 +15,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::sync::{broadcast, watch, Mutex};
+use tokio::sync::{broadcast, watch, Mutex, Semaphore};
 use tokio::task::JoinSet;
 
 pub mod acp_bridge;
@@ -32,6 +32,7 @@ pub mod i18n;
 pub mod infra_ext;
 pub mod kernel;
 pub mod mcp_orchestration;
+mod memory2_maintenance;
 pub mod relay_bridge;
 pub mod remote_spark_voice;
 pub mod search_bridge;
@@ -51,6 +52,21 @@ pub const ERR_PARSE: i32 = -32700;
 pub const ERR_INVALID_REQUEST: i32 = -32600;
 pub const ERR_METHOD_NOT_FOUND: i32 = -32601;
 pub const ERR_COMMAND_FAILED: i32 = -32000;
+pub const ERR_SERVER_BUSY: i32 = -32001;
+pub const ERR_FRAME_TOO_LARGE: i32 = -32002;
+
+#[derive(Clone, Copy)]
+struct RpcLimits {
+    frame_bytes: usize,
+    requests: usize,
+    controls: usize,
+}
+
+const STDIO_LIMITS: RpcLimits = RpcLimits {
+    frame_bytes: 64 * 1024 * 1024, // Matches MAX_DAEMON_LINE_BYTES in the Electron transport.
+    requests: 32,
+    controls: 4,
+};
 
 /// Canonical host-to-UI event envelope shared with `openbitfun-desktop::host_events`
 /// and `src/apps/electron/src/protocol.ts`.
@@ -85,6 +101,21 @@ pub struct RpcResponseFrame {
     pub result: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<RpcErrorObject>,
+}
+
+impl RpcResponseFrame {
+    fn error(id: String, code: i32, message: impl Into<String>) -> Self {
+        Self {
+            jsonrpc: JSONRPC_VERSION,
+            id,
+            result: None,
+            error: Some(RpcErrorObject {
+                code,
+                message: message.into(),
+                data: None,
+            }),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -127,12 +158,16 @@ pub type ShutdownHook = Arc<dyn Fn(DaemonEventBus) -> BoxShutdownFuture + Send +
 pub type StartupHook = Arc<dyn Fn(DaemonEventBus) + Send + Sync>;
 pub type RouterStartupHook = Arc<dyn Fn(&Arc<DaemonRouter>, DaemonEventBus) + Send + Sync>;
 
+type BoxReadyFuture = Pin<Box<dyn Future<Output = std::io::Result<()>> + Send>>;
+type ReadyHook = Arc<dyn Fn(&Arc<DaemonRouter>, DaemonEventBus) -> BoxReadyFuture + Send + Sync>;
+
 /// Thread-safe snake_case command router mirroring desktop `#[tauri::command]` names.
 #[derive(Clone)]
 pub struct DaemonRouter {
     handlers: HashMap<String, CommandHandler>,
     startup_hooks: Vec<StartupHook>,
     router_startup_hooks: Vec<RouterStartupHook>,
+    before_ready_hooks: Vec<ReadyHook>,
     shutdown_hooks: Vec<ShutdownHook>,
     shutdown_tx: Arc<watch::Sender<bool>>,
 }
@@ -144,6 +179,7 @@ impl Default for DaemonRouter {
             handlers: HashMap::new(),
             startup_hooks: Vec::new(),
             router_startup_hooks: Vec::new(),
+            before_ready_hooks: Vec::new(),
             shutdown_hooks: Vec::new(),
             shutdown_tx: Arc::new(shutdown_tx),
         }
@@ -195,6 +231,18 @@ impl DaemonRouter {
         }
     }
 
+    // Initialization that the first dispatched turn depends on must be awaited, not detached.
+    fn before_ready<F, Fut>(&mut self, hook: F)
+    where
+        F: Fn(&Arc<DaemonRouter>, DaemonEventBus) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = std::io::Result<()>> + Send + 'static,
+    {
+        self.before_ready_hooks
+            .push(Arc::new(move |router, events| {
+                Box::pin(hook(router, events))
+            }));
+    }
+
     /// Registers a cleanup hook invoked when `run_ndjson_server` exits (on stdin EOF
     /// or `daemon_shutdown`).
     pub fn on_shutdown<F, Fut>(&mut self, hook: F)
@@ -207,7 +255,7 @@ impl DaemonRouter {
     }
 
     pub fn request_shutdown(&self) {
-        let _ = self.shutdown_tx.send(true);
+        self.shutdown_tx.send_replace(true);
     }
 
     pub fn is_shutdown_requested(&self) -> bool {
@@ -333,7 +381,7 @@ pub fn register_bootstrap_commands(router: &mut DaemonRouter, app_version: &'sta
                 "flint://daemon-shutdown",
                 serde_json::json!({ "reason": "rpc" }),
             );
-            let _ = shutdown_tx.send(true);
+            shutdown_tx.send_replace(true);
             Ok(serde_json::json!({ "shuttingDown": true }))
         }
     });
@@ -386,6 +434,11 @@ pub fn register_all_commands_with_roots(
         Arc::clone(&workspace_store),
         Arc::clone(&session_store),
     ));
+    flint_native_store.attach_workspace_store(Arc::clone(&workspace_store));
+    acp_bridge.attach_token_usage_store(Arc::clone(&ai_tools_store));
+    flint_native_store.attach_token_usage_store(Arc::clone(&ai_tools_store));
+    kernel_manager.attach_token_usage_store(Arc::clone(&ai_tools_store));
+    session_store.attach_token_usage_store(Arc::clone(&ai_tools_store));
     let infra_ext_store = Arc::new(infra_ext::InfraExtStore::new(
         base_dir,
         Arc::clone(&config_store),
@@ -472,39 +525,13 @@ pub fn register_all_commands_with_roots(
         let acp_bridge = Arc::clone(&acp_bridge);
         let mcp_server = Arc::clone(&mcp_server);
         let remote_spark_voice_store = Arc::clone(&remote_spark_voice_store);
-        router.on_startup_with_router(move |live_router, events| {
+        let infra_ext_store = infra_ext_store.clone();
+        router.before_ready(move |live_router, events| {
             kernel_manager.attach_event_bus(events.clone());
             acp_bridge.attach_event_bus(events.clone());
             mcp_server.attach_event_bus(events.clone());
             mcp_server.attach_router(live_router);
-            mcp_server.start_background();
-            {
-                let mcp_for_kernel = Arc::clone(&mcp_server);
-                let kernel_for_mcp = Arc::clone(&kernel_manager);
-                tokio::spawn(async move {
-                    let raw_defs = mcp_for_kernel.list_tools(None).await;
-                    let defs: Vec<kernel::OrchestrationToolDef> = raw_defs
-                        .into_iter()
-                        .map(|def| kernel::OrchestrationToolDef {
-                            name: def.name,
-                            description: def.description,
-                            input_schema: def.input_schema,
-                            eager: false,
-                            concurrency_safe: true,
-                        })
-                        .collect();
-                    let invoker_server = Arc::clone(&mcp_for_kernel);
-                    let invoker: kernel::OrchestrationToolInvoker =
-                        Arc::new(move |tool_name, args, workspace_root| {
-                            let srv = Arc::clone(&invoker_server);
-                            Box::pin(async move {
-                                srv.call_tool(&tool_name, args, workspace_root.as_deref())
-                                    .await
-                            })
-                        });
-                    kernel_for_mcp.attach_orchestration_invoker(defs, invoker);
-                });
-            }
+            remote_spark_voice_store.relay_bridge().attach_catalog(Arc::clone(&workspace_store), live_router);
             flint_native_store.attach_runtime(
                 Arc::clone(&kernel_manager),
                 Arc::clone(&workspace_store),
@@ -512,9 +539,53 @@ pub fn register_all_commands_with_roots(
                 Arc::clone(&acp_bridge),
                 events.clone(),
             );
-            flint_native_store.start_super_agent_supervisor(events.clone());
-            flint_native_store.start_background_scheduler(events.clone());
-            remote_spark_voice_store.start_with_events(events);
+
+            let mcp_server = Arc::clone(&mcp_server);
+            let kernel_manager = Arc::clone(&kernel_manager);
+            let flint_native_store = Arc::clone(&flint_native_store);
+            let remote_spark_voice_store = Arc::clone(&remote_spark_voice_store);
+            let infra_ext_store = infra_ext_store.clone();
+            async move {
+                // A disabled/unavailable loopback listener must not take down local stdio
+                // commands. The in-process tool definitions and invoker, however, are needed
+                // by the very first native turn (including a resumed background job).
+                if let Err(error) = mcp_server.start().await {
+                    log::warn!(
+                        "Flint Daemon Orchestration MCP loopback server failed to start: {error}"
+                    );
+                }
+                let defs = mcp_server
+                    .list_tools(None)
+                    .await
+                    .into_iter()
+                    .map(|def| kernel::OrchestrationToolDef {
+                        name: def.name,
+                        description: def.description,
+                        input_schema: def.input_schema,
+                        eager: false,
+                        concurrency_safe: true,
+                    })
+                    .collect();
+                let invoker: kernel::OrchestrationToolInvoker =
+                    Arc::new(move |tool_name, args, workspace_root| {
+                        let srv = Arc::clone(&mcp_server);
+                        Box::pin(async move {
+                            srv.call_tool(&tool_name, args, workspace_root.as_deref())
+                                .await
+                        })
+                    });
+                kernel_manager.attach_orchestration_invoker(defs, invoker);
+                if !kernel_manager.has_orchestration_invoker() {
+                    return Err(std::io::Error::other(
+                        "Native orchestration invoker not initialized",
+                    ));
+                }
+                flint_native_store.start_super_agent_supervisor(events.clone());
+                flint_native_store.start_background_scheduler(events.clone());
+                infra_ext_store.restore_external_listener().await;
+                remote_spark_voice_store.start_with_events(events);
+                Ok(())
+            }
         });
     }
 
@@ -611,6 +682,19 @@ pub fn register_default_commands(router: &mut DaemonRouter, app_version: &'stati
         Some(Arc::clone(&workspace_store)),
     ));
     let identity_store = Arc::new(system::AccountIdentityStore::from_env());
+    // Only the interactive Electron host opts in. Explicit-root embedders,
+    // NDJSON probes and unit tests must never start a model or touch user memory.
+    if !cfg!(test)
+        && std::env::var("FLINT_HOST_SHELL").as_deref() == Ok("electron")
+        && std::env::args_os().any(|arg| arg == "--memory2-maintenance")
+    {
+        memory2_maintenance::register(
+            router,
+            roots.clone(),
+            config_store.clone(),
+            workspace_store.clone(),
+        );
+    }
     register_all_commands_with_roots(
         router,
         app_version,
@@ -634,6 +718,223 @@ async fn write_json_line<W: AsyncWrite + Unpin>(
     guard.flush().await
 }
 
+enum InputFrame {
+    Data(Vec<u8>),
+    TooLarge,
+}
+
+// fill_buf() lets us discard an oversized tail without ever allocating it.
+// Keep partial bytes/discard state across select! cancellation if an unrelated RPC finishes.
+struct FrameReader<R> {
+    reader: R,
+    bytes: Vec<u8>,
+    discarding: bool,
+    limit: usize,
+}
+
+impl<R: AsyncBufRead + Unpin> FrameReader<R> {
+    fn new(reader: R, limit: usize) -> Self {
+        Self {
+            reader,
+            bytes: Vec::new(),
+            discarding: false,
+            limit,
+        }
+    }
+
+    async fn next(&mut self) -> std::io::Result<Option<InputFrame>> {
+        loop {
+            let buf = self.reader.fill_buf().await?;
+            if buf.is_empty() {
+                return Ok((!self.bytes.is_empty())
+                    .then(|| InputFrame::Data(std::mem::take(&mut self.bytes))));
+            }
+            let newline = buf.iter().position(|&b| b == b'\n');
+            let n = newline.unwrap_or(buf.len());
+            let overflow = !self.discarding && n > self.limit - self.bytes.len();
+            if !self.discarding && !overflow {
+                self.bytes.extend_from_slice(&buf[..n]);
+            }
+            self.reader.consume(n + usize::from(newline.is_some()));
+            if overflow {
+                self.bytes = Vec::new();
+                self.discarding = newline.is_none();
+                return Ok(Some(InputFrame::TooLarge));
+            }
+            if newline.is_some() {
+                if !self.discarding {
+                    return Ok(Some(InputFrame::Data(std::mem::take(&mut self.bytes))));
+                }
+                self.discarding = false;
+            }
+        }
+    }
+}
+
+fn is_control_request(method: &str) -> bool {
+    // Includes namespaced commands such as flint_kernel_cancel_turn and terminal_interrupt.
+    method
+        .split('_')
+        .any(|word| matches!(word, "cancel" | "interrupt"))
+        || matches!(method, "flint_worker_stop" | "confirm_tool_execution" | "report_openbitfun_control_result" | "mark_openbitfun_control_surface_unready")
+}
+
+async fn serve_requests<R, W>(
+    reader: R,
+    writer: &Arc<Mutex<W>>,
+    router: &Arc<DaemonRouter>,
+    events: &DaemonEventBus,
+    limits: RpcLimits,
+) -> std::io::Result<()>
+where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let mut frames = FrameReader::new(reader, limits.frame_bytes);
+    let requests = Arc::new(Semaphore::new(limits.requests));
+    let controls = Arc::new(Semaphore::new(limits.controls));
+    let mut inflight = JoinSet::new();
+    let mut shutdown = router.subscribe_shutdown();
+    loop {
+        while inflight.try_join_next().is_some() {}
+        let frame = tokio::select! {
+            biased;
+            _ = shutdown.wait_for(|&stop| stop) => break,
+            Some(_) = inflight.join_next(), if !inflight.is_empty() => continue,
+            frame = frames.next() => frame?,
+        };
+        let line = match frame {
+            None => break,
+            Some(InputFrame::Data(line)) => line,
+            Some(InputFrame::TooLarge) => {
+                // An unparsed/truncated request has no trusted id, just as for ERR_PARSE.
+                let error = RpcResponseFrame::error(
+                    String::new(),
+                    ERR_FRAME_TOO_LARGE,
+                    format!(
+                        "JSON-RPC request frame exceeds {} bytes",
+                        limits.frame_bytes
+                    ),
+                );
+                write_json_line(writer, &error).await?;
+                continue;
+            }
+        };
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        let request: RpcRequestFrame = match serde_json::from_slice(&line) {
+            Ok(request) => request,
+            Err(error) => {
+                let error = RpcResponseFrame::error(
+                    String::new(),
+                    ERR_PARSE,
+                    format!("Invalid JSON-RPC request frame: {error}"),
+                );
+                write_json_line(writer, &error).await?;
+                continue;
+            }
+        };
+        if request.jsonrpc != JSONRPC_VERSION {
+            let error = RpcResponseFrame::error(
+                request.id,
+                ERR_INVALID_REQUEST,
+                format!("Unsupported jsonrpc version '{}'", request.jsonrpc),
+            );
+            write_json_line(writer, &error).await?;
+            continue;
+        }
+
+        // These two bootstrap handlers do not wait on other commands. Serve them inline
+        // even if both pools are full; in particular flush the shutdown reply before exit.
+        if matches!(request.method.as_str(), "daemon_shutdown" | "daemon_ping") {
+            let response = router
+                .dispatch_with_id(request.id, &request.method, request.params, events.clone())
+                .await;
+            write_json_line(writer, &response).await?;
+            continue;
+        }
+
+        let lane = if is_control_request(&request.method) {
+            &controls
+        } else {
+            &requests
+        };
+        // Don't await a permit on the input loop or spawn a task to wait for one:
+        // either would let ordinary work starve a subsequent cancellation command.
+        let Ok(permit) = Arc::clone(lane).try_acquire_owned() else {
+            let error = RpcResponseFrame::error(
+                request.id,
+                ERR_SERVER_BUSY,
+                "Daemon RPC concurrency limit reached; retry later",
+            );
+            write_json_line(writer, &error).await?;
+            continue;
+        };
+        let router = Arc::clone(router);
+        let events = events.clone();
+        let writer = Arc::clone(writer);
+        let mut shutdown = shutdown.clone();
+        inflight.spawn(async move {
+            let _permit = permit;
+            // EOF drains normally. Explicit shutdown terminates blocked handlers,
+            // but never cuts a response off halfway through a write to the shared pipe.
+            let response = tokio::select! {
+                biased;
+                _ = shutdown.wait_for(|&stop| stop) => {
+                    RpcResponseFrame::error(request.id, ERR_COMMAND_FAILED, "Daemon is shutting down")
+                }
+                response = router.dispatch_with_id(request.id.clone(), &request.method, request.params, events) => response,
+            };
+            let _ = write_json_line(&writer, &response).await;
+        });
+    }
+    while inflight.join_next().await.is_some() {}
+    Ok(())
+}
+
+fn lagged_event(dropped: u64) -> HostEventEnvelope {
+    HostEventEnvelope {
+        event: "flint://event-stream-lagged".to_owned(),
+        payload: serde_json::json!({ "droppedCount": dropped, "dropped": dropped, "reason": "broadcast_lag" }),
+    }
+}
+
+async fn forward_events<W: AsyncWrite + Unpin>(
+    writer: Arc<Mutex<W>>,
+    mut rx: broadcast::Receiver<HostEventEnvelope>,
+    mut stop: tokio::sync::oneshot::Receiver<()>,
+) {
+    let mut draining = false;
+    loop {
+        let envelope = if draining {
+            match rx.try_recv() {
+                Ok(event) => event,
+                Err(broadcast::error::TryRecvError::Lagged(skipped)) => lagged_event(skipped),
+                Err(_) => break,
+            }
+        } else {
+            tokio::select! {
+                biased;
+                _ = &mut stop => { draining = true; continue; }
+                event = rx.recv() => match event {
+                    Ok(event) => event,
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => lagged_event(skipped),
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
+            }
+        };
+        let frame = RpcNotificationFrame {
+            jsonrpc: JSONRPC_VERSION,
+            method: "host/event",
+            params: envelope,
+        };
+        if write_json_line(&writer, &frame).await.is_err() {
+            break;
+        }
+    }
+}
+
 /// Runs the newline-delimited JSON-RPC 2.0 loop over arbitrary async reader/writer
 /// streams (stdin/stdout in production, duplex pipes in unit tests).
 pub async fn run_ndjson_server<R, W>(
@@ -647,168 +948,48 @@ where
     W: AsyncWrite + Unpin + Send + 'static,
 {
     let writer = Arc::new(Mutex::new(writer));
-    let mut event_rx = events.subscribe();
-    let (event_stop_tx, mut event_stop_rx) = tokio::sync::oneshot::channel::<()>();
-
-    // Forward unsolicited host events to the Electron shell without interleaving
-    // with request/response frames.
-    let event_writer = Arc::clone(&writer);
-    let event_task = tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                biased;
-                _ = &mut event_stop_rx => {
-                    loop {
-                        match event_rx.try_recv() {
-                            Ok(envelope) => {
-                                let frame = RpcNotificationFrame {
-                                    jsonrpc: JSONRPC_VERSION,
-                                    method: "host/event",
-                                    params: envelope,
-                                };
-                                if write_json_line(&event_writer, &frame).await.is_err() {
-                                    break;
-                                }
-                            }
-                            Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
-                            Err(broadcast::error::TryRecvError::Empty)
-                            | Err(broadcast::error::TryRecvError::Closed) => break,
-                        }
-                    }
-                    break;
-                }
-                recv = event_rx.recv() => match recv {
-                    Ok(envelope) => {
-                        let frame = RpcNotificationFrame {
-                            jsonrpc: JSONRPC_VERSION,
-                            method: "host/event",
-                            params: envelope,
-                        };
-                        if write_json_line(&event_writer, &frame).await.is_err() {
-                            break;
-                        }
-                    }
-                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                        let lag_frame = RpcNotificationFrame {
-                            jsonrpc: JSONRPC_VERSION,
-                            method: "host/event",
-                            params: HostEventEnvelope {
-                                event: "flint://event-stream-lagged".to_string(),
-                                payload: serde_json::json!({
-                                    "droppedCount": skipped,
-                                    "reason": "broadcast_lag",
-                                }),
-                            },
-                        };
-                        if write_json_line(&event_writer, &lag_frame).await.is_err() {
-                            break;
-                        }
-                    }
-                    Err(broadcast::error::RecvError::Closed) => break,
-                }
-            }
+    // Subscribe before startup so early events are buffered, but forward only
+    // after readiness is flushed: ready is the first frame, not a pipe-open signal.
+    let event_rx = events.subscribe();
+    let mut forwarder = None;
+    let result = async {
+        DaemonRouter::run_startup_hooks_with_router(&router, events.clone());
+        for init in &router.before_ready_hooks {
+            init(&router, events.clone()).await?;
         }
-    });
-
-    // Announce daemon readiness immediately so Electron knows the stdio pipe is live.
-    let ready_frame = RpcNotificationFrame {
-        jsonrpc: JSONRPC_VERSION,
-        method: "host/event",
-        params: HostEventEnvelope {
-            event: "flint://daemon-ready".to_string(),
-            payload: serde_json::json!({
-                "protocolVersion": PROTOCOL_VERSION,
-                "pid": std::process::id(),
-                "commands": router.registered_commands(),
-            }),
-        },
-    };
-    write_json_line(&writer, &ready_frame).await?;
-    DaemonRouter::run_startup_hooks_with_router(&router, events.clone());
-
-    let mut lines = reader.lines();
-    let mut inflight: JoinSet<()> = JoinSet::new();
-    let mut shutdown_rx = router.subscribe_shutdown();
-
-    loop {
-        while inflight.try_join_next().is_some() {}
-
-        if *shutdown_rx.borrow_and_update() {
-            break;
+        if router.is_shutdown_requested() {
+            return Ok(());
         }
-
-        let next_line = tokio::select! {
-            biased;
-            _ = shutdown_rx.wait_for(|&v| v) => {
-                break;
-            }
-            Some(_) = inflight.join_next(), if !inflight.is_empty() => {
-                continue;
-            }
-            line_res = lines.next_line() => line_res?,
-        };
-
-        let Some(line) = next_line else {
-            break;
-        };
-
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-
-        let request: RpcRequestFrame = match serde_json::from_str(trimmed) {
-            Ok(req) => req,
-            Err(error) => {
-                let err_frame = RpcResponseFrame {
-                    jsonrpc: JSONRPC_VERSION,
-                    id: String::new(),
-                    result: None,
-                    error: Some(RpcErrorObject {
-                        code: ERR_PARSE,
-                        message: format!("Invalid JSON-RPC request frame: {error}"),
-                        data: None,
-                    }),
-                };
-                let _ = write_json_line(&writer, &err_frame).await;
-                continue;
-            }
-        };
-
-        if request.jsonrpc != JSONRPC_VERSION {
-            let err_frame = RpcResponseFrame {
-                jsonrpc: JSONRPC_VERSION,
-                id: request.id,
-                result: None,
-                error: Some(RpcErrorObject {
-                    code: ERR_INVALID_REQUEST,
-                    message: format!("Unsupported jsonrpc version '{}'", request.jsonrpc),
-                    data: None,
+        let ready = RpcNotificationFrame {
+            jsonrpc: JSONRPC_VERSION,
+            method: "host/event",
+            params: HostEventEnvelope {
+                event: "flint://daemon-ready".to_owned(),
+                payload: serde_json::json!({
+                    "protocolVersion": PROTOCOL_VERSION,
+                    "pid": std::process::id(),
+                    "commands": router.registered_commands(),
+                    "maxRequestBytes": STDIO_LIMITS.frame_bytes,
                 }),
-            };
-            let _ = write_json_line(&writer, &err_frame).await;
-            continue;
-        }
-
-        let router = Arc::clone(&router);
-        let events = events.clone();
-        let response_writer = Arc::clone(&writer);
-        inflight.spawn(async move {
-            let response = router
-                .dispatch_with_id(request.id, &request.method, request.params, events)
-                .await;
-            let _ = write_json_line(&response_writer, &response).await;
-        });
+            },
+        };
+        write_json_line(&writer, &ready).await?;
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+        forwarder = Some((
+            stop_tx,
+            tokio::spawn(forward_events(Arc::clone(&writer), event_rx, stop_rx)),
+        ));
+        serve_requests(reader, &writer, &router, &events, STDIO_LIMITS).await
     }
+    .await;
 
-    while inflight.join_next().await.is_some() {}
-    router.run_shutdown_hooks(events.clone()).await;
-    // Signal `event_task` to flush remaining queued events and exit without
-    // hanging if any store still retains a `DaemonEventBus` handle.
-    let _ = event_stop_tx.send(());
-    drop(events);
-    let _ = event_task.await;
-    Ok(())
+    // Also clean up partially started services on initialization or pipe failure.
+    router.run_shutdown_hooks(events).await;
+    if let Some((stop_tx, task)) = forwarder {
+        let _ = stop_tx.send(());
+        let _ = task.await;
+    }
+    result
 }
 
 /// Convenience entrypoint bound to process `stdin` and `stdout`.
@@ -824,6 +1005,246 @@ pub async fn run_stdio_server(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn read_reply(
+        reader: &mut tokio::io::Lines<BufReader<tokio::io::DuplexStream>>,
+    ) -> Value {
+        let line = tokio::time::timeout(std::time::Duration::from_secs(5), reader.next_line())
+            .await
+            .expect("timed out reading RPC frame")
+            .unwrap()
+            .expect("expected RPC frame");
+        serde_json::from_str(&line).unwrap()
+    }
+
+    #[tokio::test]
+    async fn ndjson_ready_waits_for_core_hooks_and_precedes_buffered_startup_events() {
+        let mut router = DaemonRouter::new();
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        router.on_startup(|events| events.emit("test://startup", Value::Null));
+        router.before_ready({
+            let entered = Arc::clone(&entered);
+            let release = Arc::clone(&release);
+            move |_, _| {
+                let release = Arc::clone(&release);
+                entered.notify_one();
+                async move {
+                    release.notified().await;
+                    Ok(())
+                }
+            }
+        });
+        let (writer, client) = tokio::io::duplex(4096);
+        let mut reader = BufReader::new(client).lines();
+        let task = tokio::spawn(run_ndjson_server(
+            tokio::io::empty(),
+            writer,
+            Arc::new(router),
+            DaemonEventBus::new(32),
+        ));
+        entered.notified().await;
+        // Not even a startup event may precede a successful handshake.
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(20), reader.next_line())
+                .await
+                .is_err()
+        );
+        release.notify_one();
+        assert_eq!(
+            read_reply(&mut reader).await["params"]["event"],
+            "flint://daemon-ready"
+        );
+        assert_eq!(
+            read_reply(&mut reader).await["params"]["event"],
+            "test://startup"
+        );
+        task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn ndjson_reports_lag_for_buffered_startup_events_even_during_eof_drain() {
+        let mut router = DaemonRouter::new();
+        router.on_startup(|events| {
+            for n in 0..40 {
+                events.emit("test://progress", Value::from(n));
+            }
+        });
+        let (writer, client) = tokio::io::duplex(8192);
+        let mut reader = BufReader::new(client).lines();
+        let task = tokio::spawn(run_ndjson_server(
+            tokio::io::empty(),
+            writer,
+            Arc::new(router),
+            DaemonEventBus::new(32),
+        ));
+        assert_eq!(
+            read_reply(&mut reader).await["params"]["event"],
+            "flint://daemon-ready"
+        );
+        let lag = read_reply(&mut reader).await;
+        assert_eq!(lag["params"]["event"], "flint://event-stream-lagged");
+        assert_eq!(lag["params"]["payload"]["droppedCount"], 8);
+        assert_eq!(lag["params"]["payload"]["dropped"], 8);
+        for n in 8..40 {
+            assert_eq!(read_reply(&mut reader).await["params"]["payload"], n);
+        }
+        task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn ndjson_failed_core_init_never_sends_ready_and_runs_cleanup() {
+        let mut router = DaemonRouter::new();
+        let cleaned = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        router.before_ready(|_, _| async { Err(std::io::Error::other("test init failed")) });
+        router.on_shutdown({
+            let cleaned = Arc::clone(&cleaned);
+            move |_| {
+                cleaned.store(true, std::sync::atomic::Ordering::SeqCst);
+                async {}
+            }
+        });
+        let (writer, client) = tokio::io::duplex(4096);
+        let result = run_ndjson_server(
+            tokio::io::empty(),
+            writer,
+            Arc::new(router),
+            DaemonEventBus::new(32),
+        )
+        .await;
+        assert_eq!(result.unwrap_err().to_string(), "test init failed");
+        assert!(cleaned.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(BufReader::new(client)
+            .lines()
+            .next_line()
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    fn serve_with_limits(
+        router: DaemonRouter,
+        frame_bytes: usize,
+    ) -> (
+        tokio::io::DuplexStream,
+        tokio::io::Lines<BufReader<tokio::io::DuplexStream>>,
+        tokio::task::JoinHandle<std::io::Result<()>>,
+    ) {
+        let (input, server_in) = tokio::io::duplex(4096);
+        let (server_out, output) = tokio::io::duplex(4096);
+        let task = tokio::spawn(async move {
+            serve_requests(
+                BufReader::with_capacity(11, server_in),
+                &Arc::new(Mutex::new(server_out)),
+                &Arc::new(router),
+                &DaemonEventBus::new(32),
+                RpcLimits {
+                    frame_bytes,
+                    requests: 1,
+                    controls: 1,
+                },
+            )
+            .await
+        });
+        (input, BufReader::new(output).lines(), task)
+    }
+
+    #[tokio::test]
+    async fn ndjson_rejects_oversize_once_without_waiting_for_newline_and_resyncs() {
+        let mut router = DaemonRouter::new();
+        register_bootstrap_commands(&mut router, "test");
+        let (mut input, mut output, server) = serve_with_limits(router, 128);
+        input.write_all(&[b'x'; 129]).await.unwrap();
+        let error = read_reply(&mut output).await;
+        assert_eq!(error["error"]["code"], ERR_FRAME_TOO_LARGE);
+        assert!(error["error"]["message"].as_str().unwrap().contains("128"));
+
+        // Embedded valid JSON is still part of the oversized frame until the first LF.
+        let ping = br#"{"jsonrpc":"2.0","id":"p","method":"daemon_ping"}"#;
+        input.write_all(ping).await.unwrap();
+        input.write_all(b"\n").await.unwrap();
+        // A frame exactly at the limit, even without a trailing LF at EOF, is valid.
+        input.write_all(ping).await.unwrap();
+        input
+            .write_all(&vec![b' '; 128 - ping.len()])
+            .await
+            .unwrap();
+        drop(input);
+        let ok = read_reply(&mut output).await;
+        assert_eq!(ok["id"], "p");
+        assert_eq!(ok["result"]["pong"], true);
+        assert!(output.next_line().await.unwrap().is_none());
+        server.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn ndjson_saturation_reserves_control_capacity_and_shutdown_cancels_blocked_handlers() {
+        let mut router = DaemonRouter::new();
+        register_bootstrap_commands(&mut router, "test");
+        let cancel = Arc::new(tokio::sync::Notify::new());
+        router.register("slow", {
+            let cancel = Arc::clone(&cancel);
+            move |_, _| {
+                let cancel = Arc::clone(&cancel);
+                async move {
+                    cancel.notified().await;
+                    Ok(Value::String("cancelled".into()))
+                }
+            }
+        });
+        router.register("terminal_interrupt", |_, _| std::future::pending());
+        router.register("flint_kernel_cancel_turn", move |_, _| {
+            cancel.notify_one();
+            async { Ok(Value::Bool(true)) }
+        });
+        let (mut input, mut output, server) = serve_with_limits(router, 256);
+        async fn send(input: &mut tokio::io::DuplexStream, id: &str, method: &str) {
+            let request = serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method});
+            input
+                .write_all(format!("{request}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+        send(&mut input, "1", "slow").await;
+        send(&mut input, "2", "slow").await;
+        let busy = read_reply(&mut output).await;
+        assert_eq!(busy["id"], "2");
+        assert_eq!(busy["error"]["code"], ERR_SERVER_BUSY);
+
+        send(&mut input, "3", "flint_kernel_cancel_turn").await;
+        let mut cancelled = HashMap::new();
+        for _ in 0..2 {
+            let reply = read_reply(&mut output).await;
+            cancelled.insert(reply["id"].as_str().unwrap().to_owned(), reply);
+        }
+        assert_eq!(cancelled["3"]["result"], true);
+        assert_eq!(cancelled["1"]["result"], "cancelled");
+        // Cancelling released the ordinary permit; saturate both pools again.
+        send(&mut input, "8", "slow").await;
+        send(&mut input, "4", "terminal_interrupt").await;
+        send(&mut input, "5", "flint_kernel_cancel_turn").await;
+        let busy = read_reply(&mut output).await;
+        assert_eq!(busy["id"], "5");
+        assert_eq!(busy["error"]["code"], ERR_SERVER_BUSY);
+        send(&mut input, "6", "daemon_ping").await;
+        assert_eq!(read_reply(&mut output).await["result"]["pong"], true);
+        send(&mut input, "7", "daemon_shutdown").await;
+        let mut replies = HashMap::new();
+        for _ in 0..3 {
+            let reply = read_reply(&mut output).await;
+            replies.insert(reply["id"].as_str().unwrap().to_owned(), reply);
+        }
+        assert_eq!(replies["7"]["result"]["shuttingDown"], true);
+        for id in ["8", "4"] {
+            assert_eq!(replies[id]["error"]["code"], ERR_COMMAND_FAILED);
+        }
+        // Stdin remains open; neither forever-pending handler can hold shutdown hostage.
+        tokio::time::timeout(std::time::Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
 
     #[tokio::test]
     async fn ndjson_server_handles_bootstrap_commands_errors_and_events() {

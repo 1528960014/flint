@@ -38,6 +38,7 @@ pub const SHERPA_VERSION: &str = "v2.0.3";
 pub const VOICE_SAMPLE_RATE: u32 = 16_000;
 pub const MAX_AUDIO_SECONDS: f64 = 300.0;
 pub const MAX_AUDIO_BYTES: usize = 12 * 1024 * 1024;
+const LOCAL_RECOGNITION_TIMEOUT: Duration = Duration::from_secs(90);
 
 // ============================================================================
 // Pinned Model Catalog & WAV Helpers (1:1 with flint_voice_input/models.rs)
@@ -1617,30 +1618,7 @@ impl DaemonVoiceInputRuntime {
             cmd.arg(path);
         }
 
-        let output = tokio::time::timeout(Duration::from_secs(90), cmd.output())
-            .await
-            .map_err(|_| "voice/failed: local speech recognition timed out".to_string())?
-            .map_err(|e| format!("voice/failed: failed to launch sherpa-onnx: {}", e))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let tail: String = stderr
-                .lines()
-                .rev()
-                .take(4)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect::<Vec<_>>()
-                .join(" | ");
-            return Err(format!(
-                "voice/failed: sherpa-onnx exited with {}: {}",
-                output.status, tail
-            ));
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let text = parse_sherpa_stdout(&stdout);
+        let text = run_local_recognizer(&mut cmd, LOCAL_RECOGNITION_TIMEOUT).await?;
         let inference_seconds = started.elapsed().as_secs_f64();
 
         Ok(VoiceTranscribeResponse {
@@ -2262,6 +2240,40 @@ fn configure_runtime_library_env(cmd: &mut tokio::process::Command, runtime_dir:
     }
 }
 
+async fn run_local_recognizer(
+    cmd: &mut tokio::process::Command,
+    limit: Duration,
+) -> Result<String, String> {
+    let output = process_manager::managed_command_output(cmd, limit)
+        .await
+        .map_err(|err| match err.kind() {
+            std::io::ErrorKind::TimedOut => {
+                "voice/failed: local speech recognition timed out".to_string()
+            }
+            _ => format!("voice/failed: failed to launch sherpa-onnx: {err}"),
+        })?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let tail: String = stderr
+            .lines()
+            .rev()
+            .take(4)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join(" | ");
+        return Err(format!(
+            "voice/failed: sherpa-onnx exited with {}: {}",
+            output.status, tail
+        ));
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    Ok(parse_sherpa_stdout(&stdout))
+}
+
 pub(crate) fn parse_sherpa_stdout(stdout: &str) -> String {
     let mut parts = Vec::new();
     for line in stdout.lines() {
@@ -2504,6 +2516,84 @@ mod tests {
             .collect();
         let wav = encode_pcm16_wav(&samples, VOICE_SAMPLE_RATE);
         base64::engine::general_purpose::STANDARD.encode(wav)
+    }
+
+    // Re-exec this test binary as a stand-in for sherpa: no platform shell,
+    // downloaded model, or process-wide PATH override.
+    const SHERPA_FIXTURE_MODE: &str = "FLINT_DAEMON_RPC_TEST_SHERPA_MODE";
+
+    #[test]
+    #[ignore = "subprocess fixture for the local recognizer"]
+    fn fake_sherpa_cli() {
+        match std::env::var(SHERPA_FIXTURE_MODE).as_deref() {
+            Ok("slow") => {
+                std::thread::sleep(Duration::from_millis(600));
+                std::fs::write("late-transcript", b"still running").unwrap();
+            }
+            Ok("fail") => {
+                eprintln!("omit this line\none\ntwo\nthree\nfour");
+                std::process::exit(7);
+            }
+            Ok("success") => println!("\n{}", json!({ "text": "<|en|> local result" })),
+            _ => {}
+        }
+    }
+
+    fn sherpa_fixture_command(dir: &Path, mode: &str) -> tokio::process::Command {
+        let mut cmd = process_manager::create_tokio_command(std::env::current_exe().unwrap());
+        cmd.args(["--ignored", "--nocapture", "fake_sherpa_cli"])
+            .current_dir(dir)
+            .env(SHERPA_FIXTURE_MODE, mode);
+        cmd
+    }
+
+    #[tokio::test]
+    async fn local_recognizer_timeout_stops_late_transcription() {
+        let dir = TempDirGuard::new("flint-sherpa-timeout").unwrap();
+        let mut cmd = sherpa_fixture_command(dir.path(), "slow");
+        let error = run_local_recognizer(&mut cmd, Duration::from_millis(100))
+            .await
+            .unwrap_err();
+        assert_eq!(error, "voice/failed: local speech recognition timed out");
+
+        // Dropping only the output future would let the recognizer finish after
+        // its caller had already cleaned up the WAV segments.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(!dir.path().join("late-transcript").exists());
+    }
+
+    #[tokio::test]
+    async fn local_recognizer_preserves_launch_error_stderr_tail_and_transcript() {
+        let dir = TempDirGuard::new("flint-sherpa-result").unwrap();
+        let mut missing = process_manager::create_tokio_command(dir.path().join("no-such-sherpa"));
+        let launch_error = run_local_recognizer(&mut missing, LOCAL_RECOGNITION_TIMEOUT)
+            .await
+            .unwrap_err();
+        assert!(
+            launch_error.starts_with("voice/failed: failed to launch sherpa-onnx:"),
+            "{launch_error}"
+        );
+
+        let mut failing = sherpa_fixture_command(dir.path(), "fail");
+        let exit_error = run_local_recognizer(&mut failing, LOCAL_RECOGNITION_TIMEOUT)
+            .await
+            .unwrap_err();
+        assert!(
+            exit_error.starts_with("voice/failed: sherpa-onnx exited with "),
+            "{exit_error}"
+        );
+        assert!(
+            exit_error.ends_with(": one | two | three | four"),
+            "{exit_error}"
+        );
+
+        let mut ok = sherpa_fixture_command(dir.path(), "success");
+        assert_eq!(
+            run_local_recognizer(&mut ok, LOCAL_RECOGNITION_TIMEOUT)
+                .await
+                .unwrap(),
+            "local result"
+        );
     }
 
     #[test]

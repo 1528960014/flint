@@ -635,23 +635,14 @@ impl DaemonSparkRuntimeBridge {
                 }
             }
         }
-        let manifest_candidate = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("apps")
-            .join("desktop")
-            .join("resources")
-            .join("worker_host.js");
-        candidates.push(manifest_candidate);
-
         for candidate in candidates {
             if candidate.is_file() {
                 return Ok(candidate);
             }
         }
 
-        // Materialize the embedded copy under `<sparks_dir>/.runtime/worker_host.js`.
+        // The host is CommonJS. A development checkout or app-data ancestor
+        // may use "type":"module"; never run the source .js in that scope.
         let runtime_dir = self.sparks_dir.join(".runtime");
         fs::create_dir_all(&runtime_dir).map_err(|err| {
             format!(
@@ -659,7 +650,7 @@ impl DaemonSparkRuntimeBridge {
                 runtime_dir.display()
             )
         })?;
-        let materialized = runtime_dir.join("worker_host.js");
+        let materialized = runtime_dir.join("worker_host.cjs");
         let needs_write = match fs::read_to_string(&materialized) {
             Ok(existing) => existing != EMBEDDED_WORKER_HOST_JS,
             Err(_) => true,
@@ -787,6 +778,16 @@ impl DaemonSparkRuntimeBridge {
             return Err("Isolated Sparks cannot start a Node/Bun worker.".to_string());
         }
 
+        // Old callers use worker.call even for framework methods. A choice
+        // of transport must not select the JS implementation of a permission check.
+        if is_host_primitive(method) {
+            let result = self.worker_host_call(&ctx.spark_id, &ctx.spark_dir, &ctx.permissions, false,
+                ctx.workspace_path.as_deref(), &ctx.granted_paths, method, params).await?;
+            return Ok((result, false));
+        }
+        if ctx.permissions.node.as_ref().is_some_and(|n| !n.enabled) {
+            return Err("Node worker permission is disabled".into());
+        }
         let pool = self.ensure_worker_pool().await?;
         let was_running = pool.is_running(&ctx.spark_id).await;
 
@@ -914,6 +915,9 @@ impl DaemonSparkRuntimeBridge {
             ));
         }
         if market_strict {
+            if method == "os.info" && !permissions.host.as_ref().is_some_and(|h| h.system_info) {
+                return Err("This reviewed Spark does not have system-info permission.".into());
+            }
             validate_market_host_call(method, &params)?;
         }
         let workspace_root = workspace_root_from_input(workspace_path);
@@ -959,6 +963,9 @@ impl DaemonSparkRuntimeBridge {
         events: &DaemonEventBus,
     ) -> Result<Value, String> {
         self.record_event_bus(events);
+        if ctx.market_strict || ctx.permissions.node.as_ref().is_some_and(|n| !n.enabled) {
+            return Err("Node worker permission is disabled".into());
+        }
         let _ = self
             .worker_stop(&ctx.spark_id, "manual-restart", events)
             .await;
@@ -1020,6 +1027,13 @@ impl DaemonSparkRuntimeBridge {
         events: &DaemonEventBus,
     ) -> Result<Value, String> {
         self.record_event_bus(events);
+        if is_host_primitive(method) {
+            return self.worker_host_call(spark_id, draft_dir, permissions, false,
+                workspace_path, granted_paths, method, params).await;
+        }
+        if permissions.node.as_ref().is_some_and(|n| !n.enabled) {
+            return Err("Node worker permission is disabled".into());
+        }
         let pool = self.ensure_worker_pool().await?;
         let workspace_root = workspace_root_from_input(workspace_path);
         let policy = resolve_policy(

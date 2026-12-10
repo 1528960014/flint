@@ -21,8 +21,11 @@
 //! ```
 
 mod compaction;
-use compaction::project_kernel_compactions;
+mod tool_results;
+mod turn_recovery;
 pub(crate) use compaction::compression_counts;
+use compaction::project_kernel_compactions;
+use turn_recovery::HistoryRepair;
 
 use crate::chat_ai::BoundedLruMap;
 use crate::config::{
@@ -126,6 +129,9 @@ fn cached_bucket_rows(
 fn invalidate_bucket_cache(bucket_dir: &Path) {
     if let Ok(mut guard) = SESSION_BUCKET_CACHE.lock() {
         guard.remove(bucket_dir);
+    }
+    if let Ok(mut counts) = NAVIGATION_COUNTS.lock() {
+        counts.remove(bucket_dir);
     }
 }
 
@@ -534,27 +540,110 @@ pub struct SessionMetadata {
     pub extra: Map<String, Value>,
 }
 
+/// Kernel tool children and automatically allocated L0 workers have their own
+/// namespaces. L1 delegations (including reused user sessions) do not.
+pub(crate) fn is_internal_runtime_session_id(id: &str) -> bool {
+    flint_harness::extensions::SubagentLinkInfo::is_kernel_child_id(id)
+        || id.strip_prefix("flint-worker-wrk_").is_some_and(|s|
+            s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        // WorkerStart may accept a caller-assigned worker id. Only its
+        // automatically allocated *session* uses this reserved namespace.
+        || id.strip_prefix("flint-bg-worker-").is_some_and(|s| !s.is_empty())
+}
+
 impl SessionMetadata {
+    fn visible_in_navigation(&self) -> bool {
+        self.status != SessionStatus::Archived && self.published_in_history()
+    }
+
+    fn published_in_history(&self) -> bool {
+        !self.is_hidden_from_user_lists() && !self.is_unpublished_draft()
+    }
+
+    fn has_legacy_generated_image_title(&self) -> bool {
+        self.session_name == "[Image]"
+            && self.custom_metadata.as_ref().is_some_and(|c| {
+                c.get("titleSource").and_then(Value::as_str) == Some("generated")
+                    && matches!(c.get("titleUserEdited"), None | Some(Value::Bool(false)))
+            })
+    }
+
+    fn has_default_title(&self) -> bool {
+        let custom = self.custom_metadata.as_ref();
+        custom
+            .and_then(|v| v.get("titleUserEdited"))
+            .and_then(Value::as_bool)
+            != Some(true)
+            && (matches!(
+                self.session_name.trim(),
+                "" | "New Session" | "New session" | "新会话" | "新會話"
+            ) || custom
+                .and_then(|v| v.get("titleKey"))
+                .and_then(Value::as_str)
+                == Some("flow-chat:session.new")
+                && custom
+                    .and_then(|v| v.pointer("/titleParams/defaultTitleText"))
+                    .and_then(Value::as_str)
+                    == Some(self.session_name.as_str()))
+    }
+
+    /// A create ACK reserves a durable ID for retries, defaults and routing;
+    /// it does not publish an untouched draft into user history. Don't mistake
+    /// a named delegation, a branch/import, or a rolled-back conversation for a draft.
+    fn is_unpublished_draft(&self) -> bool {
+        self.status == SessionStatus::Active
+            && self.session_kind == SessionKind::Standard
+            && self.turn_count == 0
+            && self.message_count == 0
+            && self.tool_call_count == 0
+            && self.tags.is_empty()
+            && self.todos.as_ref().is_none_or(|v| {
+                v.is_null() || v.as_array().is_some_and(Vec::is_empty)
+            })
+            && self.review_action_state.as_ref().is_none_or(Value::is_null)
+            && self.extra.get("executionTarget").is_none_or(|v| {
+                v.is_null() || v.get("kind").and_then(Value::as_str) == Some("local")
+            })
+            && self.last_turn.is_none()
+            && self.last_finished_at.is_none()
+            && self.last_submitted_agent_type.is_none()
+            && self.last_user_dialog_agent_type.is_none()
+            && self.unread_completion.is_none()
+            && self.needs_user_attention.is_none()
+            && self.relationship.is_none()
+            && self.parent_session_id().is_none()
+            && self.source_id() == "openbitfun"
+            && !self.custom_metadata.as_ref().is_some_and(|c| {
+                c.get("forkOrigin").is_some_and(|v| !v.is_null())
+                    || c.get("externalBranchOf").is_some_and(|v| !v.is_null())
+                    || c.get("lastFinishedAt").and_then(Value::as_u64).is_some()
+            })
+            && self.has_default_title()
+    }
+
+    pub(crate) fn is_subagent(&self) -> bool {
+        self.session_kind == SessionKind::Subagent
+            || self.relationship.as_ref().and_then(|rel| rel.kind.as_ref())
+                == Some(&SessionRelationshipKind::Subagent)
+            || is_internal_runtime_session_id(&self.session_id)
+            || self.extra.get("isSubagent").and_then(Value::as_bool) == Some(true)
+            || self.custom_metadata.as_ref().is_some_and(|custom| {
+                custom.get("kind").and_then(Value::as_str) == Some("subagent")
+                    || custom.get("isSubagent").and_then(Value::as_bool) == Some(true)
+            })
+    }
+
     fn is_hidden_from_user_lists(&self) -> bool {
-        if matches!(
-            self.session_kind,
-            SessionKind::Subagent | SessionKind::EphemeralChild
-        ) {
-            return true;
+        self.is_subagent() || self.session_kind == SessionKind::EphemeralChild
+            || self.extra.get("hidden").and_then(Value::as_bool) == Some(true)
+            || self.custom_metadata.as_ref().and_then(|c| c.get("hidden"))
+                .and_then(Value::as_bool) == Some(true)
+    }
+
+    fn normalize_kernel_child_kind(&mut self) {
+        if is_internal_runtime_session_id(&self.session_id) {
+            self.session_kind = SessionKind::Subagent;
         }
-        if self
-            .relationship
-            .as_ref()
-            .and_then(|rel| rel.kind.as_ref())
-            .is_some_and(|kind| *kind == SessionRelationshipKind::Subagent)
-        {
-            return true;
-        }
-        self.custom_metadata
-            .as_ref()
-            .and_then(|custom| custom.get("kind"))
-            .and_then(Value::as_str)
-            == Some("subagent")
     }
 
     fn parent_session_id(&self) -> Option<String> {
@@ -693,6 +782,12 @@ impl SessionMetadata {
     /// Applies read-only metadata compatibility normalizations in memory, matching
     /// `SessionMetadataStore`'s `compatible_metadata` / `compatible_metadata_list`.
     pub(crate) fn normalize_read_compatibility(&mut self) {
+        if self.session_name.trim().is_empty() {
+            if let Some(title) = self.extra.get("title").and_then(Value::as_str) {
+                self.session_name = title.to_owned();
+            }
+        }
+        self.normalize_kernel_child_kind();
         self.normalize_legacy_imported_agent_type();
         self.normalize_acp_agent_binding();
         self.normalize_legacy_model_selector();
@@ -739,11 +834,11 @@ fn acp_model_id_from_custom_metadata(custom: Option<&Value>) -> Option<String> {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct UserMessageData {
+pub struct UserMessageData<C = String> {
     #[serde(default)]
     pub id: String,
     #[serde(default)]
-    pub content: String,
+    pub content: C,
     #[serde(default)]
     pub timestamp: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -952,7 +1047,7 @@ pub struct DialogTurnData {
         alias = "agent_type"
     )]
     pub agent_type: Option<String>,
-    #[serde(default, alias = "user_message")]
+    #[serde(default, alias = "user_message", deserialize_with = "deserialize_user_message")]
     pub user_message: UserMessageData,
     #[serde(default, alias = "model_rounds")]
     pub model_rounds: Vec<ModelRoundData>,
@@ -1222,6 +1317,8 @@ pub struct SessionResponse {
     pub session_name: String,
     pub agent_type: String,
     pub model_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_tokens: Option<u64>,
     pub reasoning_preset: Option<String>,
     pub last_user_dialog_agent_type: Option<String>,
     pub last_submitted_agent_type: Option<String>,
@@ -1250,11 +1347,17 @@ struct StoredSessionMetadataFile {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct StoredDialogTurnFile {
+struct StoredDialogTurnFile<T = DialogTurnData> {
     #[serde(default = "default_schema_version", alias = "schemaVersion")]
     schema_version: u32,
+    #[serde(
+        default,
+        rename = "persistenceWriter",
+        skip_serializing_if = "Option::is_none"
+    )]
+    persistence_writer: Option<String>,
     #[serde(flatten)]
-    turn: DialogTurnData,
+    turn: T,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1414,14 +1517,19 @@ fn record_bucket_mapping_in_memory(
 
 /// Thread-safe, atomically persisted local-disk session store.
 pub struct SessionStore {
+    token_usage_store: std::sync::OnceLock<Arc<crate::ai_tools::AiToolsStore>>,
     pub(crate) kernel_sessions_root: std::sync::OnceLock<PathBuf>,
     root_dir: PathBuf,
     projects_root: Option<PathBuf>,
     product_home_dir: Option<PathBuf>,
     workspace_store: std::sync::Mutex<Option<Arc<crate::workspace::WorkspaceStore>>>,
     acp_bridge: std::sync::Mutex<Option<Arc<crate::acp_bridge::DaemonAcpBridge>>>,
+    view_cache: Arc<StdMutex<ViewCache>>,
     inner: Mutex<SessionStoreInner>,
-    io_lock: Mutex<()>,
+    io_lock: Arc<Mutex<()>>,
+    history_kernel: std::sync::OnceLock<Weak<crate::kernel::DaemonKernelManager>>,
+    history_writer: Arc<turn_recovery::WriterInstance>,
+    started_at: SystemTime,
 }
 
 impl SessionStore {
@@ -1435,8 +1543,13 @@ impl SessionStore {
             workspace_store: std::sync::Mutex::new(None),
             acp_bridge: std::sync::Mutex::new(None),
             kernel_sessions_root: Default::default(),
+            token_usage_store: Default::default(),
+            view_cache: Arc::new(StdMutex::new(ViewCache::new(MAX_CACHED_VIEWS))),
             inner: Mutex::new(SessionStoreInner { registry }),
-            io_lock: Mutex::new(()),
+            io_lock: Default::default(),
+            history_kernel: Default::default(),
+            history_writer: Default::default(),
+            started_at: SystemTime::now(),
         }
     }
 
@@ -1456,14 +1569,23 @@ impl SessionStore {
             workspace_store: std::sync::Mutex::new(workspace_store),
             acp_bridge: std::sync::Mutex::new(None),
             kernel_sessions_root: Default::default(),
+            token_usage_store: Default::default(),
+            view_cache: Arc::new(StdMutex::new(ViewCache::new(MAX_CACHED_VIEWS))),
             inner: Mutex::new(SessionStoreInner { registry }),
-            io_lock: Mutex::new(()),
+            io_lock: Default::default(),
+            history_kernel: Default::default(),
+            history_writer: Default::default(),
+            started_at: SystemTime::now(),
         }
     }
 
     /// Creates a store resolved from `FlintStorageRoots::from_env()` (Tauri-compatible layout).
     pub fn from_env() -> Self {
         Self::with_roots(FlintStorageRoots::from_env(), None)
+    }
+
+    pub(crate) fn attach_token_usage_store(&self, store: Arc<crate::ai_tools::AiToolsStore>) {
+        self.token_usage_store.get_or_init(|| store);
     }
 
     /// Attaches a `WorkspaceStore` so `workspace_id`-only requests can resolve workspace paths
@@ -1989,21 +2111,60 @@ impl SessionStore {
         let sid = session_id.to_string();
         let kernel_dir = self.kernel_sessions_root.get().map(|r| r.join(&sid));
         let ws_id_fallback = scope.workspace_id.clone();
+        let repair = self.history_repair(&bucket_dir, true);
         tokio::task::spawn_blocking(move || {
-            let Some(mut meta) = read_session_metadata(&bucket_dir, &sid)? else {
+            let Some(mut meta) = read_display_metadata(&bucket_dir, &sid)? else {
                 return Ok(None);
             };
             if meta.workspace_id.is_none() {
                 meta.workspace_id = ws_id_fallback;
             }
-            let mut turns = read_all_session_turns(&bucket_dir, &sid)?;
-            if let Some(dir) = kernel_dir {
-                project_kernel_compactions(&dir, &mut meta, &mut turns, read_staged_revert_boundary(&bucket_dir, &sid))?;
-            }
-            Ok(Some((meta, turns)))
+            let (rows, _, _) = project_view(
+                &bucket_dir,
+                &sid,
+                kernel_dir.as_deref(),
+                &mut meta,
+                false,
+                Some(&repair),
+            )?;
+            Ok(Some((meta, rows.into_iter().map(|r| r.body).collect())))
         })
         .await
         .map_err(|err| format!("Failed to load session view data: {err}"))?
+    }
+
+    pub(crate) async fn load_indexed_window(
+        &self,
+        scope: SessionScope,
+        session_id: &str,
+        range: ViewRange,
+    ) -> Result<Option<SessionViewWindow>, String> {
+        validate_session_id(session_id)?;
+        let scope = self.enrich_scope(scope).await;
+        let Some(resolved) = self.locate_session_dir_async(&scope, session_id).await? else {
+            return Ok(None);
+        };
+        let sid = session_id.to_owned();
+        let kernel = self.kernel_sessions_root.get().map(|r| r.join(&sid));
+        let cache = Arc::clone(&self.view_cache);
+        let repair = self.history_repair(&resolved.dir, true);
+        tokio::task::spawn_blocking(move || {
+            let mut view = load_view_window(
+                &cache,
+                &resolved.dir,
+                &sid,
+                kernel.as_deref(),
+                &range,
+                Some(&repair),
+            )?;
+            if let Some(v) = &mut view {
+                project_legacy_catalog_title(&resolved.dir, &mut v.metadata);
+                v.metadata.workspace_id = v.metadata.workspace_id.take().or(scope.workspace_id);
+            }
+            Ok(view)
+        })
+        .await
+        .map_err(|e| format!("Failed to load session window: {e}"))?
     }
 
     async fn create_session(
@@ -2024,10 +2185,11 @@ impl SessionStore {
         let _io_guard = self.io_lock.lock().await;
         let resolved = self.resolve_sessions_dir_async(&scope, true).await?;
         let bucket_dir = resolved.dir;
+        let count_path = self.navigation_count_path(&bucket_dir);
         let sid_check = session_id.clone();
         let existing = tokio::task::spawn_blocking({
             let bd = bucket_dir.clone();
-            move || read_session_metadata(&bd, &sid_check)
+            move || read_display_metadata(&bd, &sid_check)
         })
         .await
         .map_err(|err| format!("Failed to check existing session: {err}"))??;
@@ -2103,7 +2265,7 @@ impl SessionStore {
         let meta_for_disk = metadata.clone();
         tokio::task::spawn_blocking(move || {
             write_session_metadata(&bucket_dir, &meta_for_disk)?;
-            rebuild_and_write_index(&bucket_dir, now)
+            rebuild_and_write_index(&bucket_dir, &count_path, now)
         })
         .await
         .map_err(|err| format!("Failed to persist new session: {err}"))??;
@@ -2130,10 +2292,10 @@ impl SessionStore {
         let resolved = self.resolve_sessions_dir_async(&scope, false).await?;
         let bucket_dir = resolved.dir;
         let mut sessions =
-            tokio::task::spawn_blocking(move || read_all_session_metadata(&bucket_dir))
+            tokio::task::spawn_blocking(move || read_display_catalog(&bucket_dir))
                 .await
                 .map_err(|err| format!("Failed to scan sessions directory: {err}"))??;
-        sessions.retain(|meta| !meta.is_hidden_from_user_lists());
+        sessions.retain(SessionMetadata::published_in_history);
         if let Some(ws_id) = scope.workspace_id.as_deref() {
             for meta in &mut sessions {
                 if meta.workspace_id.is_none() {
@@ -2149,43 +2311,42 @@ impl SessionStore {
         Ok(sessions)
     }
 
+    // Outside the bucket: publishing a derived count must not change the
+    // directory generation used to detect added/removed session directories.
+    fn navigation_count_path(&self, bucket_dir: &Path) -> PathBuf {
+        let key = fnv1a_64_hex(&bucket_dir.to_string_lossy());
+        self.root_dir.join("navigation-counts").join(format!("v2-{key}.json"))
+    }
+
     async fn list_persisted_sessions_page(
         &self,
         scope: SessionScope,
         options: PageOptions,
+        running_turn: impl Fn(&str) -> Option<RunningSessionTurn>,
     ) -> Result<SessionMetadataPage, String> {
         let scope = self.enrich_scope(scope).await;
         let resolved = self.resolve_sessions_dir_async(&scope, false).await?;
         let bucket = resolved.key;
         let bucket_dir = resolved.dir;
-        let mut all_sessions =
-            tokio::task::spawn_blocking(move || read_all_session_metadata(&bucket_dir))
-                .await
-                .map_err(|err| format!("Failed to scan sessions directory: {err}"))??;
-        if let Some(ws_id) = scope.workspace_id.as_deref() {
-            for meta in &mut all_sessions {
-                if meta.workspace_id.is_none() {
-                    meta.workspace_id = Some(ws_id.to_string());
-                }
-            }
-        }
+        // Sample the runtime only for the returned IDs, never for the whole bucket.
+        let activity =
+            |meta: &SessionMetadata| build_activity_summary(meta, running_turn(&meta.session_id));
 
         // Compact activity batch mode (`sessionIds` supplied).
         if let Some(requested_ids) = options.session_ids {
-            let by_id: HashMap<&str, &SessionMetadata> = all_sessions
-                .iter()
-                .map(|m| (m.session_id.as_str(), m))
-                .collect();
-            let mut activities = Vec::new();
-            for id in requested_ids.iter().take(MAX_ACTIVITY_BATCH_IDS) {
-                if let Some(meta) = by_id.get(id.as_str()) {
-                    activities.push(build_activity_summary(meta));
-                }
-            }
-            let total_top_level = all_sessions
-                .iter()
-                .filter(|m| !m.is_hidden_from_user_lists() && m.status != SessionStatus::Archived)
-                .count();
+            let count_path = self.navigation_count_path(&bucket_dir);
+            // Mutations publish metadata, index and count under the same store lock.
+            // Sample live runtime state only after releasing it.
+            let (rows, total_top_level) = {
+                let _guard = self.io_lock.lock().await;
+                tokio::task::spawn_blocking(move || {
+                    let rows = read_compact_metadata(&bucket_dir, &requested_ids);
+                    Ok::<_, String>((rows, read_navigation_count(&bucket_dir, &count_path)?))
+                })
+                .await
+                .map_err(|err| format!("Failed to read session activity batch: {err}"))??
+            };
+            let activities = rows.iter().map(|row| activity(row)).collect();
             return Ok(SessionMetadataPage {
                 sessions: Vec::new(),
                 total_top_level_count: total_top_level,
@@ -2203,6 +2364,36 @@ impl SessionStore {
             });
         }
 
+        let count_path = self.navigation_count_path(&bucket_dir);
+        let (bucket_dir, mut all_sessions) = tokio::task::spawn_blocking(move || {
+            let revision = NavigationRevision::read(&bucket_dir);
+            let rows = read_all_session_metadata(&bucket_dir)?;
+            // A normal catalog open already paid for the scan. Seed a legacy
+            // bucket here rather than repeating that work on its first compact read.
+            if let Some(revision) = revision {
+                if current_navigation_count(&bucket_dir, &count_path, &revision).is_none()
+                    && NavigationRevision::read(&bucket_dir).as_ref() == Some(&revision)
+                {
+                    save_navigation_count(
+                        &bucket_dir,
+                        &count_path,
+                        revision,
+                        navigation_top_level_count(&rows),
+                    );
+                }
+            }
+            Ok::<_, String>((bucket_dir, rows))
+        })
+        .await
+        .map_err(|err| format!("Failed to scan sessions directory: {err}"))??;
+        if let Some(ws_id) = scope.workspace_id.as_deref() {
+            for meta in &mut all_sessions {
+                if meta.workspace_id.is_none() {
+                    meta.workspace_id = Some(ws_id.to_string());
+                }
+            }
+        }
+
         let effective_query = options.query.filter(|q| {
             !q.workspace_id.is_empty()
                 && match scope.workspace_id.as_deref() {
@@ -2213,7 +2404,7 @@ impl SessionStore {
 
         let visible: Vec<SessionMetadata> = all_sessions
             .into_iter()
-            .filter(|m| !m.is_hidden_from_user_lists() && m.status != SessionStatus::Archived)
+            .filter(SessionMetadata::visible_in_navigation)
             .collect();
         let visible_ids: HashSet<String> = visible.iter().map(|m| m.session_id.clone()).collect();
 
@@ -2322,7 +2513,18 @@ impl SessionStore {
                 sessions.extend(children.iter().cloned());
             }
         }
-        let activities = sessions.iter().map(build_activity_summary).collect();
+        // An activity batch has no titles. For ordinary pages inspect only returned candidates.
+        if sessions.iter().any(SessionMetadata::has_legacy_generated_image_title) {
+            sessions = tokio::task::spawn_blocking(move || {
+                for row in &mut sessions {
+                    project_legacy_catalog_title(&bucket_dir, row);
+                }
+                sessions
+            })
+            .await
+            .map_err(|err| format!("Failed to read legacy session titles: {err}"))?;
+        }
+        let activities = sessions.iter().map(activity).collect();
 
         Ok(SessionMetadataPage {
             sessions,
@@ -2354,7 +2556,7 @@ impl SessionStore {
         let bucket_dir = resolved.dir;
         let sid = session_id.to_string();
         let mut meta =
-            tokio::task::spawn_blocking(move || read_session_metadata(&bucket_dir, &sid))
+            tokio::task::spawn_blocking(move || read_display_metadata(&bucket_dir, &sid))
                 .await
                 .map_err(|err| format!("Failed to load session metadata: {err}"))??;
         if let (Some(ref mut m), Some(ws_id)) = (&mut meta, scope.workspace_id.as_deref()) {
@@ -2419,6 +2621,7 @@ impl SessionStore {
             self.resolve_sessions_dir_async(&scope, true).await?
         };
         let bucket_dir = resolved.dir;
+        let count_path = self.navigation_count_path(&bucket_dir);
         let now = now_unix_ms();
 
         let (final_meta, created_new) = tokio::task::spawn_blocking(move || {
@@ -2437,6 +2640,14 @@ impl SessionStore {
                                     incoming.last_active_at = now;
                                 }
                                 fill_scope_fields(&mut incoming, &scope);
+                                // A stale full checkpoint from an older UI must not
+                                // promote a host-owned child into a normal session.
+                                if current.session_kind == SessionKind::Subagent {
+                                    incoming.session_kind = current.session_kind;
+                                    if current.relationship.is_some() {
+                                        incoming.relationship = current.relationship;
+                                    }
+                                }
                                 current = incoming;
                             }
                         }
@@ -2458,7 +2669,7 @@ impl SessionStore {
                 };
 
             write_session_metadata(&bucket_dir, &final_meta)?;
-            rebuild_and_write_index(&bucket_dir, now)?;
+            rebuild_and_write_index(&bucket_dir, &count_path, now)?;
             Ok::<(SessionMetadata, bool), String>((final_meta, created_new))
         })
         .await
@@ -2484,14 +2695,26 @@ impl SessionStore {
         };
         let bucket_dir = resolved.dir;
         let sid = session_id.to_string();
-        let mut turns =
-            tokio::task::spawn_blocking(move || read_all_session_turns(&bucket_dir, &sid))
-                .await
-                .map_err(|err| format!("Failed to load session turns: {err}"))??;
-        if let Some(limit) = limit {
-            let start = turns.len().saturating_sub(limit);
-            turns = turns.split_off(start);
-        }
+        let cache = self.view_cache.clone();
+        let repair = self.history_repair(&bucket_dir, true);
+        let mut turns = tokio::task::spawn_blocking(move || {
+            // This endpoint deliberately does not project kernel receipts.
+            // Legacy turn-only/corrupt-metadata folders remain readable.
+            if let Some(n) = limit.filter(|n| *n > 0) {
+                if let Ok(Some(view)) =
+                    load_view_window(&cache, &bucket_dir, &sid, None, &ViewRange::Tail(n), Some(&repair))
+                {
+                    return Ok(view.turns);
+                }
+            }
+            let mut turns = read_all_session_turns(&bucket_dir, &sid, Some(&repair))?;
+            if let Some(limit) = limit.filter(|n| *n < turns.len()) {
+                turns = turns.split_off(turns.len() - limit);
+            }
+            Ok::<_, String>(turns)
+        })
+        .await
+        .map_err(|err| format!("Failed to load session turns: {err}"))??;
         compact_tool_results_for_session_view(&mut turns);
         Ok(turns)
     }
@@ -2517,7 +2740,7 @@ impl SessionStore {
         turn.extra.remove("schemaVersion");
 
         let scope = self.enrich_scope(scope).await;
-        let _io_guard = self.io_lock.lock().await;
+        let io_guard = self.io_lock.clone().lock_owned().await;
         let resolved = if scope.is_empty() {
             match self
                 .locate_session_dir_async(&scope, &turn.session_id)
@@ -2533,57 +2756,116 @@ impl SessionStore {
             self.resolve_sessions_dir_async(&scope, true).await?
         };
         let bucket_dir = resolved.dir;
+        let count_path = self.navigation_count_path(&bucket_dir);
+        let subagent_relationship = turn.user_message.metadata.as_ref()
+            .and_then(|m| m.get("sessionRelationship"))
+            .filter(|r| r.get("kind").and_then(Value::as_str) == Some("subagent"))
+            .map(|r| serde_json::from_value::<SessionRelationship>(r.clone())).transpose()
+            .map_err(|e| format!("Invalid child session relationship: {e}"))?;
 
-        let (metadata, created_new) = tokio::task::spawn_blocking(move || {
-            write_session_turn(&bucket_dir, &turn)?;
-            let turns = read_all_session_turns(&bucket_dir, &turn.session_id)?;
+        let repair = self.history_repair(&bucket_dir, false);
+        let publication = tokio::task::spawn_blocking(move || {
+            let _io_guard = io_guard;
+            use openbitfun_core::service::session::{SessionWriteLock, SessionWriteLockError};
+            // An ordinary save may borrow its process's session writer. Such
+            // a loan is not authority to maintain *other* turns in the session.
+            let (_writer, can_repair) = match SessionWriteLock::try_acquire_for_maintenance(
+                &bucket_dir,
+                &turn.session_id,
+            ) {
+                Ok(writer) => (writer, true),
+                Err(SessionWriteLockError::InUse) => (
+                    SessionWriteLock::try_acquire_for_operation(&bucket_dir, &turn.session_id)
+                        .map_err(|e| format!("Cannot lock turn for persistence: {e}"))?,
+                    false,
+                ),
+                Err(e) => return Err(format!("Cannot lock turn for persistence: {e}")),
+            };
+            let existing = read_session_metadata(&bucket_dir, &turn.session_id)?;
+            if turn.status == TurnStatus::InProgress
+                && !repair.protected(&turn.session_id, &turn.turn_id)
+            {
+                if turn_recovery::history_snapshot(
+                    &bucket_dir,
+                    &turn.session_id,
+                    &turn.turn_id,
+                    turn.turn_index,
+                )
+                .is_some_and(|previous| previous.status != TurnStatus::InProgress)
+                {
+                    // A delayed renderer checkpoint must not resurrect a settled
+                    // turn (or overwrite its completed tool receipts).
+                    return Ok(None);
+                }
+            }
+            let writer = (turn.status == TurnStatus::InProgress)
+                .then(|| repair.writer_id())
+                .transpose()?;
+            write_session_turn(&bucket_dir, &mut turn, writer)?;
+            let turns = read_all_session_turns(
+                &bucket_dir,
+                &turn.session_id,
+                can_repair.then_some(&repair),
+            )?;
 
-            let (mut metadata, created_new) =
-                match read_session_metadata(&bucket_dir, &turn.session_id)? {
-                    Some(existing) => (existing, false),
-                    None => {
-                        let preview_name = derive_title_from_turn(&turn);
-                        let mut created = SessionMetadata {
-                            session_id: turn.session_id.clone(),
-                            session_name: preview_name,
-                            agent_type: turn
-                                .agent_type
-                                .clone()
-                                .unwrap_or_else(default_agent_type),
-                            last_user_dialog_agent_type: turn.agent_type.clone(),
-                            last_submitted_agent_type: turn.agent_type.clone(),
-                            session_kind: SessionKind::Standard,
-                            model_name: String::new(),
-                            created_at: turn.timestamp.min(now),
-                            last_active_at: now,
-                            last_finished_at: None,
-                            last_turn: None,
-                            turn_count: 0,
-                            message_count: 0,
-                            tool_call_count: 0,
-                            status: SessionStatus::Active,
-                            tags: Vec::new(),
-                            custom_metadata: None,
-                            current_context_usage: None,
-                            relationship: None,
-                            todos: None,
-                            review_action_state: None,
-                            workspace_id: None,
-                            project_workspace_id: None,
-                            workspace_path: None,
-                            project_workspace_path: None,
-                            remote_connection_id: None,
-                            remote_ssh_host: None,
-                            workspace_hostname: None,
-                            unread_completion: None,
-                            needs_user_attention: None,
-                            extra: Map::new(),
-                        };
-                        fill_scope_fields(&mut created, &scope);
-                        (created, true)
-                    }
-                };
+            let (mut metadata, publish) = match existing {
+                Some(existing) => {
+                    let was_draft = existing.is_unpublished_draft();
+                    (existing, was_draft)
+                }
+                None => {
+                    let preview_name = derive_title_from_turn(&turn);
+                    let mut created = SessionMetadata {
+                        session_id: turn.session_id.clone(),
+                        session_name: preview_name,
+                        agent_type: turn
+                            .agent_type
+                            .clone()
+                            .unwrap_or_else(default_agent_type),
+                        last_user_dialog_agent_type: turn.agent_type.clone(),
+                        last_submitted_agent_type: turn.agent_type.clone(),
+                        session_kind: SessionKind::Standard,
+                        model_name: String::new(),
+                        created_at: turn.timestamp.min(now),
+                        last_active_at: now,
+                        last_finished_at: None,
+                        last_turn: None,
+                        turn_count: 0,
+                        message_count: 0,
+                        tool_call_count: 0,
+                        status: SessionStatus::Active,
+                        tags: Vec::new(),
+                        custom_metadata: None,
+                        current_context_usage: None,
+                        relationship: None,
+                        todos: None,
+                        review_action_state: None,
+                        workspace_id: None,
+                        project_workspace_id: None,
+                        workspace_path: None,
+                        project_workspace_path: None,
+                        remote_connection_id: None,
+                        remote_ssh_host: None,
+                        workspace_hostname: None,
+                        unread_completion: None,
+                        needs_user_attention: None,
+                        extra: Map::new(),
+                    };
+                    fill_scope_fields(&mut created, &scope);
+                    (created, true)
+                }
+            };
 
+            if let Some(link) = subagent_relationship {
+                metadata.relationship = Some(link);
+                metadata.session_kind = SessionKind::Subagent;
+            }
+            if metadata.has_default_title() {
+                if let Some(first) = turns.iter().find(|t| t.kind == DialogTurnKind::UserDialog
+                    && (!user_title_text(&t.user_message).is_empty() || is_image_only_message(&t.user_message))) {
+                    metadata.session_name = derive_title_from_turn(first);
+                }
+            }
             refresh_metadata_from_turns(&mut metadata, &turns, now.max(turn.timestamp));
             if let Some(ref agent_type) = turn.agent_type {
                 if turn.kind == DialogTurnKind::UserDialog {
@@ -2592,14 +2874,13 @@ impl SessionStore {
                 }
             }
             write_session_metadata(&bucket_dir, &metadata)?;
-            rebuild_and_write_index(&bucket_dir, now)?;
-            Ok::<(SessionMetadata, bool), String>((metadata, created_new))
+            rebuild_and_write_index(&bucket_dir, &count_path, now)?;
+            Ok::<_, String>(publish.then_some(metadata))
         })
         .await
         .map_err(|err| format!("Failed to save session turn: {err}"))??;
-        drop(_io_guard);
 
-        if created_new {
+        if let Some(metadata) = publication {
             emit_session_created(events, &metadata);
         }
         Ok(())
@@ -2623,6 +2904,7 @@ impl SessionStore {
             return Ok(());
         };
         let bucket_dir = resolved.dir;
+        let count_path = self.navigation_count_path(&bucket_dir);
         let sid = session_id.to_string();
         tokio::task::spawn_blocking(move || {
             let session_dir = bucket_dir.join(&sid);
@@ -2634,7 +2916,7 @@ impl SessionStore {
                     )
                 })?;
             }
-            rebuild_and_write_index(&bucket_dir, now_unix_ms())
+            rebuild_and_write_index(&bucket_dir, &count_path, now_unix_ms())
         })
         .await
         .map_err(|err| format!("Failed to delete session: {err}"))??;
@@ -2657,6 +2939,7 @@ impl SessionStore {
             .await?
             .ok_or_else(|| format!("Session not found: '{session_id}'"))?;
         let bucket_dir = resolved.dir;
+        let count_path = self.navigation_count_path(&bucket_dir);
         let sid = session_id.to_string();
         tokio::task::spawn_blocking(move || {
             let mut metadata = read_session_metadata(&bucket_dir, &sid)?
@@ -2664,7 +2947,7 @@ impl SessionStore {
             let now = now_unix_ms();
             metadata.last_active_at = now.max(metadata.last_active_at);
             write_session_metadata(&bucket_dir, &metadata)?;
-            rebuild_and_write_index(&bucket_dir, now)
+            rebuild_and_write_index(&bucket_dir, &count_path, now)
         })
         .await
         .map_err(|err| format!("Failed to touch session activity: {err}"))?
@@ -2685,15 +2968,20 @@ impl SessionStore {
 
         let scope = self.enrich_scope(scope).await;
         let _io_guard = self.io_lock.lock().await;
-        let resolved = self
-            .locate_session_dir_async(&scope, session_id)
-            .await?
-            .ok_or_else(|| format!("Session not found: '{session_id}'"))?;
+        let auto_image = !user_edited && normalized == "[Image]";
+        let Some(resolved) = self.locate_session_dir_async(&scope, session_id).await? else {
+            // Title generation may race the very first turn save. Its RPC
+            // uses the proposed title on errors: don't echo an unproven image.
+            return if auto_image { Ok("New Session".into()) }
+                else { Err(format!("Session not found: '{session_id}'")) };
+        };
         let bucket_dir = resolved.dir;
+        let count_path = self.navigation_count_path(&bucket_dir);
         let sid = session_id.to_string();
         let final_title = tokio::task::spawn_blocking(move || {
-            let mut metadata = read_session_metadata(&bucket_dir, &sid)?
-                .ok_or_else(|| format!("Session not found: '{sid}'"))?;
+            let Some(mut metadata) = read_session_metadata(&bucket_dir, &sid)? else {
+                return if auto_image { Ok("New Session".into()) } else { Err(format!("Session not found: '{sid}'")) };
+            };
             let existing_user_edited = metadata
                 .custom_metadata
                 .as_ref()
@@ -2703,6 +2991,16 @@ impl SessionStore {
             if !user_edited && existing_user_edited {
                 return Ok::<String, String>(metadata.session_name);
             }
+            // Older clients ask the contextual title RPC for "[Image]" even
+            // when only the assistant spoke. Manual titles remain verbatim.
+            let normalized = if auto_image {
+                let Some(title) = confirmed_contextual_title(&bucket_dir, &sid) else {
+                    return Ok(metadata.session_name);
+                };
+                title
+            } else {
+                normalized
+            };
             let now = now_unix_ms();
             metadata.session_name = normalized.clone();
             metadata.last_active_at = now.max(metadata.last_active_at);
@@ -2725,7 +3023,7 @@ impl SessionStore {
             metadata.custom_metadata = Some(Value::Object(custom));
 
             write_session_metadata(&bucket_dir, &metadata)?;
-            rebuild_and_write_index(&bucket_dir, now)?;
+            rebuild_and_write_index(&bucket_dir, &count_path, now)?;
             Ok(normalized)
         })
         .await
@@ -2761,6 +3059,7 @@ impl SessionStore {
             return Ok(false);
         };
         let bucket_dir = resolved.dir;
+        let count_path = self.navigation_count_path(&bucket_dir);
         let sid = session_id.to_string();
         let model_owned = model_id.to_string();
         tokio::task::spawn_blocking(move || {
@@ -2805,7 +3104,7 @@ impl SessionStore {
                 Some(Value::Object(custom))
             };
             write_session_metadata(&bucket_dir, &metadata)?;
-            rebuild_and_write_index(&bucket_dir, now)?;
+            rebuild_and_write_index(&bucket_dir, &count_path, now)?;
             Ok(true)
         })
         .await
@@ -2826,6 +3125,7 @@ impl SessionStore {
             .await?
             .ok_or_else(|| format!("Session not found: '{session_id}'"))?;
         let bucket_dir = resolved.dir;
+        let count_path = self.navigation_count_path(&bucket_dir);
         let sid = session_id.to_string();
         tokio::task::spawn_blocking(move || {
             let mut metadata = read_session_metadata(&bucket_dir, &sid)?
@@ -2837,7 +3137,7 @@ impl SessionStore {
             };
             let now = now_unix_ms();
             write_session_metadata(&bucket_dir, &metadata)?;
-            rebuild_and_write_index(&bucket_dir, now)
+            rebuild_and_write_index(&bucket_dir, &count_path, now)
         })
         .await
         .map_err(|err| format!("Failed to set session archived state: {err}"))?
@@ -2848,21 +3148,19 @@ impl SessionStore {
         let _io_guard = self.io_lock.lock().await;
         let resolved = self.resolve_sessions_dir_async(&scope, false).await?;
         let bucket_dir = resolved.dir;
+        let count_path = self.navigation_count_path(&bucket_dir);
         tokio::task::spawn_blocking(move || {
             let sessions = read_all_session_metadata(&bucket_dir)?;
             let mut count: u32 = 0;
             for mut meta in sessions {
-                if !meta.is_hidden_from_user_lists()
-                    && meta.status != SessionStatus::Archived
-                    && meta.session_kind == SessionKind::Standard
-                {
+                if meta.visible_in_navigation() && meta.session_kind == SessionKind::Standard {
                     meta.status = SessionStatus::Archived;
                     write_session_metadata(&bucket_dir, &meta)?;
                     count = count.saturating_add(1);
                 }
             }
             if count > 0 {
-                rebuild_and_write_index(&bucket_dir, now_unix_ms())?;
+                rebuild_and_write_index(&bucket_dir, &count_path, now_unix_ms())?;
             }
             Ok(count)
         })
@@ -2890,6 +3188,7 @@ impl SessionStore {
         let _io_guard = self.io_lock.lock().await;
         let resolved = self.resolve_sessions_dir_async(&scope, false).await?;
         let bucket_dir = resolved.dir;
+        let count_path = self.navigation_count_path(&bucket_dir);
         let deleted_ids = tokio::task::spawn_blocking(move || {
             let sessions = read_all_session_metadata(&bucket_dir)?;
             let mut deleted_ids = Vec::new();
@@ -2908,7 +3207,7 @@ impl SessionStore {
                 }
             }
             if !deleted_ids.is_empty() {
-                rebuild_and_write_index(&bucket_dir, now_unix_ms())?;
+                rebuild_and_write_index(&bucket_dir, &count_path, now_unix_ms())?;
             }
             Ok::<Vec<String>, String>(deleted_ids)
         })
@@ -2937,13 +3236,14 @@ impl SessionStore {
             .await?
             .ok_or_else(|| format!("Source session not found: '{source_session_id}'"))?;
         let bucket_dir = resolved.dir;
+        let count_path = self.navigation_count_path(&bucket_dir);
         let src_sid = source_session_id.to_string();
         let src_turn_id = source_turn_id.map(str::to_string);
 
         let new_meta = tokio::task::spawn_blocking(move || {
             let source_meta = read_session_metadata(&bucket_dir, &src_sid)?
                 .ok_or_else(|| format!("Source session not found: '{src_sid}'"))?;
-            let source_turns = read_all_session_turns(&bucket_dir, &src_sid)?;
+            let source_turns = read_all_session_turns(&bucket_dir, &src_sid, None)?;
 
             let (copied_turns, origin_turn_id, origin_turn_index) = match src_turn_id.as_deref() {
                 Some(turn_id) => {
@@ -2981,7 +3281,7 @@ impl SessionStore {
             for (idx, mut turn) in copied_turns.into_iter().enumerate() {
                 turn.session_id = target_session_id.clone();
                 turn.turn_index = idx;
-                write_session_turn(&bucket_dir, &turn)?;
+                write_session_turn(&bucket_dir, &mut turn, None)?;
                 reindexed_turns.push(turn);
             }
 
@@ -3115,7 +3415,7 @@ impl SessionStore {
             refresh_metadata_from_turns(&mut new_meta, &reindexed_turns, now);
 
             write_session_metadata(&bucket_dir, &new_meta)?;
-            rebuild_and_write_index(&bucket_dir, now)?;
+            rebuild_and_write_index(&bucket_dir, &count_path, now)?;
             Ok::<SessionMetadata, String>(new_meta)
         })
         .await
@@ -3147,7 +3447,7 @@ impl SessionStore {
             return Ok(None);
         };
         let bucket_dir = resolved.dir;
-        let all = tokio::task::spawn_blocking(move || read_all_session_metadata(&bucket_dir))
+        let all = tokio::task::spawn_blocking(move || read_display_catalog(&bucket_dir))
             .await
             .map_err(|err| format!("Failed to scan lineage metadata: {err}"))??;
         let by_id: HashMap<String, SessionMetadata> = all
@@ -3289,13 +3589,13 @@ impl SessionStore {
             let mut hits = Vec::new();
             let mut seen_sessions = HashSet::new();
             for bucket_dir in search_dirs {
-                let sessions = read_all_session_metadata(&bucket_dir)?;
+                let sessions = read_display_catalog(&bucket_dir)?;
 
                 for meta in sessions {
                     if !seen_sessions.insert(meta.session_id.clone()) {
                         continue;
                     }
-                    if meta.is_hidden_from_user_lists() {
+                    if !meta.published_in_history() {
                         continue;
                     }
                     let archived = meta.status == SessionStatus::Archived;
@@ -3337,7 +3637,7 @@ impl SessionStore {
                         }
                     }
 
-                    let turns = read_all_session_turns(&bucket_dir, &meta.session_id)?;
+                    let turns = read_all_session_turns(&bucket_dir, &meta.session_id, None)?;
                     for (ordinal, turn) in turns.iter().enumerate() {
                         if let Some(score) =
                             match_score(&turn.user_message.content, &query, 70.0, 60.0)
@@ -3418,7 +3718,7 @@ impl SessionStore {
             for entry in list_all_session_dirs(projects_root.as_deref(), &workspaces_dir) {
                 let bucket = entry.key;
                 let bucket_dir = entry.dir;
-                let sessions = read_all_session_metadata(&bucket_dir)?;
+                let sessions = read_display_catalog(&bucket_dir)?;
                 let fallback_ws_id = registry
                     .bucket_ids
                     .get(&bucket)
@@ -3433,7 +3733,7 @@ impl SessionStore {
                 let fallback_host = registry.bucket_remote_hosts.get(&bucket).cloned();
 
                 for meta in sessions {
-                    if meta.is_hidden_from_user_lists()
+                    if !meta.published_in_history()
                         || meta.status == SessionStatus::Archived
                         || meta.session_kind != SessionKind::Standard
                     {
@@ -3530,10 +3830,11 @@ impl SessionStore {
             .ok_or_else(|| format!("Session not found: '{session_id}'"))?;
         let bucket_dir = resolved.dir;
         let sid = session_id.to_string();
+        let repair = self.history_repair(&bucket_dir, true);
         let (meta, mut turns) = tokio::task::spawn_blocking(move || {
-            let meta = read_session_metadata(&bucket_dir, &sid)?
+            let meta = read_display_metadata(&bucket_dir, &sid)?
                 .ok_or_else(|| format!("Session not found: '{sid}'"))?;
-            let turns = read_all_session_turns(&bucket_dir, &sid)?;
+            let turns = read_all_session_turns(&bucket_dir, &sid, Some(&repair))?;
             Ok::<(SessionMetadata, Vec<DialogTurnData>), String>((meta, turns))
         })
         .await
@@ -3728,6 +4029,27 @@ fn session_exists_in_dir(bucket_dir: &Path, session_id: &str) -> bool {
         || session_turns_dir(bucket_dir, session_id).is_dir()
 }
 
+/// Upgrades (or a crash between the turn and metadata writes) can leave a
+/// default title with stale zero counters. Inspect only these candidates;
+/// never parse transcripts or traverse unrelated sessions during a compact read.
+fn recover_catalog_turn_count(bucket_dir: &Path, meta: &mut SessionMetadata) {
+    if !meta.is_unpublished_draft() {
+        return;
+    }
+    let dir = session_turns_dir(bucket_dir, &meta.session_id);
+    if !fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_dir()) {
+        return;
+    }
+    if let Ok(files) = fs::read_dir(dir) {
+        meta.turn_count = files
+            .flatten()
+            .filter(|f| {
+                turn_file_index(&f.path()).is_some() && f.file_type().is_ok_and(|t| t.is_file())
+            })
+            .count();
+    }
+}
+
 fn read_session_metadata_file(
     bucket_dir: &Path,
     session_id: &str,
@@ -3769,6 +4091,9 @@ fn read_session_metadata_file(
             let mut stored: StoredSessionMetadataFile = serde_json::from_str(&content)
                 .map_err(|err| format!("Failed to parse session metadata '{}': {err}", path.display()))?;
             stored.metadata.normalize_read_compatibility();
+            if stored.metadata.session_id == session_id {
+                recover_catalog_turn_count(bucket_dir, &mut stored.metadata);
+            }
             let metadata = Arc::new(stored.metadata);
             if let Ok(mut cache) = SESSION_METADATA_CACHE.lock() {
                 cache_metadata(&mut cache, path, CachedMetadataEntry {
@@ -3794,6 +4119,7 @@ fn read_session_metadata(
 
 fn write_session_metadata(bucket_dir: &Path, metadata: &SessionMetadata) -> Result<(), String> {
     let mut clean = metadata.clone();
+    clean.normalize_kernel_child_kind();
     clean.extra.remove("schema_version");
     clean.extra.remove("schemaVersion");
     let envelope = StoredSessionMetadataFile {
@@ -3806,6 +4132,7 @@ fn write_session_metadata(bucket_dir: &Path, metadata: &SessionMetadata) -> Resu
     atomic_write_json(&meta_path, &value)?;
     if let Some((modified, len)) = file_stamp(&meta_path) {
         clean.normalize_read_compatibility();
+        recover_catalog_turn_count(bucket_dir, &mut clean);
         if let Ok(mut cache) = SESSION_METADATA_CACHE.lock() {
             cache_metadata(
                 &mut cache, meta_path,
@@ -3888,7 +4215,7 @@ fn read_all_session_metadata(bucket_dir: &Path) -> Result<Vec<SessionMetadata>, 
     // Fast path: reuse fresh `index.json` entries whose on-disk `<session_id>/metadata.json`
     // exists and has not been modified after `index.json`, avoiding O(N) file reads & JSON
     // parsing on every sidebar refresh / workspace switch.
-    for meta in read_index_sessions(bucket_dir) {
+    for mut meta in read_index_sessions(bucket_dir) {
         if meta.session_id.is_empty() || !dir_names.contains(&meta.session_id) {
             continue;
         }
@@ -3901,6 +4228,7 @@ fn read_all_session_metadata(bucket_dir: &Path) -> Result<Vec<SessionMetadata>, 
             _ => false,
         };
         if index_covers_file {
+            recover_catalog_turn_count(bucket_dir, &mut meta);
             let meta = Arc::new(meta);
             if let Ok(mut cache) = SESSION_METADATA_CACHE.lock() {
                 cache_metadata(
@@ -3939,18 +4267,151 @@ fn read_all_session_metadata(bucket_dir: &Path) -> Result<Vec<SessionMetadata>, 
     Ok(rows.into_iter().map(Arc::unwrap_or_clone).collect())
 }
 
-fn rebuild_and_write_index(bucket_dir: &Path, updated_at: u64) -> Result<(), String> {
+/// Direct lookups have the same directory boundary as read_dir/file_type:
+/// never follow a linked session directory, or accept a case alias on Windows.
+/// Missing, malformed and unsafe IDs are misses just as in the full listing.
+fn read_compact_metadata(bucket: &Path, ids: &[String]) -> Vec<Arc<SessionMetadata>> {
+    ids.iter()
+        .take(MAX_ACTIVITY_BATCH_IDS)
+        .filter(|id| validate_session_id(id).is_ok())
+        .filter(|id| fs::symlink_metadata(bucket.join(id)).is_ok_and(|m| m.file_type().is_dir()))
+        .filter_map(|id| {
+            read_session_metadata_file(bucket, id)
+                .ok()
+                .flatten()
+                .filter(|meta| meta.session_id == *id)
+        })
+        .collect()
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct NavigationRevision {
+    directory_modified: SystemTime,
+    index_stamp: Option<(Option<SystemTime>, u64)>,
+}
+
+impl NavigationRevision {
+    fn read(bucket: &Path) -> Option<Self> {
+        Some(Self {
+            directory_modified: fs::metadata(bucket).ok()?.modified().ok()?,
+            index_stamp: file_stamp(&bucket.join("index.json")),
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct NavigationCount {
+    bucket: PathBuf,
+    revision: NavigationRevision,
+    top_level: usize,
+}
+
+type CountCache = BoundedLruMap<PathBuf, (NavigationRevision, usize)>;
+static NAVIGATION_COUNTS: LazyLock<StdMutex<CountCache>> =
+    LazyLock::new(|| StdMutex::new(CountCache::new(128)));
+
+fn remember_count(bucket: &Path, revision: &NavigationRevision, total: usize) {
+    if let Ok(mut counts) = NAVIGATION_COUNTS.lock() {
+        counts.insert(bucket.to_owned(), (revision.clone(), total));
+    }
+}
+
+fn current_navigation_count(
+    bucket: &Path,
+    path: &Path,
+    revision: &NavigationRevision,
+) -> Option<usize> {
+    if let Some(total) = NAVIGATION_COUNTS.lock().ok().and_then(|counts| {
+        counts
+            .get(bucket)
+            .filter(|(stamp, _)| stamp == revision)
+            .map(|(_, n)| *n)
+    }) {
+        return Some(total);
+    }
+    let bytes = fs::read(path).ok()?;
+    let count: NavigationCount = serde_json::from_slice(&bytes).ok()?;
+    if count.bucket != bucket || &count.revision != revision {
+        return None;
+    }
+    remember_count(bucket, revision, count.top_level);
+    Some(count.top_level)
+}
+
+fn navigation_top_level_count(rows: &[SessionMetadata]) -> usize {
+    let visible = rows.iter().filter(|meta| meta.visible_in_navigation());
+    let ids: HashSet<_> = visible
+        .clone()
+        .map(|meta| meta.session_id.as_str())
+        .collect();
+    // Same unfiltered page grouping: a visible child becomes a root if its
+    // parent disappears, is archived, or becomes hidden in this bucket.
+    visible
+        .filter(|meta| {
+            !meta
+                .parent_session_id()
+                .is_some_and(|id| ids.contains(id.as_str()))
+        })
+        .count()
+}
+
+fn save_navigation_count(
+    bucket: &Path,
+    path: &Path,
+    revision: NavigationRevision,
+    top_level: usize,
+) {
+    remember_count(bucket, &revision, top_level);
+    // Derived only: a read-only cache must never fail an authoritative index write.
+    let count = NavigationCount {
+        bucket: bucket.to_owned(),
+        revision,
+        top_level,
+    };
+    if let Ok(value) = serde_json::to_value(count) {
+        if let Err(error) = atomic_write_json(path, &value) {
+            log::debug!("Could not cache session navigation count: {error}");
+        }
+    }
+}
+
+fn read_navigation_count(bucket: &Path, count_path: &Path) -> Result<usize, String> {
+    let Some(revision) = NavigationRevision::read(bucket) else {
+        // Missing bucket (or no reliable filesystem stamp): never trust a
+        // cached total. The ordinary reader handles missing directories as empty.
+        return Ok(navigation_top_level_count(&read_all_session_metadata(
+            bucket,
+        )?));
+    };
+    if let Some(total) = current_navigation_count(bucket, count_path, &revision) {
+        return Ok(total);
+    }
+    // Legacy buckets and generations published by another host have no scalar
+    // yet. Reconcile once, not once per batch or per metadata-cache TTL.
+    let total = navigation_top_level_count(&read_all_session_metadata(bucket)?);
+    if NavigationRevision::read(bucket).as_ref() == Some(&revision) {
+        save_navigation_count(bucket, count_path, revision, total);
+    }
+    Ok(total)
+}
+
+fn rebuild_and_write_index(
+    bucket_dir: &Path,
+    count_path: &Path,
+    updated_at: u64,
+) -> Result<(), String> {
     let all = read_all_session_metadata_from_dirs(bucket_dir)?;
     let metadata_file_count = all.len();
     let mut visible: Vec<SessionMetadata> = all
         .into_iter()
-        .filter(|meta| !meta.is_hidden_from_user_lists())
+        .filter(SessionMetadata::published_in_history)
         .collect();
     visible.sort_by(|a, b| {
         b.last_active_at
             .cmp(&a.last_active_at)
             .then_with(|| a.session_id.cmp(&b.session_id))
     });
+    let navigation_count = navigation_top_level_count(&visible);
     let index = StoredSessionIndexFile {
         schema_version: SESSION_STORAGE_SCHEMA_VERSION,
         updated_at,
@@ -3961,48 +4422,82 @@ fn rebuild_and_write_index(bucket_dir: &Path, updated_at: u64) -> Result<(), Str
         .map_err(|err| format!("Failed to serialize session index: {err}"))?;
     atomic_write_json(&bucket_dir.join("index.json"), &value)?;
     invalidate_bucket_cache(bucket_dir);
+    if let Some(revision) = NavigationRevision::read(bucket_dir) {
+        save_navigation_count(bucket_dir, count_path, revision, navigation_count);
+    }
     Ok(())
 }
 
-fn write_session_turn(bucket_dir: &Path, turn: &DialogTurnData) -> Result<(), String> {
-    let mut clean = turn.clone();
-    clean.extra.remove("schema_version");
-    clean.extra.remove("schemaVersion");
+fn write_session_turn(
+    bucket_dir: &Path,
+    turn: &mut DialogTurnData,
+    writer: Option<&str>,
+) -> Result<(), String> {
+    turn.extra.remove("persistenceWriter");
+    turn.extra.remove("schema_version");
+    turn.extra.remove("schemaVersion");
+    tool_results::bound_persisted_results(turn);
     let envelope = StoredDialogTurnFile {
         schema_version: SESSION_STORAGE_SCHEMA_VERSION,
-        turn: clean,
+        persistence_writer: writer.map(str::to_owned),
+        turn: &*turn,
     };
-    let value = serde_json::to_value(&envelope)
+    let bytes = serde_json::to_vec(&envelope)
         .map_err(|err| format!("Failed to serialize session turn: {err}"))?;
-    atomic_write_json(
+    crate::config::atomic_write_json_bytes(
         &session_turn_path(bucket_dir, &turn.session_id, turn.turn_index),
-        &value,
+        &bytes,
     )
 }
 
-fn read_staged_revert_boundary(bucket_dir: &Path, session_id: &str) -> Option<usize> {
+// Missing or malformed optional state is a property of that file version.
+// A sharing violation, permission error or incomplete enumeration is not:
+// preserve the legacy best-effort response, but do not put it in the index.
+struct ViewScan {
+    cacheable: bool,
+    record_edits: bool,
+}
+
+impl ViewScan {
+    fn new(record_edits: bool) -> Self {
+        Self {
+            cacheable: true,
+            record_edits,
+        }
+    }
+
+    fn optional_json<T: serde::de::DeserializeOwned>(&mut self, path: &Path) -> Option<T> {
+        match fs::read(path) {
+            Ok(raw) => match serde_json::from_slice(&raw) {
+                Ok(value) => Some(value),
+                Err(err) => {
+                    log::warn!(
+                        "Ignoring malformed session state '{}': {err}",
+                        path.display()
+                    );
+                    None
+                }
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => {
+                self.cacheable = false;
+                log::warn!(
+                    "Cannot read optional session state '{}': {err}",
+                    path.display()
+                );
+                None
+            }
+        }
+    }
+}
+
+fn read_staged_revert_boundary(
+    bucket_dir: &Path,
+    session_id: &str,
+    scan: &mut ViewScan,
+) -> Option<usize> {
     let revert_path = bucket_dir.join(session_id).join("session-revert.json");
-    let raw = match fs::read_to_string(&revert_path) {
-        Ok(content) => content,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(err) => {
-            eprintln!(
-                "[flint-daemon] warning: failed to read revert state '{}': {err}; ignoring",
-                revert_path.display()
-            );
-            return None;
-        }
-    };
-    let parsed: Value = match serde_json::from_str(&raw) {
-        Ok(v) => v,
-        Err(err) => {
-            eprintln!(
-                "[flint-daemon] warning: failed to parse revert state '{}': {err}; ignoring",
-                revert_path.display()
-            );
-            return None;
-        }
-    };
+    let parsed: Value = scan.optional_json(&revert_path)?;
     let schema_ok = parsed
         .get("schemaVersion")
         .or_else(|| parsed.get("schema_version"))
@@ -4022,75 +4517,386 @@ fn read_staged_revert_boundary(bucket_dir: &Path, session_id: &str) -> Option<us
         .map(|n| n as usize)
 }
 
-fn read_all_session_turns(
-    bucket_dir: &Path,
-    session_id: &str,
-) -> Result<Vec<DialogTurnData>, String> {
-    let turns_dir = session_turns_dir(bucket_dir, session_id);
-    if !turns_dir.is_dir() {
-        return Ok(Vec::new());
-    }
-    let entries = fs::read_dir(&turns_dir).map_err(|err| {
-        format!(
-            "Failed to read turns directory '{}': {err}",
-            turns_dir.display()
-        )
-    })?;
-    let mut indexed = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("json") {
-            continue;
-        }
-        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        let Some(index_str) = stem
-            .strip_prefix("turn-")
-            .or_else(|| stem.strip_prefix("turn_"))
-        else {
-            continue;
-        };
-        let Ok(index) = index_str.parse::<usize>() else {
-            continue;
-        };
-        indexed.push((index, path));
-    }
-    indexed.sort_by_key(|(idx, _)| *idx);
+struct ViewTurn {
+    body: DialogTurnData,
+    path: Option<PathBuf>,
+    writer: Option<String>,
+    edits: Vec<compaction::CardEdit>,
+}
 
-    let mut turns = Vec::with_capacity(indexed.len());
-    for (_, path) in indexed {
-        let content = match fs::read_to_string(&path) {
-            Ok(raw) => raw,
-            Err(err) => {
-                eprintln!(
-                    "[flint-daemon] warning: failed to read turn file '{}': {err}; skipping",
-                    path.display()
-                );
-                continue;
-            }
-        };
-        let stored: StoredDialogTurnFile = match serde_json::from_str(&content) {
-            Ok(parsed) => parsed,
-            Err(err) => {
-                eprintln!(
-                    "[flint-daemon] warning: failed to parse corrupt turn file '{}': {err}; skipping",
-                    path.display()
-                );
-                continue;
-            }
-        };
-        turns.push(stored.turn);
+impl ViewTurn {
+    fn new(path: Option<PathBuf>, body: DialogTurnData) -> Self {
+        Self {
+            body,
+            path,
+            writer: None,
+            edits: Vec::new(),
+        }
     }
-    turns.sort_by(|a, b| {
-        a.turn_index
-            .cmp(&b.turn_index)
-            .then_with(|| a.timestamp.cmp(&b.timestamp))
-    });
-    if let Some(boundary_turn) = read_staged_revert_boundary(bucket_dir, session_id) {
-        turns.retain(|turn| turn.turn_index < boundary_turn);
+}
+
+impl std::ops::Deref for ViewTurn {
+    type Target = DialogTurnData;
+    fn deref(&self) -> &Self::Target {
+        &self.body
+    }
+}
+
+fn turn_file_index(path: &Path) -> Option<usize> {
+    if path.extension()?.to_str()? != "json" {
+        return None;
+    }
+    let stem = path.file_stem()?.to_str()?;
+    stem.strip_prefix("turn-")
+        .or_else(|| stem.strip_prefix("turn_"))?
+        .parse()
+        .ok()
+}
+
+fn turn_files(dir: &Path, scan: &mut ViewScan) -> Result<Vec<(usize, fs::DirEntry)>, String> {
+    match fs::metadata(dir) {
+        Ok(m) if m.is_dir() => (),
+        Ok(_) => return Ok(Vec::new()),
+        Err(e) => {
+            scan.cacheable &= e.kind() == std::io::ErrorKind::NotFound;
+            return Ok(Vec::new());
+        }
+    }
+    let entries = fs::read_dir(dir)
+        .map_err(|e| format!("Failed to read turns directory '{}': {e}", dir.display()))?;
+    let mut files = Vec::new();
+    for entry in entries {
+        match entry {
+            Ok(entry) => {
+                if let Some(index) = turn_file_index(&entry.path()) {
+                    files.push((index, entry));
+                }
+            }
+            Err(_) => scan.cacheable = false,
+        }
+    }
+    files.sort_by_key(|(i, _)| *i);
+    Ok(files)
+}
+
+#[cfg(test)]
+thread_local! {
+    static VIEW_TURN_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static VIEW_KERNEL_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn read_stored_turn(path: &Path) -> std::io::Result<StoredDialogTurnFile> {
+    #[cfg(test)]
+    VIEW_TURN_READS.with(|n| n.set(n.get() + 1));
+    Ok(serde_json::from_slice(&fs::read(path)?)?)
+}
+
+fn read_turn_file(path: &Path) -> std::io::Result<DialogTurnData> {
+    Ok(read_stored_turn(path)?.turn)
+}
+
+fn read_view_turns(
+    bucket: &Path,
+    sid: &str,
+    revert: Option<usize>,
+    scan: &mut ViewScan,
+    repair: Option<&HistoryRepair>,
+) -> Result<Vec<ViewTurn>, String> {
+    let mut turns = Vec::new();
+    for (_, file) in turn_files(&session_turns_dir(bucket, sid), scan)? {
+        let path = file.path();
+        match read_stored_turn(&path) {
+            Ok(stored) if revert.is_none_or(|boundary| stored.turn.turn_index < boundary) => {
+                let mut row = ViewTurn::new(Some(path), stored.turn);
+                row.writer = stored.persistence_writer;
+                turns.push(row);
+            }
+            Ok(_) => (),
+            Err(e) => {
+                // A sharing/permission error must never become a cached omission.
+                if e.kind() != std::io::ErrorKind::InvalidData
+                    && e.kind() != std::io::ErrorKind::UnexpectedEof
+                {
+                    scan.cacheable = false;
+                }
+                eprintln!(
+                    "[flint-daemon] warning: failed to read turn file '{}': {e}; skipping",
+                    path.display()
+                );
+            }
+        }
+    }
+    turns.sort_by_key(|t| (t.turn_index, t.timestamp));
+    if let (Some(repair), Some(last)) = (repair, turns.last().map(|t| t.turn_index)) {
+        if let Err(err) = repair.reconcile(bucket, sid, &mut turns, last, scan) {
+            // Read-only media or an external writer must not make history unreadable.
+            scan.cacheable = false;
+            log::warn!("Session history repair deferred for {sid}: {err}");
+        }
     }
     Ok(turns)
+}
+
+fn read_all_session_turns(
+    bucket: &Path,
+    sid: &str,
+    repair: Option<&HistoryRepair>,
+) -> Result<Vec<DialogTurnData>, String> {
+    let mut scan = ViewScan::new(false);
+    let revert = read_staged_revert_boundary(bucket, sid, &mut scan);
+    let turns = read_view_turns(bucket, sid, revert, &mut scan, repair)?;
+    Ok(turns.into_iter().map(|t| t.body).collect())
+}
+
+fn project_view(
+    bucket: &Path,
+    sid: &str,
+    kernel: Option<&Path>,
+    meta: &mut SessionMetadata,
+    record_edits: bool,
+    repair: Option<&HistoryRepair>,
+) -> Result<(Vec<ViewTurn>, HashSet<String>, bool), String> {
+    let mut scan = ViewScan::new(record_edits);
+    let revert = read_staged_revert_boundary(bucket, sid, &mut scan);
+    let mut turns = read_view_turns(bucket, sid, revert, &mut scan, repair)?;
+    if meta
+        .last_turn
+        .as_ref()
+        .is_some_and(|last| last.status == TurnStatus::InProgress)
+    {
+        for row in turns.iter().filter(|r| r.status == TurnStatus::Cancelled) {
+            if turn_recovery::mark_last_interrupted(meta, row) {
+                break;
+            }
+        }
+    }
+    let inactive = match kernel {
+        Some(dir) => project_kernel_compactions(dir, meta, &mut turns, revert, &mut scan)?,
+        None => HashSet::new(),
+    };
+    Ok((turns, inactive, scan.cacheable))
+}
+
+type Stamp = (SystemTime, u64);
+
+#[derive(PartialEq, Eq)]
+struct ViewVersion {
+    // Directory mtime alone does not notice in-place rewrites of existing turns.
+    files: Vec<(PathBuf, Stamp)>,
+    metadata: Option<Stamp>,
+    revert: Option<Stamp>,
+    kernel: Option<(PathBuf, Option<Stamp>, Option<Stamp>)>,
+}
+
+fn optional_stamp(path: &Path) -> Option<Option<Stamp>> {
+    match fs::metadata(path) {
+        Ok(m) if m.is_file() => Some(Some((m.modified().ok()?, m.len()))),
+        Ok(_) => None,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(None),
+        Err(_) => None,
+    }
+}
+
+impl ViewVersion {
+    fn read(bucket: &Path, sid: &str, kernel: Option<&Path>) -> Option<Self> {
+        let dir = bucket.join(sid);
+        let mut files = Vec::new();
+        let mut scan = ViewScan::new(false);
+        for (_, entry) in turn_files(&dir.join("turns"), &mut scan).ok()? {
+            let path = entry.path();
+            let m = if entry.file_type().ok()?.is_symlink() {
+                fs::metadata(&path).ok()?
+            } else {
+                entry.metadata().ok()?
+            };
+            files.push((path, (m.modified().ok()?, m.len())));
+        }
+        if !scan.cacheable {
+            return None;
+        }
+        Some(Self {
+            files,
+            metadata: optional_stamp(&dir.join("metadata.json"))?,
+            revert: optional_stamp(&dir.join("session-revert.json"))?,
+            kernel: match kernel {
+                Some(k) => Some((
+                    k.to_owned(),
+                    optional_stamp(&k.join("session.jsonl"))?,
+                    optional_stamp(&k.join(".state/meta.json"))?,
+                )),
+                None => None,
+            },
+        })
+    }
+}
+
+enum IndexedBody {
+    File(PathBuf, Vec<compaction::CardEdit>),
+    // Only a headless compression receipt has no corresponding turn file.
+    Receipt(Box<DialogTurnData>),
+}
+
+struct ViewIndex {
+    version: ViewVersion,
+    catalog: Arc<Value>,
+    bodies: Vec<IndexedBody>,
+    inactive_cards: HashSet<String>,
+    usage: Option<Value>,
+    compaction_count: usize,
+}
+
+pub(crate) enum ViewRange {
+    Tail(usize), // 0 means restore the entire view
+    Around {
+        target: usize,
+        before: usize,
+        after: usize,
+        expected: Option<String>,
+    },
+}
+
+impl ViewRange {
+    fn select(&self, catalog: &Value) -> std::ops::Range<usize> {
+        let entries = catalog["entries"].as_array().expect("turn catalog entries");
+        let len = entries.len();
+        match self {
+            Self::Tail(0) => 0..len,
+            Self::Tail(n) => len.saturating_sub(*n)..len,
+            Self::Around {
+                target,
+                before,
+                after,
+                expected,
+            } => {
+                if expected
+                    .as_deref()
+                    .is_some_and(|rev| catalog["revision"] != rev)
+                {
+                    return 0..0;
+                }
+                match entries
+                    .iter()
+                    .position(|entry| entry["storageTurnIndex"].as_u64() == Some(*target as u64))
+                {
+                    Some(i) => {
+                        i.saturating_sub(*before)
+                            ..len.min(i.saturating_add(*after).saturating_add(1))
+                    }
+                    None => 0..0,
+                }
+            }
+        }
+    }
+}
+
+pub(crate) struct SessionViewWindow {
+    pub metadata: SessionMetadata,
+    pub turns: Vec<DialogTurnData>,
+    pub catalog: Arc<Value>,
+    pub start: usize,
+    pub compaction_count: usize,
+}
+
+type ViewCache = BoundedLruMap<(PathBuf, Option<PathBuf>), Arc<ViewIndex>>;
+const MAX_CACHED_VIEWS: usize = 16;
+
+fn load_view_window(
+    cache: &StdMutex<ViewCache>,
+    bucket: &Path,
+    sid: &str,
+    kernel: Option<&Path>,
+    range: &ViewRange,
+    repair: Option<&HistoryRepair>,
+) -> Result<Option<SessionViewWindow>, String> {
+    let key = (bucket.join(sid), kernel.map(Path::to_owned));
+    let version = ViewVersion::read(bucket, sid, kernel);
+    let Some(mut metadata) = read_session_metadata(bucket, sid)? else {
+        return Ok(None);
+    };
+    let hit = cache
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(&key)
+        .cloned();
+    if let Some(index) = hit.filter(|i| Some(&i.version) == version.as_ref()) {
+        let selected = range.select(&index.catalog);
+        let turns = index.bodies[selected.clone()]
+            .iter()
+            .map(|body| match body {
+                IndexedBody::Receipt(t) => Ok((**t).clone()),
+                IndexedBody::File(path, edits) => {
+                    let mut turn = read_turn_file(path)?;
+                    compaction::remove_inactive_cards(&mut turn, &index.inactive_cards);
+                    for edit in edits {
+                        edit.apply(&mut turn);
+                    }
+                    Ok(turn)
+                }
+            })
+            .collect::<std::io::Result<Vec<_>>>();
+        // Do not return mismatched bodies/catalog if a writer raced the indexed reads.
+        if let Ok(turns) = turns {
+            if ViewVersion::read(bucket, sid, kernel).as_ref() == Some(&index.version) {
+                metadata.current_context_usage = index.usage.clone();
+                return Ok(Some(SessionViewWindow {
+                    metadata,
+                    turns,
+                    catalog: index.catalog.clone(),
+                    start: selected.start,
+                    compaction_count: index.compaction_count,
+                }));
+            }
+        }
+        let Some(fresh) = read_session_metadata(bucket, sid)? else {
+            return Ok(None);
+        };
+        metadata = fresh;
+    }
+    let (mut rows, inactive_cards, cacheable) =
+        project_view(bucket, sid, kernel, &mut metadata, version.is_some(), repair)?;
+    let catalog = Arc::new(crate::chat_ai::build_turn_catalog(
+        sid,
+        rows.iter().map(|t| &t.body),
+    ));
+    let compaction_count = rows
+        .iter()
+        .map(|r| {
+            let (m, a) = compression_counts(std::slice::from_ref(&r.body));
+            m + a
+        })
+        .sum();
+    let selected = range.select(&catalog);
+    if let Some(version) =
+        version.filter(|v| cacheable && ViewVersion::read(bucket, sid, kernel).as_ref() == Some(v))
+    {
+        let bodies = rows
+            .iter_mut()
+            .map(|r| match r.path.take() {
+                Some(path) => IndexedBody::File(path, std::mem::take(&mut r.edits)),
+                None => IndexedBody::Receipt(Box::new(r.body.clone())),
+            })
+            .collect();
+        let index = ViewIndex {
+            version,
+            bodies,
+            inactive_cards,
+            catalog: catalog.clone(),
+            usage: metadata.current_context_usage.clone(),
+            compaction_count,
+        };
+        cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(key, Arc::new(index));
+    }
+    let turns = rows.drain(selected.clone()).map(|t| t.body).collect();
+    Ok(Some(SessionViewWindow {
+        metadata,
+        turns,
+        catalog,
+        start: selected.start,
+        compaction_count,
+    }))
 }
 
 fn fill_scope_fields(metadata: &mut SessionMetadata, scope: &SessionScope) {
@@ -4212,10 +5018,188 @@ fn refresh_metadata_from_turns(
     metadata.last_active_at = last_active_at.max(metadata.last_active_at);
 }
 
+/// Inspect user-visible content only. Never use tool arguments/results, image
+/// bytes or the serialized JSON object itself as a title.
+pub(crate) fn user_content_blocks(value: &Value) -> &[Value] {
+    if value
+        .get("role")
+        .and_then(Value::as_str)
+        .is_some_and(|role| role != "user")
+    {
+        return &[];
+    }
+    let content = match value.get("type").and_then(Value::as_str) {
+        None | Some("message") => value.get("content").unwrap_or(value),
+        _ => value,
+    };
+    content
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_else(|| std::slice::from_ref(content))
+}
+
+pub(crate) fn user_block_text(block: &Value) -> Option<&str> {
+    block
+        .as_str()
+        .or_else(|| match block.get("type").and_then(Value::as_str) {
+            None | Some("text" | "input_text") => block.get("text")?.as_str(),
+            _ => None,
+        })
+}
+
+pub(crate) fn readable_user_content(value: &Value) -> String {
+    user_content_blocks(value)
+        .iter()
+        .filter_map(user_block_text)
+        .filter(|text| !text.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn deserialize_user_message<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<UserMessageData, D::Error> {
+    let UserMessageData {
+        id,
+        content,
+        timestamp,
+        metadata,
+        mut extra,
+    } = UserMessageData::<Value>::deserialize(d)?;
+    let content = match content {
+        Value::String(text) => text,
+        Value::Null => String::new(),
+        blocks => {
+            // FlowChat's wire DTO expects text. Retain unknown attachment blocks
+            // alongside it across saves, without copying the normal string path.
+            let text = readable_user_content(&blocks);
+            extra.insert("contentBlocks".into(), blocks);
+            text
+        }
+    };
+    Ok(UserMessageData {
+        id,
+        content,
+        timestamp,
+        metadata,
+        extra,
+    })
+}
+
+fn has_image_reference(image: &Value) -> bool {
+    let mime = image
+        .get("mimeType")
+        .or_else(|| image.get("mime_type"))
+        .and_then(Value::as_str);
+    if mime.is_some_and(|m| !m.starts_with("image/")) {
+        return false;
+    }
+    [
+        "dataUrl",
+        "data_url",
+        "imagePath",
+        "image_path",
+        "image_url",
+        "imageUrl",
+    ]
+    .iter()
+    .filter_map(|key| image.get(key))
+    .any(|v| {
+        v.as_str()
+            .or_else(|| v.get("url")?.as_str())
+            .is_some_and(|s| {
+                !s.trim().is_empty() && (!s.starts_with("data:") || s.starts_with("data:image/"))
+            })
+    }) || mime.is_some()
+        && image
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty())
+        || image
+            .pointer("/source/media_type")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.starts_with("image/"))
+            && image
+                .pointer("/source/data")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+}
+
+fn is_image_only_message(message: &UserMessageData) -> bool {
+    let mut has_image = false;
+    if let Some(blocks) = message.extra.get("contentBlocks") {
+        for block in user_content_blocks(blocks) {
+            if user_block_text(block).is_some_and(|s| s.trim().is_empty()) {
+                continue;
+            }
+            if !matches!(
+                block.get("type").and_then(Value::as_str),
+                Some("input_image" | "image_url" | "image")
+            ) || !has_image_reference(block)
+            {
+                return false;
+            }
+            has_image = true;
+        }
+    }
+    for owner in [
+        message.metadata.as_ref().and_then(Value::as_object),
+        Some(&message.extra),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        for image in owner
+            .get("images")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if !has_image_reference(image) {
+                return false;
+            }
+            has_image = true;
+        }
+        for attachment in owner
+            .get("attachments")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if !has_image_reference(attachment) {
+                return false;
+            }
+            has_image = true;
+        }
+    }
+    has_image
+}
+
+// Image-bearing UI checkpoints may store the caption as original_text even
+// when the provider-facing content is empty. Leave the underlying message intact.
+fn user_title_text(message: &UserMessageData) -> &str {
+    message
+        .metadata
+        .as_ref()
+        .and_then(|meta| meta.get("original_text"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| message.content.trim())
+}
+
 fn derive_title_from_turn(turn: &DialogTurnData) -> String {
-    let trimmed = turn.user_message.content.trim();
+    if turn.kind != DialogTurnKind::UserDialog {
+        return "New Session".into();
+    }
+    let trimmed = user_title_text(&turn.user_message);
     if trimmed.is_empty() {
-        return "New Session".to_string();
+        return if is_image_only_message(&turn.user_message) {
+            "[Image]"
+        } else {
+            "New Session"
+        }
+        .into();
     }
     let first_line = trimmed.lines().next().unwrap_or(trimmed).trim();
     let mut chars = first_line.chars();
@@ -4227,7 +5211,106 @@ fn derive_title_from_turn(turn: &DialogTurnData) -> String {
     }
 }
 
-fn build_activity_summary(meta: &SessionMetadata) -> SessionActivitySummary {
+/// Title context is limited to the opening two slots before a staged rollback.
+fn opening_user_turns<'a>(
+    bucket: &'a Path,
+    sid: &'a str,
+) -> impl Iterator<Item = DialogTurnData> + 'a {
+    let mut scan = ViewScan::new(false);
+    let end = if validate_session_id(sid).is_ok() {
+        read_staged_revert_boundary(bucket, sid, &mut scan)
+            .unwrap_or(2)
+            .min(2)
+    } else {
+        0
+    };
+    let end = if scan.cacheable { end } else { 0 };
+    (0..end)
+        .map_while(move |index| {
+            let path = session_turn_path(bucket, sid, index);
+            let turn = read_turn_file(&path)
+                .or_else(|err| {
+                    if err.kind() != std::io::ErrorKind::NotFound {
+                        return Err(err);
+                    }
+                    // Older stores also used unpadded or underscore file names.
+                    for name in [
+                        format!("turn_{index}.json"),
+                        format!("turn_{index:04}.json"),
+                        format!("turn-{index}.json"),
+                    ] {
+                        match read_turn_file(&path.with_file_name(name)) {
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                            result => return result,
+                        }
+                    }
+                    Err(err)
+                })
+                .ok()?;
+            (turn.turn_index == index && (turn.session_id.is_empty() || turn.session_id == sid))
+                .then_some(turn)
+        })
+        .filter(|turn| turn.kind == DialogTurnKind::UserDialog)
+}
+
+/// Older contextual title requests collapse an assistant-only reply to an image
+/// placeholder. Prefer readable user text; no assistant output or guessed image.
+fn confirmed_contextual_title(bucket: &Path, sid: &str) -> Option<String> {
+    let mut image_only = false;
+    for turn in opening_user_turns(bucket, sid) {
+        if !user_title_text(&turn.user_message).is_empty() {
+            return Some(derive_title_from_turn(&turn));
+        }
+        image_only |= is_image_only_message(&turn.user_message);
+    }
+    image_only.then(|| "[Image]".into())
+}
+
+/// A display-only upgrade. Never cache a transcript-derived title in the metadata
+/// index: an edit or staged rollback can change the prompt without changing metadata.
+fn project_legacy_catalog_title(bucket: &Path, meta: &mut SessionMetadata) {
+    if !meta.has_legacy_generated_image_title() {
+        return;
+    }
+    for turn in opening_user_turns(bucket, &meta.session_id) {
+        if !user_title_text(&turn.user_message).is_empty() {
+            meta.session_name = derive_title_from_turn(&turn);
+            break;
+        }
+        if is_image_only_message(&turn.user_message) {
+            break; // A later text reply does not invalidate a genuine image opener.
+        }
+    }
+    // The recovered prompt can itself be "New Session" in a stale zero-count row.
+    recover_catalog_turn_count(bucket, meta);
+}
+
+fn read_display_catalog(bucket: &Path) -> Result<Vec<SessionMetadata>, String> {
+    let mut rows = read_all_session_metadata(bucket)?;
+    for row in rows.iter_mut().filter(|row| row.published_in_history()) {
+        project_legacy_catalog_title(bucket, row);
+    }
+    Ok(rows)
+}
+
+fn read_display_metadata(bucket: &Path, sid: &str) -> Result<Option<SessionMetadata>, String> {
+    let mut row = read_session_metadata(bucket, sid)?;
+    if let Some(meta) = row.as_mut().filter(|row| row.session_id == sid) {
+        project_legacy_catalog_title(bucket, meta);
+    }
+    Ok(row)
+}
+
+/// A live execution may not have a turn ID yet (ACP startup). A persisted
+/// in-progress turn, by itself, is *not* evidence of a live runtime after restart.
+struct RunningSessionTurn {
+    turn_id: Option<String>,
+}
+
+fn build_activity_summary(
+    meta: &SessionMetadata,
+    running: Option<RunningSessionTurn>,
+) -> SessionActivitySummary {
     let unread_turn = meta.unread_completion.as_ref().and_then(|_| {
         meta.custom_metadata
             .as_ref()
@@ -4237,8 +5320,8 @@ fn build_activity_summary(meta: &SessionMetadata) -> SessionActivitySummary {
     });
     SessionActivitySummary {
         session_id: meta.session_id.clone(),
-        execution: "idle".to_string(),
-        active_turn_id: None,
+        execution: if running.is_some() { "running" } else { "idle" }.to_string(),
+        active_turn_id: running.and_then(|run| run.turn_id),
         pending_approvals: 0,
         pending_questions: 0,
         last_turn: meta.last_turn.clone(),
@@ -4253,6 +5336,7 @@ fn metadata_to_session_response(meta: &SessionMetadata) -> SessionResponse {
         session_name: meta.session_name.clone(),
         agent_type: meta.agent_type.clone(),
         model_name: (!meta.model_name.trim().is_empty()).then(|| meta.model_name.clone()),
+        total_tokens: None,
         reasoning_preset: None,
         last_user_dialog_agent_type: meta.last_user_dialog_agent_type.clone(),
         last_submitted_agent_type: meta.last_submitted_agent_type.clone(),
@@ -4645,13 +5729,22 @@ fn build_usage_report(
     })
 }
 
-fn emit_session_created(events: &DaemonEventBus, metadata: &SessionMetadata) {
+pub(crate) fn emit_session_created(events: &DaemonEventBus, metadata: &SessionMetadata) {
+    // A creation event registers an ordinary remote session in older UIs.
+    // Children have their own link event; drafts publish on first activity.
+    if !metadata.published_in_history() {
+        return;
+    }
     events.emit(
         "agentic://session-created",
         serde_json::json!({
             "sessionId": metadata.session_id,
             "sessionName": metadata.session_name,
             "agentType": metadata.agent_type,
+            "modelName": metadata.model_name,
+            "reasoningPreset": metadata.custom_metadata.as_ref().and_then(|m| m.get("reasoningPreset")),
+            "serviceTier": metadata.custom_metadata.as_ref().and_then(|m| m.get("serviceTier")),
+            "customMetadata": metadata.custom_metadata,
             "workspacePath": metadata.workspace_path,
             "projectWorkspacePath": metadata.project_workspace_path,
             "executionTarget": metadata.extra.get("executionTarget").cloned().unwrap_or(Value::Null),
@@ -4818,6 +5911,9 @@ pub fn register_session_commands_with_kernel(
     store: Arc<SessionStore>,
     kernel_manager: Option<Arc<crate::kernel::DaemonKernelManager>>,
 ) {
+    if let Some(kernel) = &kernel_manager {
+        store.history_kernel.get_or_init(|| Arc::downgrade(kernel));
+    }
     {
         let store = Arc::clone(&store);
         router.register("create_session", move |params, events| {
@@ -4894,11 +5990,28 @@ pub fn register_session_commands_with_kernel(
                 let req = unwrap_request(&params);
                 let scope = SessionScope::from_value(req);
                 let sessions = store.list_persisted_sessions(scope).await?;
-                let responses: Vec<SessionResponse> = sessions
-                    .iter()
+                // Publication/child filtering belongs to the catalog. Usage only enriches
+                // these rows; it must never create sessions or overwrite saved model selections.
+                let visible: Vec<_> = sessions.iter()
                     .filter(|meta| meta.session_kind == SessionKind::Standard)
-                    .map(metadata_to_session_response)
                     .collect();
+                let mut usage = None;
+                if let Some(ledger) = store.token_usage_store.get().filter(|_| !visible.is_empty()) {
+                    let ids = visible.iter().map(|m| (m.session_id.clone(), m.workspace_id.clone())).collect();
+                    match ledger.session_usage_summaries(ids).await {
+                        Ok(summaries) => usage = Some(summaries),
+                        Err(error) => log::warn!("Could not enrich session list with token usage: {error}"),
+                    }
+                }
+                let responses: Vec<_> = visible.into_iter().map(|meta| {
+                    let mut row = metadata_to_session_response(meta);
+                    if let Some(usage) = &mut usage {
+                        let (total, latest_model) = usage.remove(&meta.session_id).unwrap_or_default();
+                        row.total_tokens = Some(total);
+                        row.model_name = latest_model.or(row.model_name);
+                    }
+                    row
+                }).collect();
                 serde_json::to_value(responses)
                     .map_err(|err| format!("Failed to serialize sessions: {err}"))
             }
@@ -4988,8 +6101,10 @@ pub fn register_session_commands_with_kernel(
 
     {
         let store = Arc::clone(&store);
+        let kernel = kernel_manager.clone();
         router.register("list_persisted_sessions_page", move |params, _events| {
             let store = Arc::clone(&store);
+            let kernel = kernel.clone();
             async move {
                 let req = unwrap_request(&params);
                 let scope = SessionScope::from_value(req);
@@ -5014,6 +6129,7 @@ pub fn register_session_commands_with_kernel(
                 )
                 .unwrap_or(false);
 
+                let acp = store.get_acp_bridge();
                 let page = store
                     .list_persisted_sessions_page(
                         scope,
@@ -5023,6 +6139,23 @@ pub fn register_session_commands_with_kernel(
                             session_ids,
                             query,
                             refresh_external_discovery,
+                        },
+                        |id| {
+                            if let Some(turn_id) = kernel
+                                .as_ref()
+                                .filter(|manager| manager.has_session(id))
+                                .and_then(|manager| manager.active_turn_id(id))
+                            {
+                                return Some(RunningSessionTurn {
+                                    turn_id: Some(turn_id),
+                                });
+                            }
+                            acp.as_ref()?
+                                .acp_execution_snapshot(id)
+                                .filter(|snapshot| snapshot.running)
+                                .map(|snapshot| RunningSessionTurn {
+                                    turn_id: snapshot.projection.active_turn_id,
+                                })
                         },
                     )
                     .await?;
@@ -5378,6 +6511,280 @@ mod tests {
     }
 
     #[test]
+    fn indexed_tail_matches_full_projection_and_revalidates_each_input() {
+        use flint_kernel::{SessionEntryKind, SessionTree};
+        use serde_json::json;
+        let root = fresh_temp_root("tail-index");
+        let sid = "history";
+        let dir = root.join(sid);
+        let files = dir.join("turns");
+        let kernel = root.join("kernel");
+        fs::create_dir_all(&files).unwrap();
+        fs::create_dir_all(kernel.join(".state")).unwrap();
+        fs::write(
+            dir.join("metadata.json"),
+            json!({"sessionId":sid}).to_string(),
+        )
+        .unwrap();
+        let write_turn = |i: usize, text: &str| {
+            // Filename != storage index, including the supported underscore spelling.
+            fs::write(
+                files.join(format!("turn_{}.json", 120 - i)),
+                sample_turn(sid, &format!("t{i}"), i, text, "reply").to_string(),
+            )
+            .unwrap()
+        };
+        for i in 0..100 {
+            write_turn(i, "old");
+        }
+        fs::write(files.join("turn-9999.json"), b"{torn").unwrap();
+        let transcript = kernel.join("session.jsonl");
+        let mut tree = SessionTree::open_or_create(&transcript, "/repo", "standard").unwrap();
+        let append = |tree: &mut SessionTree, index: usize, trigger: &str| {
+            let tid = format!("t{index}");
+            tree.append(
+                Some(tid.clone()),
+                SessionEntryKind::Compaction {
+                    summary: format!("summary {tid}"),
+                    kept_from_entry_id: None,
+                    tokens_before: 80,
+                    archive_ref: None,
+                    receipt: Some(
+                        serde_json::from_value(json!({"id": format!("card{index}"),
+                    "trigger":trigger,"tokens_after":20,"context_window":200,"turn_index":index,
+                    "duration_ms":3,"summary_source":"model"}))
+                        .unwrap(),
+                    ),
+                },
+            )
+            .unwrap()
+        };
+        append(&mut tree, 99, "auto");
+        let leaf = append(&mut tree, 101, "manual");
+        let cache = StdMutex::new(ViewCache::new(MAX_CACHED_VIEWS));
+        let tail = || {
+            load_view_window(&cache, &root, sid, Some(&kernel), &ViewRange::Tail(3), None)
+                .unwrap()
+                .unwrap()
+        };
+        let cold = tail();
+        let mut meta = read_session_metadata(&root, sid).unwrap().unwrap();
+        let (full, _, _) = project_view(&root, sid, Some(&kernel), &mut meta, false, None).unwrap();
+        assert_eq!(
+            *cold.catalog,
+            crate::chat_ai::build_turn_catalog(sid, full.iter().map(|t| &t.body))
+        );
+        assert_eq!(
+            json!(cold.turns),
+            json!(full[full.len() - 3..]
+                .iter()
+                .map(|t| &t.body)
+                .collect::<Vec<_>>())
+        );
+        assert_eq!(cold.compaction_count, 2);
+        let scans = VIEW_KERNEL_SCANS.with(|n| n.get());
+        let reads = VIEW_TURN_READS.with(|n| n.get());
+        let warm = tail();
+        assert_eq!(warm.catalog, cold.catalog);
+        assert_eq!(json!(warm.turns), json!(cold.turns));
+        assert_eq!(
+            warm.metadata.current_context_usage,
+            meta.current_context_usage
+        );
+        assert_eq!(VIEW_KERNEL_SCANS.with(|n| n.get()), scans);
+        assert_eq!(
+            VIEW_TURN_READS.with(|n| n.get()) - reads,
+            2,
+            "third row is a headless receipt"
+        );
+
+        for (expected, indexes) in [
+            (Some("stale".to_string()), vec![]),
+            (
+                warm.catalog["revision"].as_str().map(str::to_owned),
+                vec![50, 51],
+            ),
+        ] {
+            let reads = VIEW_TURN_READS.with(|n| n.get());
+            let window = load_view_window(
+                &cache,
+                &root,
+                sid,
+                Some(&kernel),
+                &ViewRange::Around {
+                    target: 50,
+                    before: 0,
+                    after: 1,
+                    expected,
+                },
+                None,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(
+                window
+                    .turns
+                    .iter()
+                    .map(|t| t.turn_index)
+                    .collect::<Vec<_>>(),
+                indexes
+            );
+            assert_eq!(VIEW_TURN_READS.with(|n| n.get()) - reads, indexes.len());
+            assert_eq!(window.catalog, warm.catalog);
+            assert_eq!(VIEW_KERNEL_SCANS.with(|n| n.get()), scans);
+        }
+
+        // Rewrite a non-tail file without changing length or the directory entries.
+        let path = files.join("turn_120.json");
+        let previous = fs::metadata(&path).unwrap().modified().unwrap();
+        write_turn(0, "new");
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(previous + Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(tail().catalog["entries"][0]["preview"], "new");
+        let mut state = json!(flint_kernel::SessionMeta::default());
+        state["last_model_usage"] = json!({"leaf_id":leaf,"turn_id":"t99","input_tokens":51,
+            "output_tokens":2,"timestamp_ms":u64::MAX,"context_window":200});
+        fs::write(kernel.join(".state/meta.json"), state.to_string()).unwrap();
+        assert_eq!(
+            tail().metadata.current_context_usage.unwrap()["inputTokens"],
+            51
+        );
+        fs::remove_file(kernel.join(".state/meta.json")).unwrap();
+        assert_eq!(
+            tail().metadata.current_context_usage.unwrap()["inputTokens"],
+            20
+        );
+        fs::write(
+            dir.join("session-revert.json"),
+            json!({"phase":"staged","boundaryTurn":99}).to_string(),
+        )
+        .unwrap();
+        let reverted = tail();
+        assert_eq!(reverted.compaction_count, 0);
+        assert_eq!(reverted.turns.last().unwrap().turn_index, 98);
+        fs::remove_file(dir.join("session-revert.json")).unwrap();
+        append(&mut tree, 102, "manual");
+        assert_eq!(tail().compaction_count, 3);
+        fs::write(
+            files.join("turn-9999.json"),
+            sample_turn(sid, "fixed", 111, "repaired", "").to_string(),
+        )
+        .unwrap();
+        assert_eq!(tail().turns.last().unwrap().turn_id, "fixed");
+        fs::remove_file(files.join("turn-9999.json")).unwrap();
+        assert_eq!(tail().turns.last().unwrap().turn_id, "t102");
+        // Rewind the DAG while the renderer still has a manual card from the
+        // abandoned leaf on disk. Both cold and warm ranges must omit it.
+        let mut orphan = sample_turn(sid, "t102", 102, "/compact", "");
+        orphan["kind"] = json!("manual_compaction");
+        let orphan_file = files.join("turn-0102.json");
+        fs::write(&orphan_file, orphan.to_string()).unwrap();
+        tree.switch_branch(&leaf, None).unwrap();
+        for _ in 0..2 {
+            let restored = tail();
+            assert_eq!(restored.compaction_count, 2);
+            assert_eq!(restored.turns.last().unwrap().turn_id, "t101");
+        }
+        fs::remove_file(orphan_file).unwrap();
+        fs::remove_file(transcript).unwrap();
+        let no_kernel = tail();
+        assert_eq!(no_kernel.compaction_count, 0);
+        assert_eq!(no_kernel.catalog["totalTurnCount"], 100);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn indexed_tail_retries_optional_state_after_io_errors() {
+        use serde_json::json;
+        let root = fresh_temp_root("view-transient-io");
+        let sid = "transient";
+        let session = root.join(sid);
+        let kernel = root.join("kernel");
+        fs::create_dir_all(session.join("turns")).unwrap();
+        fs::create_dir_all(kernel.join(".state")).unwrap();
+        fs::write(
+            session.join("metadata.json"),
+            json!({"sessionId":sid}).to_string(),
+        )
+        .unwrap();
+        fs::write(
+            session.join("turns/turn-0000.json"),
+            sample_turn(sid, "t0", 0, "hello", "world").to_string(),
+        )
+        .unwrap();
+        let mut tree = flint_kernel::SessionTree::open_or_create(
+            kernel.join("session.jsonl"),
+            "/repo",
+            "standard",
+        )
+        .unwrap();
+        let leaf = tree
+            .append(
+                Some("t0".into()),
+                flint_kernel::SessionEntryKind::ModeSwitch {
+                    from_preset: "standard".into(),
+                    to_preset: "code".into(),
+                },
+            )
+            .unwrap();
+        let revert = json!({"phase":"staged","boundaryTurn":0});
+        let mut usage = json!(flint_kernel::SessionMeta::default());
+        usage["last_model_usage"] = json!({"leaf_id":leaf,"turn_id":"t0","input_tokens":7,
+            "output_tokens":2,"timestamp_ms":20,"context_window":100});
+
+        for (path, content, has_revert) in [
+            (session.join("session-revert.json"), revert, true),
+            (kernel.join(".state/meta.json"), usage, false),
+        ] {
+            let cache = StdMutex::new(ViewCache::new(2));
+            let load = || {
+                load_view_window(&cache, &root, sid, Some(&kernel), &ViewRange::Tail(1), None)
+                    .unwrap()
+                    .unwrap()
+            };
+            // The path exists but reading its bytes fails. Keep best-effort
+            // history available without retaining an incomplete projection.
+            #[cfg(windows)]
+            let held = {
+                use std::os::windows::fs::OpenOptionsExt;
+                fs::write(&path, content.to_string()).unwrap();
+                fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(0)
+                    .open(&path)
+                    .unwrap()
+            };
+            #[cfg(not(windows))]
+            fs::create_dir(&path).unwrap();
+            assert_eq!(load().turns[0].turn_id, "t0");
+            assert!(cache.lock().unwrap().is_empty());
+            #[cfg(windows)]
+            drop(held); // existing file now readable with identical mtime + len
+            #[cfg(not(windows))]
+            {
+                fs::remove_dir(&path).unwrap();
+                fs::write(&path, content.to_string()).unwrap();
+            }
+            let recovered = load();
+            if has_revert {
+                assert!(recovered.turns.is_empty());
+            } else {
+                assert_eq!(
+                    recovered.metadata.current_context_usage.unwrap()["inputTokens"],
+                    7
+                );
+            }
+            assert!(!cache.lock().unwrap().is_empty());
+            fs::remove_file(&path).unwrap();
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn bucket_snapshots_cannot_pin_evicted_metadata_and_cold_reads_are_lossless() {
         let root = fresh_temp_root("bucket-residency");
         let bucket = root.join("first");
@@ -5473,6 +6880,1029 @@ mod tests {
             },
             "status": "completed"
         })
+    }
+
+    #[tokio::test]
+    async fn cold_history_repair_persists_without_rewriting_legacy_content_or_a_live_owner() {
+        use openbitfun_core::service::session::SessionWriteLock;
+        use serde_json::json;
+        let root = fresh_temp_root("cold-orphan");
+        let sid = "cold-history";
+        let bucket = root.join("workspaces").join("default");
+        let dir = session_turns_dir(&bucket, sid);
+        fs::create_dir_all(&dir).unwrap();
+        // Legacy underscore filename, snake-case fields, structured user content
+        // and extension data must all survive an automatic maintenance write.
+        let path = dir.join("turn_0014.json");
+        let statuses = [
+            "running",
+            "pending",
+            "streaming",
+            "preparing",
+            "confirmed",
+            "analyzing",
+            "completed",
+            "error",
+        ];
+        let tools: Vec<_> = statuses.iter().map(|s| json!({
+            "tool_name":"ExecCommand", "status":s, "tool_result":
+                if *s == "completed" { json!({"success":true, "result":{"answer":42}}) } else {Value::Null}
+        })).collect();
+        let doc = json!({
+            "schema_version":1,"turn_index":14,"turn_id":"old","session_id":sid,"status":"in_progress",
+            "user_message":{"content":[{"type":"text","text":"keep me"}]},
+            "model_rounds":[{"status":"streaming","tool_items":tools, "text_items":[{"is_streaming":true}]}],
+            "extension":{"untouched":[1,2,3]}
+        });
+        fs::write(&path, doc.to_string()).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+            .unwrap();
+        fs::write(
+            session_metadata_path(&bucket, sid),
+            json!({
+                "sessionId":sid,"turnCount":1,"lastActiveAt":42,
+                "lastTurn":{"turnId":"old","turnIndex":14,"status":"inprogress", "extension":{"keep":true}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let store = SessionStore::new(root.clone());
+        let owner = SessionWriteLock::try_acquire(&bucket, sid).unwrap();
+        let load = || store.load_indexed_window(SessionScope::default(), sid, ViewRange::Tail(1));
+        assert_eq!(
+            load().await.unwrap().unwrap().turns[0].status,
+            TurnStatus::InProgress
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), doc.to_string());
+        drop(owner);
+
+        let view = load().await.unwrap().unwrap();
+        assert_eq!(view.turns[0].status, TurnStatus::Cancelled);
+        assert_eq!(
+            view.metadata.last_turn.unwrap().status,
+            TurnStatus::Cancelled
+        );
+        let bytes = fs::read(&path).unwrap();
+        let persisted: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(persisted["status"], "cancelled");
+        assert_eq!(persisted["user_message"], doc["user_message"]);
+        assert_eq!(persisted["extension"], doc["extension"]);
+        assert_eq!(persisted["schema_version"], 1);
+        assert!(!session_turn_path(&bucket, sid, 14).exists());
+        let round = &persisted["model_rounds"][0];
+        assert_eq!(round["status"], "cancelled");
+        assert_eq!(round["text_items"][0]["is_streaming"], false);
+        let items = round["tool_items"].as_array().unwrap();
+        let first_settled = statuses.iter().position(|s| *s == "completed").unwrap();
+        for item in &items[..first_settled] {
+            assert_eq!(item["status"], "cancelled");
+            assert_eq!(item["tool_result"], Value::Null);
+        }
+        assert_eq!(items[first_settled..], tools[first_settled..]);
+        let raw_meta: Value =
+            serde_json::from_slice(&fs::read(session_metadata_path(&bucket, sid)).unwrap())
+                .unwrap();
+        assert_eq!(raw_meta["lastTurn"]["extension"], json!({"keep":true}));
+        let meta = read_session_metadata(&bucket, sid).unwrap().unwrap();
+        assert_eq!(meta.last_active_at, 42);
+        assert_eq!(meta.last_turn.unwrap().status, TurnStatus::Cancelled);
+        assert_eq!(
+            read_index_sessions(&bucket)[0]
+                .last_turn
+                .as_ref()
+                .unwrap()
+                .status,
+            TurnStatus::Cancelled
+        );
+        // Simulate restart between the atomic turn rename and the separate
+        // catalog write. Even with an already settled turn, the head must retry.
+        let mut lagging = raw_meta.clone();
+        lagging["lastTurn"]["status"] = "inprogress".into();
+        fs::write(session_metadata_path(&bucket, sid), lagging.to_string()).unwrap();
+        let reopened = SessionStore::new(root.clone());
+        let restored = reopened
+            .restore_session_with_turns(SessionScope::default(), sid)
+            .await
+            .unwrap();
+        assert_eq!(restored.turns[0].status, TurnStatus::Cancelled);
+        assert_eq!(
+            read_session_metadata(&bucket, sid)
+                .unwrap()
+                .unwrap()
+                .last_turn
+                .unwrap()
+                .status,
+            TurnStatus::Cancelled
+        );
+        let stale: DialogTurnData = serde_json::from_value(doc).unwrap();
+        reopened
+            .save_session_turn(SessionScope::default(), stale, &DaemonEventBus::new(8))
+            .await
+            .unwrap();
+        assert!(!session_turn_path(&bucket, sid, 14).exists());
+        assert_eq!(fs::read(path).unwrap(), bytes);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn legacy_acp_pending_receipt_and_unindexed_head_remain_with_the_recovery_owner() {
+        let root = fresh_temp_root("acp-history-owner");
+        let sid = "legacy-acp-history";
+        let bucket = root.join("workspaces/default");
+        fs::create_dir_all(session_turns_dir(&bucket, sid)).unwrap();
+        let meta = serde_json::json!({"sessionId":sid,"customMetadata":{
+            "provider":"acp","acpPendingTurn":{"turnId":"pending"}
+        }});
+        fs::write(session_metadata_path(&bucket, sid), meta.to_string()).unwrap();
+        let mut paths = Vec::new();
+        for (index, tid) in ["orphan", "pending", "last"].iter().enumerate() {
+            let mut doc = sample_turn(sid, tid, index, "user", "");
+            doc["status"] = "inprogress".into();
+            doc.as_object_mut().unwrap().remove("agentType");
+            let path = session_turn_path(&bucket, sid, index);
+            let bytes = serde_json::to_vec(&doc).unwrap();
+            fs::write(&path, &bytes).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+                .unwrap();
+            paths.push((path, bytes));
+        }
+        let store = SessionStore::new(root.clone());
+        let turns = store
+            .load_session_turns(SessionScope::default(), sid, None)
+            .await
+            .unwrap();
+        assert_eq!(turns[0].status, TurnStatus::Cancelled);
+        for (i, (path, bytes)) in paths.iter().enumerate().skip(1) {
+            assert_eq!(turns[i].status, TurnStatus::InProgress);
+            assert_eq!(&fs::read(path).unwrap(), bytes);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn history_from_another_live_daemon_is_not_an_orphan_and_retries_after_exit() {
+        let root = fresh_temp_root("writer-lease");
+        let owner = SessionStore::new(root.clone());
+        let sid = "two-hosts";
+        let mut doc = sample_turn(sid, "busy", 0, "keep working", "");
+        doc["status"] = "inprogress".into();
+        let events = DaemonEventBus::new(16);
+        owner
+            .save_session_turn(
+                SessionScope::default(),
+                serde_json::from_value(doc.clone()).unwrap(),
+                &events,
+            )
+            .await
+            .unwrap();
+        let path = session_turn_path(&owner.bucket_dir("default"), sid, 0);
+        let original = fs::read(&path).unwrap();
+        let observer = SessionStore::new(root.clone());
+        let load = || observer.load_session_turns(SessionScope::default(), sid, Some(1));
+        assert_eq!(load().await.unwrap()[0].status, TurnStatus::InProgress);
+        assert_eq!(fs::read(&path).unwrap(), original);
+        drop(owner);
+        assert_eq!(load().await.unwrap()[0].status, TurnStatus::Cancelled);
+        let repaired = fs::read(&path).unwrap();
+        observer
+            .save_session_turn(
+                SessionScope::default(),
+                serde_json::from_value(doc).unwrap(),
+                &events,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            repaired,
+            "no resurrection by a delayed head save"
+        );
+        drop(observer);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn persisted_tool_results_bound_entire_envelope_and_aggregate_without_touching_small_results(
+    ) {
+        use serde_json::json;
+        let root = fresh_temp_root("tool-receipt-budget");
+        let store = SessionStore::new(root.clone());
+        let events = DaemonEventBus::new(16);
+        let sid = "result-budget";
+        let big = format!("HEAD{}TAIL", "中🦀\"\n".repeat(140_000));
+        let normal =
+            json!({"success":true,"result":{"output":"normal"},"durationMs":7,"extension":[1,2]});
+        let large = json!({"success":false,"result":{"output":big}, "resultForAssistant":big,
+            "durationMs":11,"error":"diagnostic"});
+        let structural = json!({"success":true,"result":(0..90_000).collect::<Vec<_>>(),
+            "unexpected":big, "resultForAssistant":big});
+        let mut receipts = vec![normal.clone(), large.clone(), structural.clone()];
+        // Individually ordinary receipts, enough to exceed 10 MiB in aggregate.
+        receipts.extend(
+            (0..100).map(
+                |_| json!({"success":true, "result":format!("HEAD{}TAIL","x".repeat(110_000))}),
+            ),
+        );
+        let tools: Vec<_> = receipts
+            .iter()
+            .map(|r| json!({"toolName":"ExecCommand","toolResult":r}))
+            .collect();
+        let mut turn = sample_turn(sid, "t", 0, "user", "reply");
+        turn["modelRounds"][0]["toolItems"] = json!(tools);
+        store
+            .save_session_turn(
+                SessionScope::default(),
+                serde_json::from_value(turn).unwrap(),
+                &events,
+            )
+            .await
+            .unwrap();
+        let path = session_turn_path(&store.bucket_dir("default"), sid, 0);
+        let bytes = fs::read(&path).unwrap();
+        assert!(
+            bytes.len() < 2 * 1024 * 1024 + 64 * 1024,
+            "turn is {} bytes",
+            bytes.len()
+        );
+        let disk: Value = serde_json::from_slice(&bytes).unwrap();
+        let tools = disk["modelRounds"][0]["toolItems"].as_array().unwrap();
+        assert_eq!(tools[0]["toolResult"], normal);
+        for (t, original) in tools[1..].iter().zip(&receipts[1..]) {
+            let r = &t["toolResult"];
+            assert_eq!(r["persistedTruncated"], true);
+            assert_eq!(
+                r["originalBytes"],
+                serde_json::to_vec(original).unwrap().len()
+            );
+            assert!(serde_json::to_vec(r).unwrap().len() <= 128 * 1024);
+        }
+        let output = tools[1]["toolResult"]["result"]["output"].as_str().unwrap();
+        assert!(output.starts_with("HEAD") && output.ends_with("TAIL"));
+        assert_eq!(tools[1]["toolResult"]["success"], false);
+        assert_eq!(tools[1]["toolResult"]["error"], "diagnostic");
+        let fallback = tools[2]["toolResult"]["result"].as_str().unwrap();
+        assert!(fallback.starts_with("[0,1,2") && fallback.ends_with("89999]"));
+        let reread = store
+            .load_session_turns(SessionScope::default(), sid, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            reread[0].model_rounds[0].tool_items[1]
+                .tool_result
+                .as_ref()
+                .unwrap()
+                .result["output"],
+            output
+        );
+        eprintln!(
+            "oversized receipt: {} bytes; persisted turn ({} receipts): {} bytes",
+            serde_json::to_vec(&large).unwrap().len(),
+            tools.len(),
+            bytes.len()
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn persisted_budget_preserves_normal_receipts_after_actual_oversize_previews_fit() {
+        let normal = serde_json::json!({"success":true,"result":"n".repeat(100 * 1024)});
+        let huge = serde_json::json!({"success":true,"result":"ok",
+            "extension":format!("HEAD{}TAIL", "x".repeat(192 * 1024))});
+        let mut items = vec![serde_json::json!({"toolResult":huge}); 24];
+        items.push(serde_json::json!({"toolResult":normal}));
+        let mut turn = sample_turn("s", "t", 0, "", "");
+        turn["modelRounds"][0]["toolItems"] = items.into();
+        let mut turn: DialogTurnData = serde_json::from_value(turn).unwrap();
+        tool_results::bound_persisted_results(&mut turn);
+        let rows = &turn.model_rounds[0].tool_items;
+        assert_eq!(serde_json::to_value(&rows[24].tool_result).unwrap(), normal);
+        for row in &rows[..24] {
+            let receipt = row.tool_result.as_ref().unwrap();
+            assert_eq!(receipt.result, "ok");
+            assert_eq!(
+                receipt.extra["originalBytes"],
+                serde_json::to_vec(&huge).unwrap().len()
+            );
+            let preview = receipt.extra["extension"].as_str().unwrap();
+            assert!(preview.starts_with("HEAD") && preview.ends_with("TAIL"));
+        }
+    }
+
+    #[test]
+    fn catalog_titles_use_readable_user_blocks_and_require_image_evidence() {
+        let title = |content: Value, metadata: Value| {
+            let mut raw = sample_turn("sid", "t", 0, "", "Assistant text isn't the title");
+            raw["userMessage"]["content"] = content.clone();
+            raw["userMessage"]["metadata"] = metadata;
+            let turn: DialogTurnData = serde_json::from_value(raw).unwrap();
+            if !content.is_string() && !content.is_null() {
+                assert_eq!(turn.user_message.extra["contentBlocks"], content);
+            }
+            let loaded: DialogTurnData =
+                serde_json::from_value(serde_json::to_value(turn).unwrap()).unwrap();
+            derive_title_from_turn(&loaded)
+        };
+        let image =
+            serde_json::json!({"type":"input_image","image_url":"data:image/png;base64,AA=="});
+        for text in [
+            serde_json::json!("Check scrolling\nPlease keep the existing tests"),
+            serde_json::json!([image.clone(), {"type":"text", "text":"Check scrolling"}]),
+            serde_json::json!({"role":"user", "content":[{"type":"input_text","text":"Check scrolling"}]}),
+        ] {
+            assert_eq!(title(text, Value::Null), "Check scrolling");
+        }
+        assert_eq!(
+            title(
+                serde_json::json!([image, {"type":"text","text":" "}]),
+                Value::Null
+            ),
+            "[Image]"
+        );
+        assert_eq!(title(Value::Null, Value::Null), "New Session");
+        assert_eq!(
+            title(
+                serde_json::json!(""),
+                serde_json::json!({"original_text":"Describe this", "images":[{"image_path":"/capture.png"}]})
+            ),
+            "Describe this"
+        );
+        assert_eq!(
+            title(
+                serde_json::json!(""),
+                serde_json::json!({"images":[{"image_path":"/capture.png"}]})
+            ),
+            "[Image]"
+        );
+        assert_eq!(
+            title(
+                serde_json::json!([{"type":"tool_result", "content":"private output"}]),
+                serde_json::json!({"images":[{"image_path":"/capture.png"}]})
+            ),
+            "New Session"
+        );
+        assert_eq!(
+            title(serde_json::json!([{"type":"image"}]), Value::Null),
+            "New Session"
+        );
+        assert_eq!(
+            title(serde_json::json!(" "), serde_json::json!({"images":[{}]})),
+            "New Session"
+        );
+    }
+
+    #[tokio::test]
+    async fn upgrade_recovers_proven_automatic_image_titles_without_rewriting_history() {
+        let root = fresh_temp_root("legacy-generated-titles");
+        let store = SessionStore::new(root.clone());
+        let scope = SessionScope {
+            workspace_id: Some("assistant".into()),
+            ..Default::default()
+        };
+        let bucket = store
+            .resolve_sessions_dir_async(&scope, true)
+            .await
+            .unwrap()
+            .dir;
+        let automatic = serde_json::json!({"titleSource":"generated"});
+        let text = serde_json::json!([{"type":"input_text","text":"Inspect scrolling"}]);
+        let image =
+            serde_json::json!([{"type":"input_image","image_url":"data:image/png;base64,AA=="}]);
+        let mut rows = Vec::new();
+        for (id, provenance, opening) in [
+            ("auto", automatic.clone(), text.clone()),
+            (
+                "edited",
+                serde_json::json!({"titleSource":"generated","titleUserEdited":true}),
+                text.clone(),
+            ),
+            ("unknown", Value::Null, text.clone()),
+            ("image", automatic, image),
+        ] {
+            let meta = serde_json::json!({
+                "sessionId":id, "sessionName":"[Image]", "turnCount":1, "customMetadata":provenance,
+            });
+            let mut turn = sample_turn(id, "first", 0, "", "Assistant reply");
+            turn["userMessage"]["content"] = opening;
+            atomic_write_json(&session_metadata_path(&bucket, id), &meta).unwrap();
+            let path = session_turn_path(&bucket, id, 0);
+            let path = if id == "auto" {
+                path.with_file_name("turn_0.json")
+            } else {
+                path
+            };
+            atomic_write_json(&path, &turn).unwrap();
+            rows.push(meta);
+        }
+        atomic_write_json(
+            &session_turn_path(&bucket, "image", 1),
+            &sample_turn("image", "followup", 1, "Thanks", "OK"),
+        )
+        .unwrap();
+        // The cold list may use an old fresh index without deserializing the metadata files.
+        atomic_write_json(
+            &bucket.join("index.json"),
+            &serde_json::json!({"sessions":rows}),
+        )
+        .unwrap();
+        let disk_path = session_metadata_path(&bucket, "auto");
+        let original = fs::read(&disk_path).unwrap();
+        let page = store
+            .list_persisted_sessions_page(
+                scope.clone(),
+                PageOptions {
+                    session_ids: None,
+                    cursor: None,
+                    limit: 10,
+                    query: None,
+                    refresh_external_discovery: false,
+                },
+                |_| None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(page.total_top_level_count, 4);
+        for (id, expected) in [
+            ("auto", "Inspect scrolling"),
+            ("edited", "[Image]"),
+            ("unknown", "[Image]"),
+            ("image", "[Image]"),
+        ] {
+            assert_eq!(
+                page.sessions
+                    .iter()
+                    .find(|s| s.session_id == id)
+                    .unwrap()
+                    .session_name,
+                expected
+            );
+            assert_eq!(
+                store
+                    .load_session_metadata(scope.clone(), id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .session_name,
+                expected
+            );
+        }
+        let hits = store
+            .search_referenceable_sessions(Some("Inspect scrolling".into()), 10)
+            .await
+            .unwrap();
+        assert_eq!(
+            hits.iter()
+                .map(|hit| hit.session_id.as_str())
+                .collect::<Vec<_>>(),
+            ["auto"]
+        );
+        // A read does not write a new historical title, nor pin a rolled-back prompt in a row cache.
+        atomic_write_json(
+            &bucket.join("auto/session-revert.json"),
+            &serde_json::json!({"phase":"staged","boundaryTurn":0}),
+        )
+        .unwrap();
+        assert_eq!(
+            store
+                .load_session_metadata(scope, "auto")
+                .await
+                .unwrap()
+                .unwrap()
+                .session_name,
+            "[Image]"
+        );
+        assert_eq!(
+            read_session_metadata(&bucket, "auto")
+                .unwrap()
+                .unwrap()
+                .session_name,
+            "[Image]"
+        );
+        assert_eq!(fs::read(disk_path).unwrap(), original);
+        assert!(read_index_sessions(&bucket)
+            .iter()
+            .all(|row| row.session_name == "[Image]"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn bulk_archive_only_includes_published_zero_turn_sessions() {
+        let root = fresh_temp_root("catalog-archive-edited");
+        let store = SessionStore::new(root.clone());
+        let scope = SessionScope {
+            workspace_id: Some("assistant".into()),
+            ..Default::default()
+        };
+        let bucket = store
+            .resolve_sessions_dir_async(&scope, true)
+            .await
+            .unwrap()
+            .dir;
+        for (id, edits) in [
+            (
+                "untouched",
+                serde_json::json!({"todos": [], "tags": [], "executionTarget": {"kind": "local"}}),
+            ),
+            (
+                "worktree",
+                serde_json::json!({"executionTarget": {"kind":"managedWorktree", "worktreeId":"wt"}}),
+            ),
+            ("tagged", serde_json::json!({"tags": ["bookmark"]})),
+            (
+                "checklist",
+                serde_json::json!({"todos": [{"title": "Follow up"}]}),
+            ),
+            (
+                "renamed",
+                serde_json::json!({"customMetadata": {"titleUserEdited": true}}),
+            ),
+        ] {
+            let mut meta =
+                serde_json::json!({"sessionId":id, "sessionName":"New Session", "turnCount":0});
+            meta.as_object_mut()
+                .unwrap()
+                .extend(edits.as_object().unwrap().clone());
+            atomic_write_json(&session_metadata_path(&bucket, id), &meta).unwrap();
+        }
+        let listed = store.list_persisted_sessions(scope.clone()).await.unwrap();
+        assert_eq!(listed.len(), 4);
+        assert!(listed.iter().any(|m| m.session_id == "worktree"));
+        assert_eq!(store.archive_all_sessions(scope.clone()).await.unwrap(), 4);
+        let archived = store.list_archived_sessions(scope.clone()).await.unwrap();
+        assert_eq!(archived.len(), 4);
+        assert!(archived.iter().all(|m| m.session_id != "untouched"));
+        assert_eq!(
+            store
+                .load_session_metadata(scope, "untouched")
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            SessionStatus::Active
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn catalog_keeps_history_when_an_old_zero_counter_disagrees_with_stored_turns() {
+        let bucket = fresh_temp_root("catalog-old-counter");
+        let id = "stored-history";
+        let meta = serde_json::json!({"sessionId":id, "sessionName":"New Session", "turnCount":0});
+        atomic_write_json(&session_metadata_path(&bucket, id), &meta).unwrap();
+        atomic_write_json(
+            &session_turn_path(&bucket, id, 0),
+            &sample_turn(id, "first", 0, "Real prompt", "OK"),
+        )
+        .unwrap();
+        // Even a fresh index with stale counters must not hide the conversation.
+        atomic_write_json(
+            &bucket.join("index.json"),
+            &serde_json::json!({"sessions":[meta]}),
+        )
+        .unwrap();
+        let rows = read_all_session_metadata(&bucket).unwrap();
+        assert_eq!(navigation_top_level_count(&rows), 1);
+        assert_eq!(rows[0].turn_count, 1);
+        fs::remove_dir_all(bucket).unwrap();
+    }
+
+    #[tokio::test]
+    async fn catalog_isolates_legacy_children_drafts_indexes_and_first_publication() {
+        let root = fresh_temp_root("catalog-visibility");
+        let store = SessionStore::new(root.clone());
+        let scope = SessionScope {
+            workspace_id: Some("assistant".into()),
+            ..Default::default()
+        };
+        let events = DaemonEventBus::new(32);
+        let mut rx = events.subscribe();
+        let bucket = store
+            .resolve_sessions_dir_async(&scope, true)
+            .await
+            .unwrap()
+            .dir;
+        let legacy_id = "sub_custom_reviewer_a1b2c3d4";
+        let mut old_rows = Vec::new();
+        for (id, name, turns) in [
+            (legacy_id, "[Image]", 1),
+            ("real-image", "[Image]", 1),
+            ("sub_notes_not_a_nonce", "User notes", 0),
+            ("flint-delegation-existing", "Task", 0),
+            ("empty-0", "New Session", 0),
+            ("empty-1", "新会话", 0),
+            ("empty-2", "New Session", 0),
+            ("empty-3", "New Session", 0),
+        ] {
+            let raw = serde_json::json!({
+                "sessionId":id, "sessionName":name, "sessionKind":"standard",
+                "turnCount":turns, "lastActiveAt":100 + old_rows.len(),
+            });
+            fs::create_dir_all(bucket.join(id)).unwrap();
+            atomic_write_json(&session_metadata_path(&bucket, id), &raw).unwrap();
+            old_rows.push(raw);
+        }
+        // A fresh index and scalar from the previous executable must not
+        // resurrect old rows, even if the *first* request is a compact read.
+        atomic_write_json(
+            &bucket.join("index.json"),
+            &serde_json::json!({"sessions":old_rows}),
+        )
+        .unwrap();
+        let old_path = root
+            .join("navigation-counts")
+            .join(format!("{}.json", fnv1a_64_hex(&bucket.to_string_lossy())));
+        atomic_write_json(
+            &old_path,
+            &serde_json::json!({"bucket":bucket,
+            "revision": NavigationRevision::read(&bucket).unwrap(), "top_level":8}),
+        )
+        .unwrap();
+        let page = |ids, cursor| {
+            store.list_persisted_sessions_page(
+                scope.clone(),
+                PageOptions {
+                    session_ids: ids,
+                    cursor,
+                    limit: 1,
+                    query: None,
+                    refresh_external_discovery: false,
+                },
+                |_| None,
+            )
+        };
+        assert_eq!(
+            page(Some(vec![]), None)
+                .await
+                .unwrap()
+                .total_top_level_count,
+            3
+        );
+        let mut seen = Vec::new();
+        let mut cursor = None;
+        loop {
+            let result = page(None, cursor).await.unwrap();
+            assert_eq!(result.total_top_level_count, 3);
+            seen.extend(result.sessions.into_iter().map(|m| m.session_id));
+            if !result.has_more {
+                break;
+            }
+            cursor = result.next_cursor;
+        }
+        assert_eq!(
+            seen,
+            [
+                "flint-delegation-existing",
+                "sub_notes_not_a_nonce",
+                "real-image"
+            ]
+        );
+        assert_eq!(
+            store
+                .list_persisted_sessions(scope.clone())
+                .await
+                .unwrap()
+                .len(),
+            3
+        );
+        assert_eq!(
+            store
+                .load_session_metadata(scope.clone(), legacy_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .session_kind,
+            SessionKind::Subagent
+        );
+
+        let create = |id: &str| {
+            let (_, input) =
+                parse_create_session_input(&serde_json::json!({"sessionId": id})).unwrap();
+            store.create_session(scope.clone(), input, &events)
+        };
+        for id in ["new-0", "new-1", "new-2", "new-3", "new-3"] {
+            create(id).await.unwrap();
+        }
+        assert!(
+            rx.try_recv().is_err(),
+            "no top-level creation event before publication"
+        );
+        assert_eq!(read_index_sessions(&bucket).len(), 3);
+        let sid = "flint-subagent-cafebabecafebabecafebabecafebabe";
+        let mut child = sample_turn(sid, "child-turn", 0, "Review the tests", "Done");
+        child["userMessage"]["metadata"] = serde_json::json!({
+            "sessionRelationship": { "kind":"subagent", "parentSessionId":"real-image", "parentToolCallId":"call-1" }
+        });
+        store
+            .save_session_turn(
+                scope.clone(),
+                serde_json::from_value(child).unwrap(),
+                &events,
+            )
+            .await
+            .unwrap();
+        assert!(rx.try_recv().is_err());
+        let disk: Value =
+            serde_json::from_slice(&fs::read(session_metadata_path(&bucket, sid)).unwrap())
+                .unwrap();
+        assert_eq!(disk["sessionKind"], "subagent");
+        assert_eq!(disk["relationship"]["parentSessionId"], "real-image");
+        let stale_ui =
+            serde_json::from_value(serde_json::json!({"sessionId":sid, "sessionKind":"standard"}))
+                .unwrap();
+        store
+            .save_session_metadata(scope.clone(), stale_ui, None, &events)
+            .await
+            .unwrap();
+        let child = store
+            .load_session_metadata(scope.clone(), sid)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(child.session_kind, SessionKind::Subagent);
+        assert_eq!(child.parent_session_id().as_deref(), Some("real-image"));
+        assert_eq!(page(None, None).await.unwrap().total_top_level_count, 3);
+        // Old contextual-title clients can also race the initial create/save.
+        assert_eq!(
+            store
+                .update_session_title_with_source(scope.clone(), "not-created", "[Image]", false)
+                .await
+                .unwrap(),
+            "New Session"
+        );
+        assert_eq!(
+            store
+                .update_session_title_with_source(scope.clone(), "new-3", "[Image]", false)
+                .await
+                .unwrap(),
+            "New Session"
+        );
+        let mut turn = sample_turn("new-2", "first", 0, "", "OK");
+        turn["userMessage"]["content"] =
+            serde_json::json!([{"type":"input_text","text":"A real message"}]);
+        for _ in 0..2 {
+            store
+                .save_session_turn(
+                    scope.clone(),
+                    serde_json::from_value(turn.clone()).unwrap(),
+                    &events,
+                )
+                .await
+                .unwrap();
+        }
+        assert_eq!(rx.try_recv().unwrap().payload["sessionId"], "new-2");
+        assert!(rx.try_recv().is_err());
+        assert_eq!(read_index_sessions(&bucket).len(), 4);
+        assert_eq!(
+            page(Some(vec![]), None)
+                .await
+                .unwrap()
+                .total_top_level_count,
+            4
+        );
+        assert_eq!(
+            store
+                .update_session_title_with_source(scope.clone(), "new-2", "[Image]", false)
+                .await
+                .unwrap(),
+            "A real message"
+        );
+        assert_eq!(
+            store
+                .update_session_title_with_source(scope.clone(), "new-2", "[Image]", true)
+                .await
+                .unwrap(),
+            "[Image]"
+        );
+        assert_eq!(
+            store
+                .update_session_title_with_source(scope, "new-2", "auto", false)
+                .await
+                .unwrap(),
+            "[Image]"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn catalog_and_activity_batch_sample_the_live_turn_not_the_persisted_status() {
+        let root = fresh_temp_root("catalog-live-turn");
+        let store = SessionStore::new(root.clone());
+        let scope = SessionScope {
+            workspace_id: Some("assistant".into()),
+            ..Default::default()
+        };
+        let bucket = store
+            .resolve_sessions_dir_async(&scope, true)
+            .await
+            .unwrap()
+            .dir;
+        let sid = "flint-delegation-example";
+        fs::create_dir_all(bucket.join(sid)).unwrap();
+        fs::write(
+            bucket.join(sid).join("metadata.json"),
+            serde_json::json!({
+                "sessionId": sid, "workspaceId": "assistant", "unreadCompletion": "completed",
+                "lastTurn": { "turnId": "previous", "status": "completed" }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        for ids in [None, Some(vec![sid.to_string()])] {
+            for (is_live, turn_id) in [(true, None), (true, Some("current")), (false, None)] {
+                let page = store
+                    .list_persisted_sessions_page(
+                        scope.clone(),
+                        PageOptions {
+                            limit: 5,
+                            cursor: None,
+                            session_ids: ids.clone(),
+                            query: None,
+                            refresh_external_discovery: false,
+                        },
+                        |id| {
+                            assert_eq!(id, sid);
+                            is_live.then(|| RunningSessionTurn {
+                                turn_id: turn_id.map(str::to_owned),
+                            })
+                        },
+                    )
+                    .await
+                    .unwrap();
+                let activities = page.activities.unwrap();
+                assert_eq!(activities.len(), 1);
+                let row = &activities[0];
+                assert_eq!(row.execution, if is_live { "running" } else { "idle" });
+                assert_eq!(row.active_turn_id.as_deref(), turn_id);
+                // A prior unread result isn't a liveness signal.
+                assert_eq!(row.unread_completion.as_deref(), Some("completed"));
+                assert_eq!(row.unread_turn.as_ref().unwrap().turn_id, "previous");
+            }
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn compact_ids_only_read_requested_metadata_and_keep_an_independent_total() {
+        let root = fresh_temp_root("compact-ids");
+        let store = SessionStore::new(root.clone());
+        let scope = SessionScope {
+            workspace_id: Some("primary".into()),
+            ..Default::default()
+        };
+        let other = SessionScope {
+            workspace_id: Some("other".into()),
+            ..Default::default()
+        };
+        let bucket = store
+            .resolve_sessions_dir_async(&scope, true)
+            .await
+            .unwrap()
+            .dir;
+        let events = DaemonEventBus::new(16);
+        let metadata =
+            |id: &str| serde_json::json!({"sessionId": id, "unreadCompletion": "completed"});
+        let save = |id: &str, scope| {
+            store.save_session_metadata(
+                scope,
+                serde_json::from_value(metadata(id)).unwrap(),
+                None,
+                &events,
+            )
+        };
+        save("foreign", other).await.unwrap();
+        // Create a pre-counter bucket; one bootstrap may scan it.
+        for i in 0..256 {
+            let id = format!("s{i}");
+            let dir = bucket.join(&id);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("metadata.json"), metadata(&id).to_string()).unwrap();
+        }
+        let options = |ids| PageOptions {
+            limit: 512,
+            cursor: None,
+            session_ids: ids,
+            query: None,
+            refresh_external_discovery: false,
+        };
+        let page = |ids| store.list_persisted_sessions_page(scope.clone(), options(ids), |_| None);
+        let all = page(None).await.unwrap();
+        let expected = all
+            .activities
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|a| a.session_id == "s80")
+            .unwrap();
+        invalidate_bucket_cache(&bucket);
+        SESSION_METADATA_CACHE
+            .lock()
+            .unwrap()
+            .retain(|path, _| !path.starts_with(&bucket));
+        let selected = page(Some(vec!["s80".into()])).await.unwrap();
+        assert!(!SESSION_METADATA_CACHE
+            .lock()
+            .unwrap()
+            .contains_key(&session_metadata_path(&bucket, "s79")));
+        assert_eq!(selected.total_top_level_count, all.total_top_level_count);
+        assert_eq!(
+            serde_json::json!(selected.activities.unwrap()),
+            serde_json::json!([expected])
+        );
+
+        let count = || page(Some(Vec::new()));
+        save("added", scope.clone()).await.unwrap();
+        assert_eq!(count().await.unwrap().total_top_level_count, 257);
+        store
+            .set_session_archived(scope.clone(), "s1", true)
+            .await
+            .unwrap();
+        assert_eq!(count().await.unwrap().total_top_level_count, 256);
+        let mut hidden = read_session_metadata(&bucket, "s2").unwrap().unwrap();
+        hidden.session_kind = SessionKind::Subagent;
+        store
+            .save_session_metadata(scope.clone(), hidden, None, &events)
+            .await
+            .unwrap();
+        assert_eq!(count().await.unwrap().total_top_level_count, 255);
+        store
+            .delete_session(scope.clone(), "added", &events)
+            .await
+            .unwrap();
+        assert_eq!(count().await.unwrap().total_top_level_count, 254);
+        store
+            .set_session_archived(scope.clone(), "s1", false)
+            .await
+            .unwrap();
+        assert_eq!(count().await.unwrap().total_top_level_count, 255);
+
+        let mut child = read_session_metadata(&bucket, "s77").unwrap().unwrap();
+        child.custom_metadata = Some(serde_json::json!({"parentSessionId":"s1"}));
+        store
+            .save_session_metadata(scope.clone(), child, None, &events)
+            .await
+            .unwrap();
+        assert_eq!(count().await.unwrap().total_top_level_count, 254);
+        assert_eq!(page(None).await.unwrap().total_top_level_count, 254);
+        // Archiving a visible parent promotes its child; the root total stays the same.
+        store
+            .set_session_archived(scope.clone(), "s1", true)
+            .await
+            .unwrap();
+        assert_eq!(count().await.unwrap().total_top_level_count, 254);
+        assert_eq!(page(None).await.unwrap().total_top_level_count, 254);
+
+        // Drop *all* row caches. Even a process-cold compact lookup for this
+        // index generation must not load an unrequested row or sample its runtime.
+        invalidate_bucket_cache(&bucket);
+        SESSION_METADATA_CACHE
+            .lock()
+            .unwrap()
+            .retain(|path, _| !path.starts_with(&bucket));
+        let reopened = SessionStore::new(root.clone());
+        let page = reopened
+            .list_persisted_sessions_page(
+                scope,
+                options(Some(
+                    ["s80", "foreign", "../other/foreign", "s2", "s80"]
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect(),
+                )),
+                |id| {
+                    assert!(matches!(id, "s80" | "s2"));
+                    None
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(page.total_top_level_count, 254);
+        assert!(page.sessions.is_empty());
+        let ids: Vec<_> = page
+            .activities
+            .unwrap()
+            .into_iter()
+            .map(|a| a.session_id)
+            .collect();
+        assert_eq!(ids, ["s80", "s2", "s80"]);
+        assert!(!SESSION_METADATA_CACHE
+            .lock()
+            .unwrap()
+            .contains_key(&session_metadata_path(&bucket, "s79")));
+
+        // A different writer/legacy host can add or delete directories without
+        // using this daemon's store. A stale scalar must not mask that generation.
+        fs::remove_dir_all(bucket.join("s80")).unwrap();
+        let count_path = reopened.navigation_count_path(&bucket);
+        assert_eq!(read_navigation_count(&bucket, &count_path).unwrap(), 253);
+        let _ = fs::remove_dir_all(root);
     }
 
     #[tokio::test]

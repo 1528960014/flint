@@ -2,25 +2,27 @@
 //!
 //! Matches the exact command names, parameter envelopes, and return JSON
 //! contracts of `src/web-ui/src/infrastructure/api/service-api/GitAPI.ts` and
-//! `src/apps/desktop/src/api/git_api.rs`, backed solely by `std::process::Command`
-//! invoked inside `tokio::task::spawn_blocking`.
+//! `src/apps/desktop/src/api/git_api.rs`, backed by the local Git executable.
 
 use crate::config::unwrap_request;
 use crate::workspace::WorkspaceStore;
 use crate::DaemonRouter;
+use openbitfun_core::util::process_manager;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::time::timeout;
 
-const NETWORK_GIT_TIMEOUT: Duration = Duration::from_secs(30);
+// Leave time to stop the tree and deliver the outcome before the Web UI's 30s RPC deadline.
+const NETWORK_GIT_TIMEOUT: Duration = Duration::from_secs(25);
+const LOCAL_GIT_TIMEOUT: Duration = Duration::from_secs(25);
 const STATUS_GIT_TIMEOUT: Duration = Duration::from_secs(10);
+const PUSH_TIMEOUT_MESSAGE: &str = "Push operation timed out and was terminated; remote state is unknown. Check the remote branch; do not retry automatically.";
+const PULL_TIMEOUT_MESSAGE: &str = "Pull operation timed out and was terminated; remote state is unknown. Check the local branch and worktree; do not retry automatically.";
 const REPOSITORY_UNTRUSTED_ERROR_PREFIX: &str = "git_repository_untrusted:";
 
 const OWNERSHIP_REJECTION_MARKERS: [&str; 5] = [
@@ -237,7 +239,7 @@ pub struct GitGraph {
 }
 
 // ---------------------------------------------------------------------------
-// Subprocess execution (std::process::Command + tokio::task::spawn_blocking)
+// Subprocess execution
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
@@ -247,15 +249,12 @@ struct GitCommandOutput {
     exit_code: i32,
 }
 
-fn spawn_git_sync(working_dir: &Path, args: &[String]) -> Result<GitCommandOutput, String> {
-    let mut cmd = Command::new("git");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-
+async fn git_output(
+    working_dir: &Path,
+    args: Vec<String>,
+    deadline: Option<(Duration, &str)>,
+) -> Result<GitCommandOutput, String> {
+    let mut cmd = process_manager::create_tokio_command("git");
     cmd.current_dir(working_dir)
         .arg("-c")
         .arg("core.quotepath=false")
@@ -264,9 +263,19 @@ fn spawn_git_sync(working_dir: &Path, args: &[String]) -> Result<GitCommandOutpu
         .env("GCM_INTERACTIVE", "never")
         .env("LC_MESSAGES", "C");
 
-    let output = cmd
-        .output()
-        .map_err(|err| format!("Failed to execute git command: {err}"))?;
+    let (limit, timeout_message) = deadline.unwrap_or((
+        LOCAL_GIT_TIMEOUT,
+        "Git operation timed out and was terminated. Check the repository state.",
+    ));
+    let output = process_manager::managed_command_output(&mut cmd, limit)
+        .await
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::TimedOut {
+                timeout_message.to_owned()
+            } else {
+                format!("Failed to execute git command: {err}")
+            }
+        })?;
 
     Ok(GitCommandOutput {
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -276,17 +285,11 @@ fn spawn_git_sync(working_dir: &Path, args: &[String]) -> Result<GitCommandOutpu
 }
 
 async fn run_git_raw(working_dir: &str, args: Vec<String>) -> Result<GitCommandOutput, String> {
-    let dir = PathBuf::from(working_dir);
-    tokio::task::spawn_blocking(move || spawn_git_sync(&dir, &args))
-        .await
-        .map_err(|err| format!("Git worker task failed: {err}"))?
+    git_output(Path::new(working_dir), args, None).await
 }
 
 async fn run_git_global(args: Vec<String>) -> Result<GitCommandOutput, String> {
-    let dir = std::env::temp_dir();
-    tokio::task::spawn_blocking(move || spawn_git_sync(&dir, &args))
-        .await
-        .map_err(|err| format!("Git worker task failed: {err}"))?
+    git_output(&std::env::temp_dir(), args, None).await
 }
 
 fn git_diagnostic(output: &GitCommandOutput) -> String {
@@ -316,7 +319,16 @@ async fn run_git_checked(
     args: Vec<String>,
     context: &str,
 ) -> Result<String, String> {
-    let output = run_git_raw(repo_path, args).await?;
+    run_git_checked_with_deadline(repo_path, args, context, None).await
+}
+
+async fn run_git_checked_with_deadline(
+    repo_path: &str,
+    args: Vec<String>,
+    context: &str,
+    deadline: Option<(Duration, &str)>,
+) -> Result<String, String> {
+    let output = git_output(Path::new(repo_path), args, deadline).await?;
     if output.exit_code == 0 {
         Ok(output.stdout)
     } else {
@@ -1557,22 +1569,19 @@ async fn handle_get_tracked_change_count(repo_path: &str) -> Result<Option<usize
 }
 
 async fn handle_get_status(repo_path: &str) -> Result<GitStatus, String> {
-    let stdout = timeout(
-        STATUS_GIT_TIMEOUT,
-        run_git_checked(
-            repo_path,
-            vec![
-                "status".to_string(),
-                "--porcelain=v1".to_string(),
-                "--branch".to_string(),
-                "-z".to_string(),
-                "--untracked-files=all".to_string(),
-            ],
-            "Failed to get Git status",
-        ),
+    let stdout = run_git_checked_with_deadline(
+        repo_path,
+        vec![
+            "status".to_string(),
+            "--porcelain=v1".to_string(),
+            "--branch".to_string(),
+            "-z".to_string(),
+            "--untracked-files=all".to_string(),
+        ],
+        "Failed to get Git status",
+        Some((STATUS_GIT_TIMEOUT, "Git status timed out after 10s")),
     )
-    .await
-    .map_err(|_| "Git status timed out after 10s".to_string())??;
+    .await?;
 
     Ok(parse_git_status_porcelain(&stdout))
 }
@@ -1584,7 +1593,7 @@ async fn handle_get_branches(
 ) -> Result<Vec<GitBranch>, String> {
     let mut args = vec![
         "for-each-ref".to_string(),
-        "--format=%(if)%(HEAD)%(then)*%(else) %(end)%09%(refname)%09%(refname:short)%09%(upstream:short)%09%(upstream:track,nobracket)%09%(objectname)%09%(committerdate:iso-strict)".to_string(),
+        "--format=%(if)%(HEAD)%(then)*%(else) %(end)%09%(refname)%09%(refname:lstrip=2)%09%(upstream:short)%09%(upstream:track,nobracket)%09%(objectname)%09%(committerdate:iso-strict)".to_string(),
         "refs/heads".to_string(),
     ];
     if include_remote {
@@ -1597,6 +1606,72 @@ async fn handle_get_branches(
         analyze_branch_relations(&mut branches);
     }
     Ok(branches)
+}
+
+fn non_option(value: &str) -> Result<(), String> {
+    if value.is_empty() || value.trim() != value || value.starts_with('-') || value.chars().any(char::is_control) {
+        return Err("Invalid Git operand (options are not accepted)".into());
+    }
+    Ok(())
+}
+
+async fn validate_branch(repo: &str, branch: &str) -> Result<(), String> {
+    non_option(branch)?;
+    if branch == "@" { return Err("Invalid Git branch name".into()); }
+    run_git_checked(repo, vec!["check-ref-format".into(), format!("refs/heads/{branch}")],
+        "Invalid Git branch name").await?;
+    Ok(())
+}
+
+// These RPCs accept a configured remote name, not a URL, helper or path.
+// A branch without a remote must not slide into Git's repository argument.
+async fn network_operands(repo: &str, remote: Option<&str>, branch: Option<&str>, push: bool) -> Result<Vec<String>, String> {
+    let mut args = vec!["--".to_owned()];
+    if let Some(name) = remote {
+        non_option(name)?;
+        if name.contains([':', '\\']) || name.starts_with(['/', '.']) || name.contains("..") {
+            return Err("Invalid Git remote name".into());
+        }
+        if !run_git_checked(repo, vec!["remote".into()], "Failed to list Git remotes").await?
+            .lines().any(|configured| configured == name) {
+            return Err("Unknown Git remote name".into());
+        }
+        args.push(name.into());
+    }
+    if let Some(name) = branch {
+        if remote.is_none() { return Err("A Git remote name is required with a branch".into()); }
+        // Preserve explicit push refspecs (including deletion), but validate
+        // each ref separately. None may become a second option or remote.
+        if let Some((src, dst)) = name.split_once(':').filter(|_| push) {
+            if !src.is_empty() { validate_branch(repo, src).await?; }
+            validate_branch(repo, dst).await?;
+        } else {
+            validate_branch(repo, name).await?;
+        }
+        args.push(name.into());
+    }
+    Ok(args)
+}
+
+// Resolve a single commit, not log options, a revision range, or a pathspec.
+async fn resolve_commit(repo_path: &str, revision: &str) -> Result<String, String> {
+    non_option(revision)?;
+    let stdout = run_git_checked(
+        repo_path,
+        vec![
+            "rev-parse".to_string(),
+            "--verify".to_string(),
+            "--end-of-options".to_string(),
+            format!("{revision}^{{commit}}"),
+        ],
+        "Failed to resolve Git revision",
+    )
+    .await?;
+    let oid = stdout.trim();
+    if oid.is_empty() || !oid.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("Expected a single Git commit".to_string());
+    }
+    Ok(oid.to_string())
 }
 
 async fn handle_get_commits(repo_path: &str, params: &Value) -> Result<Vec<GitCommit>, String> {
@@ -1627,6 +1702,14 @@ async fn handle_get_commits(repo_path: &str, params: &Value) -> Result<Vec<GitCo
         args.push(format!("--until={until}"));
     }
 
+    if let Some(revision) = get_str(params, &["ref", "branch", "branchName", "branch_name"]) {
+        if revision.trim().is_empty() {
+            return Err("Revision cannot be empty".to_string());
+        }
+        args.push(resolve_commit(repo_path, revision).await?);
+        args.push("--".to_string());
+    }
+
     let output = run_git_raw(repo_path, args).await?;
     if output.exit_code != 0 {
         let diag = git_diagnostic(&output);
@@ -1650,7 +1733,9 @@ async fn handle_get_diff(repo_path: &str, params: &Value) -> Result<String, Stri
     let source = get_non_empty_str(params, &["source"]);
     let target = get_non_empty_str(params, &["target"]);
     let commit = get_non_empty_str(params, &["commit"]);
+    if let Some(rev) = commit { non_option(rev)?; }
 
+    for operand in [source, target].into_iter().flatten() { non_option(operand)?; }
     let mut args = if review_safe {
         vec![
             "--literal-pathspecs".to_string(),
@@ -1706,6 +1791,7 @@ async fn handle_get_changed_files(
     let source = get_non_empty_str(params, &["source"]);
     let target = get_non_empty_str(params, &["target"]);
 
+    for operand in [source, target].into_iter().flatten() { non_option(operand)?; }
     let mut args = if review_safe {
         vec![
             "--literal-pathspecs".to_string(),
@@ -1826,7 +1912,7 @@ async fn handle_get_graph(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        log_args.push(branch.to_string());
+        log_args.push(resolve_commit(repo_path, branch).await?);
     } else {
         log_args.push("--branches".to_string());
         log_args.push("--remotes".to_string());
@@ -1948,15 +2034,17 @@ async fn handle_get_graph(
 fn ensure_worktree_directory_excluded(common_git_dir: &Path) -> Result<(), String> {
     const WORKTREE_EXCLUDE_PATTERN: &str = ".worktrees/";
 
-    let info_dir = common_git_dir.join("info");
-    fs::create_dir_all(&info_dir)
-        .map_err(|err| format!("Failed to create git info directory: {err}"))?;
-    let exclude_path = info_dir.join("exclude");
-    let existing = match fs::read_to_string(&exclude_path) {
-        Ok(content) => content,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(err) => return Err(format!("Failed to read git exclude file: {err}")),
-    };
+    use std::io::Read;
+    use flint_host_paths::confined::Directory;
+    let root = Directory::open(common_git_dir).map_err(|e| format!("Invalid Git metadata directory: {e}"))?;
+    root.mkdir_all(Path::new("info")).map_err(|e| format!("Invalid Git info directory: {e}"))?;
+    let entry = root.entry(Path::new("info/exclude")).map_err(|e| format!("Invalid Git exclude file: {e}"))?;
+    let mut existing = String::new();
+    match entry.read() {
+        Ok(mut file) => { file.read_to_string(&mut existing).map_err(|e| format!("Failed to read Git exclude: {e}"))?; }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(format!("Failed to open Git exclude: {e}")),
+    }
     if existing
         .lines()
         .any(|line| line.trim() == WORKTREE_EXCLUDE_PATTERN)
@@ -1964,11 +2052,7 @@ fn ensure_worktree_directory_excluded(common_git_dir: &Path) -> Result<(), Strin
         return Ok(());
     }
 
-    let mut exclude = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&exclude_path)
-        .map_err(|err| format!("Failed to open git exclude file: {err}"))?;
+    let mut exclude = entry.write(true).map_err(|e| format!("Failed to open Git exclude: {e}"))?;
     if !existing.is_empty() && !existing.ends_with('\n') {
         writeln!(exclude).map_err(|err| format!("Failed to write git exclude file: {err}"))?;
     }
@@ -1981,6 +2065,19 @@ async fn handle_add_worktree(
     branch: &str,
     create_branch: bool,
 ) -> Result<GitWorktreeInfo, String> {
+    // A branch is a Git reference, never a filesystem suffix.
+    validate_branch(repo_path, branch).await?;
+    let checked = run_git_checked(repo_path, vec!["check-ref-format".into(), "--branch".into(), branch.into()],
+        "Invalid worktree branch").await?;
+    if checked.trim_end() != branch { return Err("Expected a literal worktree branch name".into()); }
+    let branch_ref = format!("refs/heads/{branch}");
+    let existing = run_git_raw(repo_path, vec!["show-ref".into(), "--verify".into(), "--quiet".into(), branch_ref]).await?;
+    match (existing.exit_code, create_branch) {
+        (0, true) => return Err("Worktree branch already exists".into()),
+        (1, false) => return Err("Worktree branch does not exist".into()),
+        (0, false) | (1, true) => (),
+        _ => return Err("Failed to validate worktree branch".into()),
+    }
     let head_check = run_git_raw(
         repo_path,
         vec![
@@ -2008,19 +2105,16 @@ async fn handle_add_worktree(
     } else {
         Path::new(repo_path).join(common_dir_raw)
     };
-    tokio::task::spawn_blocking(move || ensure_worktree_directory_excluded(&common_git_dir))
-        .await
-        .map_err(|err| format!("Worktree exclude task failed: {err}"))??;
-
-    let worktree_path = Path::new(repo_path).join(".worktrees").join(branch);
-    let parent_to_create = worktree_path
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| Path::new(repo_path).join(".worktrees"));
-    tokio::task::spawn_blocking(move || fs::create_dir_all(&parent_to_create))
-        .await
-        .map_err(|err| format!("Create worktree directory task failed: {err}"))?
-        .map_err(|err| format!("Failed to create worktree directory: {err}"))?;
+    let repo_dir = PathBuf::from(repo_path);
+    let (worktree_path, _parent_handle) = tokio::task::spawn_blocking(move || {
+        use flint_host_paths::confined::Directory;
+        let repo = Directory::open(&repo_dir).map_err(|e| format!("Invalid worktree root: {e}"))?;
+        repo.mkdir_all(Path::new(".worktrees")).map_err(|e| format!("Invalid worktree directory: {e}"))?;
+        let parent = repo_dir.join(".worktrees");
+        let handle = Directory::open(&parent).map_err(|e| format!("Invalid worktree directory: {e}"))?;
+        ensure_worktree_directory_excluded(&common_git_dir)?;
+        Ok::<_, String>((parent.join(format!("wt-{}", uuid::Uuid::new_v4().simple())), handle))
+    }).await.map_err(|err| format!("Worktree directory task failed: {err}"))??;
 
     let worktree_path_str = worktree_path.to_string_lossy().into_owned();
     let args = if create_branch {
@@ -2029,12 +2123,14 @@ async fn handle_add_worktree(
             "add".to_string(),
             "-b".to_string(),
             branch.to_string(),
+            "--".into(),
             worktree_path_str.clone(),
         ]
     } else {
         vec![
             "worktree".to_string(),
             "add".to_string(),
+            "--".into(),
             worktree_path_str.clone(),
             branch.to_string(),
         ]
@@ -2090,6 +2186,14 @@ pub fn register_git_commands(router: &mut DaemonRouter) {
 pub fn register_git_commands_with_workspace_store(
     router: &mut DaemonRouter,
     workspace_store: Option<Arc<WorkspaceStore>>,
+) {
+    register_git_commands_with_network_timeout(router, workspace_store, NETWORK_GIT_TIMEOUT);
+}
+
+fn register_git_commands_with_network_timeout(
+    router: &mut DaemonRouter,
+    workspace_store: Option<Arc<WorkspaceStore>>,
+    network_timeout: Duration,
 ) {
     {
         let store = workspace_store.clone();
@@ -2164,17 +2268,7 @@ pub fn register_git_commands_with_workspace_store(
                 let repo_path = resolve_repo_path(req, store.as_ref()).await?;
                 let revision = get_non_empty_str(req, &["revision"])
                     .ok_or_else(|| "Revision cannot be empty".to_string())?;
-                let stdout = run_git_checked(
-                    &repo_path,
-                    vec![
-                        "rev-parse".to_string(),
-                        "--verify".to_string(),
-                        format!("{revision}^{{commit}}"),
-                    ],
-                    "Failed to resolve Git revision",
-                )
-                .await?;
-                Ok(Value::String(stdout.trim().to_string()))
+                Ok(Value::String(resolve_commit(&repo_path, revision).await?))
             }
         });
     }
@@ -2374,19 +2468,15 @@ pub fn register_git_commands_with_workspace_store(
                 if set_upstream.unwrap_or(false) {
                     args.push("-u".to_string());
                 }
-                if let Some(ref remote_name) = remote {
-                    args.push(remote_name.clone());
-                }
-                if let Some(ref branch_name) = branch {
-                    args.push(branch_name.clone());
-                }
+                args.extend(network_operands(&repo_path, remote.as_deref(), branch.as_deref(), true).await?);
 
-                let output = timeout(
-                    NETWORK_GIT_TIMEOUT,
-                    run_git_checked(&repo_path, args, "Failed to push"),
+                let output = run_git_checked_with_deadline(
+                    &repo_path,
+                    args,
+                    "Failed to push",
+                    Some((network_timeout, PUSH_TIMEOUT_MESSAGE)),
                 )
-                .await
-                .map_err(|_| "Push operation timed out".to_string())??;
+                .await?;
 
                 let result = GitOperationResult {
                     success: true,
@@ -2422,19 +2512,15 @@ pub fn register_git_commands_with_workspace_store(
                 if rebase.unwrap_or(false) {
                     args.push("--rebase".to_string());
                 }
-                if let Some(ref remote_name) = remote {
-                    args.push(remote_name.clone());
-                }
-                if let Some(ref branch_name) = branch {
-                    args.push(branch_name.clone());
-                }
+                args.extend(network_operands(&repo_path, remote.as_deref(), branch.as_deref(), false).await?);
 
-                let output = timeout(
-                    NETWORK_GIT_TIMEOUT,
-                    run_git_checked(&repo_path, args, "Failed to pull"),
+                let output = run_git_checked_with_deadline(
+                    &repo_path,
+                    args,
+                    "Failed to pull",
+                    Some((network_timeout, PULL_TIMEOUT_MESSAGE)),
                 )
-                .await
-                .map_err(|_| "Pull operation timed out".to_string())??;
+                .await?;
 
                 let result = GitOperationResult {
                     success: true,
@@ -2463,10 +2549,11 @@ pub fn register_git_commands_with_workspace_store(
                 let branch_name = get_non_empty_str(req, &["branchName", "branch_name", "branch"])
                     .ok_or_else(|| "Missing 'branchName' parameter".to_string())?
                     .to_string();
+                validate_branch(&repo_path, &branch_name).await?;
 
                 let output = run_git_checked(
                     &repo_path,
-                    vec!["checkout".to_string(), branch_name.clone()],
+                    vec!["checkout".to_string(), branch_name.clone(), "--".into()],
                     "Failed to checkout branch",
                 )
                 .await?;
@@ -2494,12 +2581,13 @@ pub fn register_git_commands_with_workspace_store(
                 let branch_name = get_non_empty_str(req, &["branchName", "branch_name", "branch"])
                     .ok_or_else(|| "Missing 'branchName' parameter".to_string())?
                     .to_string();
+                validate_branch(&repo_path, &branch_name).await?;
                 let start_point =
                     get_non_empty_str(req, &["startPoint", "start_point"]).map(str::to_string);
 
                 let mut args = vec!["checkout".to_string(), "-b".to_string(), branch_name.clone()];
                 if let Some(ref start) = start_point {
-                    args.push(start.clone());
+                    args.push(resolve_commit(&repo_path, start).await?);
                 }
 
                 let output =
@@ -2531,6 +2619,7 @@ pub fn register_git_commands_with_workspace_store(
                 let branch_name = get_non_empty_str(req, &["branchName", "branch_name", "branch"])
                     .ok_or_else(|| "Missing 'branchName' parameter".to_string())?
                     .to_string();
+                validate_branch(&repo_path, &branch_name).await?;
                 let force = get_bool(req, &["force"]).unwrap_or(false);
 
                 let output = run_git_checked(
@@ -2538,6 +2627,7 @@ pub fn register_git_commands_with_workspace_store(
                     vec![
                         "branch".to_string(),
                         if force { "-D" } else { "-d" }.to_string(),
+                        "--".into(),
                         branch_name.clone(),
                     ],
                     "Failed to delete branch",
@@ -2571,6 +2661,7 @@ pub fn register_git_commands_with_workspace_store(
                     get_non_empty_str(req, &["commitHash", "commit_hash", "commit"])
                         .ok_or_else(|| "Missing 'commitHash' parameter".to_string())?
                         .to_string();
+                non_option(&commit_hash)?;
                 let mode = get_non_empty_str(req, &["mode"]).unwrap_or("mixed");
                 let mode_flag = match mode {
                     "soft" => "--soft",
@@ -2698,6 +2789,7 @@ pub fn register_git_commands_with_workspace_store(
                     .strip_prefix("./")
                     .unwrap_or(&normalized_file);
                 let commit_ref = get_non_empty_str(req, &["commit"]).unwrap_or("HEAD");
+                non_option(commit_ref)?;
                 let object_spec = format!("{commit_ref}:{clean_file}");
 
                 let content = run_git_checked(
@@ -2741,6 +2833,7 @@ pub fn register_git_commands_with_workspace_store(
                     get_non_empty_str(req, &["commitHash", "commit_hash", "commit"])
                         .ok_or_else(|| "Missing 'commitHash' parameter".to_string())?
                         .to_string();
+                non_option(&commit_hash)?;
                 let no_commit = get_bool(req, &["noCommit", "no_commit"]).unwrap_or(false);
 
                 let mut args = vec!["cherry-pick".to_string()];
@@ -2875,6 +2968,8 @@ pub fn register_git_commands_with_workspace_store(
                 if force {
                     args.push("--force".to_string());
                 }
+                non_option(&worktree_path)?;
+                args.push("--".into());
                 args.push(worktree_path.clone());
 
                 let output =
@@ -2931,13 +3026,7 @@ mod tests {
     }
 
     fn run_git_test(dir: &Path, args: &[&str]) {
-        let mut cmd = Command::new("git");
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000);
-        }
-        let output = cmd
+        let output = process_manager::create_command("git")
             .current_dir(dir)
             .args(args)
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -2958,6 +3047,78 @@ mod tests {
         run_git_test(&dir.path, &["config", "user.email", "flint@example.com"]);
         run_git_test(&dir.path, &["config", "commit.gpgsign", "false"]);
         dir
+    }
+
+    #[tokio::test]
+    async fn stalled_push_and_pull_honor_network_deadline_and_report_unknown_remote_state() {
+        let repo = init_temp_repo("network-deadline");
+        let mut router = DaemonRouter::new();
+        register_git_commands_with_network_timeout(&mut router, None, Duration::from_millis(300));
+        let events = DaemonEventBus::new(16);
+
+        for (method, branch, operation) in [
+            ("git_push", ":refs/heads/test", "Push"),
+            ("git_pull", "HEAD", "Pull"),
+        ] {
+            // A loopback Git transport that never advertises refs. No credentials,
+            // real remote, or change to the test process's environment is needed.
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let remote = format!("git://{}/repo", listener.local_addr().unwrap());
+            run_git_test(&repo.path, &["config", "remote.fixture.url", &remote]);
+            let response = tokio::time::timeout(
+                Duration::from_secs(5),
+                router.dispatch(
+                    method,
+                    serde_json::json!({ "request": {
+                        "repositoryPath": repo.path_str(),
+                        "params": { "remote": "fixture", "branch": branch }
+                    } }),
+                    events.clone(),
+                ),
+            )
+            .await
+            .expect("Git ignored the short network deadline");
+            let error = response.error.expect("stalled remote must fail").message;
+            assert!(
+                error.contains(&format!("{operation} operation timed out")),
+                "{error}"
+            );
+            assert!(error.contains("was terminated"), "{error}");
+            assert!(error.contains("remote state is unknown"), "{error}");
+            assert!(error.contains("do not retry automatically"), "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_option_operands_before_creating_worktree_directories() {
+        let repo = init_temp_repo("operand-boundary");
+        for name in ["-", "--", "-fixture", "group/../invalid", "/outside", "a:b"] {
+            assert!(handle_add_worktree(&repo.path_str(), name, true).await.is_err());
+            assert!(!repo.path.join(".worktrees").exists());
+        }
+        assert!(network_operands(&repo.path_str(), Some("--"), None, false).await.is_err());
+        assert!(network_operands(&repo.path_str(), None, Some("topic"), false).await.is_err());
+        assert!(resolve_commit(&repo.path_str(), "--").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn managed_status_distinguishes_launch_failure_and_git_stderr_from_timeout() {
+        let dir = TempDirGuard::new("bad-status");
+        let absent = dir.path.join("missing");
+        let launch_error = handle_get_status(&absent.to_string_lossy())
+            .await
+            .unwrap_err();
+        assert!(
+            launch_error.starts_with("Failed to execute git command:"),
+            "{launch_error}"
+        );
+
+        let exit_error = handle_get_status(&dir.path_str()).await.unwrap_err();
+        assert!(
+            exit_error.starts_with("Failed to get Git status:"),
+            "{exit_error}"
+        );
+        assert!(is_missing_repository_message(&exit_error), "{exit_error}");
     }
 
     #[test]
@@ -3349,6 +3510,43 @@ mod tests {
         assert!(clean["staged"].as_array().unwrap().is_empty());
         assert!(clean["unstaged"].as_array().unwrap().is_empty());
         assert!(clean["untracked"].as_array().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn commit_history_starts_at_requested_ref_without_changing_head() {
+        let repo = init_temp_repo("log-ref");
+        run_git_test(&repo.path, &["checkout", "-B", "trunk"]);
+        run_git_test(&repo.path, &["commit", "--allow-empty", "-m", "base"]);
+        run_git_test(&repo.path, &["checkout", "-b", "topic"]);
+        run_git_test(&repo.path, &["commit", "--allow-empty", "-m", "topic only"]);
+        run_git_test(&repo.path, &["update-ref", "refs/remotes/origin/topic", "HEAD"]);
+        run_git_test(&repo.path, &["checkout", "trunk"]);
+        run_git_test(&repo.path, &["commit", "--allow-empty", "-m", "trunk only"]);
+        fs::write(repo.path.join("topic"), "path with the same name").unwrap();
+
+        let mut router = DaemonRouter::new();
+        register_git_commands(&mut router);
+        let events = DaemonEventBus::new(16);
+        for (params, expected) in [
+            (serde_json::json!({ "ref": "refs/heads/topic" }), "topic only"),
+            (serde_json::json!({ "ref": "refs/remotes/origin/topic" }), "topic only"),
+            (serde_json::json!({ "branch": "topic" }), "topic only"),
+            (serde_json::json!({}), "trunk only"),
+        ] {
+            let response = router.dispatch(
+                "git_get_commits",
+                serde_json::json!({ "request": { "repositoryPath": repo.path_str(), "params": params } }),
+                events.clone(),
+            ).await;
+            let rows = response.result.unwrap();
+            assert_eq!(rows.as_array().unwrap().len(), 2);
+            assert_eq!(rows[0]["message"], expected);
+            assert_eq!(rows[1]["message"], "base");
+        }
+        for invalid in ["refs/heads/missing", "--all", "^HEAD", "trunk..topic", ""] {
+            assert!(handle_get_commits(&repo.path_str(), &serde_json::json!({ "ref": invalid }))
+                .await.is_err(), "{invalid:?} must not fall back to HEAD");
+        }
     }
 
     #[tokio::test]

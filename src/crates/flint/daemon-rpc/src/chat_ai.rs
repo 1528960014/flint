@@ -9,6 +9,7 @@
 
 #[path = "chat_ai_streams.rs"]
 mod chat_ai_streams;
+pub(crate) use chat_ai_streams::{build_kernel_config_from_resolved, resolve_catalog_model};
 
 use crate::config::{atomic_write_json, resolve_flint_data_dir, unwrap_request, ConfigStore};
 use crate::sessions::{
@@ -26,7 +27,6 @@ use serde_json::{json, Map, Value};
 use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs;
-use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -313,58 +313,82 @@ fn mark_acp_turn_interrupted_by_restart(turn: &mut DialogTurnData, time_ms: u64)
     );
 }
 
-fn recover_interrupted_acp_turns_in_memory(
-    metadata: &SessionMetadata,
-    turns: &mut Vec<DialogTurnData>,
+// Reconcile the full lightweight catalog, but only touch turn bodies that will
+// actually be returned. Recovery is live state; never save it in the disk index.
+fn recover_interrupted_acp_window(
+    session_id: &str,
+    view: &mut crate::sessions::SessionViewWindow,
+    limit: usize,
 ) {
     let time_ms = now_unix_ms();
-
-    if let Some(pending_val) = metadata
+    let pending = view
+        .metadata
         .custom_metadata
         .as_ref()
-        .and_then(|v| v.get("acpPendingTurn"))
-    {
-        if let Ok(mut pending_turn) = serde_json::from_value::<DialogTurnData>(pending_val.clone())
-        {
-            let already_present = turns
-                .iter()
-                .any(|existing| !pending_turn.turn_id.is_empty() && existing.turn_id == pending_turn.turn_id);
-            if !already_present {
-                if pending_turn.model_rounds.is_empty() {
-                    pending_turn.status = TurnStatus::Error;
-                    pending_turn.finish_reason = Some("interrupted_by_restart".to_string());
-                    pending_turn.error = Some(
-                        "Session recovery was interrupted before the ACP prompt was sent."
-                            .to_string(),
-                    );
-                    pending_turn.end_time = pending_turn.end_time.or(Some(time_ms));
-                    pending_turn.duration_ms = pending_turn
-                        .duration_ms
-                        .or_else(|| Some(time_ms.saturating_sub(pending_turn.start_time)));
-                } else {
-                    mark_acp_turn_interrupted_by_restart(&mut pending_turn, time_ms);
-                }
-                let index_collides = turns
-                    .iter()
-                    .any(|existing| existing.turn_index == pending_turn.turn_index);
-                if index_collides {
-                    pending_turn.turn_index = turns
-                        .iter()
-                        .map(|t| t.turn_index)
-                        .max()
-                        .map_or(0, |m| m.saturating_add(1));
-                }
-                turns.push(pending_turn);
-                turns.sort_by_key(|t| t.turn_index);
-            }
+        .and_then(|v| v.get("acpPendingTurn"));
+    let entries = view.catalog["entries"]
+        .as_array()
+        .expect("turn catalog entries");
+    let in_progress = json!(TurnStatus::InProgress);
+    if pending.is_none() && !entries.iter().any(|e| e["status"] == in_progress) {
+        return;
+    }
+    let catalog = Arc::make_mut(&mut view.catalog);
+    let entries = catalog["entries"]
+        .as_array_mut()
+        .expect("turn catalog entries");
+    for entry in entries.iter_mut() {
+        if entry["status"] == in_progress {
+            entry["status"] = json!(TurnStatus::Cancelled);
         }
     }
-
-    for turn in turns.iter_mut() {
+    for turn in &mut view.turns {
         if turn.status == TurnStatus::InProgress {
             mark_acp_turn_interrupted_by_restart(turn, time_ms);
         }
     }
+    let Some(mut pending) =
+        pending.and_then(|v| serde_json::from_value::<DialogTurnData>(v.clone()).ok())
+    else {
+        return;
+    };
+    if !pending.turn_id.is_empty() && entries.iter().any(|e| e["turnId"] == pending.turn_id) {
+        return;
+    }
+    if pending.model_rounds.is_empty() {
+        pending.status = TurnStatus::Error;
+        pending.finish_reason = Some("interrupted_by_restart".to_string());
+        pending.error =
+            Some("Session recovery was interrupted before the ACP prompt was sent.".to_string());
+        pending.end_time.get_or_insert(time_ms);
+        pending
+            .duration_ms
+            .get_or_insert(time_ms.saturating_sub(pending.start_time));
+    } else {
+        mark_acp_turn_interrupted_by_restart(&mut pending, time_ms);
+    }
+    let index = |e: &Value| e["storageTurnIndex"].as_u64().unwrap_or_default() as usize;
+    if entries.iter().any(|e| index(e) == pending.turn_index) {
+        pending.turn_index = entries.last().map_or(0, |e| index(e).saturating_add(1));
+    }
+    let pos = entries.partition_point(|e| index(e) <= pending.turn_index);
+    let (manual, auto) = crate::sessions::compression_counts(std::slice::from_ref(&pending));
+    view.compaction_count += manual + auto;
+    entries.insert(pos, turn_catalog_entry(pos, &pending));
+    for (i, e) in entries.iter_mut().enumerate().skip(pos + 1) {
+        e["ordinal"] = json!(i);
+    }
+    if pos >= view.start {
+        view.turns.insert(pos - view.start, pending);
+        if limit > 0 && view.turns.len() > limit {
+            view.turns.remove(0);
+        }
+    }
+    let len = entries.len();
+    view.start = len - view.turns.len();
+    let revision = turn_catalog_revision(session_id, entries);
+    catalog["totalTurnCount"] = json!(len);
+    catalog["revision"] = json!(revision);
 }
 
 fn now_iso() -> String {
@@ -626,72 +650,6 @@ fn user_home_dir() -> PathBuf {
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
-}
-
-/// Parses an HTTP(S) base URL into `(scheme, host, port)` without requiring an external URL crate.
-fn parse_http_host_port(raw_url: &str) -> Result<(String, String, u16), String> {
-    let trimmed = raw_url.trim();
-    if trimmed.is_empty() {
-        return Err("Base URL must not be empty".to_string());
-    }
-    let (scheme, rest) = if let Some(after) = trimmed.strip_prefix("https://") {
-        ("https", after)
-    } else if let Some(after) = trimmed.strip_prefix("http://") {
-        ("http", after)
-    } else {
-        return Err(format!("URL must start with http:// or https://: '{trimmed}'"));
-    };
-    let authority = rest.split('/').next().unwrap_or("").trim();
-    if authority.is_empty() {
-        return Err(format!("URL is missing host: '{trimmed}'"));
-    }
-    let host_port = authority.rsplit('@').next().unwrap_or(authority);
-    let default_port = if scheme == "https" { 443 } else { 80 };
-    if let Some(stripped) = host_port.strip_prefix('[') {
-        let Some((host, remainder)) = stripped.split_once(']') else {
-            return Err(format!("Invalid IPv6 authority in URL: '{trimmed}'"));
-        };
-        let port = if let Some(port_str) = remainder.strip_prefix(':') {
-            port_str
-                .parse::<u16>()
-                .map_err(|_| format!("Invalid port in URL: '{trimmed}'"))?
-        } else {
-            default_port
-        };
-        return Ok((scheme.to_string(), format!("[{host}]"), port));
-    }
-    let (host, port) = match host_port.rsplit_once(':') {
-        Some((h, p)) if !p.is_empty() => {
-            let parsed = p
-                .parse::<u16>()
-                .map_err(|_| format!("Invalid port in URL: '{trimmed}'"))?;
-            (h, parsed)
-        }
-        _ => (host_port, default_port),
-    };
-    if host.is_empty() || host.contains(char::is_whitespace) {
-        return Err(format!("Invalid host in URL: '{trimmed}'"));
-    }
-    Ok((scheme.to_string(), host.to_string(), port))
-}
-
-async fn probe_tcp_endpoint(host: String, port: u16, timeout_ms: u64) -> Result<u64, String> {
-    let timeout = Duration::from_millis(timeout_ms.clamp(150, 5_000));
-    tokio::task::spawn_blocking(move || {
-        let start = Instant::now();
-        let addr_str = format!("{host}:{port}");
-        let mut addrs = addr_str
-            .to_socket_addrs()
-            .map_err(|err| format!("DNS resolution failed for {addr_str}: {err}"))?;
-        let first = addrs
-            .next()
-            .ok_or_else(|| format!("No socket addresses resolved for {addr_str}"))?;
-        TcpStream::connect_timeout(&first, timeout)
-            .map_err(|err| format!("TCP connection to {addr_str} failed: {err}"))?;
-        Ok(start.elapsed().as_millis() as u64)
-    })
-    .await
-    .map_err(|err| format!("Probe task panicked: {err}"))?
 }
 
 fn infer_reasoning_capabilities(model_id: &str) -> (Vec<String>, Option<String>, bool) {
@@ -1826,6 +1784,19 @@ struct FlintTurnQueuePrompt {
     workspace_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     workspace_path: Option<String>,
+    // Keep the negative capability across queue persistence: a prompt admitted
+    // for remote ACP cannot be rerouted into a local kernel after restart.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    requires_remote_workspace: bool,
+}
+
+impl FlintTurnQueuePrompt {
+    fn require_native_local_scope(&self) -> Result<(), String> {
+        if self.requires_remote_workspace {
+            return Err(crate::kernel::NATIVE_SSH_UNBOUND.into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -2209,8 +2180,8 @@ impl ChatAiStore {
         if let Some(ws_path) = hint_ws_path {
             req_map.insert("workspacePath".to_string(), Value::String(ws_path.to_string()));
         }
-        if let Ok(Some((meta, _))) = self
-            .load_session_metadata_and_turns(&Value::Object(req_map), session_id)
+        if let Ok(Some(meta)) = self.sessions_store
+            .load_session_metadata(SessionScope::from_value(&Value::Object(req_map)), session_id)
             .await
         {
             let exec_path = meta
@@ -2266,7 +2237,8 @@ impl ChatAiStore {
         {
             return true;
         }
-        if let Ok(Some((meta, _))) = self.load_session_metadata_and_turns(req, session_id).await {
+        if let Ok(Some(meta)) = self.sessions_store
+            .load_session_metadata(SessionScope::from_value(req), session_id).await {
             return is_acp_session_metadata(session_id, &meta);
         }
         false
@@ -2560,6 +2532,7 @@ impl ChatAiStore {
                 .await;
         }
 
+        prompt.require_native_local_scope()?;
         let km = self
             .get_kernel_manager()
             .ok_or_else(|| "Kernel runtime is unavailable for queued turn".to_string())?;
@@ -2877,6 +2850,554 @@ fn default_base_url_for_provider(provider: &str) -> &'static str {
     }
 }
 
+// The daemon does not link the image-generation adapter. Use the image protocol,
+// not a chat health check or TCP probe. Keep credentials scoped to the POST.
+mod image_service_probe {
+    use super::{chat_ai_streams, get_non_empty_str, ConfigStore};
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use flint_kernel::providers::{is_loopback_url, resolve_endpoint_url};
+    use flint_kernel::transcript::{parse_data_url, sniff_image_mime};
+    use openbitfun_core::service::config::types::{
+        AuthConfig, ImageDialect, ImageServiceConfig, ProxyConfig,
+    };
+    use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
+    use serde_json::{json, Value};
+    use std::time::{Duration, Instant};
+    use url::Url;
+
+    const MAX_IMAGE: usize = 16 * 1024 * 1024;
+    const MAX_BASE64: usize = MAX_IMAGE.div_ceil(3) * 4;
+    const MAX_JSON: usize = MAX_BASE64 + 1024 * 1024;
+    const DEFAULT_PROMPT: &str = "A cute minimalist mascot icon with a rounded-rectangle body, two small friendly oval eyes, and a short top antenna ending in a round joystick knob. Use a playful, harmonious color palette selected randomly for each generation, with no fixed colors. Centered composition, clean uncluttered background, polished product illustration.";
+
+    // Never return a provider body, signed URL, header, or raw reqwest error.
+    struct Failure(&'static str, String);
+
+    impl Failure {
+        fn config(message: &str) -> Self {
+            Self("config", message.into())
+        }
+
+        fn protocol(message: &str) -> Self {
+            Self("provider", message.into())
+        }
+
+        fn network(err: reqwest::Error) -> Self {
+            if err.is_timeout() {
+                Self("timeout", "Image request timed out".into())
+            } else {
+                Self("transport", "Image service HTTP transfer failed".into())
+            }
+        }
+    }
+
+    fn draft(req: &Value) -> Result<ImageServiceConfig, Failure> {
+        let mut value = req.get("service").unwrap_or(req).clone();
+        if let Some(fields) = value.as_object_mut() {
+            // Preserve daemon aliases while validating the typed draft (including auth).
+            for (alias, key) in [
+                ("baseUrl", "base_url"),
+                ("endpoint", "base_url"),
+                ("requestUrl", "request_url"),
+                ("apiKey", "api_key"),
+                ("modelName", "model_name"),
+                ("model", "model_name"),
+                ("customHeaders", "custom_headers"),
+                ("customHeadersMode", "custom_headers_mode"),
+                ("skipSslVerify", "skip_ssl_verify"),
+            ] {
+                if let Some(old) = fields.remove(alias) {
+                    fields.entry(key).or_insert(old);
+                }
+            }
+        }
+        serde_json::from_value(value)
+            .map_err(|_| Failure::config("Invalid image service configuration"))
+    }
+
+    fn http_url(raw: &str) -> Option<Url> {
+        Url::parse(raw.trim()).ok().filter(|u| {
+            matches!(u.scheme(), "https" | "http")
+                && u.has_host()
+                && u.username().is_empty()
+                && u.password().is_none()
+        })
+    }
+
+    fn client(
+        url: &Url,
+        proxy: &ProxyConfig,
+        skip_ssl_verify: bool,
+    ) -> Result<reqwest::Client, Failure> {
+        chat_ai_streams::ensure_tls_crypto_provider();
+        // Do not repeat a billable POST or forward custom headers on a redirect.
+        let mut builder = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(15))
+            .danger_accept_invalid_certs(skip_ssl_verify);
+        if is_loopback_url(url.as_str()) || !proxy.enabled {
+            builder = builder.no_proxy();
+        } else if !proxy.url.trim().is_empty() {
+            let mut configured = reqwest::Proxy::all(proxy.url.trim())
+                .map_err(|_| Failure::config("Invalid HTTP proxy configuration"))?;
+            if let Some(username) = proxy.username.as_deref().filter(|s| !s.is_empty()) {
+                configured =
+                    configured.basic_auth(username, proxy.password.as_deref().unwrap_or(""));
+            }
+            builder = builder.proxy(configured);
+        }
+        builder
+            .build()
+            .map_err(|_| Failure::config("Could not initialize image HTTP client"))
+    }
+
+    fn headers(service: &ImageServiceConfig) -> Result<HeaderMap, Failure> {
+        let mut headers = HeaderMap::new();
+        let custom = service.custom_headers.as_ref().filter(|h| !h.is_empty());
+        if custom.is_none() || service.custom_headers_mode.as_deref() != Some("replace") {
+            headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            if !service.api_key.trim().is_empty() {
+                let bearer =
+                    HeaderValue::from_str(&format!("Bearer {}", service.api_key.trim()))
+                        .map_err(|_| Failure::config("Invalid image service credential header"))?;
+                headers.insert(AUTHORIZATION, bearer);
+            }
+        }
+        if let Some(custom) = custom {
+            for (key, val) in custom {
+                let key = HeaderName::from_bytes(key.trim().as_bytes())
+                    .map_err(|_| Failure::config("Invalid custom header name"))?;
+                let val = HeaderValue::from_str(val)
+                    .map_err(|_| Failure::config("Invalid custom header value"))?;
+                headers.insert(key, val);
+            }
+        }
+        Ok(headers)
+    }
+
+    fn body(service: &ImageServiceConfig, prompt: &str) -> Value {
+        let params = &service.params;
+        let dash = service.dialect == ImageDialect::DashScopeNative;
+        // A settings check must not bill the user for the configured n.
+        let mut options = json!({ "n": 1 });
+        if let Some(size) = &params.size {
+            options["size"] = json!(size
+                .trim()
+                .replace(['x', 'X', '×', '*'], if dash { "*" } else { "x" }));
+        }
+        if dash {
+            if let Some(v) = &params.negative_prompt {
+                options["negative_prompt"] = json!(v);
+            }
+            if let Some(v) = params.prompt_extend {
+                options["prompt_extend"] = json!(v);
+            }
+            if let Some(v) = params.watermark {
+                options["watermark"] = json!(v);
+            }
+            if let Some(v) = params.seed {
+                options["seed"] = json!(v);
+            }
+            json!({
+                "model": service.model_name.trim(),
+                "input": { "messages": [{ "role": "user", "content": [{ "text": prompt }] }] },
+                "parameters": options
+            })
+        } else {
+            options["model"] = json!(service.model_name.trim());
+            options["prompt"] = json!(prompt);
+            if let Some(v) = &params.quality {
+                options["quality"] = json!(v);
+            }
+            if let Some(v) = &params.background {
+                options["background"] = json!(v);
+            }
+            if let Some(v) = &params.output_format {
+                options["output_format"] = json!(v);
+            }
+            options
+        }
+    }
+
+    async fn read_response(
+        mut response: reqwest::Response,
+        limit: usize,
+    ) -> Result<Vec<u8>, Failure> {
+        let status = response.status();
+        if !status.is_success() {
+            let code = status.as_u16();
+            let kind = match code {
+                401 | 403 | 407 => "auth",
+                408 | 504 => "timeout",
+                429 => "rate_limited",
+                400..=499 => "invalid_request",
+                _ => "provider",
+            };
+            return Err(Failure(kind, format!("Image service returned HTTP {code}")));
+        }
+        let too_large = || Failure::protocol("Image service response exceeds the size limit");
+        if response.content_length().is_some_and(|n| n > limit as u64) {
+            return Err(too_large());
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(Failure::network)? {
+            if chunk.len() > limit - bytes.len() {
+                return Err(too_large());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
+    }
+
+    enum Source<'a> {
+        Base64(&'a str),
+        Url(&'a str),
+    }
+
+    fn source(item: &Value) -> Option<Source<'_>> {
+        get_non_empty_str(item, &["b64_json", "base64"])
+            .map(Source::Base64)
+            .or_else(|| {
+                let url = get_non_empty_str(item, &["image", "url", "image_url"])?;
+                Some(match parse_data_url(url) {
+                    Some((_, encoded)) => Source::Base64(encoded),
+                    None => Source::Url(url),
+                })
+            })
+    }
+
+    fn image_source(value: &Value, dialect: ImageDialect) -> Result<Source<'_>, Failure> {
+        let code = ["/error/code", "/code", "/output/code"]
+            .iter()
+            .find_map(|path| value.pointer(path).and_then(Value::as_str))
+            .filter(|code| !matches!(*code, "" | "OK" | "Success" | "200" | "0"));
+        if code.is_some()
+            || value.get("error").is_some_and(|v| !v.is_null())
+            || matches!(
+                value.pointer("/output/task_status").and_then(Value::as_str),
+                Some("FAILED" | "CANCELED" | "UNKNOWN")
+            )
+        {
+            // Compatible providers sometimes report an error with HTTP 200.
+            // Classify known codes without returning the code or message itself.
+            let kind = match code.unwrap_or("") {
+                "InvalidApiKey" | "InvalidAuthentication" | "invalid_api_key" | "invalid_token" => {
+                    "auth"
+                }
+                "Throttling" | "insufficient_quota" | "rate_limit_exceeded" => "rate_limited",
+                "DataInspectionFailed" | "content_policy_violation" | "content_filter" => {
+                    "content_filtered"
+                }
+                _ => "provider",
+            };
+            return Err(Failure(
+                kind,
+                "Image provider reported a generation error".into(),
+            ));
+        }
+        let found = if dialect == ImageDialect::DashScopeNative {
+            let choices = value.pointer("/output/choices").and_then(Value::as_array);
+            let results = value.pointer("/output/results").and_then(Value::as_array);
+            if choices.is_none() && results.is_none() {
+                return Err(Failure::protocol("Missing DashScope image results"));
+            }
+            choices
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.pointer("/message/content").and_then(Value::as_array))
+                .flatten()
+                .find_map(source)
+                .or_else(|| results.into_iter().flatten().find_map(source))
+        } else {
+            value
+                .get("data")
+                .and_then(Value::as_array)
+                .ok_or_else(|| Failure::protocol("Missing OpenAI Images data array"))?
+                .iter()
+                .find_map(source)
+        };
+        found.ok_or_else(|| Failure("empty_result", "Image provider returned no image".into()))
+    }
+
+    async fn generate(store: &ConfigStore, req: &Value) -> Result<(&'static str, String), Failure> {
+        let service = draft(req)?;
+        // subscription-auth is not selected by the daemon build. Never fall
+        // back to inline credentials or send an account token to a draft URL.
+        if service.auth != AuthConfig::ApiKey || service.dialect.requires_subscription() {
+            return Err(Failure(
+                "auth",
+                "Subscription image generation is not supported by this daemon".into(),
+            ));
+        }
+        if service.model_name.trim().is_empty() {
+            return Err(Failure::config("Image generation model_name is required"));
+        }
+        let endpoint = resolve_endpoint_url(
+            service.request_url.as_deref(),
+            &service.base_url,
+            service.dialect.endpoint_path(),
+        );
+        let url = http_url(&endpoint)
+            .ok_or_else(|| Failure::config("Expected an absolute HTTP(S) image service URL"))?;
+        let proxy: ProxyConfig = match store.get_path(Some("ai.proxy")).await {
+            Ok(value) if !value.is_null() => serde_json::from_value(value)
+                .map_err(|_| Failure::config("Invalid HTTP proxy configuration"))?,
+            _ => ProxyConfig::default(),
+        };
+        let prompt = get_non_empty_str(req, &["prompt"]).unwrap_or(DEFAULT_PROMPT);
+        let response = client(&url, &proxy, service.skip_ssl_verify)?
+            .post(url.clone())
+            .headers(headers(&service)?)
+            .body(body(&service, prompt).to_string())
+            .send()
+            .await
+            .map_err(Failure::network)?;
+        let value = serde_json::from_slice(&read_response(response, MAX_JSON).await?)
+            .map_err(|_| Failure::protocol("Image service returned invalid JSON"))?;
+        let bytes = match image_source(&value, service.dialect)? {
+            Source::Base64(encoded) => {
+                if encoded.len() > MAX_BASE64 {
+                    return Err(Failure::protocol("Encoded image exceeds the size limit"));
+                }
+                let decoded = STANDARD
+                    .decode(encoded)
+                    .map_err(|_| Failure::protocol("Image payload is not valid base64"))?;
+                if decoded.len() > MAX_IMAGE {
+                    return Err(Failure::protocol("Decoded image exceeds the size limit"));
+                }
+                decoded
+            }
+            Source::Url(raw) => {
+                let download =
+                    http_url(raw).ok_or_else(|| Failure::protocol("Invalid image download URL"))?;
+                // No generation headers on this GET, even for same-origin artifacts.
+                let skip_tls = service.skip_ssl_verify && download.origin() == url.origin();
+                let response = client(&download, &proxy, skip_tls)?
+                    .get(download)
+                    .send()
+                    .await
+                    .map_err(Failure::network)?;
+                read_response(response, MAX_IMAGE).await?
+            }
+        };
+        let mime = sniff_image_mime(&bytes)
+            .ok_or_else(|| Failure::protocol("Unrecognized image signature"))?;
+        Ok((mime, STANDARD.encode(bytes)))
+    }
+
+    #[cfg(test)]
+    #[tokio::test]
+    async fn image_service_caps_streamed_responses_without_a_content_length() {
+        let chunks = futures_util::stream::iter([Ok::<_, std::io::Error>("12345"), Ok("6789")]);
+        let response = axum::http::Response::new(reqwest::Body::wrap_stream(chunks)).into();
+        let result = read_response(response, 8).await;
+        assert!(
+            matches!(result, Err(Failure("provider", ref message)) if message.contains("size limit"))
+        );
+    }
+
+    pub(super) async fn test(store: &ConfigStore, req: &Value) -> Value {
+        let started = Instant::now();
+        let result = tokio::time::timeout(Duration::from_secs(180), generate(store, req))
+            .await
+            .unwrap_or_else(|_| Err(Failure("timeout", "Image generation timed out".into())));
+        let elapsed = started.elapsed().as_millis() as u64;
+        match result {
+            Ok((mime, image)) => json!({ "success": true, "elapsed_ms": elapsed,
+                "error_kind": null, "message": null, "mime": mime, "image_base64": image }),
+            Err(Failure(kind, message)) => json!({ "success": false, "elapsed_ms": elapsed,
+                "error_kind": kind, "message": message, "mime": null, "image_base64": null }),
+        }
+    }
+}
+
+fn ai_probe_proxy(root: &Value) -> Result<openbitfun_core_types::ProxyConfig, String> {
+    root.pointer("/ai/proxy")
+        .filter(|v| !v.is_null())
+        .map(|v| serde_json::from_value(v.clone()))
+        .transpose()
+        .map(Option::unwrap_or_default)
+        .map_err(|_| "Invalid AI proxy configuration".to_string())
+}
+
+fn explicit_reasoning_metadata(
+    id: &str,
+    model: &Value,
+) -> Option<openbitfun_core_types::ModelReasoningProbeResult> {
+    // Use raw declarations, not build_catalog_entry_from_config, whose projected
+    // efforts may already have been inferred from the name.
+    let field = |snake: &str, camel: &str| {
+        [Some(model), model.get("reasoning")]
+            .into_iter()
+            .flatten()
+            .find_map(|v| v.get(snake).or_else(|| v.get(camel)))
+    };
+    let efforts = field("supported_reasoning_efforts", "supportedReasoningEfforts")?;
+    Some(openbitfun_core_types::ModelReasoningProbeResult {
+        model_id: id.to_owned(),
+        supported_reasoning_efforts: serde_json::from_value(efforts.clone()).ok()?,
+        reasoning_off_strategy: field("reasoning_off_strategy", "reasoningOffStrategy")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        default_thinking_enabled: field("default_thinking_enabled", "defaultThinkingEnabled")
+            .and_then(Value::as_bool),
+        detected_via: "model_metadata".to_string(),
+        error_hint: None,
+    })
+}
+
+/// A models endpoint may declare efforts without billing for the live probes.
+/// Use the same typed provider catalog reader as Desktop, with only credentials
+/// belonging to this request (never an ambient key for a user-supplied origin).
+async fn catalog_reasoning_efforts(
+    request: &openbitfun_core_types::ProbeModelReasoningRequest,
+    proxy: Option<openbitfun_core_types::ProxyConfig>,
+) -> Option<Vec<String>> {
+    use openbitfun_core::infrastructure::ai::AIClient;
+    let base = request.base_url.trim_end_matches('#');
+    let client = AIClient::new_with_proxy(
+        openbitfun_core_types::AIConfig {
+            name: request.model_id.clone(),
+            base_url: base.to_owned(),
+            request_url: base.to_owned(),
+            api_key: request.api_key.clone().unwrap_or_default(),
+            model: request.model_id.clone(),
+            format: request.format.clone().unwrap_or_else(|| "openai".into()),
+            custom_headers: request.custom_headers.clone(),
+            custom_headers_mode: None,
+            context_window: 0,
+            max_tokens: None,
+            max_images_per_request: None,
+            temperature: None,
+            top_p: None,
+            inline_think_in_text: false,
+            skip_ssl_verify: false,
+            custom_request_body: None,
+            custom_request_body_mode: None,
+            reasoning_off_strategy: None,
+            responses: None,
+        },
+        proxy,
+    );
+    tokio::time::timeout(Duration::from_secs(3), client.list_models())
+        .await
+        .ok()?
+        .ok()?
+        .into_iter()
+        .find(|model| model.id == request.model_id)?
+        .supported_reasoning_efforts
+}
+
+async fn daemon_reasoning_probe(config: &ConfigStore, req: &Value) -> Result<Value, String> {
+    use openbitfun_core_types::{ModelReasoningProbeResult, ProbeModelReasoningRequest};
+
+    let id = get_non_empty_str(req, &["modelId", "model_id"])
+        .ok_or_else(|| "Missing 'model_id' parameter".to_string())?;
+    if let Some(result) = explicit_reasoning_metadata(id, req) {
+        return to_json(&result, "reasoning metadata");
+    }
+    let root = config.get_all().await;
+    let base = get_non_empty_str(req, &["baseUrl", "base_url"]);
+    // A draft's explicit endpoint must never inherit a stored key or auth header.
+    let saved = base
+        .is_none()
+        .then(|| {
+            let models = root.pointer("/ai/models")?.as_array()?;
+            models
+                .iter()
+                .find(|m| get_str(m, &["id"]) == Some(id))
+                .or_else(|| {
+                    let mut matches = models
+                        .iter()
+                        .filter(|m| get_str(m, &["model_name", "modelName"]) == Some(id));
+                    let first = matches.next()?;
+                    matches.next().is_none().then_some(first)
+                })
+        })
+        .flatten();
+    if let Some(result) = saved.and_then(|m| explicit_reasoning_metadata(id, m)) {
+        return to_json(&result, "reasoning metadata");
+    }
+    let wire_id = saved
+        .and_then(|m| get_non_empty_str(m, &["model_name", "modelName"]))
+        .unwrap_or(id);
+    let base_url = base.map(str::to_owned).or_else(|| {
+        let m = saved?;
+        // A trailing '#' tells the adapter to use this exact URL.
+        get_non_empty_str(m, &["request_url", "requestUrl"])
+            .map(|url| format!("{}#", url.trim_end_matches('#')))
+            .or_else(|| get_non_empty_str(m, &["base_url", "baseUrl"]).map(str::to_owned))
+    });
+    let Some(base_url) = base_url else {
+        let (efforts, strategy, thinking) = infer_reasoning_capabilities(wire_id);
+        let inferred = !efforts.is_empty();
+        let result = ModelReasoningProbeResult {
+            model_id: id.to_owned(),
+            supported_reasoning_efforts: efforts,
+            reasoning_off_strategy: strategy,
+            default_thinking_enabled: inferred.then_some(thinking),
+            detected_via: "fallback".to_owned(),
+            error_hint: (!inferred)
+                .then(|| "No endpoint or reasoning metadata available".to_owned()),
+        };
+        let mut out = to_json(&result, "reasoning fallback")?;
+        if inferred {
+            out["source"] = json!("heuristic");
+        }
+        return Ok(out);
+    };
+    let headers = |v: &Value| {
+        v.get("custom_headers")
+            .or_else(|| v.get("customHeaders"))
+            .cloned()
+    };
+    let request = ProbeModelReasoningRequest {
+        base_url,
+        model_id: wire_id.to_owned(),
+        api_key: get_str(req, &["api_key", "apiKey"])
+            .or_else(|| saved.and_then(|m| get_str(m, &["api_key", "apiKey"])))
+            .map(str::to_owned),
+        format: get_non_empty_str(req, &["format"])
+            .or_else(|| saved.and_then(|m| get_non_empty_str(m, &["format", "provider"])))
+            .map(str::to_owned),
+        custom_headers: headers(req)
+            .or_else(|| saved.and_then(headers))
+            .filter(|v| !v.is_null())
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|_| "Invalid reasoning probe custom_headers".to_string())?,
+    };
+    let proxy = ai_probe_proxy(&root)?;
+    let proxy = (proxy.enabled && !flint_kernel::providers::is_loopback_url(&request.base_url))
+        .then_some(proxy);
+    if let Some(efforts) = catalog_reasoning_efforts(&request, proxy.clone()).await {
+        return Ok(json!({
+            "model_id": id,
+            "supported_reasoning_efforts": efforts,
+            "detected_via": "model_metadata",
+            "source": "server_catalog"
+        }));
+    }
+    let mut result = openbitfun_core::infrastructure::ai::probe_model_reasoning_capabilities(
+        request.clone(),
+        proxy,
+    )
+    .await;
+    // Keep adapter failures instead of falling back to a name guess. A provider
+    // error body can echo a key or a custom authorization header.
+    if let Some(hint) = &mut result.error_hint {
+        let secrets: Vec<_> = request
+            .api_key
+            .iter()
+            .chain(request.custom_headers.iter().flat_map(|h| h.values()))
+            .map(String::as_str)
+            .collect();
+        *hint = chat_ai_streams::redact_secrets(hint, &secrets);
+    }
+    result.model_id = id.to_owned();
+    to_json(&result, "reasoning probe")
+}
+
 fn register_ai_catalog_commands(router: &mut DaemonRouter, store: Arc<ChatAiStore>) {
     {
         let store = Arc::clone(&store);
@@ -3029,47 +3550,11 @@ fn register_ai_catalog_commands(router: &mut DaemonRouter, store: Arc<ChatAiStor
         });
     }
 
-    {
-        let store = Arc::clone(&store);
-        router.register("get_model_routing_status", move |_params, _events| {
-            let store = Arc::clone(&store);
-            async move {
-                let root = store.config_store.get_all().await;
-                let models = extract_models_array(&root);
-                let has_enabled_model = models
-                    .iter()
-                    .any(|m| get_bool(m, &["enabled"]).unwrap_or(true));
-                let routing = root.get("ai").and_then(|ai| ai.get("model_routing"));
-                let mode = routing
-                    .and_then(|r| get_non_empty_str(r, &["mode"]))
-                    .unwrap_or("manual");
-                let default_mode = routing
-                    .and_then(|r| get_non_empty_str(r, &["default_mode", "defaultMode"]))
-                    .unwrap_or("manual");
-                let summary_enabled = routing
-                    .and_then(|r| get_bool(r, &["summary_enabled", "summaryEnabled"]))
-                    .unwrap_or(false);
-                let issue = if has_enabled_model {
-                    Value::Null
-                } else {
-                    Value::String("No enabled AI model configured".to_string())
-                };
-                Ok(json!({
-                    "apiVersion": 1,
-                    "available": true,
-                    "mode": mode,
-                    "defaultMode": default_mode,
-                    "ready": has_enabled_model,
-                    "connected": if has_enabled_model { Value::Bool(true) } else { Value::Null },
-                    "connectionIssue": Value::Null,
-                    "issue": issue,
-                    "summaryEnabled": summary_enabled,
-                    "estimatedTokenBudgetSupported": true,
-                    "routerProtocols": ["openai", "responses", "anthropic", "gemini"]
-                }))
-            }
-        });
-    }
+    router.register("get_model_routing_status", |_params, _events| async {
+        // An enabled chat model is not evidence of a working router protocol.
+        use openbitfun_core::service::host_bridges::model_routing::unavailable_model_routing_status;
+        to_json(&unavailable_model_routing_status(), "model routing status")
+    });
 
     {
         let store = Arc::clone(&store);
@@ -3124,62 +3609,15 @@ fn register_ai_catalog_commands(router: &mut DaemonRouter, store: Arc<ChatAiStor
         });
     }
 
-    router.register("test_image_generation_service", |params, _events| async move {
-        let started = Instant::now();
-        let req = unwrap_request(&params);
-        let service = req.get("service").filter(|v| v.is_object()).unwrap_or(req);
-        let base_url = get_non_empty_str(service, &["base_url", "baseUrl", "endpoint"]);
-        let api_key = get_non_empty_str(service, &["api_key", "apiKey"]);
-        let Some(url) = base_url else {
-            return Ok(json!({
-                "success": false,
-                "elapsed_ms": started.elapsed().as_millis() as u64,
-                "error_kind": "config",
-                "message": "Image generation service base_url is required",
-                "mime": Value::Null,
-                "image_base64": Value::Null
-            }));
-        };
-        let Ok((_scheme, host, port)) = parse_http_host_port(url) else {
-            return Ok(json!({
-                "success": false,
-                "elapsed_ms": started.elapsed().as_millis() as u64,
-                "error_kind": "config",
-                "message": format!("Invalid image service URL: '{url}'"),
-                "mime": Value::Null,
-                "image_base64": Value::Null
-            }));
-        };
-        let is_local = matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]");
-        if api_key.is_none() && !is_local {
-            return Ok(json!({
-                "success": false,
-                "elapsed_ms": started.elapsed().as_millis() as u64,
-                "error_kind": "auth",
-                "message": "API key is required for image generation service",
-                "mime": Value::Null,
-                "image_base64": Value::Null
-            }));
-        }
-        match probe_tcp_endpoint(host, port, 2_000).await {
-            Ok(elapsed_ms) => Ok(json!({
-                "success": true,
-                "elapsed_ms": elapsed_ms,
-                "error_kind": Value::Null,
-                "message": "Image generation service endpoint is reachable",
-                "mime": Value::Null,
-                "image_base64": Value::Null
-            })),
-            Err(err) => Ok(json!({
-                "success": false,
-                "elapsed_ms": started.elapsed().as_millis() as u64,
-                "error_kind": "transport",
-                "message": err,
-                "mime": Value::Null,
-                "image_base64": Value::Null
-            })),
-        }
-    });
+    {
+        let store = Arc::clone(&store);
+        router.register("test_image_generation_service", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                Ok(image_service_probe::test(&store.config_store, unwrap_request(&params)).await)
+            }
+        });
+    }
 
     {
         let store = Arc::clone(&store);
@@ -3196,59 +3634,35 @@ fn register_ai_catalog_commands(router: &mut DaemonRouter, store: Arc<ChatAiStor
         });
     }
 
-    router.register("probe_magpie_gateway", |params, _events| async move {
-        let req = unwrap_request(&params);
-        let base_url = get_str(req, &["base_url", "baseUrl"]).unwrap_or("").trim();
-        let Ok((_scheme, host, port)) = parse_http_host_port(base_url) else {
-            return Ok(json!({
-                "status": "invalid_address",
-                "base_url": base_url,
-                "version": Value::Null,
-                "models": []
-            }));
-        };
-        let api_key = get_non_empty_str(req, &["api_key", "apiKey"]);
-        let is_local = matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]");
-        if api_key.is_none() && !is_local {
-            return Ok(json!({
-                "status": "access_denied",
-                "base_url": base_url,
-                "version": Value::Null,
-                "models": []
-            }));
-        }
-        match probe_tcp_endpoint(host, port, 1_500).await {
-            Ok(_) => Ok(json!({
-                "status": "empty",
-                "base_url": base_url,
-                "version": "1",
-                "models": []
-            })),
-            Err(_) => Ok(json!({
-                "status": "unreachable",
-                "base_url": base_url,
-                "version": Value::Null,
-                "models": []
-            })),
-        }
-    });
-
-    router.register("probe_model_reasoning_capabilities", |params, _events| async move {
-        let req = unwrap_request(&params);
-        let model_id = get_non_empty_str(req, &["model_id", "modelId"])
-            .ok_or_else(|| "Missing 'model_id' parameter".to_string())?;
-        let (efforts, off_strategy, default_enabled) = infer_reasoning_capabilities(model_id);
-        let mut out = json!({
-            "model_id": model_id,
-            "supported_reasoning_efforts": efforts,
-            "default_thinking_enabled": default_enabled,
-            "detected_via": "catalog_heuristic"
+    {
+        let store = Arc::clone(&store);
+        router.register("probe_magpie_gateway", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let request = openbitfun_core_types::magpie::MagpieProbeRequest {
+                    base_url: get_str(req, &["base_url", "baseUrl"])
+                        .unwrap_or("")
+                        .to_owned(),
+                    api_key: get_str(req, &["api_key", "apiKey"])
+                        .unwrap_or("")
+                        .to_owned(),
+                };
+                let proxy = ai_probe_proxy(&store.config_store.get_all().await)?;
+                let result =
+                    openbitfun_core::infrastructure::ai::magpie::probe(request, Some(proxy)).await;
+                to_json(&result, "Magpie probe")
+            }
         });
-        if let Some(strategy) = off_strategy {
-            out["reasoning_off_strategy"] = Value::String(strategy);
-        }
-        Ok(out)
-    });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("probe_model_reasoning_capabilities", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move { daemon_reasoning_probe(&store.config_store, unwrap_request(&params)).await }
+        });
+    }
 
     {
         let store = Arc::clone(&store);
@@ -4186,7 +4600,11 @@ fn register_channel_sync_commands(router: &mut DaemonRouter, store: Arc<ChatAiSt
                 let timeout_ms = get_u64(req, &["timeoutMs", "timeout_ms"]);
 
                 let (parsed_protocol, models) = chat_ai_streams::http_fetch_channel_models(
-                    protocol, base_url, api_key, timeout_ms,
+                    &store.config_store,
+                    protocol,
+                    base_url,
+                    api_key,
+                    timeout_ms,
                 )
                 .await?;
 
@@ -4203,17 +4621,31 @@ fn register_channel_sync_commands(router: &mut DaemonRouter, store: Arc<ChatAiSt
         });
     }
 
-    router.register("flint_channel_sync_test_connection", |params, _events| async move {
-        let req = unwrap_request(&params);
-        let protocol = get_non_empty_str(req, &["protocol"]).unwrap_or("openai-compatible");
-        let base_url = get_str(req, &["baseUrl", "base_url"]).unwrap_or("").trim();
-        let api_key = get_str(req, &["apiKey", "api_key"]).unwrap_or("");
-        let timeout_ms = get_u64(req, &["timeoutMs", "timeout_ms"]);
-        Ok(chat_ai_streams::http_test_channel_connection(
-            protocol, base_url, api_key, timeout_ms,
-        )
-        .await)
-    });
+    {
+        let config_store = Arc::clone(&store.config_store);
+        router.register(
+            "flint_channel_sync_test_connection",
+            move |params, _events| {
+                let config_store = Arc::clone(&config_store);
+                async move {
+                    let req = unwrap_request(&params);
+                    let protocol =
+                        get_non_empty_str(req, &["protocol"]).unwrap_or("openai-compatible");
+                    let base_url = get_str(req, &["baseUrl", "base_url"]).unwrap_or("").trim();
+                    let api_key = get_str(req, &["apiKey", "api_key"]).unwrap_or("");
+                    let timeout_ms = get_u64(req, &["timeoutMs", "timeout_ms"]);
+                    Ok(chat_ai_streams::http_test_channel_connection(
+                        &config_store,
+                        protocol,
+                        base_url,
+                        api_key,
+                        timeout_ms,
+                    )
+                    .await)
+                }
+            },
+        );
+    }
 
     {
         let store = Arc::clone(&store);
@@ -4560,30 +4992,293 @@ fn builtin_tool_info_value(entry: BuiltinToolCatalogEntry) -> Value {
     })
 }
 
-fn is_relative_json_path(value: Option<&Value>) -> bool {
-    value
-        .and_then(Value::as_str)
-        .is_some_and(|path| !path.is_empty() && !Path::new(path).is_absolute())
+// The compatibility RPC has no ambient workspace. Bind the caller's explicit
+// scope once; execution must consume the checked operand, not the raw input.
+struct CompatToolWorkspace {
+    root: PathBuf,
 }
 
-fn tool_requires_workspace(tool_name: &str, input: &Value) -> bool {
-    match tool_name {
-        "ExecCommand" | "Bash" => true,
-        "Glob" | "Grep" => input.get("path").is_none() || is_relative_json_path(input.get("path")),
-        "Read" | "Edit" | "GetFileDiff" => is_relative_json_path(input.get("file_path")),
-        "Write" => {
-            if let Some(payload) = input.get("payload").and_then(Value::as_str) {
-                let first_line = payload.split_once('\n').map_or(payload, |(first, _)| first);
-                let trimmed = first_line.trim_end_matches('\r');
-                match trimmed.strip_prefix("+++ ") {
-                    Some(p) if !p.trim().is_empty() => !Path::new(p.trim()).is_absolute(),
-                    _ => true,
-                }
-            } else {
-                is_relative_json_path(input.get("file_path"))
+// A compatibility caller can use either spelling, but never choose a scope or
+// operation by ordering two contradictory fields.
+fn compat_alias<'a>(
+    obj: &'a Value,
+    first: &str,
+    second: &str,
+) -> Result<Option<&'a Value>, String> {
+    let get = |key| obj.get(key).filter(|value| !value.is_null());
+    match (get(first), get(second)) {
+        (Some(a), Some(b)) if a != b => Err(format!("Conflicting aliases for {first}")),
+        (a, b) => Ok(a.or(b)),
+    }
+}
+
+fn compat_text(value: &Value) -> Result<&str, String> {
+    value
+        .as_str()
+        .filter(|text| !text.trim().is_empty())
+        .ok_or_else(|| "Expected a nonempty string".into())
+}
+
+fn compat_tool_input(req: &Value) -> Result<(&str, &Value), String> {
+    let tool = compat_alias(req, "toolName", "tool_name")?
+        .map(compat_text)
+        .transpose()?
+        .ok_or("Missing 'toolName' parameter")?
+        .trim();
+    if find_builtin_tool(tool).is_none() {
+        return Err(format!("Tool '{tool}' not found"));
+    }
+    Ok((tool, compat_alias(req, "input", "parameters")?.unwrap_or(&Value::Null)))
+}
+
+// The kernel takes a narrower open-session DTO. Reject remote routing
+// evidence before dropping any source (wire request or persisted metadata).
+fn init_local_target_root(scope: &Value) -> Result<Option<&str>, String> {
+    crate::kernel::require_native_local_scope(scope)?;
+    let target = compat_alias(scope, "executionTarget", "execution_target")?;
+    if let Some(target) = target {
+        if !target.is_object() {
+            return Err("/init requires a local execution target object".into());
+        }
+        crate::kernel::require_native_local_scope(target)?;
+        if get_non_empty_str(target, &["kind"]).is_some_and(|k|
+            !matches!(k, "local" | "managedWorktree" | "existingWorktree"))
+        {
+            return Err("/init requires a local execution target; refusing unknown or remote target".into());
+        }
+    }
+    let kind = compat_alias(scope, "workspaceKind", "workspace_kind")?
+        .map(compat_text).transpose()?;
+    let hostname = compat_alias(scope, "workspaceHostname", "workspace_hostname")?
+        .map(compat_text).transpose()?;
+    if kind.is_some_and(|k| !["normal", "assistant", "local"].iter()
+        .any(|local| k.trim().eq_ignore_ascii_case(local)))
+        || hostname.is_some_and(|h| !h.trim().eq_ignore_ascii_case("localhost"))
+    {
+        return Err("/init requires a local workspace; refusing remote execution".into());
+    }
+    match target {
+        Some(t) => compat_alias(t, "rootPath", "root_path")?.map(compat_text).transpose(),
+        None => Ok(None),
+    }
+}
+
+impl CompatToolWorkspace {
+    const REMOTE: &'static str = "Remote workspaces cannot be used for local execution";
+
+    async fn resolve(sessions: &SessionStore, req: &Value) -> Result<Self, String> {
+        crate::kernel::require_native_local_scope(req)?;
+        let kind = compat_alias(req, "workspaceKind", "workspace_kind")?
+            .map(compat_text)
+            .transpose()?;
+        if let Some(kind) = kind {
+            let kind = kind.trim();
+            if kind.eq_ignore_ascii_case("remote") {
+                return Err(Self::REMOTE.into());
+            }
+            if !["normal", "assistant", "local"].iter().any(|k| kind.eq_ignore_ascii_case(k)) {
+                return Err("Unsupported workspace kind for local tools".into());
             }
         }
-        _ => false,
+
+        let id = compat_alias(req, "workspaceId", "workspace_id")?
+            .map(compat_text)
+            .transpose()?
+            .map(str::trim);
+        let path = compat_alias(req, "workspacePath", "workspace_path")?
+            .map(compat_text)
+            .transpose()?;
+        Self::resolve_root(sessions, id, path).await
+    }
+
+    async fn resolve_root(
+        sessions: &SessionStore,
+        id: Option<&str>,
+        path: Option<&str>,
+    ) -> Result<Self, String> {
+        if let Some(raw) = path {
+            Self::check_path_form(Path::new(raw))?;
+            if !Path::new(raw).is_absolute() {
+                return Err("workspacePath must be an absolute directory".into());
+            }
+        }
+
+        let registry = sessions.get_workspace_store();
+        let registered = match (id, registry.as_ref(), path) {
+            (Some(id), Some(registry), _) => Some(
+                registry.find_workspace_any(id).await.ok_or("Unknown workspaceId")?,
+            ),
+            (Some(_), None, _) => return Err("Cannot resolve workspaceId without a workspace registry".into()),
+            (None, Some(registry), Some(path)) => registry.find_workspace_by_path(path).await,
+            _ => None,
+        };
+        if registered.as_ref().is_some_and(|ws| ws.workspace_kind.eq_ignore_ascii_case("remote")) {
+            return Err(Self::REMOTE.into());
+        }
+
+        let canonical_dir = |raw: &str| -> Result<PathBuf, String> {
+            let dir = Path::new(raw);
+            Self::check_path_form(dir)?;
+            if !dir.is_absolute() {
+                return Err("Workspace root must be an absolute directory".into());
+            }
+            let root = fs::canonicalize(dir)
+                .ok()
+                .filter(|path| path.is_dir())
+                .ok_or("Workspace must resolve to an existing directory")?;
+            Self::check_path_form(&root)?;
+            Ok(root)
+        };
+        let supplied = path.map(canonical_dir).transpose()?;
+        let registered = match (registered, registry, supplied.as_deref()) {
+            (None, Some(registry), Some(dir)) => match dunce::simplified(dir).to_str() {
+                Some(canonical) if Some(canonical) != path => {
+                    registry.find_workspace_by_path(canonical).await
+                }
+                _ => None,
+            },
+            (entry, _, _) => entry,
+        };
+        let root = match registered {
+            Some(ws) => {
+                if ws.workspace_kind.eq_ignore_ascii_case("remote") {
+                    return Err(Self::REMOTE.into());
+                }
+                let root = canonical_dir(&ws.root_path)?;
+                if supplied.is_some_and(|path| path != root) {
+                    return Err("workspacePath does not match the registered workspace".into());
+                }
+                root
+            }
+            None => supplied.ok_or("A workspacePath or registered workspaceId is required")?,
+        };
+        Ok(Self { root })
+    }
+
+    fn check_path_form(_path: &Path) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            use std::path::{Component, Prefix};
+            for component in _path.components() {
+                match component {
+                    // Only fully qualified local disk paths and ordinary relative
+                    // paths have unambiguous meanings in this native-local API.
+                    Component::Prefix(p) if !_path.is_absolute()
+                        || !matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) =>
+                    {
+                        return Err("Expected a local disk path".into());
+                    }
+                    Component::RootDir if !_path.is_absolute() => {
+                        return Err("Drive-relative or rooted tool path".into());
+                    }
+                    Component::Normal(name) => {
+                        let name = name.to_string_lossy();
+                        let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+                        let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+                            || stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"))
+                                .is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"));
+                        if device || name.ends_with(['.', ' '])
+                            || name.contains([':', '<', '>', '"', '|', '?', '*', '/'])
+                            || name.chars().any(|c| c.is_ascii_control())
+                        {
+                            return Err("Invalid Windows path component".into());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn contained_path(&self, raw: &str, allow_new: bool) -> Result<PathBuf, String> {
+        let raw = Path::new(raw);
+        Self::check_path_form(raw)?;
+        let candidate = self.root.join(raw);
+        if !candidate.is_absolute() {
+            return Err("Tool path must resolve from the workspace".into());
+        }
+        // Writes may name new descendants. Only peel genuinely absent normal
+        // components: a dangling link or an unresolved '..' is not a new name.
+        let mut existing = candidate.as_path();
+        const UNRESOLVED: &str = "Cannot resolve tool path in the workspace";
+        let resolved = loop {
+            match fs::canonicalize(existing) {
+                Ok(path) => break path,
+                Err(err) if allow_new && err.kind() == std::io::ErrorKind::NotFound => {
+                    let parent = existing.parent().ok_or(UNRESOLVED)?;
+                    let name = existing.file_name().ok_or(UNRESOLVED)?;
+                    if !fs::symlink_metadata(parent.join(name))
+                        .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+                    {
+                        return Err(UNRESOLVED.into());
+                    }
+                    existing = parent;
+                }
+                Err(_) => return Err(UNRESOLVED.into()),
+            }
+        };
+        if !resolved.starts_with(&self.root) {
+            return Err("Tool path is outside the workspace".into());
+        }
+        if existing == candidate.as_path() {
+            return Ok(resolved);
+        }
+        if !resolved.is_dir() {
+            return Err("Tool path parent is not a directory".into());
+        }
+        let suffix = candidate.strip_prefix(existing).map_err(|_| "Invalid tool path")?;
+        if !suffix.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+            return Err("Invalid new workspace path".into());
+        }
+        Ok(resolved.join(suffix))
+    }
+
+    fn operand(&self, tool_name: &str, input: &Value) -> Result<PathBuf, String> {
+        let (fields, required): (&[&str], bool) = match tool_name {
+            "Read" | "Edit" | "Write" | "Delete" | "FileStats" | "GetFileDiff" => (&["file_path", "path"], true),
+            "Ls" => (&["path", "directory"], false),
+            "Glob" | "Grep" => (&["path"], false),
+            "ExecCommand" | "bash" | "Bash" => (&["workdir", "cwd"], false),
+            _ => (&[], false),
+        };
+        let mut bound = None;
+        let mut bind = |raw: &str| -> Result<(), String> {
+            let path = self.contained_path(raw, tool_name == "Write")?;
+            if bound.as_ref().is_some_and(|other| other != &path) {
+                return Err("Conflicting tool path aliases".into());
+            }
+            if matches!(tool_name, "ExecCommand" | "bash" | "Bash") && !path.is_dir() {
+                return Err("Command working directory must be a directory".into());
+            }
+            bound = Some(path);
+            Ok(())
+        };
+        for &field in fields {
+            if let Some(value) = input.get(field).filter(|v| !v.is_null()) {
+                bind(compat_text(value)?)?;
+            }
+        }
+        if tool_name == "Write" {
+            if let Some(payload) = input.get("payload").filter(|v| !v.is_null()) {
+                let path = payload.as_str()
+                    .and_then(|text| text.lines().next())
+                    .and_then(|line| line.strip_prefix("+++ "))
+                    .map(str::trim)
+                    .filter(|path| !path.is_empty())
+                    .ok_or("Write payload must start with a target path")?;
+                bind(path)?;
+            }
+        }
+        if tool_name == flint_harness::tools::read_files::NAME {
+            for path in flint_harness::tools::read_files::parse(input)? {
+                self.contained_path(&path, false)?;
+            }
+        }
+        if required && bound.is_none() {
+            return Err("Missing 'file_path' parameter".into());
+        }
+        Ok(bound.unwrap_or_else(|| self.root.clone()))
     }
 }
 
@@ -4628,30 +5323,16 @@ fn simple_glob_match(pattern: &str, candidate: &str) -> bool {
 fn execute_safe_builtin_tool(
     tool_name: &str,
     input: &Value,
-    workspace_path: Option<&str>,
+    workspace: &CompatToolWorkspace,
 ) -> Result<Value, String> {
     const SAFE_SKIP_DIRS: &[&str] = &[".git", "node_modules", "target", "dist", "build"];
     const MAX_TRAVERSE_FILES: usize = 5_000;
     const MAX_GREP_FILE_BYTES: u64 = 1_048_576;
 
-    let base_dir = workspace_path
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-
-    let resolve_path = |raw: &str| -> PathBuf {
-        let p = Path::new(raw);
-        if p.is_absolute() {
-            p.to_path_buf()
-        } else {
-            base_dir.join(p)
-        }
-    };
+    let resolved = workspace.operand(tool_name, input)?;
 
     match tool_name {
         "Read" => {
-            let file_path = get_non_empty_str(input, &["file_path", "path"])
-                .ok_or_else(|| "Missing 'file_path' parameter".to_string())?;
-            let resolved = resolve_path(file_path);
             let content = fs::read_to_string(&resolved)
                 .map_err(|err| format!("Failed to read '{}': {err}", resolved.display()))?;
             let lines: Vec<&str> = content.lines().collect();
@@ -4665,15 +5346,13 @@ fn execute_safe_builtin_tool(
                 .collect::<Vec<_>>()
                 .join("\n");
             Ok(json!({
-                "file_path": resolved.to_string_lossy(),
+                "file_path": dunce::simplified(&resolved).to_string_lossy(),
                 "content": slice,
                 "total_lines": lines.len()
             }))
         }
         "Ls" => {
-            let dir_path = get_non_empty_str(input, &["path", "directory"])
-                .map(resolve_path)
-                .unwrap_or(base_dir);
+            let dir_path = resolved;
             let mut entries = Vec::new();
             let rd = fs::read_dir(&dir_path)
                 .map_err(|err| format!("Failed to list '{}': {err}", dir_path.display()))?;
@@ -4684,18 +5363,15 @@ fn execute_safe_builtin_tool(
             }
             entries.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
             Ok(json!({
-                "path": dir_path.to_string_lossy(),
+                "path": dunce::simplified(&dir_path).to_string_lossy(),
                 "entries": entries
             }))
         }
         "FileStats" => {
-            let target = get_non_empty_str(input, &["file_path", "path"])
-                .ok_or_else(|| "Missing 'file_path' parameter".to_string())?;
-            let resolved = resolve_path(target);
             let meta = fs::metadata(&resolved)
                 .map_err(|err| format!("Failed to stat '{}': {err}", resolved.display()))?;
             Ok(json!({
-                "path": resolved.to_string_lossy(),
+                "path": dunce::simplified(&resolved).to_string_lossy(),
                 "exists": true,
                 "is_file": meta.is_file(),
                 "is_dir": meta.is_dir(),
@@ -4709,9 +5385,7 @@ fn execute_safe_builtin_tool(
             let max_results = get_usize(input, &["max_results", "maxResults"])
                 .unwrap_or(200)
                 .clamp(1, 1000);
-            let search_root = get_non_empty_str(input, &["path"])
-                .map(resolve_path)
-                .unwrap_or_else(|| base_dir.clone());
+            let search_root = resolved;
             if !search_root.is_dir() {
                 return Err(format!(
                     "Glob search root is not a directory: '{}'",
@@ -4722,10 +5396,13 @@ fn execute_safe_builtin_tool(
             let mut matches = Vec::new();
             let mut stack = vec![search_root.clone()];
             let mut visited = 0usize;
+            let mut seen_dirs = BTreeSet::new();
             while let Some(dir) = stack.pop() {
                 if matches.len() >= max_results || visited >= MAX_TRAVERSE_FILES {
                     break;
                 }
+                let Ok(dir) = fs::canonicalize(dir) else { continue };
+                if !dir.starts_with(&search_root) || !seen_dirs.insert(dir.clone()) { continue; }
                 let Ok(rd) = fs::read_dir(&dir) else {
                     continue;
                 };
@@ -4777,9 +5454,7 @@ fn execute_safe_builtin_tool(
             let max_matches = get_usize(input, &["max_matches", "maxMatches"])
                 .unwrap_or(100)
                 .clamp(1, 500);
-            let search_root = get_non_empty_str(input, &["path"])
-                .map(resolve_path)
-                .unwrap_or_else(|| base_dir.clone());
+            let search_root = resolved;
             if !search_root.exists() {
                 return Err(format!(
                     "Grep search path does not exist: '{}'",
@@ -4797,10 +5472,13 @@ fn execute_safe_builtin_tool(
             } else {
                 Vec::new()
             };
+            let mut seen_dirs = BTreeSet::new();
             while let Some(dir) = stack.pop() {
                 if candidate_files.len() >= MAX_TRAVERSE_FILES {
                     break;
                 }
+                let Ok(dir) = fs::canonicalize(dir) else { continue };
+                if !dir.starts_with(&search_root) || !seen_dirs.insert(dir.clone()) { continue; }
                 let Ok(rd) = fs::read_dir(&dir) else {
                     continue;
                 };
@@ -4826,6 +5504,8 @@ fn execute_safe_builtin_tool(
                 }
             }
             'files: for path in candidate_files {
+                let Ok(path) = fs::canonicalize(path) else { continue };
+                if !path.starts_with(&workspace.root) { continue; }
                 let Ok(meta) = fs::metadata(&path) else {
                     continue;
                 };
@@ -4836,7 +5516,7 @@ fn execute_safe_builtin_tool(
                     continue;
                 };
                 let rel = path
-                    .strip_prefix(&base_dir)
+                    .strip_prefix(&workspace.root)
                     .unwrap_or(&path)
                     .to_string_lossy()
                     .replace('\\', "/");
@@ -4881,6 +5561,13 @@ fn register_queue_and_tools_commands(router: &mut DaemonRouter, store: Arc<ChatA
                     return Err(format!(
                         "ACP session '{session_id}' cannot use built-in dialog queue ('manage_dialog_queue'); use ACP dialog turn commands instead"
                     ));
+                }
+
+                if matches!(action, "submit" | "promote") {
+                    crate::kernel::require_native_local_scope(req)?;
+                    if let Some(message) = req.get("message") {
+                        crate::kernel::require_native_local_scope(message)?;
+                    }
                 }
 
                 let mut guard = store.state.lock().await;
@@ -5589,40 +6276,31 @@ fn register_queue_and_tools_commands(router: &mut DaemonRouter, store: Arc<ChatA
         Ok(found.unwrap_or(Value::Null))
     });
 
-    router.register("validate_tool_input", |params, _events| async move {
-        let req = unwrap_request(&params);
-        let tool_name = get_non_empty_str(req, &["toolName", "tool_name"])
-            .ok_or_else(|| "Missing 'toolName' parameter".to_string())?;
-        if find_builtin_tool(tool_name).is_none() {
-            return Err(format!("Tool '{tool_name}' not found"));
-        }
-        let input = req
-            .get("input")
-            .or_else(|| req.get("parameters"))
-            .unwrap_or(&Value::Null);
-        let workspace_ref =
-            get_non_empty_str(req, &["workspaceId", "workspace_id", "workspacePath", "workspace_path"]);
-        if tool_requires_workspace(tool_name, input) && workspace_ref.is_none() {
-            return Err(format!(
-                "workspacePath is required to execute tool '{tool_name}' with workspace-relative input"
-            ));
-        }
-        if !input.is_object() {
-            return Ok(json!({
+    let sessions = Arc::clone(&store.sessions_store);
+    router.register("validate_tool_input", move |params, _events| {
+        let sessions = Arc::clone(&sessions);
+        async move {
+            let req = unwrap_request(&params);
+            let (tool_name, input) = compat_tool_input(req)?;
+            let workspace = CompatToolWorkspace::resolve(&sessions, req).await?;
+            if !input.is_object() {
+                return Ok(json!({
+                    "tool_name": tool_name,
+                    "valid": false,
+                    "message": "Tool input must be a JSON object",
+                    "error_code": 400,
+                    "meta": Value::Null
+                }));
+            }
+            workspace.operand(tool_name, input)?;
+            Ok(json!({
                 "tool_name": tool_name,
-                "valid": false,
-                "message": "Tool input must be a JSON object",
-                "error_code": 400,
+                "valid": true,
+                "message": Value::Null,
+                "error_code": Value::Null,
                 "meta": Value::Null
-            }));
+            }))
         }
-        Ok(json!({
-            "tool_name": tool_name,
-            "valid": true,
-            "message": Value::Null,
-            "error_code": Value::Null,
-            "meta": Value::Null
-        }))
     });
 
     {
@@ -5632,23 +6310,8 @@ fn register_queue_and_tools_commands(router: &mut DaemonRouter, store: Arc<ChatA
             async move {
                 let started = Instant::now();
                 let req = unwrap_request(&params);
-                let tool_name = get_non_empty_str(req, &["toolName", "tool_name"])
-                    .ok_or_else(|| "Missing 'toolName' parameter".to_string())?;
-                if find_builtin_tool(tool_name).is_none() {
-                    return Err(format!("Tool '{tool_name}' not found"));
-                }
-                let input = req
-                    .get("input")
-                    .or_else(|| req.get("parameters"))
-                    .unwrap_or(&Value::Null);
-                let workspace_path = get_non_empty_str(req, &["workspacePath", "workspace_path"]);
-                let workspace_ref = workspace_path
-                    .or_else(|| get_non_empty_str(req, &["workspaceId", "workspace_id"]));
-                if tool_requires_workspace(tool_name, input) && workspace_ref.is_none() {
-                    return Err(format!(
-                        "workspacePath is required to execute tool '{tool_name}' with workspace-relative input"
-                    ));
-                }
+                let (tool_name, input) = compat_tool_input(req)?;
+                let workspace = CompatToolWorkspace::resolve(&store.sessions_store, req).await?;
                 if !input.is_object() {
                     return Ok(json!({
                         "tool_name": tool_name,
@@ -5665,9 +6328,8 @@ fn register_queue_and_tools_commands(router: &mut DaemonRouter, store: Arc<ChatA
                 }
                 let tool_name_owned = tool_name.to_string();
                 let input_owned = input.clone();
-                let ws_owned = workspace_path.map(ToOwned::to_owned);
                 let exec_res = tokio::task::spawn_blocking(move || {
-                    execute_safe_builtin_tool(&tool_name_owned, &input_owned, ws_owned.as_deref())
+                    execute_safe_builtin_tool(&tool_name_owned, &input_owned, &workspace)
                 })
                 .await
                 .map_err(|err| format!("Failed to join tool execution task: {err}"))?;
@@ -5755,38 +6417,49 @@ fn register_queue_and_tools_commands(router: &mut DaemonRouter, store: Arc<ChatA
 
 const SESSION_TURN_CATALOG_PREVIEW_CHAR_LIMIT: usize = 320;
 
-fn build_turn_catalog(session_id: &str, turns: &[DialogTurnData]) -> Value {
-    let entries: Vec<Value> = turns
-        .iter()
-        .enumerate()
-        .map(|(ordinal, turn)| {
-            let mut chars = turn.user_message.content.trim().chars();
-            let preview: String = chars
-                .by_ref()
-                .take(SESSION_TURN_CATALOG_PREVIEW_CHAR_LIMIT)
-                .collect();
-            let preview_truncated = chars.next().is_some();
-            json!({
-                "ordinal": ordinal,
-                "storageTurnIndex": turn.turn_index,
-                "turnId": turn.turn_id,
-                "preview": preview,
-                "previewTruncated": preview_truncated,
-                "timestamp": turn.timestamp,
-                "status": turn.status
-            })
-        })
+fn turn_catalog_entry(ordinal: usize, turn: &DialogTurnData) -> Value {
+    let mut chars = turn.user_message.content.trim().chars();
+    let preview: String = chars
+        .by_ref()
+        .take(SESSION_TURN_CATALOG_PREVIEW_CHAR_LIMIT)
         .collect();
-    let rev_seed = format!(
+    let preview_truncated = chars.next().is_some();
+    json!({
+        "ordinal": ordinal,
+        "storageTurnIndex": turn.turn_index,
+        "turnId": turn.turn_id,
+        "preview": preview,
+        "previewTruncated": preview_truncated,
+        "timestamp": turn.timestamp,
+        "status": turn.status
+    })
+}
+
+fn turn_catalog_revision(session_id: &str, entries: &[Value]) -> String {
+    fnv1a_64_hex(&format!(
         "{session_id}:{}:{}",
-        turns.len(),
-        turns.last().map_or("", |t| t.turn_id.as_str())
-    );
+        entries.len(),
+        entries
+            .last()
+            .and_then(|t| t["turnId"].as_str())
+            .unwrap_or("")
+    ))
+}
+
+pub(crate) fn build_turn_catalog<'a>(
+    session_id: &str,
+    turns: impl IntoIterator<Item = &'a DialogTurnData>,
+) -> Value {
+    let entries: Vec<_> = turns
+        .into_iter()
+        .enumerate()
+        .map(|(i, t)| turn_catalog_entry(i, t))
+        .collect();
     json!({
         "schemaVersion": 1,
         "sessionId": session_id,
-        "revision": fnv1a_64_hex(&rev_seed),
-        "totalTurnCount": turns.len(),
+        "revision": turn_catalog_revision(session_id, &entries),
+        "totalTurnCount": entries.len(),
         "complete": true,
         "entries": entries
     })
@@ -6328,51 +7001,107 @@ fn register_session_lifecycle_commands(router: &mut DaemonRouter, store: Arc<Cha
             async move {
                 let req = unwrap_request(&params);
                 let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
-                    .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?
-                    .to_string();
+                    .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?;
+                validate_session_id(session_id)?;
+                let requested_target = init_local_target_root(req)?;
+                let kernel = store.get_kernel_manager().ok_or_else(|| {
+                    "/init is unavailable: no kernel turn executor is attached".to_string()
+                })?;
+                let scope = SessionScope::from_value(req);
+                let meta = store.sessions_store.load_session_metadata(scope.clone(), session_id).await?;
+                if is_acp_session_id_prefix(session_id)
+                    || meta.as_ref().is_some_and(|m| is_acp_session_metadata(session_id, m))
+                    || get_non_empty_str(req, &["agentType", "agent_type"]).is_some_and(|a| a.starts_with("acp:"))
+                {
+                    return Err("/init is not supported for ACP sessions by this daemon".into());
+                }
+                if kernel.is_session_busy(session_id) {
+                    return Err("/init requires an idle session".into());
+                }
+                // Check the stored scope before merging hints: a local-looking path
+                // in the request cannot make an SSH session locally executable.
+                let stored = meta.as_ref().map(|m| to_json(m, "session routing metadata")).transpose()?;
+                let stored_target = stored.as_ref().map(init_local_target_root).transpose()?.flatten();
+                let custom_target = meta.as_ref().and_then(|m| m.custom_metadata.as_ref())
+                    .map(init_local_target_root).transpose()?.flatten();
+                let stored_id = meta.as_ref().and_then(|m|
+                    m.workspace_id.as_deref().or(m.project_workspace_id.as_deref()));
+                let stored_path = meta.as_ref().and_then(|m|
+                    m.workspace_path.as_deref().or(m.project_workspace_path.as_deref()));
+                let requested_id = scope.workspace_id.as_deref().or(scope.project_workspace_id.as_deref());
+                let requested_path = scope.workspace_path.as_deref().or(scope.project_workspace_path.as_deref());
+                if requested_id.zip(stored_id).is_some_and(|(a, b)| a != b)
+                    || requested_path.zip(stored_path).is_some_and(|(a, b)| Path::new(a) != Path::new(b))
+                {
+                    return Err("/init workspace does not match the stored session".into());
+                }
+                // Resolve ID-only requests, but never use an active workspace or
+                // the kernel's session directory as an implicit project root.
+                let workspace_id = requested_id.or(stored_id).map(str::to_owned);
+                let workspace = CompatToolWorkspace::resolve_root(
+                    &store.sessions_store, workspace_id.as_deref(), requested_path.or(stored_path),
+                ).await?;
+                // The kernel gives a bound worktree precedence over workspacePath.
+                // Do not report that we initialized one project while writing to another.
+                for path in [requested_target, stored_target, custom_target].into_iter().flatten() {
+                    let path = Path::new(path.trim());
+                    CompatToolWorkspace::check_path_form(path)?;
+                    if !path.is_absolute() || tokio::fs::canonicalize(path).await.ok().as_deref()
+                        != Some(workspace.root.as_path())
+                    {
+                        return Err("/init execution target does not match the requested workspace".into());
+                    }
+                }
+                // Preserve an explicit path for the kernel's independent SSH
+                // ownership checks (including its secondary remote catalogs).
+                let workspace_path = requested_path.or(stored_path)
+                    .or_else(|| dunce::simplified(&workspace.root).to_str())
+                    .ok_or("/init workspace path is not UTF-8")?.to_owned();
+                let open = crate::kernel::OpenKernelSessionRequest {
+                    session_id: session_id.to_owned(),
+                    workspace_path: Some(workspace_path.clone()),
+                    workspace_id: workspace_id.clone(),
+                    ..Default::default()
+                };
+                // Reopening a cached kernel session can update its workspace_id but
+                // not its live WorkspacePort/cwd. The manager has no checked-rebind
+                // API; do not evict user state or trust mutable display metadata.
+                if kernel.has_session(session_id) {
+                    return Err("/init cannot verify the workspace of an already open kernel session; use a new session in this workspace".into());
+                }
+                kernel.open_session(open, events).await?;
+
                 let root = store.config_store.get_all().await;
                 let lang = root
                     .get("app")
                     .and_then(|app| get_str(app, &["language"]))
                     .unwrap_or("en-US");
-                let is_chinese = lang.to_ascii_lowercase().starts_with("zh");
-                let (query, _prompt) = build_init_agents_md_prompt(is_chinese);
-                let turn_id = format!("init-agents-{}", Uuid::new_v4().simple());
-                events.emit(
-                    "agentic://dialog-turn-started",
-                    json!({
-                        "sessionId": session_id,
-                        "turnId": turn_id,
-                        "userInput": query
-                    }),
-                );
-                Ok(json!({
-                    "success": true,
-                    "message": format!("Initialized AGENTS.md workflow turn '{turn_id}'")
-                }))
+                let (query, prompt) = build_init_agents_md_prompt(lang.to_ascii_lowercase().starts_with("zh"));
+                let input = format!("{prompt}\n\n{query}");
+                kernel.prepare_turn_context(session_id, crate::kernel::TurnStartMetadata {
+                    user_input: query.clone(),
+                    original_user_input: Some(query),
+                    workspace_path: Some(workspace_path),
+                    workspace_id,
+                    ..Default::default()
+                });
+                kernel.submit_turn(session_id, input, Vec::new())?;
+                Ok(json!({ "success": true, "message": "Submitted /init turn to flint-kernel" }))
             }
         });
     }
 
     // 12. recover_interrupted_dialog_turn
-    router.register("recover_interrupted_dialog_turn", |params, events| async move {
+    router.register("recover_interrupted_dialog_turn", |params, _events| async move {
         let req = unwrap_request(&params);
         let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
-            .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?
-            .to_string();
-        let dialog_turn_id = get_non_empty_str(req, &["dialogTurnId", "dialog_turn_id", "turnId"])
-            .ok_or_else(|| "Missing 'dialogTurnId' parameter".to_string())?
-            .to_string();
-        let execution_generation =
-            get_u64(req, &["executionGeneration", "execution_generation"]).unwrap_or(0);
-        let next_gen = execution_generation.saturating_add(1);
-        let payload = json!({
-            "sessionId": session_id,
-            "turnId": dialog_turn_id,
-            "executionGeneration": next_gen
-        });
-        events.emit("agentic://dialog-turn-recovered", payload.clone());
-        Ok(payload)
+            .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?;
+        let turn_id = get_non_empty_str(req, &["dialogTurnId", "dialog_turn_id", "turnId"])
+            .ok_or_else(|| "Missing 'dialogTurnId' parameter".to_string())?;
+        // Restoring ACP history in restore_session_view does not resume turn execution.
+        Err(format!(
+            "Interrupted turn recovery is not supported by this daemon: session '{session_id}', turn '{turn_id}' was not resumed"
+        ))
     });
 
     // 13. set_subagent_timeout
@@ -6410,47 +7139,30 @@ fn register_session_lifecycle_commands(router: &mut DaemonRouter, store: Arc<Cha
                 validate_session_id(&session_id)?;
                 let tail_turn_count = get_usize(req, &["tailTurnCount", "tail_turn_count"]);
 
-                let (mut metadata, mut all_turns) = store
-                    .load_session_metadata_and_turns(req, &session_id)
-                    .await?
-                    .ok_or_else(|| format!("Session metadata not found: {session_id}"))?;
-                let is_acp = is_acp_session_metadata(&session_id, &metadata);
+                let scope = SessionScope::from_value(req);
+                let meta = store.sessions_store.load_session_metadata(scope.clone(), &session_id)
+                    .await?.ok_or_else(|| format!("Session metadata not found: {session_id}"))?;
+                let is_acp = is_acp_session_metadata(&session_id, &meta);
                 if is_acp {
-                    store
-                        .recover_acp_session_history(req, &session_id, &metadata)
-                        .await;
-                    if store.sessions_store.get_acp_bridge().is_some() {
-                        if let Some((reloaded_meta, reloaded_turns)) = store
-                            .load_session_metadata_and_turns(req, &session_id)
-                            .await?
-                        {
-                            metadata = reloaded_meta;
-                            all_turns = reloaded_turns;
-                        }
-                    }
-                    let acp_running = store
-                        .sessions_store
-                        .get_acp_bridge()
-                        .is_some_and(|bridge| bridge.is_session_running(&session_id));
-                    if !acp_running {
-                        recover_interrupted_acp_turns_in_memory(&metadata, &mut all_turns);
-                    }
+                    store.recover_acp_session_history(req, &session_id, &meta).await;
                 }
-                let (manual, auto) = crate::sessions::compression_counts(&all_turns);
-                let total_turn_count = all_turns.len();
-                let turn_catalog = build_turn_catalog(&session_id, &all_turns);
-                let (mut turns, is_partial) = match tail_turn_count {
-                    Some(tail) if tail > 0 && tail < total_turn_count => {
-                        let turns = all_turns.split_off(total_turn_count - tail);
-                        drop(all_turns);
-                        (turns, true)
-                    }
-                    _ => (all_turns, false),
-                };
+                let limit = tail_turn_count.unwrap_or(0);
+                let mut view = store.sessions_store.load_indexed_window(
+                    scope, &session_id, crate::sessions::ViewRange::Tail(limit),
+                ).await?.ok_or_else(|| format!("Session metadata not found: {session_id}"))?;
+                if is_acp && !store.sessions_store.get_acp_bridge()
+                    .is_some_and(|bridge| bridge.is_session_running(&session_id)) {
+                    recover_interrupted_acp_window(&session_id, &mut view, limit);
+                }
+                let metadata = view.metadata;
+                let turn_catalog = view.catalog;
+                let total_turn_count = turn_catalog["totalTurnCount"].as_u64().unwrap_or(0) as usize;
+                let mut turns = view.turns;
                 compact_tool_results_for_session_view(&mut turns);
                 let loaded_turn_count = turns.len();
+                let is_partial = loaded_turn_count < total_turn_count;
                 let mut session_info = build_session_info_value(&metadata, total_turn_count);
-                session_info["compactionCount"] = json!(manual + auto);
+                session_info["compactionCount"] = json!(view.compaction_count);
                 let execution_projection = if is_acp {
                     Value::String("acp".to_string())
                 } else {
@@ -6544,7 +7256,7 @@ fn register_session_lifecycle_commands(router: &mut DaemonRouter, store: Arc<Cha
                     "interactionSnapshot": interaction_snapshot,
                     "runtimeEventSnapshot": runtime_event_snapshot,
                     "currentContextUsage": current_context_usage,
-                    "turnCatalog": turn_catalog,
+                    "turnCatalog": *turn_catalog,
                     "contextRestoreState": "pending",
                     "isPartial": is_partial,
                     "loadedTurnCount": loaded_turn_count,
@@ -6647,43 +7359,41 @@ fn register_session_lifecycle_commands(router: &mut DaemonRouter, store: Arc<Cha
                 let before = get_usize(req, &["before"]).unwrap_or(4);
                 let after = get_usize(req, &["after"]).unwrap_or(12);
 
-                let turns = store
-                    .load_session_metadata_and_turns(req, session_id)
-                    .await?
-                    .map(|(_, turns)| turns)
-                    .unwrap_or_default();
-                let (manual, auto) = crate::sessions::compression_counts(&turns);
-                let catalog = build_turn_catalog(session_id, &turns);
+                let range = crate::sessions::ViewRange::Around {
+                    target: target_idx, before, after, expected: expected_rev.map(str::to_owned),
+                };
+                let window = store.sessions_store.load_indexed_window(
+                    SessionScope::from_value(req), session_id, range,
+                ).await?;
+                let (catalog, mut window_turns, start, compaction_count) = match window {
+                    Some(w) => (w.catalog, w.turns, w.start, w.compaction_count),
+                    None => (Arc::new(build_turn_catalog(session_id, &[])), Vec::new(), 0, 0),
+                };
                 let catalog_rev = catalog["revision"].as_str().unwrap_or("").to_string();
 
                 if let Some(exp) = expected_rev {
                     if exp != catalog_rev {
                         return Ok(json!({
                             "status": "stale",
-                            "catalog": catalog
+                            "catalog": *catalog
                         }));
                     }
                 }
-                let Some(pos) = turns.iter().position(|t| t.turn_index == target_idx) else {
-                    return Ok(json!({
-                        "status": "not-found",
-                        "catalog": catalog
-                    }));
+                let Some(target_turn_id) = window_turns.iter().find(|t| t.turn_index == target_idx)
+                    .map(|t| t.turn_id.clone()) else {
+                    return Ok(json!({ "status": "not-found", "catalog": *catalog }));
                 };
-                let start = pos.saturating_sub(before);
-                let end = (pos + after + 1).min(turns.len());
-                let target_turn_id = turns[pos].turn_id.clone();
-                let mut window_turns = turns[start..end].to_vec();
+                let end = start + window_turns.len();
                 compact_tool_results_for_session_view(&mut window_turns);
                 Ok(json!({
-                    "compactionCount": manual + auto,
+                    "compactionCount": compaction_count,
                     "status": "ready",
                     "catalogRevision": catalog_rev,
-                    "totalTurnCount": turns.len(),
+                    "totalTurnCount": catalog["totalTurnCount"],
                     "startOrdinal": start,
                     "endOrdinalExclusive": end,
                     "targetTurnId": target_turn_id,
-                    "turnCatalog": catalog,
+                    "turnCatalog": *catalog,
                     "turns": window_turns
                 }))
             }
@@ -7343,6 +8053,10 @@ fn register_orchestration_and_stream_commands(
                     get_non_empty_str(req, &["workspaceId", "workspace_id"]).map(ToOwned::to_owned);
                 let workspace_path =
                     get_non_empty_str(req, &["workspacePath", "workspace_path"]).map(ToOwned::to_owned);
+                let requires_remote_workspace = crate::kernel::has_explicit_ssh_scope(req);
+                if requires_remote_workspace && !store.is_acp_session(&session_id, req).await {
+                    return Err(crate::kernel::NATIVE_SSH_UNBOUND.into());
+                }
                 let mut prompt = FlintTurnQueuePrompt {
                     id: Uuid::new_v4().to_string(),
                     session_id: session_id.clone(),
@@ -7355,6 +8069,7 @@ fn register_orchestration_and_stream_commands(
                     image_contexts: image_contexts.clone(),
                     workspace_id: workspace_id.clone(),
                     workspace_path: workspace_path.clone(),
+                    requires_remote_workspace,
                 };
 
                 let has_runtime = store.get_kernel_manager().is_some()
@@ -7400,6 +8115,7 @@ fn register_orchestration_and_stream_commands(
                                 let images = crate::kernel::extract_image_parts(&json!({
                                     "imageContexts": image_contexts
                                 }));
+                                prompt.require_native_local_scope()?;
                                 km.steer_turn(&session_id, content.clone(), images)?;
                                 prompt.status = "dispatched".to_string();
                             }
@@ -7623,6 +8339,7 @@ fn register_orchestration_and_stream_commands(
                                 let images = crate::kernel::extract_image_parts(&json!({
                                     "imageContexts": prompt.image_contexts
                                 }));
+                                prompt.require_native_local_scope()?;
                                 km.steer_turn(&sid, prompt.content.clone(), images)?;
                                 prompt.status = "dispatched".to_string();
                             }
@@ -8689,6 +9406,210 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn init_workspace_id_submits_the_prompt_only_for_native_local_sessions() {
+        use axum::{routing::post, Json, Router};
+
+        let mut h = TestHarness::new("init-routing");
+        let roots = crate::config::FlintStorageRoots::from_test_root(h.base_dir.clone());
+        let workspaces = Arc::new(crate::workspace::WorkspaceStore::with_roots(roots.clone()));
+        let project = h.base_dir.join("project");
+        fs::create_dir(&project).unwrap();
+        let ws = workspaces.open_path(&project.to_string_lossy()).await.unwrap();
+        // Make the active workspace a different directory: success must be
+        // bound to the requested id, not the last opened project.
+        let other = h.base_dir.join("other");
+        fs::create_dir(&other).unwrap();
+        workspaces.open_path(&other.to_string_lossy()).await.unwrap();
+        let sessions = Arc::new(SessionStore::with_roots(roots.clone(), Some(workspaces.clone())));
+        let kernel = Arc::new(crate::kernel::DaemonKernelManager::new(
+            h.base_dir.clone(), h.config_store.clone(), workspaces, sessions.clone(),
+        ));
+        h.router = DaemonRouter::new();
+        register_chat_ai_commands_with_runtime(
+            &mut h.router, h.config_store.clone(), sessions, None, Some(kernel.clone()),
+        );
+
+        // Capture the provider request, not just a turn-started UI event.
+        let (tx, mut bodies) = tokio::sync::mpsc::unbounded_channel();
+        let app = Router::new().route("/v1/chat/completions", post(move |Json(body): Json<Value>| {
+            let tx = tx.clone();
+            async move {
+                let _ = tx.send(body);
+                ([("content-type", "text/event-stream")], concat!(
+                    "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"OK\"},\"finish_reason\":null}]}
+
+",
+                    "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}
+
+",
+                    "data: [DONE]
+
+",
+                ))
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        h.config_store.set_path("ai", json!({
+            "models": [{"id":"fixture", "provider":"openai-chat", "model_name":"init-fixture",
+                        "base_url":base_url, "api_key":"offline", "enabled":true}],
+            "default_models":{"primary":"fixture"}
+        }), &h.events).await.unwrap();
+        h.config_store.set_path("app.language", json!("en-US"), &h.events).await.unwrap();
+
+        kernel.open_session(crate::kernel::OpenKernelSessionRequest {
+            session_id: "init-warm".into(),
+            workspace_path: Some(other.to_str().unwrap().to_owned()),
+            ..Default::default()
+        }, h.events.clone()).await.unwrap();
+        let mut events = h.events.subscribe();
+        let err = h.call_err("run_init_agents_md", json!({ "request": {
+            "sessionId":"init-warm", "workspaceId":ws.id
+        }})).await;
+        assert!(err.contains("already open"), "{err}");
+        assert!(kernel.has_session("init-warm")); // refusal must not evict the session
+        for (sid, hints, reason) in [
+            ("init-acp", json!({"customMetadata":{"provider":"acp"}}), "acp"),
+            ("init-remote", json!({"remoteSshHost":"test.invalid"}), "remote"),
+            ("init-connection", json!({"remoteConnectionId":"offline"}), "remote"),
+            ("init-remote-project", json!({"projectWorkspaceId":"remote-ws-offline"}), "remote"),
+            ("init-remote-host", json!({"workspaceHostname":"test.invalid"}), "remote"),
+            ("init-rebound", json!({"customMetadata":{"executionTarget":{
+                "kind":"existingWorktree", "rootPath":other
+            }}}), "does not match"),
+            ("init-target", json!({"customMetadata":{"executionTarget":{
+                "kind":"remote", "rootPath":project
+            }}}), "remote"),
+        ] {
+            let dir = roots.local_workspace_sessions_dir(&project).join(sid);
+            fs::create_dir_all(&dir).unwrap();
+            let mut metadata = json!({"schema_version":2, "sessionId":sid, "agentType":"Standard", "workspaceId":ws.id,
+                                      "workspacePath":project});
+            metadata.as_object_mut().unwrap().extend(hints.as_object().unwrap().clone());
+            fs::write(dir.join("metadata.json"), serde_json::to_vec(&metadata).unwrap()).unwrap();
+            let err = h.call_err("run_init_agents_md", json!({ "request": {
+                "sessionId":sid, "workspaceId":ws.id
+            }})).await;
+            assert!(err.to_ascii_lowercase().contains(reason), "{err}");
+            assert!(!kernel.has_session(sid));
+        }
+        let err = h.call_err("run_init_agents_md", json!({ "request": {
+            "sessionId":"init-unknown", "workspaceId":"not-registered"
+        }})).await;
+        assert!(err.contains("workspaceId"), "{err}");
+        assert!(!kernel.has_session("init-unknown")); // no fallback to the active project
+        assert!(matches!(events.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)));
+
+        let result = h.call("run_init_agents_md", json!({ "request": {
+            "sessionId":"init-local", "workspaceId":ws.id
+        }})).await;
+        assert_eq!(result["success"], true);
+        let body = tokio::time::timeout(std::time::Duration::from_secs(10), bodies.recv())
+            .await.expect("no local model request for /init").unwrap();
+        assert_eq!(body["model"], "init-fixture");
+        let (query, instruction) = build_init_agents_md_prompt(false);
+        assert!(!instruction.trim().is_empty() && !query.trim().is_empty());
+        let has_prompt = |text: &str| text.contains(instruction) && text.contains(query.as_str());
+        assert!(body["messages"].as_array().unwrap().iter().any(|m| {
+            m["role"] == "user" && (m["content"].as_str().is_some_and(has_prompt)
+                || m["content"].as_array().is_some_and(|parts| parts.iter()
+                    .any(|p| p["text"].as_str().is_some_and(has_prompt))))
+        }), "model did not receive the /init instructions and query");
+
+        // The UI gets the short query; only the provider gets the full workflow.
+        // Let the turn settle before removing the temporary session storage.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut started = false;
+            loop {
+                let evt = events.recv().await.unwrap();
+                if evt.payload["sessionId"] == "init-local" {
+                    assert_ne!(evt.event, "agentic://dialog-turn-failed", "{}", evt.payload);
+                    if evt.event == "agentic://dialog-turn-started" {
+                        assert_eq!(evt.payload["userInput"], query);
+                        assert_eq!(evt.payload["workspaceId"], ws.id);
+                        let path = evt.payload["workspacePath"].as_str().unwrap();
+                        assert_eq!(fs::canonicalize(path).unwrap(), fs::canonicalize(&project).unwrap());
+                        started = true;
+                    }
+                    if evt.event == "agentic://dialog-turn-completed" {
+                        assert!(started);
+                        break;
+                    }
+                }
+            }
+        }).await.expect("local /init turn did not complete");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn init_without_executor_is_explicitly_unavailable() {
+        let h = TestHarness::new("init-unavailable");
+        let mut rx = h.events.subscribe();
+        let err = h.call_err("run_init_agents_md", json!({ "request": {
+            "sessionId": "init-offline", "workspacePath": h.base_dir
+        }})).await;
+        assert!(err.contains("unavailable") && err.contains("executor"), "{err}");
+        assert!(matches!(rx.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)));
+    }
+
+    #[tokio::test]
+    async fn interrupted_native_turn_recovery_errors_without_emitting_events() {
+        let h = TestHarness::new("recover-native");
+        let mut rx = h.events.subscribe();
+        let err = h.call_err("recover_interrupted_dialog_turn", json!({ "request": {
+            "sessionId": "native-session", "agentType": "Standard", "dialogTurnId": "turn-1"
+        }})).await;
+        assert!(err.contains("not supported") && err.contains("turn-1"), "{err}");
+        assert!(matches!(rx.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)));
+    }
+
+    #[tokio::test]
+    async fn ssh_remote_session_refuses_local_queue_with_only_message_or_host_hint() {
+        let h = TestHarness::new("ssh-queue-admission");
+        let err = h
+            .call_err(
+                "manage_dialog_queue",
+                json!({"request":{
+                    "action":"submit","sessionId":"queue-local","message":{
+                        "remote_connection_id":"offline","content":"hello"
+                    }
+                }}),
+            )
+            .await;
+        assert!(err.contains("refusing local execution"), "{err}");
+        let queue = h
+            .call("manage_dialog_queue", json!({"sessionId":"queue-local"}))
+            .await;
+        assert!(queue["items"].as_array().unwrap().is_empty());
+        let err = h
+            .call_err(
+                "flint_turn_enqueue_or_steer",
+                json!({"request":{
+                    "sessionId":"queue-local","remote_ssh_host":"test.invalid","content":"hello"
+                }}),
+            )
+            .await;
+        assert!(err.contains("refusing local execution"), "{err}");
+
+        // Remote ACP can still queue. Even if its routing metadata is lost
+        // later, the serialized prompt must not become locally executable.
+        h.call(
+            "flint_turn_enqueue_or_steer",
+            json!({"request":{
+                "sessionId":"acp:test:queue","remoteSshHost":"test.invalid","content":"hello"
+            }}),
+        )
+        .await;
+        let data: FlintTurnQueueFile = serde_json::from_slice(
+            &fs::read(h.base_dir.join("chat_ai").join("turn_queue.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(data.prompts.len(), 1);
+        assert!(data.prompts[0].require_native_local_scope().is_err());
+    }
+
     #[test]
     fn registers_all_111_unique_commands_without_overlap_with_default_router() {
         let base_dir = std::env::temp_dir().join(format!(
@@ -8810,7 +9731,196 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn model_catalog_routing_and_local_models_dev_shapes() {
+    async fn magpie_rpc_uses_hello_catalog_and_real_authorization() {
+        use axum::{
+            http::{HeaderMap, StatusCode},
+            routing::get,
+            Json, Router,
+        };
+
+        let app = Router::new()
+            .route(
+                "/gw/api/hello",
+                get(|| async { Json(json!({"name":"magpie","version":"2.7"})) }),
+            )
+            .route(
+                "/gw/v1/models",
+                get(|headers: HeaderMap| async move {
+                    if headers.get("authorization").and_then(|h| h.to_str().ok())
+                        == Some("Bearer catalog-key")
+                    {
+                        (
+                            StatusCode::OK,
+                            Json(json!({"data":[{"id":"work","context_window":8192}]})),
+                        )
+                    } else {
+                        (
+                            StatusCode::UNAUTHORIZED,
+                            Json(json!({"error":"private denial detail"})),
+                        )
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let h = TestHarness::new("magpie-probe");
+        h.config_store
+            .set_path(
+                "ai.proxy",
+                json!({"enabled":true,"url":proxy_url}),
+                &h.events,
+            )
+            .await
+            .unwrap();
+        // Only reachable via the configured HTTP proxy, including the path prefix.
+        let base = "http://magpie.invalid/gw/v1";
+        let ready = h
+            .call(
+                "probe_magpie_gateway",
+                json!({"request":{
+                    "base_url":format!("{base}/"), "api_key":"catalog-key"
+                }}),
+            )
+            .await;
+        assert_eq!(ready["status"], "ready");
+        assert_eq!(ready["base_url"], base);
+        assert_eq!(ready["version"], "2.7");
+        assert_eq!(ready["models"][0]["id"], "work");
+        assert_eq!(ready["models"][0]["context_window"], 8192);
+        let denied = h
+            .call(
+                "probe_magpie_gateway",
+                json!({"baseUrl":base,"apiKey":"bad-key"}),
+            )
+            .await;
+        assert_eq!(denied["status"], "access_denied");
+        assert_eq!(denied["models"], json!([]));
+        assert!(!denied.to_string().contains("private denial detail"));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn reasoning_rpc_prefers_metadata_and_live_evidence_to_model_names() {
+        use axum::{
+            http::{HeaderMap, StatusCode},
+            routing::post,
+            Json, Router,
+        };
+
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                if headers.get("authorization").and_then(|h| h.to_str().ok())
+                    != Some("Bearer stored-key")
+                    || headers.get("x-tenant").and_then(|h| h.to_str().ok()) != Some("example")
+                {
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        Json(json!({"error":{"message":"access denied"}})),
+                    );
+                }
+                assert_eq!(body["model"], "gpt-5-private");
+                if body
+                    .get("reasoning_effort")
+                    .is_some_and(|v| v != "none" && v != "minimal")
+                {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({"error":{"message":"unavailable"}})),
+                    )
+                } else {
+                    (
+                        StatusCode::OK,
+                        Json(json!({"choices":[{"message":{"content":"2"}}]})),
+                    )
+                }
+            }),
+        );
+        // Catalog declaration wins over a model-name guess or a billable POST.
+        // The POST fixture above accepts only gpt-5-private.
+        let app = app.route("/v1/models", axum::routing::get(|| async {
+            Json(json!({"data":[{"id":"custom-declared","supported_reasoning_efforts":["high"]}]}))
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let h = TestHarness::new("reasoning-probe");
+        h.config_store
+            .set_path(
+                "ai.models",
+                json!([
+                    {"id":"stored","model_name":"gpt-5-private","base_url":url,"api_key":"stored-key",
+                     "custom_headers":{"x-tenant":"example"}},
+                    {"id":"gpt-5-declared","reasoning":{"supported_reasoning_efforts":["xhigh"]}}
+                ]),
+                &h.events,
+            )
+            .await
+            .unwrap();
+        let method = "probe_model_reasoning_capabilities";
+        let catalog = h
+            .call(method, json!({"modelId":"custom-declared", "baseUrl":url}))
+            .await;
+        assert_eq!(catalog["source"], "server_catalog", "{catalog}");
+        assert_eq!(catalog["supported_reasoning_efforts"], json!(["high"]));
+        let declared = h.call(method, json!({"model_id":"gpt-5-declared"})).await;
+        assert_eq!(declared["detected_via"], "model_metadata");
+        assert_eq!(declared["supported_reasoning_efforts"], json!(["xhigh"]));
+        assert!(declared.get("source").is_none());
+        let inline = h
+            .call(
+                method,
+                json!({"modelId":"gpt-5-declared","supportedReasoningEfforts":[]}),
+            )
+            .await;
+        assert_eq!(inline["supported_reasoning_efforts"], json!([]));
+        let live = h
+            .call(method, json!({"request":{"modelId":"stored"}}))
+            .await;
+        assert_eq!(live["detected_via"], "live_probe");
+        assert_eq!(
+            live["supported_reasoning_efforts"],
+            json!(["none", "minimal"])
+        );
+        assert_eq!(live["default_thinking_enabled"], false);
+        assert_eq!(live["reasoning_off_strategy"], "reasoning_effort_none");
+        let denied = h
+            .call(
+                method,
+                json!({"modelId":"gpt-5-private","baseUrl":url,"apiKey":"bad-key"}),
+            )
+            .await;
+        assert_eq!(denied["supported_reasoning_efforts"], json!([]));
+        assert_eq!(denied["detected_via"], "fallback");
+        assert!(denied["error_hint"]
+            .as_str()
+            .unwrap()
+            .contains("access denied"));
+        assert!(denied.get("source").is_none());
+        let offline = h.call(method, json!({"model_id":"gpt-5-offline"})).await;
+        assert_eq!(offline["source"], "heuristic");
+        assert_eq!(offline["detected_via"], "fallback");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn enabled_model_does_not_make_smart_routing_available() {
+        let h = TestHarness::new("routing-unavailable");
+        h.config_store.set_path("ai.models", json!([{
+            "id": "local", "provider": "openai-chat", "model_name": "fixture", "enabled": true
+        }]), &h.events).await.unwrap();
+        let routing = h.call("get_model_routing_status", json!({})).await;
+        assert_eq!(routing["apiVersion"], 1);
+        assert_eq!(routing["available"], false);
+        assert_eq!(routing["ready"], false);
+        assert_eq!(routing["mode"], "manual");
+        assert!(routing["issue"].as_str().unwrap().contains("unavailable"));
+        assert_eq!(routing.get("connected"), Some(&Value::Null));
+    }
+
+    #[tokio::test]
+    async fn model_catalog_and_local_models_dev_shapes() {
         let h = TestHarness::new("catalog");
         h.config_store
             .set_path(
@@ -8882,11 +9992,6 @@ mod tests {
             .as_array()
             .unwrap()
             .is_empty());
-
-        let routing = h.call("get_model_routing_status", json!({})).await;
-        assert_eq!(routing["apiVersion"], 1);
-        assert_eq!(routing["available"], true);
-        assert_eq!(routing["ready"], true);
 
         let refreshed = h.call("refresh_models_dev_catalog_now", json!({})).await;
         assert_eq!(refreshed["outcome"], "updated");
@@ -9219,6 +10324,167 @@ mod tests {
         assert_eq!(reset["success"], true);
         assert!(mem_dir.is_dir());
         assert!(!sentinel.exists());
+    }
+
+    #[tokio::test]
+    async fn compat_tool_workspace_is_required_and_bounds_absolute_operands() {
+        let h = TestHarness::new("compat-root");
+        let root = h.base_dir.join("workspace");
+        let outside = h.base_dir.join("adjacent.txt");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(&outside, "adjacent").unwrap();
+        fs::write(root.join("inside.txt"), "inside").unwrap();
+
+        for route in ["validate_tool_input", "execute_tool"] {
+            for request in [
+                json!({ "toolName": "Ls", "input": {} }),
+                json!({ "toolName": "Read", "input": { "path": outside } }),
+                json!({ "toolName": "Ls", "workspaceId": "unknown", "input": {} }),
+                json!({ "toolName": "Ls", "workspacePath": ".", "input": {} }),
+                json!({ "toolName": "Ls", "workspacePath": outside, "input": {} }),
+                json!({ "toolName": "Ls", "workspaceKind": "remote", "workspacePath": root, "input": {} }),
+            ] {
+                assert!(h.router.dispatch(route, json!({ "request": request }), h.events.clone()).await.error.is_some());
+            }
+            for path in [outside.clone(), PathBuf::from("../adjacent.txt")] {
+                let response = h.router.dispatch(route, json!({ "request": {
+                    "toolName": "Read", "workspacePath": root, "input": { "path": path }
+                } }), h.events.clone()).await;
+                assert!(response.error.is_some() || response.result.as_ref().is_some_and(|v| v["success"] == false));
+            }
+        }
+        let inside = h.call("execute_tool", json!({ "request": {
+            "toolName": "Read", "workspacePath": root, "input": { "path": root.join("inside.txt") }
+        } })).await;
+        assert_eq!(inside["result"]["content"], "inside");
+    }
+
+    #[tokio::test]
+    async fn compat_tool_workspace_registered_root_and_alias_admission() {
+        let h = TestHarness::new("compat-registry");
+        let local = h.base_dir.join("project");
+        let other = h.base_dir.join("other");
+        fs::create_dir(&local).unwrap();
+        fs::create_dir(&other).unwrap();
+        let record = |id: &str, kind: &str, path: &Path| crate::workspace::WorkspaceInfoDto {
+            id: id.into(),
+            name: id.into(),
+            root_path: path.to_str().unwrap().into(),
+            workspace_kind: kind.into(),
+            ..Default::default()
+        };
+        let catalog = h.base_dir.join("catalog.json");
+        fs::write(&catalog, serde_json::to_vec(&json!({ "workspaces": {
+            "registered": record("registered", "normal", &local),
+            "elsewhere": record("elsewhere", "remote", &other)
+        }})).unwrap()).unwrap();
+        let sessions = SessionStore::new(h.base_dir.join("sessions"));
+        sessions.attach_workspace_store(Arc::new(crate::workspace::WorkspaceStore::new(catalog)));
+
+        for req in [
+            json!({ "workspace_id": "registered" }),
+            json!({ "workspaceId": "registered", "workspace_path": local.join(".") }),
+        ] {
+            let scope = CompatToolWorkspace::resolve(&sessions, &req).await.unwrap();
+            assert_eq!(scope.root, fs::canonicalize(&local).unwrap());
+        }
+        for req in [
+            json!({ "workspaceId": "registered", "workspacePath": other }),
+            json!({ "workspaceId": "missing", "workspacePath": local }),
+            json!({ "workspaceId": "elsewhere", "workspacePath": local }),
+            json!({ "workspacePath": other }),
+            json!({ "workspacePath": other.join(".") }),
+            json!({ "workspaceId": "registered", "workspace_id": "missing" }),
+            json!({ "workspacePath": local, "workspace_path": other }),
+            json!({ "workspaceId": 1, "workspacePath": local }),
+            json!({ "workspaceKind": "unknown", "workspacePath": local }),
+            json!({ "workspaceKind": "normal", "workspace_kind": "remote", "workspacePath": local }),
+        ] {
+            assert!(CompatToolWorkspace::resolve(&sessions, &req).await.is_err());
+        }
+    }
+
+    #[test]
+    fn compat_tool_workspace_all_operands_must_agree() {
+        let h = TestHarness::new("compat-operands");
+        let root = fs::canonicalize(&h.base_dir).unwrap();
+        let scope = CompatToolWorkspace { root: root.clone() };
+        fs::write(root.join("a"), "a").unwrap();
+        fs::write(root.join("b"), "b").unwrap();
+        let same = json!({ "file_path": "a", "path": root.join("a") });
+        assert_eq!(scope.operand("Read", &same).unwrap(), fs::canonicalize(root.join("a")).unwrap());
+        for (tool, input) in [
+            ("Read", json!({ "file_path": "a", "path": "b" })),
+            ("Ls", json!({ "path": ".", "directory": "missing" })),
+            ("ExecCommand", json!({ "cwd": "a" })),
+            ("Write", json!({ "path": "a", "payload": "+++ b\ncontent" })),
+            ("Write", json!({ "path": "a/child" })),
+        ] {
+            assert!(scope.operand(tool, &input).is_err());
+        }
+        assert_eq!(scope.operand("Write", &json!({ "payload": "+++ sub/new\ncontent" })).unwrap(),
+            root.join("sub").join("new"));
+        assert!(compat_tool_input(&json!({ "toolName":"Read", "tool_name":"Ls" })).is_err());
+        assert!(compat_tool_input(&json!({ "toolName":"Read", "input":same, "parameters":{} })).is_err());
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn compat_tool_workspace_links_and_dangling_write_targets() {
+        let h = TestHarness::new("compat-links");
+        let root = h.base_dir.join("project");
+        let outside = h.base_dir.join("project-sibling");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("marker"), "marker").unwrap();
+        let dir_link = |name: &str, target: &Path| {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(h.base_dir.join(target), root.join(name)).unwrap();
+            #[cfg(windows)]
+            {
+                // Junctions work without the privilege required to create Windows
+                // symlinks. Only constant relative fixture names go through cmd.
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                let output = std::process::Command::new("cmd.exe")
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .current_dir(&h.base_dir)
+                    .args(["/d", "/c", "mklink", "/j"])
+                    .arg(Path::new("project").join(name))
+                    .arg(target)
+                    .output().unwrap();
+                assert!(output.status.success(), "Cannot create test junction");
+            }
+        };
+        dir_link("link", Path::new("project-sibling"));
+        let removed = h.base_dir.join("removed");
+        fs::create_dir(&removed).unwrap();
+        dir_link("dangling", Path::new("removed"));
+        fs::remove_dir(removed).unwrap();
+        let scope = CompatToolWorkspace { root: fs::canonicalize(&root).unwrap() };
+        for path in ["link/marker", "link/new/deep", "dangling", "dangling/", "dangling/new"] {
+            assert!(scope.contained_path(path, false).is_err());
+            assert!(scope.contained_path(path, true).is_err());
+        }
+        fs::create_dir(root.join("inside")).unwrap();
+        dir_link("alias", &Path::new("project").join("inside"));
+        assert_eq!(scope.contained_path("alias/new", true).unwrap(), scope.root.join("inside/new"));
+        for tool in ["Glob", "Grep"] {
+            let result = execute_safe_builtin_tool(tool, &json!({ "pattern": "marker" }), &scope).unwrap();
+            assert_eq!(result["matches"], json!([]));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn compat_tool_workspace_windows_path_forms() {
+        let h = TestHarness::new("compat-win-paths");
+        let scope = CompatToolWorkspace { root: fs::canonicalize(&h.base_dir).unwrap() };
+        for raw in [r"C:relative", r"\rooted", r"\\.\NUL", "NUL.txt", "sub/file:stream",
+                    "sub/.. /new", "trailing.", "LPT1.log"] {
+            assert!(scope.contained_path(raw, true).is_err());
+        }
+        assert_eq!(scope.contained_path(r"sub\new", true).unwrap(), scope.root.join("sub/new"));
     }
 
     #[tokio::test]
@@ -11152,7 +12418,11 @@ mod tests {
         let mut completed_payload: Option<Value> = None;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         while tokio::time::Instant::now() < deadline && completed_payload.is_none() {
-            match tokio::time::timeout(Duration::from_millis(400), rx.recv()).await {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match tokio::time::timeout(remaining, rx.recv()).await {
                 Ok(Ok(evt)) if evt.payload["requestId"] == "ed-real-1" => match evt.event.as_str() {
                     "editor-ai://text-chunk" => {
                         let txt = evt.payload["text"].as_str().unwrap_or("").to_string();
@@ -11775,6 +13045,202 @@ mod tests {
         assert!(!err.contains(bad_secret), "secret leaked in error: {err}");
 
         server_handle.abort();
+    }
+
+    const IMAGE_PROBE_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQMgkDAAD4AJ3MaiF4AAAAAElFTkSuQmCC";
+
+    async fn serve_image_fixture(app: axum::Router) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (url, task)
+    }
+
+    #[tokio::test]
+    async fn image_service_openai_requires_working_auth_and_returns_real_image() {
+        use axum::{
+            http::{HeaderMap, StatusCode},
+            routing::post,
+            Json, Router,
+        };
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let app = Router::new().route("/v1/images/generations", post(move |headers: HeaderMap, Json(body): Json<Value>| {
+            count.fetch_add(1, Ordering::Relaxed);
+            async move {
+                let auth = headers.get("authorization").and_then(|v| v.to_str().ok());
+                if auth != Some("Bearer fixture-accepted") {
+                    // Some upstreams echo credentials. Do not propagate this body.
+                    return (StatusCode::UNAUTHORIZED, Json(json!({ "error": auth })));
+                }
+                assert_eq!(headers["x-fixture"], "tenant");
+                assert_eq!(body, json!({
+                    "model": "image-fixture", "prompt": "blue bird", "n": 1, "size": "64x64",
+                    "quality": "medium", "background": "opaque", "output_format": "png"
+                }));
+                (StatusCode::OK, Json(json!({ "data": [{ "b64_json": IMAGE_PROBE_PNG }] })))
+            }
+        }));
+        let (base, server) = serve_image_fixture(app).await;
+        let h = TestHarness::new("image-service-openai");
+        let mut req = json!({ "request": { "prompt": "  blue bird  ", "service": {
+            "base_url": format!("{base}/v1"), "model_name": "image-fixture",
+            "api_key": "fixture-rejected", "custom_headers": { "X-Fixture": "tenant" },
+            "params": { "n": 3, "size": "64*64", "quality": "medium", "background": "opaque", "output_format": "png" }
+        }}});
+        let bad = h.call("test_image_generation_service", req.clone()).await;
+        assert_eq!(bad["success"], false);
+        assert_eq!(bad["error_kind"], "auth");
+        assert!(bad["message"].as_str().unwrap().contains("401"));
+        assert!(!bad.to_string().contains("fixture-rejected"));
+        assert!(bad["image_base64"].is_null());
+
+        req["request"]["service"]["api_key"] = json!("fixture-accepted");
+        let good = h.call("test_image_generation_service", req.clone()).await;
+        assert_eq!(good["success"], true, "{good}");
+        assert_eq!(good["mime"], "image/png");
+        assert_eq!(good["image_base64"], IMAGE_PROBE_PNG);
+        assert!(good["error_kind"].is_null());
+
+        req["request"]["service"]["auth"] = json!({ "type": "subscription", "provider": "codex" });
+        let unsupported = h.call("test_image_generation_service", req).await;
+        assert_eq!(unsupported["success"], false);
+        assert_eq!(unsupported["error_kind"], "auth");
+        assert!(unsupported["message"]
+            .as_str()
+            .unwrap()
+            .contains("not supported"));
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn image_service_dashscope_uses_proxy_and_downloads_without_provider_headers() {
+        use axum::{
+            http::HeaderMap,
+            routing::{get, post},
+            Json, Router,
+        };
+        use base64::Engine as _;
+
+        let artifact = Router::new().route(
+            "/artifact",
+            get(|headers: HeaderMap| async move {
+                for key in ["authorization", "x-tenant-secret", "proxy-authorization"] {
+                    assert!(!headers.contains_key(key));
+                }
+                base64::engine::general_purpose::STANDARD
+                    .decode(IMAGE_PROBE_PNG)
+                    .unwrap()
+            }),
+        );
+        let (artifact, download_server) = serve_image_fixture(artifact).await;
+        let proxy = Router::new().route("/custom/image", post(move |headers: HeaderMap, Json(body): Json<Value>| {
+            let artifact = artifact.clone();
+            async move {
+                assert!(!headers.contains_key("authorization"));
+                assert_eq!(headers["x-tenant-secret"], "probe-only");
+                assert_eq!(body, json!({
+                    "model": "dash-image",
+                    "input": { "messages": [{ "role": "user", "content": [{ "text": "a bird" }] }] },
+                    "parameters": { "n": 1, "size": "32*32", "watermark": false, "prompt_extend": false, "negative_prompt": "text", "seed": 42 }
+                }));
+                Json(json!({"output": {"choices": [{"message": {"content": [
+                    {"image": format!("{artifact}/artifact")}
+                ]}}]}}))
+            }
+        }));
+        let (proxy, proxy_server) = serve_image_fixture(proxy).await;
+        let h = TestHarness::new("image-service-dashscope");
+        h.config_store
+            .set_path(
+                "ai.proxy",
+                json!({ "enabled": true, "url": proxy }),
+                &h.events,
+            )
+            .await
+            .unwrap();
+        let actual = h.call("test_image_generation_service", json!({ "request": {
+            "prompt": "a bird", "service": {
+                "dialect": "dashscope_native", "base_url": "https://unused.invalid",
+                "request_url": "http://images.invalid/custom/image", "model_name": "dash-image",
+                "api_key": "replace-me", "custom_headers_mode": "replace",
+                "custom_headers": { "content-type": "application/json", "x-tenant-secret": "probe-only" },
+                "params": { "n": 4, "size": "32x32", "negative_prompt": "text", "seed": 42, "watermark": false, "prompt_extend": false }
+            }
+        }})).await;
+        assert_eq!(actual["success"], true, "{actual}");
+        assert_eq!(actual["mime"], "image/png");
+        assert_eq!(actual["image_base64"], IMAGE_PROBE_PNG);
+        proxy_server.abort();
+        download_server.abort();
+    }
+
+    #[tokio::test]
+    async fn image_service_rejects_wrong_protocol_invalid_base64_and_disguised_non_images() {
+        use axum::{
+            routing::{get, post},
+            Json, Router,
+        };
+
+        let app = Router::new()
+            .route(
+                "/html",
+                post(|| async { "<html>private diagnostic</html>" }),
+            )
+            .route("/wrong", post(|| async { Json(json!({ "choices": [] })) }))
+            .route(
+                "/bad-base64",
+                post(|| async { Json(json!({ "data": [{ "b64_json": "!invalid!" }] })) }),
+            )
+            .route(
+                "/encoded-json",
+                post(|| async { Json(json!({ "data": [{ "b64_json": "e30=" }] })) }),
+            )
+            .route(
+                "/not-an-image",
+                get(|| async {
+                    (
+                        [("content-type", "image/png")],
+                        "<html>private diagnostic</html>",
+                    )
+                }),
+            );
+        let (base, server) = serve_image_fixture(app).await;
+        let download_url = format!("{base}/not-an-image?token=fixture-private");
+        let (generator, download_test) = serve_image_fixture(Router::new().route(
+            "/result",
+            post(move || {
+                let url = download_url.clone();
+                async move { Json(json!({ "data": [{ "url": url }] })) }
+            }),
+        ))
+        .await;
+        let h = TestHarness::new("image-service-wrong-response");
+        for url in [
+            format!("{base}/html"),
+            format!("{base}/wrong"),
+            format!("{base}/bad-base64"),
+            format!("{base}/encoded-json"),
+            format!("{generator}/result"),
+        ] {
+            let failed = h
+                .call(
+                    "test_image_generation_service",
+                    json!({
+                        "request": { "service": { "request_url": url, "model_name": "fixture" } }
+                    }),
+                )
+                .await;
+            assert_eq!(failed["success"], false, "{failed}");
+            assert_eq!(failed["error_kind"], "provider");
+            assert!(failed["mime"].is_null());
+            assert!(failed["image_base64"].is_null());
+            assert!(!failed.to_string().contains("private"));
+        }
+        server.abort();
+        download_test.abort();
     }
 
     #[tokio::test]

@@ -1066,7 +1066,7 @@ fn status_error_code(status: u16) -> &'static str {
     }
 }
 
-fn provider_error_message(body: &str) -> Option<String> {
+fn provider_error_message(body: &str, proxy: Option<&DiscoveryProxySettings>) -> Option<String> {
     let value: Value = serde_json::from_str(body).ok()?;
     let text = value
         .get("error")
@@ -1074,6 +1074,10 @@ fn provider_error_message(body: &str) -> Option<String> {
         .and_then(Value::as_str)
         .or_else(|| value.get("error").and_then(Value::as_str))
         .or_else(|| value.get("message").and_then(Value::as_str))?;
+    // Check the decoded, untruncated message: truncation could split an echoed credential.
+    if proxy.is_some_and(|p| p.may_expose_credentials(text)) {
+        return None;
+    }
     let trimmed: String = text.chars().take(300).collect();
     if trimmed.trim().is_empty() {
         None
@@ -1089,17 +1093,22 @@ fn channel_timeout(timeout_ms: Option<u64>, default: Duration) -> Duration {
     }
 }
 
-fn build_channel_http_client() -> Result<reqwest::Client, ChannelProbeFailure> {
+fn build_channel_http_client(
+    proxy: &DiscoveryProxySettings,
+    loopback: bool,
+) -> Result<reqwest::Client, String> {
     ensure_tls_crypto_provider();
-    reqwest::Client::builder()
+    let builder = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(2))
-        .user_agent(concat!("FlintChannelSync/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("FlintChannelSync/", env!("CARGO_PKG_VERSION")));
+    let builder = if loopback {
+        builder.no_proxy()
+    } else {
+        apply_configured_proxy(builder, proxy)?
+    };
+    builder
         .build()
-        .map_err(|err| ChannelProbeFailure {
-            code: "io_error".to_string(),
-            status: None,
-            message: redact_secrets(&err.to_string(), &[]),
-        })
+        .map_err(|err| redact_secrets(&err.without_url().to_string(), &[]))
 }
 
 fn validate_channel_probe_inputs(base_url: &str, api_key: &str) -> Result<(), ChannelProbeFailure> {
@@ -1121,6 +1130,7 @@ fn validate_channel_probe_inputs(base_url: &str, api_key: &str) -> Result<(), Ch
 }
 
 async fn request_channel_models_http(
+    store: &ConfigStore,
     protocol: ChannelSyncProtocol,
     base_url: &str,
     api_key: &str,
@@ -1133,7 +1143,14 @@ async fn request_channel_models_http(
             status: None,
             message: msg,
         })?;
-    let client = build_channel_http_client()?;
+    let proxy = parse_proxy_from_config_root(&store.get_all().await);
+    let loopback = flint_kernel::providers::is_loopback_url(&endpoint);
+    let client =
+        build_channel_http_client(&proxy, loopback).map_err(|message| ChannelProbeFailure {
+            code: "io_error".to_string(),
+            status: None,
+            message,
+        })?;
     let started = Instant::now();
 
     let mut req_builder = client.get(&endpoint).header("accept", "application/json");
@@ -1185,6 +1202,11 @@ async fn request_channel_models_http(
                     started.elapsed().as_millis() as u64
                 )
             };
+            let err = if !loopback && proxy.url.is_some() {
+                err.without_url()
+            } else {
+                err
+            };
             let detail = redact_secrets(&err.to_string(), &[api_key]);
             return Err(ChannelProbeFailure {
                 code: code.to_string(),
@@ -1196,7 +1218,7 @@ async fn request_channel_models_http(
     };
 
     if !status.is_success() {
-        let detail = provider_error_message(&body);
+        let detail = provider_error_message(&body, (!loopback).then_some(&proxy));
         let code = status_error_code(status.as_u16());
         let raw_msg = match detail {
             Some(d) => format!("HTTP {}: {}", status.as_u16(), d),
@@ -1228,6 +1250,7 @@ async fn request_channel_models_http(
 
 /// Real HTTP model discovery for `flint_channel_sync_fetch_models`.
 pub(crate) async fn http_fetch_channel_models(
+    store: &ConfigStore,
     protocol_raw: &str,
     base_url: &str,
     api_key: &str,
@@ -1235,7 +1258,7 @@ pub(crate) async fn http_fetch_channel_models(
 ) -> Result<(ChannelSyncProtocol, Vec<RemoteChannelModel>), String> {
     let protocol = ChannelSyncProtocol::parse(protocol_raw)?;
     let timeout = channel_timeout(timeout_ms, CHANNEL_DEFAULT_FETCH_TIMEOUT);
-    let models = request_channel_models_http(protocol, base_url, api_key, timeout)
+    let models = request_channel_models_http(store, protocol, base_url, api_key, timeout)
         .await
         .map_err(|f| format!("{}: {}", f.code, f.message))?;
     Ok((protocol, models))
@@ -1243,6 +1266,7 @@ pub(crate) async fn http_fetch_channel_models(
 
 /// Real HTTP status + auth + JSON payload verification for `flint_channel_sync_test_connection`.
 pub(crate) async fn http_test_channel_connection(
+    store: &ConfigStore,
     protocol_raw: &str,
     base_url: &str,
     api_key: &str,
@@ -1261,7 +1285,7 @@ pub(crate) async fn http_test_channel_connection(
         }
     };
     let timeout = channel_timeout(timeout_ms, CHANNEL_DEFAULT_TEST_TIMEOUT);
-    match request_channel_models_http(protocol, base_url, api_key, timeout).await {
+    match request_channel_models_http(store, protocol, base_url, api_key, timeout).await {
         Ok(models) => {
             let message = if models.is_empty() {
                 "connection succeeded but no models were listed".to_string()
@@ -2656,6 +2680,25 @@ struct DiscoveryProxySettings {
     password: Option<String>,
 }
 
+impl DiscoveryProxySettings {
+    fn may_expose_credentials(&self, diagnostic: &str) -> bool {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+        // Inline userinfo may be reflected verbatim, percent-decoded or as a Basic token.
+        // Don't return untrusted proxy diagnostics in that case.
+        if self.url.as_deref().is_some_and(|url| url.contains('@')) {
+            return true;
+        }
+        let Some(username) = self.username.as_deref() else {
+            return false;
+        };
+        let password = self.password.as_deref().unwrap_or("");
+        diagnostic.contains(username)
+            || (!password.is_empty() && diagnostic.contains(password))
+            || diagnostic.contains(&STANDARD.encode(format!("{username}:{password}")))
+    }
+}
+
 #[derive(Debug, Clone)]
 struct ResolvedRemoteConfig {
     provider_raw: String,
@@ -2894,6 +2937,21 @@ fn resolve_models_discovery_url(protocol: ModelDiscoveryProtocol, base_url: &str
     }
 }
 
+fn apply_configured_proxy(
+    builder: reqwest::ClientBuilder,
+    proxy: &DiscoveryProxySettings,
+) -> Result<reqwest::ClientBuilder, String> {
+    let Some(url) = proxy.url.as_deref() else {
+        return Ok(builder);
+    };
+    // The URL itself can contain credentials. Never include it in a diagnostic.
+    let mut configured = reqwest::Proxy::all(url).map_err(|_| "Invalid proxy URL".to_string())?;
+    if let Some(username) = proxy.username.as_deref() {
+        configured = configured.basic_auth(username, proxy.password.as_deref().unwrap_or(""));
+    }
+    Ok(builder.proxy(configured))
+}
+
 fn build_discovery_http_client(
     skip_ssl_verify: bool,
     proxy: &DiscoveryProxySettings,
@@ -2907,18 +2965,9 @@ fn build_discovery_http_client(
     if skip_ssl_verify {
         builder = builder.danger_accept_invalid_certs(true);
     }
-    if let Some(proxy_url) = proxy.url.as_deref() {
-        let mut req_proxy = reqwest::Proxy::all(proxy_url)
-            .map_err(|err| format!("Invalid proxy URL: {err}"))?;
-        if let Some(username) = proxy.username.as_deref() {
-            let password = proxy.password.as_deref().unwrap_or("");
-            req_proxy = req_proxy.basic_auth(username, password);
-        }
-        builder = builder.proxy(req_proxy);
-    }
-    builder
+    apply_configured_proxy(builder, proxy)?
         .build()
-        .map_err(|err| format!("Failed to initialize HTTP client: {err}"))
+        .map_err(|err| format!("Failed to initialize HTTP client: {}", err.without_url()))
 }
 
 fn apply_discovery_request_headers(
@@ -3266,7 +3315,7 @@ pub(crate) async fn http_list_ai_models_by_config(
 
     let secrets: Vec<&str> = resolved.api_key.as_deref().into_iter().collect();
     if !status.is_success() {
-        let detail = provider_error_message(&body);
+        let detail = provider_error_message(&body, Some(&resolved.proxy));
         let raw_msg = match detail {
             Some(msg) => format!("Failed to list models: HTTP {} ({msg})", status.as_u16()),
             None => format!(
@@ -3508,5 +3557,108 @@ pub(crate) async fn http_test_ai_connection(config_store: &ConfigStore, config: 
                 "error_details": msg
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod channel_proxy_tests {
+    use super::*;
+    use crate::{chat_ai::register_chat_ai_commands, sessions::SessionStore, DaemonRouter};
+    use axum::http::{HeaderMap, StatusCode, Uri};
+    use axum::{Json, Router};
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn channel_sync_fetch_and_test_use_app_proxy_but_bypass_loopback() {
+        const USER: &str = "fixture-user";
+        const PASSWORD: &str = "fixture-password";
+        const REMOTE: &str = "http://channel-sync.invalid/v1";
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&hits);
+        let token = STANDARD.encode(format!("{USER}:{PASSWORD}"));
+        let expected_auth = format!("Basic {token}");
+        let app = Router::new().fallback(move |uri: Uri, headers: HeaderMap| {
+            let auth = headers
+                .get("proxy-authorization")
+                .and_then(|v| v.to_str().ok());
+            let (status, body) = if uri.authority().is_none() {
+                // Origin-form request to the loopback model server, not to the proxy.
+                assert!(auth.is_none());
+                (StatusCode::OK, json!({ "data": ["direct-model"] }))
+            } else {
+                assert_eq!(uri.scheme_str(), Some("http"));
+                assert_eq!(uri.host(), Some("channel-sync.invalid"));
+                assert!(auth == Some(expected_auth.as_str()));
+                seen.fetch_add(1, Ordering::Relaxed);
+                match uri.path() {
+                    "/v1/models" => (StatusCode::OK, json!({ "data": ["proxied-model"] })),
+                    "/denied/models" => (
+                        StatusCode::PROXY_AUTHENTICATION_REQUIRED,
+                        json!({ "error": { "message": format!("Rejected {expected_auth}") } }),
+                    ),
+                    _ => (StatusCode::NOT_FOUND, Value::Null),
+                }
+            };
+            async move { (status, Json(body)) }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let root = std::env::temp_dir().join(format!("flint-channel-proxy-{}", Uuid::new_v4()));
+        let store = Arc::new(ConfigStore::new(root.join("config.json")));
+        let events = DaemonEventBus::new(8);
+        let mut router = DaemonRouter::new();
+        register_chat_ai_commands(
+            &mut router,
+            Arc::clone(&store),
+            Arc::new(SessionStore::new(root.join("sessions"))),
+        );
+        store
+            .set_path(
+                "ai.proxy",
+                json!({ "enabled": true, "url": proxy_url, "username": USER, "password": PASSWORD }),
+                &events,
+            )
+            .await
+            .unwrap();
+
+        let call = |method: &'static str, base: &str| {
+            router.dispatch(
+                method,
+                json!({ "request": { "protocol": "openai-compatible", "baseUrl": base,
+                    "apiKey": "channel-fixture", "timeoutMs": 3000 } }),
+                events.clone(),
+            )
+        };
+        let fetch = "flint_channel_sync_fetch_models";
+        let probe = "flint_channel_sync_test_connection";
+        let models = call(fetch, REMOTE).await.result.unwrap();
+        assert_eq!(models["models"][0]["id"], "proxied-model");
+        let result = call(probe, REMOTE).await.result.unwrap();
+        assert_eq!(result["ok"], true);
+        assert_eq!(hits.load(Ordering::Relaxed), 2);
+
+        let direct = call(fetch, &format!("{proxy_url}/v1"))
+            .await
+            .result
+            .unwrap();
+        assert_eq!(direct["models"][0]["id"], "direct-model");
+        assert_eq!(hits.load(Ordering::Relaxed), 2);
+
+        let denied = call(probe, "http://channel-sync.invalid/denied")
+            .await
+            .result
+            .unwrap();
+        assert_eq!(denied["status"], 407);
+        assert_eq!(denied["errorCode"], "http_error");
+        let message = denied["message"].as_str().unwrap();
+        assert!(
+            !message.contains(USER) && !message.contains(PASSWORD) && !message.contains(&token)
+        );
+        server.abort();
+        fs::remove_dir_all(root).unwrap();
     }
 }

@@ -1883,6 +1883,13 @@ impl RegexBranch {
     }
 }
 
+pub(crate) fn compile_search_matcher(
+    pattern: &str, case_sensitive: bool, use_regex: bool, whole_word: bool,
+) -> Result<impl Fn(&str) -> Option<(usize, usize)>, String> {
+    let matcher = SearchMatcher::compile(pattern, case_sensitive, use_regex, whole_word)?;
+    Ok(move |text: &str| matcher.find(text))
+}
+
 impl SearchMatcher {
     fn compile(
         pattern: &str,
@@ -2380,6 +2387,52 @@ pub fn register_filesystem_commands_with_infra_ext(
         .map(|s| crate::config::FlintStorageRoots::from_user_root(s.base_dir().to_owned()))
         .unwrap_or_else(crate::config::FlintStorageRoots::from_env);
     register_filesystem_at(router, &roots, infra_ext_store, Arc::new(ConnectedSshFiles));
+}
+
+/// The upload and streaming search adapters are local-only. Resolve ownership
+/// using the same live and persisted catalogs as the non-streaming commands;
+/// a remote root is not a directory to open on the controller.
+pub(crate) fn guard_local_workspace_io(
+    router: &mut DaemonRouter,
+    workspaces: Arc<crate::workspace::WorkspaceStore>,
+    ext: PathBuf,
+) {
+    let routing = Arc::new(FileRouting {
+        catalog: workspaces.catalog_path().to_owned(),
+        ext,
+        ssh: Arc::new(ConnectedSshFiles),
+        legacy_workspace: Default::default(),
+    });
+    let live = routing.clone();
+    router.on_startup_with_router(move |router, _| {
+        if let Some(handler) = router.handlers.get("remote_get_workspace_info") {
+            let _ = live.legacy_workspace.set(handler.clone());
+        }
+    });
+    for name in ["workspace_file_upload", "start_search_filenames_stream", "start_search_file_contents_stream"] {
+        let local = router.handlers.get(name).expect("registered workspace adapter").clone();
+        let routing = routing.clone();
+        let workspaces = workspaces.clone();
+        router.register(name, move |params, events| {
+            let (routing, local, workspaces) = (routing.clone(), local.clone(), workspaces.clone());
+            async move {
+                let mut req = file_request(params)?;
+                let uses_active = if name == "workspace_file_upload" {
+                    req.get("transferId").is_none()
+                        && matches!(get_str(&req, &["action","operation"]).unwrap_or("single"), "begin" | "single")
+                } else {
+                    get_non_empty_str(&req, &["rootPath","root_path","path"]).is_none()
+                };
+                if uses_active && identity_field(&[&req], WORKSPACE_ID)?.is_none() && workspace_path(&req)?.is_none() {
+                    req["workspaceId"] = Value::String(workspaces.get_active().await.ok_or("No active workspace")?.id);
+                }
+                if routing.ownership(&req, &events).await?.host != FileHost::Local {
+                    return Err(format!("'{name}' requires a remote workspace provider for SSH paths"));
+                }
+                local(req, events).await
+            }
+        });
+    }
 }
 
 fn register_filesystem_at(

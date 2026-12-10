@@ -5,6 +5,9 @@
 //! Zero-Tauri, host-agnostic JSON-RPC 2.0 handlers using only workspace crates
 //! already declared in `flint-daemon-rpc`.
 
+#[path = "dispatch_runtime.rs"]
+mod dispatch_runtime;
+
 #[path = "voice_input_runtime.rs"]
 pub mod voice_input_runtime;
 
@@ -13,10 +16,7 @@ use crate::chat_ai::{BoundedLruMap, BoundedLruSet};
 use crate::config::{atomic_write_json, unwrap_request, ConfigStore};
 use crate::extensions::ExtensionsStore;
 use crate::fingerprint_browser_runtime::DaemonFingerprintBrowserRuntime;
-use crate::relay_bridge::{
-    DaemonRelayBridge, ACCOUNT_DEVICE_PRESENCE_EVENT, ACCOUNT_LOGIN_STATE_EVENT,
-    RELAY_SESSION_READY_EVENT,
-};
+use crate::relay_bridge::{DaemonRelayBridge, RELAY_SESSION_READY_EVENT};
 use crate::slipwing_runtime::{DaemonSlipwingRuntime, SlipwingStatusPayload};
 use crate::spark_runtime_bridge::{
     DaemonSparkRuntimeBridge, SparkAiChatMessageInput, SparkAiChatParams, SparkAiCompleteParams,
@@ -30,18 +30,22 @@ use flint_spark_runtime::{SparkDbManager, SparkSqlValue};
 use openbitfun_core::service::fingerprint_browser::{
     FingerprintProfileUpsert, LaunchMode,
 };
+use openbitfun_core::service::remote_connect::{device, ConnectionMethod as RemoteConnectionMethod};
 use openbitfun_core::util::process_manager;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::net::{TcpListener, UdpSocket};
+#[cfg(test)]
+use std::net::TcpListener;
+use std::net::UdpSocket;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, RwLock as StdRwLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio_util::sync::CancellationToken;
 use tokio::process::Command;
 use tokio::sync::{oneshot, Mutex};
 use uuid::Uuid;
@@ -75,7 +79,8 @@ const MAX_CANCELLED_TRANSFERS: usize = 256;
 const MAX_SESSION_SUBSCRIPTIONS: usize = 256;
 const MAX_SPARK_REVIEWS: usize = 64;
 const MAX_SPARK_AI_CANCELLED: usize = 512;
-const MAX_SPARK_AGENT_SESSIONS: usize = 256;
+#[path = "spark_agent.rs"]
+mod spark_agent;
 const MAX_SPARK_AGENT_RUNS: usize = 256;
 const MAX_PEER_PENDING_INVOKES: usize = 256;
 const PEER_PENDING_INVOKE_TTL_SECS: u64 = 120;
@@ -244,36 +249,9 @@ fn base64_encode(input: &[u8]) -> String {
     out
 }
 
-fn allocate_local_port(requested: Option<u16>, expose_on_lan: bool) -> Result<(String, u16, Option<u16>), String> {
-    let bind_host = if expose_on_lan { "0.0.0.0" } else { "127.0.0.1" };
-    if let Some(port) = requested.filter(|&p| p > 0) {
-        if let Ok(listener) = TcpListener::bind((bind_host, port)) {
-            let bound = listener
-                .local_addr()
-                .map(|a| a.port())
-                .unwrap_or(port);
-            drop(listener);
-            return Ok((bind_host.to_string(), bound, None));
-        }
-        // Requested port unavailable: fall back to an ephemeral port and record the move.
-        let listener = TcpListener::bind((bind_host, 0))
-            .map_err(|err| format!("Failed to bind fallback local port on {bind_host}: {err}"))?;
-        let bound = listener
-            .local_addr()
-            .map_err(|err| format!("Failed to read bound port: {err}"))?
-            .port();
-        drop(listener);
-        return Ok((bind_host.to_string(), bound, Some(port)));
-    }
-    let listener = TcpListener::bind((bind_host, 0))
-        .map_err(|err| format!("Failed to allocate ephemeral local port on {bind_host}: {err}"))?;
-    let bound = listener
-        .local_addr()
-        .map_err(|err| format!("Failed to read bound port: {err}"))?
-        .port();
-    drop(listener);
-    Ok((bind_host.to_string(), bound, None))
-}
+#[path = "ssh_forward.rs"]
+mod ssh_forward;
+use ssh_forward::LiveForward;
 
 fn detect_lan_ip() -> String {
     if let Ok(socket) = UdpSocket::bind("0.0.0.0:0") {
@@ -302,22 +280,10 @@ fn save_json_struct<T: Serialize>(path: &Path, value: &T) -> Result<(), String> 
     atomic_write_json(path, &val)
 }
 
-fn resolve_safe_relative_path(base: &Path, rel: &str) -> Result<PathBuf, String> {
-    let candidate = Path::new(rel);
-    if candidate.is_absolute() {
-        return Err(format!("Absolute path is not allowed: '{rel}'"));
-    }
-    let mut out = base.to_path_buf();
-    for comp in candidate.components() {
-        match comp {
-            Component::Normal(part) => out.push(part),
-            Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err(format!("Path traversal is not allowed: '{rel}'"));
-            }
-        }
-    }
-    Ok(out)
+fn task_resource(root: &str, relative: &str) -> Result<fs::File, String> {
+    flint_host_paths::confined::Directory::open(Path::new(root))
+        .and_then(|dir| dir.entry(Path::new(relative))?.read())
+        .map_err(|e| format!("Task resource unavailable: {e}"))
 }
 
 // ============================================================================
@@ -1009,39 +975,6 @@ struct ConnectionMethodInfo {
     description: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum RemotePairingState {
-    Idle,
-    WaitingForScan,
-    Handshaking,
-    Verifying,
-    Connected,
-    Disconnected,
-    Failed { reason: String },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum RemoteConnectionMethod {
-    OpenbitfunServer,
-    BotFeishu,
-    BotTelegram,
-    BotWeixin,
-    Lan { ip: Option<String> },
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct ConnectionResult {
-    method: RemoteConnectionMethod,
-    qr_data: Option<String>,
-    qr_svg: Option<String>,
-    qr_url: Option<String>,
-    bot_pairing_code: Option<String>,
-    bot_link: Option<String>,
-    pairing_state: RemotePairingState,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct RemoteClientInfo {
     id: String,
@@ -1083,32 +1016,6 @@ struct LanNetworkInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct OnlineDeviceInfo {
-    device_id: String,
-    device_name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    device_alias: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    device_model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    device_os: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    device_os_version: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    device_kind: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    device_client_version: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    client_version: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    device_client_protocol: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    client_protocol: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    compatible: Option<bool>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 struct AccountDeviceInfo {
     device_id: String,
     device_name: String,
@@ -1136,39 +1043,12 @@ struct AccountDeviceInfo {
     compatible: Option<bool>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct PersistedRemoteConnectState {
-    #[serde(default = "default_true")]
-    remote_control_allowed: bool,
-    #[serde(default)]
-    lan_connected: bool,
-    #[serde(default)]
-    lan_url: Option<String>,
-    #[serde(default)]
-    server_connected: bool,
-    #[serde(default)]
-    server_url: Option<String>,
-    #[serde(default)]
-    active_method: Option<RemoteConnectionMethod>,
-    #[serde(default)]
-    bot_connected: Option<String>,
+// Older daemons also wrote routing and policy bits here. They are not
+// evidence of a live socket or device consent. Preserve the file untouched.
+#[derive(Default, Deserialize)]
+struct RemoteConnectPreferences {
     #[serde(default)]
     bot_verbose_mode: bool,
-}
-
-impl Default for PersistedRemoteConnectState {
-    fn default() -> Self {
-        Self {
-            remote_control_allowed: true,
-            lan_connected: false,
-            lan_url: None,
-            server_connected: false,
-            server_url: None,
-            active_method: None,
-            bot_connected: None,
-            bot_verbose_mode: false,
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -1225,6 +1105,8 @@ enum DispatchTarget {
 #[serde(rename_all = "camelCase")]
 struct OutboundDispatchRecord {
     job_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    submit_fingerprint: Option<String>,
     target: DispatchTarget,
     session_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1286,6 +1168,8 @@ struct DispatchSubmitRequest {
     source_workspace_path: Option<String>,
     #[serde(default)]
     source_workspace_id: Option<String>,
+    #[serde(default)]
+    attachments: Vec<Value>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1602,6 +1486,31 @@ fn default_spark_category() -> String {
 }
 
 impl SparkRecord {
+    fn market_strict(&self) -> bool {
+        self.runtime_profile.as_deref().is_some_and(|p| p.eq_ignore_ascii_case("market_strict"))
+    }
+
+    fn require_authoring_install(&self) -> Result<(), String> {
+        if self.market_strict() {
+            Err("This reviewed Spark is isolated. Import a newly reviewed package to change its code or permissions.".into())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn compile_for_install(&self, dir: &Path) -> Result<String, String> {
+        if !self.market_strict() {
+            return Ok(compile_spark_html(&self.source));
+        }
+        use flint_spark_runtime::compiler::{compile_market_with_request, SparkCompileRequest};
+        let source = serde_json::from_value(to_json_value(&self.source)?)
+            .map_err(|err| format!("Invalid reviewed source: {err}"))?;
+        let permissions = serde_json::from_value(self.permissions.clone())
+            .map_err(|err| format!("Invalid reviewed permissions: {err}"))?;
+        let request = SparkCompileRequest::from_paths(&self.id, dir, None, "dark");
+        compile_market_with_request(&source, &permissions, &request).map_err(|err| err.to_string())
+    }
+
     fn to_meta_value(&self) -> Value {
         let mut obj = Map::new();
         obj.insert("id".to_string(), json!(self.id));
@@ -1852,6 +1761,9 @@ struct SparkImportResult {
 #[serde(rename_all = "camelCase")]
 struct SparkBundleArchiveFile {
     path: String,
+    // Optional for v1 archives produced before per-file digests were emitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sha256: Option<String>,
     content_base64: String,
     bytes: u64,
     mode: u32,
@@ -1868,17 +1780,350 @@ struct SparkBundleArchive {
 #[derive(Debug, Clone)]
 struct ReviewedSparkBundle {
     review: SparkImportReview,
-    archive: SparkBundleArchive,
+    issued_at: Instant,
+    // Only validated application payloads from the exact bytes shown for review.
+    payloads: BTreeMap<String, Vec<u8>>,
 }
 
-#[derive(Debug, Clone)]
-struct SparkAgentRunRecord {
-    app_id: String,
-    session_id: String,
-    turn_id: String,
-    action_run_id: String,
-    status: String,
-    text: String,
+// JSON bundles are not the runtime crate's ZIP format. Share its size limits and
+// portable path rules, but validate the JSON file table before issuing a review.
+fn portable_bundle_path(path: &str) -> bool {
+    flint_spark_runtime::types::is_safe_spark_relative_path(path)
+        // Avoid normalization/case-folding aliases and DOS short names.
+        && !path.contains('~')
+        && path.split('/').all(|part| {
+            let stem = part.split('.').next().unwrap_or_default().trim_end().to_ascii_lowercase();
+            !matches!(stem.as_str(), "con" | "prn" | "aux" | "nul" | "conin$" | "conout$" | "clock$")
+                && !(stem.len() == 4 && (stem.starts_with("com") || stem.starts_with("lpt"))
+                    && stem.as_bytes()[3].is_ascii_digit())
+        })
+}
+
+// Legacy exports contain host records beside source. Validate their bytes but
+// never extract records, compiled output, package metadata, history or host state.
+fn bundle_payload_path(path: &str, entry: &str) -> Result<bool, String> {
+    let lower = path.to_ascii_lowercase();
+    let first = lower.split('/').next().unwrap_or_default();
+    if excluded_snapshot_path(path) {
+        return Err(format!("Spark bundle contains a host data path: '{path}'"));
+    }
+    if matches!(first, "spark.json" | "meta.json" | "manifest.json" | "compiled.html") {
+        if path != first || path == entry {
+            return Err(format!("Invalid use of reserved Spark bundle path: '{path}'"));
+        }
+        return Ok(false);
+    }
+    for dir in ["source", "assets"] {
+        if first == dir && !path.starts_with(&format!("{dir}/")) {
+            return Err(format!("Invalid Spark bundle directory: '{path}'"));
+        }
+    }
+    for file in ["source/index.html", "source/ui.js", "source/styles.css", "source/worker.js"] {
+        if lower == file {
+            return if path == file { Ok(true) } else { Err(format!("Aliased Spark source: '{path}'")) };
+        }
+        if lower.starts_with(&format!("{file}/")) {
+            return Err(format!("Invalid Spark source directory: '{path}'"));
+        }
+    }
+    Ok(path == entry || path.starts_with("assets/"))
+}
+
+fn inspect_daemon_bundle(archive_path: String) -> Result<ReviewedSparkBundle, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use flint_spark_runtime::bundle::{SparkBundleImporter, SparkBundleLimits};
+    let limits = SparkBundleLimits::default();
+    let bytes = SparkBundleImporter::new(limits.clone())
+        .read_archive_bytes(Path::new(&archive_path))
+        .map_err(|e| format!("Failed to read Spark bundle: {e}"))?;
+    let archive_sha256 = sha256_hex(&bytes);
+    let SparkBundleArchive { format_version, mut manifest, files: archive_files } =
+        serde_json::from_slice(&bytes).map_err(|e| format!("Invalid Spark bundle archive: {e}"))?;
+    if format_version != 1 || manifest.format_version != 1 || manifest.kind != "spark" {
+        return Err("Unsupported Spark bundle format".into());
+    }
+    if !flint_spark_runtime::types::validate_spark_id(&manifest.id) || !portable_bundle_path(&manifest.id) {
+        return Err(format!("Invalid spark id in bundle: '{}'", manifest.id));
+    }
+    if !portable_bundle_path(&manifest.entry) || !manifest.entry.to_ascii_lowercase().ends_with(".html") {
+        return Err(format!("Invalid Spark HTML entry: '{}'", manifest.entry));
+    }
+    if archive_files.len() > limits.max_files {
+        return Err("Too many files in Spark bundle".into());
+    }
+    // Manifest extension values are not reviewed runtime policy.
+    manifest.metadata.clear();
+    if serde_json::to_vec(&manifest).map_err(|e| e.to_string())?.len() as u64
+        > limits.max_manifest_bytes
+    {
+        return Err("Spark manifest exceeds byte limit".into());
+    }
+    let mut seen_permissions = HashSet::new();
+    manifest.permissions.retain(|p| seen_permissions.insert(*p));
+    // Shares the export/snapshot rule for duplicate files, file/directory
+    // conflicts and inconsistent spelling of any parent directory.
+    validate_snapshot_names(archive_files.iter().map(|file| file.path.as_str()))?;
+    let mut payloads = BTreeMap::new();
+    let mut files = Vec::new();
+    let mut warnings = Vec::new();
+    let mut total_bytes = 0u64;
+    for file in &archive_files {
+        if !portable_bundle_path(&file.path) {
+            return Err(format!("Invalid Spark bundle path: '{}'", file.path));
+        }
+        // Accept ordinary permission bits, with or without S_IFREG. Never apply them.
+        if !matches!(file.mode & !0o777, 0 | 0o100000) {
+            return Err(format!("Invalid Spark bundle file mode: '{}'", file.path));
+        }
+        if file.bytes > limits.max_file_bytes
+            || file.content_base64.len() as u64 != file.bytes.div_ceil(3) * 4
+        {
+            return Err(format!("Invalid Spark bundle file length: '{}'", file.path));
+        }
+        let data = STANDARD.decode(&file.content_base64)
+            .map_err(|e| format!("Invalid base64 for '{}': {e}", file.path))?;
+        if file.sha256.as_ref().is_some_and(|expected| !sha256_hex(&data).eq_ignore_ascii_case(expected)) {
+            return Err(format!("Spark bundle checksum mismatch: '{}'", file.path));
+        }
+        if data.len() as u64 != file.bytes {
+            return Err(format!("Spark bundle byte count mismatch: '{}'", file.path));
+        }
+        total_bytes += file.bytes; // bounded above by max_files * max_file_bytes
+        if total_bytes > limits.max_total_bytes {
+            return Err("Spark bundle exceeds total byte limit".into());
+        }
+        if bundle_payload_path(&file.path, &manifest.entry)? {
+            payloads.insert(file.path.clone(), data);
+        } else {
+            warnings.push(format!("Not installed: {}", file.path));
+        }
+        files.push(SparkImportFile { path: file.path.clone(), bytes: file.bytes, mode: file.mode });
+    }
+    let entry = payloads.get(&manifest.entry)
+        .ok_or_else(|| format!("Missing Spark bundle entry: '{}'", manifest.entry))?;
+    if std::str::from_utf8(entry).map_err(|_| "Spark bundle entry is not UTF-8")?.trim().is_empty() {
+        return Err(format!("Empty Spark bundle entry: '{}'", manifest.entry));
+    }
+    let permissions: Vec<_> = manifest.permissions.iter().map(|&p| SparkPermissionReview {
+        permission: p,
+        description: p.description().to_owned(),
+    }).collect();
+    Ok(ReviewedSparkBundle {
+        issued_at: Instant::now(),
+        review: SparkImportReview {
+            archive_path, archive_sha256, manifest, files, total_bytes, warnings,
+            requires_permission_approval: !permissions.is_empty(),
+            permissions,
+        },
+        payloads,
+    })
+}
+
+fn market_record(
+    reviewed: &ReviewedSparkBundle,
+    granted: &[SparkPermission],
+    destination: &Path,
+) -> Result<SparkRecord, String> {
+    use flint_spark_runtime::{compile_market_with_request, SparkCompileRequest};
+    let manifest = &reviewed.review.manifest;
+    let read_text = |path: &str| -> Result<String, String> {
+        reviewed.payloads.get(path).map(|bytes| std::str::from_utf8(bytes).map(str::to_owned))
+            .transpose().map_err(|e| format!("Invalid UTF-8 in '{path}': {e}"))
+            .map(Option::unwrap_or_default)
+    };
+    let src = flint_spark_runtime::model::SparkSource {
+        html: read_text(&manifest.entry)?,
+        css: read_text("source/styles.css")?,
+        ui_js: read_text("source/ui.js")?,
+        worker_js: read_text("source/worker.js")?,
+        ..Default::default()
+    };
+    if src.html.trim().is_empty() {
+        return Err("Spark entry has no HTML".into());
+    }
+    // Category approval is not approval of arbitrary paths, domains or commands.
+    // No scoped allowances can be derived from this manifest format.
+    let mut permissions = json!({ "node": { "enabled": false } });
+    for grant in granted {
+        match grant {
+            SparkPermission::Fs => permissions["fs"] = json!({ "read": [], "write": [] }),
+            SparkPermission::Shell => permissions["shell"] = json!({ "allow": [] }),
+            SparkPermission::Net => permissions["net"] = json!({ "allow": [] }),
+            SparkPermission::Db => permissions["db"] = json!(true),
+            SparkPermission::FlintItems => permissions["flint.items"] = json!(true),
+            SparkPermission::FlintWorkspace => permissions["flint.workspace"] = json!(true),
+            SparkPermission::Schedule => permissions["schedule"] = json!(true),
+        }
+    }
+    let policy: SparkPermissions = serde_json::from_value(permissions.clone())
+        .map_err(|e| format!("Invalid host-generated Spark policy: {e}"))?;
+    let request = SparkCompileRequest::from_paths(&manifest.id, destination, None, "dark");
+    let compiled_html = compile_market_with_request(&src, &policy, &request)
+        .map_err(|e| format!("Spark failed strict marketplace compilation: {e}"))?;
+    let now = now_ms();
+    Ok(SparkRecord {
+        id: manifest.id.clone(),
+        name: manifest.name.clone(),
+        description: manifest.description.clone().unwrap_or_default(),
+        icon: manifest.icon.clone().unwrap_or_else(default_spark_icon),
+        category: default_spark_category(),
+        tags: Vec::new(),
+        version: 1,
+        created_at: now,
+        updated_at: now,
+        permissions,
+        chrome: None,
+        runtime: None,
+        runtime_profile: Some("market_strict".into()),
+        i18n: None,
+        display_name: None,
+        spark_surfaces: None,
+        source: SparkSource {
+            html: src.html, css: src.css, ui_js: src.ui_js, worker_js: src.worker_js,
+            ..Default::default()
+        },
+        compiled_html,
+        ai_context: None,
+    })
+}
+
+struct SparkImportStage(PathBuf);
+
+impl SparkImportStage {
+    fn create(root: &Path) -> Result<Self, String> {
+        let path = root.join(format!(".spark-import-{}", Uuid::new_v4()));
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        // Atomic mkdir: never adopt or clean up someone else's stage.
+        builder.create(&path).map_err(|e| format!("Failed to create Spark staging directory: {e}"))?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for SparkImportStage {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+// std::fs::rename may replace an existing empty directory. Request exclusive
+// publication from the filesystem, not just from the in-process CRUD gate.
+fn publish_new_spark(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn MoveFileW(existing: *const u16, new: *const u16) -> i32;
+        }
+        let wide = |p: &Path| -> std::io::Result<Vec<u16>> {
+            let mut units: Vec<_> = p.as_os_str().encode_wide().collect();
+            if units.contains(&0) {
+                return Err(std::io::ErrorKind::InvalidInput.into());
+            }
+            units.push(0);
+            Ok(units)
+        };
+        let (from, to) = (wide(from)?, wide(to)?);
+        // SAFETY: both arguments are live, NUL-terminated Windows path strings.
+        if unsafe { MoveFileW(from.as_ptr(), to.as_ptr()) } != 0 { return Ok(()); }
+        Err(std::io::Error::last_os_error())
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use std::ffi::{c_char, c_int, CString};
+        use std::os::unix::ffi::OsStrExt;
+        let from = CString::new(from.as_os_str().as_bytes())?;
+        let to = CString::new(to.as_os_str().as_bytes())?;
+        #[cfg(target_os = "linux")]
+        let rc = {
+            unsafe extern "C" {
+                fn renameat2(fd: c_int, old: *const c_char, fd2: c_int, new: *const c_char, flags: u32) -> c_int;
+            }
+            // SAFETY: valid C strings; AT_FDCWD and RENAME_NOREPLACE are Linux ABI constants.
+            unsafe { renameat2(-100, from.as_ptr(), -100, to.as_ptr(), 1) }
+        };
+        #[cfg(target_os = "macos")]
+        let rc = {
+            unsafe extern "C" {
+                fn renamex_np(old: *const c_char, new: *const c_char, flags: u32) -> c_int;
+            }
+            // SAFETY: valid C strings; RENAME_EXCL is the Darwin no-replace flag.
+            unsafe { renamex_np(from.as_ptr(), to.as_ptr(), 4) }
+        };
+        if rc == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (from, to);
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+}
+
+fn install_reviewed_bundle(
+    root: &Path,
+    reviewed: ReviewedSparkBundle,
+    approved: Vec<SparkPermission>,
+) -> Result<SparkImportResult, String> {
+    let manifest = &reviewed.review.manifest;
+    let mut granted = Vec::new();
+    for &declared in &manifest.permissions {
+        if !approved.contains(&declared) {
+            return Err(format!("Spark bundle requires unapproved permission: {declared:?}"));
+        }
+        granted.push(declared);
+    }
+    let (root, _) = flint_spark_runtime::snapshots::inspect_snapshot_path(root)
+        .map_err(|e| format!("Invalid Spark installation root: {e}"))?;
+    fs::create_dir_all(&root).map_err(|e| format!("Failed to create Spark installation root: {e}"))?;
+    let destination = root.join(&manifest.id);
+    match fs::symlink_metadata(&destination) {
+        Ok(_) => return Err(format!("Spark '{}' is already installed", manifest.id)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("Cannot inspect Spark destination: {e}")),
+    }
+    let stage = SparkImportStage::create(&root)?;
+    // Rename a child; the guard always owns its unique, still-existing parent.
+    let app = stage.0.join(&manifest.id);
+    fs::create_dir(&app).map_err(|e| format!("Failed to create staged Spark: {e}"))?;
+    for (path, bytes) in &reviewed.payloads {
+        let dst = app.join(path);
+        fs::create_dir_all(dst.parent().ok_or("Invalid staged file path")?)
+            .map_err(|e| format!("Failed to create directory for '{path}': {e}"))?;
+        // Catch aliases as interpreted by the actual target filesystem (not
+        // just by our portable name table); never truncate another entry.
+        use std::io::Write as _;
+        fs::File::create_new(dst).and_then(|mut f| f.write_all(bytes))
+            .map_err(|e| format!("Failed to stage '{path}': {e}"))?;
+    }
+    let app = snapshot_spark_root(&stage.0, &manifest.id)?;
+    for (path, approved_bytes) in &reviewed.payloads {
+        if read_snapshot_file(&app, path)? != *approved_bytes {
+            return Err(format!("Staged file differs from Spark review: '{path}'"));
+        }
+    }
+    // Compile only after every publishable file, including the selected
+    // entry, has been checked against its reviewed bytes in the actual stage.
+    let record = market_record(&reviewed, &granted, &destination)?;
+    save_json_struct(&app.join("manifest.json"), manifest)?;
+    save_json_struct(&app.join("spark.json"), &record)?;
+    fs::write(app.join("compiled.html"), &record.compiled_html)
+        .map_err(|e| format!("Failed to stage compiled Spark: {e}"))?;
+    publish_new_spark(&app, &destination).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            format!("Spark '{}' is already installed", manifest.id)
+        } else {
+            format!("Failed to publish Spark '{}': {e}", manifest.id)
+        }
+    })?;
+    Ok(SparkImportResult {
+        spark_id: manifest.id.clone(),
+        install_path: destination.to_string_lossy().into_owned(),
+        archive_sha256: reviewed.review.archive_sha256,
+        files: reviewed.payloads.into_keys().collect(),
+        permissions: granted,
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2111,13 +2356,50 @@ fn parse_docker_ps_output(stdout: &str) -> Vec<DockerContainerInfo> {
         .collect()
 }
 
+fn valid_ssh_host(host: &str) -> bool {
+    let ipv6 = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
+    ipv6.parse::<std::net::Ipv6Addr>().is_ok() ||
+        (!host.is_empty() && !host.starts_with('-') &&
+        host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')))
+}
+
+fn valid_ssh_user(user: &str) -> bool {
+    !user.starts_with('-') && user.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
+fn valid_jump(jump: &str) -> bool {
+    jump.split(',').all(|item| {
+        let (user, addr) = item.split_once('@').unwrap_or(("", item));
+        if !valid_ssh_user(user) || item.starts_with('@') { return false; }
+        let (host, port) = if addr.starts_with('[') {
+            let Some(end) = addr.find(']') else { return false };
+            let rest = &addr[end+1..];
+            if !rest.is_empty() && !rest.starts_with(':') { return false; }
+            (&addr[..=end], rest.strip_prefix(':'))
+        } else {
+            addr.split_once(':').map_or((addr, None), |(h, p)| (h, Some(p)))
+        };
+        valid_ssh_host(host) && port.is_none_or(|p| !p.is_empty() &&
+            p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|n| n > 0))
+    })
+}
+
+fn validate_ssh_endpoint(host: &str, username: &str, port: u16, jump: Option<&str>) -> std::io::Result<()> {
+    if !valid_ssh_host(host) || !valid_ssh_user(username) || port == 0 ||
+        jump.filter(|j| !j.is_empty()).is_some_and(|j| !valid_jump(j)) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Invalid SSH endpoint"));
+    }
+    Ok(())
+}
+
 fn build_ssh_base_args(
     host: &str,
     port: u16,
     username: &str,
     identity_file: Option<&str>,
     proxy_jump: Option<&str>,
-) -> Vec<String> {
+) -> std::io::Result<Vec<String>> {
+    validate_ssh_endpoint(host, username, port, proxy_jump)?;
     let mut args = vec![
         "-o".to_string(),
         "BatchMode=yes".to_string(),
@@ -2136,13 +2418,11 @@ fn build_ssh_base_args(
         args.push("-J".to_string());
         args.push(jump.to_string());
     }
-    let destination = if username.trim().is_empty() {
-        host.trim().to_string()
-    } else {
-        format!("{}@{}", username.trim(), host.trim())
-    };
-    args.push(destination);
-    args
+    if !username.is_empty() {
+        args.extend(["-l".into(), username.into()]);
+    }
+    args.extend(["--".into(), host.into()]);
+    Ok(args)
 }
 
 async fn run_active_ssh_command(
@@ -2182,10 +2462,14 @@ async fn run_active_ssh_command(
                 username,
                 identity_file.as_deref(),
                 proxy_jump.as_deref(),
-            );
+            ).map_err(|e| e.to_string())?;
             args.push(command.to_string());
-            let output = Command::new("ssh")
+            // A one-shot probe must never inherit the daemon's NDJSON stdin.
+            // Streaming transfers and forwards manage their own pipes.
+            let output = process_manager::create_tokio_command("ssh")
                 .args(&args)
+                .stdin(Stdio::null())
+                .kill_on_drop(true)
                 .output()
                 .await
                 .map_err(|err| format!("Failed to launch ssh client: {err}"))?;
@@ -2241,13 +2525,8 @@ async fn run_active_ssh_command(
     }
 }
 
-async fn run_active_ssh_command_with_stdin(
-    transport: &ActiveSshTransport,
-    command: &str,
-    stdin_bytes: &[u8],
-    timeout: Duration,
-) -> Result<(String, String, i32), String> {
-    let mut cmd = match transport {
+fn transport_command(transport: &ActiveSshTransport, command: &str) -> std::io::Result<Command> {
+    Ok(match transport {
         ActiveSshTransport::Local => {
             #[cfg(target_os = "windows")]
             {
@@ -2275,7 +2554,7 @@ async fn run_active_ssh_command_with_stdin(
                 username,
                 identity_file.as_deref(),
                 proxy_jump.as_deref(),
-            );
+            )?;
             args.push(command.to_string());
             let mut c = process_manager::create_tokio_command("ssh");
             c.args(&args);
@@ -2308,34 +2587,67 @@ async fn run_active_ssh_command_with_stdin(
             c.args(["--", "sh", "-c", command]);
             c
         }
-    };
+    })
+}
 
-    cmd.stdin(Stdio::piped())
+async fn run_active_ssh_command_with_stdin(
+    transport: &ActiveSshTransport,
+    command: &str,
+    stdin_bytes: &[u8],
+    timeout: Duration,
+) -> Result<(String, String, i32), String> {
+    run_transport_child(transport_command(transport, command).map_err(|e| e.to_string())?, stdin_bytes, timeout).await
+}
+
+async fn run_transport_child(
+    mut cmd: Command,
+    stdin_bytes: &[u8],
+    timeout: Duration,
+) -> Result<(String, String, i32), String> {
+    cmd.kill_on_drop(true)
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-
     let mut child = cmd
         .spawn()
         .map_err(|err| format!("Failed to spawn remote transport command: {err}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        if !stdin_bytes.is_empty() {
-            stdin
-                .write_all(stdin_bytes)
-                .await
-                .map_err(|err| format!("Failed to write remote command stdin: {err}"))?;
+    let mut stdin = child.stdin.take().ok_or("Remote stdin unavailable")?;
+    // Drain both output pipes while writing, and bound the write as well as
+    // the wait. Dropping the future on timeout kills the transport process.
+    async fn bounded(pipe: impl AsyncRead + Unpin, limit: usize) -> std::io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        pipe.take((limit + 1) as u64)
+            .read_to_end(&mut bytes)
+            .await?;
+        if bytes.len() > limit {
+            return Err(std::io::Error::other(format!(
+                "Remote response exceeded {limit} bytes"
+            )));
         }
-        let _ = stdin.shutdown().await;
+        Ok(bytes)
     }
-
-    let output = tokio::time::timeout(timeout, child.wait_with_output())
-        .await
-        .map_err(|_| format!("Remote command timed out after {}s", timeout.as_secs()))?
-        .map_err(|err| format!("Failed waiting for remote command: {err}"))?;
-
+    let stdout = child.stdout.take().expect("piped command stdout");
+    let stderr = child.stderr.take().expect("piped command stderr");
+    let (_, status, out, err) = tokio::time::timeout(timeout, async {
+        tokio::try_join!(
+            async {
+                stdin.write_all(stdin_bytes).await?;
+                stdin.shutdown().await?;
+                drop(stdin);
+                Ok(())
+            },
+            child.wait(),
+            bounded(stdout, 16 * 1024 * 1024),
+            bounded(stderr, 64 * 1024)
+        )
+    })
+    .await
+    .map_err(|_| format!("Remote command timed out after {}s", timeout.as_secs()))?
+    .map_err(|err| format!("Remote command I/O failed: {err}"))?;
     Ok((
-        String::from_utf8_lossy(&output.stdout).into_owned(),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
-        output.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out).into_owned(),
+        String::from_utf8_lossy(&err).into_owned(),
+        status.code().unwrap_or(-1),
     ))
 }
 
@@ -2373,30 +2685,423 @@ fn read_local_tree(path: &Path, remaining_depth: usize) -> Result<RemoteTreeNode
     })
 }
 
-fn copy_dir_all(src: &Path, dst: &Path) -> Result<(), String> {
-    fs::create_dir_all(dst)
-        .map_err(|err| format!("Failed to create directory '{}': {err}", dst.display()))?;
-    for entry in fs::read_dir(src)
-        .map_err(|err| format!("Failed to read directory '{}': {err}", src.display()))?
-    {
-        let entry = entry.map_err(|err| format!("Failed to read dir entry: {err}"))?;
-        let target = dst.join(entry.file_name());
-        if entry.path().is_dir() {
-            copy_dir_all(&entry.path(), &target)?;
-        } else {
-            fs::copy(entry.path(), &target).map_err(|err| {
-                format!(
-                    "Failed to copy '{}' to '{}': {err}",
-                    entry.path().display(),
-                    target.display()
-                )
-            })?;
-        }
-    }
-    Ok(())
+// ============================================================================
+
+struct TransferSet {
+    // Stop token and completion signal. A Stop RPC for a running transfer
+    // resolves after its child has been reaped and staging has been unwound.
+    active: HashMap<String, (CancellationToken, CancellationToken)>,
+    early: BoundedLruSet<String>,
+    closed: bool,
 }
 
-// ============================================================================
+impl Default for TransferSet {
+    fn default() -> Self {
+        Self {
+            active: HashMap::new(),
+            early: BoundedLruSet::new(MAX_CANCELLED_TRANSFERS),
+            closed: false,
+        }
+    }
+}
+
+impl TransferSet {
+    fn cancel(&mut self, id: String) -> Option<CancellationToken> {
+        if let Some((stop, done)) = self.active.get(&id) {
+            stop.cancel();
+            Some(done.clone())
+        } else {
+            self.early.insert(id);
+            None
+        }
+    }
+}
+
+struct ActiveTransfer<'a> {
+    registry: &'a std::sync::Mutex<TransferSet>,
+    id: String,
+    token: CancellationToken,
+    events: &'a DaemonEventBus,
+    upload: bool,
+}
+
+impl Drop for ActiveTransfer<'_> {
+    fn drop(&mut self) {
+        if let Some((_, done)) = self
+            .registry
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .active
+            .remove(&self.id)
+        {
+            done.cancel();
+        }
+    }
+}
+
+fn cancelled_transfer() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::Interrupted, "Transfer cancelled")
+}
+
+impl<'a> ActiveTransfer<'a> {
+    fn register(
+        registry: &'a std::sync::Mutex<TransferSet>,
+        id: String,
+        events: &'a DaemonEventBus,
+        upload: bool,
+    ) -> Result<Self, String> {
+        let mut set = registry.lock().unwrap_or_else(|p| p.into_inner());
+        if set.closed || set.early.remove(&id) {
+            return Err(cancelled_transfer().to_string());
+        }
+        if set.active.contains_key(&id) {
+            return Err(format!("Transfer '{id}' is already active"));
+        }
+        let token = CancellationToken::new();
+        set.active
+            .insert(id.clone(), (token.clone(), CancellationToken::new()));
+        Ok(Self {
+            registry,
+            id,
+            token,
+            events,
+            upload,
+        })
+    }
+
+    fn check(&self) -> std::io::Result<()> {
+        if self.token.is_cancelled() {
+            Err(cancelled_transfer())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn progress(&self, n: u64, total: u64) {
+        let (event, key) = if self.upload {
+            ("upload_progress", "uploaded")
+        } else {
+            ("download_progress", "downloaded")
+        };
+        self.events.emit(
+            event,
+            json!({ "transferId": self.id, (key): n, "total": total }),
+        );
+    }
+
+    async fn copy(
+        &self,
+        mut src: impl AsyncRead + Unpin,
+        mut dst: impl AsyncWrite + Unpin,
+        total: u64,
+    ) -> std::io::Result<u64> {
+        let copy = async {
+            let mut buf = vec![0; 64 * 1024];
+            let mut copied = 0;
+            let mut last = None::<Instant>;
+            loop {
+                self.check()?;
+                let n = src.read(&mut buf).await?;
+                if n == 0 {
+                    break;
+                }
+                dst.write_all(&buf[..n]).await?;
+                copied += n as u64;
+                if last.is_none_or(|t| t.elapsed() >= Duration::from_millis(100)) {
+                    self.progress(copied, total);
+                    last = Some(Instant::now());
+                }
+            }
+            dst.flush().await?;
+            Ok(copied)
+        };
+        tokio::select! {
+            biased;
+            _ = self.token.cancelled() => Err(cancelled_transfer()),
+            result = copy => result,
+        }
+    }
+}
+
+// The lock is on the transfer registry (not the target inode). Cancellation
+// and the final, synchronous rename have a single publication order.
+struct LocalTransferPart(PathBuf);
+
+struct LocalTreePart(PathBuf);
+impl Drop for LocalTreePart {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Drop for LocalTransferPart {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+impl LocalTransferPart {
+    async fn create(target: &Path) -> std::io::Result<(Self, tokio::fs::File)> {
+        let parent = target
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        tokio::fs::create_dir_all(parent).await?;
+        let path = parent.join(format!(".flint-transfer-{}.part", Uuid::new_v4()));
+        // Open and construct the guard together; an abandoned asynchronous
+        // open must not leak a newly-created file after its future is dropped.
+        tokio::task::spawn_blocking(move || {
+            let mut options = fs::OpenOptions::new();
+            options.create_new(true).write(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let file = options.open(&path)?;
+            Ok((Self(path), tokio::fs::File::from_std(file)))
+        })
+        .await?
+    }
+
+    fn publish(self, target: &Path, transfer: &ActiveTransfer<'_>) -> std::io::Result<()> {
+        let _guard = transfer.registry.lock().unwrap_or_else(|p| p.into_inner());
+        transfer.check()?;
+        fs::rename(&self.0, target)
+    }
+}
+
+enum TransferPipe<'a> {
+    Upload(&'a mut tokio::fs::File),
+    Download(&'a mut tokio::fs::File),
+}
+
+impl ActiveTransfer<'_> {
+    // A pipe can be stalled in either direction (or the child can idle after
+    // closing it). Cancel the *whole* operation, then kill and reap the child
+    // before reporting that the transfer ended.
+    async fn pipe(
+        &self,
+        mut cmd: Command,
+        direction: TransferPipe<'_>,
+        total: u64,
+    ) -> std::io::Result<u64> {
+        self.check()?;
+        let upload = matches!(direction, TransferPipe::Upload(_));
+        let mut child = cmd
+            .kill_on_drop(true)
+            .stdin(if upload {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(if upload {
+                Stdio::null()
+            } else {
+                Stdio::piped()
+            })
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take();
+        let mut stderr = child.stderr.take().expect("piped transfer stderr");
+        let stream = async {
+            match direction {
+                TransferPipe::Upload(src) => {
+                    self.copy(src, stdin.expect("piped upload stdin"), total)
+                        .await
+                }
+                TransferPipe::Download(dst) => {
+                    self.copy(stdout.expect("piped download stdout"), dst, total)
+                        .await
+                }
+            }
+        };
+        let diagnostic = async {
+            let mut detail = Vec::new();
+            (&mut stderr).take(4096).read_to_end(&mut detail).await?;
+            tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await?;
+            Ok(detail)
+        };
+        let result = tokio::select! {
+            biased;
+            _ = self.token.cancelled() => Err(cancelled_transfer()),
+            result = async { tokio::try_join!(stream, child.wait(), diagnostic) } => result,
+        };
+        match result {
+            Ok((count, status, _)) if status.success() => Ok(count),
+            Ok((_, status, detail)) => Err(std::io::Error::other(format!(
+                "transport exited with {status}: {}",
+                String::from_utf8_lossy(&detail).trim()
+            ))),
+            Err(err) => {
+                if let Err(kill_error) = child.kill().await {
+                    if child.try_wait()?.is_none() {
+                        return Err(std::io::Error::other(format!(
+                            "Could not stop transfer process: {kill_error}"
+                        )));
+                    }
+                }
+                Err(err)
+            }
+        }
+    }
+
+    async fn download_command(&self, cmd: Command, local: &Path) -> std::io::Result<u64> {
+        let (part, mut file) = LocalTransferPart::create(local).await?;
+        let n = self.pipe(cmd, TransferPipe::Download(&mut file), 0).await?;
+        drop(file);
+        part.publish(local, self)?;
+        Ok(n)
+    }
+
+    async fn local_file(&self, src: &Path, dst: &Path) -> std::io::Result<u64> {
+        if !tokio::fs::metadata(src).await?.is_file() {
+            return Err(std::io::Error::other("Expected a regular file"));
+        }
+        let mut reader = tokio::fs::File::open(src).await?;
+        let size = reader.metadata().await?.len();
+        let (part, mut writer) = LocalTransferPart::create(dst).await?;
+        let n = self.copy(&mut reader, &mut writer, size).await?;
+        drop(writer);
+        part.publish(dst, self)?;
+        Ok(n)
+    }
+
+    async fn local_directory(&self, src: &Path, dst: &Path) -> std::io::Result<u64> {
+        let src = tokio::fs::canonicalize(src).await?;
+        let parent = dst
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        tokio::fs::create_dir_all(parent).await?;
+        let parent = tokio::fs::canonicalize(parent).await?;
+        let name = dst
+            .file_name()
+            .ok_or_else(|| std::io::Error::other("Invalid directory upload destination"))?;
+        let target = parent.join(name);
+        if parent.starts_with(&src) || target == src {
+            return Err(std::io::Error::other(
+                "Cannot upload a directory into itself",
+            ));
+        }
+        // Preserve merge semantics for existing directories. New directories
+        // (and each file merged into an existing directory) publish by rename.
+        let staged = match tokio::fs::symlink_metadata(&target).await {
+            Ok(m) if m.is_dir() && !m.is_symlink() => None,
+            Ok(_) => {
+                return Err(std::io::Error::other(
+                    "Upload destination is not a regular directory",
+                ))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let path = parent.join(format!(".flint-transfer-{}.part", Uuid::new_v4()));
+                fs::create_dir(&path)?;
+                Some(LocalTreePart(path))
+            }
+            Err(e) => return Err(e),
+        };
+        let dst = staged
+            .as_ref()
+            .map_or_else(|| target.clone(), |part| part.0.clone());
+        let mut stack = vec![(src, dst)];
+        let mut count = 0;
+        while let Some((from, to)) = stack.pop() {
+            self.check()?;
+            let mut entries = tokio::fs::read_dir(from).await?;
+            while let Some(entry) = entries.next_entry().await? {
+                self.check()?;
+                let target = to.join(entry.file_name());
+                let ty = entry.file_type().await?;
+                if ty.is_dir() {
+                    if tokio::fs::symlink_metadata(&target)
+                        .await
+                        .is_ok_and(|m| m.is_symlink())
+                    {
+                        return Err(std::io::Error::other(
+                            "Refusing to merge a directory through a symlink",
+                        ));
+                    }
+                    tokio::fs::create_dir_all(&target).await?;
+                    stack.push((entry.path(), target));
+                } else if ty.is_file() {
+                    count += self.local_file(&entry.path(), &target).await?;
+                } else {
+                    return Err(std::io::Error::other(
+                        "Directory upload requires regular files and directories",
+                    ));
+                }
+            }
+        }
+        if let Some(part) = staged {
+            let _guard = self.registry.lock().unwrap_or_else(|p| p.into_inner());
+            self.check()?;
+            fs::rename(&part.0, target)?;
+        }
+        Ok(count)
+    }
+
+    async fn run(
+        &self,
+        transport: &ActiveSshTransport,
+        local: &Path,
+        remote: &str,
+    ) -> std::io::Result<Value> {
+        self.check()?;
+        let dir = self.upload && tokio::fs::metadata(local).await?.is_dir();
+        let n = match (transport, self.upload) {
+            (ActiveSshTransport::Local, true) if dir => {
+                self.local_directory(local, Path::new(remote)).await?
+            }
+            (ActiveSshTransport::Local, true) => self.local_file(local, Path::new(remote)).await?,
+            (ActiveSshTransport::Local, false) => self.local_file(Path::new(remote), local).await?,
+            (_, true) if dir => {
+                return Err(std::io::Error::other(
+                    "Directory upload over standalone SSH requires an SFTP transport",
+                ))
+            }
+            (_, true) => {
+                if !tokio::fs::metadata(local).await?.is_file() {
+                    return Err(std::io::Error::other("Upload source is not a regular file"));
+                }
+                let mut file = tokio::fs::File::open(local).await?;
+                let size = file.metadata().await?.len();
+                let cmd = transport_command(transport, &upload_script(remote, size))?;
+                self.pipe(cmd, TransferPipe::Upload(&mut file), size)
+                    .await?
+            }
+            (_, false) => {
+                let cmd =
+                    transport_command(transport, &format!("cat -- {}", shell_quote_posix(remote)))?;
+                self.download_command(cmd, local).await?
+            }
+        };
+        self.progress(n, n);
+        Ok(if self.upload {
+            json!({ "wasDirectory": dir })
+        } else {
+            Value::Null
+        })
+    }
+}
+
+fn upload_script(remote: &str, size: u64) -> String {
+    // EOF alone is not success: killing ssh may deliver a normal EOF to the
+    // target shell. Only publish a complete file, in the destination directory.
+    let target = shell_quote_posix(remote);
+    format!(
+        r#"set -eu
+target={target}
+test ! -d "$target"
+tmp=$(mktemp "$(dirname -- "$target")/.flint-transfer.XXXXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+cat > "$tmp"
+test "$(wc -c < "$tmp")" -eq {size}
+mv -f -- "$tmp" "$target""#
+    )
+}
+
 // Process-Wide Live Relay Bridge Registry (for cross-module target discovery)
 // ============================================================================
 
@@ -2434,27 +3139,27 @@ pub struct RemoteSparkVoiceStore {
     // SSH & Remote FS state
     ssh_saved: Mutex<PersistedSshConnections>,
     ssh_active: Mutex<HashMap<String, ActiveSshConnection>>,
-    ssh_forwards: Mutex<HashMap<String, PortForward>>,
+    ssh_forwards: Mutex<HashMap<String, LiveForward>>,
     remote_workspaces: Mutex<PersistedRemoteWorkspaces>,
-    cancelled_transfers: Mutex<BoundedLruSet<String>>,
+    transfers: std::sync::Mutex<TransferSet>,
 
     // Remote Connect & Account Devices state
-    remote_connect: Mutex<PersistedRemoteConnectState>,
+    remote_preferences: RemoteConnectPreferences,
     session_subscriptions: Mutex<BoundedLruMap<String, SessionSubscriptionRecord>>,
 
     // Dispatch state
     dispatch_jobs: Mutex<Vec<OutboundDispatchRecord>>,
+    dispatch_submit_locks: [Mutex<()>; 32],
     dispatch_io_lock: Mutex<()>,
 
     // Voice Input real runtime (local sherpa-onnx + cloud STT + Gemini)
     voice_runtime: Arc<DaemonVoiceInputRuntime>,
 
     // Spark Runtime state
-    spark_lock: Mutex<()>,
+    spark_locks: std::sync::Mutex<HashMap<String, Weak<Mutex<()>>>>,
     spark_reviews: Mutex<BoundedLruMap<String, ReviewedSparkBundle>>,
     spark_ai_cancelled: Mutex<BoundedLruSet<String>>,
-    spark_agent_sessions: Mutex<BoundedLruMap<String, (String, String)>>,
-    spark_agent_runs: Mutex<BoundedLruMap<String, SparkAgentRunRecord>>,
+    spark_agents: spark_agent::AgentRuntime,
     spark_pip: Mutex<Option<SparkPipState>>,
 
     // Desktop Cards state
@@ -2533,7 +3238,7 @@ impl RemoteSparkVoiceStore {
             load_json_or_default(&base_dir.join("ssh_connections.json"));
         let remote_workspaces: PersistedRemoteWorkspaces =
             load_json_or_default(&base_dir.join("remote_workspaces.json"));
-        let remote_connect: PersistedRemoteConnectState =
+        let remote_preferences: RemoteConnectPreferences =
             load_json_or_default(&base_dir.join("remote_connect_state.json"));
         let dispatch_jobs: Vec<OutboundDispatchRecord> =
             load_json_or_default(&base_dir.join("dispatch_jobs.json"));
@@ -2572,17 +3277,17 @@ impl RemoteSparkVoiceStore {
             ssh_active: Mutex::new(HashMap::new()),
             ssh_forwards: Mutex::new(HashMap::new()),
             remote_workspaces: Mutex::new(remote_workspaces),
-            cancelled_transfers: Mutex::new(BoundedLruSet::new(MAX_CANCELLED_TRANSFERS)),
-            remote_connect: Mutex::new(remote_connect),
+            transfers: std::sync::Mutex::new(TransferSet::default()),
+            remote_preferences,
             session_subscriptions: Mutex::new(BoundedLruMap::new(MAX_SESSION_SUBSCRIPTIONS)),
             dispatch_jobs: Mutex::new(dispatch_jobs),
+            dispatch_submit_locks: std::array::from_fn(|_| Mutex::new(())),
             dispatch_io_lock: Mutex::new(()),
             voice_runtime,
-            spark_lock: Mutex::new(()),
+            spark_locks: std::sync::Mutex::new(HashMap::new()),
             spark_reviews: Mutex::new(BoundedLruMap::new(MAX_SPARK_REVIEWS)),
             spark_ai_cancelled: Mutex::new(BoundedLruSet::new(MAX_SPARK_AI_CANCELLED)),
-            spark_agent_sessions: Mutex::new(BoundedLruMap::new(MAX_SPARK_AGENT_SESSIONS)),
-            spark_agent_runs: Mutex::new(BoundedLruMap::new(MAX_SPARK_AGENT_RUNS)),
+            spark_agents: spark_agent::AgentRuntime::new(),
             spark_pip: Mutex::new(None),
             desktop_cards: Mutex::new(desktop_cards),
             fp_runtime,
@@ -2595,6 +3300,18 @@ impl RemoteSparkVoiceStore {
             spark_runtime,
             relay_bridge,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_offline_slipwing_fixture(mut self, dir: &Path) -> Self {
+        let slipwing_runtime = DaemonSlipwingRuntime::new(
+            self.slipwing_runtime.data_dir().to_path_buf(),
+            Arc::clone(&self.config_store),
+            Arc::clone(&self.fp_runtime),
+        )
+        .with_offline_test_fixture(dir);
+        self.slipwing_runtime = Arc::new(slipwing_runtime);
+        self
     }
 
     /// Creates a store resolved from `FLINT_DATA_DIR` / OS defaults.
@@ -2637,10 +3354,35 @@ impl RemoteSparkVoiceStore {
         }
     }
 
+    // Forward starts, replacements and disconnects use the same lock order.
+    async fn publish_ssh_connection(&self, id: String, connection: ActiveSshConnection) {
+        let mut forwards = self.ssh_forwards.lock().await;
+        Self::retire_forwards(&mut forwards, Some(&id)).await;
+        self.ssh_active.lock().await.insert(id, connection);
+    }
+
+    async fn stop_forwards(&self, connection: Option<&str>) {
+        let mut forwards = self.ssh_forwards.lock().await;
+        let mut active = self.ssh_active.lock().await;
+        if let Some(id) = connection { active.remove(id); } else { active.clear(); }
+        drop(active);
+        Self::retire_forwards(&mut forwards, connection).await;
+    }
+
+    async fn retire_forwards(forwards: &mut HashMap<String, LiveForward>, connection: Option<&str>) {
+        let ids: Vec<_> = forwards.iter().filter(|(_, f)| connection.is_none_or(|id| id == f.connection_id))
+            .map(|(id, _)| id.clone()).collect();
+        for id in ids {
+            if let Some(live) = forwards.remove(&id) { live.stop().await; }
+        }
+    }
+
     /// Cleanly terminates Relay connections/subscriptions, Spark AI streams,
     /// Spark JS Worker child processes, active voice downloads, and running
     /// fingerprint browsers. Intended for `DaemonRouter::on_shutdown` in `lib.rs`.
     pub async fn shutdown(&self) {
+        self.stop_forwards(None).await;
+        self.spark_agents.cancel_all().await;
         {
             let mut slot = live_relay_slot().write().unwrap_or_else(|p| p.into_inner());
             if slot
@@ -2649,6 +3391,11 @@ impl RemoteSparkVoiceStore {
             {
                 *slot = None;
             }
+        }
+        {
+            let mut transfers = self.transfers.lock().unwrap_or_else(|p| p.into_inner());
+            transfers.closed = true;
+            for (stop, _) in transfers.active.values() { stop.cancel(); }
         }
         self.voice_runtime.shutdown().await;
         self.relay_bridge.shutdown().await;
@@ -2712,10 +3459,6 @@ impl RemoteSparkVoiceStore {
         self.device_identity_file.clone()
     }
 
-    fn remote_connect_state_path(&self) -> PathBuf {
-        self.base_dir.join("remote_connect_state.json")
-    }
-
     fn account_devices_path(&self) -> PathBuf {
         self.base_dir.join("account_devices.json")
     }
@@ -2746,6 +3489,31 @@ impl RemoteSparkVoiceStore {
 
     fn sparks_root_dir(&self) -> PathBuf {
         self.spark_db.root().to_path_buf()
+    }
+
+    async fn lock_spark(&self, spark_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        // Legacy ids that alias the same directory must also share a gate.
+        #[cfg(windows)]
+        let key = spark_id.trim_end_matches([' ', '.']).to_ascii_lowercase();
+        #[cfg(target_os = "macos")]
+        let key = spark_id.to_ascii_lowercase();
+        #[cfg(any(windows, target_os = "macos"))]
+        let spark_id = key.as_str();
+
+        let lock = {
+            let mut locks = self.spark_locks.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(lock) = locks.get(spark_id).and_then(Weak::upgrade) {
+                lock
+            } else {
+                // Waiters and owned guards keep their gate alive, even during
+                // deletion/recreation of an id. Discard only unused entries.
+                locks.retain(|_, lock| lock.strong_count() != 0);
+                let lock = Arc::new(Mutex::new(()));
+                locks.insert(spark_id.to_owned(), Arc::downgrade(&lock));
+                lock
+            }
+        };
+        lock.lock_owned().await
     }
 
     fn spark_dir(&self, spark_id: &str) -> Result<PathBuf, String> {
@@ -2800,7 +3568,11 @@ impl RemoteSparkVoiceStore {
     fn load_account_devices(&self) -> Vec<AccountDeviceInfo> {
         let path = self.account_devices_path();
         if let Ok(raw) = fs::read_to_string(&path) {
-            if let Ok(list) = serde_json::from_str::<Vec<AccountDeviceInfo>>(&raw) {
+            if let Ok(mut list) = serde_json::from_str::<Vec<AccountDeviceInfo>>(&raw) {
+                // The offline directory preserves names and aliases, not presence.
+                for device in &mut list {
+                    device.online = false;
+                }
                 return list;
             }
         }
@@ -2808,8 +3580,8 @@ impl RemoteSparkVoiceStore {
         let initial = vec![AccountDeviceInfo {
             device_id: self_dev.device_id,
             device_name: self_dev.device_name,
-            online: true,
-            last_seen_at: Some(now_ms()),
+            online: false,
+            last_seen_at: None,
             device_alias: self_dev.device_alias,
             device_model: self_dev.device_model,
             device_os: self_dev.device_os,
@@ -2897,47 +3669,44 @@ impl RemoteSparkVoiceStore {
     }
 
     fn load_spark_record(&self, spark_id: &str) -> Result<SparkRecord, String> {
-        let dir = self.spark_dir(spark_id)?;
-        let spark_json = dir.join("spark.json");
-        let meta_json = dir.join("meta.json");
-        let path = if spark_json.is_file() {
-            spark_json
-        } else if meta_json.is_file() {
-            meta_json
-        } else {
-            return Err(format!("Spark '{spark_id}' not found"));
+        // The Electron protocol may fall back to this RPC. Its alternate
+        // record/source paths must enforce the same root as direct asset reads.
+        let dir = snapshot_spark_root(&self.sparks_root_dir(), spark_id)?;
+        let read = |rel: &str| -> Result<Option<String>, String> {
+            let (path, meta) = snapshot_entry(&dir, rel)?;
+            match meta {
+                None => Ok(None),
+                Some(m) if m.is_file() => fs::read_to_string(&path)
+                    .map(Some).map_err(|e| format!("Cannot read Spark '{spark_id}' file '{rel}': {e}")),
+                Some(_) => Err(format!("Expected a regular Spark file: '{rel}'")),
+            }
         };
-        let raw = fs::read_to_string(&path)
-            .map_err(|err| format!("Spark '{spark_id}' not found: {err}"))?;
+        let raw = match read("spark.json")? {
+            Some(record) => record,
+            None => read("meta.json")?.ok_or_else(|| format!("Spark '{spark_id}' not found"))?,
+        };
         let mut record: SparkRecord = serde_json::from_str(&raw)
             .map_err(|err| format!("Failed to parse spark '{spark_id}': {err}"))?;
-        let source_dir = dir.join("source");
-        if record.source.html.is_empty() {
-            if let Ok(html) = fs::read_to_string(source_dir.join("index.html")) {
-                record.source.html = html;
-            }
+        if record.id != spark_id {
+            return Err(format!("Spark '{spark_id}' has inconsistent record identity"));
         }
-        if record.source.css.is_empty() {
-            if let Ok(css) = fs::read_to_string(source_dir.join("styles.css")) {
-                record.source.css = css;
-            }
-        }
-        if record.source.ui_js.is_empty() {
-            if let Ok(ui_js) = fs::read_to_string(source_dir.join("ui.js")) {
-                record.source.ui_js = ui_js;
-            }
-        }
-        if record.source.worker_js.is_empty() {
-            if let Ok(worker_js) = fs::read_to_string(source_dir.join("worker.js")) {
-                record.source.worker_js = worker_js;
+        for (target, rel) in [
+            (&mut record.source.html, "source/index.html"),
+            (&mut record.source.css, "source/styles.css"),
+            (&mut record.source.ui_js, "source/ui.js"),
+            (&mut record.source.worker_js, "source/worker.js"),
+        ] {
+            if target.is_empty() {
+                if let Some(text) = read(rel)? {
+                    *target = text;
+                }
             }
         }
         if record.compiled_html.is_empty() {
-            if let Ok(compiled) = fs::read_to_string(dir.join("compiled.html")) {
-                record.compiled_html = compiled;
-            } else {
-                record.compiled_html = compile_spark_html(&record.source);
-            }
+            record.compiled_html = match read("compiled.html")? {
+                Some(html) => html,
+                None => record.compile_for_install(&dir)?,
+            };
         }
         Ok(record)
     }
@@ -3050,25 +3819,6 @@ impl RemoteSparkVoiceStore {
             .collect()
     }
 
-    fn granted_paths_from_permissions(val: &Value) -> Vec<PathBuf> {
-        let mut out = Vec::new();
-        if let Some(arr) = val
-            .get("fs")
-            .and_then(|fs| fs.get("read"))
-            .and_then(Value::as_array)
-        {
-            for item in arr {
-                if let Some(s) = item.as_str() {
-                    let trimmed = s.trim();
-                    if !trimmed.is_empty() && !trimmed.starts_with('{') {
-                        out.push(PathBuf::from(trimmed));
-                    }
-                }
-            }
-        }
-        out
-    }
-
     fn build_spark_worker_context(
         &self,
         record: &SparkRecord,
@@ -3077,7 +3827,6 @@ impl RemoteSparkVoiceStore {
         let spark_dir = self.spark_dir(&record.id)?;
         let permissions = Self::parse_spark_permissions(&record.permissions);
         let npm_dependencies = Self::parse_npm_dependencies(&record.source.npm_dependencies);
-        let granted_paths = Self::granted_paths_from_permissions(&record.permissions);
         let rt = record.runtime.as_ref();
         Ok(SparkWorkerCallContext {
             spark_id: record.id.clone(),
@@ -3104,7 +3853,8 @@ impl RemoteSparkVoiceStore {
                 .as_deref()
                 .is_some_and(|p| p.eq_ignore_ascii_case("market_strict")),
             workspace_path,
-            granted_paths,
+            // The manifest already resolves read and write scopes separately.
+            granted_paths: Vec::new(),
         })
     }
 }
@@ -3189,44 +3939,91 @@ fn is_spark_database_path(relative: &Path) -> bool {
     })
 }
 
-fn collect_spark_files(root: &Path) -> Result<Vec<(String, PathBuf, u64)>, String> {
-    let mut out = Vec::new();
-    if !root.is_dir() {
-        return Ok(out);
+fn snapshot_entry(root: &Path, rel: &str) -> Result<(PathBuf, Option<fs::Metadata>), String> {
+    flint_spark_runtime::snapshots::inspect_snapshot_entry(root, rel).map_err(|e| e.to_string())
+}
+
+fn snapshot_directory(root: &Path, rel: &str) -> Result<PathBuf, String> {
+    let (path, meta) = snapshot_entry(root, rel)?;
+    if !meta.is_some_and(|m| m.is_dir()) {
+        return Err(format!("Missing snapshot directory '{}'", path.display()));
     }
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let entries = fs::read_dir(&dir)
-            .map_err(|err| format!("Failed to read '{}': {err}", dir.display()))?;
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Some(name) = entry.file_name().to_str().map(str::to_string) else {
-                continue;
+    Ok(path)
+}
+
+fn snapshot_spark_root(boundary: &Path, spark_id: &str) -> Result<PathBuf, String> {
+    if !validate_spark_id(spark_id) {
+        return Err(format!("Invalid Spark id: '{spark_id}'"));
+    }
+    let (root, meta) = flint_spark_runtime::snapshots::inspect_snapshot_path(boundary)
+        .map_err(|e| e.to_string())?;
+    if !meta.is_some_and(|m| m.is_dir()) {
+        return Err(format!("Missing Spark directory '{}'", root.display()));
+    }
+    snapshot_directory(&root, spark_id)
+}
+
+fn read_snapshot_file(root: &Path, rel: &str) -> Result<Vec<u8>, String> {
+    let (path, meta) = snapshot_entry(root, rel)?;
+    if !meta.is_some_and(|m| m.is_file()) {
+        return Err(format!("Expected a regular Spark file: '{}'", path.display()));
+    }
+    fs::read(&path).map_err(|err| format!("Failed to read '{}': {err}", path.display()))
+}
+
+// Apply the same policy when descending, exporting, restoring and deleting.
+// Old daemon snapshots can contain storage.json or other private files.
+fn excluded_snapshot_path(rel: &str) -> bool {
+    let internal = rel.split('/').next().unwrap_or_default();
+    ["drafts", "versions", "workspaces"].iter().any(|s| internal.eq_ignore_ascii_case(s))
+        || is_spark_database_path(Path::new(rel))
+        || flint_spark_runtime::types::is_user_data_path(rel)
+        || rel.match_indices('/').any(|(i, _)| flint_spark_runtime::types::is_user_data_path(&rel[..i]))
+}
+
+fn collect_spark_files(root: &Path, omitted: &mut Vec<String>) -> Result<Vec<String>, String> {
+    let mut files = Vec::new();
+    let mut stack = vec![String::new()];
+    while let Some(prefix) = stack.pop() {
+        let dir = if prefix.is_empty() {
+            let (dir, meta) = flint_spark_runtime::snapshots::inspect_snapshot_path(root)
+                .map_err(|e| e.to_string())?;
+            if dir != root || !meta.is_some_and(|m| m.is_dir()) {
+                return Err(format!("Invalid Spark source root '{}'", root.display()));
+            }
+            dir
+        } else {
+            snapshot_directory(root, &prefix)?
+        };
+        for entry in fs::read_dir(&dir).map_err(|err| format!("Cannot list '{}': {err}", dir.display()))? {
+            let entry = entry.map_err(|err| format!("Cannot list '{}': {err}", dir.display()))?;
+            let name = entry.file_name();
+            let rel = if prefix.is_empty() {
+                name.to_string_lossy().into_owned()
+            } else {
+                format!("{prefix}/{}", name.to_string_lossy())
             };
-            // Skip internal snapshot/draft/version metadata folders when capturing snapshots or bundles.
-            if dir == root
-                && matches!(
-                    name.as_str(),
-                    "snapshots" | "drafts" | "versions" | "workspaces" | "node_modules"
-                )
+            // Never turn a literal Unix backslash or a lossy name into a
+            // different live path when applying a snapshot on another host.
+            if name.to_str().is_none() || !flint_spark_runtime::types::is_safe_spark_relative_path(&rel)
+                || excluded_snapshot_path(&rel)
             {
+                omitted.push(rel);
                 continue;
             }
-            if path.is_dir() {
-                stack.push(path);
-            } else if path.is_file() {
-                let rel = path
-                    .strip_prefix(root)
-                    .map_err(|err| format!("Failed to strip prefix: {err}"))?
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                let bytes = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-                out.push((rel, path, bytes));
+            let meta = fs::symlink_metadata(entry.path()).map_err(|err| format!("Cannot inspect '{rel}': {err}"))?;
+            if flint_spark_runtime::snapshots::snapshot_is_link(&meta) || !(meta.is_dir() || meta.is_file()) {
+                omitted.push(rel);
+            } else if meta.is_dir() {
+                stack.push(rel);
+            } else {
+                files.push(rel);
             }
         }
     }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(out)
+    files.sort();
+    omitted.sort();
+    Ok(files)
 }
 
 // ============================================================================
@@ -3257,8 +4054,13 @@ pub fn register_remote_spark_voice_commands(
 fn extract_ssh_config(params: &Value) -> Result<SshConnectionConfig, String> {
     let req = unwrap_request(params);
     let candidate = req.get("config").unwrap_or(req);
-    serde_json::from_value(candidate.clone())
-        .map_err(|err| format!("Invalid SSH connection config: {err}"))
+    let config: SshConnectionConfig = serde_json::from_value(candidate.clone())
+        .map_err(|err| format!("Invalid SSH connection config: {err}"))?;
+    if !config.uses_local_process() {
+        validate_ssh_endpoint(&config.host, &config.username, config.port, config.proxy_jump.as_deref())
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(config)
 }
 
 fn register_ssh_and_remote_fs_commands(
@@ -3344,12 +4146,7 @@ fn register_ssh_and_remote_fs_commands(
                     saved.stored_password_ids.remove(&id);
                     save_json_struct(&store.ssh_connections_path(), &*saved)?;
                 }
-                store.ssh_active.lock().await.remove(&id);
-                store
-                    .ssh_forwards
-                    .lock()
-                    .await
-                    .retain(|_, f| f.connection_id != id);
+                store.stop_forwards(Some(&id)).await;
                 Ok(Value::Null)
             }
         });
@@ -3399,10 +4196,9 @@ fn register_ssh_and_remote_fs_commands(
                         "uname -s; hostname; printf '%s\\n' \"$HOME\"".to_string(),
                         container.name.clone(),
                     )
-                } else if config.host.eq_ignore_ascii_case("local")
-                    || (matches!(config.auth, SshAuthMethod::None)
-                        && matches!(config.host.as_str(), "127.0.0.1" | "localhost"))
-                {
+                } else if config.host.eq_ignore_ascii_case("local") {
+                    // Only the explicit local adapter uses this process. A
+                    // loopback SSH endpoint (even with None auth) is still SSH.
                     let server_info = ServerInfo {
                         os_type: std::env::consts::OS.to_string(),
                         hostname: host_machine_name(),
@@ -3411,14 +4207,9 @@ fn register_ssh_and_remote_fs_commands(
                             .unwrap_or_else(|| "/".to_string()),
                     };
                     let conn_id = config.id.clone();
-                    store.ssh_active.lock().await.insert(
-                        conn_id.clone(),
-                        ActiveSshConnection {
-                            config: config.clone(),
-                            server_info: server_info.clone(),
-                            transport: ActiveSshTransport::Local,
-                        },
-                    );
+                    store.publish_ssh_connection(conn_id.clone(), ActiveSshConnection {
+                        config: config.clone(), server_info: server_info.clone(), transport: ActiveSshTransport::Local,
+                    }).await;
                     let mut saved = store.ssh_saved.lock().await;
                     let entry = SavedConnection {
                         id: conn_id.clone(),
@@ -3502,14 +4293,9 @@ fn register_ssh_and_remote_fs_commands(
                             home_dir,
                         };
                         let conn_id = config.id.clone();
-                        store.ssh_active.lock().await.insert(
-                            conn_id.clone(),
-                            ActiveSshConnection {
-                                config: config.clone(),
-                                server_info: server_info.clone(),
-                                transport,
-                            },
-                        );
+                        store.publish_ssh_connection(conn_id.clone(), ActiveSshConnection {
+                            config: config.clone(), server_info: server_info.clone(), transport,
+                        }).await;
                         let mut saved = store.ssh_saved.lock().await;
                         let entry = SavedConnection {
                             id: conn_id.clone(),
@@ -3590,10 +4376,7 @@ fn register_ssh_and_remote_fs_commands(
                 });
             }
 
-            if config.host.eq_ignore_ascii_case("local")
-                || (matches!(config.auth, SshAuthMethod::None)
-                    && matches!(config.host.as_str(), "127.0.0.1" | "localhost"))
-            {
+            if config.host.eq_ignore_ascii_case("local") && !config.uses_local_process() {
                 let info = ServerInfo {
                     os_type: std::env::consts::OS.to_string(),
                     hostname: host_machine_name(),
@@ -3718,7 +4501,12 @@ fn register_ssh_and_remote_fs_commands(
     // 7. ssh_list_docker_containers
     {
         router.register("ssh_list_docker_containers", move |params, _events| async move {
-            let config = extract_ssh_config(&params).ok();
+            let req = unwrap_request(&params);
+            let config = if req.is_null() || req.as_object().is_some_and(|obj| obj.is_empty() || (obj.len() == 1 && obj.get("config").is_some_and(Value::is_null))) {
+                None
+            } else {
+                Some(extract_ssh_config(&params)?)
+            };
             let docker_bin = config
                 .as_ref()
                 .and_then(|c| c.container.as_ref())
@@ -3793,12 +4581,7 @@ fn register_ssh_and_remote_fs_commands(
             async move {
                 let req = unwrap_request(&params);
                 let id = require_str(req, &["connectionId", "connection_id"], "connectionId")?;
-                store
-                    .ssh_forwards
-                    .lock()
-                    .await
-                    .retain(|_, f| f.connection_id != id);
-                store.ssh_active.lock().await.remove(&id);
+                store.stop_forwards(Some(&id)).await;
                 Ok(Value::Null)
             }
         });
@@ -3810,8 +4593,7 @@ fn register_ssh_and_remote_fs_commands(
         router.register("ssh_disconnect_all", move |_params, _events| {
             let store = Arc::clone(&store);
             async move {
-                store.ssh_forwards.lock().await.clear();
-                store.ssh_active.lock().await.clear();
+                store.stop_forwards(None).await;
                 Ok(Value::Null)
             }
         });
@@ -3963,13 +4745,10 @@ fn register_ssh_and_remote_fs_commands(
                         Ok(Value::Null)
                     }
                     other => {
-                        let b64 = base64_encode(content.as_bytes());
-                        let cmd = format!(
-                            "printf '%s' {} | base64 -d > {}",
-                            shell_quote_posix(&b64),
-                            shell_quote_posix(&path)
-                        );
-                        let (_, stderr, code) = run_active_ssh_command(other, &cmd).await?;
+                        let cmd = format!("cat > {}", shell_quote_posix(&path));
+                        let (_, stderr, code) = run_active_ssh_command_with_stdin(
+                            other, &cmd, content.as_bytes(), Duration::from_secs(120),
+                        ).await?;
                         if code == 0 {
                             Ok(Value::Null)
                         } else {
@@ -4314,27 +5093,25 @@ fn register_ssh_and_remote_fs_commands(
         });
     }
 
-    // 23. remote_download_to_local_path
-    {
+    // The guard spans connection resolution, every I/O chunk and publication.
+    for (command, upload) in [
+        ("remote_download_to_local_path", false),
+        ("remote_upload_from_local_path", true),
+    ] {
         let store = Arc::clone(&store);
-        router.register("remote_download_to_local_path", move |params, events| {
+        let shutdown = router.subscribe_shutdown();
+        router.register(command, move |params, events| {
             let store = Arc::clone(&store);
+            let mut shutdown = shutdown.clone();
             async move {
                 let req = unwrap_request(&params);
                 let conn_id = require_str(req, &["connectionId", "connection_id"], "connectionId")?;
-                let remote_path = require_str(req, &["remotePath", "remote_path"], "remotePath")?;
-                let local_path = require_str(req, &["localPath", "local_path"], "localPath")?;
-                let transfer_id = extract_str(req, &["transferId", "transfer_id"])
-                    .map(str::to_string)
+                let local = require_str(req, &["localPath", "local_path"], "localPath")?;
+                let remote = require_str(req, &["remotePath", "remote_path"], "remotePath")?;
+                let id = extract_str(req, &["transferId", "transfer_id"])
+                    .map(str::to_owned)
                     .unwrap_or_else(|| Uuid::new_v4().to_string());
-                if store
-                    .cancelled_transfers
-                    .lock()
-                    .await
-                    .remove(&transfer_id)
-                {
-                    return Err("Transfer cancelled".to_string());
-                }
+                let transfer = ActiveTransfer::register(&store.transfers, id, &events, upload)?;
                 let conn = store
                     .ssh_active
                     .lock()
@@ -4342,168 +5119,37 @@ fn register_ssh_and_remote_fs_commands(
                     .get(&conn_id)
                     .cloned()
                     .ok_or_else(|| format!("SSH connection '{conn_id}' is not connected"))?;
-                let bytes = match &conn.transport {
-                    ActiveSshTransport::Local => {
-                        let rp = remote_path.clone();
-                        tokio::task::spawn_blocking(move || {
-                            fs::read(&rp).map_err(|err| format!("Failed to read '{rp}': {err}"))
-                        })
-                        .await
-                        .map_err(|err| format!("Download read task failed: {err}"))??
-                    }
-                    other => {
-                        let cmd = format!("base64 -- {}", shell_quote_posix(&remote_path));
-                        let (stdout, stderr, code) = run_active_ssh_command(other, &cmd).await?;
-                        if code != 0 {
-                            return Err(format!(
-                                "Failed to download '{remote_path}': {}",
-                                stderr.trim()
-                            ));
-                        }
-                        base64_decode(&stdout)?
+                let work = transfer.run(&conn.transport, Path::new(&local), &remote);
+                tokio::pin!(work);
+                let result = tokio::select! {
+                    result = &mut work => result,
+                    Ok(()) = async { shutdown.wait_for(|s| *s).await.map(|_| ()) } => {
+                        transfer.token.cancel();
+                        work.await
                     }
                 };
-                let total = bytes.len() as u64;
-                let lp = local_path.clone();
-                tokio::task::spawn_blocking(move || -> Result<(), String> {
-                    if let Some(parent) = Path::new(&lp)
-                        .parent()
-                        .filter(|d| !d.as_os_str().is_empty())
-                    {
-                        fs::create_dir_all(parent)
-                            .map_err(|err| format!("Failed to create destination dir: {err}"))?;
-                    }
-                    fs::write(&lp, &bytes)
-                        .map_err(|err| format!("Failed to write '{lp}': {err}"))
-                })
-                .await
-                .map_err(|err| format!("Download write task failed: {err}"))??;
-                events.emit(
-                    "download_progress",
-                    json!({ "transferId": transfer_id, "downloaded": total, "total": total }),
-                );
-                Ok(Value::Null)
+                result.map_err(|e| format!("{command}: {e}"))
             }
         });
     }
-
-    // 24. remote_upload_from_local_path
-    {
-        let store = Arc::clone(&store);
-        router.register("remote_upload_from_local_path", move |params, events| {
-            let store = Arc::clone(&store);
-            async move {
-                let req = unwrap_request(&params);
-                let conn_id = require_str(req, &["connectionId", "connection_id"], "connectionId")?;
-                let local_path = require_str(req, &["localPath", "local_path"], "localPath")?;
-                let remote_path = require_str(req, &["remotePath", "remote_path"], "remotePath")?;
-                let transfer_id = extract_str(req, &["transferId", "transfer_id"])
-                    .map(str::to_string)
-                    .unwrap_or_else(|| Uuid::new_v4().to_string());
-                if store
-                    .cancelled_transfers
-                    .lock()
-                    .await
-                    .remove(&transfer_id)
-                {
-                    return Err("Transfer cancelled".to_string());
-                }
-                let conn = store
-                    .ssh_active
-                    .lock()
-                    .await
-                    .get(&conn_id)
-                    .cloned()
-                    .ok_or_else(|| format!("SSH connection '{conn_id}' is not connected"))?;
-                let local_is_dir = {
-                    let lp = local_path.clone();
-                    tokio::task::spawn_blocking(move || Path::new(&lp).is_dir())
-                        .await
-                        .map_err(|err| format!("Upload stat task failed: {err}"))?
-                };
-                match &conn.transport {
-                    ActiveSshTransport::Local => {
-                        let lp = local_path.clone();
-                        let rp = remote_path.clone();
-                        let total = tokio::task::spawn_blocking(move || -> Result<u64, String> {
-                            let local = Path::new(&lp);
-                            if local_is_dir {
-                                copy_dir_all(local, Path::new(&rp))?;
-                                Ok(1)
-                            } else {
-                                let data = fs::read(local)
-                                    .map_err(|err| format!("Failed to read '{lp}': {err}"))?;
-                                if let Some(parent) = Path::new(&rp)
-                                    .parent()
-                                    .filter(|d| !d.as_os_str().is_empty())
-                                {
-                                    fs::create_dir_all(parent).map_err(|err| {
-                                        format!("Failed to create destination dir: {err}")
-                                    })?;
-                                }
-                                let total = data.len() as u64;
-                                fs::write(&rp, &data)
-                                    .map_err(|err| format!("Failed to write '{rp}': {err}"))?;
-                                Ok(total)
-                            }
-                        })
-                        .await
-                        .map_err(|err| format!("Upload copy task failed: {err}"))??;
-                        events.emit(
-                            "upload_progress",
-                            json!({ "transferId": transfer_id, "uploaded": total, "total": total }),
-                        );
-                        Ok(json!({ "wasDirectory": local_is_dir }))
-                    }
-                    other => {
-                        if local_is_dir {
-                            return Err(
-                                "Directory upload over standalone SSH CLI requires local/SFTP transport"
-                                    .to_string(),
-                            );
-                        }
-                        let lp = local_path.clone();
-                        let (total, b64) = tokio::task::spawn_blocking(move || -> Result<(u64, String), String> {
-                            let data = fs::read(&lp)
-                                .map_err(|err| format!("Failed to read '{lp}': {err}"))?;
-                            let total = data.len() as u64;
-                            Ok((total, base64_encode(&data)))
-                        })
-                        .await
-                        .map_err(|err| format!("Upload read task failed: {err}"))??;
-                        let cmd = format!(
-                            "printf '%s' {} | base64 -d > {}",
-                            shell_quote_posix(&b64),
-                            shell_quote_posix(&remote_path)
-                        );
-                        let (_, stderr, code) = run_active_ssh_command(other, &cmd).await?;
-                        if code != 0 {
-                            return Err(format!(
-                                "Failed to upload '{local_path}': {}",
-                                stderr.trim()
-                            ));
-                        }
-                        events.emit(
-                            "upload_progress",
-                            json!({ "transferId": transfer_id, "uploaded": total, "total": total }),
-                        );
-                        Ok(json!({ "wasDirectory": false }))
-                    }
-                }
-            }
-        });
-    }
-
-    // 25. cancel_transfer
     {
         let store = Arc::clone(&store);
         router.register("cancel_transfer", move |params, _events| {
             let store = Arc::clone(&store);
             async move {
-                let req = unwrap_request(&params);
-                let transfer_id = require_str(req, &["transferId", "transfer_id"], "transferId")?;
-                let mut set = store.cancelled_transfers.lock().await;
-                set.insert(transfer_id);
+                let id = require_str(
+                    unwrap_request(&params),
+                    &["transferId", "transfer_id"],
+                    "transferId",
+                )?;
+                let done = store
+                    .transfers
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .cancel(id);
+                if let Some(done) = done {
+                    done.cancelled().await;
+                }
                 Ok(Value::Null)
             }
         });
@@ -4648,30 +5294,12 @@ fn register_ssh_and_remote_fs_commands(
                 if req.remote_port == 0 {
                     return Err("remotePort must be greater than 0".to_string());
                 }
-                let (local_host, local_port, requested_local_port) =
-                    allocate_local_port(req.local_port, req.expose_on_lan)?;
-                let forward = PortForward {
-                    id: format!("pf-{}", Uuid::new_v4().simple()),
-                    connection_id: req.connection_id,
-                    direction: "local".to_string(),
-                    label: req.label,
-                    local_host,
-                    local_port,
-                    requested_local_port,
-                    remote_host: req
-                        .remote_host
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or_else(|| "127.0.0.1".to_string()),
-                    remote_port: req.remote_port,
-                    active_connections: 0,
-                    total_connections: 0,
-                    last_error: None,
-                };
-                store
-                    .ssh_forwards
-                    .lock()
-                    .await
-                    .insert(forward.id.clone(), forward.clone());
+                let mut forwards = store.ssh_forwards.lock().await;
+                let conn = store.ssh_active.lock().await.get(&req.connection_id)
+                    .cloned().ok_or("SSH connection is not active")?;
+                let live = LiveForward::start(conn.transport, req).await?;
+                let forward = live.snapshot();
+                forwards.insert(forward.id.clone(), live);
                 to_json_value(forward)
             }
         });
@@ -4685,7 +5313,9 @@ fn register_ssh_and_remote_fs_commands(
             async move {
                 let req = unwrap_request(&params);
                 let forward_id = require_str(req, &["forwardId", "forward_id"], "forwardId")?;
-                store.ssh_forwards.lock().await.remove(&forward_id);
+                let live = store.ssh_forwards.lock().await.remove(&forward_id)
+                    .ok_or("Unknown port forward")?;
+                live.stop().await;
                 Ok(Value::Null)
             }
         });
@@ -4703,9 +5333,8 @@ fn register_ssh_and_remote_fs_commands(
                     .filter(|s| !s.is_empty());
                 let guard = store.ssh_forwards.lock().await;
                 let mut list: Vec<PortForward> = guard
-                    .values()
+                    .values().filter(|f| f.running()).map(LiveForward::snapshot)
                     .filter(|f| conn_filter.is_none_or(|cid| f.connection_id == cid))
-                    .cloned()
                     .collect();
                 list.sort_by(|a, b| a.local_port.cmp(&b.local_port).then_with(|| a.id.cmp(&b.id)));
                 to_json_value(list)
@@ -4765,43 +5394,48 @@ fn register_ssh_and_remote_fs_commands(
 // Section 2: Remote Connect & Account Devices (20 commands)
 // ============================================================================
 
-fn build_remote_connect_status(state: &PersistedRemoteConnectState) -> RemoteConnectStatus {
-    let connections = vec![
-        RemoteRouteStatus {
-            method: "lan".to_string(),
-            relay_connected: state.lan_connected,
-            relay_url: state.lan_url.clone(),
+async fn remote_connect_status(
+    store: &RemoteSparkVoiceStore,
+) -> Result<RemoteConnectStatus, String> {
+    let (remote_control_allowed, relay_url) = store.relay_bridge.host_pairing_status().await?;
+    let connected = relay_url.is_some();
+    Ok(RemoteConnectStatus {
+        remote_control_allowed,
+        connections: vec![RemoteRouteStatus {
+            method: "openbitfun_server".into(),
+            relay_connected: connected,
+            relay_url: relay_url.clone(),
             clients: Vec::new(),
-        },
-        RemoteRouteStatus {
-            method: "openbitfun_server".to_string(),
-            relay_connected: state.server_connected,
-            relay_url: state.server_url.clone(),
-            clients: Vec::new(),
-        },
-    ];
-    let relay_connected = state.lan_connected || state.server_connected;
-    let relay_url = state
-        .server_url
-        .clone()
-        .or_else(|| state.lan_url.clone());
-
-    RemoteConnectStatus {
-        remote_control_allowed: state.remote_control_allowed,
-        connections,
-        relay_connected,
+        }],
+        relay_connected: connected,
         relay_url,
-        active_method: state.active_method.clone(),
+        active_method: connected.then_some(RemoteConnectionMethod::OpenBitFunServer),
         clients: Vec::new(),
-        bot_connected: state.bot_connected.clone(),
-        bot_verbose_mode: state.bot_verbose_mode,
-    }
+        bot_connected: None,
+        bot_verbose_mode: store.remote_preferences.bot_verbose_mode,
+    })
+}
+
+async fn emit_remote_connect_status(
+    store: &RemoteSparkVoiceStore,
+    events: &DaemonEventBus,
+) -> Result<(), String> {
+    events.emit(
+        REMOTE_CONNECT_STATUS_EVENT,
+        to_json_value(remote_connect_status(store).await?)?,
+    );
+    Ok(())
 }
 
 fn register_remote_connect_and_account_commands(
     router: &mut DaemonRouter,
     store: Arc<RemoteSparkVoiceStore>,
 ) {
+    // Associate the bridge with its own daemon before the kernel startup
+    // hook wires the native mailbox, and before account restore can dial.
+    let bridge = Arc::clone(&store.relay_bridge);
+    router.on_startup(move |events| bridge.attach_event_bus(events));
+
     // 1. remote_connect_get_device_info
     {
         let store = Arc::clone(&store);
@@ -4838,262 +5472,69 @@ fn register_remote_connect_and_account_commands(
         );
     }
 
-    // 4. remote_connect_get_methods
+    // Only the authenticated account route is implemented in this daemon.
     {
-        router.register("remote_connect_get_methods", move |_params, _events| async move {
-            let methods = vec![
-                ConnectionMethodInfo {
-                    id: "lan".to_string(),
-                    name: "Local Network (LAN)".to_string(),
-                    available: true,
-                    description: "Connect directly to devices on the same local network.".to_string(),
-                },
-                ConnectionMethodInfo {
-                    id: "openbitfun_server".to_string(),
-                    name: "Cloud Relay".to_string(),
-                    available: true,
+        let store = Arc::clone(&store);
+        router.register("remote_connect_get_methods", move |_params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let allowed = device::remote_control_allowed().map_err(|e| e.to_string())?;
+                to_json_value([ConnectionMethodInfo {
+                    id: "openbitfun_server".into(),
+                    name: "Cloud Relay".into(),
+                    available: allowed && store.relay_bridge.is_authenticated().await,
                     description: "Connect securely across networks via the Flint account relay."
-                        .to_string(),
-                },
-                ConnectionMethodInfo {
-                    id: "bot_telegram".to_string(),
-                    name: "Telegram Bot".to_string(),
-                    available: true,
-                    description: "Control Flint remotely through a Telegram bot.".to_string(),
-                },
-                ConnectionMethodInfo {
-                    id: "bot_feishu".to_string(),
-                    name: "Feishu / Lark Bot".to_string(),
-                    available: true,
-                    description: "Control Flint remotely through a Feishu app bot.".to_string(),
-                },
-                ConnectionMethodInfo {
-                    id: "bot_weixin".to_string(),
-                    name: "Weixin Bot".to_string(),
-                    available: true,
-                    description: "Control Flint remotely through a Weixin bot.".to_string(),
-                },
-            ];
-            to_json_value(methods)
+                        .into(),
+                }])
+            }
         });
     }
 
-    // 5. remote_connect_start
     {
         let store = Arc::clone(&store);
         router.register("remote_connect_start", move |params, events| {
             let store = Arc::clone(&store);
             async move {
-                let req = unwrap_request(&params);
-                let method_str = require_str(req, &["method"], "method")?;
-                let lan_ip = extract_str(req, &["lan_ip", "lanIp"]).map(str::to_string);
-                store.relay_bridge.attach_event_bus(events.clone());
-
-                // When authenticated to a live Relay and starting the official
-                // server route, delegate to `DaemonRelayBridge` for real QR
-                // invitation & WebSocket routing. Fall back gracefully offline.
-                if method_str == "openbitfun_server" {
-                    if let Ok(Some(live_res)) = store.relay_bridge.start_official_invitation().await
-                    {
-                        let mut guard = store.remote_connect.lock().await;
-                        guard.server_connected = true;
-                        guard.server_url = live_res.qr_url.clone();
-                        guard.active_method = Some(RemoteConnectionMethod::OpenbitfunServer);
-                        let _ = save_json_struct(&store.remote_connect_state_path(), &*guard);
-                        let status = build_remote_connect_status(&guard);
-                        drop(guard);
-                        events.emit(
-                            REMOTE_CONNECT_STATUS_EVENT,
-                            serde_json::to_value(&status).unwrap_or(Value::Null),
-                        );
-                        return to_json_value(live_res);
+                let method = require_str(unwrap_request(&params), &["method"], "method")?;
+                match method.as_str() {
+                    "openbitfun_server" => {
+                        store.relay_bridge.attach_event_bus(events.clone());
+                        let invitation = store.relay_bridge.start_official_invitation().await?;
+                        emit_remote_connect_status(&store, &events).await?;
+                        to_json_value(invitation)
                     }
+                    "lan" => {
+                        Err("Embedded LAN relay is disabled in this Flint desktop build".into())
+                    }
+                    other => Err(format!("Unsupported remote connection method: '{other}'")),
                 }
-
-                let device = store.ensure_device_info();
-                let mut guard = store.remote_connect.lock().await;
-
-                let (method, qr_url, qr_data, bot_pairing_code, pairing_state) =
-                    match method_str.as_str() {
-                        "lan" => {
-                            let ip = lan_ip.unwrap_or_else(detect_lan_ip);
-                            let url = format!("http://{ip}:18080/pair/{}", device.device_id);
-                            guard.lan_connected = true;
-                            guard.lan_url = Some(url.clone());
-                            guard.active_method = Some(RemoteConnectionMethod::Lan {
-                                ip: Some(ip.clone()),
-                            });
-                            (
-                                RemoteConnectionMethod::Lan { ip: Some(ip) },
-                                Some(url.clone()),
-                                Some(url),
-                                None,
-                                RemotePairingState::WaitingForScan,
-                            )
-                        }
-                        "openbitfun_server" => {
-                            let url = format!(
-                                "https://relay.flint.local/pair/{}",
-                                device.device_id
-                            );
-                            guard.server_connected = true;
-                            guard.server_url = Some(url.clone());
-                            guard.active_method = Some(RemoteConnectionMethod::OpenbitfunServer);
-                            (
-                                RemoteConnectionMethod::OpenbitfunServer,
-                                Some(url.clone()),
-                                Some(url),
-                                None,
-                                RemotePairingState::WaitingForScan,
-                            )
-                        }
-                        "bot_feishu" => {
-                            let code = Uuid::new_v4().simple().to_string()[..8].to_uppercase();
-                            guard.active_method = Some(RemoteConnectionMethod::BotFeishu);
-                            guard.bot_connected = Some("bot_feishu".to_string());
-                            (
-                                RemoteConnectionMethod::BotFeishu,
-                                None,
-                                None,
-                                Some(code),
-                                RemotePairingState::WaitingForScan,
-                            )
-                        }
-                        "bot_telegram" => {
-                            let code = Uuid::new_v4().simple().to_string()[..8].to_uppercase();
-                            guard.active_method = Some(RemoteConnectionMethod::BotTelegram);
-                            guard.bot_connected = Some("bot_telegram".to_string());
-                            (
-                                RemoteConnectionMethod::BotTelegram,
-                                None,
-                                None,
-                                Some(code),
-                                RemotePairingState::WaitingForScan,
-                            )
-                        }
-                        "bot_weixin" => {
-                            let code = Uuid::new_v4().simple().to_string()[..8].to_uppercase();
-                            guard.active_method = Some(RemoteConnectionMethod::BotWeixin);
-                            guard.bot_connected = Some("bot_weixin".to_string());
-                            (
-                                RemoteConnectionMethod::BotWeixin,
-                                None,
-                                None,
-                                Some(code),
-                                RemotePairingState::WaitingForScan,
-                            )
-                        }
-                        other => {
-                            return Err(format!("Unsupported remote connection method: '{other}'"));
-                        }
-                    };
-
-                save_json_struct(&store.remote_connect_state_path(), &*guard)?;
-                let status = build_remote_connect_status(&guard);
-                drop(guard);
-
-                events.emit(
-                    REMOTE_CONNECT_STATUS_EVENT,
-                    serde_json::to_value(&status).unwrap_or(Value::Null),
-                );
-                to_json_value(ConnectionResult {
-                    method,
-                    qr_data,
-                    qr_svg: None,
-                    qr_url,
-                    bot_pairing_code,
-                    bot_link: None,
-                    pairing_state,
-                })
             }
         });
     }
 
-    // 6. remote_connect_stop
     {
         let store = Arc::clone(&store);
         router.register("remote_connect_stop", move |params, events| {
             let store = Arc::clone(&store);
             async move {
-                let req = unwrap_request(&params);
-                let method = extract_str(req, &["method"]);
-                store.relay_bridge.attach_event_bus(events.clone());
-                if method.is_none() || method == Some("openbitfun_server") {
-                    store.relay_bridge.stop_relay().await;
-                }
-                let mut guard = store.remote_connect.lock().await;
-                match method {
-                    Some("lan") => {
-                        guard.lan_connected = false;
-                        guard.lan_url = None;
-                        if matches!(guard.active_method, Some(RemoteConnectionMethod::Lan { .. })) {
-                            guard.active_method = if guard.server_connected {
-                                Some(RemoteConnectionMethod::OpenbitfunServer)
-                            } else {
-                                None
-                            };
-                        }
-                    }
-                    Some("openbitfun_server") => {
-                        guard.server_connected = false;
-                        guard.server_url = None;
-                        if matches!(
-                            guard.active_method,
-                            Some(RemoteConnectionMethod::OpenbitfunServer)
-                        ) {
-                            guard.active_method = None;
-                        }
-                    }
-                    _ => {
-                        guard.lan_connected = false;
-                        guard.lan_url = None;
-                        guard.server_connected = false;
-                        guard.server_url = None;
-                        guard.active_method = None;
-                        guard.bot_connected = None;
+                match extract_str(unwrap_request(&params), &["method"]) {
+                    None | Some("openbitfun_server") => store.relay_bridge.stop_relay().await,
+                    Some("lan") => {} // A legacy stop must not stop the official route.
+                    Some(other) => {
+                        return Err(format!("Unsupported remote connection method: '{other}'"))
                     }
                 }
-                save_json_struct(&store.remote_connect_state_path(), &*guard)?;
-                let status = build_remote_connect_status(&guard);
-                drop(guard);
-
-                events.emit(
-                    REMOTE_CONNECT_STATUS_EVENT,
-                    serde_json::to_value(&status).unwrap_or(Value::Null),
-                );
+                emit_remote_connect_status(&store, &events).await?;
                 Ok(Value::Null)
             }
         });
     }
 
-    // 7. remote_connect_status
     {
         let store = Arc::clone(&store);
         router.register("remote_connect_status", move |_params, _events| {
             let store = Arc::clone(&store);
-            async move {
-                let live = store.relay_bridge.snapshot().await;
-                let guard = store.remote_connect.lock().await;
-                let mut status = build_remote_connect_status(&guard);
-                drop(guard);
-                if live.connected {
-                    status.relay_connected = true;
-                    if live.relay_url.is_some() {
-                        status.relay_url = live.relay_url.clone();
-                    }
-                    if let Some(official) = status
-                        .connections
-                        .iter_mut()
-                        .find(|c| c.method == "openbitfun_server")
-                    {
-                        official.relay_connected = true;
-                        if live.relay_url.is_some() {
-                            official.relay_url = live.relay_url;
-                        }
-                    }
-                }
-                to_json_value(status)
-            }
+            async move { to_json_value(remote_connect_status(&store).await?) }
         });
     }
 
@@ -5108,17 +5549,8 @@ fn register_remote_connect_and_account_commands(
                     .get("allowed")
                     .and_then(Value::as_bool)
                     .ok_or_else(|| "Missing 'allowed' boolean parameter".to_string())?;
-                store.relay_bridge.set_remote_control_allowed(allowed).await;
-                let mut guard = store.remote_connect.lock().await;
-                guard.remote_control_allowed = allowed;
-                save_json_struct(&store.remote_connect_state_path(), &*guard)?;
-                let status = build_remote_connect_status(&guard);
-                drop(guard);
-
-                events.emit(
-                    REMOTE_CONNECT_STATUS_EVENT,
-                    serde_json::to_value(&status).unwrap_or(Value::Null),
-                );
+                store.relay_bridge.set_remote_control_allowed(allowed).await?;
+                emit_remote_connect_status(&store, &events).await?;
                 Ok(Value::Null)
             }
         });
@@ -5135,46 +5567,17 @@ fn register_remote_connect_and_account_commands(
                 let requested_relay_url =
                     extract_str(req, &["relay_url", "relayUrl"]).map(str::to_string);
 
-                let identity_path = store.base_dir.join("account_identity.json");
-                let existing_user = fs::read_to_string(&identity_path)
-                    .ok()
-                    .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-                    .and_then(|v| {
-                        v.get("me")
-                            .and_then(|m| {
-                                m.get("id")
-                                    .or_else(|| m.get("login"))
-                                    .and_then(Value::as_str)
-                            })
-                            .map(str::to_string)
-                    });
-                let explicit_user = extract_str(req, &["user_id", "userId", "username"])
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string);
-
-                // Prefer live Relay login when no offline override user_id was supplied.
-                if explicit_user.is_none() {
-                    if let Ok(live_user_id) = store
-                        .relay_bridge
-                        .login_live(requested_relay_url)
-                        .await
-                    {
-                        let _ = store.relay_bridge.connect_devices().await;
-                        return Ok(json!({ "user_id": live_user_id }));
-                    }
+                if extract_str(req, &["user_id", "userId", "username"]).is_some() {
+                    return Err("A local username is not an authenticated Relay account".into());
                 }
-
-                let user_id = existing_user
-                    .or(explicit_user)
-                    .ok_or_else(|| {
-                        "Not authenticated: sign in with GitHub account identity first".to_string()
+                let user_id = store.relay_bridge.login_live(requested_relay_url).await?;
+                store
+                    .relay_bridge
+                    .connect_devices()
+                    .await
+                    .map_err(|error| {
+                        format!("Signed in to Relay, but device routing failed: {error}")
                     })?;
-
-                events.emit(
-                    ACCOUNT_LOGIN_STATE_EVENT,
-                    json!({ "logged_in": true, "user_id": user_id }),
-                );
                 Ok(json!({ "user_id": user_id }))
             }
         });
@@ -5187,34 +5590,7 @@ fn register_remote_connect_and_account_commands(
             let store = Arc::clone(&store);
             async move {
                 store.relay_bridge.attach_event_bus(events.clone());
-                if store.relay_bridge.is_authenticated().await {
-                    let live = store.relay_bridge.connect_devices().await?;
-                    return to_json_value(live);
-                }
-                let devices: Vec<OnlineDeviceInfo> = store
-                    .load_account_devices()
-                    .into_iter()
-                    .filter(|d| d.online)
-                    .map(|d| OnlineDeviceInfo {
-                        device_id: d.device_id,
-                        device_name: d.device_name,
-                        device_alias: d.device_alias,
-                        device_model: d.device_model,
-                        device_os: d.device_os,
-                        device_os_version: d.device_os_version,
-                        device_kind: d.device_kind,
-                        device_client_version: d.device_client_version,
-                        client_version: d.client_version,
-                        device_client_protocol: d.device_client_protocol,
-                        client_protocol: d.client_protocol,
-                        compatible: d.compatible,
-                    })
-                    .collect();
-                events.emit(
-                    ACCOUNT_DEVICE_PRESENCE_EVENT,
-                    json!({ "devices": devices, "controllerOnly": false }),
-                );
-                to_json_value(devices)
+                to_json_value(store.relay_bridge.connect_devices().await?)
             }
         });
     }
@@ -5225,29 +5601,13 @@ fn register_remote_connect_and_account_commands(
         router.register("account_online_devices", move |_params, _events| {
             let store = Arc::clone(&store);
             async move {
-                if let Some(live) = store.relay_bridge.online_devices_if_live().await {
-                    return to_json_value(live);
-                }
-                let devices: Vec<OnlineDeviceInfo> = store
-                    .load_account_devices()
-                    .into_iter()
-                    .filter(|d| d.online)
-                    .map(|d| OnlineDeviceInfo {
-                        device_id: d.device_id,
-                        device_name: d.device_name,
-                        device_alias: d.device_alias,
-                        device_model: d.device_model,
-                        device_os: d.device_os,
-                        device_os_version: d.device_os_version,
-                        device_kind: d.device_kind,
-                        device_client_version: d.device_client_version,
-                        client_version: d.client_version,
-                        device_client_protocol: d.device_client_protocol,
-                        client_protocol: d.client_protocol,
-                        compatible: d.compatible,
-                    })
-                    .collect();
-                to_json_value(devices)
+                to_json_value(
+                    store
+                        .relay_bridge
+                        .online_devices_if_live()
+                        .await
+                        .unwrap_or_default(),
+                )
             }
         });
     }
@@ -5359,12 +5719,7 @@ fn register_remote_connect_and_account_commands(
                 if let Some(caps) = store.relay_bridge.relay_capabilities_if_live().await? {
                     return to_json_value(caps);
                 }
-                Ok(json!([
-                    "device_directory_v1",
-                    "peer_attachment_status_v1",
-                    "session_subscription_v1",
-                    "host_stream_v1"
-                ]))
+                Ok(json!([])) // No authenticated Relay advertised any capabilities.
             }
         });
     }
@@ -5558,38 +5913,8 @@ fn decode_device_dispatch_response(raw: &str) -> Result<Value, String> {
 }
 
 fn validate_dispatch_protocol_value(protocol: &Value) -> Result<(), String> {
-    if !protocol.is_object() {
-        return Err("dispatch target returned non-object protocol payload".to_string());
-    }
-    if protocol
-        .get("productId")
-        .and_then(Value::as_str)
-        .is_none_or(|s| s.trim().is_empty())
-    {
-        return Err("dispatch target returned no productId".to_string());
-    }
-    if protocol
-        .get("dataNamespace")
-        .and_then(Value::as_str)
-        .is_none_or(|s| s.trim().is_empty())
-    {
-        return Err("dispatch target returned no dataNamespace".to_string());
-    }
-    if protocol
-        .get("protocolVersion")
-        .and_then(Value::as_u64)
-        .is_none_or(|v| v < 4)
-    {
-        return Err("dispatch protocol version is incompatible".to_string());
-    }
-    if protocol
-        .get("capabilities")
-        .and_then(Value::as_array)
-        .is_none()
-    {
-        return Err("dispatch target returned no capability list".to_string());
-    }
-    Ok(())
+    openbitfun_core::service::remote_ssh::dispatch_ssh::validate_dispatch_protocol(protocol, None)
+        .map_err(|e| e.to_string())
 }
 
 async fn build_local_dispatch_model_summary(
@@ -6444,57 +6769,28 @@ fn register_dispatch_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkV
                 if req.session_id.trim().is_empty() {
                     return Err("Missing 'sessionId' parameter".to_string());
                 }
+                // Serialize repeated/conflicting submissions of this identity, not all targets.
+                use std::hash::{Hash, Hasher};
+                let mut hash = std::collections::hash_map::DefaultHasher::new();
+                req.job_id.hash(&mut hash);
+                let _job_guard = store.dispatch_submit_locks
+                    [hash.finish() as usize % store.dispatch_submit_locks.len()]
+                .lock()
+                .await;
+                let existing = dispatch_runtime::bound_record(&store, &req)
+                    .await
+                    .map_err(|e| format!("{e:#}"))?;
+                if !matches!(req.target, DispatchTargetRequest::Local) {
+                    return dispatch_runtime::submit_remote(&store, req, existing, &events)
+                        .await
+                        .map_err(|e| format!("{e:#}"));
+                }
                 let now = now_rfc3339();
-                let (target, workspace_path) = match req.target {
-                    DispatchTargetRequest::Local => (
-                        DispatchTarget::Local,
-                        req.source_workspace_path.clone().unwrap_or_default(),
-                    ),
-                    DispatchTargetRequest::Ssh {
-                        connection_id,
-                        workspace_path,
-                    } => {
-                        let display = store
-                            .ssh_saved
-                            .lock()
-                            .await
-                            .connections
-                            .iter()
-                            .find(|c| c.id == connection_id)
-                            .map(|c| c.name.clone())
-                            .unwrap_or_else(|| connection_id.clone());
-                        (
-                            DispatchTarget::Ssh {
-                                connection_id,
-                                workspace_path: workspace_path.clone(),
-                                display_name: display,
-                            },
-                            workspace_path,
-                        )
-                    }
-                    DispatchTargetRequest::Device {
-                        device_id,
-                        workspace_path,
-                    } => {
-                        let display = store
-                            .load_account_devices()
-                            .into_iter()
-                            .find(|d| d.device_id == device_id)
-                            .map(|d| d.device_alias.unwrap_or(d.device_name))
-                            .unwrap_or_else(|| device_id.clone());
-                        (
-                            DispatchTarget::Device {
-                                device_id,
-                                workspace_path: workspace_path.clone(),
-                                display_name: display,
-                            },
-                            workspace_path,
-                        )
-                    }
-                };
-
+                let target = DispatchTarget::Local;
+                let workspace_path = req.source_workspace_path.clone().unwrap_or_default();
                 let prompt_preview: String = req.prompt.chars().take(160).collect();
                 let record = OutboundDispatchRecord {
+                    submit_fingerprint: None,
                     job_id: req.job_id.clone(),
                     target,
                     session_id: req.session_id.clone(),
@@ -6559,6 +6855,10 @@ fn register_dispatch_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkV
             async move {
                 let req = unwrap_request(&params);
                 let job_id = require_str(req, &["jobId", "job_id"], "jobId")?;
+                if let Some(receipt) = dispatch_runtime::forward_remote(&store, &job_id, "status", req)
+                    .await.map_err(|e| format!("{e:#}"))? {
+                    return Ok(receipt);
+                }
                 let cursor = req.get("cursor").and_then(Value::as_u64).unwrap_or(0) as usize;
                 let job = {
                     let jobs = store.dispatch_jobs.lock().await;
@@ -6597,6 +6897,10 @@ fn register_dispatch_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkV
             async move {
                 let req = unwrap_request(&params);
                 let job_id = require_str(req, &["jobId", "job_id"], "jobId")?;
+                if let Some(receipt) = dispatch_runtime::forward_remote(&store, &job_id, "cancel", req)
+                    .await.map_err(|e| format!("{e:#}"))? {
+                    return Ok(receipt);
+                }
                 let now = now_rfc3339();
                 let (found, already_terminal) = {
                     let mut jobs = store.dispatch_jobs.lock().await;
@@ -6646,6 +6950,10 @@ fn register_dispatch_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkV
             async move {
                 let req = unwrap_request(&params);
                 let job_id = require_str(req, &["jobId", "job_id"], "jobId")?;
+                if let Some(receipt) = dispatch_runtime::forward_remote(&store, &job_id, "sync_result", req)
+                    .await.map_err(|e| format!("{e:#}"))? {
+                    return Ok(receipt);
+                }
                 let job = {
                     let jobs = store.dispatch_jobs.lock().await;
                     jobs.iter()
@@ -6684,6 +6992,10 @@ fn register_dispatch_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkV
             async move {
                 let req = unwrap_request(&params);
                 let job_id = require_str(req, &["jobId", "job_id"], "jobId")?;
+                if let Some(receipt) = dispatch_runtime::forward_remote(&store, &job_id, "answer", req)
+                    .await.map_err(|e| format!("{e:#}"))? {
+                    return Ok(receipt);
+                }
                 let request_id = require_str(req, &["requestId", "request_id"], "requestId")?;
                 let reply = require_str(req, &["reply"], "reply")?;
                 let feedback = extract_str(req, &["feedback"]).map(str::to_string);
@@ -6721,6 +7033,10 @@ fn register_dispatch_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkV
             async move {
                 let req = unwrap_request(&params);
                 let job_id = require_str(req, &["jobId", "job_id"], "jobId")?;
+                if let Some(receipt) = dispatch_runtime::forward_remote(&store, &job_id, "append", req)
+                    .await.map_err(|e| format!("{e:#}"))? {
+                    return Ok(receipt);
+                }
                 let content = require_str(req, &["content"], "content")?;
                 let message_id = extract_str(req, &["messageId", "message_id"])
                     .map(str::to_string)
@@ -6758,6 +7074,10 @@ fn register_dispatch_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkV
             async move {
                 let req = unwrap_request(&params);
                 let job_id = require_str(req, &["jobId", "job_id"], "jobId")?;
+                if let Some(receipt) = dispatch_runtime::forward_remote(&store, &job_id, "continue", req)
+                    .await.map_err(|e| format!("{e:#}"))? {
+                    return Ok(receipt);
+                }
                 let turn_id = require_str(req, &["turnId", "turn_id"], "turnId")?;
                 let prompt = require_str(req, &["prompt"], "prompt")?;
                 let now = now_rfc3339();
@@ -6824,6 +7144,14 @@ fn register_dispatch_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkV
                 let req = unwrap_request(&params);
                 let job_id = require_str(req, &["jobId", "job_id"], "jobId")?;
                 let kind = require_str(req, &["kind"], "kind")?;
+                if matches!(kind.as_str(), "readFile" | "readFileChunk") {
+                    let relative = require_str(req, &["filePath", "file_path"], "filePath")?;
+                    flint_host_paths::confined::validate_relative(Path::new(&relative)).map_err(|e| e.to_string())?;
+                }
+                if let Some(receipt) = dispatch_runtime::forward_remote(&store, &job_id, "query", req)
+                    .await.map_err(|e| format!("{e:#}"))? {
+                    return Ok(receipt);
+                }
                 let job = {
                     let jobs = store.dispatch_jobs.lock().await;
                     jobs.iter()
@@ -6844,16 +7172,9 @@ fn register_dispatch_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkV
                     })),
                     "readFile" => {
                         let file_path = require_str(req, &["filePath", "file_path"], "filePath")?;
-                        let full = if Path::new(&file_path).is_absolute() {
-                            PathBuf::from(&file_path)
-                        } else {
-                            resolve_safe_relative_path(Path::new(&job.workspace_path), &file_path)?
-                        };
-                        let full_for_task = full.clone();
+                        let (root, rel) = (job.workspace_path.clone(), file_path.clone());
                         let content = tokio::task::spawn_blocking(move || {
-                            fs::read_to_string(&full_for_task).map_err(|err| {
-                                format!("Failed to read '{}': {err}", full_for_task.display())
-                            })
+                            std::io::read_to_string(task_resource(&root, &rel)?).map_err(|e| e.to_string())
                         })
                         .await
                         .map_err(|err| format!("Dispatch readFile task failed: {err}"))??;
@@ -6874,16 +7195,12 @@ fn register_dispatch_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkV
                             .and_then(Value::as_u64)
                             .unwrap_or(65_536)
                             .min(4 * 1024 * 1024) as usize;
-                        let full = if Path::new(&file_path).is_absolute() {
-                            PathBuf::from(&file_path)
-                        } else {
-                            resolve_safe_relative_path(Path::new(&job.workspace_path), &file_path)?
-                        };
-                        let full_for_task = full.clone();
+                        let (root, rel) = (job.workspace_path.clone(), file_path.clone());
                         let bytes = tokio::task::spawn_blocking(move || {
-                            fs::read(&full_for_task).map_err(|err| {
-                                format!("Failed to read '{}': {err}", full_for_task.display())
-                            })
+                            let mut bytes = Vec::new();
+                            std::io::Read::read_to_end(&mut task_resource(&root, &rel)?, &mut bytes)
+                                .map_err(|e| e.to_string())?;
+                            Ok::<_, String>(bytes)
                         })
                         .await
                         .map_err(|err| format!("Dispatch readFileChunk task failed: {err}"))??;
@@ -6892,7 +7209,7 @@ fn register_dispatch_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkV
                         let end = start.saturating_add(limit).min(total_size);
                         let slice = &bytes[start..end];
                         let revision = sha256_hex(&bytes);
-                        let name = full
+                        let name = Path::new(&file_path)
                             .file_name()
                             .and_then(|n| n.to_str())
                             .unwrap_or(&file_path)
@@ -7255,56 +7572,72 @@ fn register_voice_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
 // Section 5: Spark Apps / Runtime / Agent / PiP / Export (26 commands)
 // ============================================================================
 
+fn validate_snapshot_names<'a>(paths: impl Iterator<Item = &'a str>) -> Result<(), String> {
+    flint_spark_runtime::snapshots::validate_snapshot_names(paths).map_err(|e| e.to_string())
+}
+
+fn snapshot_metadata(dir: &Path, spark_id: &str, version_id: &str) -> Result<SparkSnapshotVersion, String> {
+    let bytes = read_snapshot_file(dir, "meta.json")?;
+    let ver: SparkSnapshotVersion = serde_json::from_slice(&bytes)
+        .map_err(|err| format!("Corrupt Spark snapshot '{version_id}': {err}"))?;
+    if ver.spark_id != spark_id || ver.version_id != version_id {
+        return Err(format!("Snapshot '{version_id}' identity does not match its directory"));
+    }
+    Ok(ver)
+}
+
+fn visit_snapshot_versions(
+    spark_dir: &Path,
+    spark_id: &str,
+    mut visit: impl FnMut(SparkSnapshotVersion),
+) -> Result<(), String> {
+    let (root, meta) = snapshot_entry(spark_dir, "snapshots")?;
+    if meta.is_none() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(&root).map_err(|err| format!("Cannot list Spark snapshots: {err}"))? {
+        let name = entry.map_err(|err| format!("Cannot list Spark snapshots: {err}"))?.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let (dir, meta) = snapshot_entry(&root, name)?;
+        if meta.is_some_and(|m| m.is_dir()) && snapshot_entry(&dir, "meta.json")?.1.is_some() {
+            visit(snapshot_metadata(&dir, spark_id, name)?);
+        }
+    }
+    Ok(())
+}
+
 fn capture_spark_snapshot_impl(
     spark_dir: &Path,
     spark_id: &str,
     reason: &str,
 ) -> Result<SparkSnapshotVersion, String> {
-    if !spark_dir.is_dir() {
-        return Err(format!("Spark '{spark_id}' directory does not exist"));
-    }
-    let snapshots_dir = spark_dir.join("snapshots");
-    fs::create_dir_all(&snapshots_dir)
-        .map_err(|err| format!("Failed to create snapshots dir: {err}"))?;
-
     let mut existing_rev = 0u32;
-    if let Ok(entries) = fs::read_dir(&snapshots_dir) {
-        for entry in entries.flatten() {
-            let meta_path = entry.path().join("meta.json");
-            if let Ok(raw) = fs::read_to_string(&meta_path) {
-                if let Ok(ver) = serde_json::from_str::<SparkSnapshotVersion>(&raw) {
-                    existing_rev = existing_rev.max(ver.revision);
-                }
-            }
-        }
-    }
-
-    let revision = existing_rev + 1;
+    visit_snapshot_versions(spark_dir, spark_id, |ver| existing_rev = existing_rev.max(ver.revision))?;
+    let revision = existing_rev.checked_add(1).ok_or("Spark snapshot revision overflow")?;
     let version_id = format!("v{revision}-{}", &Uuid::new_v4().simple().to_string()[..8]);
-    let snap_dir = snapshots_dir.join(&version_id);
-    let files_dir = snap_dir.join("files");
-    fs::create_dir_all(&files_dir)
-        .map_err(|err| format!("Failed to create snapshot files dir: {err}"))?;
+    let mut omitted = Vec::new();
+    let collected = collect_spark_files(spark_dir, &mut omitted)?;
+    validate_snapshot_names(collected.iter().map(String::as_str))?;
 
-    let collected = collect_spark_files(spark_dir)?;
+    let (snapshots_dir, meta) = snapshot_entry(spark_dir, "snapshots")?;
+    if meta.is_none() {
+        fs::create_dir(&snapshots_dir).map_err(|err| format!("Cannot create snapshots directory: {err}"))?;
+    }
+    let (snap_dir, _) = snapshot_entry(&snapshots_dir, &version_id)?;
+    // Never merge into an existing (even partially populated) version.
+    fs::create_dir(&snap_dir).map_err(|err| format!("Cannot create snapshot '{version_id}': {err}"))?;
+    let (files_dir, _) = snapshot_entry(&snap_dir, "files")?;
+    fs::create_dir(&files_dir).map_err(|err| format!("Cannot create snapshot files directory: {err}"))?;
+
     let mut files = Vec::with_capacity(collected.len());
     let mut total_bytes = 0u64;
     let mut hash_input = String::new();
-
-    for (rel, full_path, bytes) in collected {
-        if is_spark_database_path(Path::new(&rel)) {
-            continue;
-        }
-        let data = fs::read(&full_path)
-            .map_err(|err| format!("Failed to read spark file '{rel}': {err}"))?;
+    for rel in collected {
+        let data = read_snapshot_file(spark_dir, &rel)?;
+        let bytes = data.len() as u64;
         let digest = sha256_hex(&data);
-        let dest = resolve_safe_relative_path(&files_dir, &rel)?;
-        if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|err| format!("Failed to create snapshot parent dir: {err}"))?;
-        }
-        fs::write(&dest, &data)
-            .map_err(|err| format!("Failed to store snapshot file '{rel}': {err}"))?;
+        let (dest, _) = snapshot_entry(&files_dir, &rel)?;
+        flint_spark_runtime::snapshots::write_snapshot_bytes(&dest, &data).map_err(|e| e.to_string())?;
         total_bytes = total_bytes.saturating_add(bytes);
         hash_input.push_str(&rel);
         hash_input.push(':');
@@ -7326,11 +7659,221 @@ fn capture_spark_snapshot_impl(
         content_hash: sha256_hex(hash_input.as_bytes()),
         created_at_ms: now_ms(),
         files,
-        omitted: Vec::new(),
+        omitted,
         total_bytes,
     };
-    save_json_struct(&snap_dir.join("meta.json"), &version)?;
+    // Publish metadata last; listing ignores interrupted captures without it.
+    let (meta_path, _) = snapshot_entry(&snap_dir, "meta.json")?;
+    let meta = serde_json::to_vec_pretty(&version).map_err(|e| e.to_string())?;
+    flint_spark_runtime::snapshots::write_snapshot_bytes(&meta_path, &meta).map_err(|e| e.to_string())?;
     Ok(version)
+}
+
+fn rollback_spark_snapshot_impl(
+    boundary: &Path,
+    spark_id: &str,
+    version_id: &str,
+) -> Result<SparkRollbackResult, String> {
+    let spark_dir = snapshot_spark_root(boundary, spark_id)?;
+    if version_id.contains('/') {
+        return Err(format!("Invalid snapshot version id: '{version_id}'"));
+    }
+    let snapshots = snapshot_directory(&spark_dir, "snapshots")?;
+    let target_dir = snapshot_directory(&snapshots, version_id)?;
+    let target = snapshot_metadata(&target_dir, spark_id, version_id)?;
+    let files_root = snapshot_directory(&target_dir, "files")?;
+    validate_snapshot_names(target.files.iter().map(|file| file.path.as_str()))?;
+
+    // Old snapshots may name private files. Never read, restore or
+    // remove those, even if their copies are still in the snapshot.
+    let mut payloads = Vec::new();
+    for file in target.files {
+        if excluded_snapshot_path(&file.path) {
+            continue;
+        }
+        let bytes = read_snapshot_file(&files_root, &file.path)?;
+        if file.bytes != bytes.len() as u64 || file.sha256 != sha256_hex(&bytes) {
+            return Err(format!("Snapshot content mismatch for '{}'", file.path));
+        }
+        payloads.push((file.path, bytes, 0o100644));
+    }
+
+    let safety = capture_spark_snapshot_impl(
+        &spark_dir,
+        spark_id,
+        &format!("pre-rollback:{version_id}"),
+    )?;
+    let (restored_files, removed_files) = flint_spark_runtime::snapshots::restore_snapshot_files(
+        &spark_dir,
+        safety.files.into_iter().map(|file| file.path),
+        payloads,
+        excluded_snapshot_path,
+    ).map_err(|err| err.to_string())?;
+    Ok(SparkRollbackResult {
+        spark_id: spark_id.to_owned(),
+        target_version_id: version_id.to_owned(),
+        safety_version_id: safety.version_id,
+        restored_files,
+        removed_files,
+    })
+}
+
+fn export_spark_bundle_impl(
+    boundary: &Path,
+    manifest: SparkManifest,
+    archive_path: String,
+) -> Result<SparkBundleExportResult, String> {
+    let spark_dir = snapshot_spark_root(boundary, &manifest.id)?;
+    let mut stripped_paths = Vec::new();
+    let collected = collect_spark_files(&spark_dir, &mut stripped_paths)?;
+    validate_snapshot_names(collected.iter().map(String::as_str))?;
+    let mut archive_files = Vec::new();
+    let mut total_bytes = 0u64;
+    for rel in collected {
+        let data = read_snapshot_file(&spark_dir, &rel)?;
+        let bytes = data.len() as u64;
+        total_bytes = total_bytes.saturating_add(bytes);
+        archive_files.push(SparkBundleArchiveFile {
+            path: rel,
+            sha256: Some(sha256_hex(&data)),
+            content_base64: base64_encode(&data),
+            bytes,
+            mode: 0o644,
+        });
+    }
+
+    let file_count = archive_files.len();
+    let archive = SparkBundleArchive {
+        format_version: 1,
+        manifest: manifest.clone(),
+        files: archive_files,
+    };
+    let bytes = serde_json::to_vec_pretty(&archive)
+        .map_err(|err| format!("Failed to encode spark bundle: {err}"))?;
+    let archive_sha256 = sha256_hex(&bytes);
+    flint_spark_runtime::snapshots::write_snapshot_bytes(Path::new(&archive_path), &bytes)
+        .map_err(|err| format!("Failed to write bundle '{archive_path}': {err}"))?;
+
+    Ok(SparkBundleExportResult {
+        archive_path,
+        archive_sha256,
+        manifest,
+        file_count,
+        total_bytes,
+        stripped_paths,
+        warnings: Vec::new(),
+    })
+}
+
+#[cfg(all(test, any(unix, windows)))]
+mod snapshot_link_tests {
+    use super::*;
+
+    fn link_dir(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let output = std::process::Command::new("powershell.exe")
+                .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+                .args(["-NoProfile", "-NonInteractive", "-Command",
+                    "New-Item -ItemType Junction -Path $env:TEST_LINK -Target $env:TEST_TARGET -ErrorAction Stop | Out-Null"])
+                .env("TEST_LINK", link).env("TEST_TARGET", target).output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        }
+    }
+
+    fn unlink_dir(link: &Path) {
+        #[cfg(unix)]
+        fs::remove_file(link).unwrap();
+        #[cfg(windows)]
+        fs::remove_dir(link).unwrap();
+    }
+
+    #[test]
+    fn capture_export_and_rollback_do_not_cross_links() {
+        // Both sides of every link (including the archive destination) are
+        // under a fresh temp directory, never the configured product roots.
+        let tmp = std::env::temp_dir().join(format!("spark-link-test-{}", Uuid::new_v4()));
+        fs::create_dir(&tmp).unwrap();
+        let boundary = tmp.join("sparks");
+        let spark = boundary.join("demo");
+        let outside = tmp.join("outside");
+        fs::create_dir_all(spark.join("src")).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("note"), b"outside sentinel").unwrap();
+        fs::write(spark.join("src/note"), b"source").unwrap();
+        fs::write(spark.join("storage.json"), b"private").unwrap();
+        link_dir(&outside, &spark.join("attached"));
+        let root = snapshot_spark_root(&boundary, "demo").unwrap();
+        let snapshot = capture_spark_snapshot_impl(&root, "demo", "test").unwrap();
+        let version = &snapshot.version_id;
+        let files = spark.join("snapshots").join(version).join("files");
+        assert_eq!(snapshot.files.len(), 1);
+        assert_eq!(snapshot.files[0].path, "src/note");
+        assert!(snapshot.omitted.iter().any(|p| p == "attached"));
+        assert_eq!(fs::read(files.join("src/note")).unwrap(), b"source");
+        assert!(!files.join("attached").exists());
+        let manifest: SparkManifest = serde_json::from_value(serde_json::json!({
+            "formatVersion":1, "kind":"spark", "id":"demo", "name":"Demo", "version":"1",
+            "entry":"src/note", "permissions":[]
+        })).unwrap();
+        let export = |path: &Path| export_spark_bundle_impl(&boundary, manifest.clone(), path.to_str().unwrap().into());
+        let archive = tmp.join("bundle.spark");
+        fs::hard_link(outside.join("note"), &archive).unwrap();
+        let exported = export(&archive).unwrap();
+        assert!(exported.stripped_paths.iter().any(|p| p == "attached"));
+        let bundle: SparkBundleArchive = serde_json::from_slice(&fs::read(&archive).unwrap()).unwrap();
+        assert_eq!(bundle.files.len(), 1);
+        assert_eq!(bundle.files[0].path, "src/note");
+        assert_eq!(bundle.files[0].content_base64, base64_encode(b"source"));
+        assert!(export(&spark.join("attached/note")).is_err());
+        assert!(export(&spark.join("attached/new/bundle")).is_err());
+        assert!(!outside.join("new").exists());
+        #[cfg(unix)]
+        {
+            let leaf = tmp.join("leaf");
+            std::os::unix::fs::symlink(outside.join("note"), &leaf).unwrap();
+            assert!(export(&leaf).is_err());
+        }
+
+        let extra = spark.join("a-extra");
+        fs::write(&extra, b"keep until success").unwrap();
+        fs::write(spark.join("src/note"), b"edited").unwrap();
+        let rollback = || rollback_spark_snapshot_impl(&boundary, "demo", version);
+        // A linked payload directory is invalid even if it supplies *exactly*
+        // the expected bytes. No earlier deletion or restoration may run.
+        let copied = files.join("src");
+        fs::rename(&copied, tmp.join("saved-copy")).unwrap();
+        let forged = tmp.join("forged");
+        fs::create_dir(&forged).unwrap();
+        fs::write(forged.join("note"), b"source").unwrap();
+        link_dir(&forged, &copied);
+        assert!(rollback().is_err());
+        assert_eq!(fs::read(&extra).unwrap(), b"keep until success");
+        assert_eq!(fs::read(spark.join("src/note")).unwrap(), b"edited");
+        unlink_dir(&copied);
+        fs::rename(tmp.join("saved-copy"), &copied).unwrap();
+        fs::rename(spark.join("src"), tmp.join("saved-src")).unwrap();
+        link_dir(&outside, &spark.join("src"));
+        assert!(rollback().is_err());
+        assert_eq!(fs::read(&extra).unwrap(), b"keep until success");
+        assert_eq!(fs::read(outside.join("note")).unwrap(), b"outside sentinel");
+        unlink_dir(&spark.join("src"));
+        fs::rename(tmp.join("saved-src"), spark.join("src")).unwrap();
+        // A hard-linked live destination must be replaced, not truncated.
+        fs::remove_file(spark.join("src/note")).unwrap();
+        fs::hard_link(outside.join("note"), spark.join("src/note")).unwrap();
+        let restored = rollback().unwrap();
+        assert_eq!(restored.removed_files, ["a-extra"]);
+        assert_eq!(fs::read(spark.join("src/note")).unwrap(), b"source");
+        assert_eq!(fs::read(spark.join("storage.json")).unwrap(), b"private");
+        assert_eq!(fs::read(outside.join("note")).unwrap(), b"outside sentinel");
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
+        unlink_dir(&spark.join("attached"));
+        fs::remove_dir_all(tmp).unwrap();
+    }
 }
 
 fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoiceStore>) {
@@ -7342,7 +7885,7 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
             async move {
                 let req = unwrap_request(&params);
                 let spark_id = require_str(req, &["sparkId", "spark_id", "appId", "id"], "sparkId")?;
-                let _lock = store.spark_lock.lock().await;
+                let _lock = store.lock_spark(&spark_id).await;
                 let record = store.load_spark_record(&spark_id)?;
                 to_json_value(record)
             }
@@ -7390,11 +7933,11 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                     .or_else(|| req.get("aiContext"))
                     .cloned();
 
-                let _lock = store.spark_lock.lock().await;
                 let id = extract_str(req, &["id", "sparkId", "spark_id"])
                     .filter(|s| validate_spark_id(s))
                     .map(str::to_string)
                     .unwrap_or_else(|| slugify_spark_id(&name));
+                let _lock = store.lock_spark(&id).await;
                 let now = now_ms();
                 let content_hash = compute_spark_content_hash(&source);
                 let compiled_html = compile_spark_html(&source);
@@ -7443,9 +7986,12 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
             async move {
                 let req = unwrap_request(&params);
                 let spark_id = require_str(req, &["sparkId", "spark_id", "id"], "sparkId")?;
-                let _lock = store.spark_lock.lock().await;
+                let _lock = store.lock_spark(&spark_id).await;
                 let mut record = store.load_spark_record(&spark_id)?;
 
+                if req.get("source").is_some() || req.get("permissions").is_some() {
+                    record.require_authoring_install()?;
+                }
                 if let Some(name) = extract_str(req, &["name"]) {
                     record.name = name.to_string();
                 }
@@ -7480,7 +8026,7 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                     req.get("source").is_some() || req.get("permissions").is_some();
                 record.version = record.version.saturating_add(1);
                 record.updated_at = now_ms();
-                record.compiled_html = compile_spark_html(&record.source);
+                record.compiled_html = record.compile_for_install(&store.spark_dir(&spark_id)?)?;
                 let hash = compute_spark_content_hash(&record.source);
                 record.runtime = Some(SparkRuntimeState {
                     source_revision: format!("rev-{}", record.version),
@@ -7520,7 +8066,7 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                     .spark_runtime
                     .worker_stop(&spark_id, "spark-deleted", &events)
                     .await;
-                let _lock = store.spark_lock.lock().await;
+                let _lock = store.lock_spark(&spark_id).await;
                 let dir = store.spark_dir(&spark_id)?;
                 store
                     .spark_db
@@ -7557,7 +8103,7 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
                             .map(str::to_string);
-                        let _lock = store.spark_lock.lock().await;
+                        let _lock = store.lock_spark(&spark_id).await;
                         let mut record = store.load_spark_record(&spark_id)?;
                         record.display_name = display_name;
                         record.updated_at = now_ms();
@@ -7571,7 +8117,7 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                     "setIcon" => {
                         let spark_id = require_str(req, &["sparkId", "spark_id"], "sparkId")?;
                         let icon = require_str(req, &["icon"], "icon")?;
-                        let _lock = store.spark_lock.lock().await;
+                        let _lock = store.lock_spark(&spark_id).await;
                         let mut record = store.load_spark_record(&spark_id)?;
                         record.icon = icon;
                         record.updated_at = now_ms();
@@ -7584,7 +8130,7 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                     }
                     "versions" => {
                         let spark_id = require_str(req, &["sparkId", "spark_id"], "sparkId")?;
-                        let _lock = store.spark_lock.lock().await;
+                        let _lock = store.lock_spark(&spark_id).await;
                         let versions_dir = store.spark_dir(&spark_id)?.join("versions");
                         let mut versions = Vec::new();
                         if let Ok(entries) = fs::read_dir(&versions_dir) {
@@ -7607,7 +8153,7 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                             .and_then(Value::as_u64)
                             .ok_or_else(|| "Missing 'version' parameter".to_string())?
                             as u32;
-                        let _lock = store.spark_lock.lock().await;
+                        let _lock = store.lock_spark(&spark_id).await;
                         let ver_path = store
                             .spark_dir(&spark_id)?
                             .join("versions")
@@ -7618,6 +8164,10 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                         let mut restored: SparkRecord = serde_json::from_str(&raw)
                             .map_err(|err| format!("Failed to parse spark version: {err}"))?;
                         let current = store.load_spark_record(&spark_id)?;
+                        current.require_authoring_install()?;
+                        if restored.id != spark_id {
+                            return Err("Spark version has inconsistent record identity".into());
+                        }
                         restored.version = current.version.saturating_add(1);
                         restored.updated_at = now_ms();
                         restored.compiled_html = compile_spark_html(&restored.source);
@@ -7639,8 +8189,11 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                     }
                     "grantWorkspace" => {
                         let spark_id = require_str(req, &["sparkId", "spark_id"], "sparkId")?;
-                        let _lock = store.spark_lock.lock().await;
+                        let _lock = store.lock_spark(&spark_id).await;
                         let mut record = store.load_spark_record(&spark_id)?;
+                        if record.market_strict() && !store.spark_declared_permissions(&spark_id)?.contains(&SparkPermission::FlintWorkspace) {
+                            return Err("Workspace access is outside this Spark's review".into());
+                        }
                         if !record.permissions.is_object() {
                             record.permissions = json!({});
                         }
@@ -7654,8 +8207,11 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                     "grantPath" => {
                         let spark_id = require_str(req, &["sparkId", "spark_id"], "sparkId")?;
                         let grant_path = require_str(req, &["path"], "path")?;
-                        let _lock = store.spark_lock.lock().await;
+                        let _lock = store.lock_spark(&spark_id).await;
                         let mut record = store.load_spark_record(&spark_id)?;
+                        if record.market_strict() && !store.spark_declared_permissions(&spark_id)?.contains(&SparkPermission::Fs) {
+                            return Err("Filesystem access is outside this Spark's review".into());
+                        }
                         if !record.permissions.is_object() {
                             record.permissions = json!({});
                         }
@@ -7680,8 +8236,9 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                     "installDeps" => {
                         let spark_id = require_str(req, &["sparkId", "spark_id"], "sparkId")?;
                         let (spark_dir, deps) = {
-                            let _lock = store.spark_lock.lock().await;
+                            let _lock = store.lock_spark(&spark_id).await;
                             let record = store.load_spark_record(&spark_id)?;
+                            record.require_authoring_install()?;
                             (
                                 store.spark_dir(&spark_id)?,
                                 RemoteSparkVoiceStore::parse_npm_dependencies(
@@ -7694,7 +8251,7 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                             .worker_install_deps(&spark_id, &spark_dir, &deps)
                             .await?;
                         if install.success {
-                            let _lock = store.spark_lock.lock().await;
+                            let _lock = store.lock_spark(&spark_id).await;
                             if let Ok(mut record) = store.load_spark_record(&spark_id) {
                                 if let Some(rt) = record.runtime.as_mut() {
                                     rt.deps_dirty = false;
@@ -7714,9 +8271,9 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                     }
                     "recompile" => {
                         let spark_id = require_str(req, &["sparkId", "spark_id"], "sparkId")?;
-                        let _lock = store.spark_lock.lock().await;
+                        let _lock = store.lock_spark(&spark_id).await;
                         let mut record = store.load_spark_record(&spark_id)?;
-                        record.compiled_html = compile_spark_html(&record.source);
+                        record.compiled_html = record.compile_for_install(&store.spark_dir(&spark_id)?)?;
                         record.updated_at = now_ms();
                         store.save_spark_record(&record)?;
                         let payload =
@@ -7728,8 +8285,9 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                     }
                     "syncFromFs" => {
                         let spark_id = require_str(req, &["sparkId", "spark_id"], "sparkId")?;
-                        let _lock = store.spark_lock.lock().await;
+                        let _lock = store.lock_spark(&spark_id).await;
                         let mut record = store.load_spark_record(&spark_id)?;
+                        record.require_authoring_install()?;
                         let src_dir = store.spark_dir(&spark_id)?.join("source");
                         if let Ok(html) = fs::read_to_string(src_dir.join("index.html")) {
                             record.source.html = html;
@@ -7764,7 +8322,6 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                         if !src.is_dir() {
                             return Err(format!("Spark import directory not found: '{import_path}'"));
                         }
-                        let _lock = store.spark_lock.lock().await;
                         let mut record: SparkRecord = if src.join("spark.json").is_file() {
                             let raw = fs::read_to_string(src.join("spark.json"))
                                 .map_err(|err| format!("Failed to read spark.json: {err}"))?;
@@ -7823,6 +8380,7 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                         if !validate_spark_id(&record.id) {
                             record.id = slugify_spark_id(&record.name);
                         }
+                        let _lock = store.lock_spark(&record.id).await;
                         store.save_spark_record(&record)?;
                         let payload = json!({
                             "id": record.id,
@@ -7890,6 +8448,9 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
 
     // 6. flint_spark_storage
     {
+        use flint_spark_runtime::storage::{read_storage_file_sync, update_storage_file_sync};
+        use flint_spark_runtime::storage_layout::STORAGE_JSON;
+
         let store = Arc::clone(&store);
         router.register("flint_spark_storage", move |params, _events| {
             let store = Arc::clone(&store);
@@ -7898,47 +8459,36 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                 let op = require_str(req, &["op"], "op")?;
                 let spark_id = require_str(req, &["sparkId", "spark_id"], "sparkId")?;
                 let key = require_str(req, &["key"], "key")?;
-                let _lock = store.spark_lock.lock().await;
+                let guard = store.lock_spark(&spark_id).await;
                 let storage_path = match op.as_str() {
-                    "get" | "set" => store.spark_dir(&spark_id)?.join("storage.json"),
+                    "get" | "set" => store.spark_dir(&spark_id)?.join(STORAGE_JSON),
                     "draftGet" | "draftSet" => {
                         let draft_id = require_str(req, &["draftId", "draft_id"], "draftId")?;
                         store
                             .spark_dir(&spark_id)?
                             .join("drafts")
                             .join(sanitize_path_component(&draft_id))
-                            .join("storage.json")
+                            .join(STORAGE_JSON)
                     }
                     other => return Err(format!("Unsupported flint_spark_storage op: '{other}'")),
                 };
 
-                let mut map: Map<String, Value> = match fs::read(&storage_path) {
-                    Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| {
-                        format!("Invalid Spark storage {}: {e}", storage_path.display())
-                    })?,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Map::new(),
-                    Err(e) => {
-                        return Err(format!(
-                            "Cannot read Spark storage {}: {e}",
-                            storage_path.display()
-                        ))
-                    }
-                };
-
-                match op.as_str() {
-                    "get" | "draftGet" => Ok(map.get(&key).cloned().unwrap_or(Value::Null)),
-                    "set" | "draftSet" => {
-                        let val = req.get("value").cloned().unwrap_or(Value::Null);
-                        if val.is_null() {
-                            map.remove(&key);
-                        } else {
-                            map.insert(key, val);
-                        }
-                        atomic_write_json(&storage_path, &Value::Object(map))?;
+                // RPC null means delete; workers may store a literal JSON null.
+                let read = matches!(op.as_str(), "get" | "draftGet");
+                let value = req.get("value").filter(|v| !v.is_null()).cloned();
+                tokio::task::spawn_blocking(move || {
+                    let _lock = guard;
+                    if read {
+                        let map = read_storage_file_sync(&storage_path).map_err(|e| e.to_string())?;
+                        Ok(map.get(&key).cloned().unwrap_or(Value::Null))
+                    } else {
+                        update_storage_file_sync(&storage_path, &key, value)
+                            .map_err(|e| e.to_string())?;
                         Ok(Value::Null)
                     }
-                    _ => unreachable!(),
-                }
+                })
+                .await
+                .map_err(|err| format!("Spark storage task failed: {err}"))?
             }
         });
     }
@@ -7952,12 +8502,13 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                 let req = unwrap_request(&params);
                 let op = require_str(req, &["op"], "op")?;
                 let spark_id = require_str(req, &["sparkId", "spark_id"], "sparkId")?;
-                let _lock = store.spark_lock.lock().await;
+                let _lock = store.lock_spark(&spark_id).await;
                 let spark_dir = store.spark_dir(&spark_id)?;
 
                 match op.as_str() {
                     "create" => {
                         let app = store.load_spark_record(&spark_id)?;
+                        app.require_authoring_install()?;
                         let draft_id = format!("draft-{}", &Uuid::new_v4().simple().to_string()[..10]);
                         let draft_dir = spark_dir.join("drafts").join(&draft_id);
                         fs::create_dir_all(draft_dir.join("source"))
@@ -8090,6 +8641,10 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                         let draft: SparkDraftRecord = serde_json::from_str(&raw)
                             .map_err(|err| format!("Corrupt draft '{draft_id}': {err}"))?;
                         let current = store.load_spark_record(&spark_id)?;
+                        current.require_authoring_install()?;
+                        if draft.app.id != spark_id {
+                            return Err("Spark draft has inconsistent record identity".into());
+                        }
                         let mut updated = draft.app;
                         updated.version = current.version.saturating_add(1);
                         updated.updated_at = now_ms();
@@ -8149,7 +8704,7 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                 match op.as_str() {
                     "listModels" => {
                         let perms = {
-                            let _lock = store.spark_lock.lock().await;
+                            let _lock = store.lock_spark(&spark_id).await;
                             store
                                 .load_spark_record(&spark_id)
                                 .ok()
@@ -8190,7 +8745,7 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                         .map(str::to_string);
 
                         let perms = {
-                            let _lock = store.spark_lock.lock().await;
+                            let _lock = store.lock_spark(&spark_id).await;
                             let record = store.load_spark_record(&spark_id)?;
                             RemoteSparkVoiceStore::parse_spark_permissions(&record.permissions)
                         };
@@ -8236,7 +8791,7 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                         let temperature = req.get("temperature").and_then(Value::as_f64);
 
                         let perms = {
-                            let _lock = store.spark_lock.lock().await;
+                            let _lock = store.lock_spark(&spark_id).await;
                             let record = store.load_spark_record(&spark_id)?;
                             RemoteSparkVoiceStore::parse_spark_permissions(&record.permissions)
                         };
@@ -8295,10 +8850,13 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                             extract_str(req, &["workspacePath", "workspace_path"])
                                 .map(str::to_string);
                         let ctx = {
-                            let _lock = store.spark_lock.lock().await;
+                            let _lock = store.lock_spark(&spark_id).await;
                             let record = store.load_spark_record(&spark_id)?;
                             store.build_spark_worker_context(&record, workspace_path)?
                         };
+                        if ctx.market_strict {
+                            return Err("Isolated Sparks cannot start a Node/Bun worker.".into());
+                        }
                         store.spark_runtime.worker_restart(ctx, &events).await
                     }
                     "call" => {
@@ -8309,7 +8867,7 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                             extract_str(req, &["workspacePath", "workspace_path"])
                                 .map(str::to_string);
                         let ctx = {
-                            let _lock = store.spark_lock.lock().await;
+                            let _lock = store.lock_spark(&spark_id).await;
                             let record = store.load_spark_record(&spark_id)?;
                             store.build_spark_worker_context(&record, workspace_path)?
                         };
@@ -8318,7 +8876,7 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                             .worker_call(ctx, &method, call_params, &events)
                             .await?;
                         if cleared_runtime {
-                            let _lock = store.spark_lock.lock().await;
+                            let _lock = store.lock_spark(&spark_id).await;
                             if let Ok(mut record) = store.load_spark_record(&spark_id) {
                                 if let Some(rt) = record.runtime.as_mut() {
                                     rt.worker_restart_required = false;
@@ -8336,19 +8894,13 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                         let workspace_path =
                             extract_str(req, &["workspacePath", "workspace_path"])
                                 .map(str::to_string);
-                        let (spark_dir, perms, market_strict, granted) = {
-                            let _lock = store.spark_lock.lock().await;
+                        let (spark_dir, perms, market_strict) = {
+                            let _lock = store.lock_spark(&spark_id).await;
                             let record = store.load_spark_record(&spark_id)?;
                             (
                                 store.spark_dir(&spark_id)?,
                                 RemoteSparkVoiceStore::parse_spark_permissions(&record.permissions),
-                                record
-                                    .runtime_profile
-                                    .as_deref()
-                                    .is_some_and(|p| p.eq_ignore_ascii_case("market_strict")),
-                                RemoteSparkVoiceStore::granted_paths_from_permissions(
-                                    &record.permissions,
-                                ),
+                                record.market_strict(),
                             )
                         };
                         store
@@ -8359,7 +8911,7 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                                 &perms,
                                 market_strict,
                                 workspace_path.as_deref(),
-                                &granted,
+                                &[],
                                 &method,
                                 call_params,
                             )
@@ -8373,8 +8925,8 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                         let workspace_path =
                             extract_str(req, &["workspacePath", "workspace_path"])
                                 .map(str::to_string);
-                        let (draft_dir, perms, src_rev, deps_rev, granted) = {
-                            let _lock = store.spark_lock.lock().await;
+                        let (draft_dir, perms, src_rev, deps_rev) = {
+                            let _lock = store.lock_spark(&spark_id).await;
                             let draft_dir = store
                                 .spark_dir(&spark_id)?
                                 .join("drafts")
@@ -8386,9 +8938,9 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                             let perms = RemoteSparkVoiceStore::parse_spark_permissions(
                                 &draft.app.permissions,
                             );
-                            let granted = RemoteSparkVoiceStore::granted_paths_from_permissions(
-                                &draft.app.permissions,
-                            );
+                            if draft.app.market_strict() {
+                                return Err("Isolated Sparks cannot start a draft worker.".into());
+                            }
                             let src_rev = draft
                                 .app
                                 .runtime
@@ -8401,7 +8953,7 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                                 .as_ref()
                                 .map(|r| r.deps_revision.clone())
                                 .unwrap_or_else(|| format!("deps-{}", draft.app.version));
-                            (draft_dir, perms, src_rev, deps_rev, granted)
+                            (draft_dir, perms, src_rev, deps_rev)
                         };
                         store
                             .spark_runtime
@@ -8413,7 +8965,7 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                                 &src_rev,
                                 &deps_rev,
                                 workspace_path.as_deref(),
-                                &granted,
+                                &[],
                                 &method,
                                 call_params,
                                 &events,
@@ -8428,8 +8980,8 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                         let workspace_path =
                             extract_str(req, &["workspacePath", "workspace_path"])
                                 .map(str::to_string);
-                        let (draft_dir, perms, granted) = {
-                            let _lock = store.spark_lock.lock().await;
+                        let (draft_dir, perms, strict) = {
+                            let _lock = store.lock_spark(&spark_id).await;
                             let draft_dir = store
                                 .spark_dir(&spark_id)?
                                 .join("drafts")
@@ -8443,9 +8995,7 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                                 RemoteSparkVoiceStore::parse_spark_permissions(
                                     &draft.app.permissions,
                                 ),
-                                RemoteSparkVoiceStore::granted_paths_from_permissions(
-                                    &draft.app.permissions,
-                                ),
+                                draft.app.market_strict(),
                             )
                         };
                         store
@@ -8454,9 +9004,9 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                                 &spark_id,
                                 &draft_dir,
                                 &perms,
-                                false,
+                                strict,
                                 workspace_path.as_deref(),
-                                &granted,
+                                &[],
                                 &method,
                                 call_params,
                             )
@@ -8490,7 +9040,7 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                 let workspace_path =
                     extract_str(req, &["workspacePath", "workspace_path"]).map(str::to_string);
                 let ctx = {
-                    let _lock = store.spark_lock.lock().await;
+                    let _lock = store.lock_spark(&spark_id).await;
                     let record = store.load_spark_record(&spark_id)?;
                     store.build_spark_worker_context(&record, workspace_path)?
                 };
@@ -8499,7 +9049,7 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                     .worker_call(ctx, &method, call_params, &events)
                     .await?;
                 if cleared_runtime {
-                    let _lock = store.spark_lock.lock().await;
+                    let _lock = store.lock_spark(&spark_id).await;
                     if let Ok(mut record) = store.load_spark_record(&spark_id) {
                         if let Some(rt) = record.runtime.as_mut() {
                             rt.worker_restart_required = false;
@@ -8532,8 +9082,10 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                     .transpose()
                     .map_err(|err| format!("Invalid SQL params: {err}"))?
                     .unwrap_or_default();
+                let guard = store.lock_spark(&spark_id).await;
                 tokio::task::spawn_blocking(move || {
-                    let _lock = store.spark_lock.blocking_lock();
+                    // The job can outlive its RPC future after cancellation.
+                    let _lock = guard;
                     if !store
                         .spark_declared_permissions(&spark_id)?
                         .contains(&SparkPermission::Db)
@@ -8570,28 +9122,21 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
             async move {
                 let req = unwrap_request(&params);
                 let spark_id = require_str(req, &["sparkId", "spark_id"], "sparkId")?;
-                let _lock = store.spark_lock.lock().await;
-                let snapshots_dir = store.spark_dir(&spark_id)?.join("snapshots");
+                let _lock = store.lock_spark(&spark_id).await;
+                let spark_dir = snapshot_spark_root(&store.sparks_root_dir(), &spark_id)?;
                 let mut summaries = Vec::new();
-                if let Ok(entries) = fs::read_dir(&snapshots_dir) {
-                    for entry in entries.flatten() {
-                        let meta_path = entry.path().join("meta.json");
-                        if let Ok(raw) = fs::read_to_string(&meta_path) {
-                            if let Ok(ver) = serde_json::from_str::<SparkSnapshotVersion>(&raw) {
-                                summaries.push(SparkSnapshotSummary {
-                                    version_id: ver.version_id,
-                                    spark_id: ver.spark_id,
-                                    revision: ver.revision,
-                                    reason: ver.reason,
-                                    content_hash: ver.content_hash,
-                                    created_at_ms: ver.created_at_ms,
-                                    file_count: ver.files.len(),
-                                    total_bytes: ver.total_bytes,
-                                });
-                            }
-                        }
-                    }
-                }
+                visit_snapshot_versions(&spark_dir, &spark_id, |ver| {
+                    summaries.push(SparkSnapshotSummary {
+                        version_id: ver.version_id,
+                        spark_id: ver.spark_id,
+                        revision: ver.revision,
+                        reason: ver.reason,
+                        content_hash: ver.content_hash,
+                        created_at_ms: ver.created_at_ms,
+                        file_count: ver.files.len(),
+                        total_bytes: ver.total_bytes,
+                    });
+                })?;
                 summaries.sort_by(|a, b| b.revision.cmp(&a.revision));
                 to_json_value(summaries)
             }
@@ -8607,8 +9152,8 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                 let req = unwrap_request(&params);
                 let spark_id = require_str(req, &["sparkId", "spark_id"], "sparkId")?;
                 let reason = extract_str(req, &["reason"]).unwrap_or("manual");
-                let _lock = store.spark_lock.lock().await;
-                let spark_dir = store.spark_dir(&spark_id)?;
+                let _lock = store.lock_spark(&spark_id).await;
+                let spark_dir = snapshot_spark_root(&store.sparks_root_dir(), &spark_id)?;
                 let version = capture_spark_snapshot_impl(&spark_dir, &spark_id, reason)?;
                 to_json_value(version)
             }
@@ -8624,55 +9169,8 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                 let req = unwrap_request(&params);
                 let spark_id = require_str(req, &["sparkId", "spark_id"], "sparkId")?;
                 let version_id = require_str(req, &["versionId", "version_id"], "versionId")?;
-                let _lock = store.spark_lock.lock().await;
-                let spark_dir = store.spark_dir(&spark_id)?;
-                let target_dir = spark_dir
-                    .join("snapshots")
-                    .join(sanitize_path_component(&version_id));
-                let meta_raw = fs::read_to_string(target_dir.join("meta.json"))
-                    .map_err(|err| format!("Snapshot '{version_id}' not found: {err}"))?;
-                let target_ver: SparkSnapshotVersion = serde_json::from_str(&meta_raw)
-                    .map_err(|err| format!("Corrupt snapshot '{version_id}': {err}"))?;
-
-                let safety = capture_spark_snapshot_impl(
-                    &spark_dir,
-                    &spark_id,
-                    &format!("pre-rollback:{version_id}"),
-                )?;
-
-                let target_set: HashSet<String> =
-                    target_ver.files.iter().map(|f| f.path.clone()).collect();
-                let current_files = collect_spark_files(&spark_dir)?;
-                let mut removed_files = Vec::new();
-                for (rel, full_path, _) in current_files {
-                    if !is_spark_database_path(Path::new(&rel))
-                        && !target_set.contains(&rel)
-                        && fs::remove_file(&full_path).is_ok()
-                    {
-                        removed_files.push(rel);
-                    }
-                }
-
-                let mut restored_files = Vec::new();
-                let files_root = target_dir.join("files");
-                for file in &target_ver.files {
-                    if is_spark_database_path(Path::new(&file.path)) {
-                        continue;
-                    }
-                    let src = resolve_safe_relative_path(&files_root, &file.path)?;
-                    let dst = resolve_safe_relative_path(&spark_dir, &file.path)?;
-                    if let Some(parent) = dst.parent() {
-                        fs::create_dir_all(parent).ok();
-                    }
-                    let bytes = fs::read(&src).map_err(|err| {
-                        format!("Snapshot file '{}' missing: {err}", file.path)
-                    })?;
-                    fs::write(&dst, &bytes).map_err(|err| {
-                        format!("Failed to restore '{}': {err}", file.path)
-                    })?;
-                    restored_files.push(file.path.clone());
-                }
-
+                let _lock = store.lock_spark(&spark_id).await;
+                let result = rollback_spark_snapshot_impl(&store.sparks_root_dir(), &spark_id, &version_id)?;
                 let payload = json!({
                     "id": spark_id,
                     "sparkId": spark_id,
@@ -8681,13 +9179,7 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                 });
                 events.emit(SPARKS_CHANGED_EVENT, payload.clone());
                 events.emit(SPARK_UPDATED_EVENT, payload);
-                to_json_value(SparkRollbackResult {
-                    spark_id,
-                    target_version_id: version_id,
-                    safety_version_id: safety.version_id,
-                    restored_files,
-                    removed_files,
-                })
+                to_json_value(result)
             }
         });
     }
@@ -8724,12 +9216,7 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                     .map_err(|err| format!("Invalid metadata: {err}"))?
                     .unwrap_or_default();
 
-                let _lock = store.spark_lock.lock().await;
-                let spark_dir = store.spark_dir(&spark_id)?;
-                if !spark_dir.is_dir() {
-                    return Err(format!("Spark '{spark_id}' does not exist"));
-                }
-
+                let _lock = store.lock_spark(&spark_id).await;
                 let manifest = SparkManifest {
                     format_version: 1,
                     kind: "spark".to_string(),
@@ -8744,53 +9231,7 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                     source_revision,
                 };
 
-                let collected = collect_spark_files(&spark_dir)?;
-                let mut archive_files = Vec::new();
-                let mut stripped_paths = Vec::new();
-                let mut total_bytes = 0u64;
-
-                for (rel, full_path, bytes) in collected {
-                    if rel == "storage.json" || is_spark_database_path(Path::new(&rel)) {
-                        stripped_paths.push(rel);
-                        continue;
-                    }
-                    let data = fs::read(&full_path)
-                        .map_err(|err| format!("Failed to read '{rel}': {err}"))?;
-                    total_bytes = total_bytes.saturating_add(bytes);
-                    archive_files.push(SparkBundleArchiveFile {
-                        path: rel,
-                        content_base64: base64_encode(&data),
-                        bytes,
-                        mode: 0o644,
-                    });
-                }
-
-                let file_count = archive_files.len();
-                let archive = SparkBundleArchive {
-                    format_version: 1,
-                    manifest: manifest.clone(),
-                    files: archive_files,
-                };
-                let bytes = serde_json::to_vec_pretty(&archive)
-                    .map_err(|err| format!("Failed to encode spark bundle: {err}"))?;
-                let archive_sha256 = sha256_hex(&bytes);
-                let out_path = Path::new(&archive_path);
-                if let Some(parent) = out_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                    fs::create_dir_all(parent)
-                        .map_err(|err| format!("Failed to create bundle dir: {err}"))?;
-                }
-                fs::write(out_path, &bytes)
-                    .map_err(|err| format!("Failed to write bundle '{archive_path}': {err}"))?;
-
-                to_json_value(SparkBundleExportResult {
-                    archive_path,
-                    archive_sha256,
-                    manifest,
-                    file_count,
-                    total_bytes,
-                    stripped_paths,
-                    warnings: Vec::new(),
-                })
+                to_json_value(export_spark_bundle_impl(&store.sparks_root_dir(), manifest, archive_path)?)
             }
         });
     }
@@ -8804,65 +9245,19 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                 let req = unwrap_request(&params);
                 let archive_path =
                     require_str(req, &["archivePath", "archive_path"], "archivePath")?;
-                let bytes = fs::read(&archive_path)
-                    .map_err(|err| format!("Failed to read bundle '{archive_path}': {err}"))?;
-                let archive_sha256 = sha256_hex(&bytes);
-                let archive: SparkBundleArchive = serde_json::from_slice(&bytes)
-                    .map_err(|err| format!("Invalid spark bundle archive: {err}"))?;
-                if !validate_spark_id(&archive.manifest.id) {
-                    return Err(format!("Invalid spark id in bundle: '{}'", archive.manifest.id));
-                }
-
-                if archive
-                    .files
-                    .iter()
-                    .any(|file| is_spark_database_path(Path::new(&file.path)))
-                {
-                    return Err("Spark bundle contains host database files".to_string());
-                }
-                let mut total_bytes = 0u64;
-                let files: Vec<SparkImportFile> = archive
-                    .files
-                    .iter()
-                    .map(|f| {
-                        total_bytes = total_bytes.saturating_add(f.bytes);
-                        SparkImportFile {
-                            path: f.path.clone(),
-                            bytes: f.bytes,
-                            mode: f.mode,
-                        }
-                    })
-                    .collect();
-                let permissions: Vec<SparkPermissionReview> = archive
-                    .manifest
-                    .permissions
-                    .iter()
-                    .map(|&p| SparkPermissionReview {
-                        permission: p,
-                        description: p.description().to_string(),
-                    })
-                    .collect();
-                let requires_permission_approval = !permissions.is_empty();
-                let review = SparkImportReview {
-                    archive_path,
-                    archive_sha256,
-                    manifest: archive.manifest.clone(),
-                    files,
-                    total_bytes,
-                    permissions,
-                    warnings: Vec::new(),
-                    requires_permission_approval,
-                };
-
+                let reviewed = tokio::task::spawn_blocking(move || inspect_daemon_bundle(archive_path))
+                    .await.map_err(|e| format!("Spark bundle inspection failed: {e}"))??;
+                let review = reviewed.review.clone();
                 let review_id = Uuid::new_v4().to_string();
-                let mut reg = store.spark_reviews.lock().await;
-                reg.insert(
-                    review_id.clone(),
-                    ReviewedSparkBundle {
-                        review: review.clone(),
-                        archive,
-                    },
-                );
+                // A review holds immutable bytes, not a path that can change.
+                // Bound abandoned review handles as well as individual archives.
+                let mut reviews = store.spark_reviews.lock().await;
+                reviews.retain(|_, bundle| bundle.issued_at.elapsed() < Duration::from_secs(30 * 60));
+                if reviews.len() >= 16 || reviews.values().map(|b| b.review.total_bytes).sum::<u64>()
+                    + review.total_bytes > 64 * 1024 * 1024 {
+                    return Err("Too many pending Spark import reviews".into());
+                }
+                reviews.insert(review_id.clone(), reviewed);
                 Ok(json!({
                     "reviewId": review_id,
                     "review": review,
@@ -8879,93 +9274,31 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
             async move {
                 let req = unwrap_request(&params);
                 let review_id = require_str(req, &["reviewId", "review_id"], "reviewId")?;
-                let approved: Vec<SparkPermission> = req
-                    .get("approved")
-                    .cloned()
-                    .map(serde_json::from_value)
-                    .transpose()
-                    .map_err(|err| format!("Invalid approved permissions: {err}"))?
-                    .unwrap_or_default();
+                // An explicit [] consents to a package with no permissions. An
+                // omitted approval is not consent, even for such a package.
+                let approved: Vec<SparkPermission> = serde_json::from_value(
+                    req.get("approved")
+                        .ok_or("Missing approved Spark permissions")?
+                        .clone(),
+                )
+                .map_err(|e| format!("Invalid approved permissions: {e}"))?;
 
                 let reviewed = store
                     .spark_reviews
                     .lock()
                     .await
                     .remove(&review_id)
+                    .filter(|bundle| bundle.issued_at.elapsed() < Duration::from_secs(30 * 60))
                     .ok_or_else(|| format!("spark import review not found or expired: {review_id}"))?;
 
-                let approved_set: HashSet<SparkPermission> = approved.iter().copied().collect();
-                for req_perm in &reviewed.review.manifest.permissions {
-                    if !approved_set.contains(req_perm) {
-                        return Err(format!(
-                            "Spark bundle requires unapproved permission: {:?}",
-                            req_perm
-                        ));
-                    }
-                }
-
-                let _lock = store.spark_lock.lock().await;
                 let spark_id = reviewed.review.manifest.id.clone();
-                let install_dir = store.spark_dir(&spark_id)?;
-                fs::create_dir_all(&install_dir)
-                    .map_err(|err| format!("Failed to create install dir: {err}"))?;
-
-                let mut written_files = Vec::new();
-                for file in &reviewed.archive.files {
-                    let dst = resolve_safe_relative_path(&install_dir, &file.path)?;
-                    if let Some(parent) = dst.parent() {
-                        fs::create_dir_all(parent)
-                            .map_err(|err| format!("Failed to create dir: {err}"))?;
-                    }
-                    let data = base64_decode(&file.content_base64)?;
-                    fs::write(&dst, &data)
-                        .map_err(|err| format!("Failed to unpack '{}': {err}", file.path))?;
-                    written_files.push(file.path.clone());
-                }
-
-                save_json_struct(&install_dir.join("manifest.json"), &reviewed.review.manifest)?;
-                if !install_dir.join("spark.json").is_file() {
-                    let now = now_ms();
-                    let html = fs::read_to_string(install_dir.join(&reviewed.review.manifest.entry))
-                        .unwrap_or_default();
-                    let source = SparkSource {
-                        html,
-                        ..SparkSource::default()
-                    };
-                    let compiled_html = compile_spark_html(&source);
-                    let record = SparkRecord {
-                        id: spark_id.clone(),
-                        name: reviewed.review.manifest.name.clone(),
-                        description: reviewed
-                            .review
-                            .manifest
-                            .description
-                            .clone()
-                            .unwrap_or_default(),
-                        icon: reviewed
-                            .review
-                            .manifest
-                            .icon
-                            .clone()
-                            .unwrap_or_else(default_spark_icon),
-                        category: default_spark_category(),
-                        tags: Vec::new(),
-                        version: 1,
-                        created_at: now,
-                        updated_at: now,
-                        permissions: json!(approved),
-                        chrome: None,
-                        runtime: None,
-                        runtime_profile: Some("market_strict".to_string()),
-                        i18n: None,
-                        display_name: None,
-                        spark_surfaces: None,
-                        source,
-                        compiled_html,
-                        ai_context: None,
-                    };
-                    save_json_struct(&install_dir.join("spark.json"), &record)?;
-                }
+                let gate = store.lock_spark(&spark_id).await;
+                let root = store.sparks_root_dir();
+                let result = tokio::task::spawn_blocking(move || {
+                    // Keep the installation gate even if the RPC future is cancelled.
+                    let _gate = gate;
+                    install_reviewed_bundle(&root, reviewed, approved)
+                }).await.map_err(|e| format!("Spark bundle import failed: {e}"))??;
 
                 let payload = json!({
                     "id": spark_id,
@@ -8974,13 +9307,7 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                 });
                 events.emit(SPARKS_CHANGED_EVENT, payload.clone());
                 events.emit(SPARK_CREATED_EVENT, payload);
-                to_json_value(SparkImportResult {
-                    spark_id,
-                    install_path: install_dir.to_string_lossy().into_owned(),
-                    archive_sha256: reviewed.review.archive_sha256,
-                    files: written_files,
-                    permissions: approved,
-                })
+                to_json_value(result)
             }
         });
     }
@@ -9015,167 +9342,7 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
         });
     }
 
-    // 18. flint_spark_agent_ensure_session
-    {
-        let store = Arc::clone(&store);
-        router.register("flint_spark_agent_ensure_session", move |params, _events| {
-            let store = Arc::clone(&store);
-            async move {
-                let req = unwrap_request(&params);
-                let app_id = require_str(req, &["appId", "app_id", "sparkId"], "appId")?;
-                let workspace_key = require_str(
-                    req,
-                    &["appDataWorkspace", "app_data_workspace"],
-                    "appDataWorkspace",
-                )?;
-                let requested_sid = extract_str(req, &["sessionId", "session_id"])
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string);
-
-                let ws_dir = store
-                    .spark_dir(&app_id)?
-                    .join("workspaces")
-                    .join(sanitize_path_component(&workspace_key));
-                fs::create_dir_all(&ws_dir)
-                    .map_err(|err| format!("Failed to create spark workspace dir: {err}"))?;
-                let ws_path = ws_dir.to_string_lossy().into_owned();
-                let cache_key = format!("{app_id}::{workspace_key}");
-
-                let mut sessions = store.spark_agent_sessions.lock().await;
-                if let Some((existing_sid, existing_ws_id)) = sessions.get(&cache_key) {
-                    if requested_sid.is_none()
-                        || requested_sid.as_deref() == Some(existing_sid.as_str())
-                    {
-                        return Ok(json!({
-                            "sessionId": existing_sid,
-                            "workspaceId": existing_ws_id,
-                            "workspacePath": ws_path,
-                            "created": false,
-                        }));
-                    }
-                }
-                let session_id =
-                    requested_sid.unwrap_or_else(|| format!("spark-sess-{}", Uuid::new_v4().simple()));
-                let workspace_id = format!("spark-ws-{}", Uuid::new_v4().simple());
-                sessions.insert(cache_key, (session_id.clone(), workspace_id.clone()));
-                Ok(json!({
-                    "sessionId": session_id,
-                    "workspaceId": workspace_id,
-                    "workspacePath": ws_path,
-                    "created": true,
-                }))
-            }
-        });
-    }
-
-    // 19. flint_spark_agent_run
-    {
-        let store = Arc::clone(&store);
-        router.register("flint_spark_agent_run", move |params, _events| {
-            let store = Arc::clone(&store);
-            async move {
-                let req = unwrap_request(&params);
-                let app_id = require_str(req, &["appId", "app_id", "sparkId"], "appId")?;
-                let prompt = require_str(req, &["prompt"], "prompt")?;
-                let session_id = extract_str(req, &["sessionId", "session_id"])
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| format!("spark-sess-{}", Uuid::new_v4().simple()));
-                let turn_id = format!("turn-{}", Uuid::new_v4().simple());
-                let action_run_id = extract_str(req, &["runId", "run_id"])
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| format!("run-{}", Uuid::new_v4().simple()));
-
-                let key = format!("{app_id}:{session_id}:{turn_id}");
-                store.spark_agent_runs.lock().await.insert_with_prefer_evict(
-                    key,
-                    SparkAgentRunRecord {
-                        app_id,
-                        session_id: session_id.clone(),
-                        turn_id: turn_id.clone(),
-                        action_run_id: action_run_id.clone(),
-                        status: "running".to_string(),
-                        text: format!("Accepted prompt ({} chars)", prompt.chars().count()),
-                    },
-                    |run| run.status != "running",
-                );
-                Ok(json!({
-                    "sessionId": session_id,
-                    "turnId": turn_id,
-                    "actionRunId": action_run_id,
-                    "status": "running",
-                }))
-            }
-        });
-    }
-
-    // 20. flint_spark_agent_cancel
-    {
-        let store = Arc::clone(&store);
-        router.register("flint_spark_agent_cancel", move |params, _events| {
-            let store = Arc::clone(&store);
-            async move {
-                let req = unwrap_request(&params);
-                let app_id = require_str(req, &["appId", "app_id", "sparkId"], "appId")?;
-                let session_id = require_str(req, &["sessionId", "session_id"], "sessionId")?;
-                let turn_id = require_str(req, &["turnId", "turn_id"], "turnId")?;
-                let key = format!("{app_id}:{session_id}:{turn_id}");
-                if let Some(run) = store.spark_agent_runs.lock().await.get_mut(&key) {
-                    run.status = "cancelled".to_string();
-                }
-                Ok(Value::Null)
-            }
-        });
-    }
-
-    // 21. flint_spark_agent_turn_text
-    {
-        let store = Arc::clone(&store);
-        router.register("flint_spark_agent_turn_text", move |params, _events| {
-            let store = Arc::clone(&store);
-            async move {
-                let req = unwrap_request(&params);
-                let app_id = require_str(req, &["appId", "app_id", "sparkId"], "appId")?;
-                let session_id = require_str(req, &["sessionId", "session_id"], "sessionId")?;
-                let turn_id = require_str(req, &["turnId", "turn_id"], "turnId")?;
-                let key = format!("{app_id}:{session_id}:{turn_id}");
-                let text = store
-                    .spark_agent_runs
-                    .lock()
-                    .await
-                    .get(&key)
-                    .map(|r| r.text.clone())
-                    .unwrap_or_default();
-                Ok(json!({ "text": text }))
-            }
-        });
-    }
-
-    // 22. flint_spark_agent_cancel_stale_runs
-    {
-        let store = Arc::clone(&store);
-        router.register("flint_spark_agent_cancel_stale_runs", move |params, _events| {
-            let store = Arc::clone(&store);
-            async move {
-                let req = unwrap_request(&params);
-                let app_id = require_str(req, &["appId", "app_id", "sparkId"], "appId")?;
-                let mut cancelled = 0usize;
-                let mut runs = store.spark_agent_runs.lock().await;
-                for run in runs.values_mut() {
-                    if run.app_id == app_id && run.status == "running" {
-                        let _ = (&run.session_id, &run.turn_id, &run.action_run_id);
-                        run.status = "cancelled".to_string();
-                        cancelled += 1;
-                    }
-                }
-                Ok(json!({ "cancelledRuns": cancelled }))
-            }
-        });
-    }
+    spark_agent::register(router, &store);
 
     // 23. flint_spark_pip_open
     {
@@ -10114,7 +10281,7 @@ mod tests {
         dir
     }
 
-    fn setup_router(
+    pub(super) fn setup_router(
         label: &str,
     ) -> (
         PathBuf,
@@ -10147,12 +10314,237 @@ Host *
         .expect("write test ssh config");
 
         let store = Arc::new(
-            RemoteSparkVoiceStore::new(dir.clone(), config_store).with_ssh_config_path(ssh_cfg),
+            RemoteSparkVoiceStore::new(dir.clone(), config_store)
+                .with_ssh_config_path(ssh_cfg)
+                .with_offline_slipwing_fixture(&dir),
         );
         let mut router = DaemonRouter::new();
         register_remote_spark_voice_commands(&mut router, Arc::clone(&store));
         let events = DaemonEventBus::new(128);
         (dir, store, router, events)
+    }
+
+    #[test]
+    fn transfer_child_fixture() {
+        let Some(root) = std::env::var_os("FLINT_TRANSFER_TEST_DIR") else {
+            return;
+        };
+        let root = PathBuf::from(root);
+        if std::env::var_os("FLINT_TRANSFER_SINK").is_some() {
+            let mut dest = fs::File::create(root.join("received")).unwrap();
+            std::io::copy(&mut std::io::stdin().lock(), &mut dest).unwrap();
+        } else {
+            use std::io::Write;
+            let lease = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            std::io::stdout().write_all(&[42; 32768]).unwrap();
+            std::io::stdout().flush().unwrap();
+            fs::write(
+                root.join("port"),
+                lease.local_addr().unwrap().port().to_string(),
+            )
+            .unwrap();
+            // Outlive a dropped pipe. The parent must kill the process, not
+            // just drop its stream future and reject the RPC.
+            std::thread::sleep(Duration::from_secs(15));
+            drop(lease);
+        }
+    }
+
+    fn transfer_fixture(dir: &Path) -> Command {
+        let mut cmd = process_manager::create_tokio_command(std::env::current_exe().unwrap());
+        cmd.args([
+            "--exact",
+            "remote_spark_voice::tests::transfer_child_fixture",
+            "--nocapture",
+        ])
+        .env("FLINT_TRANSFER_TEST_DIR", dir);
+        cmd
+    }
+
+    #[tokio::test]
+    async fn transfer_cancel_reaps_stalled_child_and_removes_download_part() {
+        let (dir, store, router, events) = setup_router("cancel-download");
+        for existing in [false, true] {
+            let local = dir.join("target.bin");
+            if existing {
+                fs::write(&local, b"original").unwrap();
+            }
+            let port_file = dir.join("port");
+            let _ = fs::remove_file(&port_file);
+            let mut progress = events.subscribe();
+            let task = tokio::spawn({
+                let (store, events, local, cmd) = (
+                    store.clone(),
+                    events.clone(),
+                    local.clone(),
+                    transfer_fixture(&dir),
+                );
+                async move {
+                    let tx = ActiveTransfer::register(
+                        &store.transfers,
+                        "midstream".into(),
+                        &events,
+                        false,
+                    )
+                    .unwrap();
+                    tx.download_command(cmd, &local).await
+                }
+            });
+            let port = tokio::time::timeout(Duration::from_secs(8), async {
+                assert_eq!(progress.recv().await.unwrap().event, "download_progress");
+                loop {
+                    if let Some(port) = fs::read_to_string(&port_file)
+                        .ok()
+                        .and_then(|s| s.parse::<u16>().ok())
+                    {
+                        break port;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(router
+                .dispatch(
+                    "cancel_transfer",
+                    json!({"transferId":"midstream"}),
+                    events.clone()
+                )
+                .await
+                .error
+                .is_none());
+            let err = tokio::time::timeout(Duration::from_secs(2), task)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
+            assert!(
+                TcpListener::bind(("127.0.0.1", port)).is_ok(),
+                "child still holds its port"
+            );
+            assert!(store.transfers.lock().unwrap().active.is_empty());
+            if existing {
+                assert_eq!(fs::read(local).unwrap(), b"original");
+            } else {
+                assert!(!local.exists());
+            }
+            assert!(!fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().ends_with(".part")));
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn transfer_stop_aborts_router_upload_before_directory_publication() {
+        let (dir, store, router, events) = setup_router("stop-upload");
+        let conn = router.dispatch("ssh_connect", json!({"config":{
+            "id":"loop", "name":"Local", "host":"local","port":22,"username":"test","auth":{"type":"None"}
+        }}), events.clone()).await;
+        assert_eq!(conn.result.unwrap()["success"], true);
+        let src = dir.join("source");
+        let dst = dir.join("destination");
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("file.bin"), vec![0xa5; 8 * 1024 * 1024]).unwrap();
+        let mut progress = events.subscribe();
+        let task = tokio::spawn({
+            let router = router.clone();
+            let events = events.clone();
+            let req = json!({"connectionId":"loop","transferId":"stop-here","localPath":src,"remotePath":dst});
+            async move {
+                router
+                    .dispatch("remote_upload_from_local_path", req, events)
+                    .await
+            }
+        });
+        let p = tokio::time::timeout(Duration::from_secs(5), progress.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(p.event, "upload_progress");
+        assert!(p.payload["uploaded"].as_u64().unwrap() < p.payload["total"].as_u64().unwrap());
+        assert!(router
+            .dispatch("cancel_transfer", json!({"transferId":"stop-here"}), events)
+            .await
+            .error
+            .is_none());
+        assert!(task
+            .await
+            .unwrap()
+            .error
+            .unwrap()
+            .message
+            .contains("cancelled"));
+        assert!(!dst.exists());
+        assert!(!fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().ends_with(".part")));
+        assert!(store.transfers.lock().unwrap().active.is_empty());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn ssh_arguments_separate_and_validate_each_endpoint_field() {
+        let args = build_ssh_base_args("fixture.invalid", 2222, "fixture", None, Some("relay@[::1]:22")).unwrap();
+        assert_eq!(&args[args.len()-4..], ["-l", "fixture", "--", "fixture.invalid"]);
+        for (host,user,port,jump) in [("-fixture","",22,None),("host","-fixture",22,None),
+            ("user@host","",22,None),("host","",0,None),("host","",22,Some("-fixture")),
+            ("host","",22,Some("relay:0"))] {
+            assert!(build_ssh_base_args(host,port,user,None,jump).is_err());
+        }
+    }
+
+    #[test]
+    fn task_reads_require_a_relative_regular_file_in_the_job_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fs::write(root.join("report.txt"), "ok").unwrap();
+        let job = root.to_str().unwrap();
+        assert_eq!(std::io::read_to_string(task_resource(job, "report.txt").unwrap()).unwrap(),"ok");
+        for bad in ["../report.txt", "a/../report.txt", "C:/file", "/file", "./report.txt"] {
+            assert!(task_resource(job, bad).is_err());
+        }
+        assert!(task_resource(job, root.join("report.txt").to_str().unwrap()).is_err());
+        #[cfg(unix)] {
+            let other = tempfile::tempdir().unwrap();
+            std::os::unix::fs::symlink(other.path(), root.join("alias")).unwrap();
+            fs::write(other.path().join("report.txt"), "private fixture").unwrap();
+            assert!(task_resource(job,"alias/report.txt").is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn transfer_large_upload_uses_binary_stdin_not_argv() {
+        let (dir, store, _, events) = setup_router("upload-pipe");
+        let data: Vec<u8> = (0..(2 * 1024 * 1024 + 11)).map(|i| i as u8).collect();
+        let remote = "/tmp/synthetic 'payload.bin";
+        let transport = ActiveSshTransport::OpenSsh {
+            host: "example.invalid".into(),
+            port: 22,
+            username: "fixture".into(),
+            identity_file: None,
+            proxy_jump: None,
+        };
+        let script = upload_script(remote, data.len() as u64);
+        let cmd = transport_command(&transport, &script).unwrap();
+        assert!(cmd.as_std().get_args().map(|arg| arg.len()).sum::<usize>() < 2048);
+        fs::write(dir.join("source"), &data).unwrap();
+        let mut file = tokio::fs::File::open(dir.join("source")).await.unwrap();
+        let tx = ActiveTransfer::register(&store.transfers, "large".into(), &events, true).unwrap();
+        let mut sink = transfer_fixture(&dir);
+        sink.env("FLINT_TRANSFER_SINK", "1");
+        assert_eq!(
+            tx.pipe(sink, TransferPipe::Upload(&mut file), data.len() as u64)
+                .await
+                .unwrap(),
+            data.len() as u64
+        );
+        assert_eq!(fs::read(dir.join("received")).unwrap(), data);
+        drop(file);
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
@@ -10361,14 +10753,15 @@ Host *
             .await;
         assert_eq!(exists.result, Some(Value::Bool(true)));
 
-        // Port forwards
+        // Explicit local transport fixture (not evidence of SSH authentication).
+        let target = tokio::net::TcpListener::bind(("127.0.0.1",0)).await.unwrap();
         let pf = router
             .dispatch(
                 "ssh_start_port_forward",
                 json!({
                     "request": {
                         "connectionId": "conn-1",
-                        "remotePort": 8080,
+                        "remotePort": target.local_addr().unwrap().port(),
                         "label": "API"
                     }
                 }),
@@ -10380,7 +10773,16 @@ Host *
             .as_str()
             .unwrap()
             .to_string();
-        assert!(pf.result.as_ref().unwrap()["localPort"].as_u64().unwrap() > 0);
+        let port = pf.result.as_ref().unwrap()["localPort"].as_u64().unwrap() as u16;
+        let mut upstream = tokio::net::TcpStream::connect(("127.0.0.1",port)).await.unwrap();
+        let (mut downstream,_) = tokio::time::timeout(Duration::from_secs(3),target.accept()).await.unwrap().unwrap();
+        let mut bytes = [0;4];
+        upstream.write_all(b"ping").await.unwrap();
+        tokio::time::timeout(Duration::from_secs(3),downstream.read_exact(&mut bytes)).await.unwrap().unwrap();
+        assert_eq!(&bytes,b"ping");
+        downstream.write_all(b"pong").await.unwrap();
+        tokio::time::timeout(Duration::from_secs(3),upstream.read_exact(&mut bytes)).await.unwrap().unwrap();
+        assert_eq!(&bytes,b"pong");
 
         let pf_list = router
             .dispatch(
@@ -10399,6 +10801,8 @@ Host *
             )
             .await;
         assert!(pf_stop.error.is_none());
+        assert_eq!(tokio::time::timeout(Duration::from_secs(3),upstream.read(&mut bytes)).await.unwrap().unwrap(),0);
+        assert!(tokio::net::TcpListener::bind(("127.0.0.1",port)).await.is_ok());
 
         // Remote workspace open/get/close
         let open_ws = router
@@ -10443,13 +10847,12 @@ Host *
                 events.clone(),
             )
             .await;
-        assert!(started.error.is_none(), "{:?}", started.error);
-        assert_eq!(started.result.as_ref().unwrap()["pairing_state"], "waiting_for_scan");
+        assert!(started.error.unwrap().message.contains("LAN relay is disabled"));
 
         let status = router
             .dispatch("remote_connect_status", json!({}), events.clone())
             .await;
-        assert_eq!(status.result.as_ref().unwrap()["relay_connected"], true);
+        assert_eq!(status.result.as_ref().unwrap()["relay_connected"], false);
 
         let _ = router
             .dispatch(
@@ -10616,6 +11019,126 @@ Host *
     }
 
     #[tokio::test]
+    async fn spark_kv_rpc_merges_with_worker_storage_and_preserves_values() {
+        let (dir, store, router, events) = setup_router("kv-owners");
+        let id = "kv-test";
+        let worker = flint_spark_runtime::SparkStorage::new(store.sparks_root_dir());
+        tokio::join!(
+            async {
+                for i in 0..16 {
+                    let result = router.dispatch("flint_spark_storage", json!({
+                        "op":"set", "sparkId":id, "key":format!("ui-{i}"), "value":[i, null, false]
+                    }), events.clone()).await;
+                    assert!(result.error.is_none(), "{:?}", result.error);
+                }
+            },
+            async {
+                for i in 0..16 {
+                    worker
+                        .save_app_storage(id, &format!("worker-{i}"), json!({"n":i}))
+                        .await
+                        .unwrap();
+                }
+            }
+        );
+        let all = worker.load_app_storage(id).await.unwrap();
+        for i in 0..16 {
+            assert_eq!(all[format!("ui-{i}")], json!([i, null, false]));
+            assert_eq!(all[format!("worker-{i}")], json!({"n":i}));
+        }
+        let deleted = router
+            .dispatch(
+                "flint_spark_storage",
+                json!({
+                    "op":"set", "sparkId":id, "key":"worker-0", "value":null
+                }),
+                events,
+            )
+            .await;
+        assert!(deleted.error.is_none());
+        assert!(worker
+            .load_app_storage(id)
+            .await
+            .unwrap()
+            .get("worker-0")
+            .is_none());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancelled_db_rpc_keeps_its_spark_gate_until_the_blocking_job_finishes() {
+        use std::time::Duration;
+
+        let (dir, store, router, events) = setup_router("db-rpc-cancel");
+        let id = "slow-db";
+        let created = router
+            .dispatch(
+                "flint_spark_create",
+                json!({
+                    "name":"Test", "id":id, "permissions":{"db":true}
+                }),
+                events.clone(),
+            )
+            .await;
+        assert!(created.error.is_none());
+
+        let (entered, started) = tokio::sync::oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let writer = Arc::clone(&store);
+        let holder = tokio::task::spawn_blocking(move || {
+            writer.spark_db.transaction(id, |_| {
+                entered.send(()).unwrap();
+                wait.recv_timeout(Duration::from_secs(30)).unwrap();
+                Ok(())
+            })
+        });
+        started.await.unwrap();
+
+        let guard = store.lock_spark(id).await;
+        let gate = Arc::clone(tokio::sync::OwnedMutexGuard::mutex(&guard));
+        drop(guard);
+        let rpc = tokio::spawn(async move {
+            router
+                .dispatch(
+                    "flint_spark_db_execute",
+                    json!({
+                        "sparkId":id, "sql":"CREATE TABLE finished (v)"
+                    }),
+                    events,
+                )
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while gate.try_lock().is_ok() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("DB RPC did not enter its gate");
+        rpc.abort();
+        assert!(rpc.await.is_err_and(|err| err.is_cancelled()));
+        assert!(
+            gate.try_lock().is_err(),
+            "cancellation unlocked a live DB job"
+        );
+        drop(
+            tokio::time::timeout(Duration::from_secs(10), store.lock_spark("unrelated"))
+                .await
+                .unwrap(),
+        );
+
+        release.send(()).unwrap();
+        holder.await.unwrap().unwrap();
+        let _finished = store.lock_spark(id).await;
+        assert!(store
+            .spark_db
+            .query(id, "SELECT v FROM finished", &[])
+            .is_ok());
+        store.spark_db.close(id).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn spark_host_db_rpc_fails_closed_and_shares_migrated_sqlite() {
         let (dir, store, router, events) = setup_router("spark-host-db");
         let id = "test-db";
@@ -10690,9 +11213,249 @@ Host *
         fs::remove_dir_all(dir).unwrap();
     }
 
+    const IMPORT_ID: &str = "reviewed-notes";
+    const IMPORT_ENTRY: &str = "source/index.html";
+    const IMPORT_HTML: &str = "<html><body>Reviewed notebook</body></html>";
+
+    fn legacy_archive_file(path: &str, text: &str) -> Value {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        json!({
+            "path": path, "contentBase64": STANDARD.encode(text.as_bytes()),
+            "bytes": text.len(), "mode": 0o644
+        })
+    }
+
+    fn legacy_archive(files: Vec<Value>) -> Value {
+        json!({
+            "formatVersion": 1,
+            "manifest": {
+                "formatVersion": 1, "kind": "spark", "id": IMPORT_ID,
+                "name": "Notebook", "version": "1.0.0", "entry": IMPORT_ENTRY,
+                "permissions": ["db"]
+            },
+            "files": files
+        })
+    }
+
+    async fn import_test_rpc(
+        router: &DaemonRouter,
+        events: &DaemonEventBus,
+        method: &str,
+        request: Value,
+    ) -> Result<Value, String> {
+        let response = router
+            .dispatch(method, json!({ "request": request }), events.clone())
+            .await;
+        match response.error {
+            Some(error) => Err(error.message),
+            None => Ok(response.result.expect("successful RPC has a result")),
+        }
+    }
+
+    #[tokio::test]
+    async fn spark_bundle_import_enforces_review_in_the_installed_runtime() {
+        let (dir, store, router, events) = setup_router("import-policy");
+        let probe = dir.join("read-probe.txt");
+        fs::write(&probe, b"harmless test fixture").unwrap();
+        // These are valid-looking authoring records, not the manifest shown for approval.
+        let archived = json!({
+            "id": "archived-notes", "name": "Archived", "version": 7,
+            "created_at": 1, "updated_at": 2, "runtime_profile": "local",
+            "permissions": {
+                "db": true, "flint.items": true, "shell": { "allow": ["fixture-tool"] },
+                "node": { "enabled": true }, "net": { "allow": ["example.invalid"] },
+                "fs": { "read": [probe] }
+            },
+            "source": { "html": "<p>Archived only</p>" },
+            "compiled_html": "<p>Archived only</p>"
+        });
+        let archived_manifest = json!({
+            "formatVersion": 1, "kind": "spark", "id": "archived-notes",
+            "name": "Archived", "version": "1.0.0", "entry": IMPORT_ENTRY,
+            "permissions": ["db", "flint.items", "shell", "net", "fs"]
+        });
+        let bundle = legacy_archive(vec![
+            legacy_archive_file("manifest.json", &archived_manifest.to_string()),
+            legacy_archive_file(IMPORT_ENTRY, IMPORT_HTML),
+            legacy_archive_file("spark.json", &archived.to_string()),
+            legacy_archive_file("meta.json", &archived.to_string()),
+            legacy_archive_file("compiled.html", "<p>Archived only</p>"),
+        ]);
+        let path = dir.join("notebook.spark");
+        fs::write(&path, serde_json::to_vec(&bundle).unwrap()).unwrap();
+        let rpc =
+            |method: &'static str, request| import_test_rpc(&router, &events, method, request);
+        let inspect = || rpc("flint_spark_bundle_inspect", json!({ "archivePath": path }));
+        let import = |review: &Value, approved: Value| {
+            rpc(
+                "flint_spark_bundle_import",
+                json!({ "reviewId": review["reviewId"].as_str().unwrap(), "approved": approved }),
+            )
+        };
+
+        let review = inspect().await.unwrap();
+        assert_eq!(review["review"]["manifest"]["id"], IMPORT_ID);
+        assert_eq!(review["review"]["manifest"]["permissions"], json!(["db"]));
+        let requested = review["review"]["permissions"].as_array().unwrap();
+        assert_eq!(requested.len(), 1);
+        assert_eq!(requested[0]["permission"], "db");
+        let install = store.spark_dir(IMPORT_ID).unwrap();
+        assert!(import(&review, json!([])).await.is_err());
+        assert!(!install.exists());
+
+        // Rejecting surplus approval and ignoring it are both safe. In neither
+        // case may the caller add an unreviewed capability to the installation.
+        let review = inspect().await.unwrap();
+        let installed = match import(&review, json!(["db", "flint.items"])).await {
+            Ok(installed) => installed,
+            Err(_) => {
+                assert!(!install.exists());
+                let review = inspect().await.unwrap();
+                import(&review, json!(["db"])).await.unwrap()
+            }
+        };
+        assert_eq!(installed["sparkId"], IMPORT_ID);
+        assert_eq!(installed["permissions"], json!(["db"]));
+        assert!(!store.spark_dir("archived-notes").unwrap().exists());
+
+        let record = rpc("flint_spark_get", json!({ "sparkId": IMPORT_ID }))
+            .await
+            .unwrap();
+        assert_eq!(record["id"], IMPORT_ID);
+        assert_eq!(record["name"], "Notebook");
+        assert_eq!(record["runtime_profile"], "market_strict");
+        let policy = &record["permissions"];
+        assert_eq!(policy["db"], true);
+        assert_ne!(policy["flint.items"], true);
+        assert_eq!(policy["node"]["enabled"], false);
+        for scope in ["shell", "net"] {
+            let allow = &policy[scope]["allow"];
+            assert!(allow.is_null() || allow == &json!([]), "{scope}: {allow}");
+        }
+        assert_eq!(record["source"]["html"], IMPORT_HTML);
+        let compiled = record["compiled_html"].as_str().unwrap();
+        assert!(compiled.contains("Reviewed notebook"));
+        assert!(compiled.contains("connect-src 'none'"));
+        assert!(!compiled.contains("Archived only"));
+        assert_eq!(
+            fs::read_to_string(install.join("compiled.html")).unwrap(),
+            compiled
+        );
+
+        // An installation can omit the legacy sidecar or regenerate it, but
+        // consumers falling back to meta.json must not get the archived record.
+        let sidecar = install.join("meta.json");
+        if sidecar.try_exists().unwrap() {
+            let meta: Value = serde_json::from_slice(&fs::read(sidecar).unwrap()).unwrap();
+            assert_eq!(meta["id"], IMPORT_ID);
+            assert_ne!(meta["permissions"]["node"]["enabled"], true);
+        }
+
+        let rows = rpc(
+            "flint_spark_db_query",
+            json!({ "sparkId": IMPORT_ID, "sql": "SELECT 42 AS answer" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            rows["rows"][0][0],
+            json!({ "type": "integer", "value": 42 })
+        );
+        // The bus reads the installed manifest, not the record returned by get.
+        let extra = rpc(
+            "flint_spark_bus_authorize",
+            json!({ "sparkId": IMPORT_ID, "capability": "items.read" }),
+        )
+        .await
+        .expect_err("surplus approval must not widen the installed manifest");
+        assert!(extra.contains("permission"), "{extra}");
+
+        // Read a known, existing fixture outside the installation. A missing
+        // file or an unsupported host method is not a permission denial.
+        let denied = rpc(
+            "flint_spark_worker",
+            json!({ "op": "hostCall", "sparkId": IMPORT_ID,
+                    "method": "fs.readFile", "params": { "path": probe } }),
+        )
+        .await
+        .expect_err("archived read scope must not authorize a host call");
+        assert!(
+            denied.contains("not allowed") || denied.contains("permission"),
+            "{denied}"
+        );
+        store.spark_db.close(IMPORT_ID).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn spark_bundle_import_rejects_invalid_files_before_review() {
+        let (dir, store, router, events) = setup_router("import-invalid");
+        let rpc =
+            |method: &'static str, request| import_test_rpc(&router, &events, method, request);
+        let existing = rpc(
+            "flint_spark_create",
+            json!({ "id": IMPORT_ID, "name": "Existing" }),
+        )
+        .await
+        .unwrap();
+        let existing_dir = store.spark_dir(existing["id"].as_str().unwrap()).unwrap();
+        let original = fs::read(existing_dir.join("spark.json")).unwrap();
+        let sentinel = existing_dir.join("sentinel.txt");
+        fs::write(&sentinel, b"keep").unwrap();
+
+        let entry = legacy_archive_file(IMPORT_ENTRY, IMPORT_HTML);
+        let mut bad_mode = entry.clone();
+        bad_mode["mode"] = json!(0o120644); // not a regular file
+        let mut bad_digest = legacy_archive_file("assets/sample.txt", "abc");
+        bad_digest["sha256"] = json!("00".repeat(32));
+        let mut bad_len = legacy_archive_file("assets/sample.txt", "abc");
+        bad_len["bytes"] = json!(2); // same base64 width as 3; check the decoded bytes
+        let mut bad_encoding = legacy_archive_file("assets/sample.txt", "x");
+        bad_encoding["contentBase64"] = json!("????");
+        let mut too_many = vec![entry.clone()];
+        for i in 0..flint_spark_runtime::types::MAX_SPARK_FILES {
+            too_many.push(legacy_archive_file(&format!("assets/{i}.txt"), "x"));
+        }
+        let path = dir.join("invalid.spark");
+        // Even with an existing install, a well-formed archive can be reviewed.
+        // Each error below must come from the file table, not an ID collision.
+        let inspect = || rpc("flint_spark_bundle_inspect", json!({ "archivePath": path }));
+        fs::write(
+            &path,
+            serde_json::to_vec(&legacy_archive(vec![entry.clone()])).unwrap(),
+        )
+        .unwrap();
+        inspect().await.unwrap();
+        for (case, files) in [
+            (
+                "missing entry",
+                vec![legacy_archive_file("other.html", IMPORT_HTML)],
+            ),
+            (
+                "traversal",
+                vec![entry.clone(), legacy_archive_file("../outside.txt", "x")],
+            ),
+            ("non-file mode", vec![bad_mode]),
+            ("false checksum", vec![entry.clone(), bad_digest]),
+            ("bad base64", vec![entry.clone(), bad_encoding]),
+            ("false length", vec![entry, bad_len]),
+            ("excess file count", too_many),
+        ] {
+            fs::write(&path, serde_json::to_vec(&legacy_archive(files)).unwrap()).unwrap();
+            assert!(inspect().await.is_err(), "issued a review for {case}");
+            assert_eq!(fs::read(&sentinel).unwrap(), b"keep", "{case}");
+            assert_eq!(
+                fs::read(existing_dir.join("spark.json")).unwrap(),
+                original,
+                "{case}"
+            );
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[tokio::test]
     async fn spark_crud_db_snapshots_bundle_bus_agent_and_pip() {
-        let (dir, _store, router, events) = setup_router("spark");
+        let (dir, store, router, events) = setup_router("spark");
 
         let created = router
             .dispatch(
@@ -10813,7 +11576,11 @@ Host *
             .await;
         assert_eq!(snap_list.result.as_ref().unwrap().as_array().unwrap().len(), 1);
 
-        // Bundle export -> inspect -> import
+        // Bundle export -> inspect -> rejected import over the live installation
+        let install = store.spark_dir(&spark_id).unwrap();
+        let sentinel = install.join("assets").join("sentinel.txt");
+        fs::create_dir_all(install.join("assets")).unwrap();
+        fs::write(&sentinel, b"at export").unwrap();
         let bundle_path = dir.join("budget.spark");
         let exported = router
             .dispatch(
@@ -10848,6 +11615,8 @@ Host *
             .as_str()
             .unwrap()
             .to_string();
+        let original = fs::read(install.join("spark.json")).unwrap();
+        fs::write(&sentinel, b"updated since export").unwrap();
         let imported = router
             .dispatch(
                 "flint_spark_bundle_import",
@@ -10855,9 +11624,13 @@ Host *
                 events.clone(),
             )
             .await;
-        assert!(imported.error.is_none(), "{:?}", imported.error);
+        let collision = imported.error.expect("import over an existing Spark succeeded");
+        assert!(collision.message.contains("already installed"), "{collision:?}");
+        assert_eq!(fs::read(install.join("spark.json")).unwrap(), original);
+        assert_eq!(fs::read(&sentinel).unwrap(), b"updated since export");
 
-        // Agent session + run + stale cancel + PiP + slide render
+        // DB permission does not grant Agent access. The granted lifecycle has
+        // its own test with a real HTTP exchange and terminal readback.
         let ensured = router
             .dispatch(
                 "flint_spark_agent_ensure_session",
@@ -10865,7 +11638,7 @@ Host *
                 events.clone(),
             )
             .await;
-        assert_eq!(ensured.result.as_ref().unwrap()["created"], true);
+        assert!(ensured.error.unwrap().message.contains("Agent access is not enabled"));
 
         let run = router
             .dispatch(
@@ -10874,7 +11647,7 @@ Host *
                 events.clone(),
             )
             .await;
-        assert_eq!(run.result.as_ref().unwrap()["status"], "running");
+        assert!(run.error.unwrap().message.contains("Agent access is not enabled"));
 
         let stale = router
             .dispatch(
@@ -10883,7 +11656,7 @@ Host *
                 events.clone(),
             )
             .await;
-        assert_eq!(stale.result.as_ref().unwrap()["cancelledRuns"], 1);
+        assert!(stale.error.unwrap().message.contains("Agent access is not enabled"));
 
         let rendered = router
             .dispatch(
@@ -11111,7 +11884,8 @@ Host *
                 .is_none());
         }
         {
-            let cancelled = store.cancelled_transfers.lock().await;
+            let transfers = store.transfers.lock().unwrap();
+            let cancelled = &transfers.early;
             assert_eq!(cancelled.len(), MAX_CANCELLED_TRANSFERS);
             assert!(!cancelled.contains("tx-0"), "oldest entry should be evicted");
             assert!(
@@ -11584,6 +12358,24 @@ Host *
     }
 
     #[tokio::test]
+    async fn legacy_spark_calls_cannot_promote_read_scopes_or_select_a_different_fs_handler() {
+        let (dir, _store, router, events) = setup_router("host-policy");
+        let created = router.dispatch("flint_spark_create", json!({
+            "request": { "name":"Fixture policy", "source":{"html":"<p>fixture</p>"},
+                "permissions":{"node":{"enabled":false},"fs":{"read":[dir]}} }
+        }),events.clone()).await.result.unwrap();
+        let id = created["id"].as_str().unwrap();
+        let target = dir.join("read-only");
+        for (rpc, op) in [("flint_spark_worker","hostCall"), ("flint_spark_worker","call"), ("flint_spark_worker_call","call")] {
+            let res = router.dispatch(rpc, json!({"request":{"op":op,"sparkId":id,"method":"fs.writeFile",
+                "params":{"path":target,"data":"denied"}}}),events.clone()).await;
+            assert!(res.error.unwrap().message.contains("not allowed"));
+            assert!(!target.exists());
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn spark_worker_pool_real_execution_and_lifecycle_events() {
         let (dir, store, router, events) = setup_router("spark-worker-pool");
         store.start_with_events(events.clone());
@@ -11837,7 +12629,8 @@ Host *
         let presence = seen
             .get(ACCOUNT_DEVICE_PRESENCE_EVENT)
             .expect("missing account://device-presence");
-        assert_eq!(presence["controllerOnly"], false);
+        // Attaching an event bus alone never authenticates a controllable host.
+        assert_eq!(presence["controllerOnly"], true);
         assert_eq!(presence["devices"][0]["device_id"], "peer-mac");
 
         let rec = seen

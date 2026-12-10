@@ -511,6 +511,11 @@ impl FlintStorageRoots {
         self.product_home_dir.join("memory")
     }
 
+    pub(crate) fn global_memory_roots(&self) -> flint_memory2::MemoryRoots {
+        flint_memory2::MemoryRoots::new(self.memory_home_dir())
+            .with_credential_dir(self.memory_credentials_dir())
+    }
+
     pub fn memory_credentials_dir(&self) -> PathBuf {
         self.user_data_dir.join("memory")
     }
@@ -585,6 +590,44 @@ impl FlintHostPaths for FlintStorageRoots {
 
 /// Atomically writes a JSON value to `path` via a unique sibling temp file + rename.
 pub(crate) fn atomic_write_json(path: &Path, value: &Value) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(value)
+        .map_err(|err| format!("Failed to serialize JSON for '{}': {err}", path.display()))?;
+    atomic_write_json_bytes(path, &bytes)
+}
+
+pub(crate) fn atomic_write_json_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    prepare_json_bytes(path, bytes)?.commit()
+}
+
+/// Stage and sync first; history maintenance can recheck ownership around
+/// just the atomic rename, without holding a producer lock across disk I/O.
+pub(crate) struct PreparedJson {
+    path: PathBuf,
+    tmp: PathBuf,
+}
+
+impl PreparedJson {
+    pub(crate) fn commit(mut self) -> Result<(), String> {
+        fs::rename(&self.tmp, &self.path).map_err(|e| {
+            format!(
+                "Failed to atomically replace '{}': {e}",
+                self.path.display()
+            )
+        })?;
+        self.tmp.clear();
+        Ok(())
+    }
+}
+
+impl Drop for PreparedJson {
+    fn drop(&mut self) {
+        if !self.tmp.as_os_str().is_empty() {
+            let _ = fs::remove_file(&self.tmp);
+        }
+    }
+}
+
+pub(crate) fn prepare_json_bytes(path: &Path, bytes: &[u8]) -> Result<PreparedJson, String> {
     let parent = path
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
@@ -600,12 +643,9 @@ pub(crate) fn atomic_write_json(path: &Path, value: &Value) -> Result<(), String
     let tmp_name = format!(".{file_name}.tmp.{}.{seq}", std::process::id());
     let tmp_path = parent.join(tmp_name);
 
-    let bytes = serde_json::to_vec_pretty(value)
-        .map_err(|err| format!("Failed to serialize JSON for '{}': {err}", path.display()))?;
-
     let write_res = (|| -> std::io::Result<()> {
         let mut file = File::create(&tmp_path)?;
-        file.write_all(&bytes)?;
+        file.write_all(bytes)?;
         file.write_all(b"\n")?;
         file.sync_all()?;
         Ok(())
@@ -619,15 +659,10 @@ pub(crate) fn atomic_write_json(path: &Path, value: &Value) -> Result<(), String
         ));
     }
 
-    if let Err(err) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(format!(
-            "Failed to atomically replace '{}': {err}",
-            path.display()
-        ));
-    }
-
-    Ok(())
+    Ok(PreparedJson {
+        path: path.to_path_buf(),
+        tmp: tmp_path,
+    })
 }
 
 fn parse_dot_path(path: &str) -> Result<Vec<&str>, String> {
@@ -734,6 +769,59 @@ fn load_config_file(path: &Path) -> (Value, ConfigLoadState) {
             (Value::Object(Map::new()), ConfigLoadState::Unreadable(reason))
         }
     }
+}
+
+/// Preserve the actual file, not the cache (which is empty for malformed JSON).
+/// Restoring the backup over the config file recovers even unknown fields and
+/// non-UTF-8 bytes. Never replace an earlier backup, including on a retry.
+fn backup_before_full_reset(path: &Path) -> Result<PathBuf, String> {
+    let original = fs::read(path).map_err(|err| {
+        format!("Reset aborted: cannot read '{}' for rollback backup: {err}", path.display())
+    })?;
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let dir = parent.join("backups");
+    fs::create_dir_all(&dir).map_err(|err| {
+        format!("Reset aborted: cannot create backup directory '{}': {err}", dir.display())
+    })?;
+    let backup = dir.join(format!(
+        "app_pre-reset_{}_{}.json",
+        chrono::Utc::now().format("%Y%m%d_%H%M%S"),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let mut options = File::options();
+    options.write(true).create_new(true);
+    // Configuration can contain credentials. A rollback copy isn't public data.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&backup).map_err(|err| {
+        format!("Reset aborted: cannot create rollback backup '{}': {err}", backup.display())
+    })?;
+    let result = (|| -> std::io::Result<()> {
+        file.write_all(&original)?;
+        file.sync_all()?;
+        drop(file);
+        if fs::read(&backup)? != original {
+            return Err(std::io::Error::other("backup differs from the original file"));
+        }
+        #[cfg(unix)]
+        {
+            // Persist the directory entries as well, including a newly created backups/.
+            File::open(&dir)?.sync_all()?;
+            File::open(parent)?.sync_all()?;
+        }
+        Ok(())
+    })();
+    if let Err(err) = result {
+        let _ = fs::remove_file(&backup);
+        return Err(format!(
+            "Reset aborted: cannot write and verify rollback backup '{}': {err}",
+            backup.display()
+        ));
+    }
+    Ok(backup)
 }
 
 /// Thread-safe, atomically persisted JSON configuration store.
@@ -891,40 +979,34 @@ impl ConfigStore {
         path: Option<&str>,
         events: &DaemonEventBus,
     ) -> Result<(), String> {
+        self.reset_with_backup(path, events).await.map(|_| ())
+    }
+
+    async fn reset_with_backup(
+        &self,
+        path: Option<&str>,
+        events: &DaemonEventBus,
+    ) -> Result<Option<PathBuf>, String> {
         let normalized = path.map(str::trim).filter(|p| !p.is_empty());
         let _io_guard = self.io_lock.lock().await;
-        if normalized.is_some() {
+        let next = if let Some(dot_path) = normalized {
             self.ensure_writable_locked().await?;
-        } else {
-            // Full explicit reset on an unreadable file backs up the original
-            // bytes before replacing it so user settings are never silently lost.
-            let unreadable = matches!(
-                self.state.lock().await.load_state,
-                ConfigLoadState::Unreadable(_)
-            );
-            if unreadable && self.path.exists() {
-                let backup = self.path.with_extension("json.corrupt.bak");
-                let _ = fs::copy(&self.path, &backup);
-            }
-        }
-        let next = {
-            let guard = self.state.lock().await;
-            let mut candidate = guard.data.clone();
-            match normalized {
-                Some(dot_path) => {
-                    remove_by_dot_path(&mut candidate, dot_path)?;
-                }
-                None => {
-                    candidate = Value::Object(Map::new());
-                }
-            }
+            let mut candidate = self.state.lock().await.data.clone();
+            remove_by_dot_path(&mut candidate, dot_path)?;
             candidate
+        } else {
+            Value::Object(Map::new())
         };
         let disk_path = self.path.clone();
         let disk_value = next.clone();
-        tokio::task::spawn_blocking(move || atomic_write_json(&disk_path, &disk_value))
-            .await
-            .map_err(|err| format!("Config reset write task failed: {err}"))??;
+        let full_reset = normalized.is_none();
+        let backup = tokio::task::spawn_blocking(move || {
+            let backup = full_reset.then(|| backup_before_full_reset(&disk_path)).transpose()?;
+            atomic_write_json(&disk_path, &disk_value)?;
+            Ok::<_, String>(backup)
+        })
+        .await
+        .map_err(|err| format!("Config reset write task failed: {err}"))??;
         {
             let mut guard = self.state.lock().await;
             guard.data = next;
@@ -940,7 +1022,7 @@ impl ConfigStore {
                 "reset": true,
             }),
         );
-        Ok(())
+        Ok(backup)
     }
 
     pub async fn reload(&self) -> Result<Value, String> {
@@ -1045,9 +1127,27 @@ pub fn register_config_commands(router: &mut DaemonRouter, store: Arc<ConfigStor
             let store = Arc::clone(&store);
             async move {
                 let req = unwrap_request(&params);
-                let path = req.get("path").and_then(Value::as_str);
+                let path = match req.get("path") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(path)) if !path.trim().is_empty() => Some(path.as_str()),
+                    _ => return Err("Expected a non-empty config path or no path for a full reset".into()),
+                };
                 store.reset_path(path, &events).await?;
                 Ok(Value::String("Configuration reset".to_string()))
+            }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        // A distinct command lets newer clients fail closed on a host whose legacy
+        // reset_config can overwrite the file without a verified rollback copy.
+        router.register("reset_config_with_backup", move |_params, events| {
+            let store = Arc::clone(&store);
+            async move {
+                let backup = store.reset_with_backup(None, &events).await?
+                    .ok_or_else(|| "Missing full-reset backup receipt".to_string())?;
+                Ok(serde_json::json!({ "backupPath": backup.to_string_lossy() }))
             }
         });
     }
@@ -1189,6 +1289,59 @@ mod tests {
         assert_eq!(store.get_all().await, serde_json::json!({}));
 
         let _ = fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn full_reset_backs_up_original_bytes_and_returns_a_unique_receipt() {
+        let path = fresh_temp_config_path("verified-reset");
+        let config_dir = path.parent().unwrap();
+        fs::create_dir_all(config_dir).unwrap();
+        // Even a malformed original must be recoverable byte for byte, not
+        // replaced with the empty cache that ConfigStore presents on parse error.
+        let original = b"broken config\xff\n";
+        fs::write(&path, original).unwrap();
+        let store = Arc::new(ConfigStore::new(path.clone()));
+        let mut router = DaemonRouter::new();
+        register_config_commands(&mut router, Arc::clone(&store));
+        let events = DaemonEventBus::new(8);
+        let mut rx = events.subscribe();
+        let receipt = router.dispatch("reset_config_with_backup", Value::Null, events.clone()).await;
+        let backup = PathBuf::from(receipt.result.unwrap()["backupPath"].as_str().unwrap());
+        assert_eq!(backup.parent().unwrap(), config_dir.join("backups"));
+        assert_eq!(fs::read(&backup).unwrap(), original);
+        assert_eq!(serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap(), serde_json::json!({}));
+        assert_eq!(rx.recv().await.unwrap().payload["reset"], true);
+        // Older clients calling the legacy RPC get the same safety guarantee.
+        let second = router.dispatch("reset_config", Value::Null, events).await;
+        assert!(second.error.is_none());
+        assert_eq!(fs::read_dir(config_dir.join("backups")).unwrap().count(), 2);
+        assert_eq!(fs::read(&backup).unwrap(), original);
+        fs::remove_dir_all(config_dir.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn full_reset_backup_failure_preserves_disk_cache_and_events() {
+        let path = fresh_temp_config_path("reset-abort");
+        let config_dir = path.parent().unwrap();
+        fs::create_dir_all(config_dir).unwrap();
+        let original = br#"{ "app": { "language": "en-US" } }"#;
+        fs::write(&path, original).unwrap();
+        // Deterministic across Windows and privileged test runners: this file
+        // prevents creating backups/, without relying on Unix permissions.
+        fs::write(config_dir.join("backups"), b"not a directory").unwrap();
+        let store = Arc::new(ConfigStore::new(path.clone()));
+        let mut router = DaemonRouter::new();
+        register_config_commands(&mut router, Arc::clone(&store));
+        let events = DaemonEventBus::new(8);
+        let mut rx = events.subscribe();
+        for command in ["reset_config_with_backup", "reset_config"] {
+            let response = router.dispatch(command, Value::Null, events.clone()).await;
+            assert!(response.error.unwrap().message.contains("backup directory"));
+            assert_eq!(fs::read(&path).unwrap(), original);
+            assert_eq!(store.get_all().await["app"]["language"], "en-US");
+            assert!(rx.try_recv().is_err(), "failed reset emitted a change");
+        }
+        fs::remove_dir_all(config_dir.parent().unwrap()).unwrap();
     }
 
     #[tokio::test]

@@ -14,10 +14,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 
 const WORKSPACE_PERSISTENCE_FORMAT_VERSION: u32 = 1;
 const WORKSPACE_PERSISTENCE_PRODUCT_ID: &str = "flint";
@@ -85,6 +86,32 @@ pub struct WorkspaceInfoDto {
     pub metadata: Option<Value>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+impl WorkspaceInfoDto {
+    /// Legacy SSH records don't always have a populated workspaceKind.
+    pub(crate) fn has_remote_identity(&self) -> bool {
+        self.workspace_kind == "remote"
+            || self.workspace_type == "remoteProject"
+            || [self.metadata.as_ref(), self.identity.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(|m| {
+                    [
+                        "connectionId",
+                        "connection_id",
+                        "remoteConnectionId",
+                        "remote_connection_id",
+                    ]
+                    .iter()
+                    .any(|k| {
+                        m.get(k)
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| !s.trim().is_empty())
+                    })
+                })
+            || self.extra.get("connectionId").is_some_and(|v| !v.is_null())
+    }
 }
 
 impl Default for WorkspaceInfoDto {
@@ -294,19 +321,17 @@ fn canonicalize_display_path(path: &Path) -> String {
     }
 }
 
-fn path_comparison_key(path: &str) -> String {
-    let trimmed = path.trim_end_matches(['/', '\\']);
-    #[cfg(target_os = "windows")]
+/// Local catalog roots are canonicalized on registration. Path equality also folds
+/// redundant separators and internal "." components without touching an offline mount.
+fn path_comparison_key(path: &str) -> PathBuf {
+    #[cfg(windows)]
     {
-        trimmed.replace('/', "\\").to_ascii_lowercase()
+        let path = strip_windows_verbatim_prefix(PathBuf::from(path.replace('/', "\\")));
+        PathBuf::from(path.to_ascii_lowercase())
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(windows))]
     {
-        if trimmed.is_empty() && path.starts_with('/') {
-            "/".to_string()
-        } else {
-            trimmed.to_string()
-        }
+        PathBuf::from(path)
     }
 }
 
@@ -368,6 +393,11 @@ fn normalize_catalog_for_persistence(catalog: &mut WorkspaceCatalog) {
     // Normalize workspace records so Tauri's strict deserialization always succeeds.
     for (storage_id, ws) in &mut catalog.workspaces {
         ws.id = storage_id.clone();
+        // Preserve the old remote type's routing information before converting
+        // it to a Tauri-compatible project type.
+        if ws.workspace_type == "remoteProject" && ws.workspace_kind != "assistant" {
+            ws.workspace_kind = "remote".to_string();
+        }
         if !is_valid_tauri_workspace_type(&ws.workspace_type) {
             ws.workspace_type = "Other".to_string();
         }
@@ -464,30 +494,23 @@ fn record_recent(catalog: &mut WorkspaceCatalog, workspace_id: &str) {
     }
 }
 
-fn load_catalog(path: &Path) -> WorkspaceCatalog {
-    match fs::read_to_string(path) {
-        Ok(content) => match serde_json::from_str::<WorkspaceCatalog>(&content) {
-            Ok(mut catalog) => {
-                normalize_catalog_for_persistence(&mut catalog);
-                catalog
-            }
-            Err(err) => {
-                eprintln!(
-                    "[flint-daemon] failed to parse workspace catalog '{}': {err}; starting empty",
-                    path.display()
-                );
-                WorkspaceCatalog::default()
-            }
-        },
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => WorkspaceCatalog::default(),
+fn load_catalog(path: &Path) -> Result<WorkspaceCatalog, String> {
+    let content = match fs::read_to_string(path) {
+        Ok(content) => content,
         Err(err) => {
-            eprintln!(
-                "[flint-daemon] failed to read workspace catalog '{}': {err}; starting empty",
-                path.display()
-            );
-            WorkspaceCatalog::default()
+            // A dangling symlink also reads as NotFound, but is not ours to replace.
+            if err.kind() == ErrorKind::NotFound
+                && matches!(fs::symlink_metadata(path), Err(e) if e.kind() == ErrorKind::NotFound)
+            {
+                return Ok(WorkspaceCatalog::default());
+            }
+            return Err(format!("Failed to read workspace catalog '{}': {err}", path.display()));
         }
-    }
+    };
+    let mut catalog = serde_json::from_str(&content)
+        .map_err(|err| format!("Failed to parse workspace catalog '{}': {err}", path.display()))?;
+    normalize_catalog_for_persistence(&mut catalog);
+    Ok(catalog)
 }
 
 fn save_catalog(path: &Path, catalog: &mut WorkspaceCatalog) -> Result<(), String> {
@@ -498,11 +521,198 @@ fn save_catalog(path: &Path, catalog: &mut WorkspaceCatalog) -> Result<(), Strin
     atomic_write_json(path, &value)
 }
 
+fn project_availability(
+    info: &WorkspaceInfoDto,
+    local_is_dir: impl FnOnce(&str) -> bool,
+) -> WorkspaceInfoDto {
+    let mut projected = info.clone();
+    projected.is_available = info.has_remote_identity() || local_is_dir(&info.root_path);
+    projected
+}
+
 fn refresh_availability(info: &WorkspaceInfoDto) -> WorkspaceInfoDto {
-    let mut cloned = info.clone();
-    cloned.is_available =
-        cloned.workspace_kind == "remote" || Path::new(&cloned.root_path).is_dir();
-    cloned
+    project_availability(info, |root| Path::new(root).is_dir())
+}
+
+/// One observation per normalized local root for this invocation only. In
+/// particular, an offline result must not stick once a drive is reconnected.
+fn cached_directory_probe(mut probe: impl FnMut(&Path) -> bool) -> impl FnMut(&str) -> bool {
+    let mut by_path = HashMap::new();
+    move |root| {
+        *by_path
+            .entry(path_comparison_key(root))
+            .or_insert_with(|| probe(Path::new(root)))
+    }
+}
+
+impl WorkspaceCatalog {
+    fn opened(
+        &self,
+        project: impl FnMut(&WorkspaceInfoDto) -> WorkspaceInfoDto,
+    ) -> Vec<WorkspaceInfoDto> {
+        self
+            .opened_workspace_ids
+            .iter()
+            .filter_map(|id| self.workspaces.get(id))
+            .map(project)
+            .collect()
+    }
+
+    fn recent(
+        &self,
+        project: impl FnMut(&WorkspaceInfoDto) -> WorkspaceInfoDto,
+    ) -> Vec<WorkspaceInfoDto> {
+        self
+            .recent_workspaces
+            .iter()
+            .filter_map(|id| self.workspaces.get(id))
+            .filter(|ws| ws.workspace_kind != "assistant")
+            .map(project)
+            .collect()
+    }
+
+    fn active(
+        &self,
+        project: impl FnMut(&WorkspaceInfoDto) -> WorkspaceInfoDto,
+    ) -> Option<WorkspaceInfoDto> {
+        self
+            .current_workspace_id
+            .as_deref()
+            .and_then(|id| self.workspaces.get(id))
+            .map(project)
+    }
+
+    fn assistant_workspaces(
+        &self,
+        project: impl FnMut(&WorkspaceInfoDto) -> WorkspaceInfoDto,
+    ) -> Vec<WorkspaceInfoDto> {
+        let recent_rank: HashMap<&str, usize> = self
+            .recent_assistant_workspaces
+            .iter()
+            .enumerate()
+            .map(|(idx, id)| (id.as_str(), idx))
+            .collect();
+
+        let mut assistants: Vec<WorkspaceInfoDto> = self
+            .workspaces
+            .values()
+            .filter(|ws| ws.workspace_kind == "assistant")
+            .map(project)
+            .collect();
+        assistants.sort_by(|a, b| {
+            let rank_a = recent_rank.get(a.id.as_str()).copied();
+            let rank_b = recent_rank.get(b.id.as_str()).copied();
+            match (rank_a, rank_b) {
+                (Some(ra), Some(rb)) => ra.cmp(&rb),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => b
+                    .last_accessed
+                    .cmp(&a.last_accessed)
+                    .then_with(|| a.opened_at.cmp(&b.opened_at))
+                    .then_with(|| a.id.cmp(&b.id)),
+            }
+        });
+        assistants
+    }
+
+    fn startup_state(&self, mut local_is_dir: impl FnMut(&str) -> bool) -> Value {
+        let mut project = |ws: &WorkspaceInfoDto| project_availability(ws, &mut local_is_dir);
+        let current_workspace = self.active(&mut project);
+        let recent_workspaces = self.recent(&mut project);
+        let opened_workspaces = self.opened(&mut project);
+        let assistant_workspaces = self.assistant_workspaces(project);
+        let primary_assistant_workspace_id = self.primary_assistant_key
+            .as_ref()
+            .and_then(|key| {
+                assistant_workspaces
+                    .iter()
+                    .find(|ws| matches_primary_assistant_key(key, ws))
+                    .map(|ws| ws.id.clone())
+            })
+            .or_else(|| assistant_workspaces.first().map(|w| w.id.clone()));
+
+        serde_json::json!({
+            "cleanupRemovedCount": 0,
+            "currentWorkspace": current_workspace,
+            "recentWorkspaces": recent_workspaces,
+            "openedWorkspaces": opened_workspaces,
+            "assistantWorkspaces": assistant_workspaces,
+            "primaryAssistantWorkspaceId": primary_assistant_workspace_id,
+            "legacyRemoteWorkspace": Value::Null,
+        })
+    }
+}
+
+fn discover_assistant_workspaces(
+    dir: &Path,
+    mut local_is_dir: impl FnMut(&str) -> bool,
+) -> Result<Vec<WorkspaceInfoDto>, String> {
+    let read_error = |err| format!("Failed to list assistant workspaces '{}': {err}", dir.display());
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(read_error(err)),
+    };
+    let mut discovered = Vec::new();
+    for entry in entries {
+        let path = entry.map_err(read_error)?.path();
+        let Some(dir_name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let (assistant_id, name) = if dir_name == "workspace" {
+            (None, "Assistant".to_string())
+        } else if let Some(suffix) = dir_name.strip_prefix("workspace-").filter(|s| !s.trim().is_empty()) {
+            (Some(suffix.to_string()), format!("Assistant {suffix}"))
+        } else {
+            continue;
+        };
+
+        // Use the same canonical path for the stable ID, display path and probe key.
+        let canonical = dunce::canonicalize(&path).unwrap_or(path);
+        let normalized = canonical.to_string_lossy().replace('\\', "/");
+        let root_path = strip_windows_verbatim_prefix(canonical);
+        if !local_is_dir(&root_path) {
+            continue;
+        }
+        let now = current_iso8601_utc();
+        discovered.push(WorkspaceInfoDto {
+            id: local_workspace_stable_storage_id(&normalized),
+            name,
+            root_path,
+            workspace_kind: "assistant".to_string(),
+            assistant_id,
+            status: Some("Inactive".to_string()),
+            opened_at: now.clone(),
+            last_accessed: now,
+            tags: vec!["assistant".to_string()],
+            ..WorkspaceInfoDto::default()
+        });
+    }
+    Ok(discovered)
+}
+
+type CatalogSnapshot = Result<Arc<WorkspaceCatalog>, String>;
+
+/// Stage against the actual file, not an empty fallback or a stale startup copy.
+/// Holding the writer lock until publication serializes the daemon's mutations.
+struct CatalogUpdate<'a> {
+    path: &'a Path,
+    cache: MutexGuard<'a, CatalogSnapshot>,
+    next: WorkspaceCatalog,
+}
+
+impl CatalogUpdate<'_> {
+    fn publish(mut self) -> Arc<WorkspaceCatalog> {
+        let snapshot = Arc::new(self.next);
+        *self.cache = Ok(Arc::clone(&snapshot));
+        snapshot
+    }
+
+    fn commit(mut self) -> Result<Arc<WorkspaceCatalog>, String> {
+        save_catalog(self.path, &mut self.next)?;
+        Ok(self.publish())
+    }
 }
 
 /// Thread-safe, disk-persisted local workspace catalog store.
@@ -510,7 +720,7 @@ pub struct WorkspaceStore {
     user_root: PathBuf,
     catalog_path: PathBuf,
     personal_assistant_root: PathBuf,
-    catalog: Mutex<WorkspaceCatalog>,
+    catalog: Mutex<CatalogSnapshot>,
 }
 
 impl WorkspaceStore {
@@ -532,7 +742,7 @@ impl WorkspaceStore {
         } else {
             parent
         };
-        let initial = load_catalog(&catalog_path);
+        let initial = load_catalog(&catalog_path).map(Arc::new);
         Self {
             user_root,
             catalog_path,
@@ -546,7 +756,7 @@ impl WorkspaceStore {
         let catalog_path = roots.workspace_data_file();
         let personal_assistant_root = roots.personal_assistant_dir();
         let user_root = roots.user_root;
-        let initial = load_catalog(&catalog_path);
+        let initial = load_catalog(&catalog_path).map(Arc::new);
         Self {
             user_root,
             catalog_path,
@@ -571,38 +781,97 @@ impl WorkspaceStore {
         self.user_root.clone()
     }
 
-    pub async fn get_opened(&self) -> Vec<WorkspaceInfoDto> {
-        let guard = self.catalog.lock().await;
-        guard
-            .opened_workspace_ids
-            .iter()
-            .filter_map(|id| guard.workspaces.get(id))
+    async fn catalog_snapshot(&self) -> CatalogSnapshot {
+        let mut cache = self.catalog.lock().await;
+        if cache.is_err() {
+            // A repaired catalog can be read again without restarting the daemon.
+            *cache = load_catalog(&self.catalog_path).map(Arc::new);
+        }
+        cache.clone().inspect_err(|err| log::warn!("{err}"))
+    }
+
+    async fn begin_catalog_update(&self) -> Result<CatalogUpdate<'_>, String> {
+        let mut cache = self.catalog.lock().await;
+        let next = load_catalog(&self.catalog_path).map_err(|err| {
+            *cache = Err(err.clone());
+            err
+        })?;
+        Ok(CatalogUpdate {
+            path: &self.catalog_path,
+            cache,
+            next,
+        })
+    }
+
+    /// Include closed/non-recent owners. An unreadable catalog is not an empty
+    /// one: do not checkpoint a periodic sweep against an incomplete view.
+    pub(crate) async fn local_memory_workspaces(&self) -> Result<Vec<WorkspaceInfoDto>, String> {
+        Ok(self
+            .catalog_snapshot()
+            .await?
+            .workspaces
+            .values()
+            .filter(|ws| !ws.has_remote_identity())
+            .cloned()
+            .collect())
+    }
+
+    /// Both the workspace storage id and the persona id designate a catalog
+    /// record, not a directory name. Prefer an exact id over display aliases.
+    pub(crate) async fn find_assistant_workspace(
+        &self,
+        selector: &str,
+    ) -> Option<WorkspaceInfoDto> {
+        let selector = selector.trim();
+        if selector.is_empty() {
+            return None;
+        }
+        let catalog = self.catalog_snapshot().await.ok()?;
+        if let Some(ws) = catalog
+            .workspaces
+            .get(selector)
+            .filter(|ws| ws.workspace_kind == "assistant" && !ws.has_remote_identity())
+        {
+            return Some(refresh_availability(ws));
+        }
+        let mut rows = catalog.assistant_workspaces(Clone::clone);
+        rows.retain(|ws| !ws.has_remote_identity());
+        rows.iter()
+            .find(|ws| ws.assistant_id.as_deref() == Some(selector))
+            .or_else(|| {
+                rows.iter()
+                    .find(|ws| ws.name.trim().eq_ignore_ascii_case(selector))
+            })
+            .or_else(|| {
+                rows.iter()
+                    .find(|ws| selector == "assistant-default" && ws.assistant_id.is_none())
+            })
             .map(refresh_availability)
-            .collect()
+    }
+
+    pub async fn get_opened(&self) -> Vec<WorkspaceInfoDto> {
+        self.catalog_snapshot()
+            .await
+            .map(|catalog| catalog.opened(refresh_availability))
+            .unwrap_or_default()
     }
 
     pub async fn get_recent(&self) -> Vec<WorkspaceInfoDto> {
-        let guard = self.catalog.lock().await;
-        guard
-            .recent_workspaces
-            .iter()
-            .filter_map(|id| guard.workspaces.get(id))
-            .filter(|ws| ws.workspace_kind != "assistant")
-            .map(refresh_availability)
-            .collect()
+        self.catalog_snapshot()
+            .await
+            .map(|catalog| catalog.recent(refresh_availability))
+            .unwrap_or_default()
     }
 
     pub async fn get_active(&self) -> Option<WorkspaceInfoDto> {
-        let guard = self.catalog.lock().await;
-        guard
-            .current_workspace_id
-            .as_deref()
-            .and_then(|id| guard.workspaces.get(id))
-            .map(refresh_availability)
+        self.catalog_snapshot()
+            .await
+            .map(|catalog| catalog.active(refresh_availability))
+            .unwrap_or_default()
     }
 
     pub async fn get_workspace_root(&self, workspace_id: &str) -> Option<PathBuf> {
-        let guard = self.catalog.lock().await;
+        let guard = self.catalog_snapshot().await.ok()?;
         guard
             .workspaces
             .get(workspace_id)
@@ -616,7 +885,7 @@ impl WorkspaceStore {
         if trimmed.is_empty() {
             return None;
         }
-        let guard = self.catalog.lock().await;
+        let guard = self.catalog_snapshot().await.ok()?;
         guard.workspaces.get(trimmed).map(refresh_availability)
     }
 
@@ -627,7 +896,7 @@ impl WorkspaceStore {
             return None;
         }
         let key = path_comparison_key(trimmed);
-        let guard = self.catalog.lock().await;
+        let guard = self.catalog_snapshot().await.ok()?;
         guard
             .workspaces
             .values()
@@ -649,7 +918,7 @@ impl WorkspaceStore {
         if trimmed.is_empty() {
             return None;
         }
-        let guard = self.catalog.lock().await;
+        let guard = self.catalog_snapshot().await.ok()?;
         let ws = guard.workspaces.get(trimmed)?;
         if !ws.workspace_kind.eq_ignore_ascii_case("remote") {
             if let Some(worktree) = ws.worktree.as_ref().and_then(Value::as_object) {
@@ -705,15 +974,16 @@ impl WorkspaceStore {
     }
 
     pub async fn open_by_id(&self, workspace_id: &str) -> Result<WorkspaceInfoDto, String> {
-        let mut guard = self.catalog.lock().await;
+        let mut update = self.begin_catalog_update().await?;
+        let catalog = &mut update.next;
         let now = current_iso8601_utc();
         let updated = {
-            let entry = guard
+            let entry = catalog
                 .workspaces
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace not found: '{workspace_id}'"))?;
             let dir = Path::new(&entry.root_path);
-            if entry.workspace_kind != "remote" && !dir.is_dir() {
+            if !entry.has_remote_identity() && !dir.is_dir() {
                 return Err(format!(
                     "Workspace path does not exist or is not a directory: '{}'",
                     entry.root_path
@@ -725,17 +995,17 @@ impl WorkspaceStore {
             entry.clone()
         };
 
-        if !guard
+        if !catalog
             .opened_workspace_ids
             .iter()
             .any(|id| id == workspace_id)
         {
-            guard.opened_workspace_ids.push(workspace_id.to_string());
+            catalog.opened_workspace_ids.push(workspace_id.to_string());
         }
-        record_recent(&mut guard, workspace_id);
-        guard.current_workspace_id = Some(workspace_id.to_string());
+        record_recent(catalog, workspace_id);
+        catalog.current_workspace_id = Some(workspace_id.to_string());
 
-        save_catalog(&self.catalog_path, &mut guard)?;
+        update.commit()?;
         Ok(updated)
     }
 
@@ -764,13 +1034,14 @@ impl WorkspaceStore {
             .unwrap_or(&normalized_root)
             .to_string();
 
-        let mut guard = self.catalog.lock().await;
+        let mut update = self.begin_catalog_update().await?;
+        let catalog = &mut update.next;
         let now = current_iso8601_utc();
 
-        let existing_id = if guard.workspaces.contains_key(&stable_id) {
+        let existing_id = if catalog.workspaces.contains_key(&stable_id) {
             Some(stable_id.clone())
         } else {
-            guard
+            catalog
                 .workspaces
                 .values()
                 .find(|ws| path_comparison_key(&ws.root_path) == key)
@@ -778,7 +1049,7 @@ impl WorkspaceStore {
         };
 
         let (id, info) = if let Some(id) = existing_id {
-            let entry = guard
+            let entry = catalog
                 .workspaces
                 .get_mut(&id)
                 .ok_or_else(|| format!("Workspace not found: '{id}'"))?;
@@ -816,23 +1087,24 @@ impl WorkspaceStore {
                 metadata: Some(Value::Object(Map::new())),
                 extra: Map::new(),
             };
-            guard.workspaces.insert(id.clone(), info.clone());
+            catalog.workspaces.insert(id.clone(), info.clone());
             (id, info)
         };
 
-        if !guard.opened_workspace_ids.iter().any(|opened| opened == &id) {
-            guard.opened_workspace_ids.push(id.clone());
+        if !catalog.opened_workspace_ids.iter().any(|opened| opened == &id) {
+            catalog.opened_workspace_ids.push(id.clone());
         }
-        record_recent(&mut guard, &id);
-        guard.current_workspace_id = Some(id);
+        record_recent(catalog, &id);
+        catalog.current_workspace_id = Some(id);
 
-        save_catalog(&self.catalog_path, &mut guard)?;
+        update.commit()?;
         Ok(info)
     }
 
     pub async fn set_active(&self, workspace_id: &str) -> Result<WorkspaceInfoDto, String> {
-        let mut guard = self.catalog.lock().await;
-        if !guard
+        let mut update = self.begin_catalog_update().await?;
+        let catalog = &mut update.next;
+        if !catalog
             .opened_workspace_ids
             .iter()
             .any(|id| id == workspace_id)
@@ -841,7 +1113,7 @@ impl WorkspaceStore {
         }
         let now = current_iso8601_utc();
         let updated = {
-            let entry = guard
+            let entry = catalog
                 .workspaces
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace not found: '{workspace_id}'"))?;
@@ -849,32 +1121,36 @@ impl WorkspaceStore {
             entry.status = Some("Active".to_string());
             refresh_availability(entry)
         };
-        guard.current_workspace_id = Some(workspace_id.to_string());
-        record_recent(&mut guard, workspace_id);
-        save_catalog(&self.catalog_path, &mut guard)?;
+        catalog.current_workspace_id = Some(workspace_id.to_string());
+        record_recent(catalog, workspace_id);
+        update.commit()?;
         Ok(updated)
     }
 
     pub async fn close(&self, workspace_id: Option<&str>) -> Result<(), String> {
-        let mut guard = self.catalog.lock().await;
+        let mut update = self.begin_catalog_update().await?;
+        let catalog = &mut update.next;
         let target_id = match workspace_id.map(str::trim).filter(|id| !id.is_empty()) {
             Some(id) => id.to_string(),
-            None => match guard.current_workspace_id.clone() {
+            None => match catalog.current_workspace_id.clone() {
                 Some(active) => active,
-                None => return Ok(()),
+                None => {
+                    update.publish();
+                    return Ok(());
+                }
             },
         };
 
-        guard.opened_workspace_ids.retain(|id| id != &target_id);
-        if let Some(entry) = guard.workspaces.get_mut(&target_id) {
+        catalog.opened_workspace_ids.retain(|id| id != &target_id);
+        if let Some(entry) = catalog.workspaces.get_mut(&target_id) {
             if entry.status.as_deref() == Some("Active") {
                 entry.status = Some("Inactive".to_string());
             }
         }
-        if guard.current_workspace_id.as_deref() == Some(target_id.as_str()) {
-            guard.current_workspace_id = guard.opened_workspace_ids.first().cloned();
+        if catalog.current_workspace_id.as_deref() == Some(target_id.as_str()) {
+            catalog.current_workspace_id = catalog.opened_workspace_ids.first().cloned();
         }
-        save_catalog(&self.catalog_path, &mut guard)?;
+        update.commit()?;
         Ok(())
     }
 
@@ -884,51 +1160,27 @@ impl WorkspaceStore {
     /// history, and session entry points recover automatically once the path
     /// returns. Deletion only happens on explicit user removal.
     pub async fn cleanup_invalid(&self) -> Result<usize, String> {
-        let mut guard = self.catalog.lock().await;
-        for (workspace_id, ws) in guard.workspaces.iter_mut() {
-            if ws.workspace_kind != "remote" {
-                let available = Path::new(&ws.root_path).is_dir();
-                if !available {
+        let snapshot = self.catalog_snapshot().await?;
+        tokio::task::spawn_blocking(move || {
+            let mut local_is_dir = cached_directory_probe(Path::is_dir);
+            for ws in snapshot.workspaces.values() {
+                if !ws.has_remote_identity() && !local_is_dir(&ws.root_path) {
                     log::warn!(
-                        "Workspace is unavailable; preserving its record: workspace_id={workspace_id}"
+                        "Workspace is unavailable; preserving its record: workspace_id={}", ws.id
                     );
                 }
-                ws.is_available = available;
             }
-        }
-        Ok(0)
+            0
+        })
+        .await
+        .map_err(|err| format!("Workspace cleanup task failed: {err}"))
     }
 
     pub async fn get_assistant_workspaces(&self) -> Vec<WorkspaceInfoDto> {
-        let guard = self.catalog.lock().await;
-        let recent_rank: HashMap<&str, usize> = guard
-            .recent_assistant_workspaces
-            .iter()
-            .enumerate()
-            .map(|(idx, id)| (id.as_str(), idx))
-            .collect();
-
-        let mut assistants: Vec<WorkspaceInfoDto> = guard
-            .workspaces
-            .values()
-            .filter(|ws| ws.workspace_kind == "assistant")
-            .map(refresh_availability)
-            .collect();
-        assistants.sort_by(|a, b| {
-            let rank_a = recent_rank.get(a.id.as_str()).copied();
-            let rank_b = recent_rank.get(b.id.as_str()).copied();
-            match (rank_a, rank_b) {
-                (Some(ra), Some(rb)) => ra.cmp(&rb),
-                (Some(_), None) => std::cmp::Ordering::Less,
-                (None, Some(_)) => std::cmp::Ordering::Greater,
-                (None, None) => b
-                    .last_accessed
-                    .cmp(&a.last_accessed)
-                    .then_with(|| a.opened_at.cmp(&b.opened_at))
-                    .then_with(|| a.id.cmp(&b.id)),
-            }
-        });
-        assistants
+        self.catalog_snapshot()
+            .await
+            .map(|catalog| catalog.assistant_workspaces(refresh_availability))
+            .unwrap_or_default()
     }
 
     /// Creates (and registers) a local personal-assistant workspace directory
@@ -939,6 +1191,8 @@ impl WorkspaceStore {
         description: Option<&str>,
         system_prompt: Option<&str>,
     ) -> Result<WorkspaceInfoDto, String> {
+        let mut update = self.begin_catalog_update().await?;
+        let catalog = &mut update.next;
         let assistant_id = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
         let ws_dir = self
             .personal_assistant_root
@@ -993,127 +1247,64 @@ impl WorkspaceStore {
             extra: Map::new(),
         };
 
-        let mut guard = self.catalog.lock().await;
-        guard.workspaces.insert(ws_id.clone(), info.clone());
-        if !guard.opened_workspace_ids.iter().any(|id| id == &ws_id) {
-            guard.opened_workspace_ids.push(ws_id.clone());
+        catalog.workspaces.insert(ws_id.clone(), info.clone());
+        if !catalog.opened_workspace_ids.iter().any(|id| id == &ws_id) {
+            catalog.opened_workspace_ids.push(ws_id.clone());
         }
-        record_recent(&mut guard, &ws_id);
-        if guard.current_workspace_id.is_none() {
-            guard.current_workspace_id = Some(ws_id);
+        record_recent(catalog, &ws_id);
+        if catalog.current_workspace_id.is_none() {
+            catalog.current_workspace_id = Some(ws_id);
         }
-        save_catalog(&self.catalog_path, &mut guard)?;
+        update.commit()?;
         Ok(info)
     }
 
-    /// Runs startup cleanup + assistant discovery and returns the exact
-    /// `WorkspaceStartupStateSnapshotDto` shape expected by `WorkspaceManager`.
+    /// Discover assistants and project all views from one immutable catalog and
+    /// one request-local set of path observations; neither cleanup nor a view
+    /// can remove records just because a mount is offline.
     pub async fn initialize_startup_state(&self) -> Result<Value, String> {
-        let cleanup_removed_count = self.cleanup_invalid().await?;
+        self.initialize_startup_with_probe(Path::is_dir).await
+    }
 
-        // Auto-discover any existing assistant workspaces under `self.personal_assistant_root`.
-        let pa_dir = &self.personal_assistant_root;
-        if pa_dir.is_dir() {
-            if let Ok(entries) = fs::read_dir(pa_dir) {
-                let mut guard = self.catalog.lock().await;
-                let mut mutated = false;
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if !path.is_dir() {
-                        continue;
-                    }
-                    let Some(dir_name) = path.file_name().and_then(|n| n.to_str()) else {
-                        continue;
-                    };
-                    let (assistant_id, display_name) = if dir_name == "workspace" {
-                        (None, "Assistant".to_string())
-                    } else if let Some(suffix) = dir_name.strip_prefix("workspace-") {
-                        if suffix.trim().is_empty() {
-                            continue;
-                        }
-                        (
-                            Some(suffix.to_string()),
-                            format!("Assistant {suffix}"),
-                        )
-                    } else {
-                        continue;
-                    };
+    async fn initialize_startup_with_probe(
+        &self,
+        probe: impl FnMut(&Path) -> bool + Send + 'static,
+    ) -> Result<Value, String> {
+        let dir = self.personal_assistant_root.clone();
+        let (discovered, availability) = tokio::task::spawn_blocking(move || {
+            let mut availability = cached_directory_probe(probe);
+            let discovered = discover_assistant_workspaces(&dir, &mut availability)?;
+            Ok::<_, String>((discovered, availability))
+        })
+        .await
+        .map_err(|err| format!("Assistant discovery task failed: {err}"))??;
 
-                    let normalized = canonicalize_display_path(&path);
-                    let key = path_comparison_key(&normalized);
-                    let ws_id =
-                        local_workspace_stable_storage_id(&canonical_workspace_root_norm(&path));
-                    let already_known = guard.workspaces.contains_key(&ws_id)
-                        || guard
-                            .workspaces
-                            .values()
-                            .any(|ws| path_comparison_key(&ws.root_path) == key);
-                    if already_known {
-                        continue;
+        let snapshot = {
+            let mut update = self.begin_catalog_update().await?;
+            let catalog = &mut update.next;
+            let mut changed = false;
+            if !discovered.is_empty() {
+                let mut known_paths: HashSet<_> = catalog.workspaces.values()
+                    .filter(|ws| !ws.has_remote_identity())
+                    .map(|ws| path_comparison_key(&ws.root_path))
+                    .collect();
+                for ws in discovered {
+                    if !catalog.workspaces.contains_key(&ws.id)
+                        && known_paths.insert(path_comparison_key(&ws.root_path))
+                    {
+                        catalog.workspaces.insert(ws.id.clone(), ws);
+                        changed = true;
                     }
-                    let now = current_iso8601_utc();
-                    guard.workspaces.insert(
-                        ws_id.clone(),
-                        WorkspaceInfoDto {
-                            id: ws_id,
-                            name: display_name,
-                            root_path: normalized,
-                            workspace_type: "Other".to_string(),
-                            workspace_kind: "assistant".to_string(),
-                            is_available: true,
-                            assistant_id,
-                            status: Some("Inactive".to_string()),
-                            harness_type: None,
-                            harness_profile_dir: None,
-                            harness_model_id: None,
-                            languages: Vec::new(),
-                            opened_at: now.clone(),
-                            last_accessed: now,
-                            description: None,
-                            tags: vec!["assistant".to_string()],
-                            statistics: None,
-                            identity: None,
-                            worktree: None,
-                            related_paths: Vec::new(),
-                            metadata: Some(Value::Object(Map::new())),
-                            extra: Map::new(),
-                        },
-                    );
-                    mutated = true;
-                }
-                if mutated {
-                    let _ = save_catalog(&self.catalog_path, &mut guard);
                 }
             }
-        }
-
-        let current_workspace = self.get_active().await;
-        let recent_workspaces = self.get_recent().await;
-        let opened_workspaces = self.get_opened().await;
-        let assistant_workspaces = self.get_assistant_workspaces().await;
-        let primary_assistant_key = {
-            let guard = self.catalog.lock().await;
-            guard.primary_assistant_key.clone()
+            if changed { update.commit()? } else { update.publish() }
         };
-        let primary_assistant_workspace_id = primary_assistant_key
-            .as_ref()
-            .and_then(|key| {
-                assistant_workspaces
-                    .iter()
-                    .find(|ws| matches_primary_assistant_key(key, ws))
-                    .map(|ws| ws.id.clone())
-            })
-            .or_else(|| assistant_workspaces.first().map(|w| w.id.clone()));
 
-        Ok(serde_json::json!({
-            "cleanupRemovedCount": cleanup_removed_count,
-            "currentWorkspace": current_workspace,
-            "recentWorkspaces": recent_workspaces,
-            "openedWorkspaces": opened_workspaces,
-            "assistantWorkspaces": assistant_workspaces,
-            "primaryAssistantWorkspaceId": primary_assistant_workspace_id,
-            "legacyRemoteWorkspace": Value::Null,
-        }))
+        // Potentially slow filesystem probes run outside the catalog lock and
+        // off the async executor. Only explicit discovery can write the catalog.
+        tokio::task::spawn_blocking(move || snapshot.startup_state(availability))
+            .await
+            .map_err(|err| format!("Workspace startup projection task failed: {err}"))
     }
 
     /// Updates mutable metadata fields (`name`, `description`, `tags`, `relatedPaths`,
@@ -1126,9 +1317,10 @@ impl WorkspaceStore {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| "Missing 'workspaceId' parameter".to_string())?;
-        let mut guard = self.catalog.lock().await;
+        let mut update = self.begin_catalog_update().await?;
+        let catalog = &mut update.next;
         let updated = {
-            let entry = guard
+            let entry = catalog
                 .workspaces
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace not found: '{workspace_id}'"))?;
@@ -1194,27 +1386,28 @@ impl WorkspaceStore {
             entry.last_accessed = current_iso8601_utc();
             entry.clone()
         };
-        save_catalog(&self.catalog_path, &mut guard)?;
+        update.commit()?;
         Ok(updated)
     }
 
     pub async fn delete_assistant_workspace(&self, workspace_id: &str) -> Result<(), String> {
-        let mut guard = self.catalog.lock().await;
-        let removed = guard.workspaces.remove(workspace_id);
-        guard.opened_workspace_ids.retain(|id| id != workspace_id);
-        guard.recent_workspaces.retain(|id| id != workspace_id);
-        guard
+        let mut update = self.begin_catalog_update().await?;
+        let catalog = &mut update.next;
+        let removed = catalog.workspaces.remove(workspace_id);
+        catalog.opened_workspace_ids.retain(|id| id != workspace_id);
+        catalog.recent_workspaces.retain(|id| id != workspace_id);
+        catalog
             .recent_assistant_workspaces
             .retain(|id| id != workspace_id);
-        if let (Some(ws), Some(key)) = (&removed, &guard.primary_assistant_key) {
+        if let (Some(ws), Some(key)) = (&removed, &catalog.primary_assistant_key) {
             if matches_primary_assistant_key(key, ws) {
-                guard.primary_assistant_key = None;
+                catalog.primary_assistant_key = None;
             }
         }
-        if guard.current_workspace_id.as_deref() == Some(workspace_id) {
-            guard.current_workspace_id = guard.opened_workspace_ids.first().cloned();
+        if catalog.current_workspace_id.as_deref() == Some(workspace_id) {
+            catalog.current_workspace_id = catalog.opened_workspace_ids.first().cloned();
         }
-        save_catalog(&self.catalog_path, &mut guard)?;
+        update.commit()?;
         Ok(())
     }
 }
@@ -1230,8 +1423,9 @@ async fn resolve_operand_path(
         return Ok(candidate);
     }
     if let Some(ws_id) = workspace_id.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(root) = store.get_workspace_root(ws_id).await {
-            return Ok(root.join(candidate));
+        let snapshot = store.catalog_snapshot().await?;
+        if let Some(ws) = snapshot.workspaces.get(ws_id) {
+            return Ok(Path::new(&ws.root_path).join(candidate));
         }
     }
     if let Some(ws_path) = workspace_path.map(str::trim).filter(|s| !s.is_empty()) {
@@ -1362,7 +1556,7 @@ pub fn register_workspace_commands(router: &mut DaemonRouter, store: Arc<Workspa
         router.register("get_opened_workspaces", move |_params, _events| {
             let store = Arc::clone(&store);
             async move {
-                serde_json::to_value(store.get_opened().await)
+                serde_json::to_value(store.catalog_snapshot().await?.opened(refresh_availability))
                     .map_err(|err| format!("Failed to serialize opened workspaces: {err}"))
             }
         });
@@ -1373,7 +1567,7 @@ pub fn register_workspace_commands(router: &mut DaemonRouter, store: Arc<Workspa
         router.register("get_recent_workspaces", move |_params, _events| {
             let store = Arc::clone(&store);
             async move {
-                serde_json::to_value(store.get_recent().await)
+                serde_json::to_value(store.catalog_snapshot().await?.recent(refresh_availability))
                     .map_err(|err| format!("Failed to serialize recent workspaces: {err}"))
             }
         });
@@ -1384,7 +1578,7 @@ pub fn register_workspace_commands(router: &mut DaemonRouter, store: Arc<Workspa
         router.register(cmd, move |_params, _events| {
             let store = Arc::clone(&store);
             async move {
-                serde_json::to_value(store.get_active().await)
+                serde_json::to_value(store.catalog_snapshot().await?.active(refresh_availability))
                     .map_err(|err| format!("Failed to serialize active workspace: {err}"))
             }
         });
@@ -1541,7 +1735,7 @@ pub fn register_workspace_commands(router: &mut DaemonRouter, store: Arc<Workspa
         router.register("get_assistant_workspaces", move |_params, _events| {
             let store = Arc::clone(&store);
             async move {
-                serde_json::to_value(store.get_assistant_workspaces().await)
+                serde_json::to_value(store.catalog_snapshot().await?.assistant_workspaces(refresh_availability))
                     .map_err(|err| format!("Failed to serialize assistant workspaces: {err}"))
             }
         });
@@ -1637,18 +1831,20 @@ pub fn register_workspace_commands(router: &mut DaemonRouter, store: Arc<Workspa
 mod tests {
     use super::*;
     use crate::DaemonEventBus;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    static TEST_SEQ: AtomicUsize = AtomicUsize::new(0);
+    use serde_json::json;
 
     fn fresh_temp_root(label: &str) -> PathBuf {
-        let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "flint-daemon-rpc-ws-{label}-{}-{seq}",
-            std::process::id()
+            "flint-daemon-rpc-ws-{label}-{}",
+            uuid::Uuid::new_v4().simple()
         ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        }
+        #[cfg(not(unix))]
+        fs::create_dir(&dir).unwrap();
         dir
     }
 
@@ -1659,6 +1855,271 @@ mod tests {
             format_unix_secs_iso8601(1_700_000_000),
             "2023-11-14T22:13:20Z"
         );
+    }
+
+    #[tokio::test]
+    async fn missing_catalog_can_be_created_without_resetting_config_files() {
+        let root = fresh_temp_root("first-write");
+        let path = root.join("data").join("workspace_data.json");
+        let config = root.join("config.json");
+        let bad_config = b"{ unfinished config";
+        fs::write(&config, bad_config).unwrap();
+
+        let store = Arc::new(WorkspaceStore::new(path.clone()));
+        let mut router = DaemonRouter::new();
+        register_workspace_commands(&mut router, Arc::clone(&store));
+        assert!(store.local_memory_workspaces().await.unwrap().is_empty());
+        assert!(!path.exists());
+        let assistant = store
+            .create_assistant_workspace(Some("Original"), None, None)
+            .await
+            .unwrap();
+        assert!(path.is_file());
+        assert_eq!(fs::read(&config).unwrap().as_slice(), bad_config);
+
+        // Registration and metadata live in the catalog, not config.json.
+        let workspace_config = Path::new(&assistant.root_path).join("config.json");
+        let unreadable = b"\xffinvalid UTF-8";
+        fs::write(&workspace_config, unreadable).unwrap();
+        let read = router
+            .dispatch(
+                "read_file_content",
+                json!({"request": {"workspaceId": assistant.id, "filePath": "config.json"}}),
+                DaemonEventBus::new(4),
+            )
+            .await;
+        assert!(read
+            .error
+            .expect("invalid UTF-8 must fail the read")
+            .message
+            .contains("config.json"));
+        store
+            .update_workspace_info(&json!({"workspaceId": assistant.id, "name": "Updated"}))
+            .await
+            .unwrap();
+        store.open_path(&assistant.root_path).await.unwrap();
+        store.open_by_id(&assistant.id).await.unwrap();
+        assert_eq!(fs::read(&config).unwrap().as_slice(), bad_config);
+        assert_eq!(fs::read(&workspace_config).unwrap().as_slice(), unreadable);
+        let saved = WorkspaceStore::new(path).get_active().await.unwrap();
+        assert_eq!(saved.id, assistant.id);
+        assert_eq!(saved.name, "Updated");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn unreadable_catalog_on_first_load_is_not_treated_as_empty_and_recovers_in_place() {
+        let root = fresh_temp_root("bad-at-start");
+        let path = root.join("workspace_data.json");
+        let existing = WorkspaceStore::new(path.clone())
+            .open_path(&root.to_string_lossy())
+            .await
+            .unwrap();
+        let original = fs::read(&path).unwrap();
+
+        // A directory gives a real read error even under a privileged test runner.
+        for as_directory in [false, true] {
+            let marker = path.join("keep");
+            if as_directory {
+                fs::remove_file(&path).unwrap();
+                fs::create_dir(&path).unwrap();
+                fs::write(&marker, b"preserve me").unwrap();
+            } else {
+                fs::write(&path, b"{bad").unwrap();
+            }
+
+            let store = WorkspaceStore::new(path.clone());
+            assert!(store.local_memory_workspaces().await.is_err());
+            assert!(store.initialize_startup_state().await.is_err());
+            let error = store
+                .create_assistant_workspace(None, None, None)
+                .await
+                .unwrap_err();
+            assert!(error.contains(path.to_string_lossy().as_ref()), "{error}");
+            assert!(!store.personal_assistant_root().exists());
+            if as_directory {
+                assert_eq!(fs::read(&marker).unwrap().as_slice(), b"preserve me");
+                fs::remove_dir_all(&path).unwrap();
+            } else {
+                assert_eq!(fs::read(&path).unwrap().as_slice(), b"{bad");
+            }
+
+            fs::write(&path, &original).unwrap();
+            assert_eq!(store.get_active().await.unwrap(), existing);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn each_catalog_writer_refuses_runtime_corruption_and_recovers_after_repair() {
+        let root = fresh_temp_root("bad-after-load");
+        let path = root.join("workspace_data.json");
+        let seed = WorkspaceStore::new(path.clone());
+        let ws = seed
+            .create_assistant_workspace(Some("Before"), None, None)
+            .await
+            .unwrap();
+        // Give startup discovery a pending addition, so it would write a healthy catalog.
+        fs::create_dir(seed.personal_assistant_root().join("workspace-pending")).unwrap();
+        let original = fs::read(&path).unwrap();
+        let mut repaired: Value = serde_json::from_slice(&original).unwrap();
+        repaired["workspaces"][&ws.id]["name"] = json!("Restored from backup");
+        let repaired = serde_json::to_vec(&repaired).unwrap();
+
+        let by_id = json!({"workspaceId": ws.id});
+        for (command, request) in [
+            ("open_workspace", json!({"path": root})),
+            ("open_workspace", by_id.clone()),
+            ("set_active_workspace", by_id.clone()),
+            ("close_workspace", by_id.clone()),
+            (
+                "update_workspace_info",
+                json!({"workspaceId": ws.id, "name": "Wrong"}),
+            ),
+            ("delete_assistant_workspace", by_id),
+            (
+                "create_assistant_workspace",
+                json!({"name": "Wrong", "systemPrompt": "Wrong"}),
+            ),
+            ("initialize_workspace_startup_state", json!({})),
+        ] {
+            // Each writer starts with a healthy cache: a previous writer's cached
+            // error must not be the reason the next one refuses the update.
+            fs::write(&path, &original).unwrap();
+            let store = Arc::new(WorkspaceStore::new(path.clone()));
+            assert_eq!(store.get_active().await.unwrap().name, "Before");
+            let mut router = DaemonRouter::new();
+            register_workspace_commands(&mut router, Arc::clone(&store));
+            let events = DaemonEventBus::new(4);
+            let mut rx = events.subscribe();
+            fs::write(&path, b"{ truncated").unwrap();
+
+            let response = router
+                .dispatch(command, json!({"request": request}), events.clone())
+                .await;
+            let error = response
+                .error
+                .unwrap_or_else(|| panic!("{command} accepted a broken catalog"));
+            assert!(
+                error.message.contains("Failed to parse workspace catalog"),
+                "{command}: {error:?}"
+            );
+            assert_eq!(
+                fs::read(&path).unwrap().as_slice(),
+                b"{ truncated",
+                "{command}"
+            );
+            assert_eq!(
+                fs::read_dir(seed.personal_assistant_root())
+                    .unwrap()
+                    .count(),
+                2,
+                "{command}"
+            );
+            assert!(store.local_memory_workspaces().await.is_err(), "{command}");
+            assert!(
+                matches!(
+                    rx.try_recv(),
+                    Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+                ),
+                "{command}"
+            );
+
+            fs::write(&path, &repaired).unwrap();
+            let recovered = store
+                .get_active()
+                .await
+                .expect("repair must not require restart");
+            assert_eq!(recovered.id, ws.id, "{command}");
+            assert_eq!(recovered.name, "Restored from backup", "{command}");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn startup_probes_each_local_root_once_across_aliases_and_skips_remote() {
+        let root = fresh_temp_root("count-startup-probes");
+        let path = root.join("workspace_data.json");
+        let assistant_dir = root.join("personal_assistant").join("workspace-known");
+        fs::create_dir_all(&assistant_dir).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            &assistant_dir,
+            assistant_dir.with_file_name("workspace-link"),
+        )
+        .unwrap();
+        let online = canonicalize_display_path(&assistant_dir);
+        let offline = root.join("unmounted");
+        let row = |id: &str, kind: &str, path: &str| {
+            json!({
+                "id": id, "name": id, "workspaceKind": kind, "rootPath": path,
+                "openedAt": "2026-01-01T00:00:00Z", "lastAccessed": "2026-01-01T00:00:00Z",
+                "isAvailable": false
+            })
+        };
+        let mut legacy_remote = row("legacy", "normal", "/old-ssh-only");
+        legacy_remote["workspaceType"] = json!("remoteProject");
+        // Legacy ID and alternate spelling for the assistant discovered on disk.
+        let catalog = json!({
+            "workspaces": {
+                "known": row("known", "assistant", &format!("{online}/./")),
+                "offline": row("offline", "normal", &offline.to_string_lossy()),
+                "alias": row("alias", "normal", &format!("{}/./", offline.display())),
+                "remote": row("remote", "remote", "/remote-only/workspace"),
+                "legacy": legacy_remote
+            },
+            "openedIds": ["known", "offline", "alias", "remote", "legacy"],
+            "activeId": "offline",
+            "recentIds": ["offline", "alias", "remote", "known"]
+        });
+        let original = serde_json::to_vec(&catalog).unwrap();
+        fs::write(&path, &original).unwrap();
+        let store = WorkspaceStore::new(path.clone());
+        let counts = Arc::new(std::sync::Mutex::new(HashMap::<PathBuf, usize>::new()));
+        let observed = Arc::clone(&counts);
+        let online_path = PathBuf::from(&online);
+        let startup = store
+            .initialize_startup_with_probe(move |path| {
+                *observed.lock().unwrap().entry(path.to_owned()).or_default() += 1;
+                path == online_path.as_path()
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(
+            *counts.lock().unwrap(),
+            HashMap::from([(PathBuf::from(online), 1), (offline.clone(), 1)])
+        );
+        assert_eq!(startup["cleanupRemovedCount"], 0);
+        assert_eq!(startup["currentWorkspace"]["id"], "offline");
+        assert_eq!(startup["currentWorkspace"]["isAvailable"], false);
+        assert_eq!(startup["primaryAssistantWorkspaceId"], "known");
+        assert_eq!(startup["assistantWorkspaces"].as_array().unwrap().len(), 1);
+        assert_eq!(startup["assistantWorkspaces"][0]["isAvailable"], true);
+        assert_eq!(startup["openedWorkspaces"].as_array().unwrap().len(), 5);
+        assert_eq!(startup["openedWorkspaces"][4]["workspaceKind"], "remote");
+        assert_eq!(startup["openedWorkspaces"][4]["isAvailable"], true);
+        let recent = startup["recentWorkspaces"].as_array().unwrap();
+        assert_eq!(recent.len(), 3);
+        for (ws, (id, available)) in
+            recent
+                .iter()
+                .zip([("offline", false), ("alias", false), ("remote", true)])
+        {
+            assert_eq!(ws["id"], id);
+            assert_eq!(ws["isAvailable"], available);
+        }
+
+        assert_eq!(store.cleanup_invalid().await.unwrap(), 0);
+        fs::create_dir(&offline).unwrap();
+        let next = store.initialize_startup_state().await.unwrap();
+        assert_eq!(next["currentWorkspace"]["isAvailable"], true);
+        assert_eq!(
+            fs::read(path).unwrap(),
+            original,
+            "availability must not rewrite history"
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
@@ -1696,6 +2157,7 @@ mod tests {
         assert_eq!(ws_a["name"], "project-alpha");
         assert_eq!(ws_a["workspaceKind"], "normal");
         assert_eq!(ws_a["isAvailable"], true);
+        assert_eq!(ws_a["status"], "Active");
         let ws_a_id = ws_a["id"].as_str().unwrap().to_string();
 
         // Open project-beta; active switches to beta.
@@ -1784,7 +2246,12 @@ mod tests {
         let recent_after = router
             .dispatch("get_recent_workspaces", serde_json::json!({}), events)
             .await;
-        assert_eq!(recent_after.result.as_ref().unwrap().as_array().unwrap().len(), 2);
+        let recent = recent_after.result.unwrap();
+        assert_eq!(recent.as_array().unwrap().len(), 2);
+        assert_eq!(recent[0]["id"], ws_a_id);
+        assert_eq!(recent[0]["status"], "Inactive");
+        assert_eq!(recent[1]["id"], ws_b_id);
+        assert_eq!(recent[1]["status"], "Active");
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -1871,6 +2338,7 @@ mod tests {
             startup_val["assistantWorkspaces"][0]["assistantId"],
             "disc0001"
         );
+        assert_eq!(startup_val["assistantWorkspaces"][0]["status"], "Inactive");
         let preserved_eph = startup_val["openedWorkspaces"]
             .as_array()
             .unwrap()
@@ -1898,6 +2366,7 @@ mod tests {
         let asst_id = asst_val["id"].as_str().unwrap().to_string();
         assert_eq!(asst_val["name"], "Researcher");
         assert_eq!(asst_val["workspaceKind"], "assistant");
+        assert_eq!(asst_val["status"], "Active");
         let soul_path = Path::new(asst_val["rootPath"].as_str().unwrap()).join("SOUL.md");
         assert_eq!(fs::read_to_string(&soul_path).unwrap(), "Be concise.");
 

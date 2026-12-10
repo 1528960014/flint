@@ -36,6 +36,7 @@ use flint_items::{
     CloseItem, CreateItem, FlintItem, ItemEvent, ItemKey as StoreItemKey, ItemStatus, ItemStore,
     UpdateItem, ITEM_UPDATED,
 };
+use flint_memory2::mcp_tools::{normalize_tool_arguments, TOOL_MEMORY_REMEMBER, TOOL_MEMORY_SEARCH};
 use flint_memory2::{MemoryRoots, VaultSecretStore};
 use flint_super_agent::{
     AssistantSessionSummary, ListAssistantSessionsRequest, ListAssistantSessionsResponse,
@@ -52,17 +53,19 @@ use openbitfun_core::flint_mcp_orchestration::{
     WorkerSendRequest, WorkerStartRequest, WorkerStopRequest, WorkerView, SERVER_NAME,
 };
 use openbitfun_core::flint_orchestration::WorkerStatus;
+use openbitfun_core::util::process_manager::create_tokio_command;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::fs::OpenOptions;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::{mpsc, Mutex as TokioMutex};
+use tokio::sync::{watch, Mutex as TokioMutex};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::config::{atomic_write_json, unwrap_request, ConfigStore, FlintStorageRoots};
+use crate::extensions::owned_process::{spawn_tokio, TreeGuard};
 use crate::flint_native::FlintNativeStore;
 use crate::sessions::{SessionKind, SessionScope, SessionStatus, SessionStore};
 use crate::workspace::{WorkspaceInfoDto, WorkspaceStore};
@@ -76,12 +79,16 @@ pub const WORKER_UPDATED_EVENT: &str = "flint://worker-updated";
 const MAX_BG_JOB_TAIL_LINES: usize = 120;
 const DEFAULT_BG_JOB_TAIL_LINES: usize = 80;
 const MAX_BG_JOB_LINE_CHARS: usize = 4_000;
+const BG_JOB_PIPE_CHUNK_BYTES: usize = 16 * 1024;
+// A chatty detached command must not fill the host volume. Beyond the raw
+// prefix retain the existing bounded line previews, not the omitted bytes.
+const BG_JOB_RAW_LOG_LIMIT: usize = 64 * 1024 * 1024;
+const BG_JOB_LOG_LIMIT_NOTICE: &[u8] =
+    b"\n[Flint: raw job log size limit reached; intervening output omitted. Final tail follows at exit.]\n";
+const BG_JOB_PIPE_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 const BG_JOB_LIVE_EMIT_THROTTLE: Duration = Duration::from_millis(500);
 const BG_JOB_WAKEUP_TAIL_LINES: usize = 25;
 const BG_JOB_WAKEUP_ORIGIN: &str = "flint_bg_job";
-
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Canonical local workspace root used as the isolation key for MCP tokens,
 /// item queries, and worker operations. Remote, relative, or traversal paths
@@ -466,6 +473,8 @@ struct DaemonBackgroundJobView {
     #[serde(skip_serializing_if = "Option::is_none")]
     finished_at: Option<String>,
     log_path: String,
+    #[serde(default)]
+    log_truncated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_output_line: Option<String>,
     line_count: usize,
@@ -486,18 +495,14 @@ struct DaemonBackgroundJobDetail {
 struct LiveBackgroundJob {
     view: DaemonBackgroundJobView,
     tail: VecDeque<String>,
-    pid: Option<u32>,
-    cancel_requested: bool,
     started_instant: Instant,
     cancel_token: CancellationToken,
+    finished: watch::Receiver<bool>,
 }
 
 impl LiveBackgroundJob {
-    fn append_line(&mut self, raw: &str) {
-        let trimmed = truncate_chars(raw.trim_end_matches(&['\r', '\n'][..]), MAX_BG_JOB_LINE_CHARS);
-        let clean = strip_ansi_codes(&trimmed);
+    fn append_line(&mut self, clean: String) {
         self.view.line_count = self.view.line_count.saturating_add(1);
-        self.view.updated_at = Utc::now().to_rfc3339();
         let clean_trimmed = clean.trim();
         if !clean_trimmed.is_empty() {
             self.view.last_output_line = Some(truncate_chars(clean_trimmed, 240));
@@ -515,6 +520,32 @@ impl LiveBackgroundJob {
     }
 }
 
+#[derive(Default)]
+struct LiveBackgroundJobs {
+    closing: bool,
+    by_id: HashMap<String, Arc<TokioMutex<LiveBackgroundJob>>>,
+}
+
+async fn cancel_live_bg_job(
+    live: Arc<TokioMutex<LiveBackgroundJob>>,
+) -> Result<DaemonBackgroundJobView, String> {
+    let mut finished = {
+        let job = live.lock().await;
+        if job.view.status.is_active() {
+            job.cancel_token.cancel();
+        }
+        job.finished.clone()
+    };
+    // Only the monitor owns/signals the tree and publishes its final state.
+    // Never hold either mutex while waiting for that state.
+    finished
+        .wait_for(|done| *done)
+        .await
+        .map_err(|_| "Background job monitor stopped before finalizing".to_string())?;
+    let view = live.lock().await.view.clone();
+    Ok(view)
+}
+
 /// Shared runtime handles injected into every workspace MCP backend.
 #[derive(Clone)]
 pub struct DaemonMcpRuntimeAdapter {
@@ -526,7 +557,7 @@ pub struct DaemonMcpRuntimeAdapter {
     events: Arc<StdRwLock<Option<DaemonEventBus>>>,
     router: Arc<StdRwLock<Option<Weak<DaemonRouter>>>>,
     runtime_handle: Arc<StdRwLock<Option<tokio::runtime::Handle>>>,
-    live_bg_jobs: Arc<TokioMutex<HashMap<String, Arc<TokioMutex<LiveBackgroundJob>>>>>,
+    live_bg_jobs: Arc<TokioMutex<LiveBackgroundJobs>>,
     fallback_workers: Arc<StdMutex<Vec<LocalWorkerRecord>>>,
 }
 
@@ -548,7 +579,7 @@ impl DaemonMcpRuntimeAdapter {
             events: Arc::new(StdRwLock::new(events)),
             router: Arc::new(StdRwLock::new(None)),
             runtime_handle: Arc::new(StdRwLock::new(None)),
-            live_bg_jobs: Arc::new(TokioMutex::new(HashMap::new())),
+            live_bg_jobs: Arc::new(TokioMutex::new(LiveBackgroundJobs::default())),
             fallback_workers: Arc::new(StdMutex::new(Vec::new())),
         }
     }
@@ -1437,16 +1468,63 @@ fn persist_bg_job_view(jobs_dir: &Path, view: &DaemonBackgroundJobView) {
     }
 }
 
+// A preview retains only enough bytes for MAX_BG_JOB_LINE_CHARS Unicode
+// scalars. Invalid UTF-8 affects display only, never the raw log or drainage.
+const BG_JOB_PREFIX_BYTES: usize = 4 * MAX_BG_JOB_LINE_CHARS;
+
+fn bg_job_line_preview(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    strip_ansi_codes(&truncate_chars(text.trim_end_matches('\r'), MAX_BG_JOB_LINE_CHARS))
+}
+
 fn read_tail_lines_from_file(path: &Path, max_lines: usize) -> Vec<String> {
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return Vec::new();
+    use std::io::{Read, Seek, SeekFrom};
+
+    // Historical logs and new raw logs can contain arbitrarily long lines.
+    // Scan backwards for delimiters, then read only the selected prefixes.
+    let read = || -> std::io::Result<Vec<String>> {
+        let mut file = std::fs::File::open(path)?;
+        let size = file.seek(SeekFrom::End(0))?;
+        let limit = max_lines.min(MAX_BG_JOB_TAIL_LINES);
+        if size == 0 || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut ranges = Vec::with_capacity(limit);
+        let mut buf = vec![0; BG_JOB_PIPE_CHUNK_BYTES];
+        let mut pos = size;
+        let mut end = size;
+        'scan: while pos != 0 {
+            let n = pos.min(buf.len() as u64) as usize;
+            pos -= n as u64;
+            file.seek(SeekFrom::Start(pos))?;
+            file.read_exact(&mut buf[..n])?;
+            for (i, &b) in buf[..n].iter().enumerate().rev() {
+                if b == b'\n' {
+                    let newline = pos + i as u64;
+                    if newline + 1 < size {
+                        ranges.push((newline + 1, end));
+                        if ranges.len() == limit {
+                            break 'scan;
+                        }
+                    }
+                    end = newline;
+                }
+            }
+        }
+        if ranges.len() < limit {
+            ranges.push((0, end));
+        }
+        let mut lines = Vec::with_capacity(ranges.len());
+        buf.resize(BG_JOB_PREFIX_BYTES, 0);
+        for (start, end) in ranges.into_iter().rev() {
+            let n = (end - start).min(buf.len() as u64) as usize;
+            file.seek(SeekFrom::Start(start))?;
+            file.read_exact(&mut buf[..n])?;
+            lines.push(bg_job_line_preview(&buf[..n]));
+        }
+        Ok(lines)
     };
-    let lines: Vec<String> = raw
-        .lines()
-        .map(|l| truncate_chars(l, MAX_BG_JOB_LINE_CHARS))
-        .collect();
-    let start = lines.len().saturating_sub(max_lines);
-    lines[start..].to_vec()
+    read().unwrap_or_default()
 }
 
 fn strip_ansi_codes(input: &str) -> String {
@@ -1552,71 +1630,233 @@ fn build_bg_wakeup_prompt(
     out
 }
 
-async fn kill_bg_process_tree(pid: u32) {
-    #[cfg(windows)]
-    {
-        let mut kill = Command::new("taskkill");
-        kill.args(["/PID", &pid.to_string(), "/T", "/F"]);
-        kill.stdin(Stdio::null());
-        kill.stdout(Stdio::null());
-        kill.stderr(Stdio::null());
-        kill.creation_flags(CREATE_NO_WINDOW);
-        let _ = kill.status().await;
-    }
-    #[cfg(not(windows))]
-    {
-        let mut kill = Command::new("kill");
-        kill.args(["-TERM", &pid.to_string()]);
-        kill.stdin(Stdio::null());
-        kill.stdout(Stdio::null());
-        kill.stderr(Stdio::null());
-        let _ = kill.status().await;
-    }
-}
-
 fn build_shell_command(command: &str, cwd: &Path) -> Command {
     #[cfg(windows)]
     let mut cmd = {
-        let mut c = Command::new("powershell.exe");
+        let mut c = create_tokio_command("powershell.exe");
         let utf8_wrapped = format!(
             "$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); {command}"
         );
         c.args(["-NoProfile", "-NonInteractive", "-Command", &utf8_wrapped]);
-        c.creation_flags(CREATE_NO_WINDOW);
         c
     };
     #[cfg(not(windows))]
     let mut cmd = {
-        let mut c = Command::new("sh");
+        let mut c = create_tokio_command("sh");
         c.args(["-lc", command]);
         c
     };
     cmd.current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        .stderr(Stdio::piped());
     cmd
 }
 
-async fn forward_bg_job_stream<R: tokio::io::AsyncBufRead + Unpin>(
-    reader: Option<R>,
-    tx: mpsc::UnboundedSender<String>,
-) {
-    let Some(mut reader) = reader else {
-        return;
-    };
-    let mut line = String::new();
-    loop {
-        line.clear();
-        match reader.read_line(&mut line).await {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {
-                if tx.send(std::mem::take(&mut line)).is_err() {
+// Batch complete lines when available. For an unterminated line, return a
+// bounded piece instead of growing a String until LF. Keep the partial piece
+// on self: selecting the other pipe must not lose bytes already consumed.
+struct BgJobPipe<R> {
+    reader: BufReader<R>,
+    partial: Vec<u8>,
+    closed: bool,
+}
+
+impl<R: AsyncRead + Unpin> BgJobPipe<R> {
+    fn new(pipe: R) -> Self {
+        Self {
+            reader: BufReader::new(pipe),
+            partial: Vec::new(),
+            closed: false,
+        }
+    }
+
+    async fn next_chunk(&mut self) -> Vec<u8> {
+        loop {
+            let available = match self.reader.fill_buf().await {
+                Ok([]) => break,
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    log::warn!("Background job pipe read failed: {error}");
                     break;
                 }
+            };
+            let room = BG_JOB_PIPE_CHUNK_BYTES - self.partial.len();
+            let available = &available[..available.len().min(room)];
+            let n = available
+                .iter()
+                .rposition(|&b| b == b'\n')
+                .map_or(available.len(), |i| i + 1);
+            self.partial.extend_from_slice(&available[..n]);
+            self.reader.consume(n);
+            if self.partial.ends_with(b"\n") || self.partial.len() == BG_JOB_PIPE_CHUNK_BYTES {
+                return std::mem::take(&mut self.partial);
             }
         }
+        self.closed = true;
+        std::mem::take(&mut self.partial)
+    }
+}
+
+#[derive(Default)]
+struct BgJobLinePrefix(Vec<u8>);
+
+impl BgJobLinePrefix {
+    fn consume(&mut self, bytes: &[u8], eof: bool, mut emit: impl FnMut(String)) {
+        for piece in bytes.split_inclusive(|&b| b == b'\n') {
+            let line = piece.strip_suffix(b"\n");
+            let part = line.unwrap_or(piece);
+            let n = part.len().min(BG_JOB_PREFIX_BYTES - self.0.len());
+            self.0.extend_from_slice(&part[..n]);
+            if line.is_some() {
+                emit(bg_job_line_preview(&self.0));
+                self.0.clear();
+            }
+        }
+        if eof && !self.0.is_empty() {
+            emit(bg_job_line_preview(&self.0));
+            self.0.clear();
+        }
+    }
+}
+
+struct BgJobLog {
+    file: tokio::fs::File,
+    remaining: usize,
+    truncated: bool,
+}
+
+impl BgJobLog {
+    async fn record(&mut self, chunk: &[u8]) -> std::io::Result<()> {
+        let n = self.remaining.min(chunk.len());
+        if n != 0 {
+            self.file.write_all(&chunk[..n]).await?;
+            self.remaining -= n;
+        }
+        if n < chunk.len() && !self.truncated {
+            self.truncated = true;
+            self.file.write_all(BG_JOB_LOG_LIMIT_NOTICE).await?;
+        }
+        Ok(())
+    }
+
+    async fn finish(mut self, tail: &[String]) -> std::io::Result<()> {
+        if self.truncated {
+            for line in tail {
+                self.file.write_all(line.as_bytes()).await?;
+                self.file.write_all(b"\n").await?;
+            }
+        }
+        self.file.flush().await
+    }
+}
+
+async fn drain_bg_job_output(
+    stdout: impl AsyncRead + Unpin,
+    stderr: impl AsyncRead + Unpin,
+    log_file: tokio::fs::File,
+    live: &TokioMutex<LiveBackgroundJob>,
+    adapter: &DaemonMcpRuntimeAdapter,
+    jobs_dir: &Path,
+) {
+    let mut stdout = BgJobPipe::new(stdout);
+    let mut stderr = BgJobPipe::new(stderr);
+    let mut prefixes = [BgJobLinePrefix::default(), BgJobLinePrefix::default()];
+    let mut log = Some(BgJobLog {
+        file: log_file,
+        remaining: BG_JOB_RAW_LOG_LIMIT,
+        truncated: false,
+    });
+    let mut last_emit = Instant::now() - BG_JOB_LIVE_EMIT_THROTTLE;
+    // No producer queue: the two pipes backpressure on the log sink. Partial
+    // lines are independent even when long records interleave in the raw log.
+    while !stdout.closed || !stderr.closed {
+        let (stream, bytes) = tokio::select! {
+            bytes = stdout.next_chunk(), if !stdout.closed => (0, bytes),
+            bytes = stderr.next_chunk(), if !stderr.closed => (1, bytes),
+        };
+        if let Some(file) = &mut log {
+            if let Err(error) = file.record(&bytes).await {
+                log::warn!("Background job log write failed: {error}");
+                log = None; // Keep draining even if the disk fills up.
+            }
+        }
+        let snapshot = {
+            let mut guard = live.lock().await;
+            let before = guard.view.line_count;
+            guard.view.log_truncated |= log.as_ref().is_none_or(|f| f.truncated);
+            let eof = if stream == 0 {
+                stdout.closed
+            } else {
+                stderr.closed
+            };
+            prefixes[stream].consume(&bytes, eof, |line| guard.append_line(line));
+            let changed = guard.view.line_count != before;
+            if changed {
+                guard.view.updated_at = Utc::now().to_rfc3339();
+            }
+            if changed && last_emit.elapsed() >= BG_JOB_LIVE_EMIT_THROTTLE {
+                last_emit = Instant::now();
+                Some(guard.view.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(snapshot) = snapshot {
+            persist_bg_job_view(jobs_dir, &snapshot);
+            adapter.emit_event(
+                BG_JOB_UPDATED_EVENT,
+                serde_json::to_value(&snapshot).unwrap_or(Value::Null),
+            );
+        }
+    }
+    if let Some(file) = log {
+        let tail = if file.truncated {
+            live.lock().await.tail_slice(MAX_BG_JOB_TAIL_LINES)
+        } else {
+            Vec::new()
+        };
+        if let Err(error) = file.finish(&tail).await {
+            log::warn!("Background job log flush failed: {error}");
+        }
+    }
+}
+
+async fn supervise_bg_job(
+    mut child: tokio::process::Child,
+    mut tree: TreeGuard,
+    cancel: &CancellationToken,
+    drain: impl Future<Output = ()>,
+) -> std::io::Result<Option<std::process::ExitStatus>> {
+    let wait = async move {
+        let exit = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => None,
+            result = child.wait() => Some(result),
+        };
+        // The shell exiting successfully does not mean its children exited.
+        // Close the Job / kill the owned group before waiting for inherited
+        // pipes. The monitor never looks up a process tree by a saved PID.
+        let cleanup = tree.terminate();
+        if !matches!(&exit, Some(Ok(_))) {
+            let _ = child.start_kill();
+            child.wait().await?;
+        }
+        cleanup?;
+        exit.transpose()
+    };
+    tokio::pin!(wait, drain);
+    tokio::select! {
+        biased;
+        result = &mut wait => {
+            // An unrelated/escaped writer can keep a pipe open. Dropping this
+            // scoped future closes both readers; there are no detached tasks.
+            if tokio::time::timeout(BG_JOB_PIPE_DRAIN_TIMEOUT, drain).await.is_err() {
+                log::warn!("Background job pipe drain timed out after tree cleanup");
+            }
+            result
+        }
+        () = &mut drain => wait.await, // EOF on both streams need not mean exit.
     }
 }
 
@@ -1668,6 +1908,7 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
             updated_at: now,
             finished_at: None,
             log_path: log_path.to_string_lossy().into_owned(),
+            log_truncated: false,
             last_output_line: None,
             line_count: 0,
             on_complete_prompt: request.on_complete_prompt,
@@ -1675,151 +1916,91 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
             dismissed: false,
         };
 
+        // The synchronous MCP bridge can create a short-lived runtime. Bind
+        // both the process IO registration and its monitor to the daemon.
+        let handle = adapter
+            .runtime_handle()
+            .ok_or_else(|| McpToolError::internal("No runtime for background job supervision"))?;
         let result_view = block_on_daemon(async move {
             tokio::fs::create_dir_all(&jobs_dir)
                 .await
                 .map_err(|err| McpToolError::internal(format!("create bg_jobs dir: {err}")))?;
-            let _ = OpenOptions::new()
-                .create(true)
-                .truncate(true)
+            // Admission and publication share the shutdown lock: a racing
+            // start is either rejected before spawn or included in shutdown.
+            let mut jobs = adapter.live_bg_jobs.lock().await;
+            if jobs.closing {
+                return Err(McpToolError::internal(
+                    "Background job supervisor is shutting down",
+                ));
+            }
+            let log_file = OpenOptions::new()
+                .create_new(true)
                 .write(true)
                 .open(&log_path)
                 .await
                 .map_err(|err| McpToolError::internal(format!("create job log: {err}")))?;
-
-            let mut child = build_shell_command(&view.command, &cwd_path)
-                .spawn()
-                .map_err(|err| McpToolError::internal(format!("spawn background job: {err}")))?;
-            let pid = child.id();
-            let stdout = child.stdout.take();
-            let stderr = child.stderr.take();
-
+            // owned_process is the daemon's streaming process-tree facade:
+            // a private pgid, or suspended spawn + kill-on-close Job + resume.
+            let spawned = {
+                let _runtime = handle.enter();
+                spawn_tokio(&mut build_shell_command(&view.command, &cwd_path))
+            };
+            let (mut child, tree) = match spawned {
+                Ok(owned) => owned,
+                Err(error) => {
+                    drop(jobs);
+                    drop(log_file);
+                    let _ = tokio::fs::remove_file(&log_path).await;
+                    return Err(McpToolError::internal(format!(
+                        "spawn managed background job: {error}"
+                    )));
+                }
+            };
+            let stdout = child.stdout.take().expect("piped background job stdout");
+            let stderr = child.stderr.take().expect("piped background job stderr");
             let cancel_token = CancellationToken::new();
+            let (finished_tx, finished) = watch::channel(false);
             let live = Arc::new(TokioMutex::new(LiveBackgroundJob {
                 view: view.clone(),
                 tail: VecDeque::with_capacity(MAX_BG_JOB_TAIL_LINES),
-                pid,
-                cancel_requested: false,
                 started_instant: Instant::now(),
                 cancel_token: cancel_token.clone(),
+                finished,
             }));
-
-            adapter
-                .live_bg_jobs
-                .lock()
-                .await
-                .insert(job_id.clone(), Arc::clone(&live));
+            jobs.by_id.insert(job_id.clone(), Arc::clone(&live));
+            drop(jobs);
             persist_bg_job_view(&jobs_dir, &view);
             adapter.emit_event(
                 BG_JOB_UPDATED_EVENT,
                 serde_json::to_value(&view).unwrap_or(Value::Null),
             );
 
-            let monitor_future = {
+            handle.spawn({
                 let adapter = adapter.clone();
                 let jobs_dir = jobs_dir.clone();
-                let log_path = log_path.clone();
-                let live = Arc::clone(&live);
-                let job_id = job_id.clone();
                 async move {
-                    let (line_tx, mut line_rx) = mpsc::unbounded_channel::<String>();
-                    let out_task = tokio::spawn(forward_bg_job_stream(
-                        stdout.map(BufReader::new),
-                        line_tx.clone(),
-                    ));
-                    let err_task = tokio::spawn(forward_bg_job_stream(
-                        stderr.map(BufReader::new),
-                        line_tx.clone(),
-                    ));
-                    drop(line_tx);
-
-                    let drain_task = {
-                        let adapter = adapter.clone();
-                        let jobs_dir = jobs_dir.clone();
-                        let log_path = log_path.clone();
-                        let live = Arc::clone(&live);
-                        tokio::spawn(async move {
-                            let mut log_file = OpenOptions::new()
-                                .create(true)
-                                .append(true)
-                                .open(&log_path)
-                                .await
-                                .ok();
-                            let mut last_emit = Instant::now() - BG_JOB_LIVE_EMIT_THROTTLE;
-                            while let Some(line) = line_rx.recv().await {
-                                if let Some(file) = log_file.as_mut() {
-                                    let _ = file.write_all(line.as_bytes()).await;
-                                }
-                                let snapshot = {
-                                    let mut guard = live.lock().await;
-                                    guard.append_line(&line);
-                                    if last_emit.elapsed() >= BG_JOB_LIVE_EMIT_THROTTLE {
-                                        last_emit = Instant::now();
-                                        Some(guard.view.clone())
-                                    } else {
-                                        None
-                                    }
-                                };
-                                if let Some(snapshot) = snapshot {
-                                    persist_bg_job_view(&jobs_dir, &snapshot);
-                                    adapter.emit_event(
-                                        BG_JOB_UPDATED_EVENT,
-                                        serde_json::to_value(&snapshot).unwrap_or(Value::Null),
-                                    );
-                                }
-                            }
-                            if let Some(mut file) = log_file {
-                                let _ = file.flush().await;
-                            }
-                        })
-                    };
-
-                    let (status, exit_code) = tokio::select! {
-                        _ = cancel_token.cancelled() => {
-                            if let Some(pid) = pid {
-                                kill_bg_process_tree(pid).await;
-                            }
-                            let _ = child.kill().await;
-                            let _ = child.wait().await;
-                            (BackgroundJobStatus::Cancelled, None)
-                        }
-                        waited = child.wait() => {
-                            match waited {
-                                Ok(exit) => {
-                                    let code = exit.code();
-                                    if exit.success() {
-                                        (BackgroundJobStatus::Completed, code)
-                                    } else {
-                                        (BackgroundJobStatus::Failed, code)
-                                    }
-                                }
-                                Err(_) => (BackgroundJobStatus::Failed, None),
-                            }
-                        }
-                    };
-
-                    let _ = out_task.await;
-                    let _ = err_task.await;
-                    let _ = drain_task.await;
+                    let output = drain_bg_job_output(stdout, stderr, log_file, &live, &adapter, &jobs_dir);
+                    let exit = supervise_bg_job(child, tree, &cancel_token, output).await;
 
                     let (final_view, tail_for_wakeup, elapsed, should_wake) = {
                         let mut guard = live.lock().await;
                         let finished = Utc::now().to_rfc3339();
-                        guard.pid = None;
-                        let final_status = if guard.cancel_requested {
-                            BackgroundJobStatus::Cancelled
-                        } else {
-                            status
+                        let (final_status, exit_code) = match exit {
+                            Err(error) => {
+                                log::warn!("Background job {job_id} supervision failed: {error}");
+                                (BackgroundJobStatus::Failed, None)
+                            }
+                            // A cancel arriving during the final drain must not
+                            // rewrite an already observed shell exit code.
+                            Ok(None) => (BackgroundJobStatus::Cancelled, None),
+                            Ok(Some(exit)) if exit.success() => (BackgroundJobStatus::Completed, exit.code()),
+                            Ok(Some(exit)) => (BackgroundJobStatus::Failed, exit.code()),
                         };
                         guard.view.status = final_status;
-                        guard.view.exit_code = if final_status == BackgroundJobStatus::Cancelled {
-                            None
-                        } else {
-                            exit_code
-                        };
+                        guard.view.exit_code = exit_code;
                         guard.view.updated_at = finished.clone();
                         guard.view.finished_at = Some(finished);
-                        let should_wake = !guard.cancel_requested
+                        let should_wake = !cancel_token.is_cancelled()
                             && final_status != BackgroundJobStatus::Cancelled
                             && guard.view.wake_on_complete
                             && !guard.view.session_id.is_empty();
@@ -1835,7 +2016,8 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
                         BG_JOB_UPDATED_EVENT,
                         serde_json::to_value(&final_view).unwrap_or(Value::Null),
                     );
-                    adapter.live_bg_jobs.lock().await.remove(&job_id);
+                    adapter.live_bg_jobs.lock().await.by_id.remove(&job_id);
+                    let _ = finished_tx.send(true);
 
                     if should_wake {
                         let wakeup_prompt =
@@ -1869,18 +2051,13 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
                         }
                     }
                 }
-            };
-
-            if let Some(handle) = adapter.runtime_handle() {
-                handle.spawn(monitor_future);
-            } else {
-                tokio::spawn(monitor_future);
-            }
+            });
 
             Ok::<DaemonBackgroundJobView, McpToolError>(view)
         })??;
 
-        serde_json::to_value(&result_view).map_err(|error| McpToolError::internal(error.to_string()))
+        serde_json::to_value(&result_view)
+            .map_err(|error| McpToolError::internal(error.to_string()))
     }
 
     fn job_status(&self, arguments: Value) -> Result<Value, McpToolError> {
@@ -1897,7 +2074,7 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
         }
 
         let detail = block_on_daemon(async move {
-            if let Some(live) = adapter.live_bg_jobs.lock().await.get(&job_id).cloned() {
+            if let Some(live) = adapter.live_bg_jobs.lock().await.by_id.get(&job_id).cloned() {
                 let guard = live.lock().await;
                 return Ok(DaemonBackgroundJobDetail {
                     job: guard.view.clone(),
@@ -1943,7 +2120,7 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
                 }
             }
             let live_entries: Vec<Arc<TokioMutex<LiveBackgroundJob>>> =
-                adapter.live_bg_jobs.lock().await.values().cloned().collect();
+                adapter.live_bg_jobs.lock().await.by_id.values().cloned().collect();
             for live in live_entries {
                 let guard = live.lock().await;
                 by_id.insert(guard.view.id.clone(), guard.view.clone());
@@ -1979,27 +2156,9 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
         let jobs_dir = adapter.flint_native.bg_jobs_dir().to_path_buf();
 
         let view = block_on_daemon(async move {
-            if let Some(live) = adapter.live_bg_jobs.lock().await.get(&job_id).cloned() {
-                let (pid, updated) = {
-                    let mut guard = live.lock().await;
-                    guard.cancel_requested = true;
-                    guard.cancel_token.cancel();
-                    let pid = guard.pid;
-                    let now = Utc::now().to_rfc3339();
-                    guard.view.status = BackgroundJobStatus::Cancelled;
-                    guard.view.updated_at = now.clone();
-                    guard.view.finished_at = Some(now);
-                    (pid, guard.view.clone())
-                };
-                if let Some(pid) = pid {
-                    kill_bg_process_tree(pid).await;
-                }
-                persist_bg_job_view(&jobs_dir, &updated);
-                adapter.emit_event(
-                    BG_JOB_UPDATED_EVENT,
-                    serde_json::to_value(&updated).unwrap_or(Value::Null),
-                );
-                return Ok(updated);
+            let live = adapter.live_bg_jobs.lock().await.by_id.get(&job_id).cloned();
+            if let Some(live) = live {
+                return cancel_live_bg_job(live).await.map_err(McpToolError::internal);
             }
 
             let meta_path = jobs_dir.join(format!("{}.json", sanitize_id_component(&job_id)));
@@ -2007,6 +2166,9 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
                 .map_err(|_| McpToolError::not_found(format!("Background job not found: {job_id}")))?;
             let mut job: DaemonBackgroundJobView = serde_json::from_str(&raw)
                 .map_err(|err| McpToolError::internal(format!("Invalid job metadata: {err}")))?;
+            if !job.status.is_active() {
+                return Ok(job);
+            }
             let now = Utc::now().to_rfc3339();
             job.status = BackgroundJobStatus::Cancelled;
             job.updated_at = now.clone();
@@ -2566,6 +2728,9 @@ impl DaemonMcpOrchestrationServer {
     /// `openbitfun_core::flint_mcp_orchestration::register_loopback_base`, and
     /// spawns the Axum HTTP server task. Idempotent if already running.
     pub async fn start(self: &Arc<Self>) -> Result<String, String> {
+        // Publish the listener/token and reopen job admission as one lifecycle
+        // operation with respect to shutdown, including while bind is pending.
+        let mut server_task = self.server_task.lock().await;
         if self
             .started
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -2595,6 +2760,7 @@ impl DaemonMcpOrchestrationServer {
             }
         };
 
+        self.adapter.live_bg_jobs.lock().await.closing = false;
         let url = format!("http://127.0.0.1:{}/mcp", bound.port());
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             self.adapter.set_runtime_handle(handle);
@@ -2634,7 +2800,7 @@ impl DaemonMcpOrchestrationServer {
                 log::warn!("Flint Daemon Orchestration MCP loopback server stopped: {error}");
             }
         });
-        *self.server_task.lock().await = Some(handle);
+        *server_task = Some(handle);
         Ok(url)
     }
 
@@ -2654,33 +2820,27 @@ impl DaemonMcpOrchestrationServer {
         });
     }
 
-    /// Gracefully stops the loopback HTTP listener and cancels any live
-    /// detached background job monitor tasks.
+    /// Stops admission and waits for live monitors to clean up their trees,
+    /// drain inherited pipes and publish terminal metadata.
     pub async fn shutdown(&self) {
+        let mut server_task = self.server_task.lock().await;
         if let Some(token) = self.shutdown_token.lock().ok().and_then(|mut g| g.take()) {
             token.cancel();
         }
-        if let Some(handle) = self.server_task.lock().await.take() {
-            let _ = handle.await;
-        }
-        let live_jobs: Vec<Arc<TokioMutex<LiveBackgroundJob>>> = self
-            .adapter
-            .live_bg_jobs
-            .lock()
-            .await
-            .drain()
-            .map(|(_, job)| job)
-            .collect();
-        for job in live_jobs {
-            let pid = {
-                let mut guard = job.lock().await;
-                guard.cancel_requested = true;
-                guard.cancel_token.cancel();
-                guard.pid
-            };
-            if let Some(pid) = pid {
-                kill_bg_process_tree(pid).await;
+        let live_jobs = {
+            let mut jobs = self.adapter.live_bg_jobs.lock().await;
+            jobs.closing = true;
+            jobs.by_id.values().cloned().collect::<Vec<_>>()
+        };
+        for result in
+            futures_util::future::join_all(live_jobs.into_iter().map(cancel_live_bg_job)).await
+        {
+            if let Err(error) = result {
+                log::warn!("Background job shutdown failed: {error}");
             }
+        }
+        if let Some(handle) = server_task.take() {
+            let _ = handle.await;
         }
         if let Ok(mut guard) = self.endpoint.lock() {
             *guard = None;
@@ -2712,7 +2872,8 @@ impl DaemonMcpOrchestrationServer {
         let entry = self.workspace_entry(key).await;
         let provider = Arc::clone(&entry.provider);
         let name = tool_name.to_string();
-        let arguments = if args.is_null() { json!({}) } else { args };
+        let mut arguments = if args.is_null() { json!({}) } else { args };
+        normalize_tool_arguments(tool_name, &mut arguments);
         tokio::task::spawn_blocking(move || provider.call_tool(&name, &arguments))
             .await
             .map_err(|err| format!("In-process MCP tool task failed: {err}"))?
@@ -2803,6 +2964,27 @@ fn extract_authorized_workspace(headers: &HeaderMap) -> Option<String> {
         .and_then(authenticate_loopback_token)
 }
 
+/// Keep the advertised schemas canonical. Other tools and unparseable
+/// payloads go through the original JSON-RPC framing unchanged.
+fn normalize_memory_call_payload(body: String) -> String {
+    let Ok(mut request) = serde_json::from_str::<Value>(body.trim()) else {
+        return body;
+    };
+    if request["method"] != "tools/call" {
+        return body;
+    }
+    let name = match request["params"]["name"].as_str() {
+        Some(TOOL_MEMORY_SEARCH) => TOOL_MEMORY_SEARCH,
+        Some(TOOL_MEMORY_REMEMBER) => TOOL_MEMORY_REMEMBER,
+        _ => return body,
+    };
+    let Some(arguments) = request.pointer_mut("/params/arguments") else {
+        return body;
+    };
+    normalize_tool_arguments(name, arguments);
+    request.to_string()
+}
+
 async fn handle_mcp_http_post(
     AxumState(server_host): AxumState<Arc<DaemonMcpOrchestrationServer>>,
     headers: HeaderMap,
@@ -2818,11 +3000,13 @@ async fn handle_mcp_http_post(
     };
     let entry = server_host.workspace_entry(workspace).await;
     let mcp_server = Arc::clone(&entry.server);
-    let response =
-        tokio::task::spawn_blocking(move || StreamableHttpFraming::handle_request(&mcp_server, &body))
-            .await
-            .ok()
-            .flatten();
+    let response = tokio::task::spawn_blocking(move || {
+        let body = normalize_memory_call_payload(body);
+        StreamableHttpFraming::handle_request(&mcp_server, &body)
+    })
+    .await
+    .ok()
+    .flatten();
     match response {
         Some(payload) => (StatusCode::OK, json_ct, payload),
         None => (StatusCode::ACCEPTED, json_ct, String::new()),
@@ -2950,7 +3134,7 @@ pub fn register_mcp_orchestration_commands(
                 .map_err(|err| format!("bg job list task failed: {err}"))?;
 
                 let live_entries: Vec<Arc<TokioMutex<LiveBackgroundJob>>> =
-                    adapter.live_bg_jobs.lock().await.values().cloned().collect();
+                    adapter.live_bg_jobs.lock().await.by_id.values().cloned().collect();
                 for live in live_entries {
                     let guard = live.lock().await;
                     by_id.insert(guard.view.id.clone(), guard.view.clone());
@@ -3003,7 +3187,7 @@ pub fn register_mcp_orchestration_commands(
                     .unwrap_or(DEFAULT_BG_JOB_TAIL_LINES)
                     .clamp(1, MAX_BG_JOB_TAIL_LINES);
 
-                if let Some(live) = adapter.live_bg_jobs.lock().await.get(&job_id).cloned() {
+                if let Some(live) = adapter.live_bg_jobs.lock().await.by_id.get(&job_id).cloned() {
                     let guard = live.lock().await;
                     let detail = DaemonBackgroundJobDetail {
                         job: guard.view.clone(),
@@ -3052,25 +3236,10 @@ pub fn register_mcp_orchestration_commands(
                     return Ok(Value::Null);
                 };
                 let jobs_dir = adapter.flint_native.bg_jobs_dir().to_path_buf();
-                if let Some(live) = adapter.live_bg_jobs.lock().await.get(&job_id).cloned() {
-                    let (pid, updated) = {
-                        let mut guard = live.lock().await;
-                        guard.cancel_requested = true;
-                        guard.cancel_token.cancel();
-                        let pid = guard.pid;
-                        let now = Utc::now().to_rfc3339();
-                        guard.view.status = BackgroundJobStatus::Cancelled;
-                        guard.view.updated_at = now.clone();
-                        guard.view.finished_at = Some(now);
-                        (pid, guard.view.clone())
-                    };
-                    if let Some(pid) = pid {
-                        kill_bg_process_tree(pid).await;
-                    }
-                    persist_bg_job_view(&jobs_dir, &updated);
-                    let val = serde_json::to_value(&updated).unwrap_or(Value::Null);
-                    events.emit(BG_JOB_UPDATED_EVENT, val.clone());
-                    return Ok(val);
+                let live = adapter.live_bg_jobs.lock().await.by_id.get(&job_id).cloned();
+                if let Some(live) = live {
+                    let updated = cancel_live_bg_job(live).await?;
+                    return serde_json::to_value(updated).map_err(|err| err.to_string());
                 }
 
                 let meta_path = jobs_dir.join(format!("{}.json", sanitize_id_component(&job_id)));
@@ -3080,6 +3249,9 @@ pub fn register_mcp_orchestration_commands(
                     }
                     let raw = std::fs::read_to_string(&meta_path).ok()?;
                     let mut job: DaemonBackgroundJobView = serde_json::from_str(&raw).ok()?;
+                    if !job.status.is_active() {
+                        return Some(job);
+                    }
                     let now = Utc::now().to_rfc3339();
                     job.status = BackgroundJobStatus::Cancelled;
                     job.updated_at = now.clone();
@@ -3120,7 +3292,7 @@ pub fn register_mcp_orchestration_commands(
                     return Ok(Value::Null);
                 };
                 let jobs_dir = adapter.flint_native.bg_jobs_dir().to_path_buf();
-                if let Some(live) = adapter.live_bg_jobs.lock().await.get(&job_id).cloned() {
+                if let Some(live) = adapter.live_bg_jobs.lock().await.by_id.get(&job_id).cloned() {
                     let updated = {
                         let mut guard = live.lock().await;
                         guard.view.dismissed = true;
@@ -3222,6 +3394,282 @@ pub(crate) mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.root_dir);
         }
+    }
+
+    fn bg_job_backend(harness: &TestHarness) -> DaemonBackgroundJobBackend {
+        DaemonBackgroundJobBackend {
+            adapter: harness.server.adapter().clone(),
+            workspace_root: harness.workspace_dir.clone(),
+        }
+    }
+
+    fn bg_job_request(command: &str) -> Value {
+        json!({
+            "sessionId": "bg-job-test",
+            "title": "Background job fixture",
+            "command": command,
+            "wakeOnComplete": false
+        })
+    }
+
+    // Wait for publication/removal, not just the shell's exit. The subsequent
+    // status query exercises the same on-disk path as a reconnected client.
+    async fn finished_bg_job(
+        backend: &DaemonBackgroundJobBackend,
+        id: &str,
+    ) -> DaemonBackgroundJobDetail {
+        let live = backend
+            .adapter
+            .live_bg_jobs
+            .lock()
+            .await
+            .by_id
+            .get(id)
+            .cloned();
+        if let Some(live) = live {
+            let mut done = live.lock().await.finished.clone();
+            tokio::time::timeout(Duration::from_secs(15), done.wait_for(|done| *done))
+                .await
+                .expect("background job did not finish")
+                .expect("background job monitor disappeared");
+        }
+        serde_json::from_value(backend.job_status(json!({"jobId": id})).unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn bg_job_unterminated_stream_yields_bounded_chunks_before_eof() {
+        let (mut writer, reader) = tokio::io::duplex(2 * BG_JOB_PIPE_CHUNK_BYTES + 1);
+        writer
+            .write_all(&vec![0xff; 2 * BG_JOB_PIPE_CHUNK_BYTES + 1])
+            .await
+            .unwrap();
+        let mut pipe = BgJobPipe::new(reader);
+        let mut prefix = BgJobLinePrefix::default();
+        for _ in 0..2 {
+            let bytes = tokio::time::timeout(Duration::from_secs(2), pipe.next_chunk())
+                .await
+                .expect("reader waited for LF or EOF");
+            assert_eq!(bytes.len(), BG_JOB_PIPE_CHUNK_BYTES);
+            prefix.consume(&bytes, false, |_| panic!("not a complete line"));
+            assert!(prefix.0.len() <= BG_JOB_PREFIX_BYTES);
+        }
+        drop(writer);
+        let rest = pipe.next_chunk().await;
+        assert_eq!(rest, [0xff]);
+        assert!(pipe.closed);
+        let mut lines = Vec::new();
+        prefix.consume(&rest, true, |line| lines.push(line));
+        assert_eq!(lines, vec!["\u{fffd}".repeat(MAX_BG_JOB_LINE_CHARS)]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bg_job_drains_both_full_binary_pipes_and_counts_unterminated_line() {
+        let harness = TestHarness::new("bg-job-binary").await;
+        let backend = bg_job_backend(&harness);
+        let mut stdout = vec![0xff; 64 * BG_JOB_PIPE_CHUNK_BYTES + 3];
+        stdout.push(b'\n');
+        for _ in 0..=MAX_BG_JOB_TAIL_LINES {
+            stdout.extend_from_slice(b"stdout-ok\r\n");
+        }
+        let stderr = [0xfe, 0].repeat(32 * BG_JOB_PIPE_CHUNK_BYTES + 1);
+        std::fs::write(harness.workspace_dir.join("out.bin"), &stdout).unwrap();
+        std::fs::write(harness.workspace_dir.join("err.bin"), &stderr).unwrap();
+
+        // Fill stderr (without LF) while stdout is open, then fill stdout
+        // while stderr is still open. A sequential pipe reader deadlocks.
+        #[cfg(unix)]
+        let command = "cat err.bin >&2 && cat out.bin";
+        #[cfg(windows)]
+        let command = r#"$ErrorActionPreference = 'Stop';
+            $f = [IO.File]::OpenRead((Resolve-Path err.bin).Path);
+            $f.CopyTo([Console]::OpenStandardError()); $f.Dispose();
+            $f = [IO.File]::OpenRead((Resolve-Path out.bin).Path);
+            $f.CopyTo([Console]::OpenStandardOutput()); $f.Dispose()"#;
+        let started = backend.job_start(bg_job_request(command)).unwrap();
+        let detail = finished_bg_job(&backend, started["id"].as_str().unwrap()).await;
+        assert_eq!(detail.job.status, BackgroundJobStatus::Completed);
+        assert_eq!(detail.job.exit_code, Some(0));
+        assert_eq!(detail.job.line_count, MAX_BG_JOB_TAIL_LINES + 3);
+        assert_eq!(detail.tail_lines.len(), DEFAULT_BG_JOB_TAIL_LINES);
+        assert!(detail.tail_lines.iter().any(|line| line == "stdout-ok"));
+        assert!(detail
+            .tail_lines
+            .iter()
+            .all(|s| s.chars().count() <= MAX_BG_JOB_LINE_CHARS));
+
+        // Inter-stream ordering is unspecified; each stream's bytes, including
+        // invalid UTF-8, NULs and the unterminated record, must be lossless.
+        let raw = std::fs::read(detail.job.log_path).unwrap();
+        let (actual_stderr, actual_stdout): (Vec<_>, Vec<_>) =
+            raw.into_iter().partition(|&b| matches!(b, 0xfe | 0));
+        assert_eq!(actual_stdout.len(), stdout.len());
+        assert_eq!(actual_stderr.len(), stderr.len());
+        assert!(actual_stdout == stdout);
+        assert!(actual_stderr == stderr);
+    }
+
+    #[tokio::test]
+    async fn bg_job_raw_log_caps_disk_and_preserves_the_final_tail() {
+        let h = TestHarness::new("bg-log-limit").await;
+        let path = h.workspace_dir.join("bounded.log");
+        let mut log = BgJobLog {
+            file: tokio::fs::File::create(&path).await.unwrap(),
+            remaining: 5,
+            truncated: false,
+        };
+        log.record(b"ABCD").await.unwrap();
+        log.record(b"E").await.unwrap();
+        assert!(!log.truncated);
+        let chunk = vec![b'x'; BG_JOB_PIPE_CHUNK_BYTES];
+        for _ in 0..16 {
+            log.record(&chunk).await.unwrap();
+        }
+        assert!(log.truncated);
+        log.finish(&["actual last line".into()]).await.unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(),
+            [b"ABCDE".as_slice(), BG_JOB_LOG_LIMIT_NOTICE, b"actual last line\n"].concat());
+        assert_eq!(read_tail_lines_from_file(&path, 1), ["actual last line"]);
+    }
+
+    #[tokio::test]
+    async fn bg_job_offline_tail_caps_large_lines_and_survives_invalid_utf8() {
+        let harness = TestHarness::new("bg-job-historical-tail").await;
+        let path = harness.workspace_dir.join("old.log");
+        let mut bytes = b"old\r\n\n".to_vec();
+        bytes.extend_from_slice("界".repeat(10 * BG_JOB_PIPE_CHUNK_BYTES).as_bytes());
+        bytes.extend_from_slice(b"\r\nbad:\xff\0");
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(
+            read_tail_lines_from_file(&path, 3),
+            vec![
+                String::new(),
+                "界".repeat(MAX_BG_JOB_LINE_CHARS),
+                "bad:\u{fffd}\0".to_string()
+            ]
+        );
+
+        // One line spans many backward-scan windows and has no LF at all.
+        std::fs::write(&path, vec![0xff; 32 * BG_JOB_PIPE_CHUNK_BYTES]).unwrap();
+        assert_eq!(
+            read_tail_lines_from_file(&path, 1),
+            vec!["\u{fffd}".repeat(MAX_BG_JOB_LINE_CHARS)]
+        );
+    }
+
+    // This leaf keeps the job's output handles open. Its private socket is a
+    // liveness witness independent of PID reuse, zombie reaping and log EOF.
+    #[test]
+    #[ignore = "spawned inside an owned process tree"]
+    fn bg_job_leaf_fixture() {
+        let Ok(port) = std::env::var("FLINT_TEST_BG_JOB_LEAF_PORT") else {
+            return;
+        };
+        let mut socket =
+            std::net::TcpStream::connect(("127.0.0.1", port.parse::<u16>().unwrap())).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(120)))
+            .unwrap();
+        let _ = std::io::Read::read(&mut socket, &mut [0u8; 1]);
+    }
+
+    enum TreeTestEnd {
+        Cancel,
+        ParentExit,
+        Shutdown,
+    }
+
+    async fn check_bg_job_tree(end: TreeTestEnd) {
+        use tokio::io::AsyncReadExt;
+
+        let harness = TestHarness::new("bg-job-tree").await;
+        let backend = bg_job_backend(&harness);
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let exe = std::env::current_exe().unwrap();
+        let exe = exe.to_str().unwrap();
+        let test = "mcp_orchestration::tests::bg_job_leaf_fixture";
+        #[cfg(unix)]
+        let command = format!(
+            "FLINT_TEST_BG_JOB_LEAF_PORT={port} '{}' --ignored --exact {test} --nocapture & \
+             while [ ! -f exit-parent ]; do sleep 0.1; done; exit 23",
+            exe.replace('\'', "'\\''")
+        );
+        #[cfg(windows)]
+        let command = format!(
+            "$ErrorActionPreference = 'Stop'; $env:FLINT_TEST_BG_JOB_LEAF_PORT = '{port}'; \
+             Start-Process -FilePath '{}' -ArgumentList '--ignored --exact {test} --nocapture' -NoNewWindow; \
+             while (!(Test-Path -LiteralPath exit-parent)) {{ Start-Sleep -Milliseconds 100 }}; exit 23",
+            exe.replace('\'', "''")
+        );
+
+        let started = backend.job_start(bg_job_request(&command)).unwrap();
+        let id = started["id"].as_str().unwrap();
+        let (mut leaf, _) = tokio::time::timeout(Duration::from_secs(30), listener.accept())
+            .await
+            .expect("descendant never connected")
+            .unwrap();
+        let (status, code) = match end {
+            TreeTestEnd::Cancel => {
+                let cancel_backend = bg_job_backend(&harness);
+                let target = json!({"jobId": id});
+                let reply = tokio::time::timeout(
+                    Duration::from_secs(15),
+                    tokio::task::spawn_blocking(move || cancel_backend.job_cancel(target)),
+                )
+                .await
+                .expect("cancel hung on inherited pipes")
+                .unwrap()
+                .unwrap();
+                assert_eq!(reply["status"], "cancelled");
+                (BackgroundJobStatus::Cancelled, None)
+            }
+            TreeTestEnd::ParentExit => {
+                // Release only the shell. The leaf is still blocked on our socket.
+                std::fs::write(harness.workspace_dir.join("exit-parent"), b"go").unwrap();
+                (BackgroundJobStatus::Failed, Some(23))
+            }
+            TreeTestEnd::Shutdown => {
+                tokio::time::timeout(Duration::from_secs(15), harness.server.shutdown())
+                    .await
+                    .expect("shutdown hung on inherited pipes");
+                assert!(backend.job_start(bg_job_request(&command)).is_err());
+                (BackgroundJobStatus::Cancelled, None)
+            }
+        };
+        let detail = finished_bg_job(&backend, id).await;
+        assert_eq!((detail.job.status, detail.job.exit_code), (status, code));
+        assert!(detail.job.finished_at.is_some());
+
+        let read = tokio::time::timeout(Duration::from_secs(5), leaf.read(&mut [0u8; 1]))
+            .await
+            .expect("descendant survived tree cleanup");
+        match read {
+            Ok(n) => assert_eq!(n, 0, "unexpected data from descendant"),
+            Err(e) => assert!(
+                matches!(
+                    e.kind(),
+                    std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+                ),
+                "{e}"
+            ),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bg_job_cancel_terminates_live_descendant() {
+        check_bg_job_tree(TreeTestEnd::Cancel).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bg_job_parent_exit_preserves_code_and_terminates_descendant() {
+        check_bg_job_tree(TreeTestEnd::ParentExit).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bg_job_shutdown_terminates_descendant_and_rejects_late_start() {
+        check_bg_job_tree(TreeTestEnd::Shutdown).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3368,6 +3816,65 @@ pub(crate) mod tests {
             .expect("item_add text block");
         assert!(item_text.contains("Verify daemon MCP item creation"));
 
+        // The wire schema stays canonical. Aliases must reach its validator
+        // as text/limit; unrelated keys and invalid values must still fail.
+        let remember = list_json["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "memory_remember")
+            .unwrap();
+        let schema = &remember["inputSchema"];
+        assert_eq!(schema["required"], json!(["text"]));
+        assert_eq!(schema["additionalProperties"], false);
+        assert!(schema["properties"].get("content").is_none());
+
+        for (name, arguments, rejected_key) in [
+            (
+                "memory_remember",
+                json!({"content": "Loopback requests use workspace tokens."}),
+                None,
+            ),
+            (
+                "memory_search",
+                json!({"query": "loopback", "topK": 1}),
+                None,
+            ),
+            (
+                "memory_search",
+                json!({"query": "loopback", "top_k": "bad"}),
+                Some("limit"),
+            ),
+            (
+                "memory_remember",
+                json!({"body": "Do not save.", "extra": true}),
+                Some("extra"),
+            ),
+        ] {
+            let response = client
+                .post(&url)
+                .bearer_auth(&active.token)
+                .json(&json!({
+                    "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                    "params": {"name": name, "arguments": arguments}
+                }))
+                .send()
+                .await
+                .expect("send memory tool call");
+            assert_eq!(response.status(), reqwest::StatusCode::OK);
+            let reply: Value = response.json().await.expect("parse memory tool response");
+            if let Some(key) = rejected_key {
+                assert_eq!(reply["error"]["code"], -32602, "{reply}");
+                assert_eq!(reply["error"]["data"]["tool"], name, "{reply}");
+                assert!(
+                    reply["error"]["message"].as_str().unwrap().contains(key),
+                    "{reply}"
+                );
+            } else {
+                assert_eq!(reply["result"]["isError"], false, "{reply}");
+            }
+        }
+
         // 7. Graceful shutdown stops the listener cleanly
         harness.server.shutdown().await;
         assert!(!harness.server.is_running());
@@ -3504,5 +4011,27 @@ pub(crate) mod tests {
             .await
             .expect("memory_remember in-process");
         assert!(!remembered["id"].as_str().unwrap_or("").is_empty());
+
+        let text = "Loopback clients authenticate with workspace tokens.";
+        let alias_record = invoker
+            .call_tool(
+                SERVER_NAME,
+                "memory_remember",
+                json!({"fact": text, "scope": "global"}),
+            )
+            .await
+            .expect("remember via fact alias");
+        assert_eq!(alias_record["text"], text);
+
+        for (arguments, expected_count) in [
+            (json!({"query": "loopback", "limit": 2, "top_k": 1}), 2),
+            (json!({"query": "loopback", "top_k": 1}), 1),
+        ] {
+            let found = invoker
+                .call_tool(SERVER_NAME, "memory_search", arguments)
+                .await
+                .expect("search via limit alias");
+            assert_eq!(found["records"].as_array().unwrap().len(), expected_count);
+        }
     }
 }

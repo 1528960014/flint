@@ -10,6 +10,7 @@
 //! - `src/apps/desktop/src/api/runtime_api.rs`
 
 use crate::config::{atomic_write_json, resolve_flint_data_dir, unwrap_request};
+use crate::relay_bridge::DaemonRelayBridge;
 use crate::{DaemonEventBus, DaemonRouter};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -823,8 +824,8 @@ impl AccountIdentityStore {
         next.token_expired = false;
         persist_identity_file(&self.path, &next)?;
         guard.persisted = next;
-        drop(guard);
-
+        // Publish while this identity transition still owns the lock: a
+        // concurrent logout cannot be followed by a stale signed-in event.
         events.emit(
             ACCOUNT_IDENTITY_CHANGED_EVENT,
             serde_json::json!({ "status": "signed-in" }),
@@ -849,22 +850,36 @@ impl AccountIdentityStore {
     /// Clears persisted identity, credential hint, and pending auth transactions, then
     /// broadcasts `account-identity-changed` (`signed-out`).
     pub async fn logout(&self, events: &DaemonEventBus) -> Result<(), String> {
-        let mut guard = self.state.lock().await;
-        let next = StoredAccountIdentity::default();
-        persist_identity_file(&self.path, &next)?;
-        guard.persisted = next;
-        guard.pending_auth.clear();
-        drop(guard);
+        let bridge = DaemonRelayBridge::for_event_bus(events);
+        self.logout_with_relay(events, bridge.as_deref()).await
+    }
 
-        events.emit(
-            ACCOUNT_IDENTITY_CHANGED_EVENT,
-            serde_json::json!({ "status": "signed-out" }),
-        );
-        events.emit(
-            ACCOUNT_LOGIN_STATE_EVENT,
-            serde_json::json!({ "logged_in": false }),
-        );
-        Ok(())
+    pub(crate) async fn logout_with_relay(
+        &self,
+        events: &DaemonEventBus,
+        bridge: Option<&DaemonRelayBridge>,
+    ) -> Result<(), String> {
+        let mut guard = self.state.lock().await;
+        let mut finish = |revocation_pending: bool| {
+            let next = StoredAccountIdentity::default();
+            persist_identity_file(&self.path, &next)?;
+            guard.persisted = next;
+            guard.pending_auth.clear();
+            events.emit(
+                ACCOUNT_IDENTITY_CHANGED_EVENT,
+                serde_json::json!({ "status": "signed-out" }),
+            );
+            events.emit(
+                ACCOUNT_LOGIN_STATE_EVENT,
+                serde_json::json!({ "logged_in": false, "revocation_pending": revocation_pending }),
+            );
+            Ok(())
+        };
+        match bridge {
+            Some(bridge) => bridge.sign_out(true, finish).await,
+            // The identity-only command pack has no Relay owner.
+            None => finish(false),
+        }
     }
 
     /// Starts a host-owned GitHub authorization transaction without exposing any secret fields.
@@ -942,8 +957,6 @@ impl AccountIdentityStore {
             persist_identity_file(&self.path, &next)?;
             guard.persisted = next;
             guard.pending_auth.remove(trimmed);
-            drop(guard);
-
             events.emit(
                 ACCOUNT_IDENTITY_CHANGED_EVENT,
                 serde_json::json!({ "status": "signed-in" }),
@@ -1406,9 +1419,13 @@ fn register_account_identity_handlers(
 
     {
         let store = Arc::clone(&identity_store);
-        router.register("account_token_expired", move |_params, _events| {
+        router.register("account_token_expired", move |_params, events| {
             let store = Arc::clone(&store);
-            async move { Ok(Value::Bool(store.token_expired().await)) }
+            async move {
+                let relay_expired = DaemonRelayBridge::for_event_bus(&events)
+                    .is_some_and(|bridge| bridge.is_token_expired());
+                Ok(Value::Bool(relay_expired || store.token_expired().await))
+            }
         });
     }
 }

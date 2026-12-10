@@ -24,7 +24,7 @@ cron = { workspace = true }
 dashmap = { workspace = true }
 dunce = { workspace = true }
 flint-harness = { path = "../harness" }
-flint-host-paths = { path = "../host-paths" }
+flint-host-paths = { path = "../host-paths", features = ["confined-fs"] }
 flint-items = { path = "../items", default-features = false }
 flint-kernel = { path = "../kernel" }
 flint-memory2 = { path = "../memory2" }
@@ -37,6 +37,7 @@ notify = { workspace = true }
 openbitfun-acp = { path = "../../interfaces/acp", default-features = false, features = ["client"] }
 openbitfun-agent-runtime = { path = "../../execution/agent-runtime", default-features = false, features = ["session-event-journal"] }
 openbitfun-core = { path = "../../assembly/core", default-features = false, features = ["flint-checkpoint", "flint-memory2", "flint-orchestration", "flint-spark-runtime", "git", "local-storage", "process-runtime", "remote-connect", "remote-workspace", "runtime-services", "snapshot", "ssh-remote", "workspace-runtime", "workspace-search"] }
+openbitfun-product-domains = { path = "../../contracts/product-domains" }
 openbitfun-core-types = { path = "../../contracts/core-types" }
 openbitfun-events = { path = "../../contracts/events" }
 portable-pty = { workspace = true }
@@ -53,6 +54,10 @@ uuid = { workspace = true }
 which = { workspace = true }
 xz2 = { workspace = true }
 zip = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+rusqlite = { workspace = true }
 
 [lints]
 workspace = true

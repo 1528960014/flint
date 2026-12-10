@@ -16,7 +16,7 @@
 //! - [`DaemonKernelManager`]: hosts live `KernelSession`s, `DualInputQueue`s, `HarnessRegistry`,
 //!   and JSONL `SessionTree` persistence under `<base_dir>/kernel_sessions/<session_id>/session.jsonl`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -24,6 +24,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, Weak};
 
+use crate::ai_tools::{AiToolsStore, StoredTokenUsageRecord};
 use crate::chat_ai::BoundedLruMap;
 use openbitfun_agent_runtime::session_event_journal::{SessionEventBackfill, SessionEventJournal};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -102,6 +103,45 @@ fn to_json_value(value: impl Serialize) -> Result<Value, String> {
 fn parse_request<T: for<'de> Deserialize<'de>>(params: &Value) -> Result<T, String> {
     let req = unwrap_request(params);
     serde_json::from_value(req.clone()).map_err(|err| format!("Invalid request parameters: {err}"))
+}
+
+pub(crate) const NATIVE_SSH_UNBOUND: &str = "Remote SSH workspace has no authenticated remote-only native execution port; refusing local execution";
+
+// Inspect the wire scope before narrower execution DTOs discard it. A host
+// without a connection id still requests SSH, it is not a local target.
+pub(crate) fn has_explicit_ssh_scope(req: &Value) -> bool {
+    [
+        "remoteConnectionId",
+        "remote_connection_id",
+        "remoteSshHost",
+        "remote_ssh_host",
+    ]
+    .iter()
+    .any(|key| req.get(*key).is_some_and(|v| !v.is_null()))
+        || [
+            "workspaceId",
+            "workspace_id",
+            "projectWorkspaceId",
+            "project_workspace_id",
+        ]
+        .iter()
+        .any(|key| {
+            req.get(*key)
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.trim().starts_with("remote-ws-"))
+        })
+}
+
+pub(crate) fn require_native_local_scope(req: &Value) -> Result<(), String> {
+    if has_explicit_ssh_scope(req) {
+        return Err(NATIVE_SSH_UNBOUND.into());
+    }
+    Ok(())
+}
+
+fn parse_native_admission<T: for<'de> Deserialize<'de>>(params: &Value) -> Result<T, String> {
+    require_native_local_scope(unwrap_request(params))?;
+    parse_request(params)
 }
 
 fn value_str<'a>(obj: &'a Value, keys: &[&str]) -> Option<&'a str> {
@@ -204,6 +244,7 @@ struct ParsedModel {
     supported_reasoning_efforts: Option<Vec<String>>,
     reasoning_explicitly_disabled: bool,
     provider_label: String,
+    usage_labels: flint_kernel::config::ModelUsageLabels,
 }
 
 /// Reasoning preset capability metadata for one configured model.
@@ -442,7 +483,20 @@ impl DaemonModelCatalog {
                 .map(ToString::to_string)
                 .unwrap_or_else(|| provider.display_name().to_string());
 
+            let label = |keys: &[&str]| {
+                value_str(&item["metadata"], keys).or_else(|| value_str(item, keys))
+            };
+            let usage_labels = flint_kernel::config::ModelUsageLabels {
+                provider_name: Some(label(&["providerName", "provider_name"])
+                    .or_else(|| provider_defaults.is_some().then_some(provider_raw))
+                    .or_else(|| value_str(item, &["name"]))
+                    .unwrap_or(provider_raw).into()),
+                channel_name: Some(label(&["channelName", "channel_name"]).unwrap_or(&name).into()),
+                group: label(&["group", "providerGroup", "provider_group"]).map(str::to_owned),
+                provider_instance_id: label(&["provider_instance_id", "providerInstanceId"]).map(str::to_owned),
+            };
             out.push(ParsedModel {
+                usage_labels,
                 id,
                 name,
                 model_name,
@@ -470,6 +524,36 @@ impl DaemonModelCatalog {
             .get("default_models")
             .or_else(|| ai.get("defaultModels"))?;
         value_str(defaults, &[slot]).map(ToString::to_string)
+    }
+
+    /// Unlike interactive selector resolution, exhaust configured lightweight
+    /// slots before falling back to primary. Never send to a disabled model.
+    pub(crate) async fn maintenance_model(&self) -> Option<ResolvedModelConfig> {
+        let ai = self.load_ai_section().await;
+        let models = Self::parse_models(&ai, &Self::parse_providers(&ai));
+        let mut assigned = false;
+        for slot in ["fast", "economy", "primary"] {
+            if let Some(id) = Self::resolve_default_slot(&ai, slot) {
+                assigned = true;
+                if let Some(model) = models.iter().find(|m| {
+                    m.id == id
+                        || m.model_name == id
+                        || m.name == id
+                        || format!("{}/{}", m.provider_raw, m.model_name).eq_ignore_ascii_case(&id)
+                }) {
+                    return Some(Self::to_resolved(model, &Self::parse_proxy(&ai)));
+                }
+            }
+        }
+        // With no assigned slots the normal catalog default is its first
+        // enabled model. Broken explicit assignments must not redirect transcripts.
+        if assigned {
+            None
+        } else {
+            models
+                .first()
+                .map(|m| Self::to_resolved(m, &Self::parse_proxy(&ai)))
+        }
     }
 
     fn resolve_api_key_for_provider(
@@ -501,6 +585,7 @@ impl DaemonModelCatalog {
             model.provider,
         );
         ResolvedModelConfig {
+            usage_labels: model.usage_labels.clone(),
             id: model.id.clone(),
             model_name: model.model_name.clone(),
             provider: model.provider,
@@ -665,6 +750,11 @@ impl ModelCatalogPort for DaemonModelCatalog {
             provider,
         );
         Some(ResolvedModelConfig {
+            usage_labels: flint_kernel::config::ModelUsageLabels {
+                provider_name: Some(prov_key.into()),
+                channel_name: Some(prov_key.into()),
+                ..Default::default()
+            },
             id: requested.to_string(),
             model_name: model_clean.to_string(),
             provider,
@@ -713,6 +803,7 @@ struct StreamState {
     active_turn_id: String,
     active_round_id: String,
     active_round_has_tools: bool,
+    active_is_subagent: bool,
     active_workspace_id: Option<String>,
     model_name: String,
     turn_started_at: Option<Instant>,
@@ -807,8 +898,10 @@ pub struct DaemonEventBridge {
     publisher: RawEventPublisher,
     journal: Option<Arc<openbitfun_agent_runtime::session_event_journal::SessionEventJournal>>,
     subagent_parent_info: Option<SubagentParentInfo>,
+    usage_target: Option<(Arc<AiToolsStore>, DaemonEventBus)>,
     state: StdMutex<StreamState>,
     execution_queue: std::sync::OnceLock<DualInputQueue>,
+    history_store: Weak<SessionStore>,
 }
 
 impl DaemonEventBridge {
@@ -825,8 +918,10 @@ impl DaemonEventBridge {
             publisher,
             journal: None,
             subagent_parent_info: None,
+            usage_target: None,
             state: StdMutex::new(StreamState::default()),
             execution_queue: Default::default(),
+            history_store: Weak::new(),
         }
     }
 
@@ -840,9 +935,21 @@ impl DaemonEventBridge {
             publisher,
             journal: Some(journal),
             subagent_parent_info: None,
+            usage_target: None,
             state: StdMutex::new(StreamState::default()),
             execution_queue: Default::default(),
+            history_store: Weak::new(),
         }
+    }
+
+    fn with_history_store(mut self, store: &Arc<SessionStore>) -> Self {
+        self.history_store = Arc::downgrade(store);
+        self
+    }
+
+    fn with_usage_store(mut self, store: Option<&Arc<AiToolsStore>>, events: DaemonEventBus) -> Self {
+        self.usage_target = store.map(|s| (Arc::clone(s), events));
+        self
     }
 
     pub fn with_subagent_parent(mut self, parent: SubagentParentInfo) -> Self {
@@ -858,7 +965,7 @@ impl DaemonEventBridge {
     }
 
     fn is_subagent(&self) -> bool {
-        self.subagent_parent_info.is_some()
+        self.subagent_parent_info.is_some() || crate::sessions::is_internal_runtime_session_id(&self.session_id)
     }
 
     pub fn emit_raw_event(&self, event_name: &str, payload: Value) {
@@ -1012,7 +1119,8 @@ fn kernel_payload_to_agentic_event(
             session_id, turn_id, compression_id: payload["compressionId"].as_str()?.into(), error: payload["error"].as_str()?.into(),
         }),
         "agentic://token-usage-updated" => Some(AgenticEvent::TokenUsageUpdated {
-            session_id, turn_id, model_config_id: String::new(), effective_model_name: payload["effectiveModelName"].as_str()?.into(),
+            session_id, turn_id, model_config_id: payload["modelConfigId"].as_str().unwrap_or_default().into(),
+            effective_model_name: payload["effectiveModelName"].as_str()?.into(),
             input_tokens: payload["inputTokens"].as_u64()? as usize, output_tokens: payload["outputTokens"].as_u64().map(|t| t as usize),
             total_tokens: payload["totalTokens"].as_u64()? as usize, max_context_tokens: payload["maxContextTokens"].as_u64().map(|t| t as usize),
             cached_tokens: payload["cachedTokens"].as_u64().map(|t| t as usize), is_subagent: payload["isSubagent"].as_bool().unwrap_or(false),
@@ -1212,7 +1320,54 @@ fn kernel_payload_to_agentic_event(
     }
 }
 
+#[async_trait]
 impl EventSinkPort for DaemonEventBridge {
+    async fn record_model_usage(&self, receipt: flint_kernel::ports::ModelCallUsage<'_>) {
+        let Some((store, events)) = &self.usage_target else { return };
+        let usage = receipt.tokens;
+        let Some(total_tokens) = usage.total_tokens else { return };
+        let (workspace, child) = {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            (st.active_workspace_id.clone(), st.active_is_subagent)
+        };
+        let labels = receipt.labels;
+        let provider = labels.provider_name.as_deref().unwrap_or(receipt.provider.as_str());
+        let key = format!("kernel:{}", receipt.request_id);
+        let record = StoredTokenUsageRecord {
+            id: key.clone(),
+            request_id: Some(key),
+            session_id: self.session_id.clone(),
+            turn_id: receipt.turn_id.to_owned(),
+            timestamp: chrono::Utc::now(),
+            workspace_id: receipt.workspace_id.map(str::to_owned).or(workspace),
+            assistant_id: receipt.assistant_id.map(str::to_owned),
+            is_subagent: child || receipt.is_subagent,
+            model_config_id: receipt.model_config_id.unwrap_or_default().to_owned(),
+            effective_model_name: receipt.effective_model_name,
+            response_model: receipt.response_model.map(str::to_owned),
+            provider_name: Some(provider.to_owned()),
+            channel_name: labels.channel_name.clone(),
+            group: labels.group.clone().or_else(|| Some(provider.to_owned())),
+            provider_instance_id: labels.provider_instance_id.clone(),
+            endpoint: receipt.endpoint,
+            protocol: Some(receipt.provider.as_str().into()),
+            engine_kind: Some("flint-kernel".into()),
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            total_tokens,
+            cached_tokens: usage.cached_tokens,
+            cached_tokens_available: usage.cached_tokens_available,
+            cache_reported_input_tokens: usage.cached_tokens_available.then_some(usage.input_tokens),
+            cache_write_tokens: usage.cache_write_tokens,
+            ..Default::default()
+        };
+        // No bridge lock across I/O. The store runs disk work on the blocking pool;
+        // settle it before publishing terminal events, without failing the model turn.
+        if let Err(error) = store.record_token_usage_entry(record, Some(events)).await {
+            log::warn!("Native token receipt could not be persisted for {}: {error}", self.session_id);
+        }
+    }
+
     fn emit(&self, event: KernelEvent) {
         let Ok(mut st) = self.state.lock() else {
             return;
@@ -1251,8 +1406,29 @@ impl EventSinkPort for DaemonEventBridge {
                         ..Default::default()
                     }
                 } else { st.pending_turn_meta.take().unwrap_or_default() };
+                st.active_is_subagent = self.is_subagent()
+                    || meta.user_message_metadata.as_ref()
+                        .and_then(|m| m.pointer("/sessionRelationship/kind"))
+                        .and_then(Value::as_str) == Some("subagent");
                 if meta.workspace_id.is_some() {
                     st.active_workspace_id = meta.workspace_id.clone();
+                }
+                if let (Some(store), Ok(index @ 1..)) = (
+                    self.history_store.upgrade(),
+                    usize::try_from(zero_based_turn_index),
+                ) {
+                    let scope = crate::sessions::SessionScope {
+                        workspace_id: st.active_workspace_id.clone(),
+                        workspace_path: meta.workspace_path.clone(),
+                        remote_connection_id: meta.remote_connection_id.clone(),
+                        ..Default::default()
+                    };
+                    let (sid, tid) = (effective_sid.clone(), turn_id.clone());
+                    tokio::spawn(async move {
+                        if let Err(err) = store.repair_before_turn(scope, sid, tid, index).await {
+                            log::warn!("Could not reconcile previous turn at startup: {err}");
+                        }
+                    });
                 }
                 self.emit_raw(
                     "agentic://dialog-turn-started",
@@ -1614,6 +1790,11 @@ impl EventSinkPort for DaemonEventBridge {
                 }
             }
             KernelEvent::UsageUpdated {
+                model_config_id,
+                reported_total_tokens,
+                cached_tokens_available,
+                cache_write_tokens,
+                is_subagent,
                 input_tokens,
                 cached_tokens,
                 output_tokens,
@@ -1627,15 +1808,19 @@ impl EventSinkPort for DaemonEventBridge {
                     json!({
                         "sessionId": self.session_id,
                         "turnId": st.active_turn_id,
+                        "modelConfigId": model_config_id,
                         "effectiveModelName": st.model_name,
                         "inputTokens": input_tokens,
                         "outputTokens": output_tokens,
-                        "totalTokens": input_tokens.saturating_add(output_tokens),
+                        "totalTokens": reported_total_tokens.unwrap_or_else(|| input_tokens.saturating_add(output_tokens)),
                         "maxContextTokens": context_window,
                         "tokenDetails": { "compressionTriggerTokens": compression_threshold,
                             "estimatedContextTokens": (input_tokens == 0).then_some(context_tokens) },
-                        "cachedTokens": cached_tokens,
-                        "isSubagent": self.is_subagent(),
+                        "cachedTokens": cached_tokens_available.then_some(cached_tokens),
+                        "cachedTokensAvailable": cached_tokens_available,
+                        "cacheReportedInputTokens": cached_tokens_available.then_some(input_tokens),
+                        "cacheWriteTokens": cache_write_tokens,
+                        "isSubagent": st.active_is_subagent || is_subagent,
                     }),
                 );
             }
@@ -2050,7 +2235,9 @@ pub struct DaemonPermissionBroker {
     session_modes: Arc<DashMap<String, DaemonPermissionMode>>,
     active_turn_modes: Arc<DashMap<String, (String, DaemonPermissionMode)>>,
     session_grants: Arc<DashMap<String, Vec<SessionPermissionGrant>>>,
-    revision: Arc<AtomicU64>,
+    // Mailbox mutations take the revision write lock; snapshots hold the
+    // read side. A coalesced notification never carries a request payload.
+    revision: tokio::sync::watch::Sender<u64>,
     order_seq: Arc<AtomicU64>,
 }
 
@@ -2060,11 +2247,72 @@ impl DaemonPermissionBroker {
     }
 
     pub fn revision(&self) -> u64 {
-        self.revision.load(Ordering::Relaxed)
+        *self.revision.borrow()
     }
 
-    fn bump_revision(&self) -> u64 {
-        self.revision.fetch_add(1, Ordering::Relaxed) + 1
+    fn bump_revision(&self) {
+        self.revision.send_modify(|revision| *revision += 1);
+    }
+
+    pub(crate) fn subscribe_revisions(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.revision.subscribe()
+    }
+
+    pub(crate) fn pending_sessions_snapshot(&self) -> (u64, BTreeSet<String>) {
+        let revision = self.revision.borrow();
+        let sessions = self
+            .pending
+            .iter()
+            .map(|e| e.metadata.session_id.clone())
+            .collect();
+        (*revision, sessions)
+    }
+
+    fn permission_snapshot(&self, session_id: &str) -> Value {
+        let (revision, pending) = {
+            let revision = self.revision.borrow();
+            (*revision, self.pending_metadata(Some(session_id)))
+        };
+        let requests: Vec<_> = pending
+            .iter()
+            .map(PendingPermissionMetadata::to_flowchat_value)
+            .collect();
+        json!({ "revision": revision, "requests": requests })
+    }
+
+    fn register_waiter(&self, id: &str, waiter: PendingPermissionWaiter) -> bool {
+        self.revision.send_if_modified(|revision| {
+            let dashmap::mapref::entry::Entry::Vacant(entry) = self.pending.entry(id.to_owned())
+            else {
+                return false;
+            };
+            entry.insert(waiter);
+            *revision += 1;
+            true
+        })
+    }
+
+    fn take_waiter(
+        &self,
+        id: &str,
+        session: Option<&str>,
+        order: Option<u64>,
+    ) -> Option<PendingPermissionWaiter> {
+        let mut taken = None;
+        self.revision.send_if_modified(|revision| {
+            taken = self
+                .pending
+                .remove_if(id, |_, w| {
+                    session.is_none_or(|sid| sid == w.metadata.session_id)
+                        && order.is_none_or(|n| n == w.metadata.order)
+                })
+                .map(|(_, w)| w);
+            if taken.is_some() {
+                *revision += 1;
+            }
+            taken.is_some()
+        });
+        taken
     }
 
     pub fn set_session_mode(&self, session_id: &str, mode: Option<DaemonPermissionMode>) {
@@ -2272,19 +2520,35 @@ impl DaemonPermissionBroker {
         reply_kind: &str,
         feedback: Option<String>,
     ) -> bool {
-        let Some((_, waiter)) = self.pending.remove(call_id) else {
+        self.resolve_scoped(call_id, reply_kind, feedback, None, None)
+    }
+
+    fn resolve_scoped(
+        &self,
+        call_id: &str,
+        reply_kind: &str,
+        feedback: Option<String>,
+        session: Option<&str>,
+        order: Option<u64>,
+    ) -> bool {
+        let canonical_reply = match reply_kind.trim().to_ascii_lowercase().as_str() {
+            "always" => "always",
+            "once" | "allow" | "approve" | "true" => "once",
+            "reject" | "deny" | "denied" | "false" => "reject",
+            _ => return false,
+        };
+        let Some(waiter) = self.take_waiter(call_id, session, order) else {
             return false;
         };
-        self.bump_revision();
-
-        let norm_reply = reply_kind.trim().to_ascii_lowercase();
-        let allow = !matches!(norm_reply.as_str(), "reject" | "deny" | "denied" | "false");
-        let canonical_reply = match norm_reply.as_str() {
-            "always" => "always",
-            "reject" | "deny" | "denied" | "false" => "reject",
-            _ => "once",
+        let decision = if canonical_reply == "reject" {
+            ApprovalDecision::Deny(feedback.unwrap_or_else(|| "denied by user".to_string()))
+        } else {
+            ApprovalDecision::Allow
         };
-
+        // An abandoned tool cannot acknowledge a decision or create a grant.
+        if waiter.tx.send(decision).is_err() {
+            return false;
+        }
         if canonical_reply == "always" {
             self.grant_permission(
                 &waiter.metadata.session_id,
@@ -2293,12 +2557,6 @@ impl DaemonPermissionBroker {
                 true,
             );
         }
-
-        let decision = if allow {
-            ApprovalDecision::Allow
-        } else {
-            ApprovalDecision::Deny(feedback.unwrap_or_else(|| "denied by user".to_string()))
-        };
 
         (waiter.publisher)(
             "permission://event",
@@ -2309,7 +2567,7 @@ impl DaemonPermissionBroker {
                 "source": "flint_kernel",
             }),
         );
-        waiter.tx.send(decision).is_ok()
+        true
     }
 
     pub fn resolve_batch(
@@ -2318,15 +2576,29 @@ impl DaemonPermissionBroker {
         reply_kind: &str,
         feedback: Option<String>,
     ) -> Vec<String> {
-        let target_info = self.pending.get(call_id).map(|e| {
+        self.resolve_batch_scoped(call_id, reply_kind, feedback, None)
+    }
+
+    fn resolve_batch_scoped(
+        &self,
+        call_id: &str,
+        reply_kind: &str,
+        feedback: Option<String>,
+        session: Option<&str>,
+    ) -> Vec<String> {
+        let Some((sid, round_id, tool_name, order)) = self.pending.get(call_id).map(|e| {
+            let meta = &e.metadata;
             (
-                e.value().metadata.session_id.clone(),
-                e.value().metadata.round_id.clone(),
-                e.value().metadata.tool_name.clone(),
+                meta.session_id.clone(),
+                meta.round_id.clone(),
+                meta.tool_name.clone(),
+                meta.order,
             )
-        });
+        }) else {
+            return Vec::new();
+        };
         let mut resolved = Vec::new();
-        if self.resolve_with_reply(call_id, reply_kind, feedback.clone()) {
+        if self.resolve_scoped(call_id, reply_kind, feedback.clone(), session, Some(order)) {
             resolved.push(call_id.to_string());
         } else {
             return resolved;
@@ -2340,50 +2612,53 @@ impl DaemonPermissionBroker {
         };
         let is_always = canonical_reply == "always";
 
-        if let Some((sid, round_id, tool_name)) = target_info {
-            let mut siblings: Vec<(u64, u64, String, String)> = self
-                .pending
-                .iter()
-                .filter(|e| {
-                    let meta = &e.value().metadata;
-                    if meta.session_id != sid {
-                        return false;
-                    }
-                    let same_round = !round_id.is_empty() && meta.round_id == round_id;
-                    let same_tool_always =
-                        is_always && meta.tool_name.eq_ignore_ascii_case(&tool_name);
-                    same_round || same_tool_always
-                })
-                .map(|e| {
-                    let meta = &e.value().metadata;
-                    (
-                        meta.order,
-                        meta.created_at_ms,
-                        e.key().clone(),
-                        meta.tool_name.clone(),
-                    )
-                })
-                .collect();
-            siblings.sort_by_key(|(order, created, _, _)| (*order, *created));
-
-            let mut granted_tools: HashSet<String> = HashSet::new();
-            if is_always {
-                granted_tools.insert(tool_name.to_ascii_lowercase());
-            }
-
-            for (_, _, sibling_id, sibling_tool) in siblings {
-                let sibling_reply = if is_always {
-                    if granted_tools.insert(sibling_tool.to_ascii_lowercase()) {
-                        "always"
-                    } else {
-                        "once"
-                    }
-                } else {
-                    canonical_reply
-                };
-                if self.resolve_with_reply(&sibling_id, sibling_reply, feedback.clone()) {
-                    resolved.push(sibling_id);
+        let mut siblings: Vec<(u64, u64, String, String)> = self
+            .pending
+            .iter()
+            .filter(|e| {
+                let meta = &e.value().metadata;
+                if meta.session_id != sid {
+                    return false;
                 }
+                let same_round = !round_id.is_empty() && meta.round_id == round_id;
+                let same_tool_always = is_always && meta.tool_name.eq_ignore_ascii_case(&tool_name);
+                same_round || same_tool_always
+            })
+            .map(|e| {
+                let meta = &e.value().metadata;
+                (
+                    meta.order,
+                    meta.created_at_ms,
+                    e.key().clone(),
+                    meta.tool_name.clone(),
+                )
+            })
+            .collect();
+        siblings.sort_by_key(|(order, created, _, _)| (*order, *created));
+
+        let mut granted_tools: HashSet<String> = HashSet::new();
+        if is_always {
+            granted_tools.insert(tool_name.to_ascii_lowercase());
+        }
+
+        for (order, _, sibling_id, sibling_tool) in siblings {
+            let sibling_reply = if is_always {
+                if granted_tools.insert(sibling_tool.to_ascii_lowercase()) {
+                    "always"
+                } else {
+                    "once"
+                }
+            } else {
+                canonical_reply
+            };
+            if self.resolve_scoped(
+                &sibling_id,
+                sibling_reply,
+                feedback.clone(),
+                Some(&sid),
+                Some(order),
+            ) {
+                resolved.push(sibling_id);
             }
         }
         resolved
@@ -2398,8 +2673,7 @@ impl DaemonPermissionBroker {
             .collect();
         let mut count = 0;
         for id in ids {
-            if let Some((_, waiter)) = self.pending.remove(&id) {
-                self.bump_revision();
+            if let Some(waiter) = self.take_waiter(&id, Some(session_id), None) {
                 (waiter.publisher)(
                     "permission://event",
                     json!({
@@ -2539,15 +2813,33 @@ impl PermissionPort for DaemonPermissionPort {
             intents: req.intents.clone(),
             created_at_ms: now_unix_ms(),
         };
-        self.broker.pending.insert(
-            req.call_id.clone(),
+        let registered = self.broker.register_waiter(
+            &req.call_id,
             PendingPermissionWaiter {
                 tx,
                 publisher: Arc::clone(&self.publisher),
                 metadata: metadata.clone(),
             },
         );
-        self.broker.bump_revision();
+        if !registered {
+            return ApprovalDecision::Deny("permission request ID is already pending".into());
+        }
+        // Cancellation may drop this future instead of closing its oneshot.
+        // An old guard must not retire a later waiter that reused the ID.
+        struct Registration<'a>(&'a DaemonPermissionBroker, &'a str, u64);
+        impl Drop for Registration<'_> {
+            fn drop(&mut self) {
+                if let Some(waiter) = self.0.take_waiter(self.1, None, Some(self.2)) {
+                    (waiter.publisher)(
+                        "permission://event",
+                        json!({
+                            "event": "cancelled", "requestId": self.1, "reason": "Permission request ended",
+                        }),
+                    );
+                }
+            }
+        }
+        let _registration = Registration(&self.broker, &req.call_id, order);
 
         // Emit kernel permission events + FlowChat confirmation & canonical permission events.
         let publish = |name: &str, payload: Value| {
@@ -2557,11 +2849,7 @@ impl PermissionPort for DaemonPermissionPort {
 
         match rx.await {
             Ok(decision) => decision,
-            Err(_) => {
-                self.broker.pending.remove(&req.call_id);
-                self.broker.bump_revision();
-                ApprovalDecision::Deny("permission request channel closed".to_string())
-            }
+            Err(_) => ApprovalDecision::Deny("permission request channel closed".into()),
         }
     }
 }
@@ -2786,6 +3074,50 @@ pub struct OpenKernelSessionRequest {
     pub inject_chief_context: Option<bool>,
     #[serde(default, alias = "legacy_session_dir")]
     pub legacy_session_dir: Option<String>,
+}
+
+#[derive(Default)]
+struct KernelAssistantContext {
+    id: Option<String>,
+    root: Option<String>,
+    assistant_kind_hint: Option<bool>,
+    chief: bool,
+}
+
+impl KernelAssistantContext {
+    /// A preset captures its Memory2ExtensionConfig at mount time. Return true
+    /// when a live session needs that view remounted, even for the same preset.
+    fn assistant_cwd(&self, cwd: &Path) -> bool {
+        match self.root.as_deref() {
+            Some(root) => self.assistant_kind_hint != Some(false) && cwd.starts_with(root),
+            None => self.assistant_kind_hint == Some(true),
+        }
+    }
+
+    fn apply_memory(&self, cfg: &mut KernelConfig) -> bool {
+        let mut changed = false;
+        for (key, value) in [
+            ("assistant_id", self.id.as_ref()),
+            ("assistant_root", self.root.as_ref()),
+        ] {
+            if let Some(value) = value {
+                if cfg.metadata.get(key) != Some(value) {
+                    cfg.metadata.insert(key.into(), value.clone());
+                    changed = true;
+                }
+            }
+        }
+        if self.assistant_cwd(&cfg.workdir) {
+            changed |= cfg
+                .metadata
+                .insert("is_assistant_workspace".into(), "true".into())
+                .as_deref()
+                != Some("true");
+        } else if self.root.is_some() {
+            changed |= cfg.metadata.remove("is_assistant_workspace").is_some();
+        }
+        changed
+    }
 }
 
 /// The four native execution choices carried through admission, sidebar metadata
@@ -3033,6 +3365,7 @@ pub struct DaemonKernelManager {
     user_input_broker: DaemonUserInputBroker,
     event_journals: Arc<StdMutex<KernelJournalDirectory>>,
     event_bus: Arc<StdMutex<Option<DaemonEventBus>>>,
+    token_usage_store: Arc<std::sync::OnceLock<Arc<AiToolsStore>>>,
     extensions_store: StdMutex<Option<Arc<crate::extensions::ExtensionsStore>>>,
     acp_bridge: StdMutex<Option<Arc<crate::acp_bridge::DaemonAcpBridge>>>,
     checkpoint_service: StdMutex<Arc<TurnCheckpointService>>,
@@ -3041,6 +3374,45 @@ pub struct DaemonKernelManager {
     mcp_tool_scope: ScopeId,
     orchestration_tool_scope: ScopeId,
     chief_context_scope: ScopeId,
+}
+
+fn kernel_child_link_payload(info: &flint_harness::extensions::SubagentLinkInfo) -> Value {
+    json!({
+        "sessionId": info.child_session_id,
+        "parentSessionId": info.parent_session_id,
+        "parentDialogTurnId": info.parent_turn_id,
+        "parentToolCallId": info.parent_tool_call_id,
+        "agentType": info.agent_type,
+        "modelId": info.model_id,
+        "backgroundTaskId": info.background_task_id,
+        // Existing consumers used these aliases; FlowChat requires the canonical fields above.
+        "childSessionId": info.child_session_id,
+        "parentTurnId": info.parent_turn_id,
+        "toolCallId": info.parent_tool_call_id,
+    })
+}
+
+fn kernel_child_bridge(
+    link: &flint_harness::extensions::SubagentLinkInfo,
+    prompt: &str,
+    publisher: RawEventPublisher,
+    journal: Arc<SessionEventJournal>,
+) -> DaemonEventBridge {
+    let bridge =
+        DaemonEventBridge::with_publisher_and_journal(&link.child_session_id, publisher, journal)
+            .with_subagent_parent(SubagentParentInfo {
+                tool_call_id: link.parent_tool_call_id.clone(),
+                session_id: link.parent_session_id.clone(),
+                dialog_turn_id: link.parent_turn_id.clone(),
+            });
+    bridge.set_next_turn_metadata(TurnStartMetadata {
+        user_input: prompt.to_owned(),
+        // Also travels through the replay journal and UI turn persistence,
+        // even when a subscriber missed the initial link event.
+        user_message_metadata: Some(json!({ "sessionRelationship": link.relationship() })),
+        ..Default::default()
+    });
+    bridge
 }
 
 impl DaemonKernelManager {
@@ -3058,31 +3430,25 @@ impl DaemonKernelManager {
         let catalog = Arc::new(DaemonModelCatalog::new(Arc::clone(&config_store)));
         let event_journals = Arc::new(StdMutex::new(KernelJournalDirectory::new()));
         let event_bus: Arc<StdMutex<Option<DaemonEventBus>>> = Arc::new(StdMutex::new(None));
+        let token_usage_store = Arc::new(std::sync::OnceLock::new());
+        let child_store = Arc::clone(&token_usage_store);
         let sink_bus = Arc::clone(&event_bus);
         let sink_journals = Arc::clone(&event_journals);
         let child_sink_factory: flint_harness::extensions::ChildEventSinkFactory =
-            Arc::new(move |parent_session_id, child_session_id| {
+            Arc::new(move |link, prompt| {
                 let maybe_bus = sink_bus
                     .lock()
                     .ok()
                     .and_then(|guard| guard.clone());
                 if let Some(bus) = maybe_bus {
+                    let usage_bus = bus.clone();
                     let publisher: RawEventPublisher = Arc::new(move |name, payload| {
                         bus.emit(name, payload);
                     });
-                    let parent_info = SubagentParentInfo {
-                        tool_call_id: String::new(),
-                        session_id: parent_session_id.to_string(),
-                        dialog_turn_id: String::new(),
-                    };
-                    Arc::new(
-                        DaemonEventBridge::with_publisher_and_journal(
-                            child_session_id,
-                            publisher,
-                            sink_journals.lock().unwrap_or_else(|e| e.into_inner()).acquire(child_session_id),
-                        )
-                        .with_subagent_parent(parent_info),
-                    )
+                    let journal = sink_journals.lock().unwrap_or_else(|e| e.into_inner())
+                        .acquire(&link.child_session_id);
+                    Arc::new(kernel_child_bridge(link, prompt, publisher, journal)
+                        .with_usage_store(child_store.get(), usage_bus))
                 } else {
                     Arc::new(flint_kernel::NoopEventSink)
                 }
@@ -3093,15 +3459,7 @@ impl DaemonKernelManager {
                 if let Some(bus) = link_bus.lock().ok().and_then(|guard| guard.clone()) {
                     bus.emit(
                         "agentic://subagent-session-linked",
-                        json!({
-                            "parentSessionId": info.parent_session_id,
-                            "childSessionId": info.child_session_id,
-                            "parentTurnId": info.parent_turn_id,
-                            "toolCallId": info.parent_tool_call_id,
-                            "agentType": info.agent_type,
-                            "modelId": info.model_id,
-                            "backgroundTaskId": info.background_task_id,
-                        }),
+                        kernel_child_link_payload(&info),
                     );
                 }
             });
@@ -3136,6 +3494,7 @@ impl DaemonKernelManager {
             user_input_broker: DaemonUserInputBroker::new(),
             event_journals,
             event_bus,
+            token_usage_store,
             extensions_store: StdMutex::new(None),
             acp_bridge: StdMutex::new(None),
             checkpoint_service: StdMutex::new(checkpoint_service),
@@ -3145,6 +3504,10 @@ impl DaemonKernelManager {
             orchestration_tool_scope: ScopeId::new(),
             chief_context_scope: ScopeId::new(),
         }
+    }
+
+    pub fn attach_token_usage_store(&self, store: Arc<AiToolsStore>) {
+        self.token_usage_store.get_or_init(|| store);
     }
 
     pub fn attach_event_bus(&self, events: DaemonEventBus) {
@@ -3363,6 +3726,7 @@ impl DaemonKernelManager {
             tool_call_id,
             agent_type,
         );
+        let usage_bus = events.clone();
         let publisher: RawEventPublisher = Arc::new(move |name, payload| {
             events.emit(name, payload);
         });
@@ -3377,7 +3741,8 @@ impl DaemonKernelManager {
                 publisher,
                 self.journal_for_session(child_session_id),
             )
-            .with_subagent_parent(parent_info),
+            .with_subagent_parent(parent_info)
+            .with_usage_store(self.token_usage_store.get(), usage_bus),
         )
     }
 
@@ -3829,6 +4194,56 @@ impl DaemonKernelManager {
         evicted
     }
 
+    /// An admitted turn can still be waiting behind another executor. The
+    /// display-oriented active_turn_id() reports only one of those IDs.
+    ///
+    /// Linearize the final rename with native admission/start (including all
+    /// pending IDs). Keep serialization and file sync outside this section.
+    pub(crate) fn while_history_turn_inactive<T>(
+        &self,
+        sid: &str,
+        tid: &str,
+        action: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let busy = self.is_session_busy(sid);
+        // An independently spawned child can share the same journal with
+        // a subsequently opened top-level bridge. Exclude only the reconnect
+        // cache and that exact bridge's reference; any other holder may be a
+        // producer that has not published its first event. Reserve the
+        // directory through the rename, not through parsing or file sync.
+        let commit = |registered: Option<&Arc<SessionEventJournal>>| {
+            let journals = self.event_journals.try_lock().ok()?;
+            if let Some(journal) = journals.known.get(sid) {
+                let cache_ref = usize::from(journals.recent.contains_key(sid));
+                let bridge_ref =
+                    usize::from(registered.is_some_and(|j| Arc::as_ptr(j) == journal.as_ptr()));
+                if journal.strong_count() > cache_ref + bridge_ref {
+                    return None;
+                }
+            }
+            Some(action())
+        };
+        match self.bridges.try_entry(sid.to_owned())? {
+            dashmap::mapref::entry::Entry::Occupied(bridge) => {
+                let st = bridge.get().state.try_lock().ok()?;
+                if st.active_turn_id == tid
+                    || st
+                        .pending_turns
+                        .iter()
+                        .any(|p| p.id.as_deref().is_none_or(|id| id == tid))
+                    || ((busy || st.turn_started_at.is_some())
+                        && st.active_turn_id.is_empty()
+                        && st.pending_turns.is_empty())
+                {
+                    return None;
+                }
+                commit(bridge.get().journal.as_ref())
+            }
+            dashmap::mapref::entry::Entry::Vacant(_slot) if !busy => commit(None),
+            _ => None,
+        }
+    }
+
     pub fn active_turn_id(&self, session_id: &str) -> Option<String> {
         if !self.is_session_busy(session_id) {
             return None;
@@ -3861,116 +4276,232 @@ impl DaemonKernelManager {
 
     async fn resolve_workspace_assistant_context(
         &self,
+        req: &OpenKernelSessionRequest,
         workspace_id: Option<&str>,
-        workspace_path: Option<&str>,
-    ) -> (Option<String>, Option<bool>, Option<bool>) {
-        let ws = if let Some(ws_id) = workspace_id.map(str::trim).filter(|s| !s.is_empty()) {
-            self.workspace_store.find_workspace_any(ws_id).await
-        } else {
-            None
+        cwd: &Path,
+        launch_root: Option<&Path>,
+    ) -> Result<KernelAssistantContext, String> {
+        let mut ws = match workspace_id {
+            Some(id) => self.workspace_store.find_workspace_any(id).await,
+            None => None,
         };
-        let ws = match ws {
-            Some(found) => Some(found),
-            None => match workspace_path.map(str::trim).filter(|s| !s.is_empty()) {
-                Some(path) => self.workspace_store.find_workspace_by_path(path).await,
-                None => None,
-            },
-        };
-        let Some(ws) = ws else {
-            return (None, None, None);
-        };
-        let is_assistant = ws.workspace_kind == "assistant" || ws.assistant_id.is_some();
-        let is_chief = ws
-            .tags
-            .iter()
-            .any(|tag| tag.eq_ignore_ascii_case(flint_super_agent::DEFAULT_CHIEF_ID))
-            || ws
-                .assistant_id
-                .as_deref()
-                .is_some_and(|aid| aid.eq_ignore_ascii_case(flint_super_agent::DEFAULT_CHIEF_ID));
-        let assistant_id = ws
+        if ws.is_none() {
+            ws = self
+                .workspace_store
+                .find_workspace_by_path(&cwd.to_string_lossy())
+                .await;
+        }
+        let owner = ws.as_ref().filter(|w| w.workspace_kind == "assistant");
+        let id = req
             .assistant_id
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-            .or_else(|| is_assistant.then(|| ws.id.clone()));
-        (assistant_id, Some(is_assistant), Some(is_chief))
+            .or_else(|| {
+                ws.as_ref()?
+                    .assistant_id
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+            })
+            .or_else(|| owner.map(|w| w.id.as_str()));
+        let root = match (launch_root, id) {
+            (Some(path), _) => Some(path.to_owned()),
+            (None, Some(id)) => {
+                let assistant =
+                    match owner.filter(|w| w.id == id || w.assistant_id.as_deref() == Some(id)) {
+                        Some(w) => w.clone(),
+                        None => self
+                            .workspace_store
+                            .find_assistant_workspace(id)
+                            .await
+                            .ok_or_else(|| format!("Unknown assistant workspace: {id}"))?,
+                    };
+                Some(PathBuf::from(assistant.root_path))
+            }
+            _ => None,
+        };
+        if let Some(path) = &root {
+            if !path.is_absolute() {
+                return Err("Assistant root must be an absolute path".into());
+            }
+            if !tokio::fs::metadata(path).await.is_ok_and(|m| m.is_dir()) {
+                return Err("Assistant workspace is unavailable".into());
+            }
+        }
+        let chief = req.inject_chief_context.unwrap_or_else(|| {
+            owner.is_some_and(|w| {
+                w.tags
+                    .iter()
+                    .any(|tag| tag.eq_ignore_ascii_case(flint_super_agent::DEFAULT_CHIEF_ID))
+                    || w.assistant_id.as_deref().is_some_and(|id| {
+                        id.eq_ignore_ascii_case(flint_super_agent::DEFAULT_CHIEF_ID)
+                    })
+            })
+        });
+        Ok(KernelAssistantContext {
+            id: id.map(str::to_owned),
+            root: root.map(|p| p.to_string_lossy().into_owned()),
+            assistant_kind_hint: req.is_assistant_workspace,
+            chief,
+        })
     }
 
-    async fn resolve_workspace_dir(
+    // Resolve once, before creating a local port or reusing a cached one. A
+    // missing connectionId on cold restore is not evidence of local ownership.
+    async fn local_execution_root(
         &self,
-        workspace_path: Option<&str>,
-        workspace_id: Option<&str>,
-        session_id: &str,
-    ) -> PathBuf {
-        // 1. Honor persisted validated `executionTarget.rootPath` (e.g. bound worktree)
-        //    so execution never silently falls back to the main repository checkout.
-        let scope = crate::sessions::SessionScope {
-            workspace_id: workspace_id.map(ToOwned::to_owned),
-            workspace_path: workspace_path.map(ToOwned::to_owned),
-            project_workspace_id: None,
-            project_workspace_path: None,
-            remote_connection_id: None,
-            remote_ssh_host: None,
+        req: &OpenKernelSessionRequest,
+    ) -> Result<(PathBuf, Option<String>, bool), String> {
+        if req.remote_connection_id.is_some() {
+            return Err(NATIVE_SSH_UNBOUND.into());
+        }
+
+        let meta = self
+            .session_store
+            .load_session_metadata(
+                crate::sessions::SessionScope {
+                    workspace_id: req.workspace_id.clone(),
+                    workspace_path: req.workspace_path.clone(),
+                    ..Default::default()
+                },
+                &req.session_id,
+            )
+            .await?;
+        let meta = meta.as_ref();
+        if meta.is_some_and(|m| m.remote_connection_id.is_some() || m.remote_ssh_host.is_some()) {
+            return Err(NATIVE_SSH_UNBOUND.into());
+        }
+        let id = req
+            .workspace_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let requested_path = req
+            .workspace_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let mut ws = match id {
+            Some(id) => self.workspace_store.find_workspace_any(id).await,
+            None => None,
         };
-        if let Ok(Some(meta)) = self.session_store.load_session_metadata(scope, session_id).await {
-            let bound_exec_root = meta
-                .extra
-                .get("executionTarget")
-                .or_else(|| {
-                    meta.custom_metadata
-                        .as_ref()
-                        .and_then(|c| c.get("executionTarget"))
-                })
-                .and_then(|t| t.get("rootPath").or_else(|| t.get("root_path")))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            if let Some(root) = bound_exec_root {
-                let path = PathBuf::from(root);
-                if path.is_dir() {
-                    return path;
+        if requested_path.is_none() && ws.is_none() {
+            ws = self.workspace_store.get_active().await;
+        }
+        // Keep the local resolution order: bound worktree, explicit path,
+        // workspace id, active workspace, and finally the kernel session directory.
+        let path = requested_path.or_else(|| ws.as_ref().map(|w| w.root_path.as_str()));
+        let path_owner = match path {
+            Some(p) if ws.as_ref().is_none_or(|w| w.root_path != p) => {
+                self.workspace_store.find_workspace_by_path(p).await
+            }
+            _ => None,
+        };
+        if id.is_some_and(|id| id.starts_with("remote-ws-"))
+            || meta
+                .and_then(|m| m.workspace_id.as_deref())
+                .is_some_and(|id| id.starts_with("remote-ws-"))
+            || ws
+                .iter()
+                .chain(path_owner.iter())
+                .any(crate::workspace::WorkspaceInfoDto::has_remote_identity)
+        {
+            return Err(NATIVE_SSH_UNBOUND.into());
+        }
+        let bound_root = meta
+            .and_then(|m| {
+                m.extra
+                    .get("executionTarget")
+                    .or_else(|| m.custom_metadata.as_ref()?.get("executionTarget"))
+            })
+            .and_then(|v| value_str(v, &["rootPath", "root_path"]));
+        // Both SSH catalogs can contain records absent from the main catalog.
+        // They can veto a local port but cannot authorize a remote transport.
+        #[derive(Deserialize, Default)]
+        #[serde(rename_all = "camelCase")]
+        struct Registrations {
+            #[serde(default)]
+            remote_workspaces: HashMap<String, Value>,
+            #[serde(default)]
+            entries: Vec<Value>,
+            active: Option<Value>,
+        }
+        fn posix_parts(path: &str) -> Option<Vec<&str>> {
+            if !path.starts_with('/') {
+                return None;
+            }
+            let mut parts = Vec::new();
+            for part in path.split('/') {
+                match part {
+                    "" | "." => (),
+                    ".." => {
+                        parts.pop();
+                    }
+                    p => parts.push(p),
+                }
+            }
+            Some(parts)
+        }
+        let id = id.or_else(|| ws.as_ref().map(|w| w.id.as_str()));
+        let matches = |key: Option<&str>, row: &Value| {
+            if [id, meta.and_then(|m| m.workspace_id.as_deref())]
+                .into_iter()
+                .flatten()
+                .any(|i| key == Some(i) || value_str(row, &["workspaceId", "id"]) == Some(i))
+            {
+                return true;
+            }
+            let Some(root) = value_str(row, &["remotePath", "rootPath"]).and_then(posix_parts)
+            else {
+                return false;
+            };
+            [
+                path,
+                bound_root,
+                meta.and_then(|m| m.workspace_path.as_deref()),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|candidate| {
+                // Explicit local id + matching root disambiguates the same POSIX spelling.
+                let owned_local = ws.as_ref().is_some_and(|w| {
+                    req.workspace_id.as_deref() == Some(&w.id) && candidate == w.root_path
+                });
+                !owned_local && posix_parts(candidate).is_some_and(|p| p.starts_with(&root))
+            })
+        };
+        if id.is_some() || path.is_some() || bound_root.is_some() || meta.is_some() {
+            for name in ["workspace_ext_state.json", "remote_workspaces.json"] {
+                let bytes = match tokio::fs::read(self.base_dir.join(name)).await {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                    res => res.map_err(|e| {
+                        format!("Cannot verify SSH workspace ownership in {name}: {e}")
+                    })?,
+                };
+                let records: Registrations = serde_json::from_slice(&bytes)
+                    .map_err(|e| format!("Cannot verify SSH workspace ownership in {name}: {e}"))?;
+                if records
+                    .remote_workspaces
+                    .iter()
+                    .any(|(key, row)| matches(Some(key), row))
+                    || records
+                        .active
+                        .iter()
+                        .chain(&records.entries)
+                        .any(|row| matches(None, row))
+                {
+                    return Err(NATIVE_SSH_UNBOUND.into());
                 }
             }
         }
-        if let Some(raw) = workspace_path.map(str::trim).filter(|s| !s.is_empty()) {
-            return PathBuf::from(raw);
-        }
-        if let Some(ws_id) = workspace_id.map(str::trim).filter(|s| !s.is_empty()) {
-            if let Some(root) = self.workspace_store.get_workspace_root(ws_id).await {
-                return root;
-            }
-        }
-        if let Some(active) = self.workspace_store.get_active().await {
-            if !active.root_path.trim().is_empty() {
-                return PathBuf::from(active.root_path);
-            }
-        }
-        let fallback = self.sessions_root.join(session_id);
-        let fallback_clone = fallback.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            let _ = fs::create_dir_all(&fallback_clone);
-        })
-        .await;
-        fallback
-    }
-
-    fn apply_resolved_model(cfg: &mut KernelConfig, resolved: ResolvedModelConfig) {
-        cfg.metadata.insert("catalog_model_id".into(), resolved.id.clone());
-        cfg.model = resolved.model_name;
-        cfg.provider = resolved.provider;
-        cfg.api_base = resolved.api_base;
-        cfg.request_url = resolved.request_url;
-        cfg.api_key = resolved.api_key;
-        cfg.custom_headers = resolved.custom_headers;
-        cfg.skip_ssl_verify = resolved.skip_ssl_verify;
-        cfg.proxy_url = resolved.proxy_url;
-        cfg.proxy_username = resolved.proxy_username;
-        cfg.proxy_password = resolved.proxy_password;
-        cfg.context_window = resolved.context_window;
-        cfg.max_output_tokens = resolved.max_output_tokens;
-        cfg.reasoning_effort = resolved.default_reasoning_effort;
+        // Only probe a bound worktree locally once remote ownership is ruled out.
+        let root = bound_root.map(Path::new).filter(|p| p.is_dir()).map(Path::to_owned)
+            .or_else(|| path.map(PathBuf::from))
+            .unwrap_or_else(|| self.sessions_root.join(req.session_id.trim()));
+        let owner = req.workspace_id.as_deref().filter(|s| !s.trim().is_empty())
+            .or_else(|| meta.and_then(|m| m.workspace_id.as_deref()))
+            .or_else(|| path_owner.as_ref().or(ws.as_ref()).map(|w| w.id.as_str()));
+        Ok((root, owner.map(str::to_owned), meta.is_some_and(|m| m.is_subagent())))
     }
 
     /// Resolves `requested_model` directly from `DaemonModelCatalog`, falling back to
@@ -3997,45 +4528,58 @@ impl DaemonKernelManager {
         req: OpenKernelSessionRequest,
         events: DaemonEventBus,
     ) -> Result<KernelSessionSummary, String> {
-        self.open_session_inner(req, events, false).await.map(|(summary, _)| summary)
+        self.open_session_inner(req, events, false, None)
+            .await
+            .map(|(summary, _)| summary)
     }
 
     pub(crate) async fn open_delegated_session(
         &self,
         req: OpenKernelSessionRequest,
         events: DaemonEventBus,
+        assistant_root: Option<&Path>,
     ) -> Result<NativeExecutionSelection, String> {
-        self.open_session_inner(req, events, false)
+        self.open_session_inner(req, events, false, assistant_root)
             .await
             .map(|(_, applied)| applied)
     }
 
-    async fn open_session_inner(&self, req: OpenKernelSessionRequest, events: DaemonEventBus,
-        for_compaction: bool) -> Result<(KernelSessionSummary, NativeExecutionSelection), String> {
+    async fn open_session_inner(
+        &self,
+        mut req: OpenKernelSessionRequest,
+        events: DaemonEventBus,
+        for_compaction: bool,
+        launch_root: Option<&Path>,
+    ) -> Result<(KernelSessionSummary, NativeExecutionSelection), String> {
         let session_id = req.session_id.trim().to_string();
         validate_session_id(&session_id)?;
 
-        // Never silently execute an SSH remote session against `LocalWorkspacePort`.
-        let mut is_remote_ssh = req
-            .remote_connection_id
-            .as_deref()
-            .map(str::trim)
-            .is_some_and(|s| !s.is_empty());
-        if !is_remote_ssh {
-            if let Some(ws_id) = req.workspace_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                if let Some(ws) = self.workspace_store.find_workspace_any(ws_id).await {
-                    if ws.workspace_kind == "remote" {
-                        is_remote_ssh = true;
-                    }
-                }
+        let has_binding = req.workspace_id.is_some()
+            || req.workspace_path.is_some()
+            || req.assistant_id.is_some()
+            || launch_root.is_some();
+        if !self.has_session(&session_id)
+            && req.workspace_id.is_none()
+            && req.workspace_path.is_none()
+        {
+            if let Some(id) = &req.assistant_id {
+                req.workspace_id = self
+                    .workspace_store
+                    .find_assistant_workspace(id)
+                    .await
+                    .map(|ws| ws.id);
             }
         }
-        if is_remote_ssh {
-            return Err(
-                "Remote SSH workspace execution is not supported by the local daemon kernel runtime; refusing to run remote paths on the local host"
-                    .to_string(),
-            );
-        }
+        let (workspace_dir, workspace_id, stored_subagent) =
+            self.local_execution_root(&req).await?;
+        let assistant = self
+            .resolve_workspace_assistant_context(
+                &req,
+                workspace_id.as_deref(),
+                &workspace_dir,
+                launch_root,
+            )
+            .await?;
 
         let preset_id = req
             .preset_id
@@ -4079,7 +4623,14 @@ impl DaemonKernelManager {
             }
             self.touch_session(&session_id);
             let mut guard = existing.lock().await;
-            if guard.preset_id() != preset_id {
+            if let Some(id) = &workspace_id {
+                guard.config_mut().metadata.insert("workspace_id".into(), id.clone());
+            }
+            let memory_changed = has_binding && assistant.apply_memory(guard.config_mut());
+            if stored_subagent {
+                guard.config_mut().metadata.insert("is_subagent".into(), "true".into());
+            }
+            if memory_changed || guard.preset_id() != preset_id {
                 self.registry.apply_to_session(&mut guard, &preset_id).await?;
             }
             let mut active_model_id_for_check = self
@@ -4092,7 +4643,7 @@ impl DaemonKernelManager {
                 let resolved_id = resolved.id.clone();
                 let provider = resolved.provider;
                 let model_name = resolved.model_name.clone();
-                Self::apply_resolved_model(guard.config_mut(), resolved);
+                resolved.apply_to(guard.config_mut());
                 guard.switch_model(provider, model_name);
                 active_model_id_for_check = Some(resolved_id.clone());
                 if let Some(prev) = fell_back_from {
@@ -4186,14 +4737,6 @@ impl DaemonKernelManager {
                     .map(|e| e.value().model_id.clone())
             });
 
-        let workspace_dir = self
-            .resolve_workspace_dir(
-                req.workspace_path.as_deref(),
-                req.workspace_id.as_deref(),
-                &session_id,
-            )
-            .await;
-
         let mut cfg = KernelConfig {
             workdir: workspace_dir.clone(),
             ..KernelConfig::default()
@@ -4203,7 +4746,7 @@ impl DaemonKernelManager {
         if let Some(model_ref) = explicit_model {
             let (resolved, fell_back_from) = self.resolve_model_with_fallback(&model_ref).await?;
             let resolved_id = resolved.id.clone();
-            Self::apply_resolved_model(&mut cfg, resolved);
+            resolved.apply_to(&mut cfg);
             resolved_model_id = Some(resolved_id.clone());
             if let Some(prev) = fell_back_from {
                 if let Some(mut sel) = self.session_model_selections.get_mut(&session_id) {
@@ -4222,7 +4765,7 @@ impl DaemonKernelManager {
         } else if let Some(default_id) = self.catalog.default_model_id().await {
             if let Some(resolved) = self.catalog.resolve_model(&default_id).await {
                 resolved_model_id = Some(resolved.id.clone());
-                Self::apply_resolved_model(&mut cfg, resolved);
+                resolved.apply_to(&mut cfg);
             }
         }
 
@@ -4299,47 +4842,21 @@ impl DaemonKernelManager {
         } else if let Some(default_policy) = self.default_permission_policy_from_config().await {
             cfg.permission_policy = default_policy;
         }
-        let (resolved_assistant_id, resolved_is_assistant, resolved_inject_chief) =
-            if req.assistant_id.is_none()
-                || req.is_assistant_workspace.is_none()
-                || req.inject_chief_context.is_none()
-            {
-                self.resolve_workspace_assistant_context(
-                    req.workspace_id.as_deref(),
-                    req.workspace_path.as_deref(),
-                )
-                .await
-            } else {
-                (None, None, None)
-            };
-        let effective_assistant_id = req
-            .assistant_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-            .or(resolved_assistant_id);
-        let effective_is_assistant = req
-            .is_assistant_workspace
-            .or(resolved_is_assistant)
-            .unwrap_or(false);
-        let effective_inject_chief = req
-            .inject_chief_context
-            .or(resolved_inject_chief)
-            .unwrap_or(false);
+        let effective_inject_chief = assistant.chief;
+        assistant.apply_memory(&mut cfg);
 
-        if let Some(aid) = effective_assistant_id.as_deref() {
-            cfg.metadata.insert("assistant_id".into(), aid.to_string());
+        if let Some(id) = workspace_id {
+            cfg.metadata.insert("workspace_id".into(), id);
         }
-        if effective_is_assistant {
-            cfg.metadata
-                .insert("is_assistant_workspace".into(), "true".into());
+        if stored_subagent {
+            cfg.metadata.insert("is_subagent".into(), "true".into());
         }
         if effective_inject_chief {
             cfg.metadata
                 .insert("inject_chief_context".into(), "true".into());
         }
 
+        let usage_bus = events.clone();
         let publisher: RawEventPublisher = Arc::new(move |name, payload| {
             events.emit(name, payload);
         });
@@ -4347,7 +4864,7 @@ impl DaemonKernelManager {
             &session_id,
             Arc::clone(&publisher),
             self.journal_for_session(&session_id),
-        ));
+        ).with_history_store(&self.session_store).with_usage_store(self.token_usage_store.get(), usage_bus));
         let event_sink: Arc<dyn EventSinkPort> = events_bridge.clone();
         let mut perm_port = DaemonPermissionPort::new(
             &session_id,
@@ -4376,7 +4893,7 @@ impl DaemonKernelManager {
                 Arc::clone(&self.workspace_store),
                 req.workspace_id.clone(),
                 workspace_dir.clone(),
-                is_remote_ssh,
+                false, // local_execution_root has ruled out SSH ownership
             ),
         );
 
@@ -4755,7 +5272,7 @@ impl DaemonKernelManager {
         let resolved_id = resolved.id.clone();
         let provider = resolved.provider;
         let model_name = resolved.model_name.clone();
-        Self::apply_resolved_model(guard.config_mut(), resolved);
+        resolved.apply_to(guard.config_mut());
 
         let support = self.catalog.reasoning_preset_support(&resolved_id).await;
         if let Some(prev_preset) = prev_reasoning {
@@ -4993,6 +5510,7 @@ impl DaemonKernelManager {
         let live: Vec<(String, Arc<Mutex<KernelSession>>)> = self
             .sessions
             .iter()
+            .filter(|entry| !crate::sessions::is_internal_runtime_session_id(entry.key()))
             .map(|entry| (entry.key().clone(), Arc::clone(entry.value())))
             .collect();
         for (sid, sess) in live {
@@ -5016,7 +5534,7 @@ impl DaemonKernelManager {
                 let Some(sid) = ent.file_name().to_str().map(ToString::to_string) else {
                     continue;
                 };
-                if seen.contains(&sid) {
+                if seen.contains(&sid) || crate::sessions::is_internal_runtime_session_id(&sid) {
                     continue;
                 }
                 let jsonl = path.join("session.jsonl");
@@ -5188,7 +5706,7 @@ impl DaemonKernelManager {
                 let mut guard = sess.lock().await;
                 let provider = resolved.provider;
                 let model_name = resolved.model_name.clone();
-                Self::apply_resolved_model(guard.config_mut(), resolved);
+                resolved.apply_to(guard.config_mut());
                 if persist_reasoning_arg.is_some() {
                     guard.config_mut().reasoning_effort = normalized_reasoning;
                 }
@@ -5248,6 +5766,55 @@ impl DaemonKernelManager {
         }))
     }
 
+    // Both transports resolve against this manager's waiters, never the
+    // legacy Core global or a UI event. Invalid decisions consume no waiter.
+    pub(crate) fn answer_permission(&self, req: &Value, batch: bool) -> Result<Value, String> {
+        let id = value_str(
+            req,
+            &[
+                "requestId",
+                "request_id",
+                "callId",
+                "call_id",
+                "toolCallId",
+                "tool_call_id",
+            ],
+        )
+        .ok_or("Missing 'requestId' parameter")?;
+        let reply = if let Some(value) = req.get("reply").or_else(|| req.get("decision")) {
+            value.as_str().ok_or("Invalid permission reply")?
+        } else {
+            match value_bool(req, &["allow", "approved"]) {
+                Some(true) if value_bool(req, &["always"]) == Some(true) => "always",
+                Some(true) => "once",
+                Some(false) => "reject",
+                None => return Err("Missing 'reply' or 'allow' parameter".into()),
+            }
+        };
+        let session = req
+            .get("sessionId")
+            .or_else(|| req.get("session_id"))
+            .map(|v| {
+                v.as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or("Invalid 'sessionId'")
+            })
+            .transpose()?;
+        let feedback = value_str(req, &["feedback", "reason"]).map(str::to_owned);
+        if batch {
+            to_json_value(
+                self.permission_broker
+                    .resolve_batch_scoped(id, reply, feedback, session),
+            )
+        } else {
+            let resolved = self
+                .permission_broker
+                .resolve_scoped(id, reply, feedback, session, None);
+            Ok(json!({ "success": resolved, "resolved": resolved, "requestId": id }))
+        }
+    }
+
     pub fn interaction_snapshot(&self, session_id: &str) -> Value {
         let mut questions = self.user_input_broker.pending_questions(Some(session_id));
         let mut seen_tool_ids: HashSet<String> = questions
@@ -5271,10 +5838,7 @@ impl DaemonKernelManager {
                 "revision": self.user_input_broker.revision().saturating_add(uim_snap.revision),
                 "questions": questions,
             },
-            "permissions": {
-                "revision": self.permission_broker.revision(),
-                "requests": self.permission_broker.pending_requests(Some(session_id)),
-            },
+            "permissions": self.permission_broker.permission_snapshot(session_id),
         })
     }
 
@@ -5324,6 +5888,51 @@ fn infer_image_mime_from_path(path: &Path) -> &'static str {
         Some("svg") => "image/svg+xml",
         _ => "image/png",
     }
+}
+
+/// Structured callers may send a user message envelope or content blocks.
+/// Do not silently discard their text when there is also an attachment.
+fn dialog_prompt(req: &Value) -> Result<(String, Vec<Value>), String> {
+    let content = ["userInput", "user_input", "message", "text"]
+        .iter()
+        .find_map(|key| req.get(key))
+        .unwrap_or(&Value::Null);
+    let text = crate::sessions::readable_user_content(content);
+    let mut images = extract_image_parts(req);
+    if !content.is_string() && !content.is_null() {
+        for block in crate::sessions::user_content_blocks(content) {
+            if crate::sessions::user_block_text(block).is_some() {
+                continue;
+            }
+            if matches!(
+                block.get("type").and_then(Value::as_str),
+                Some("input_image" | "image_url" | "image")
+            ) {
+                if let Some(url) = value_str(block, &["image_url", "dataUrl", "data_url"])
+                    .or_else(|| block.get("image_url").and_then(|v| value_str(v, &["url"])))
+                {
+                    images.push(json!({ "type": "input_image", "image_url": url }));
+                    continue;
+                }
+                if let (Some(mime), Some(data)) = (
+                    block.pointer("/source/media_type").and_then(Value::as_str),
+                    block.pointer("/source/data").and_then(Value::as_str),
+                ) {
+                    if mime.starts_with("image/") && !data.is_empty() {
+                        images.push(flint_kernel::transcript::input_image_part_from_base64(
+                            mime, data,
+                        ));
+                        continue;
+                    }
+                }
+            }
+            return Err("Unsupported userInput content block".into());
+        }
+    }
+    if text.trim().is_empty() && images.is_empty() {
+        return Err("userInput cannot be empty".into());
+    }
+    Ok((text, images))
 }
 
 pub(crate) fn extract_image_parts(req: &Value) -> Vec<Value> {
@@ -5438,6 +6047,12 @@ struct KernelResolvePermissionRequest {
 /// Registers all native `flint_kernel_*` commands and FlowChat dialog execution, streaming,
 /// tool confirmation, permission, and session-control commands onto `DaemonRouter`.
 pub fn register_kernel_commands(router: &mut DaemonRouter, manager: Arc<DaemonKernelManager>) {
+    let owner = Arc::downgrade(&manager);
+    router.on_startup_with_router(move |_router, events| {
+        if let Some(bridge) = crate::relay_bridge::DaemonRelayBridge::for_event_bus(&events) {
+            bridge.attach_native_mailbox(owner.clone());
+        }
+    });
     // ------------------------------------------------------------------------
     // A. Native `flint_kernel_*` commands (12)
     // ------------------------------------------------------------------------
@@ -5458,7 +6073,7 @@ pub fn register_kernel_commands(router: &mut DaemonRouter, manager: Arc<DaemonKe
         router.register("flint_kernel_open_session", move |params, events| {
             let mgr = Arc::clone(&mgr);
             async move {
-                let req: OpenKernelSessionRequest = parse_request(&params)?;
+                let req: OpenKernelSessionRequest = parse_native_admission(&params)?;
                 let summary = mgr.open_session(req, events).await?;
                 to_json_value(summary)
             }
@@ -5470,7 +6085,7 @@ pub fn register_kernel_commands(router: &mut DaemonRouter, manager: Arc<DaemonKe
         router.register("flint_kernel_submit_turn", move |params, _events| {
             let mgr = Arc::clone(&mgr);
             async move {
-                let req: KernelSubmitTurnRequest = parse_request(&params)?;
+                let req: KernelSubmitTurnRequest = parse_native_admission(&params)?;
                 mgr.submit_turn(&req.session_id, req.text, req.images)?;
                 Ok(Value::Null)
             }
@@ -5482,7 +6097,7 @@ pub fn register_kernel_commands(router: &mut DaemonRouter, manager: Arc<DaemonKe
         router.register("flint_kernel_steer_turn", move |params, _events| {
             let mgr = Arc::clone(&mgr);
             async move {
-                let req: KernelSubmitTurnRequest = parse_request(&params)?;
+                let req: KernelSubmitTurnRequest = parse_native_admission(&params)?;
                 let steering_id = mgr.steer_turn(&req.session_id, req.text, req.images)?;
                 Ok(Value::String(steering_id))
             }
@@ -5494,7 +6109,7 @@ pub fn register_kernel_commands(router: &mut DaemonRouter, manager: Arc<DaemonKe
         router.register("flint_kernel_queue_follow_up", move |params, _events| {
             let mgr = Arc::clone(&mgr);
             async move {
-                let req: KernelSubmitTurnRequest = parse_request(&params)?;
+                let req: KernelSubmitTurnRequest = parse_native_admission(&params)?;
                 let follow_up_id = mgr.queue_follow_up(&req.session_id, req.text, req.images)?;
                 Ok(Value::String(follow_up_id))
             }
@@ -5556,7 +6171,7 @@ pub fn register_kernel_commands(router: &mut DaemonRouter, manager: Arc<DaemonKe
         router.register("flint_kernel_switch_branch", move |params, events| {
             let mgr = Arc::clone(&mgr);
             async move {
-                let req: KernelSwitchBranchRequest = parse_request(&params)?;
+                let req: KernelSwitchBranchRequest = parse_native_admission(&params)?;
                 let summary = mgr
                     .switch_branch_with_events(
                         &req.session_id,
@@ -5604,6 +6219,7 @@ pub fn register_kernel_commands(router: &mut DaemonRouter, manager: Arc<DaemonKe
             let mgr = Arc::clone(&mgr);
             async move {
                 let req = unwrap_request(&params);
+                require_native_local_scope(req)?;
                 let session_id = value_str(req, &["sessionId", "session_id"])
                     .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?
                     .to_string();
@@ -5617,18 +6233,7 @@ pub fn register_kernel_commands(router: &mut DaemonRouter, manager: Arc<DaemonKe
                     ));
                 }
 
-                let user_input = req
-                    .get("userInput")
-                    .or_else(|| req.get("user_input"))
-                    .or_else(|| req.get("message"))
-                    .or_else(|| req.get("text"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let images = extract_image_parts(req);
-                if user_input.trim().is_empty() && images.is_empty() {
-                    return Err("userInput cannot be empty".to_string());
-                }
+                let (user_input, images) = dialog_prompt(req)?;
 
                 // Prefer explicit execution root (`workspacePath`, e.g. worktree)
                 // over project ownership root (`projectWorkspacePath`).
@@ -5647,13 +6252,22 @@ pub fn register_kernel_commands(router: &mut DaemonRouter, manager: Arc<DaemonKe
                 let remote_connection_id =
                     value_str(req, &["remoteConnectionId", "remote_connection_id"])
                         .map(ToString::to_string);
-                let original_user_input =
-                    value_str(req, &["originalUserInput", "original_user_input"])
-                        .map(ToString::to_string);
-                let user_message_metadata = req
+                let original_user_input = req.get("originalUserInput").or_else(|| req.get("original_user_input"))
+                    .map(crate::sessions::readable_user_content).filter(|s| !s.trim().is_empty());
+                let mut user_message_metadata = req
                     .get("userMessageMetadata")
                     .or_else(|| req.get("user_message_metadata"))
+                    .filter(|m| m.is_object())
                     .cloned();
+                if !images.is_empty() {
+                    let meta = user_message_metadata.get_or_insert_with(|| json!({}));
+                    if !meta["images"].as_array().is_some_and(|a| !a.is_empty()) {
+                        meta["images"] = Value::Array(images.iter().filter_map(|p| {
+                            let url = p["image_url"].as_str().or_else(|| p.pointer("/image_url/url")?.as_str())?;
+                            Some(json!({ "data_url": url }))
+                        }).collect());
+                    }
+                }
 
                 let preset_override = user_message_metadata
                     .as_ref()
@@ -5668,21 +6282,10 @@ pub fn register_kernel_commands(router: &mut DaemonRouter, manager: Arc<DaemonKe
                     .map(ToString::to_string);
                 let turn_id = value_str(req, &["turnId", "turn_id"]).map(ToString::to_string);
 
-                let (ws_assistant_id, ws_is_assistant, ws_inject_chief) = mgr
-                    .resolve_workspace_assistant_context(
-                        workspace_id.as_deref(),
-                        workspace_path.as_deref(),
-                    )
-                    .await;
-                let assistant_id = value_str(req, &["assistantId", "assistant_id"])
-                    .map(ToString::to_string)
-                    .or(ws_assistant_id);
-                let is_assistant_workspace =
-                    value_bool(req, &["isAssistantWorkspace", "is_assistant_workspace"])
-                        .or(ws_is_assistant);
-                let inject_chief_context =
-                    value_bool(req, &["injectChiefContext", "inject_chief_context"])
-                        .or(ws_inject_chief);
+                // Resolve the catalog identity once, at kernel admission (including hot reopen).
+                let assistant_id = value_str(req, &["assistantId", "assistant_id"]).map(str::to_owned);
+                let is_assistant_workspace = value_bool(req, &["isAssistantWorkspace", "is_assistant_workspace"]);
+                let inject_chief_context = value_bool(req, &["injectChiefContext", "inject_chief_context"]);
 
                 let open_req = OpenKernelSessionRequest {
                     session_id: session_id.clone(),
@@ -5797,6 +6400,7 @@ pub fn register_kernel_commands(router: &mut DaemonRouter, manager: Arc<DaemonKe
             let mgr = Arc::clone(&mgr);
             async move {
                 let req = unwrap_request(&params);
+                require_native_local_scope(req)?;
                 let session_id = value_str(req, &["sessionId", "session_id"])
                     .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?;
                 let content = req
@@ -5824,6 +6428,7 @@ pub fn register_kernel_commands(router: &mut DaemonRouter, manager: Arc<DaemonKe
             let mgr = Arc::clone(&mgr);
             async move {
                 let req = unwrap_request(&params);
+                require_native_local_scope(req)?;
                 let session_id = value_str(req, &["sessionId", "session_id"])
                     .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?
                     .to_string();
@@ -5847,7 +6452,7 @@ pub fn register_kernel_commands(router: &mut DaemonRouter, manager: Arc<DaemonKe
                         .map(ToString::to_string).or_else(|| meta.as_ref()?.remote_connection_id.clone()),
                         ..NativeExecutionSelection::from_metadata(meta.as_ref()).open_fields()
                     };
-                    mgr.open_session_inner(open_req, events, true).await?;
+                    mgr.open_session_inner(open_req, events, true, None).await?;
                 }
                 let (accepted_turn_id, already_applied) = mgr.compact_session(&session_id, turn_id)?;
                 Ok(json!({
@@ -5866,6 +6471,7 @@ pub fn register_kernel_commands(router: &mut DaemonRouter, manager: Arc<DaemonKe
             let mgr = Arc::clone(&mgr);
             async move {
                 let req = unwrap_request(&params);
+                require_native_local_scope(req)?;
                 let session_id = value_str(req, &["sessionId", "session_id"])
                     .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?
                     .to_string();
@@ -5897,7 +6503,8 @@ pub fn register_kernel_commands(router: &mut DaemonRouter, manager: Arc<DaemonKe
                     service_tier: value_str(req, &["serviceTier", "service_tier"])
                         .map(ToString::to_string),
                     permission_policy: None,
-                    assistant_id: None,
+                    assistant_id: value_str(req, &["assistantId", "assistant_id"])
+                        .map(str::to_owned),
                     is_assistant_workspace: None,
                     inject_chief_context: None,
                     legacy_session_dir: None,
@@ -6015,69 +6622,16 @@ pub fn register_kernel_commands(router: &mut DaemonRouter, manager: Arc<DaemonKe
         });
     }
 
-    for cmd in ["respond_to_permission_request", "respond_permission"] {
+    for cmd in [
+        "respond_to_permission_request",
+        "respond_permission",
+        "respond_permission_batch",
+    ] {
         let mgr = Arc::clone(&manager);
         router.register(cmd, move |params, _events| {
             let mgr = Arc::clone(&mgr);
             async move {
-                let req = unwrap_request(&params);
-                let request_id = value_str(
-                    req,
-                    &[
-                        "requestId",
-                        "request_id",
-                        "callId",
-                        "call_id",
-                        "toolCallId",
-                        "tool_call_id",
-                    ],
-                )
-                .ok_or_else(|| "Missing 'requestId' parameter".to_string())?;
-                let feedback = value_str(req, &["feedback", "reason"]).map(ToString::to_string);
-                let reply_kind = if let Some(reply) = value_str(req, &["reply", "decision"]) {
-                    reply.to_string()
-                } else if let Some(allow) = value_bool(req, &["allow", "approved"]) {
-                    if allow {
-                        if value_bool(req, &["always"]).unwrap_or(false) {
-                            "always".to_string()
-                        } else {
-                            "once".to_string()
-                        }
-                    } else {
-                        "reject".to_string()
-                    }
-                } else {
-                    return Err("Missing 'reply' or 'allow' parameter".to_string());
-                };
-                let resolved = mgr
-                    .permission_broker
-                    .resolve_with_reply(request_id, &reply_kind, feedback);
-                Ok(json!({
-                    "success": resolved,
-                    "resolved": resolved,
-                    "requestId": request_id,
-                }))
-            }
-        });
-    }
-
-    {
-        let mgr = Arc::clone(&manager);
-        router.register("respond_permission_batch", move |params, _events| {
-            let mgr = Arc::clone(&mgr);
-            async move {
-                let req = unwrap_request(&params);
-                let request_id = value_str(
-                    req,
-                    &["requestId", "request_id", "callId", "call_id"],
-                )
-                .ok_or_else(|| "Missing 'requestId' parameter".to_string())?;
-                let reply_kind = value_str(req, &["reply", "decision"]).unwrap_or("once");
-                let feedback = value_str(req, &["feedback", "reason"]).map(ToString::to_string);
-                let resolved_ids = mgr
-                    .permission_broker
-                    .resolve_batch(request_id, reply_kind, feedback);
-                to_json_value(resolved_ids)
+                mgr.answer_permission(unwrap_request(&params), cmd == "respond_permission_batch")
             }
         });
     }
@@ -6791,6 +7345,11 @@ mod tests {
             is_error: false,
         });
         bridge.emit(KernelEvent::UsageUpdated {
+            model_config_id: Some("cfg-bridge".into()),
+            reported_total_tokens: Some(125),
+            cached_tokens_available: true,
+            cache_write_tokens: 3,
+            is_subagent: false,
             input_tokens: 100,
             cached_tokens: 40,
             output_tokens: 25,
@@ -7685,7 +8244,83 @@ mod tests {
             )
             .await
             .expect_err("SSH remote session must not execute against LocalWorkspacePort");
-        assert!(err.contains("Remote SSH workspace execution is not supported"));
+        assert!(err.contains("refusing local execution"));
+
+        // open_remote_workspace need not create a main WorkspaceStore record.
+        // Losing connectionId at restore, or supplying a different id with the
+        // same root, must not convert that remote workspace into a local port.
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("workspace_ext_state.json"), json!({
+            "remoteWorkspaces":{"remote-1":{"id":"remote-1","rootPath":"/srv/project","connectionId":"ssh-a"}}
+        }).to_string()).unwrap();
+        for (id, root) in [
+            (Some("remote-1"), None),
+            (Some("wrong-id"), Some("/srv/project")),
+            (None, Some("/srv/project/child")),
+        ] {
+            let req = OpenKernelSessionRequest {
+                session_id: "lost-connection-id".into(),
+                workspace_id: id.map(str::to_owned),
+                workspace_path: root.map(str::to_owned),
+                ..Default::default()
+            };
+            let err = manager
+                .open_session(req, DaemonEventBus::new(4))
+                .await
+                .unwrap_err();
+            assert!(err.contains("refusing local execution"), "{err}");
+        }
+        assert!(!manager.has_session("lost-connection-id"));
+        fs::remove_file(base.join("workspace_ext_state.json")).unwrap();
+        fs::write(base.join("remote_workspaces.json"), json!({
+            "entries":[{"workspaceId":"legacy-id","remotePath":"/other","connectionId":"disconnected"}]
+        }).to_string()).unwrap();
+        let err = manager
+            .open_session(
+                OpenKernelSessionRequest {
+                    session_id: "legacy-offline".into(),
+                    workspace_id: Some("legacy-id".into()),
+                    ..Default::default()
+                },
+                DaemonEventBus::new(4),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("refusing local execution"));
+        assert!(!manager.has_session("legacy-offline"));
+
+        // Check the wire boundary, too: the narrower native DTOs do not have
+        // a remoteSshHost field. These must reject before opening/reusing a port.
+        let mut router = DaemonRouter::new();
+        register_kernel_commands(&mut router, manager.clone());
+        for cmd in [
+            "flint_kernel_open_session",
+            "flint_kernel_submit_turn",
+            "flint_kernel_queue_follow_up",
+            "flint_kernel_steer_turn",
+            "start_dialog_turn",
+            "steer_dialog_turn",
+            "compact_session",
+            "ensure_coordinator_session",
+        ] {
+            let result = router
+                .dispatch(
+                    cmd,
+                    json!({"request":{"sessionId":"only-ssh-host","remoteSshHost":"test.invalid",
+                    "userInput":"hello","text":"hello"}}),
+                    DaemonEventBus::new(4),
+                )
+                .await;
+            assert!(
+                result
+                    .error
+                    .unwrap()
+                    .message
+                    .contains("refusing local execution"),
+                "{cmd}"
+            );
+        }
+        assert!(!manager.has_session("only-ssh-host"));
 
         let _ = fs::remove_dir_all(&base);
     }
@@ -8081,7 +8716,7 @@ mod tests {
         };
         let selected = resolve_native_selection(None, &new);
         let applied = mgr
-            .open_delegated_session(fields(&selected), events.clone())
+            .open_delegated_session(fields(&selected), events.clone(), None)
             .await
             .unwrap();
         assert_eq!(applied.preset, "research");
@@ -8120,7 +8755,7 @@ mod tests {
         assert_eq!(requested.preset, applied.preset);
         assert_eq!(requested.reasoning, applied.reasoning);
         let applied = mgr
-            .open_delegated_session(fields(&requested), events.clone())
+            .open_delegated_session(fields(&requested), events.clone(), None)
             .await
             .unwrap();
         assert_eq!(applied.tier.as_deref(), Some("priority"));
@@ -8170,6 +8805,118 @@ mod tests {
             NativeExecutionSelection::applied(&*session.lock().await),
             applied
         );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
+    async fn new_turn_repairs_only_orphans_not_active_or_admitted_turns() {
+        let base = make_temp_base("turn-history-owner");
+        let (_, mgr) = build_test_manager(&base);
+        let sid = "same-session";
+        let events = DaemonEventBus::new(32);
+        let mut router = DaemonRouter::new();
+        crate::sessions::register_session_commands_with_kernel(
+            &mut router,
+            mgr.session_store.clone(),
+            Some(mgr.clone()),
+        );
+        let bridge = Arc::new(
+            DaemonEventBridge::new(sid, events.clone()).with_history_store(&mgr.session_store),
+        );
+        mgr.bridges.insert(sid.into(), bridge.clone());
+
+        let save = |tid: &str, i| {
+            router.dispatch("save_session_turn", json!({"turnData":{
+            "sessionId":sid,"turnId":tid,"turnIndex":i,"status":"inprogress",
+            "modelRounds":[{"status":"streaming","toolItems":[{"toolName":"ExecCommand","status":"running"}]}]
+        }}), events.clone())
+        };
+        assert!(save("old", 0).await.error.is_none());
+        bridge.emit(KernelEvent::TurnStarted {
+            session_id: sid.into(),
+            turn_id: "live".into(),
+            turn_index: 2,
+            manual_compaction: false,
+        });
+        // No UI read or subsequent save: the producer start itself closes the old head.
+        let old_path = mgr
+            .session_store
+            .root_dir()
+            .join("workspaces/default")
+            .join(sid)
+            .join("turns/turn-0000.json");
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let doc: Value =
+                    serde_json::from_slice(&tokio::fs::read(&old_path).await.unwrap()).unwrap();
+                if doc["status"] == "cancelled" {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let pending = bridge.begin_pending_turn(Some("admitted"));
+        for (i, tid) in ["live", "admitted", "next"].iter().enumerate() {
+            let response = save(tid, i + 1).await;
+            assert!(response.error.is_none(), "{:?}", response.error);
+        }
+        let load = || {
+            router.dispatch(
+                "load_session_turns",
+                json!({"sessionId":sid}),
+                events.clone(),
+            )
+        };
+        let rows = load().await.result.unwrap();
+        assert_eq!(rows[0]["status"], "cancelled");
+        assert_eq!(
+            rows[0]["modelRounds"][0]["toolItems"][0]["status"],
+            "cancelled"
+        );
+        for i in 1..4 {
+            assert_eq!(rows[i]["status"], "inprogress");
+            assert_eq!(
+                rows[i]["modelRounds"][0]["toolItems"][0]["status"],
+                "running"
+            );
+        }
+        // A late save for the old index is not a new active execution.
+        assert!(save("old", 0).await.error.is_none());
+        assert_eq!(load().await.result.unwrap()[0]["status"], "cancelled");
+        drop(pending);
+        bridge.emit(KernelEvent::TurnCompleted {
+            session_id: sid.into(),
+            turn_id: "live".into(),
+            status: "completed".into(),
+            summary: String::new(),
+        });
+        let rows = load().await.result.unwrap();
+        assert_eq!(rows[1]["status"], "cancelled");
+        assert_eq!(rows[2]["status"], "cancelled");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn history_repair_defers_to_a_child_before_first_event_even_with_an_idle_bridge() {
+        let base = make_temp_base("history-child-producer");
+        let (_, mgr) = build_test_manager(&base);
+        let sid = "child-history";
+        let child =
+            mgr.build_child_event_bridge(DaemonEventBus::new(8), "parent", sid, None, "worker");
+        let guarded = || mgr.while_history_turn_inactive(sid, "turn", || ());
+        assert_eq!(guarded(), None);
+        let observer = Arc::new(DaemonEventBridge::with_publisher_and_journal(
+            sid,
+            Arc::new(|_, _| {}),
+            mgr.journal_for_session(sid),
+        ));
+        mgr.bridges.insert(sid.into(), observer);
+        assert_eq!(guarded(), None);
+        drop(child);
+        assert_eq!(guarded(), Some(()));
+        drop(mgr);
         let _ = fs::remove_dir_all(base);
     }
 
@@ -8313,6 +9060,84 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn memory2_kernel_admission_binds_assistant_id_on_cold_and_hot_project_sessions() {
+        let base = make_temp_base("memory2-kernel-scope");
+        let (_, manager) = build_test_manager(&base);
+        let ws = manager
+            .workspace_store
+            .create_assistant_workspace(Some("Fixture assistant"), None, None)
+            .await
+            .unwrap();
+        let project = base.join("project");
+        fs::create_dir_all(&project).unwrap();
+        let events = DaemonEventBus::new(32);
+        let id_only = OpenKernelSessionRequest {
+            session_id: "assistant-only".into(),
+            assistant_id: Some(ws.id.clone()),
+            ..Default::default()
+        };
+        manager.open_session(id_only, events.clone()).await.unwrap();
+        {
+            let live = manager
+                .sessions
+                .get("assistant-only")
+                .unwrap()
+                .value()
+                .clone();
+            let guard = live.lock().await;
+            assert_eq!(guard.config().metadata["assistant_root"], ws.root_path);
+            assert_eq!(guard.config().workdir, Path::new(&ws.root_path));
+        }
+        let req = OpenKernelSessionRequest {
+            session_id: "hot-project".into(),
+            workspace_path: Some(project.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        manager
+            .open_session(req.clone(), events.clone())
+            .await
+            .unwrap();
+        manager
+            .open_session(
+                OpenKernelSessionRequest {
+                    assistant_id: Some(ws.id.clone()),
+                    ..req
+                },
+                events,
+            )
+            .await
+            .unwrap();
+        {
+            let live = manager.sessions.get("hot-project").unwrap().value().clone();
+            let guard = live.lock().await;
+            assert_eq!(guard.config().metadata["assistant_root"], ws.root_path);
+            assert_ne!(
+                guard
+                    .config()
+                    .metadata
+                    .get("is_assistant_workspace")
+                    .map(String::as_str),
+                Some("true")
+            );
+            assert_eq!(guard.config().workdir, project);
+        }
+        fs::rename(&ws.root_path, base.join("offline-persona")).unwrap();
+        let offline = OpenKernelSessionRequest {
+            session_id: "offline-persona".into(),
+            assistant_id: Some(ws.id.clone()),
+            workspace_path: Some(project.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            manager.open_session(offline, DaemonEventBus::new(8)).await,
+            Err(err) if err.contains("Assistant workspace is unavailable")
+        ));
+        assert!(!Path::new(&ws.root_path).exists());
+        manager.shutdown_all();
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
     async fn resolve_workspace_assistant_context_detects_chief_workspace() {
         let base = make_temp_base("chief-ctx");
         let chief_dir = base.join("chief-ws");
@@ -8352,12 +9177,12 @@ mod tests {
             session_store,
         );
 
-        let (assistant_id, is_assistant, inject_chief) = manager
-            .resolve_workspace_assistant_context(Some("ws-chief-1"), None)
-            .await;
-        assert_eq!(assistant_id.as_deref(), Some("flint-chief"));
-        assert_eq!(is_assistant, Some(true));
-        assert_eq!(inject_chief, Some(true));
+        let ctx = manager.resolve_workspace_assistant_context(
+            &OpenKernelSessionRequest::default(), Some("ws-chief-1"), &chief_dir, None,
+        ).await.unwrap();
+        assert_eq!(ctx.id.as_deref(), Some("flint-chief"));
+        assert_eq!(ctx.root.as_deref().map(Path::new), Some(chief_dir.as_path()));
+        assert!(ctx.assistant_cwd(&chief_dir) && ctx.chief);
 
         let _ = fs::remove_dir_all(&base);
     }
@@ -8570,6 +9395,70 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn catalog_child_link_and_first_turn_carry_the_actual_identity_and_prompt() {
+        let link = flint_harness::extensions::SubagentLinkInfo {
+            parent_session_id: "parent".into(),
+            parent_turn_id: "turn".into(),
+            parent_tool_call_id: "call".into(),
+            child_session_id: "child".into(),
+            agent_type: "Explore".into(),
+            model_id: "model".into(),
+            background_task_id: None,
+        };
+        let linked = kernel_child_link_payload(&link);
+        assert_eq!(linked["sessionId"], "child");
+        assert_eq!(linked["parentSessionId"], "parent");
+        assert_eq!(linked["parentDialogTurnId"], "turn");
+        assert_eq!(linked["parentToolCallId"], "call");
+        let bus = DaemonEventBus::new(8);
+        let mut rx = bus.subscribe();
+        let bridge = kernel_child_bridge(
+            &link,
+            "Check rendering",
+            Arc::new(move |event, payload| {
+                bus.emit(event, payload);
+            }),
+            Arc::new(SessionEventJournal::new()),
+        );
+        bridge.emit(KernelEvent::TurnStarted {
+            manual_compaction: false,
+            session_id: "child".into(),
+            turn_id: "child-turn".into(),
+            turn_index: 1,
+        });
+        let started = rx.try_recv().unwrap();
+        assert_eq!(started.event, "agentic://dialog-turn-started");
+        assert_eq!(started.payload["userInput"], "Check rendering");
+        assert_eq!(
+            started.payload["userMessageMetadata"]["sessionRelationship"],
+            link.relationship()
+        );
+        assert_eq!(started.payload["subagentParentInfo"]["toolCallId"], "call");
+        assert_eq!(
+            started.payload["subagentParentInfo"]["dialogTurnId"],
+            "turn"
+        );
+    }
+
+    #[test]
+    fn catalog_structured_user_prompt_preserves_text_and_image_parts() {
+        let image = json!({"type":"image_url", "image_url":{"url":"data:image/png;base64,AA=="}});
+        let (text, images) = dialog_prompt(&json!({"message":{"role":"user", "content":[
+            image, {"type":"input_text", "text":"Read the diagram"}, {"type":"text", "text":"and compare"}
+        ]}})).unwrap();
+        assert_eq!(text, "Read the diagram\nand compare");
+        assert_eq!(
+            images,
+            [json!({"type":"input_image","image_url":"data:image/png;base64,AA=="})]
+        );
+        assert!(dialog_prompt(&json!({"userInput":[{"type":"image"}]})).is_err());
+        assert!(dialog_prompt(
+            &json!({"userInput":[{"type":"tool_result","text":"not user text"}]})
+        )
+        .is_err());
     }
 
     #[test]

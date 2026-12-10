@@ -7,8 +7,9 @@
 //!   and optional diagnostics (`{ skills, sourceErrors }`).
 //! - Real SkillHub ZIP download, safety validation, atomic staging, and
 //!   `.openbitfun-skillhub.json` origin recording.
-//! - Real `npx -y skills add <package> -y -a universal [-g]` installation for
-//!   repository-based (`skills-sh`) packages, plus local directory import.
+//! - Managed, project-staged `npx skills add` for repository packages. Publish
+//!   only verified artifacts into the requested Flint scope, never into shared
+//!   agent directories. Receipts retain the provider-qualified install ID.
 //! - Always initializes the rustls crypto provider before building HTTP clients.
 
 use crate::config::ConfigStore;
@@ -21,11 +22,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io::{Cursor, Read};
+use std::io::{self, Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::OnceLock;
+use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::Duration;
+use tokio::io::AsyncRead;
 use tokio::sync::RwLock;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
@@ -44,6 +46,10 @@ const MAX_PACKAGE_BYTES: usize = 20 * 1024 * 1024;
 const MAX_EXTRACTED_BYTES: u64 = 50 * 1024 * 1024;
 const MAX_FILES: usize = 1000;
 pub const SKILLHUB_ORIGIN_FILE: &str = ".openbitfun-skillhub.json";
+const SKILL_RECEIPT_FILE: &str = ".flint-skill-install.json";
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(120);
+const INSTALL_OUTPUT_BYTES: usize = 64 * 1024; // per pipe
+const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
 
 static MARKET_DESCRIPTION_CACHE: OnceLock<RwLock<HashMap<String, String>>> = OnceLock::new();
 
@@ -361,8 +367,7 @@ fn portable_path_component(name: &str) -> bool {
 
 pub fn validate_slug(slug: &str) -> Result<(), String> {
     if !portable_path_component(slug)
-        || slug == "."
-        || slug == ".."
+        || slug.starts_with('.')
         || slug.contains(['/', '\\', ':', '#', '?', '@'])
         || slug.chars().any(char::is_control)
     {
@@ -405,7 +410,7 @@ pub fn unpack_skillhub_package(bytes: &[u8]) -> Result<SkillPackage, String> {
         if entry.is_dir() {
             continue;
         }
-        if name.eq_ignore_ascii_case(SKILLHUB_ORIGIN_FILE) {
+        if reserved_install_metadata(name.split('/').next().unwrap_or_default()) {
             return Err("SkillHub package contains reserved installation metadata".into());
         }
         total = total
@@ -437,7 +442,7 @@ pub fn unpack_skillhub_package(bytes: &[u8]) -> Result<SkillPackage, String> {
     }
     if files
         .get("SKILL.md")
-        .is_some_and(|file| file.bytes.len() > 1024 * 1024)
+        .is_some_and(|file| file.bytes.len() > MAX_MANIFEST_BYTES)
     {
         return Err("SKILL.md exceeds the 1 MiB discovery limit".into());
     }
@@ -447,71 +452,191 @@ pub fn unpack_skillhub_package(bytes: &[u8]) -> Result<SkillPackage, String> {
     Ok(SkillPackage { files })
 }
 
-/// Stages a validated SkillHub package outside `root` and atomically renames it
-/// into place without replacing an existing skill directory.
+/// Create-only compatibility API. Without an explicit level keep the v1 marker;
+/// RPC installs always supply their scope and can update the same provenance.
 pub fn install_skillhub_package(
     root: &Path,
     slug: &str,
     files: &SkillPackage,
     origin: &str,
 ) -> Result<(), String> {
-    validate_slug(slug)?;
-    fs::create_dir_all(root).map_err(|e| format!("Failed to create Skills directory: {e}"))?;
-    let target = root.join(slug);
-    if target.symlink_metadata().is_ok() {
-        return Err("Skill already exists in the selected directory".into());
-    }
-    let stage_parent = root
-        .parent()
-        .ok_or_else(|| "Skills directory must have a parent".to_string())?;
-    let stage_dir = stage_parent.join(format!(".skillhub-{}", Uuid::new_v4().simple()));
-    fs::create_dir_all(&stage_dir).map_err(|e| format!("Failed to stage Skill: {e}"))?;
+    stage_skillhub(SkillTargetGuard::acquire(root, slug)?, slug, files, origin, None)?.publish()?;
+    Ok(())
+}
 
-    let write_res = (|| -> Result<(), String> {
+fn stage_skillhub(
+    guard: SkillTargetGuard,
+    slug: &str,
+    files: &SkillPackage,
+    origin: &str,
+    level: Option<&str>,
+) -> Result<StagedSkill, String> {
+    if split_market_id(origin) != Some(("skillhub", slug)) {
+        return Err("SkillHub origin does not match the installation target".into());
+    }
+    stage_skill(guard, slug, level, Origin::Market(origin), |stage| {
         for (name, file) in &files.files {
-            let path = stage_dir.join(name);
+            let path = stage.join(name);
             fs::create_dir_all(path.parent().ok_or("Invalid Skill path")?)
                 .map_err(|e| format!("Failed to stage Skill: {e}"))?;
             fs::write(&path, &file.bytes).map_err(|e| format!("Failed to stage Skill: {e}"))?;
-        }
-        #[cfg(unix)]
-        for (name, file) in &files.files {
-            use std::os::unix::fs::PermissionsExt;
+            #[cfg(unix)]
             if let Some(mode) = file.unix_mode {
-                fs::set_permissions(
-                    stage_dir.join(name),
-                    fs::Permissions::from_mode((mode & 0o777) | 0o400),
-                )
-                .map_err(|e| format!("Failed to set Skill file permissions: {e}"))?;
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&path, fs::Permissions::from_mode((mode & 0o777) | 0o400))
+                    .map_err(|e| format!("Failed to set Skill file permissions: {e}"))?;
             }
         }
         let marker = serde_json::json!({ "version": 1, "installationSource": origin });
-        fs::write(stage_dir.join(SKILLHUB_ORIGIN_FILE), marker.to_string())
-            .map_err(|e| format!("Failed to write Skill origin: {e}"))?;
-        fs::rename(&stage_dir, &target).map_err(|e| format!("Failed to install Skill: {e}"))?;
-        Ok(())
-    })();
-
-    if write_res.is_err() {
-        let _ = fs::remove_dir_all(&stage_dir);
-    }
-    write_res
+        fs::write(stage.join(SKILLHUB_ORIGIN_FILE), marker.to_string())
+            .map_err(|e| format!("Failed to write Skill origin: {e}"))
+    })
 }
 
-/// Reads `.openbitfun-skillhub.json` from a local skill directory if present.
-pub fn read_skillhub_installation_source(skill_dir: &Path) -> Option<String> {
-    let file = fs::File::open(skill_dir.join(SKILLHUB_ORIGIN_FILE)).ok()?;
+// Provider payloads and local imports cannot grant themselves provenance or
+// delete authority. Only Flint writes these files in the publication stage.
+fn reserved_install_metadata(name: &str) -> bool {
+    [SKILL_RECEIPT_FILE, SKILLHUB_ORIGIN_FILE, ".flint-import.json", ".openbitfun-import.json"]
+        .iter()
+        .any(|reserved| name.eq_ignore_ascii_case(reserved))
+}
+
+pub(crate) fn read_regular_text(path: &Path, limit: usize) -> Result<String, String> {
+    if !local_metadata(path)?.is_file() {
+        return Err(format!("Not a regular file: {}", path.display()));
+    }
     let mut bytes = Vec::new();
-    file.take(8193).read_to_end(&mut bytes).ok()?;
-    if bytes.len() > 8192 {
+    fs::File::open(path)
+        .and_then(|file| file.take(limit as u64 + 1).read_to_end(&mut bytes))
+        .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+    if bytes.len() > limit {
+        return Err(format!("{} exceeds {limit} bytes", path.display()));
+    }
+    String::from_utf8(bytes).map_err(|_| format!("Invalid UTF-8 in {}", path.display()))
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SkillReceipt {
+    version: u32,
+    level: String,
+    dir_name: String,
+    // Exact result of marketplace discovery, not a display name or a bare repo.
+    pub(crate) installation_id: Option<String>,
+    // Two local sources with the same basename are not interchangeable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_source: Option<PathBuf>,
+}
+
+impl SkillReceipt {
+    fn write(&self, stage: &Path) -> Result<(), String> {
+        let json = serde_json::to_vec(self).map_err(|e| e.to_string())?;
+        if json.len() > 8192 {
+            return Err("Skill installation receipt is too large".into());
+        }
+        fs::write(stage.join(SKILL_RECEIPT_FILE), json)
+            .map_err(|e| format!("Failed to record Skill installation: {e}"))
+    }
+}
+
+pub(crate) fn write_install_receipt(
+    stage: &Path, dir_name: &str, level: &str, installation_id: Option<&str>,
+) -> Result<(), String> {
+    validate_slug(dir_name)?;
+    SkillReceipt {
+        version: 1, dir_name: dir_name.into(), level: level.into(),
+        installation_id: installation_id.map(str::to_owned), local_source: None,
+    }.write(stage)
+}
+
+fn repository_coordinate(coordinate: &str) -> Result<(&str, &str), String> {
+    let invalid = "Expected an owner/repository@skill coordinate";
+    let (repo, skill) = coordinate.split_once('@').ok_or(invalid)?;
+    let (owner, repository) = repo.split_once('/').ok_or(invalid)?;
+    for part in [owner, repository, skill] {
+        if !portable_path_component(part)
+            || !part.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+            || !part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        {
+            return Err(invalid.into());
+        }
+    }
+    Ok((repo, skill))
+}
+
+fn split_market_id(id: &str) -> Option<(&str, &str)> {
+    let (provider, rest) = id.split_once(':')?;
+    let (base, coordinate) = rest.split_once('#')?;
+    let url = Url::parse(base).ok()?;
+    if !matches!(url.scheme(), "https" | "http") || url.host().is_none()
+        || !url.username().is_empty() || url.password().is_some() || url.query().is_some()
+    {
         return None;
     }
-    let marker: Value = serde_json::from_slice(&bytes).ok()?;
-    if marker.get("version")?.as_u64()? != 1 {
+    match provider {
+        "skills-sh" => { repository_coordinate(coordinate).ok()?; }
+        "skillhub" => { validate_slug(coordinate).ok()?; }
+        _ => return None,
+    }
+    Some((provider, coordinate))
+}
+
+// Old UIs match SkillHub by ID and skills.sh by repository + manifest name.
+// New clients can use installationId + level without coalescing two markets.
+pub(crate) fn legacy_installation_source(id: &str) -> Option<String> {
+    let (provider, coordinate) = split_market_id(id)?;
+    if provider == "skillhub" {
+        Some(id.into())
+    } else {
+        Some(repository_coordinate(coordinate).ok()?.0.into())
+    }
+}
+
+/// Only call for a verified direct child of the appropriate native root.
+pub(crate) fn read_install_receipt(dir: &Path, level: &str) -> Option<SkillReceipt> {
+    let name = dir.file_name()?.to_str()?;
+    if !local_metadata(dir).ok()?.is_dir() || validate_slug(name).is_err() {
         return None;
     }
+    let path = dir.join(SKILL_RECEIPT_FILE);
+    match fs::symlink_metadata(&path) {
+        Ok(_) => {
+            let receipt: SkillReceipt = serde_json::from_str(&read_regular_text(&path, 8192).ok()?).ok()?;
+            if receipt.version != 1 || receipt.level != level || receipt.dir_name != name {
+                return None;
+            }
+            if let Some(id) = &receipt.installation_id {
+                let (provider, coordinate) = split_market_id(id)?;
+                let slug = if provider == "skillhub" { coordinate } else { repository_coordinate(coordinate).ok()?.1 };
+                if receipt.local_source.is_some() || slug != name {
+                    return None;
+                }
+            }
+            Some(receipt)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // Older Flint SkillHub installs have a v1 origin but no receipt.
+            // Never infer an install from the directory or manifest name alone.
+            let installation_id = read_skillhub_installation_source(dir)?;
+            Some(SkillReceipt {
+                version: 1, dir_name: name.into(), level: level.into(),
+                installation_id: Some(installation_id), local_source: None,
+            })
+        }
+        Err(_) => None,
+    }
+}
+
+/// Reads the original v1 SkillHub marker without following links.
+pub fn read_skillhub_installation_source(skill_dir: &Path) -> Option<String> {
+    if !local_metadata(skill_dir).ok()?.is_dir() { return None; }
+    let raw = read_regular_text(&skill_dir.join(SKILLHUB_ORIGIN_FILE), 8192).ok()?;
+    let marker: Value = serde_json::from_str(&raw).ok()?;
+    if marker.get("version")?.as_u64()? != 1 { return None; }
     let source = marker.get("installationSource")?.as_str()?;
-    source.starts_with("skillhub:").then(|| source.to_string())
+    let (provider, slug) = split_market_id(source)?;
+    (provider == "skillhub" && Some(slug) == skill_dir.file_name()?.to_str())
+        .then(|| source.to_string())
 }
 
 pub fn extract_skill_name_from_markdown(markdown: &str, fallback: &str) -> String {
@@ -1012,43 +1137,82 @@ fn truncate_preview(text: &str) -> String {
     format!("{truncated}...")
 }
 
-fn collect_installed_skill_names_sync(
-    base_dir: &Path,
-    workspace_root: Option<&Path>,
-) -> HashSet<String> {
-    let mut dirs = vec![base_dir.join("skills")];
-    if let Some(home) = std::env::var_os("FLINT_HOME_DIR")
-        .or_else(|| std::env::var_os("HOME"))
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-    {
-        dirs.push(home.join(".agents").join("skills"));
-    }
-    if let Some(ws) = workspace_root {
-        dirs.push(ws.join(".flint").join("skills"));
-        dirs.push(ws.join(".openbitfun").join("skills"));
-        dirs.push(ws.join(".agents").join("skills"));
-    }
+// Never hold a mutex over the installer await; the RAII token is released on
+// failure and cancellation. Unrelated skills in the same scope can install.
+static BUSY_SKILL_TARGETS: LazyLock<Mutex<HashSet<PathBuf>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
 
-    let mut names = HashSet::new();
-    for root in dirs {
-        let Ok(entries) = fs::read_dir(&root) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_dir() {
-                continue;
-            }
-            let skill_md = path.join("SKILL.md");
-            if let Ok(content) = fs::read_to_string(&skill_md) {
-                let fallback = entry.file_name().to_string_lossy().to_string();
-                let name = extract_skill_name_from_markdown(&content, &fallback);
-                names.insert(name);
-            }
+pub(crate) struct SkillTargetGuard {
+    root: PathBuf,
+    key: PathBuf,
+}
+
+impl SkillTargetGuard {
+    fn acquire(root: &Path, slug: &str) -> Result<Self, String> {
+        validate_slug(slug)?;
+        let root = std::path::absolute(root).map_err(|e| e.to_string())?;
+        check_native_root(&root)?;
+        fs::create_dir_all(&root).map_err(|e| format!("Cannot create skills directory: {e}"))?;
+        let root = fs::canonicalize(root).map_err(|e| format!("Cannot resolve skills directory: {e}"))?;
+        let key = root.join(slug.to_lowercase());
+        if !BUSY_SKILL_TARGETS.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone()) {
+            return Err("Another Skill operation is already in progress for this target".into());
+        }
+        Ok(Self { root, key })
+    }
+}
+
+impl Drop for SkillTargetGuard {
+    fn drop(&mut self) {
+        BUSY_SKILL_TARGETS.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.key);
+    }
+}
+
+pub(crate) fn lock_skill_target(root: &Path, level: &str, slug: &str) -> Result<SkillTargetGuard, String> {
+    if !matches!(level, "project" | "user") {
+        return Err("Invalid Skill installation level".into());
+    }
+    SkillTargetGuard::acquire(root, slug)
+}
+
+// Discovery ignores linked native roots. Do not install into one (e.g. a
+// .flint/skills junction into an external agent directory).
+fn check_native_root(root: &Path) -> Result<(), String> {
+    if root.components().any(|c| c == std::path::Component::ParentDir) {
+        return Err("Invalid native Skill root".into());
+    }
+    for path in root.ancestors() {
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_dir() && !is_local_link(&meta) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            _ => return Err(format!("Unsafe native Skill directory: {}", path.display())),
         }
     }
-    names
+    Ok(())
+}
+
+struct PrivateDir(PathBuf);
+
+impl PrivateDir {
+    fn create(parent: &Path, prefix: &str) -> Result<Self, String> {
+        let path = parent.join(format!(".{prefix}-{}", Uuid::new_v4().simple()));
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&path).map_err(|e| format!("Cannot create private Skill directory: {e}"))?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for PrivateDir {
+    fn drop(&mut self) {
+        if let Err(e) = fs::remove_dir_all(&self.0) {
+            log::warn!("Cannot remove temporary Skill directory {}: {e}", self.0.display());
+        }
+    }
 }
 
 fn is_local_link(meta: &fs::Metadata) -> bool {
@@ -1104,75 +1268,178 @@ fn canonical_install_root(root: &Path) -> Result<PathBuf, String> {
     }
 }
 
-fn copy_local_tree(src: &Path, dst: &Path) -> Result<(), String> {
-    fs::create_dir(dst).map_err(|e| format!("Failed to stage {}: {e}", dst.display()))?;
-    for entry in fs::read_dir(src).map_err(|e| format!("Failed to read {}: {e}", src.display()))? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let path = entry.path();
-        let to = dst.join(entry.file_name());
-        if local_metadata(&path)?.is_dir() {
-            copy_local_tree(&path, &to)?;
-        } else {
-            fs::copy(&path, to).map_err(|e| format!("Failed to copy {}: {e}", path.display()))?;
+// Copy the selected skill and its assets, not siblings in the provider tree.
+pub(crate) fn copy_skill_tree(src: &Path, dst: &Path) -> Result<(), String> {
+    let mut pending = vec![(src.to_path_buf(), dst.to_path_buf())];
+    let (mut entries, mut bytes) = (0, 0u64);
+    while let Some((from, to)) = pending.pop() {
+        for entry in fs::read_dir(&from).map_err(|e| format!("Cannot read {}: {e}", from.display()))? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let file_name = entry.file_name();
+            let name = file_name.to_str().ok_or("Invalid Skill filename")?;
+            if !portable_path_component(name) || reserved_install_metadata(name) {
+                return Err(format!("Unsafe or reserved Skill filename: {name}"));
+            }
+            entries += 1;
+            if entries > MAX_FILES {
+                return Err("Skill contains too many entries".into());
+            }
+            let source = entry.path();
+            let dest = to.join(name);
+            let meta = local_metadata(&source)?;
+            if meta.is_dir() {
+                fs::create_dir(&dest).map_err(|e| e.to_string())?;
+                pending.push((source, dest));
+            } else {
+                if meta.len() > MAX_EXTRACTED_BYTES - bytes {
+                    return Err("Skill exceeds the extracted size limit".into());
+                }
+                let copied = fs::copy(&source, &dest).map_err(|e| format!("Cannot stage {name}: {e}"))?;
+                if copied != meta.len() {
+                    return Err(format!("Skill file changed during copy: {name}"));
+                }
+                bytes += copied;
+            }
         }
     }
     Ok(())
 }
 
-fn install_local_skill(source: &Path, root: &Path) -> Result<(Vec<String>, String), String> {
+#[derive(Clone, Copy)]
+enum Origin<'a> {
+    Local(&'a Path),
+    Market(&'a str),
+}
+
+struct StagedSkill {
+    stage: PrivateDir,
+    guard: SkillTargetGuard,
+    target: PathBuf,
+    receipt: Option<SkillReceipt>,
+    name: String,
+}
+
+fn stage_skill(
+    guard: SkillTargetGuard,
+    slug: &str,
+    level: Option<&str>,
+    origin: Origin<'_>,
+    populate: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<StagedSkill, String> {
+    validate_slug(slug)?;
+    let stage = PrivateDir::create(&guard.root, "skill-stage")?;
+    let new = stage.0.join("new");
+    fs::create_dir(&new).map_err(|e| e.to_string())?;
+    populate(&new)?;
+    let md = read_regular_text(&new.join("SKILL.md"), MAX_MANIFEST_BYTES)?;
+    if md.trim().is_empty() {
+        return Err("Local SKILL.md must not be empty".into());
+    }
+    let name = match origin {
+        Origin::Local(_) => extract_skill_name_from_markdown(&md, slug),
+        Origin::Market(_) => crate::extensions::parse_skill_markdown(&md)
+            .map_err(|e| format!("Invalid SKILL.md: {e}"))?.0,
+    };
+    let (installation_id, local_source) = match origin {
+        Origin::Local(path) => (None, Some(path.to_owned())),
+        Origin::Market(id) => {
+            if id.starts_with("skills-sh:") && name != slug {
+                return Err(format!("Expected Skill '{slug}', found '{name}' in staged SKILL.md"));
+            }
+            (Some(id.to_owned()), None)
+        }
+    };
+    let receipt = level.map(|level| SkillReceipt {
+        version: 1, level: level.into(), dir_name: slug.into(), installation_id, local_source,
+    });
+    if let Some(record) = &receipt {
+        record.write(&new)?;
+    }
+    let target = guard.root.join(slug);
+    Ok(StagedSkill { stage, guard, target, receipt, name })
+}
+
+impl StagedSkill {
+    // Publish synchronously after the final await: cancelling during blocking
+    // validation/copy can only discard the private stage, never publish it.
+    fn publish(self) -> Result<String, String> {
+        check_native_root(&self.guard.root)?;
+        let new = self.stage.0.join("new");
+        let moved = match fs::symlink_metadata(&self.target) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => publish_new_skill(&new, &self.target),
+            Err(e) => return Err(format!("Cannot inspect Skill target: {e}")),
+            Ok(_) => {
+                let same_origin = self.receipt.as_ref().is_some_and(|expected|
+                    read_install_receipt(&self.target, &expected.level).as_ref() == Some(expected));
+                if !same_origin {
+                    return Err("Skill already exists and is not owned by this installation".into());
+                }
+                replace_local_skill(&new, &self.target)
+            }
+        };
+        moved.map_err(|e| format!("Cannot atomically install {}: {e}", self.target.display()))?;
+        Ok(self.name)
+    }
+}
+
+fn stage_local_skill(source: &Path, root: &Path, level: &str) -> Result<StagedSkill, String> {
     if !local_metadata(source)?.is_dir() {
         return Err("Local Skill source must be a directory".into());
     }
     let src = fs::canonicalize(source).map_err(|e| format!("Cannot resolve local Skill: {e}"))?;
-    if !local_metadata(&src.join("SKILL.md"))?.is_file() {
-        return Err("Local Skill must contain a regular SKILL.md at its root".into());
-    }
-    let slug =
-        sanitize_local_skill_slug(src.file_name().and_then(|s| s.to_str()).unwrap_or("skill"));
-    validate_slug(&slug)?;
-    let root = canonical_install_root(root)?;
-    let target = root.join(&slug);
-    let existing = match fs::symlink_metadata(&target) {
-        Ok(meta) if meta.is_dir() && !is_local_link(&meta) => Some(
-            fs::canonicalize(&target).map_err(|e| format!("Cannot resolve Skill target: {e}"))?,
-        ),
-        Ok(_) => return Err(format!("Unsafe Skill install target: {}", target.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(format!("Cannot inspect Skill target: {e}")),
-    };
-    let resolved = existing.as_deref().unwrap_or(&target);
-    if resolved.starts_with(&src) || src.starts_with(resolved) {
+    let slug = sanitize_local_skill_slug(src.file_name().and_then(|s| s.to_str()).unwrap_or("skill"));
+    let target = canonical_install_root(root)?.join(&slug);
+    if target.starts_with(&src) || src.starts_with(&target) {
         return Err("Local Skill source and install target overlap".into());
     }
-    fs::create_dir_all(&root).map_err(|e| format!("Cannot create skills directory: {e}"))?;
-    // Same volume as target, outside the source, and no discoverable SKILL.md at
-    // the stage root. The public directory is never the copy destination.
-    let stage = root.join(format!(".local-skill-{}", Uuid::new_v4().simple()));
-    fs::create_dir(&stage).map_err(|e| format!("Cannot create Skill stage: {e}"))?;
-    let staged = stage.join("new");
-    let result = (|| {
-        copy_local_tree(&src, &staged)?;
-        let md = fs::read_to_string(staged.join("SKILL.md"))
-            .map_err(|e| format!("Cannot read staged SKILL.md: {e}"))?;
-        if md.trim().is_empty() {
-            return Err("Local SKILL.md must not be empty".into());
-        }
-        let name = extract_skill_name_from_markdown(&md, &slug);
-        if existing.is_some() {
-            replace_local_skill(&staged, &target)
-        } else {
-            fs::rename(&staged, &target)
-        }
-        .map_err(|e| format!("Cannot atomically install {}: {e}", target.display()))?;
-        Ok((
-            vec![name],
-            format!("Installed skill '{slug}' into {}", target.display()),
-        ))
-    })();
-    if let Err(e) = fs::remove_dir_all(&stage) {
-        log::warn!("Cannot remove local Skill stage {}: {e}", stage.display());
+    let guard = lock_skill_target(root, level, &slug)?;
+    stage_skill(guard, &slug, Some(level), Origin::Local(&src), |stage| copy_skill_tree(&src, stage))
+}
+
+/// Synchronous user-level local installation into an explicit native root.
+#[cfg(test)]
+fn install_local_skill(source: &Path, root: &Path) -> Result<(Vec<String>, String), String> {
+    let staged = stage_local_skill(source, root, "user")?;
+    let output = format!("Installed skill into {}", staged.target.display());
+    Ok((vec![staged.publish()?], output))
+}
+
+// fs::rename can replace a directory created after the existence check.
+pub(crate) fn publish_new_skill(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        unsafe extern "system" { fn MoveFileW(from: *const u16, to: *const u16) -> i32; }
+        let wide = |p: &Path| p.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>();
+        let (from, to) = (wide(from), wide(to));
+        // SAFETY: live NUL-terminated paths under the canonical staging root.
+        if unsafe { MoveFileW(from.as_ptr(), to.as_ptr()) } != 0 { Ok(()) }
+        else { Err(std::io::Error::last_os_error()) }
     }
-    result
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use std::{ffi::{c_char, c_int, CString}, os::unix::ffi::OsStrExt};
+        let from = CString::new(from.as_os_str().as_bytes())?;
+        let to = CString::new(to.as_os_str().as_bytes())?;
+        #[cfg(target_os = "linux")]
+        let rc = {
+            unsafe extern "C" {
+                fn renameat2(fd: c_int, old: *const c_char, fd2: c_int, new: *const c_char, flags: u32) -> c_int;
+            }
+            // SAFETY: live C strings, AT_FDCWD and RENAME_NOREPLACE.
+            unsafe { renameat2(-100, from.as_ptr(), -100, to.as_ptr(), 1) }
+        };
+        #[cfg(target_os = "macos")]
+        let rc = {
+            unsafe extern "C" { fn renamex_np(old: *const c_char, new: *const c_char, flags: u32) -> c_int; }
+            // SAFETY: live C strings, RENAME_EXCL.
+            unsafe { renamex_np(from.as_ptr(), to.as_ptr(), 4) }
+        };
+        if rc == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    { Err(std::io::ErrorKind::Unsupported.into()) }
 }
 
 // std::fs::rename cannot replace a nonempty directory. Two ordinary renames
@@ -1316,10 +1583,120 @@ fn sanitize_local_skill_slug(raw: &str) -> String {
     }
 }
 
-/// Downloads and installs a skill package from:
-/// 1. A local directory path (preserved for local import workflows),
-/// 2. A configured `skillhub` source (ZIP download + validation + atomic install), or
-/// 3. A configured `skills-sh` repository coordinate via `npx -y skills add`.
+fn npx_command() -> Result<tokio::process::Command, String> {
+    let runtime = RuntimeManager::new().ok();
+    let program = runtime.as_ref().and_then(|rm| rm.resolve_command("npx").map(|r| r.command))
+        .or_else(|| which::which("npx").ok().map(|p| p.to_string_lossy().into_owned()))
+        .ok_or("Command 'npx' is not available. Install Node.js or configure OpenBitFun runtimes.")?;
+    let mut command = process_manager::create_tokio_command(program);
+    if let Some(path) = runtime.and_then(|rm| rm.merged_path_env(std::env::var("PATH").ok().as_deref())) {
+        command.env("PATH", path);
+    }
+    Ok(command)
+}
+
+async fn drain_installer_pipe(mut pipe: impl AsyncRead + Unpin) -> io::Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let mut kept = Vec::new();
+    let mut buffer = [0; 8192];
+    loop {
+        let n = pipe.read(&mut buffer).await?;
+        if n == 0 { return Ok(kept); }
+        let take = n.min(INSTALL_OUTPUT_BYTES - kept.len());
+        kept.extend_from_slice(&buffer[..take]);
+        // Even when take == 0, keep draining: closing a pipe or stopping its
+        // reader at the cap can break or deadlock a healthy installer.
+    }
+}
+
+async fn run_skill_installer(
+    command: &mut tokio::process::Command,
+    deadline: Duration,
+) -> Result<String, String> {
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    let (mut child, tree) = crate::extensions::owned_process::spawn_tokio(command)
+        .map_err(|e| format!("Failed to start skills installer: {e}"))?;
+    let stdout = child.stdout.take().ok_or("Missing skills installer stdout")?;
+    let stderr = child.stderr.take().ok_or("Missing skills installer stderr")?;
+    // Drain both pipes before reaping: a descendant can retain a pipe after
+    // the wrapper exits. Keep the leader PID reserved until EOF or timeout.
+    let result = timeout(deadline, async {
+        let (stdout, stderr) = tokio::try_join!(drain_installer_pipe(stdout), drain_installer_pipe(stderr))?;
+        let status = child.wait().await?;
+        Ok::<_, io::Error>((status, stdout, stderr))
+    }).await;
+    let mut tree = tree;
+    tree.terminate().map_err(|e| format!("Cannot terminate skills installer tree: {e}"))?;
+    let result = result.map_err(|_| "Skill installer timed out".to_string())
+        .and_then(|res| res.map_err(|e| format!("Cannot wait for skills installer: {e}")));
+    if result.is_err() {
+        let _ = child.start_kill();
+        let _ = timeout(Duration::from_secs(2), child.wait()).await;
+    }
+    let (status, stdout, stderr) = result?;
+    let stdout = String::from_utf8_lossy(&stdout);
+    let stderr = String::from_utf8_lossy(&stderr);
+    if !status.success() {
+        let detail = if stderr.trim().is_empty() { &stdout } else { &stderr };
+        return Err(format!("Skill installer failed ({status}): {}", truncate_preview(detail.trim())));
+    }
+    Ok(summarize_command_output(&stdout, &stderr))
+}
+
+async fn install_repository_skill(
+    root: &Path,
+    level: &str,
+    installation_id: &str,
+    mut command: tokio::process::Command,
+    deadline: Duration,
+) -> Result<SkillMarketDownloadResult, String> {
+    let Some(("skills-sh", coordinate)) = split_market_id(installation_id) else {
+        return Err("Invalid repository Skill installation ID".into());
+    };
+    let (_, slug) = repository_coordinate(coordinate)?;
+    let guard = lock_skill_target(root, level, slug)?;
+    let sandbox = PrivateDir::create(&std::env::temp_dir(), "flint-skills")?;
+    let project = sandbox.0.join("project");
+    let home = sandbox.0.join("home");
+    let tmp = sandbox.0.join("tmp");
+    for dir in [&project, &home, &tmp] {
+        fs::create_dir(dir).map_err(|e| format!("Cannot prepare Skill sandbox: {e}"))?;
+    }
+    command.args(["-y", "skills", "add", coordinate, "-y", "-a", "universal"])
+        .current_dir(&project)
+        .env("HOME", &home).env("USERPROFILE", &home)
+        .env("APPDATA", &home).env("LOCALAPPDATA", &home)
+        .env("XDG_CONFIG_HOME", &home).env("XDG_DATA_HOME", &home)
+        .env("XDG_STATE_HOME", &home).env("XDG_CACHE_HOME", &home)
+        .env("TMPDIR", &tmp).env("TMP", &tmp).env("TEMP", &tmp)
+        .env("GIT_TERMINAL_PROMPT", "0");
+    let output = run_skill_installer(&mut command, deadline).await?;
+    let (id, scope, expected) = (installation_id.to_owned(), level.to_owned(), slug.to_owned());
+    let staged = tokio::task::spawn_blocking(move || {
+        // Own the sandbox until copy completes, even if the caller cancels.
+        let sandbox = sandbox;
+        let agents = project.join(".agents");
+        let skills = agents.join("skills");
+        let selected = skills.join(&expected);
+        for dir in [&sandbox.0, &project, &agents, &skills, &selected] {
+            if !local_metadata(dir)?.is_dir() {
+                return Err(format!("Expected Skill directory: {}", dir.display()));
+            }
+        }
+        stage_skill(guard, &expected, Some(&scope), Origin::Market(&id), |stage|
+            copy_skill_tree(&selected, stage))
+    }).await.map_err(|e| format!("Skill staging task failed: {e}"))??;
+    Ok(SkillMarketDownloadResult {
+        package: installation_id.to_owned(),
+        level: level.to_owned(),
+        installed_skills: vec![staged.publish()?],
+        output,
+    })
+}
+
+
+/// Downloads a package into the selected native scope. Discovery is never used
+/// as proof of a successful installation or as overwrite authority.
 pub async fn download_skill_market(
     config_store: &ConfigStore,
     base_dir: &Path,
@@ -1328,199 +1705,49 @@ pub async fn download_skill_market(
     workspace_root: Option<PathBuf>,
     is_remote_workspace: bool,
 ) -> Result<SkillMarketDownloadResult, String> {
-    let package = raw_package.trim().to_string();
-    if package.is_empty() {
-        return Err("Skill package cannot be empty".to_string());
-    }
-
-    let level = match raw_level.map(str::trim) {
-        Some(l) if l.eq_ignore_ascii_case("user") => "user".to_string(),
-        _ => "project".to_string(),
+    let package = raw_package.trim().to_owned();
+    if package.is_empty() { return Err("Skill package cannot be empty".into()); }
+    let level = raw_level.unwrap_or("project").trim().to_ascii_lowercase();
+    let root = match level.as_str() {
+        "user" => base_dir.join("skills"),
+        "project" if is_remote_workspace =>
+            return Err("Downloading project skills into remote workspaces is not supported yet".into()),
+        "project" => workspace_root.ok_or("No workspace open, cannot add project-level Skill")?
+            .join(".flint").join("skills"),
+        _ => return Err("Invalid Skill installation level".into()),
     };
 
-    if level == "project" && is_remote_workspace {
-        return Err(
-            "Downloading project skills into remote workspaces is not supported yet".to_string(),
-        );
-    }
-
-    // 1. Preserve local directory import when `package` points to an existing local directory.
     let local_src = PathBuf::from(&package);
-    if local_src.is_dir() {
-        let target_root = if level == "user" {
-            base_dir.join("skills")
-        } else {
-            workspace_root
-                .as_ref()
-                .map(|ws| ws.join(".flint").join("skills"))
-                .unwrap_or_else(|| base_dir.join("skills"))
-        };
-        let (installed_skills, output) =
-            tokio::task::spawn_blocking(move || install_local_skill(&local_src, &target_root))
-                .await
-                .map_err(|e| format!("Local skill import task failed: {e}"))??;
-        return Ok(SkillMarketDownloadResult {
-            package,
-            level,
-            installed_skills,
-            output,
-        });
-    }
-
-    let project_workspace_root = if level == "project" {
-        Some(
-            workspace_root.ok_or_else(|| {
-                "No workspace open, cannot add project-level Skill".to_string()
-            })?,
-        )
+    let scope = level.clone();
+    let staged = if !package.starts_with("skillhub:") && !package.starts_with("skills-sh:") && local_src.is_dir() {
+        tokio::task::spawn_blocking(move || stage_local_skill(&local_src, &root, &scope))
+            .await.map_err(|e| format!("Local Skill staging failed: {e}"))??
     } else {
-        None
-    };
-
-    let market = load_skill_market_config(config_store).await;
-    let selected = resolve_market_installation(&market, &package)?;
-
-    // 2. SkillHub ZIP download & installation.
-    if selected.provider == "skillhub" {
-        let client = SkillHubClient::new(&selected.url, &selected.api_token)?;
-        let slug = client.slug_from_installation_id(&package)?.to_string();
+        let market = load_skill_market_config(config_store).await;
+        let source = resolve_market_installation(&market, &package)?;
+        if source.provider == "skills-sh" {
+            let prefix = format!("skills-sh:{}#", source.url);
+            let coordinate = package.strip_prefix(&prefix).unwrap_or(&package);
+            repository_coordinate(coordinate)?;
+            return install_repository_skill(&root, &level, &format!("{prefix}{coordinate}"),
+                npx_command()?, INSTALL_TIMEOUT).await;
+        }
+        let client = SkillHubClient::new(&source.url, &source.api_token)?;
+        let slug = client.slug_from_installation_id(&package)?.to_owned();
+        let guard = lock_skill_target(&root, &level, &slug)?;
         let bytes = client.download(&slug).await?;
-        let files = tokio::task::spawn_blocking(move || unpack_skillhub_package(&bytes))
-            .await
-            .map_err(|e| format!("SkillHub package validation failed: {e}"))??;
-        let markdown = files.markdown()?.to_string();
-        let name = extract_skill_name_from_markdown(&markdown, &slug);
-
-        let root = if let Some(ws_path) = &project_workspace_root {
-            ws_path.join(".flint").join("skills")
-        } else {
-            base_dir.join("skills")
-        };
         let origin = package.clone();
-        let slug_clone = slug.clone();
         tokio::task::spawn_blocking(move || {
-            install_skillhub_package(&root, &slug_clone, &files, &origin)
-        })
-        .await
-        .map_err(|e| format!("SkillHub installation failed: {e}"))??;
-
-        return Ok(SkillMarketDownloadResult {
-            package,
-            level,
-            installed_skills: vec![name],
-            output: "Skill downloaded successfully.".to_string(),
-        });
-    }
-
-    // 3. Repository-based skills installer (`npx -y skills add ... -y -a universal [-g]`).
-    let stripped_package = package
-        .strip_prefix(&format!("skills-sh:{}#", source_base_url(&selected)?))
-        .unwrap_or(&package)
-        .to_string();
-
-    let base_before = base_dir.to_path_buf();
-    let ws_before = project_workspace_root.clone();
-    let before_names = tokio::task::spawn_blocking(move || {
-        collect_installed_skill_names_sync(&base_before, ws_before.as_deref())
-    })
-    .await
-    .map_err(|e| format!("Failed to scan installed skills: {e}"))?;
-
-    let (npx_program, merged_path) = match RuntimeManager::new() {
-        Ok(rm) => {
-            let current_path = std::env::var("PATH").ok();
-            let merged = rm.merged_path_env(current_path.as_deref());
-            let resolved = rm
-                .resolve_command("npx")
-                .map(|r| r.command)
-                .or_else(|| which::which("npx").ok().map(|p| p.to_string_lossy().to_string()))
-                .ok_or_else(|| {
-                    "Command 'npx' is not available. Install Node.js or configure OpenBitFun runtimes."
-                        .to_string()
-                })?;
-            (resolved, merged)
-        }
-        Err(_) => {
-            let resolved = which::which("npx")
-                .map(|p| p.to_string_lossy().to_string())
-                .map_err(|_| {
-                    "Command 'npx' is not available. Install Node.js or configure OpenBitFun runtimes."
-                        .to_string()
-                })?;
-            (resolved, None)
-        }
+            let files = unpack_skillhub_package(&bytes)?;
+            stage_skillhub(guard, &slug, &files, &origin, Some(&scope))
+        }).await.map_err(|e| format!("SkillHub staging failed: {e}"))??
     };
-
-    let mut command = process_manager::create_tokio_command(&npx_program);
-    command
-        .arg("-y")
-        .arg("skills")
-        .arg("add")
-        .arg(&stripped_package)
-        .arg("-y")
-        .arg("-a")
-        .arg("universal");
-
-    if level == "user" {
-        command.arg("-g");
-    }
-    if let Some(ws_path) = project_workspace_root.as_ref() {
-        command.current_dir(ws_path);
-    }
-    if let Some(path_env) = merged_path.as_deref() {
-        command.env("PATH", path_env);
-        #[cfg(windows)]
-        {
-            command.env("Path", path_env);
-        }
-    }
-    command.stdout(Stdio::piped());
-    command.stderr(Stdio::piped());
-
-    let output = command
-        .output()
-        .await
-        .map_err(|e| format!("Failed to execute skills installer: {e}"))?;
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-
-    if !output.status.success() {
-        let exit_code = output.status.code().unwrap_or(-1);
-        let detail = if !stderr.trim().is_empty() {
-            truncate_preview(stderr.trim())
-        } else if !stdout.trim().is_empty() {
-            truncate_preview(stdout.trim())
-        } else {
-            "Unknown installer error".to_string()
-        };
-        return Err(format!(
-            "Failed to download skill package '{}' (exit code {}): {}",
-            stripped_package, exit_code, detail
-        ));
-    }
-
-    let base_after = base_dir.to_path_buf();
-    let ws_after = project_workspace_root.clone();
-    let after_names = tokio::task::spawn_blocking(move || {
-        collect_installed_skill_names_sync(&base_after, ws_after.as_deref())
-    })
-    .await
-    .map_err(|e| format!("Failed to scan installed skills after download: {e}"))?;
-
-    let mut installed_skills: Vec<String> = after_names
-        .into_iter()
-        .filter(|name| !before_names.contains(name))
-        .collect();
-    installed_skills.sort();
-    installed_skills.dedup();
-
+    let output = format!("Installed skill into {}", staged.target.display());
     Ok(SkillMarketDownloadResult {
-        package: stripped_package,
-        level,
-        installed_skills,
-        output: summarize_command_output(&stdout, &stderr),
+        package, level, installed_skills: vec![staged.publish()?], output,
     })
 }
+
 
 #[cfg(test)]
 mod tests {
@@ -1540,7 +1767,12 @@ mod tests {
     fn make_temp_dir(prefix: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("flint-{prefix}-{}", Uuid::new_v4().simple()));
         fs::create_dir_all(&dir).expect("create temp dir");
-        dir
+        // macOS temp_dir() may start with /var (a symlink to /private/var).
+        dunce::canonicalize(dir).expect("canonical test root")
+    }
+
+    fn manifest(name: &str, revision: &str) -> String {
+        format!("---\nname: {name}\ndescription: Offline fixture\n---\n{revision}\n")
     }
 
     #[test]
@@ -1596,14 +1828,14 @@ mod tests {
         let src = tmp.join("demo");
         let root = tmp.join("skills");
         fs::create_dir(&src).unwrap();
-        fs::write(src.join("SKILL.md"), "# first").unwrap();
+        fs::write(src.join("SKILL.md"), manifest("demo", "first")).unwrap();
         fs::write(src.join("obsolete"), "old").unwrap();
         install_local_skill(&src, &root).unwrap();
         let target = root.join("demo");
         fs::remove_file(src.join("obsolete")).unwrap();
         fs::create_dir(src.join("nested")).unwrap();
         fs::write(src.join("nested/asset"), "new").unwrap();
-        fs::write(src.join("SKILL.md"), "---\nname: updated\n---\n# updated").unwrap();
+        fs::write(src.join("SKILL.md"), manifest("updated", "second")).unwrap();
         let (names, _) = install_local_skill(&src, &root).unwrap();
         assert_eq!(names, ["updated"]);
         assert!(!target.join("obsolete").exists());
@@ -1650,6 +1882,154 @@ mod tests {
             .contains("link"));
         assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
         fs::remove_dir_all(tmp).unwrap();
+    }
+
+    const NPX_FIXTURE_DIR: &str = "FLINT_TEST_NPX_FIXTURE_DIR";
+    const NPX_LISTENER: &str = "FLINT_TEST_NPX_LISTENER";
+    const NPX_FIXTURE_ARGS: [&str; 4] = [
+        "--exact",
+        "skill_market_bridge::tests::offline_npx_cli",
+        "--ignored",
+        "--nocapture",
+    ];
+
+    // Re-enter this test executable rather than invoking Node, npm or a registry.
+    // The controlling directory and all fixture state are private to one test.
+    #[test]
+    #[ignore = "subprocess fixture for the repository installer tests"]
+    fn offline_npx_cli() {
+        let Some(dir) = std::env::var_os(NPX_FIXTURE_DIR) else {
+            return;
+        };
+        let dir = fs::canonicalize(dir).unwrap();
+        if std::env::var_os(NPX_LISTENER).is_some() {
+            let socket = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            fs::write(dir.join("port.tmp"), socket.local_addr().unwrap().to_string()).unwrap();
+            fs::rename(dir.join("port.tmp"), dir.join("port")).unwrap();
+            // Bound the lifetime of a leaked fixture even on a failed assertion.
+            std::thread::sleep(Duration::from_secs(45));
+            return;
+        }
+
+        let mode = fs::read_to_string(dir.join("mode")).unwrap();
+        match mode.as_str() {
+            "tree" => {
+                let status = process_manager::create_command(std::env::current_exe().unwrap())
+                    .args(NPX_FIXTURE_ARGS)
+                    .env(NPX_LISTENER, "1")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .unwrap();
+                assert!(status.success());
+                return;
+            }
+            "gated" => {
+                // A second invocation while the gate is held is observable even
+                // if it fails later for an unrelated reason.
+                fs::OpenOptions::new()
+                    .append(true)
+                    .create(true)
+                    .open(dir.join("entered"))
+                    .unwrap()
+                    .write_all(b"+")
+                    .unwrap();
+                let start = std::time::Instant::now();
+                while !dir.join("release").is_file() {
+                    assert!(start.elapsed() < Duration::from_secs(30), "gate never released");
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+            "flood" | "flood-error" => {
+                // Alternate writes: reading stdout to EOF before draining stderr
+                // (or ceasing to drain at the retention cap) deadlocks this CLI.
+                let mut stdout = std::io::stdout().lock();
+                let mut stderr = std::io::stderr().lock();
+                for _ in 0..256 {
+                    stdout.write_all(&[b'O'; 8192]).unwrap();
+                    stderr.write_all(&[b'E'; 8192]).unwrap();
+                }
+                stdout.flush().unwrap();
+                stderr.flush().unwrap();
+                if mode == "flood-error" {
+                    std::process::exit(23);
+                }
+                return;
+            }
+            "install" => {}
+            _ => panic!("unknown fake npx mode: {mode}"),
+        }
+
+        // libtest consumes its switches before '--'; inspect the real npx argv.
+        let args: Vec<_> = std::env::args_os()
+            .skip_while(|s| s != "--")
+            .skip(1)
+            .map(|s| s.into_string().unwrap())
+            .collect();
+        assert_eq!(args, ["-y", "skills", "add", "org/repo@demo", "-y", "-a", "universal"]);
+        // Never write outside the test temp area if the command lost its staged cwd.
+        let cwd = fs::canonicalize(".").unwrap();
+        let home = fs::canonicalize(std::env::var_os("HOME").unwrap()).unwrap();
+        let temp = dir.parent().unwrap();
+        assert!(cwd.starts_with(temp) && cwd != temp);
+        assert!(home.starts_with(temp) && home != temp);
+        let staged = cwd.join(".agents/skills/demo");
+        fs::create_dir_all(&staged).unwrap();
+        fs::copy(dir.join("SKILL.md"), staged.join("SKILL.md")).unwrap();
+    }
+
+    fn fixture_npx(dir: &Path) -> tokio::process::Command {
+        let mut cmd = process_manager::create_tokio_command(std::env::current_exe().unwrap());
+        cmd.args(NPX_FIXTURE_ARGS).arg("--").env(NPX_FIXTURE_DIR, dir);
+        cmd
+    }
+
+    #[tokio::test]
+    async fn repository_installer_drains_and_bounds_both_streams() {
+        let dir = PrivateDir(make_temp_dir("npx-flood"));
+        for mode in ["flood", "flood-error"] {
+            fs::write(dir.0.join("mode"), mode).unwrap();
+            let result = run_skill_installer(&mut fixture_npx(&dir.0), Duration::from_secs(10)).await;
+            let preview = if mode == "flood" { result.unwrap() } else { result.unwrap_err() };
+            assert!(preview.contains(if mode == "flood" { "OOOO" } else { "EEEE" }));
+            assert!(preview.ends_with("...") && preview.len() < MAX_OUTPUT_PREVIEW_CHARS + 128);
+        }
+    }
+
+    #[tokio::test]
+    async fn repository_installer_timeout_releases_descendant_port() {
+        let dir = PrivateDir(make_temp_dir("npx-tree"));
+        fs::write(dir.0.join("mode"), "tree").unwrap();
+        let error = run_skill_installer(&mut fixture_npx(&dir.0), Duration::from_secs(4)).await.unwrap_err();
+        assert!(error.contains("timed out"), "{error}");
+        let port = fs::read_to_string(dir.0.join("port")).expect("listener must have started");
+        timeout(Duration::from_secs(3), async {
+            while std::net::TcpListener::bind(&port).is_err() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }).await.expect("descendant retained its listener");
+    }
+
+    #[tokio::test]
+    async fn repository_installer_rejects_duplicate_and_records_origin() {
+        let dir = PrivateDir(make_temp_dir("npx-gated"));
+        let root = dir.0.join("skills");
+        let id = "skills-sh:https://skills.example.test#org/repo@demo";
+        fs::write(dir.0.join("mode"), "gated").unwrap();
+        fs::write(dir.0.join("SKILL.md"), manifest("demo", "v1")).unwrap();
+        let install = || install_repository_skill(&root, "project", id, fixture_npx(&dir.0), Duration::from_secs(12));
+        let (first, ()) = tokio::join!(install(), async {
+            timeout(Duration::from_secs(5), async {
+                while !dir.0.join("entered").exists() { tokio::time::sleep(Duration::from_millis(20)).await; }
+            }).await.expect("installer did not enter");
+            assert!(install().await.err().expect("duplicate accepted").contains("in progress"));
+            fs::write(dir.0.join("release"), b"").unwrap();
+        });
+        assert_eq!(first.unwrap().installed_skills, ["demo"]);
+        assert_eq!(fs::read(dir.0.join("entered")).unwrap(), b"+");
+        let receipt = read_install_receipt(&root.join("demo"), "project").unwrap();
+        assert_eq!(receipt.installation_id.as_deref(), Some(id));
     }
 
     #[test]
@@ -1721,6 +2101,7 @@ mod tests {
             read_skillhub_installation_source(&installed_dir).as_deref(),
             Some(origin)
         );
+        // The create-only compatibility entry point retains its v1 origin marker.
         // Second install must fail without overwriting
         assert!(
             install_skillhub_package(&skills_root, "team--rust-reviewer", &pkg, origin)
@@ -1902,6 +2283,17 @@ mod tests {
             .as_deref(),
             Some(hub_install_id.as_str())
         );
+
+        let installed_dir = ws_root.join(".flint/skills/ops--deploy-helper");
+        assert!(installed_dir.join(SKILL_RECEIPT_FILE).is_file());
+        assert_eq!(
+            read_install_receipt(&installed_dir, "project")
+                .expect("scoped download must record provenance")
+                .installation_id
+                .as_deref(),
+            Some(hub_install_id.as_str())
+        );
+        assert!(read_install_receipt(&installed_dir, "user").is_none());
 
         server.abort();
         let _ = fs::remove_dir_all(&tmp);

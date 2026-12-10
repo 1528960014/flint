@@ -13,6 +13,7 @@
 //!   [`DaemonFingerprintBrowserRuntime::resolve_slipwing_env`].
 
 use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, RwLock as StdRwLock};
 use std::time::Duration;
 
@@ -21,6 +22,9 @@ use openbitfun_acp::client::AcpExtraStdioMcpServer;
 use openbitfun_core::util::process_manager;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::sync::Mutex;
+use tokio::time::{timeout, Instant};
 
 use crate::acp_bridge::DaemonAcpBridge;
 use crate::config::ConfigStore;
@@ -34,6 +38,13 @@ pub const SLIPWING_MIN_NODE_MAJOR: u32 = 22;
 pub const SLIPWING_VALID_MODES: [&str; 4] = ["background", "watch", "record", "direct"];
 pub const SLIPWING_VALID_BROWSERS: [&str; 3] = ["clean", "chrome", "space"];
 pub const SLIPWING_WEB_SESSION: &str = "agent-desktop-web";
+// The bundle allows 120s for Chrome approval. The renderer/IPC deadline
+// should exceed this *whole RPC* budget, not just the CLI's approval window.
+const CONNECT_BUDGET: Duration = Duration::from_secs(125);
+const PREFS_BUDGET: Duration = Duration::from_secs(15);
+const DISCONNECT_BUDGET: Duration = Duration::from_secs(15);
+const PROBE_BUDGET: Duration = Duration::from_secs(3);
+const OUTPUT_LIMIT: usize = 64 * 1024; // per pipe
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -42,6 +53,14 @@ pub struct SlipwingBrowserConnectionStatus {
     pub status: String,
     pub connected: bool,
     pub route_saved: bool,
+    /// Present only on a disconnect receipt. Removing a route is not proof
+    /// that a CDP session ended (nor permission to close the user's browser).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_forgotten: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_released: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disconnect_note: Option<String>,
     pub session: Option<String>,
     pub cdp_url: Option<String>,
     pub tabs: Option<usize>,
@@ -57,6 +76,9 @@ impl Default for SlipwingBrowserConnectionStatus {
             status: "disconnected".to_string(),
             connected: false,
             route_saved: false,
+            route_forgotten: None,
+            connection_released: None,
+            disconnect_note: None,
             session: None,
             cdp_url: None,
             tabs: None,
@@ -66,6 +88,14 @@ impl Default for SlipwingBrowserConnectionStatus {
             error: None,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlipwingPreferenceOutcome {
+    pub config_saved: bool,
+    pub runtime_applied: bool,
+    pub retryable: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -87,6 +117,10 @@ pub struct SlipwingStatusPayload {
     pub data_dir: String,
     pub error: Option<String>,
     pub browser_connection: SlipwingBrowserConnectionStatus,
+    /// Additive to set-default responses; ordinary/older status payloads
+    /// have no mutation receipt.
+    #[serde(flatten)]
+    pub preference_outcome: Option<SlipwingPreferenceOutcome>,
 }
 
 #[derive(Debug, Clone)]
@@ -129,6 +163,11 @@ pub fn web_route_file(data_dir: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
+struct ConnectedRoute<'a> {
+    cdp_url: Option<&'a str>,
+    tabs: usize,
+}
+
 #[derive(Debug, Clone, Default)]
 struct ParsedWebRoute {
     session: String,
@@ -152,7 +191,11 @@ fn read_saved_web_route(data_dir: &Path) -> Option<ParsedWebRoute> {
             let mut iter = flags.iter().filter_map(Value::as_str);
             while let Some(flag) = iter.next() {
                 if flag == "--cdp" {
-                    return iter.next().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+                    return iter
+                        .next()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
                 }
             }
             None
@@ -160,20 +203,16 @@ fn read_saved_web_route(data_dir: &Path) -> Option<ParsedWebRoute> {
     Some(ParsedWebRoute { session, cdp_url })
 }
 
-fn read_slipwing_prefs_browser(data_dir: &Path) -> Option<String> {
+fn read_slipwing_pref(data_dir: &Path, key: &str) -> Option<String> {
     let raw = std::fs::read_to_string(data_dir.join("preferences.json")).ok()?;
     let trimmed = raw.trim_start_matches('\u{feff}');
     let json: Value = serde_json::from_str(trimmed).ok()?;
-    let browser = json
+    let value = json
         .get("everywhere")
-        .and_then(|v| v.get("browser"))
+        .and_then(|v| v.get(key))
         .and_then(Value::as_str)
         .map(str::trim)?;
-    if SLIPWING_VALID_BROWSERS.contains(&browser) {
-        Some(browser.to_string())
-    } else {
-        None
-    }
+    Some(value.to_string())
 }
 
 #[allow(dead_code)]
@@ -189,41 +228,48 @@ fn agent_browser_binary(root: &Path) -> Option<PathBuf> {
     candidate.is_file().then_some(candidate)
 }
 
-fn probe_local_chrome_environment() -> (bool, bool, bool) {
+async fn probe_local_chrome_environment() -> (bool, bool, bool) {
     #[cfg(all(target_os = "windows", not(test)))]
     {
-        let mut install_candidates: Vec<PathBuf> = Vec::new();
-        for env_key in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
-            if let Ok(base) = std::env::var(env_key) {
-                if !base.is_empty() {
-                    install_candidates.push(
-                        PathBuf::from(base)
-                            .join("Google")
-                            .join("Chrome")
-                            .join("Application")
-                            .join("chrome.exe"),
-                    );
+        let (chrome_installed, remote_debugging_ready) = tokio::task::spawn_blocking(|| {
+            let mut install_candidates: Vec<PathBuf> = Vec::new();
+            for env_key in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+                if let Ok(base) = std::env::var(env_key) {
+                    if !base.is_empty() {
+                        install_candidates.push(
+                            PathBuf::from(base)
+                                .join("Google")
+                                .join("Chrome")
+                                .join("Application")
+                                .join("chrome.exe"),
+                        );
+                    }
                 }
             }
-        }
-        let chrome_installed = install_candidates.iter().any(|p| p.is_file());
+            let chrome_installed = install_candidates.iter().any(|p| p.is_file());
 
-        let remote_debugging_ready = std::env::var("LOCALAPPDATA")
-            .ok()
-            .filter(|s| !s.is_empty())
-            .map(|local| {
-                PathBuf::from(local)
-                    .join("Google")
-                    .join("Chrome")
-                    .join("User Data")
-                    .join("DevToolsActivePort")
-            })
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .is_some_and(|content| !content.trim().is_empty());
+            let remote_debugging_ready = std::env::var("LOCALAPPDATA")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .map(|local| {
+                    PathBuf::from(local)
+                        .join("Google")
+                        .join("Chrome")
+                        .join("User Data")
+                        .join("DevToolsActivePort")
+                })
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .is_some_and(|content| !content.trim().is_empty());
 
-        let chrome_running = process_manager::create_command("tasklist")
-            .args(["/FI", "IMAGENAME eq chrome.exe", "/FO", "CSV", "/NH"])
-            .output()
+            (chrome_installed, remote_debugging_ready)
+        })
+        .await
+        .unwrap_or_default();
+
+        let mut cmd = process_manager::create_command("tasklist");
+        cmd.args(["/FI", "IMAGENAME eq chrome.exe", "/FO", "CSV", "/NH"]);
+        let chrome_running = run_command_with_timeout(cmd, PROBE_BUDGET)
+            .await
             .ok()
             .filter(|out| out.status.success())
             .is_some_and(|out| {
@@ -279,21 +325,43 @@ fn parse_tab_list_count(stdout: &str) -> Option<usize> {
         .map(Vec::len)
 }
 
-#[allow(dead_code)]
-async fn run_command_with_timeout(
-    std_cmd: std::process::Command,
-    timeout: Duration,
-) -> Result<std::process::Output, String> {
-    let mut cmd = tokio::process::Command::from(std_cmd);
-    cmd.kill_on_drop(true);
-    match tokio::time::timeout(timeout, cmd.output()).await {
-        Ok(Ok(out)) => Ok(out),
-        Ok(Err(err)) => Err(err.to_string()),
-        Err(_) => Err(format!(
-            "Command timed out after {}s",
-            timeout.as_secs()
-        )),
+/// Browser command clients can establish a reusable, external CDP session.
+/// Own the short-lived CLI, not Chrome or a daemon shared with another
+/// client. Cancellation kills the CLI and drops both pipe readers.
+async fn run_command_with_timeout(cmd: Command, budget: Duration) -> Result<Output, String> {
+    async fn read_pipe(pipe: impl AsyncRead + Unpin) -> std::io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        pipe.take((OUTPUT_LIMIT + 1) as u64)
+            .read_to_end(&mut bytes)
+            .await?;
+        if bytes.len() > OUTPUT_LIMIT {
+            return Err(std::io::Error::other(
+                "Slipwing command output limit exceeded",
+            ));
+        }
+        Ok(bytes)
     }
+
+    timeout(budget, async {
+        let mut child = tokio::process::Command::from(cmd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        let stdout = child.stdout.take().expect("piped stdout");
+        let stderr = child.stderr.take().expect("piped stderr");
+        let (status, stdout, stderr) =
+            tokio::try_join!(child.wait(), read_pipe(stdout), read_pipe(stderr))?;
+        Ok::<_, std::io::Error>(Output {
+            status,
+            stdout,
+            stderr,
+        })
+    })
+    .await
+    .map_err(|_| format!("Slipwing command timed out after {} ms", budget.as_millis()))?
+    .map_err(|err| err.to_string())
 }
 
 /// Resolves the bundled Slipwing root directory (`.../slipwing` containing `bin/workflow.js`).
@@ -303,11 +371,7 @@ pub fn resolve_slipwing_root() -> Option<PathBuf> {
         .map(PathBuf::from);
     let exe = std::env::current_exe().ok();
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    resolve_slipwing_root_from(
-        exe.as_deref(),
-        Some(manifest_dir),
-        env_override.as_deref(),
-    )
+    resolve_slipwing_root_from(exe.as_deref(), Some(manifest_dir), env_override.as_deref())
 }
 
 /// Pure, testable path resolver for bundled Slipwing across Electron, Tauri, and dev layouts.
@@ -371,7 +435,7 @@ pub fn parse_node_major(version_str: &str) -> Option<u32> {
     trimmed.split('.').next()?.parse::<u32>().ok()
 }
 
-pub fn probe_node_runtime() -> Option<NodeRuntimeProbe> {
+pub async fn probe_node_runtime() -> Option<NodeRuntimeProbe> {
     #[allow(unused_mut)]
     let mut candidates: Vec<PathBuf> = vec![PathBuf::from("node")];
     #[cfg(target_os = "windows")]
@@ -397,10 +461,15 @@ pub fn probe_node_runtime() -> Option<NodeRuntimeProbe> {
         }
     }
 
+    let deadline = Instant::now() + PROBE_BUDGET;
     for candidate in candidates {
-        let output = process_manager::create_command(&candidate)
-            .arg("-v")
-            .output();
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let mut cmd = process_manager::create_command(&candidate);
+        cmd.arg("-v");
+        let output = run_command_with_timeout(cmd, remaining).await;
         if let Ok(out) = output {
             if out.status.success() {
                 let version = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -460,6 +529,110 @@ fn build_slipwing_mcp_entry(
     entry
 }
 
+#[derive(Clone, Copy)]
+enum Preference {
+    Mode,
+    Browser,
+}
+
+impl Preference {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Mode => "mode",
+            Self::Browser => "browser",
+        }
+    }
+
+    fn accepts(self, value: &str) -> bool {
+        match self {
+            Self::Mode => SLIPWING_VALID_MODES.contains(&value),
+            Self::Browser => SLIPWING_VALID_BROWSERS.contains(&value),
+        }
+    }
+
+    // NDJSON has a string error channel. Older clients still take their error
+    // path; new ones can distinguish validation, persistence and apply failure.
+    fn failure(self, value: &str, phase: &str, cause: String) -> String {
+        let key = self.key();
+        let config_saved = phase == "apply_failed";
+        let message = if config_saved {
+            format!("Flint configuration saved, but Slipwing could not apply the {key} preference")
+        } else {
+            format!("Flint did not save the Slipwing {key} preference")
+        };
+        json!({
+            "code": format!("slipwing_{key}_pref_{phase}"), "message": message, (key): value,
+            "configSaved": config_saved, "runtimeApplied": false, "retryable": phase != "invalid",
+            "cause": cause
+        })
+        .to_string()
+    }
+}
+
+fn cli_diagnostic(out: &Output) -> String {
+    let error = serde_json::from_slice::<Value>(&out.stdout)
+        .ok()
+        .and_then(|reply| {
+            let error = reply.get("error")?;
+            error
+                .get("message")
+                .and_then(Value::as_str)
+                .or_else(|| error.as_str())
+                .map(str::to_owned)
+        })
+        .filter(|text| !text.trim().is_empty());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    error
+        .as_deref()
+        .unwrap_or_else(|| {
+            if stderr.trim().is_empty() {
+                stdout.trim()
+            } else {
+                stderr.trim()
+            }
+        })
+        .chars()
+        .take(2048)
+        .collect()
+}
+
+/// A successful process exit alone is not a workflow acknowledgement (and
+/// stdout from a failed process must never be treated as one).
+fn workflow_receipt(command: &str, out: &Output) -> Result<Value, String> {
+    if !out.status.success() {
+        return Err(format!(
+            "Slipwing {command} failed ({}): {}",
+            out.status,
+            cli_diagnostic(out)
+        ));
+    }
+    let reply: Value = serde_json::from_slice(&out.stdout)
+        .map_err(|e| format!("Invalid Slipwing {command} JSON: {e}"))?;
+    if reply
+        .get("ok")
+        .or_else(|| reply.get("success"))
+        .and_then(Value::as_bool)
+        != Some(true)
+    {
+        return Err(format!(
+            "Slipwing {command} was not acknowledged: {}",
+            cli_diagnostic(out)
+        ));
+    }
+    Ok(reply)
+}
+
+// The same command preparation/execution path is used for mode, browser and
+// route changes. Tests exercise real child processes, not synthetic success branches.
+type WorkflowCommand = fn(&Path, &Path, &[String]) -> Result<Command, String>;
+
+fn workflow_command(node: &Path, workflow: &Path, args: &[String]) -> Result<Command, String> {
+    let mut cmd = process_manager::create_command(node);
+    cmd.arg(workflow).args(args);
+    Ok(cmd)
+}
+
 /// Host-agnostic manager for the bundled Slipwing MCP runtime.
 pub struct DaemonSlipwingRuntime {
     data_dir: PathBuf,
@@ -468,6 +641,11 @@ pub struct DaemonSlipwingRuntime {
     extensions_store: StdRwLock<Option<Arc<ExtensionsStore>>>,
     acp_bridge: StdRwLock<Option<Arc<DaemonAcpBridge>>>,
     root_override: Option<Option<PathBuf>>,
+    workflow_command: WorkflowCommand,
+    route_change: Mutex<()>,
+    prefs_change: Mutex<()>,
+    #[cfg(test)]
+    node_override: Option<NodeRuntimeProbe>,
 }
 
 impl DaemonSlipwingRuntime {
@@ -483,6 +661,11 @@ impl DaemonSlipwingRuntime {
             extensions_store: StdRwLock::new(None),
             acp_bridge: StdRwLock::new(None),
             root_override: None,
+            workflow_command,
+            route_change: Mutex::new(()),
+            prefs_change: Mutex::new(()),
+            #[cfg(test)]
+            node_override: None,
         }
     }
 
@@ -520,11 +703,46 @@ impl DaemonSlipwingRuntime {
         self.acp_bridge.read().ok().and_then(|guard| guard.clone())
     }
 
-    fn resolve_root(&self) -> Option<PathBuf> {
+    async fn resolve_root(&self) -> Option<PathBuf> {
         if let Some(override_root) = &self.root_override {
             return override_root.clone();
         }
-        resolve_slipwing_root()
+        tokio::task::spawn_blocking(resolve_slipwing_root)
+            .await
+            .ok()
+            .flatten()
+    }
+
+    async fn probe_node(&self) -> Option<NodeRuntimeProbe> {
+        #[cfg(test)]
+        if let Some(node) = &self.node_override {
+            return Some(node.clone());
+        }
+        probe_node_runtime().await
+    }
+
+    async fn prepare_workflow(&self, args: &[&str]) -> Result<Command, String> {
+        let root = self
+            .resolve_root()
+            .await
+            .ok_or("Bundled Slipwing resources not found")?;
+        let node = self.probe_node().await.ok_or("Node.js runtime not found")?;
+        if node.major < SLIPWING_MIN_NODE_MAJOR {
+            return Err(format!(
+                "Node.js {SLIPWING_MIN_NODE_MAJOR}+ required, found {}",
+                node.version
+            ));
+        }
+        let prepare = self.workflow_command;
+        let args: Vec<_> = args.iter().map(|s| (*s).to_owned()).collect();
+        let mut cmd = tokio::task::spawn_blocking(move || {
+            prepare(&node.command, &root.join("bin").join("workflow.js"), &args)
+        })
+        .await
+        .map_err(|e| format!("Join Slipwing command preparation: {e}"))??;
+        // Let workflow.js initialize a private state directory with its own ACLs.
+        cmd.env("AGENT_DESKTOP_HOME", &self.data_dir);
+        Ok(cmd)
     }
 
     async fn load_ai_settings(&self) -> SlipwingAiSettings {
@@ -577,6 +795,7 @@ impl DaemonSlipwingRuntime {
     async fn probe_browser_connection(
         &self,
         root: Option<&Path>,
+        just_connected: Option<&ConnectedRoute<'_>>,
     ) -> SlipwingBrowserConnectionStatus {
         let data_dir = self.data_dir.clone();
         let saved_route = tokio::task::spawn_blocking(move || read_saved_web_route(&data_dir))
@@ -585,26 +804,17 @@ impl DaemonSlipwingRuntime {
             .flatten();
 
         let (chrome_installed, chrome_running, remote_debugging_ready) =
-            tokio::task::spawn_blocking(probe_local_chrome_environment)
-                .await
-                .unwrap_or((false, false, false));
+            probe_local_chrome_environment().await;
 
         let Some(route) = saved_route else {
             return SlipwingBrowserConnectionStatus {
-                status: "disconnected".to_string(),
-                connected: false,
-                route_saved: false,
-                session: None,
-                cdp_url: None,
-                tabs: None,
                 chrome_installed,
                 chrome_running,
                 remote_debugging_ready,
-                error: None,
+                ..Default::default()
             };
         };
 
-        #[allow(unused_mut)]
         let mut status = SlipwingBrowserConnectionStatus {
             status: "stale".to_string(),
             connected: false,
@@ -615,8 +825,21 @@ impl DaemonSlipwingRuntime {
             chrome_installed,
             chrome_running,
             remote_debugging_ready,
-            error: None,
+            ..Default::default()
         };
+
+        // The connect CLI just enumerated tabs and saved its route. Verify
+        // that route, rather than spending another pair of probe deadlines or
+        // accidentally contacting a different, concurrently changed session.
+        if let Some(receipt) = just_connected {
+            if route.session == SLIPWING_WEB_SESSION && route.cdp_url.as_deref() == receipt.cdp_url
+            {
+                status.status = "connected".to_string();
+                status.connected = true;
+                status.tabs = Some(receipt.tabs);
+            }
+            return status;
+        }
 
         #[cfg(all(target_os = "windows", not(test)))]
         if let Some(ab) = root.and_then(agent_browser_binary) {
@@ -651,17 +874,27 @@ impl DaemonSlipwingRuntime {
     }
 
     pub async fn get_status(&self) -> SlipwingStatusPayload {
+        self.status_with_receipt(None).await
+    }
+
+    async fn status_with_receipt(
+        &self,
+        receipt: Option<&ConnectedRoute<'_>>,
+    ) -> SlipwingStatusPayload {
         let ai = self.load_ai_settings().await;
         let supported = cfg!(target_os = "windows");
-        let root = self.resolve_root();
+        let root = self.resolve_root().await;
         let bundled = root.is_some();
-        let bundle_version = root.as_deref().and_then(read_bundle_version);
+        let bundle_root = root.clone();
+        let bundle_version = tokio::task::spawn_blocking(move || {
+            bundle_root.as_deref().and_then(read_bundle_version)
+        })
+        .await
+        .ok()
+        .flatten();
         let data_dir = self.data_dir.to_string_lossy().to_string();
 
-        let node = tokio::task::spawn_blocking(probe_node_runtime)
-            .await
-            .ok()
-            .flatten();
+        let node = self.probe_node().await;
         let node_available = node.is_some();
         let node_supported = node
             .as_ref()
@@ -689,30 +922,18 @@ impl DaemonSlipwingRuntime {
             (false, "stopped".to_string(), 0, None)
         };
 
-        let default_mode = if SLIPWING_VALID_MODES.contains(&ai.slipwing_default_mode.as_str()) {
-            ai.slipwing_default_mode
-        } else {
-            "background".to_string()
-        };
-
-        let prefs_browser = {
-            let dir = self.data_dir.clone();
-            tokio::task::spawn_blocking(move || read_slipwing_prefs_browser(&dir))
+        let default_mode = ai.slipwing_default_mode;
+        let dir = self.data_dir.clone();
+        let default_browser =
+            tokio::task::spawn_blocking(move || read_slipwing_pref(&dir, "browser"))
                 .await
                 .ok()
                 .flatten()
-        };
-        let default_browser = prefs_browser
-            .filter(|b| SLIPWING_VALID_BROWSERS.contains(&b.as_str()))
-            .unwrap_or_else(|| {
-                if SLIPWING_VALID_BROWSERS.contains(&ai.slipwing_default_browser.as_str()) {
-                    ai.slipwing_default_browser
-                } else {
-                    "clean".to_string()
-                }
-            });
-
-        let browser_connection = self.probe_browser_connection(root.as_deref()).await;
+                .filter(|b| SLIPWING_VALID_BROWSERS.contains(&b.as_str()))
+                .unwrap_or(ai.slipwing_default_browser);
+        let browser_connection = self
+            .probe_browser_connection(root.as_deref(), receipt)
+            .await;
 
         SlipwingStatusPayload {
             supported,
@@ -735,6 +956,7 @@ impl DaemonSlipwingRuntime {
             data_dir,
             error,
             browser_connection,
+            preference_outcome: None,
         }
     }
 
@@ -764,7 +986,7 @@ impl DaemonSlipwingRuntime {
             return Ok(self.get_status().await);
         }
 
-        let Some(root) = self.resolve_root() else {
+        let Some(root) = self.resolve_root().await else {
             if let Some(acp_bridge) = acp.as_ref() {
                 acp_bridge.set_extra_stdio_mcp_servers(Vec::new()).await;
             }
@@ -775,11 +997,7 @@ impl DaemonSlipwingRuntime {
         let data_dir = self.data_dir.clone();
         let _ = std::fs::create_dir_all(&data_dir);
 
-        let Some(node) = tokio::task::spawn_blocking(probe_node_runtime)
-            .await
-            .ok()
-            .flatten()
-        else {
+        let Some(node) = self.probe_node().await else {
             if let Some(acp_bridge) = acp.as_ref() {
                 acp_bridge.set_extra_stdio_mcp_servers(Vec::new()).await;
             }
@@ -807,10 +1025,7 @@ impl DaemonSlipwingRuntime {
                     .set_extra_stdio_mcp_servers(vec![AcpExtraStdioMcpServer {
                         name: SLIPWING_MCP_SERVER_NAME.to_string(),
                         command: node.command.clone(),
-                        args: vec![
-                            workflow_js.to_string_lossy().to_string(),
-                            "mcp".to_string(),
-                        ],
+                        args: vec![workflow_js.to_string_lossy().to_string(), "mcp".to_string()],
                         env: acp_env,
                     }])
                     .await;
@@ -823,9 +1038,9 @@ impl DaemonSlipwingRuntime {
             let existing = ext_store
                 .get_mcp_server_runtime_snapshot(SLIPWING_MCP_SERVER_ID)
                 .await;
-            let already_healthy = existing.as_ref().is_some_and(|(s, _, _, alive)| {
-                *alive && (s == "Connected" || s == "Healthy")
-            });
+            let already_healthy = existing
+                .as_ref()
+                .is_some_and(|(s, _, _, alive)| *alive && (s == "Connected" || s == "Healthy"));
 
             if restart || (!already_healthy && existing.is_some()) {
                 ext_store
@@ -849,7 +1064,10 @@ impl DaemonSlipwingRuntime {
                     status.error = Some(err);
                     return Ok(status);
                 }
-                info!("Started managed Slipwing MCP server (Node {})", node.version);
+                info!(
+                    "Started managed Slipwing MCP server (Node {})",
+                    node.version
+                );
             }
         }
 
@@ -861,51 +1079,7 @@ impl DaemonSlipwingRuntime {
         mode: &str,
         events: &DaemonEventBus,
     ) -> Result<SlipwingStatusPayload, String> {
-        if !SLIPWING_VALID_MODES.contains(&mode) {
-            return Err(format!("Unsupported Slipwing mode: {mode}"));
-        }
-
-        self.config_store
-            .set_path(
-                "ai.slipwing_default_mode",
-                Value::String(mode.to_string()),
-                events,
-            )
-            .await?;
-
-        #[cfg(not(test))]
-        if let (Some(root), Some(node)) = (
-            self.resolve_root(),
-            tokio::task::spawn_blocking(probe_node_runtime)
-                .await
-                .ok()
-                .flatten(),
-        ) {
-            if node.major >= SLIPWING_MIN_NODE_MAJOR {
-                let workflow_js = root.join("bin").join("workflow.js");
-                let data_dir = self.data_dir.clone();
-                let _ = std::fs::create_dir_all(&data_dir);
-                let mode_arg = format!("mode={mode}");
-                let _ = tokio::task::spawn_blocking(move || {
-                    let output = process_manager::create_command(&node.command)
-                        .arg(&workflow_js)
-                        .args(["prefs", "set", &mode_arg, "--always"])
-                        .env("AGENT_DESKTOP_HOME", &data_dir)
-                        .output();
-                    if let Ok(out) = output {
-                        if !out.status.success() {
-                            warn!(
-                                "Slipwing prefs set returned non-zero: {}",
-                                String::from_utf8_lossy(&out.stderr)
-                            );
-                        }
-                    }
-                })
-                .await;
-            }
-        }
-
-        Ok(self.get_status().await)
+        self.set_preference(Preference::Mode, mode, events).await
     }
 
     pub async fn set_default_browser(
@@ -913,68 +1087,83 @@ impl DaemonSlipwingRuntime {
         browser: &str,
         events: &DaemonEventBus,
     ) -> Result<SlipwingStatusPayload, String> {
-        if !SLIPWING_VALID_BROWSERS.contains(&browser) {
-            return Err(format!("Unsupported Slipwing browser target: {browser}"));
-        }
+        self.set_preference(Preference::Browser, browser, events)
+            .await
+    }
 
-        self.config_store
-            .set_path(
-                "ai.slipwing_default_browser",
-                Value::String(browser.to_string()),
-                events,
-            )
+    async fn set_preference(
+        &self,
+        pref: Preference,
+        value: &str,
+        events: &DaemonEventBus,
+    ) -> Result<SlipwingStatusPayload, String> {
+        let outcome = self
+            .save_and_apply(pref, value, events, PREFS_BUDGET)
             .await?;
+        let mut status = self.get_status().await;
+        status.preference_outcome = Some(outcome);
+        Ok(status)
+    }
 
-        #[cfg(not(test))]
-        if let (Some(root), Some(node)) = (
-            self.resolve_root(),
-            tokio::task::spawn_blocking(probe_node_runtime)
+    async fn save_and_apply(
+        &self,
+        pref: Preference,
+        value: &str,
+        events: &DaemonEventBus,
+        budget: Duration,
+    ) -> Result<SlipwingPreferenceOutcome, String> {
+        let key = pref.key();
+        if !pref.accepts(value) {
+            return Err(pref.failure(
+                value,
+                "invalid",
+                format!("Unsupported Slipwing {key}: {value}"),
+            ));
+        }
+        // prefs set is a read-modify-write of one preferences.json, shared by
+        // mode and browser. Serialize both phases, including retries.
+        let _guard = self.prefs_change.lock().await;
+        self.config_store
+            .set_path(&format!("ai.slipwing_default_{key}"), json!(value), events)
+            .await
+            .map_err(|cause| pref.failure(value, "save_failed", cause))?;
+
+        // Do not renew the apply budget after probing Node or preparing the
+        // command. A zero exit alone is not evidence that the pref was applied.
+        let apply = async {
+            let assignment = format!("{key}={value}");
+            let cmd = self
+                .prepare_workflow(&["prefs", "set", &assignment, "--always"])
+                .await?;
+            let out = run_command_with_timeout(cmd, budget)
                 .await
-                .ok()
-                .flatten(),
-        ) {
-            if node.major >= SLIPWING_MIN_NODE_MAJOR {
-                let workflow_js = root.join("bin").join("workflow.js");
-                let data_dir = self.data_dir.clone();
-                let _ = std::fs::create_dir_all(&data_dir);
-                let browser_arg = format!("browser={browser}");
-                let _ = tokio::task::spawn_blocking(move || {
-                    let output = process_manager::create_command(&node.command)
-                        .arg(&workflow_js)
-                        .args(["prefs", "set", &browser_arg, "--always"])
-                        .env("AGENT_DESKTOP_HOME", &data_dir)
-                        .output();
-                    if let Ok(out) = output {
-                        if !out.status.success() {
-                            warn!(
-                                "Slipwing prefs set browser returned non-zero: {}",
-                                String::from_utf8_lossy(&out.stderr)
-                            );
-                        }
-                    }
-                })
-                .await;
+                .map_err(|e| format!("Run Slipwing prefs set: {e}"))?;
+            workflow_receipt("prefs set", &out)?;
+            let data = self.data_dir.clone();
+            let applied = tokio::task::spawn_blocking(move || read_slipwing_pref(&data, key))
+                .await
+                .map_err(|e| format!("Read Slipwing preferences: {e}"))?;
+            if applied.as_deref() != Some(value) {
+                return Err(format!(
+                    "Slipwing prefs set did not persist the requested {key}"
+                ));
             }
-        }
-
-        #[cfg(test)]
-        {
-            let _ = std::fs::create_dir_all(&self.data_dir);
-            let prefs_path = self.data_dir.join("preferences.json");
-            let mut prefs: Value = std::fs::read_to_string(&prefs_path)
-                .ok()
-                .and_then(|raw| serde_json::from_str(&raw).ok())
-                .unwrap_or_else(|| json!({ "everywhere": {}, "projects": {}, "routines": {} }));
-            if let Some(everywhere) = prefs.get_mut("everywhere").and_then(Value::as_object_mut) {
-                everywhere.insert("browser".to_string(), Value::String(browser.to_string()));
-            }
-            let _ = std::fs::write(
-                &prefs_path,
-                serde_json::to_string_pretty(&prefs).unwrap_or_default(),
-            );
-        }
-
-        Ok(self.get_status().await)
+            Ok(())
+        };
+        timeout(budget, apply)
+            .await
+            .unwrap_or_else(|_| {
+                Err(format!(
+                    "Slipwing preference apply timed out after {} ms",
+                    budget.as_millis()
+                ))
+            })
+            .map_err(|cause| pref.failure(value, "apply_failed", cause))?;
+        Ok(SlipwingPreferenceOutcome {
+            config_saved: true,
+            runtime_applied: true,
+            retryable: false,
+        })
     }
 
     pub async fn connect_browser(
@@ -983,153 +1172,128 @@ impl DaemonSlipwingRuntime {
         set_as_default: bool,
         events: &DaemonEventBus,
     ) -> Result<SlipwingStatusPayload, String> {
-        let trimmed_cdp = cdp_url.map(str::trim).filter(|s| !s.is_empty());
+        self.connect_with_budget(cdp_url, set_as_default, events, CONNECT_BUDGET)
+            .await
+    }
 
-        #[cfg(test)]
-        {
-            let route_path = web_route_file(&self.data_dir);
-            if let Some(parent) = route_path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let flags = match trimmed_cdp {
-                Some(url) => json!(["--cdp", url, "--pin-tab"]),
-                None => json!(["--auto-connect"]),
+    async fn connect_with_budget(
+        &self,
+        cdp_url: Option<&str>,
+        set_as_default: bool,
+        events: &DaemonEventBus,
+        budget: Duration,
+    ) -> Result<SlipwingStatusPayload, String> {
+        let cdp_url = cdp_url.map(str::trim).filter(|s| !s.is_empty());
+        // One deadline, starting before lock acquisition. In particular, a
+        // slow approval cannot be followed by fresh prefs and status budgets.
+        timeout(budget, async {
+            let _route = self.route_change.lock().await;
+            let args = match cdp_url {
+                Some(url) => vec!["connect", "--cdp", url],
+                None => vec!["connect"],
             };
-            let route_json = json!({
-                "session": SLIPWING_WEB_SESSION,
-                "flags": flags,
-            });
-            std::fs::write(&route_path, route_json.to_string())
-                .map_err(|e| format!("Failed to write Slipwing web route: {e}"))?;
+            let cmd = self.prepare_workflow(&args).await?;
+            let out = run_command_with_timeout(cmd, budget).await?;
+            let receipt = workflow_receipt("connect", &out)?;
+            let data = &receipt["data"];
+            let tabs = data["tabs"].as_u64().and_then(|n| usize::try_from(n).ok());
+            if data["connected"].as_bool() != Some(true)
+                || data["session"].as_str() != Some(SLIPWING_WEB_SESSION) {
+                return Err("Slipwing did not confirm the requested browser session".into());
+            }
+            let verified = ConnectedRoute {
+                cdp_url,
+                tabs: tabs.ok_or("Slipwing did not return a tab count")?,
+            };
+            let mut status = self.status_with_receipt(Some(&verified)).await;
+            if !status.browser_connection.connected {
+                return Err("Slipwing did not save the requested browser route".into());
+            }
             if set_as_default {
-                let _ = self.set_default_browser("chrome", events).await;
+                let outcome = self.save_and_apply(Preference::Browser, "chrome", events, PREFS_BUDGET).await?;
+                status.default_browser = "chrome".into();
+                status.preference_outcome = Some(outcome);
             }
-            let mut status = self.get_status().await;
-            status.browser_connection.connected = true;
-            status.browser_connection.status = "connected".to_string();
-            status.browser_connection.route_saved = true;
-            status.browser_connection.tabs = Some(1);
-            return Ok(status);
-        }
-
-        #[cfg(not(test))]
-        {
-            let Some(root) = self.resolve_root() else {
-                return Err("Bundled Slipwing resources were not found.".to_string());
-            };
-            let Some(node) = tokio::task::spawn_blocking(probe_node_runtime)
-                .await
-                .ok()
-                .flatten()
-            else {
-                return Err("Node.js 22 or later is required for Slipwing browser connection.".to_string());
-            };
-            if node.major < SLIPWING_MIN_NODE_MAJOR {
-                return Err(format!(
-                    "Node.js 22 or later is required (found {}).",
-                    node.version
-                ));
-            }
-
-            let workflow_js = root.join("bin").join("workflow.js");
-            let data_dir = self.data_dir.clone();
-            let _ = std::fs::create_dir_all(&data_dir);
-
-            let mut cmd = process_manager::create_command(&node.command);
-            cmd.arg(&workflow_js)
-                .arg("connect")
-                .env("AGENT_DESKTOP_HOME", &data_dir);
-            if let Some(url) = trimmed_cdp {
-                cmd.args(["--cdp", url]);
-            }
-
-            let output = run_command_with_timeout(cmd, Duration::from_secs(125)).await?;
-            let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-
-            let parsed: Option<Value> = serde_json::from_str(&stdout).ok();
-            let ok = parsed
-                .as_ref()
-                .and_then(|v| v.get("ok").or_else(|| v.get("success")).and_then(Value::as_bool))
-                .unwrap_or(output.status.success());
-
-            if !ok || !output.status.success() {
-                let err_msg = parsed
-                    .as_ref()
-                    .and_then(|v| {
-                        v.get("error")
-                            .and_then(|e| e.get("message").and_then(Value::as_str).or_else(|| e.as_str()))
-                    })
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .or_else(|| (!stderr.is_empty()).then_some(stderr))
-                    .or_else(|| (!stdout.is_empty()).then_some(stdout))
-                    .unwrap_or_else(|| "Chrome did not accept the remote debugging connection.".to_string());
-                return Err(err_msg);
-            }
-
-            let reported_tabs = parsed
-                .as_ref()
-                .and_then(|v| v.get("data"))
-                .and_then(|d| d.get("tabs"))
-                .and_then(Value::as_u64)
-                .map(|n| n as usize);
-
-            if set_as_default {
-                if let Err(err) = self.set_default_browser("chrome", events).await {
-                    warn!("Failed to set Slipwing default browser to chrome after connect: {}", err);
-                }
-            }
-
-            let mut status = self.get_status().await;
-            status.browser_connection.connected = true;
-            status.browser_connection.status = "connected".to_string();
-            status.browser_connection.route_saved = true;
-            if status.browser_connection.tabs.is_none() {
-                status.browser_connection.tabs = reported_tabs;
-            }
-            status.browser_connection.error = None;
             Ok(status)
+        }).await.map_err(|_| format!(
+            "Slipwing browser connection timed out after {} ms; check the saved route before retrying",
+            budget.as_millis()
+        ))?
+    }
+
+    async fn run_disconnect(&self) -> Result<bool, String> {
+        let cmd = self.prepare_workflow(&["disconnect"]).await?;
+        let out = run_command_with_timeout(cmd, DISCONNECT_BUDGET).await?;
+        let reply = workflow_receipt("disconnect", &out)?;
+        let data = &reply["data"];
+        if data["connected"].as_bool() != Some(false) {
+            return Err("Slipwing did not confirm disconnect".to_owned());
         }
+        // Only an explicit boolean receipt counts. connected:false is
+        // about routing, and says nothing about the underlying CDP session.
+        Ok(
+            match (data.get("connectionReleased"), data.get("released")) {
+                (Some(v), None) | (None, Some(v)) => v.as_bool() == Some(true),
+                (Some(a), Some(b)) => a.as_bool() == Some(true) && b.as_bool() == Some(true),
+                (None, None) => false,
+            },
+        )
     }
 
     pub async fn disconnect_browser(
         &self,
         events: &DaemonEventBus,
     ) -> Result<SlipwingStatusPayload, String> {
-        let route_path = web_route_file(&self.data_dir);
-        if route_path.exists() {
-            let _ = std::fs::remove_file(&route_path);
-        }
+        let _route = self.route_change.lock().await;
+        // Leave the saved route for workflow.js. The current bundle only
+        // forgets it; a later bundle can use it to safely release its connection.
+        // Never close Chrome or kill a potentially shared browser daemon.
+        let release = self.run_disconnect().await;
 
-        #[cfg(not(test))]
-        if let (Some(root), Some(node)) = (
-            self.resolve_root(),
-            tokio::task::spawn_blocking(probe_node_runtime)
+        let failure = |message: String, forgotten: bool| {
+            json!({
+                "code": "slipwing_browser_forget_failed", "message": message,
+                "routeForgotten": forgotten, "connectionReleased": false, "retryable": true
+            })
+            .to_string()
+        };
+        // Check the directory entry, not whether a route can be parsed. Even
+        // on CLI failure the route might already be gone; report that partial result.
+        let forgotten = match tokio::fs::symlink_metadata(web_route_file(&self.data_dir)).await {
+            Ok(_) => false,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+            Err(e) => return Err(failure(format!("Check Slipwing route: {e}"), false)),
+        };
+        let released = release.map_err(|message| failure(message, forgotten))?;
+        if !forgotten {
+            return Err(failure(
+                "Slipwing disconnect left the saved route in place".into(),
+                false,
+            ));
+        }
+        let mut status = self.get_status().await;
+        if status.default_browser == "chrome" {
+            let outcome = self
+                .save_and_apply(Preference::Browser, "clean", events, PREFS_BUDGET)
                 .await
-                .ok()
-                .flatten(),
-        ) {
-            if node.major >= SLIPWING_MIN_NODE_MAJOR {
-                let workflow_js = root.join("bin").join("workflow.js");
-                let data_dir = self.data_dir.clone();
-                let mut cmd = process_manager::create_command(&node.command);
-                cmd.arg(&workflow_js)
-                    .arg("disconnect")
-                    .env("AGENT_DESKTOP_HOME", &data_dir);
-                let _ = run_command_with_timeout(cmd, Duration::from_secs(10)).await;
-            }
+                .map_err(|cause| {
+                    // The route was already forgotten even if resetting the pref failed.
+                    let mut err: Value = serde_json::from_str(&cause)
+                        .unwrap_or_else(|_| json!({ "message": cause }));
+                    err["routeForgotten"] = json!(true);
+                    err["connectionReleased"] = json!(released);
+                    err.to_string()
+                })?;
+            status.default_browser = "clean".into();
+            status.preference_outcome = Some(outcome);
         }
-
-        let current_browser = self.get_status().await.default_browser;
-        if current_browser == "chrome" {
-            if let Err(err) = self.set_default_browser("clean", events).await {
-                warn!("Failed to reset Slipwing default browser after disconnect: {}", err);
-            }
+        status.browser_connection.route_forgotten = Some(true);
+        status.browser_connection.connection_released = Some(released);
+        if !released {
+            status.browser_connection.disconnect_note =
+                Some("Saved route removed. Slipwing did not confirm release of the browser connection; Chrome was left open.".into());
         }
-
-        Ok(self.get_status().await)
+        Ok(status)
     }
 
     pub fn open_data_dir(&self) -> Result<String, String> {
@@ -1214,139 +1378,580 @@ mod tests {
         let resolved_dev = resolve_slipwing_root_from(None, Some(manifest_dir), None)
             .expect("should resolve repo src/apps/desktop/resources/slipwing");
         assert!(resolved_dev.join("bin").join("workflow.js").is_file());
-        assert_eq!(
-            read_bundle_version(&resolved_dev).as_deref(),
-            Some("0.4.0")
-        );
+        assert_eq!(read_bundle_version(&resolved_dev).as_deref(), Some("0.4.0"));
 
         let _ = fs::remove_dir_all(&tauri_root);
     }
 
     #[tokio::test]
     async fn status_reads_bundle_version_and_respects_ai_config_defaults() {
-        let dir = fresh_temp_dir("status-defaults");
-        let roots = FlintStorageRoots::from_test_root(dir.clone());
-        let config_store = Arc::new(ConfigStore::new(dir.join("config").join("app.json")));
-        let fp_runtime = Arc::new(DaemonFingerprintBrowserRuntime::new(
-            roots.user_data_dir.clone(),
-            Arc::clone(&config_store),
-        ));
-
-        let slipwing_dir = dir.join("bundled-slipwing");
-        fs::create_dir_all(slipwing_dir.join("bin")).unwrap();
-        fs::write(slipwing_dir.join("bin").join("workflow.js"), b"// stub").unwrap();
-        fs::write(
-            slipwing_dir.join("bundle.json"),
-            r#"{"name":"Slipwing","version":"0.4.0"}"#,
-        )
-        .unwrap();
-
-        let runtime = DaemonSlipwingRuntime::new(
-            roots.user_data_dir.join("slipwing"),
-            Arc::clone(&config_store),
-            fp_runtime,
-        )
-        .with_root_override(Some(slipwing_dir));
-
-        // Defaults match AIConfig::default()
-        assert!(runtime.is_computer_use_enabled().await);
-        let status = runtime.get_status().await;
+        let f = Fixture::new("status-defaults");
+        let r = &f.runtime;
+        assert!(r.is_computer_use_enabled().await);
+        let status = r.get_status().await;
         assert!(status.bundled);
         assert_eq!(status.bundle_version.as_deref(), Some("0.4.0"));
         assert_eq!(status.default_mode, "background");
         assert!(status.share_with_acp);
         assert!(!status.running);
         assert_eq!(status.status, "stopped");
+        let wire = serde_json::to_value(&status).unwrap();
+        assert!(wire.get("configSaved").is_none());
+        assert!(wire["browserConnection"]
+            .get("connectionReleased")
+            .is_none());
 
-        // Changing mode persists into app.json under ai.slipwing_default_mode
-        let events = DaemonEventBus::new(16);
-        let updated = runtime
-            .set_default_mode("record", &events)
-            .await
-            .expect("set_default_mode should succeed");
+        let updated = r.set_default_mode("record", &f.events).await.unwrap();
         assert_eq!(updated.default_mode, "record");
+        let wire = serde_json::to_value(updated).unwrap();
+        assert_eq!(wire["configSaved"], true);
+        assert_eq!(wire["runtimeApplied"], true);
+        assert_eq!(wire["retryable"], false);
         assert_eq!(
-            config_store
+            r.config_store
                 .get_path(Some("ai.slipwing_default_mode"))
                 .await
                 .unwrap(),
-            Value::String("record".to_string())
+            "record"
         );
+        assert_eq!(
+            read_slipwing_pref(r.data_dir(), "mode").as_deref(),
+            Some("record")
+        );
+    }
 
-        let _ = fs::remove_dir_all(&dir);
+    // Libtest also writes a banner. Forward only the helper's receipt (even on
+    // nonzero exit), and let the production code interpret it and the exit code.
+    fn fixture_command(exe: &Path, workflow: &Path, args: &[String]) -> Result<Command, String> {
+        #[cfg(windows)]
+        let mut cmd = process_manager::create_command(workflow.with_extension("cmd"));
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut cmd = process_manager::create_command("/bin/sh");
+            cmd.args([
+                "-c",
+                r#""$SLIPWING_FIXTURE_EXE" "$@" >/dev/null; rc=$?; /bin/cat receipt; exit "$rc""#,
+                "sh",
+            ]);
+            cmd
+        };
+        cmd.env("SLIPWING_FIXTURE_EXE", exe);
+        Ok(helper_args(cmd, workflow, args))
+    }
+
+    fn helper_args(mut cmd: Command, workflow: &Path, args: &[String]) -> Command {
+        cmd.current_dir(workflow.parent().unwrap())
+            .args([
+                "--exact",
+                "slipwing_runtime::tests::workflow_child",
+                "--ignored",
+                "--nocapture",
+                "--",
+            ])
+            .arg(workflow)
+            .args(args);
+        cmd
+    }
+
+    #[derive(Serialize, Deserialize)]
+    enum PrefAction {
+        Refuse(String),
+        NoWrite,
+        Wait,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    struct Workflow {
+        prefs: Option<(String, PrefAction)>,
+        // Whether to unlink, raw stdout (also tests invalid JSON), and exit code.
+        disconnect: Option<(bool, String, i32)>,
+    }
+
+    fn receipt(data: Value) -> String {
+        json!({"ok": true, "data": data}).to_string()
+    }
+
+    #[test]
+    #[ignore = "child process invoked by the offline CLI fixture"]
+    fn workflow_child() {
+        let mut argv = std::env::args_os().skip_while(|arg| arg != "--").skip(1);
+        let script = PathBuf::from(argv.next().expect("workflow path after --"));
+        let plan: Workflow = serde_json::from_slice(&fs::read(&script).unwrap()).unwrap();
+        let home = PathBuf::from(std::env::var_os("AGENT_DESKTOP_HOME").unwrap());
+        let fixture_root = script.ancestors().nth(3).unwrap();
+        assert!(
+            home == fixture_root.join("state") || home.starts_with(fixture_root),
+            "unexpected AGENT_DESKTOP_HOME {home:?} outside {fixture_root:?}"
+        );
+        let route = web_route_file(&home);
+        let args: Vec<_> = argv.collect();
+        let args: Vec<_> = args.iter().map(|arg| arg.to_str().unwrap()).collect();
+        let mut code = 0;
+        let stdout = match args.as_slice() {
+            ["connect"] | ["connect", "--cdp", _] => {
+                let flags = match args.get(2) {
+                    Some(url) => json!(["--cdp", url, "--pin-tab"]),
+                    None => json!(["--auto-connect"]),
+                };
+                fs::write(
+                    route,
+                    json!({"session": SLIPWING_WEB_SESSION, "flags": flags}).to_string(),
+                )
+                .unwrap();
+                receipt(json!({"connected": true, "session": SLIPWING_WEB_SESSION, "tabs": 2}))
+            }
+            ["prefs", "set", assignment, "--always"] => {
+                let (key, value) = assignment.split_once('=').unwrap();
+                assert!(matches!(key, "mode" | "browser"));
+                if let Some((expected, action)) = plan.prefs {
+                    assert_eq!(expected, *assignment);
+                    match action {
+                        PrefAction::Refuse(message) => {
+                            eprintln!("{message}");
+                            code = 19;
+                        }
+                        PrefAction::NoWrite => {}
+                        PrefAction::Wait => std::thread::sleep(Duration::from_secs(30)),
+                    }
+                } else {
+                    fs::create_dir_all(&home).unwrap();
+                    let file = home.join("preferences.json");
+                    let mut prefs = if file.exists() {
+                        serde_json::from_slice(&fs::read(&file).unwrap()).unwrap()
+                    } else {
+                        json!({"everywhere": {}})
+                    };
+                    prefs["everywhere"][key] = json!(value);
+                    fs::write(file, prefs.to_string()).unwrap();
+                }
+                receipt(json!({}))
+            }
+            ["disconnect"] => {
+                // A host that removed the saved route before calling us must fail.
+                let saved: Value = serde_json::from_slice(&fs::read(&route).unwrap()).unwrap();
+                assert_eq!(saved["session"], SLIPWING_WEB_SESSION);
+                let (forget, stdout, status) = plan
+                    .disconnect
+                    .unwrap_or_else(|| (true, receipt(json!({"connected": false})), 0));
+                if forget {
+                    fs::remove_file(route).unwrap();
+                }
+                code = status;
+                stdout
+            }
+            _ => panic!("unexpected workflow arguments: {args:?}"),
+        };
+        fs::write("receipt", stdout).unwrap();
+        std::process::exit(code);
+    }
+
+    impl DaemonSlipwingRuntime {
+        pub(crate) fn with_offline_test_fixture(mut self, dir: &Path) -> Self {
+            let root = dir.join("bundle");
+            fs::create_dir_all(root.join("bin")).unwrap();
+            fs::write(root.join("bundle.json"), r#"{"version":"0.4.0"}"#).unwrap();
+            let script = root.join("bin/workflow.js");
+            let plan = Workflow {
+                prefs: None,
+                disconnect: None,
+            };
+            fs::write(&script, serde_json::to_vec(&plan).unwrap()).unwrap();
+            #[cfg(windows)]
+            fs::write(
+                script.with_extension("cmd"),
+                concat!(
+                    "@echo off\r\n",
+                    "\"%SLIPWING_FIXTURE_EXE%\" %* >nul\r\n",
+                    "set \"rc=%errorlevel%\"\r\n",
+                    "type receipt\r\n",
+                    "exit /b %rc%\r\n",
+                ),
+            )
+            .unwrap();
+            self = self.with_root_override(Some(root));
+            self.node_override = Some(NodeRuntimeProbe {
+                command: std::env::current_exe().unwrap(),
+                major: SLIPWING_MIN_NODE_MAJOR,
+                version: "fixture".into(),
+            });
+            self.workflow_command = fixture_command;
+            self
+        }
+    }
+
+    struct Fixture {
+        dir: PathBuf,
+        script: PathBuf,
+        runtime: DaemonSlipwingRuntime,
+        events: DaemonEventBus,
+    }
+
+    impl Fixture {
+        fn new(label: &str) -> Self {
+            let dir = fresh_temp_dir(label);
+            let root = dir.join("bundle");
+            fs::create_dir_all(root.join("bin")).unwrap();
+            fs::write(root.join("bundle.json"), r#"{"version":"0.4.0"}"#).unwrap();
+            let script = root.join("bin/workflow.js");
+            let config = Arc::new(ConfigStore::new(dir.join("config/app.json")));
+            let roots = FlintStorageRoots::from_test_root(dir.clone());
+            let fp = Arc::new(DaemonFingerprintBrowserRuntime::new(
+                roots.user_data_dir,
+                config.clone(),
+            ));
+            let mut runtime = DaemonSlipwingRuntime::new(dir.join("state"), config, fp)
+                .with_root_override(Some(root));
+            runtime.node_override = Some(NodeRuntimeProbe {
+                command: std::env::current_exe().unwrap(),
+                major: SLIPWING_MIN_NODE_MAJOR,
+                version: "fixture".into(),
+            });
+            runtime.workflow_command = fixture_command;
+            #[cfg(windows)]
+            fs::write(
+                script.with_extension("cmd"),
+                concat!(
+                    "@echo off\r\n",
+                    "\"%SLIPWING_FIXTURE_EXE%\" %* >nul\r\n",
+                    "set \"rc=%errorlevel%\"\r\n",
+                    "type receipt\r\n",
+                    "exit /b %rc%\r\n",
+                ),
+            )
+            .unwrap();
+            let fixture = Self {
+                dir,
+                script,
+                runtime,
+                events: DaemonEventBus::new(16),
+            };
+            fixture.workflow(None, None);
+            fixture
+        }
+
+        fn workflow(
+            &self,
+            prefs: Option<(&str, PrefAction)>,
+            disconnect: Option<(bool, String, i32)>,
+        ) {
+            let plan = Workflow {
+                prefs: prefs.map(|(assignment, action)| (assignment.into(), action)),
+                disconnect,
+            };
+            fs::write(&self.script, serde_json::to_vec(&plan).unwrap()).unwrap();
+        }
+
+        fn route(&self) -> PathBuf {
+            web_route_file(self.runtime.data_dir())
+        }
+
+        fn seed_route(&self) {
+            fs::write(
+                self.route(),
+                json!({"session":SLIPWING_WEB_SESSION,"flags":[]}).to_string(),
+            )
+            .unwrap();
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn parse_error(raw: String) -> Value {
+        serde_json::from_str(&raw)
+            .unwrap_or_else(|_| panic!("expected structured error, got {raw}"))
+    }
+
+    fn assert_apply_error(error: &Value, key: &str, value: &str, cause: &str) {
+        assert_eq!(error["code"], format!("slipwing_{key}_pref_apply_failed"));
+        assert_eq!(error[key], value);
+        assert_eq!(error["configSaved"], true);
+        assert_eq!(error["runtimeApplied"], false);
+        assert_eq!(error["retryable"], true);
+        assert!(error["cause"].as_str().unwrap().contains(cause), "{error}");
+    }
+
+    #[tokio::test]
+    async fn saved_browser_reports_retryable_exit_spawn_and_join_failures() {
+        let mut f = Fixture::new("browser-failure");
+        f.workflow(
+            Some((
+                "browser=space",
+                PrefAction::Refuse("fixture preference failure".into()),
+            )),
+            None,
+        );
+        let cases: [(WorkflowCommand, &str); 3] = [
+            (fixture_command, "fixture preference failure"),
+            (
+                |_, workflow, _| {
+                    Ok(process_manager::create_command(
+                        workflow.with_extension("missing"),
+                    ))
+                },
+                "Run Slipwing prefs set",
+            ),
+            (
+                |_, _, _| panic!("injected prepare failure"),
+                "Join Slipwing command preparation",
+            ),
+        ];
+        for (prepare, reason) in cases {
+            f.runtime.workflow_command = prepare;
+            let raw = f
+                .runtime
+                .set_default_browser("space", &f.events)
+                .await
+                .unwrap_err();
+            assert_apply_error(&parse_error(raw), "browser", "space", reason);
+            assert_eq!(
+                f.runtime
+                    .config_store
+                    .get_path(Some("ai.slipwing_default_browser"))
+                    .await
+                    .unwrap(),
+                "space"
+            );
+        }
+        f.workflow(None, None);
+        f.runtime.workflow_command = fixture_command;
+        assert_eq!(
+            f.runtime
+                .set_default_browser("space", &f.events)
+                .await
+                .unwrap()
+                .default_browser,
+            "space"
+        );
+        assert_eq!(
+            read_slipwing_pref(f.runtime.data_dir(), "browser").as_deref(),
+            Some("space")
+        );
+    }
+
+    #[tokio::test]
+    async fn mode_apply_requires_successful_exit_and_readback_within_budget() {
+        let mut f = Fixture::new("mode-failure");
+        for (action, reason) in [
+            (PrefAction::Refuse("refused mode".into()), "refused mode"),
+            (PrefAction::NoWrite, "did not persist"),
+            (PrefAction::Wait, "timed out"),
+        ] {
+            let budget = if matches!(action, PrefAction::Wait) {
+                // The sleeper itself must be the kill_on_drop child, not a shell's child.
+                f.runtime.workflow_command = |exe, workflow, args| {
+                    Ok(helper_args(
+                        process_manager::create_command(exe),
+                        workflow,
+                        args,
+                    ))
+                };
+                Duration::from_millis(200)
+            } else {
+                PREFS_BUDGET
+            };
+            f.workflow(Some(("mode=watch", action)), None);
+            let raw = f
+                .runtime
+                .save_and_apply(Preference::Mode, "watch", &f.events, budget)
+                .await
+                .unwrap_err();
+            assert_apply_error(&parse_error(raw), "mode", "watch", reason);
+            assert_eq!(
+                f.runtime
+                    .config_store
+                    .get_path(Some("ai.slipwing_default_mode"))
+                    .await
+                    .unwrap(),
+                "watch"
+            );
+            assert!(read_slipwing_pref(f.runtime.data_dir(), "mode").is_none());
+        }
     }
 
     #[tokio::test]
     async fn browser_connection_lifecycle_and_default_browser_prefs_work() {
-        let dir = fresh_temp_dir("browser-connect");
-        let roots = FlintStorageRoots::from_test_root(dir.clone());
-        let config_store = Arc::new(ConfigStore::new(dir.join("config").join("app.json")));
-        let fp_runtime = Arc::new(DaemonFingerprintBrowserRuntime::new(
-            roots.user_data_dir.clone(),
-            Arc::clone(&config_store),
-        ));
-
-        let slipwing_dir = dir.join("bundled-slipwing");
-        fs::create_dir_all(slipwing_dir.join("bin")).unwrap();
-        fs::write(slipwing_dir.join("bin").join("workflow.js"), b"// stub").unwrap();
-
-        let data_dir = roots.user_data_dir.join("slipwing");
-        let runtime = DaemonSlipwingRuntime::new(
-            data_dir.clone(),
-            Arc::clone(&config_store),
-            fp_runtime,
-        )
-        .with_root_override(Some(slipwing_dir));
-
-        let events = DaemonEventBus::new(16);
-
-        // Initial state: disconnected, default browser clean
-        let initial = runtime.get_status().await;
+        let f = Fixture::new("browser-connect");
+        let r = &f.runtime;
+        let initial = r.get_status().await;
         assert_eq!(initial.default_browser, "clean");
         assert_eq!(initial.browser_connection.status, "disconnected");
-        assert!(!initial.browser_connection.connected);
         assert!(!initial.browser_connection.route_saved);
 
-        // Connect with set_as_default = true writes route file and updates default_browser
-        let connected = runtime
-            .connect_browser(None, true, &events)
-            .await
-            .expect("connect_browser should succeed");
-        assert!(connected.browser_connection.connected);
+        let url = "http://127.0.0.1:9222";
+        let connected = r.connect_browser(Some(url), true, &f.events).await.unwrap();
         assert_eq!(connected.browser_connection.status, "connected");
-        assert!(connected.browser_connection.route_saved);
+        assert!(connected.browser_connection.connected && connected.browser_connection.route_saved);
+        assert_eq!(connected.browser_connection.tabs, Some(2));
+        assert_eq!(connected.browser_connection.cdp_url.as_deref(), Some(url));
         assert_eq!(connected.default_browser, "chrome");
-        assert!(web_route_file(&data_dir).is_file());
 
-        // Switching default browser to space persists both config and preferences.json
-        let space_status = runtime
-            .set_default_browser("space", &events)
-            .await
-            .expect("set_default_browser should succeed");
-        assert_eq!(space_status.default_browser, "space");
+        let space = r.set_default_browser("space", &f.events).await.unwrap();
+        assert_eq!(space.default_browser, "space");
         assert_eq!(
-            config_store
+            r.config_store
                 .get_path(Some("ai.slipwing_default_browser"))
                 .await
                 .unwrap(),
-            Value::String("space".to_string())
+            "space"
         );
-
-        // Switch back to chrome then disconnect: should clear route and reset chrome -> clean
-        let _ = runtime
-            .set_default_browser("chrome", &events)
-            .await
-            .expect("set_default_browser chrome should succeed");
-        let disconnected = runtime
-            .disconnect_browser(&events)
-            .await
-            .expect("disconnect_browser should succeed");
-        assert!(!disconnected.browser_connection.connected);
-        assert!(!disconnected.browser_connection.route_saved);
-        assert_eq!(disconnected.browser_connection.status, "disconnected");
+        r.set_default_browser("chrome", &f.events).await.unwrap();
+        let disconnected = r.disconnect_browser(&f.events).await.unwrap();
+        assert!(!f.route().exists());
         assert_eq!(disconnected.default_browser, "clean");
-        assert!(!web_route_file(&data_dir).exists());
+        assert_eq!(
+            read_slipwing_pref(r.data_dir(), "browser").as_deref(),
+            Some("clean")
+        );
+        assert_route_only_receipt(disconnected);
+    }
 
+    fn assert_route_only_receipt(status: SlipwingStatusPayload) {
+        let wire = serde_json::to_value(status).unwrap();
+        let connection = &wire["browserConnection"];
+        assert_eq!(connection["status"], "disconnected");
+        assert_eq!(connection["connected"], false);
+        assert_eq!(connection["routeSaved"], false);
+        assert_eq!(connection["routeForgotten"], true);
+        assert_eq!(connection["connectionReleased"], false);
+    }
+
+    // Pin the offline route-only receipt to the bundled version it represents.
+    #[tokio::test]
+    async fn bundled_disconnect_only_forgets_the_route() {
+        let f = Fixture::new("bundled-disconnect");
+        let root =
+            resolve_slipwing_root_from(None, Some(Path::new(env!("CARGO_MANIFEST_DIR"))), None)
+                .unwrap();
+        assert_eq!(read_bundle_version(&root).as_deref(), Some("0.4.0"));
+        f.seed_route();
+        assert_route_only_receipt(f.runtime.disconnect_browser(&f.events).await.unwrap());
+        assert!(!f.route().exists());
+    }
+
+    #[tokio::test]
+    async fn disconnect_requires_exit_json_and_absent_route_even_on_a_release_claim() {
+        let f = Fixture::new("disconnect-failure");
+        f.runtime
+            .set_default_browser("chrome", &f.events)
+            .await
+            .unwrap();
+        let released = receipt(json!({"connected":false,"released":true}));
+        for (stdout, code, forgotten, reason) in [
+            (released.clone(), 17, false, "failed"),
+            (released.clone(), 17, true, "failed"),
+            ("not JSON".into(), 0, true, "JSON"),
+            (
+                json!({"ok":false,"data":{"connected":false,"released":true}}).to_string(),
+                0,
+                false,
+                "not acknowledged",
+            ),
+            (
+                receipt(json!({"connected":true,"released":true})),
+                0,
+                false,
+                "did not confirm",
+            ),
+            (released, 0, false, "left the saved route"),
+        ] {
+            f.seed_route();
+            f.workflow(None, Some((forgotten, stdout, code)));
+            let error = parse_error(f.runtime.disconnect_browser(&f.events).await.unwrap_err());
+            assert_eq!(error["code"], "slipwing_browser_forget_failed");
+            assert!(
+                error["message"].as_str().unwrap().contains(reason),
+                "{error}"
+            );
+            assert_eq!(error["routeForgotten"], forgotten);
+            assert_eq!(error["connectionReleased"], false);
+            assert_eq!(!f.route().exists(), forgotten);
+            assert_eq!(
+                read_slipwing_pref(f.runtime.data_dir(), "browser").as_deref(),
+                Some("chrome")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn disconnect_only_reports_explicit_boolean_release() {
+        let f = Fixture::new("release-receipt");
+        for (data, released) in [
+            (json!({"connected":false}), false),
+            (json!({"connected":false,"released":false}), false),
+            (
+                json!({"connected":false,"connectionReleased":"true"}),
+                false,
+            ),
+            (
+                json!({"connected":false,"released":true,"connectionReleased":false}),
+                false,
+            ),
+            (json!({"connected":false,"released":true}), true),
+            (json!({"connected":false,"connectionReleased":true}), true),
+        ] {
+            f.seed_route();
+            f.workflow(None, Some((true, receipt(data), 0)));
+            let status = f.runtime.disconnect_browser(&f.events).await.unwrap();
+            assert_eq!(status.browser_connection.route_forgotten, Some(true));
+            assert_eq!(
+                status.browser_connection.connection_released,
+                Some(released)
+            );
+            assert!(!f.route().exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_pref_reset_preserves_the_verified_disconnect_receipt() {
+        let f = Fixture::new("reset-failure");
+        f.runtime
+            .set_default_browser("chrome", &f.events)
+            .await
+            .unwrap();
+        f.seed_route();
+        f.workflow(
+            Some(("browser=clean", PrefAction::Refuse("reset failed".into()))),
+            Some((true, receipt(json!({"connected":false,"released":true})), 0)),
+        );
+        let error = parse_error(f.runtime.disconnect_browser(&f.events).await.unwrap_err());
+        assert_apply_error(&error, "browser", "clean", "reset failed");
+        assert_eq!(error["routeForgotten"], true);
+        assert_eq!(error["connectionReleased"], true);
+        assert!(!f.route().exists());
+    }
+
+    #[tokio::test]
+    async fn connect_deadline_covers_waiting_for_route_and_post_connect_preference() {
+        let f = Fixture::new("connect-deadline");
+        let r = &f.runtime;
+        let route_guard = r.route_change.lock().await;
+        let check = |ms| r.connect_with_budget(None, true, &f.events, Duration::from_millis(ms));
+        let err = timeout(Duration::from_secs(3), check(50))
+            .await
+            .expect("route lock escaped RPC deadline")
+            .unwrap_err();
+        assert!(err.contains("timed out after 50 ms"), "{err}");
+        assert!(!f.route().exists());
+        drop(route_guard);
+
+        // The CLI finishes and saves its route, but applying the default is
+        // blocked. The same deadline must end the RPC, not a new prefs timer.
+        let _prefs = r.prefs_change.lock().await;
+        let err = timeout(Duration::from_secs(5), check(1500))
+            .await
+            .expect("preference lock escaped RPC deadline")
+            .unwrap_err();
+        assert!(err.contains("timed out after 1500 ms"), "{err}");
+        assert!(f.route().is_file());
+        assert!(read_slipwing_pref(r.data_dir(), "browser").is_none());
+    }
+
+    #[test]
+    fn session_and_tab_list_parsers() {
         // Parsers handle both object and string session entries
         assert!(parse_session_list_contains(
             r#"{"success":true,"data":{"sessions":[{"name":"agent-desktop-web"}]}}"#,
@@ -1364,7 +1969,5 @@ mod tests {
             parse_tab_list_count(r#"{"success":true,"data":{"tabs":[{"id":"1"},{"id":"2"}]}}"#),
             Some(2)
         );
-
-        let _ = fs::remove_dir_all(&dir);
     }
 }

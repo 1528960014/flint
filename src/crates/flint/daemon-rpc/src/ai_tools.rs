@@ -28,10 +28,14 @@ use uuid::Uuid;
 const MODEL_POOL_DOCUMENT_VERSION: u32 = 1;
 const WORKTREE_REGISTRY_VERSION: u32 = 1;
 const TOKEN_USAGE_STORE_VERSION: u32 = 1;
-const MAX_TOKEN_USAGE_RECORDS: usize = 5_000;
+// Rotate bounded daily pages; this is an I/O limit, never a limit on history.
+const TOKEN_USAGE_PAGE_SIZE: usize = 512;
 const DEFAULT_DIFF_CONTEXT_LINES: usize = 3;
 const MAX_LCS_CELLS: usize = 4_000_000;
-const MAX_TREND_POINTS: usize = 240;
+mod token_ledger;
+mod token_stats;
+pub use token_ledger::StoredTokenUsageRecord;
+pub use token_stats::{UsageChannel, UsageRoute, UsageStatisticsEntry};
 
 static ATOMIC_BLOB_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -1315,8 +1319,8 @@ fn parse_worktree_porcelain(stdout: &str) -> Vec<PorcelainWorktree> {
     let mut list = Vec::new();
     let mut current: Option<PorcelainWorktree> = None;
 
-    for raw_line in stdout.lines() {
-        let line = raw_line.trim();
+    // With --porcelain -z paths are literal (including spaces and newlines).
+    for line in stdout.split('\0') {
         if line.is_empty() {
             if let Some(wt) = current.take() {
                 list.push(wt);
@@ -1328,7 +1332,7 @@ fn parse_worktree_porcelain(stdout: &str) -> Vec<PorcelainWorktree> {
                 list.push(wt);
             }
             current = Some(PorcelainWorktree {
-                path: path.trim().to_string(),
+                path: path.to_string(),
                 head: String::new(),
                 branch: None,
                 is_locked: false,
@@ -1355,6 +1359,14 @@ fn parse_worktree_porcelain(stdout: &str) -> Vec<PorcelainWorktree> {
         list.push(wt);
     }
     list
+}
+
+async fn live_git_worktrees(dir: &Path) -> Result<Vec<PorcelainWorktree>, String> {
+    let out = run_git_async(dir, &["worktree", "list", "--porcelain", "-z"]).await?;
+    if !out.success {
+        return Err(worktree_error_json("git_failed", out.stderr.trim()));
+    }
+    Ok(parse_worktree_porcelain(&out.stdout))
 }
 
 async fn is_worktree_dirty(wt_path: &Path) -> bool {
@@ -1431,21 +1443,9 @@ pub enum UsageAttributionStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct UsageStatisticsEntry {
-    pub key: String,
-    pub name: String,
-    pub provider_name: Option<String>,
-    pub attribution_status: UsageAttributionStatus,
-    pub requests: u32,
-    #[serde(default)]
-    pub unknown_usage_requests: u32,
-    pub tokens: u64,
-    pub cache_hit_rate: Option<f64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct UsageTrendPoint {
+    #[serde(default)]
+    pub total_tokens: u64,
     pub bucket: DateTime<Utc>,
     pub input_tokens: u64,
     pub output_tokens: u64,
@@ -1461,7 +1461,23 @@ pub struct UsageStatistics {
     pub unknown_usage_requests: u32,
     pub failed_requests: u32,
     pub by_account: Vec<Value>,
-    pub by_channel: Vec<UsageStatisticsEntry>,
+    pub by_channel: Vec<UsageChannel>,
+    #[serde(default)]
+    pub by_assistant: Vec<UsageStatisticsEntry>,
+    #[serde(default)]
+    pub by_assistant_channel: Vec<UsageRoute>,
+    #[serde(default)]
+    pub unrouted_models: Vec<UsageStatisticsEntry>,
+    #[serde(default)]
+    pub main_tokens: u64,
+    #[serde(default)]
+    pub fresh_input_tokens: u64,
+    #[serde(default)]
+    pub total_sessions: usize,
+    #[serde(default)]
+    pub hour_of_day: [u64; 24],
+    #[serde(default)]
+    pub cache_hit_rate: Option<f64>,
     pub recent_attempts: Vec<Value>,
     pub attempts_truncated: bool,
     pub total_tokens: u64,
@@ -1475,183 +1491,6 @@ pub struct UsageStatistics {
     pub by_endpoint: Vec<UsageStatisticsEntry>,
     pub trend: Vec<UsageTrendPoint>,
     pub granularity: UsageGranularity,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StoredTokenUsageRecord {
-    pub id: String,
-    pub model_config_id: String,
-    pub effective_model_name: String,
-    #[serde(default)]
-    pub provider_name: Option<String>,
-    #[serde(default)]
-    pub endpoint: Option<String>,
-    pub session_id: String,
-    #[serde(default)]
-    pub turn_id: String,
-    pub timestamp: DateTime<Utc>,
-    pub input_tokens: u64,
-    pub output_tokens: u64,
-    #[serde(default)]
-    pub cached_tokens: u64,
-    #[serde(default)]
-    pub cached_tokens_available: bool,
-    #[serde(default)]
-    pub cache_write_tokens: u64,
-    pub total_tokens: u64,
-    #[serde(default)]
-    pub is_subagent: bool,
-    #[serde(default)]
-    pub failed: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct TokenUsageStoreDocument {
-    version: u32,
-    #[serde(default)]
-    records: Vec<StoredTokenUsageRecord>,
-}
-
-impl Default for TokenUsageStoreDocument {
-    fn default() -> Self {
-        Self {
-            version: TOKEN_USAGE_STORE_VERSION,
-            records: Vec::new(),
-        }
-    }
-}
-
-#[derive(Default)]
-struct EntryAccumulator {
-    key: String,
-    name: String,
-    provider_name: Option<String>,
-    attribution_status: Option<UsageAttributionStatus>,
-    requests: u32,
-    tokens: u64,
-    cached_tokens: u64,
-    reported_input_tokens: u64,
-}
-
-impl EntryAccumulator {
-    fn add(
-        &mut self,
-        tokens: u64,
-        cached_tokens: u64,
-        input_tokens: u64,
-        cached_available: bool,
-    ) {
-        self.requests = self.requests.saturating_add(1);
-        self.tokens = self.tokens.saturating_add(tokens);
-        if cached_available {
-            self.cached_tokens = self.cached_tokens.saturating_add(cached_tokens);
-            self.reported_input_tokens = self.reported_input_tokens.saturating_add(input_tokens);
-        }
-    }
-
-    fn finish(self) -> UsageStatisticsEntry {
-        let cache_hit_rate = if self.reported_input_tokens > 0 {
-            Some(self.cached_tokens as f64 / self.reported_input_tokens as f64)
-        } else {
-            None
-        };
-        UsageStatisticsEntry {
-            key: self.key,
-            name: self.name,
-            provider_name: self.provider_name,
-            attribution_status: self
-                .attribution_status
-                .unwrap_or(UsageAttributionStatus::ConfigIdMissing),
-            requests: self.requests,
-            unknown_usage_requests: 0,
-            tokens: self.tokens,
-            cache_hit_rate,
-        }
-    }
-}
-
-#[derive(Default)]
-struct TrendAccumulator {
-    input_tokens: u64,
-    output_tokens: u64,
-    cache_read_tokens: u64,
-    cache_write_tokens: u64,
-    reported_input_tokens: u64,
-}
-
-fn truncate_to_bucket(ts: DateTime<Utc>, granularity: UsageGranularity) -> DateTime<Utc> {
-    let date = ts.date_naive();
-    let naive = match granularity {
-        UsageGranularity::Hour => date
-            .and_hms_opt(ts.hour(), 0, 0)
-            .unwrap_or_else(|| ts.naive_utc()),
-        UsageGranularity::Day => date.and_hms_opt(0, 0, 0).unwrap_or_else(|| ts.naive_utc()),
-    };
-    DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc)
-}
-
-fn resolve_time_bounds(
-    time_range: &str,
-    start_str: Option<&str>,
-    end_str: Option<&str>,
-) -> Result<(Option<DateTime<Utc>>, Option<DateTime<Utc>>), String> {
-    let now = Utc::now();
-    match time_range {
-        "all" => Ok((None, None)),
-        "today" => {
-            let start_naive = now
-                .date_naive()
-                .and_hms_opt(0, 0, 0)
-                .ok_or_else(|| "Failed to compute today start".to_string())?;
-            Ok((
-                Some(DateTime::<Utc>::from_naive_utc_and_offset(start_naive, Utc)),
-                Some(now),
-            ))
-        }
-        "thisWeek" => {
-            let days_since_monday = i64::from(now.weekday().num_days_from_monday());
-            let monday = now.date_naive() - Duration::days(days_since_monday);
-            let start_naive = monday
-                .and_hms_opt(0, 0, 0)
-                .ok_or_else(|| "Failed to compute week start".to_string())?;
-            Ok((
-                Some(DateTime::<Utc>::from_naive_utc_and_offset(start_naive, Utc)),
-                Some(now),
-            ))
-        }
-        "thisMonth" => {
-            let first = NaiveDate::from_ymd_opt(now.year(), now.month(), 1)
-                .ok_or_else(|| "Failed to compute month start".to_string())?;
-            let start_naive = first
-                .and_hms_opt(0, 0, 0)
-                .ok_or_else(|| "Failed to compute month start".to_string())?;
-            Ok((
-                Some(DateTime::<Utc>::from_naive_utc_and_offset(start_naive, Utc)),
-                Some(now),
-            ))
-        }
-        "custom" => {
-            let start_raw = start_str
-                .ok_or_else(|| "custom time range requires a start timestamp".to_string())?;
-            let start = DateTime::parse_from_rfc3339(start_raw)
-                .map(|dt| dt.with_timezone(&Utc))
-                .map_err(|err| format!("Invalid start timestamp '{start_raw}': {err}"))?;
-            let end = match end_str {
-                Some(raw) => DateTime::parse_from_rfc3339(raw)
-                    .map(|dt| dt.with_timezone(&Utc))
-                    .map_err(|err| format!("Invalid end timestamp '{raw}': {err}"))?,
-                None => now,
-            };
-            if end <= start {
-                return Err("custom time range end must be after start".to_string());
-            }
-            Ok((Some(start), Some(end)))
-        }
-        // "last24Hours" and any unknown legacy value default to trailing 24 hours.
-        _ => Ok((Some(now - Duration::hours(24)), Some(now))),
-    }
 }
 
 struct ModelConfigMeta {
@@ -1714,22 +1553,22 @@ pub struct AiToolsStore {
     config_store: Arc<ConfigStore>,
     model_pool_lock: Mutex<()>,
     model_pool_health: Mutex<HashMap<String, MemberRuntimeHealth>>,
-    snapshot_lock: Mutex<()>,
+    snapshot_lock: Arc<Mutex<()>>,
     worktree_lock: Mutex<()>,
-    token_usage_lock: Mutex<()>,
+    token_ledger: Arc<std::sync::Mutex<token_ledger::Ledger>>,
 }
 
 impl AiToolsStore {
     /// Creates an isolated store rooted at `base_dir` sharing `config_store`.
     pub fn new(base_dir: PathBuf, config_store: Arc<ConfigStore>) -> Self {
         Self {
+            token_ledger: Arc::new(std::sync::Mutex::new(token_ledger::Ledger::new(base_dir.clone()))),
             base_dir,
             config_store,
             model_pool_lock: Mutex::new(()),
             model_pool_health: Mutex::new(HashMap::new()),
-            snapshot_lock: Mutex::new(()),
+            snapshot_lock: Arc::new(Mutex::new(())),
             worktree_lock: Mutex::new(()),
-            token_usage_lock: Mutex::new(()),
         }
     }
 
@@ -1748,6 +1587,88 @@ impl AiToolsStore {
 
     fn session_targets_path(&self) -> PathBuf {
         self.base_dir.join("model_pool_targets.json")
+    }
+
+    /// Check the checkout Git actually registered, not a cached managed-worktree row or a
+    /// branch-name convention. An unborn/missing checkout cannot prove isolation.
+    async fn isolated_checkout_branch(&self, req: &Value) -> Result<Option<String>, String> {
+        let id = get_non_empty_str(req, &["workspaceId", "workspace_id"]);
+        let path = get_non_empty_str(req, &["workspacePath", "workspace_path"]);
+        if get_non_empty_str(req, &["remoteConnectionId", "remote_connection_id"]).is_some()
+            || get_non_empty_str(req, &["remoteSshHost", "remote_ssh_host"]).is_some()
+        {
+            return Err("Git isolation must be checked on the remote workspace host".into());
+        }
+        if id.is_none() && path.is_none() {
+            return Err("A workspace ID or absolute workspace path is required".into());
+        }
+
+        let roots = crate::config::FlintStorageRoots::from_user_root(self.base_dir.clone());
+        let catalog = tokio::task::spawn_blocking(move || {
+            crate::workspace::WorkspaceStore::with_roots(roots)
+        })
+        .await
+        .map_err(|err| format!("Cannot resolve workspace binding: {err}"))?;
+        let binding = match id {
+            Some(id) => Some(
+                catalog
+                    .find_workspace_any(id)
+                    .await
+                    .ok_or("Workspace ID is not registered")?,
+            ),
+            None => {
+                catalog
+                    .find_workspace_by_path(path.unwrap_or_default())
+                    .await
+            }
+        };
+        let root = match binding {
+            Some(ws) if ws.workspace_kind == "remote" => {
+                return Err("Git isolation must be checked on the remote workspace host".into());
+            }
+            Some(ws) => {
+                if path.is_some_and(|p| !paths_equal(p, &ws.root_path)) {
+                    return Err("Workspace path does not match its registered ID".into());
+                }
+                ws.root_path
+            }
+            None => path.unwrap_or_default().to_owned(),
+        };
+        let dir = Path::new(&root);
+        if !dir.is_absolute() || !dir.is_dir() {
+            return Err("The local workspace directory is missing or not absolute".into());
+        }
+        let top = resolve_git_toplevel(dir).await?;
+        let checkout =
+            fs::canonicalize(&top).map_err(|err| format!("Cannot resolve checkout: {err}"))?;
+        if !fs::canonicalize(dir).is_ok_and(|workspace| workspace.starts_with(checkout)) {
+            return Err("Git resolved a checkout outside the requested workspace".into());
+        }
+        let trees = live_git_worktrees(dir).await?;
+        let (index, current) = trees
+            .iter()
+            .enumerate()
+            .find(|(_, tree)| paths_equal(&tree.path, &top))
+            .ok_or("Git did not list this checkout as a worktree")?;
+        if index == 0 {
+            return Err("The workspace uses the primary checkout, not a linked worktree".into());
+        }
+        if current.is_prunable || current.head.trim_matches('0').is_empty() {
+            return Err("The linked worktree has no live HEAD".into());
+        }
+        if let Some(branch) = &current.branch {
+            if trees
+                .iter()
+                .filter(|tree| tree.branch.as_ref() == Some(branch))
+                .count()
+                != 1
+            {
+                return Err(format!(
+                    "Branch '{branch}' is checked out in multiple worktrees"
+                ));
+            }
+        }
+        Ok(current.branch.clone())
     }
 
     fn snapshots_root_dir(&self) -> PathBuf {
@@ -1778,9 +1699,6 @@ impl AiToolsStore {
         self.worktrees_root_dir().join("checkouts")
     }
 
-    fn token_usage_path(&self) -> PathBuf {
-        self.base_dir.join("token_usage.json")
-    }
 
     // ---- Model Pool operations ----
 
@@ -2123,9 +2041,13 @@ impl AiToolsStore {
         F: FnOnce(&AiToolsStore) -> Result<R, String> + Send + 'static,
         R: Send + 'static,
     {
-        let _guard = self.snapshot_lock.lock().await;
+        let guard = self.snapshot_lock.clone().lock_owned().await;
         let store = Arc::clone(self);
-        tokio::task::spawn_blocking(move || f(&store))
+        tokio::task::spawn_blocking(move || {
+            // Losing the RPC waiter does not cancel a blocking filesystem transaction.
+            let _guard = guard;
+            f(&store)
+        })
             .await
             .map_err(|err| format!("Snapshot blocking task failed: {err}"))?
     }
@@ -2394,15 +2316,7 @@ impl AiToolsStore {
         repo_root: &str,
         registry: &WorktreeRegistryDocument,
     ) -> Result<Vec<WorktreeSummary>, String> {
-        let out = run_git_async(Path::new(repo_root), &["worktree", "list", "--porcelain"]).await?;
-        if !out.success {
-            return Err(worktree_error_json(
-                "git_failed",
-                format!("git worktree list failed: {}", out.stderr.trim()),
-            ));
-        }
-
-        let live = parse_worktree_porcelain(&out.stdout);
+        let live = live_git_worktrees(Path::new(repo_root)).await?;
         let mut summaries = Vec::new();
         let mut seen_ids = HashSet::new();
 
@@ -2687,276 +2601,7 @@ impl AiToolsStore {
         })
     }
 
-    // ---- Token Usage operations ----
 
-    async fn load_token_usage_doc_async(&self) -> Result<TokenUsageStoreDocument, String> {
-        let _guard = self.token_usage_lock.lock().await;
-        let path = self.token_usage_path();
-        tokio::task::spawn_blocking(move || read_json_or_default(&path))
-            .await
-            .map_err(|err| format!("Token usage read task failed: {err}"))
-    }
-
-    pub async fn record_token_usage(
-        &self,
-        record: StoredTokenUsageRecord,
-        events: &DaemonEventBus,
-    ) -> Result<StoredTokenUsageRecord, String> {
-        let path = self.token_usage_path();
-        let record_for_io = record.clone();
-        {
-            let _guard = self.token_usage_lock.lock().await;
-            tokio::task::spawn_blocking(move || {
-                let mut doc: TokenUsageStoreDocument = read_json_or_default(&path);
-                doc.records.push(record_for_io);
-                if doc.records.len() > MAX_TOKEN_USAGE_RECORDS {
-                    let excess = doc.records.len() - MAX_TOKEN_USAGE_RECORDS;
-                    doc.records.drain(..excess);
-                }
-                let val = serialize_json(&doc, "token usage store")?;
-                atomic_write_json(&path, &val)
-            })
-            .await
-            .map_err(|err| format!("Token usage write task failed: {err}"))??;
-        }
-        events.emit(
-            "token_usage://recorded",
-            serialize_json(&record, "token usage record")?,
-        );
-        Ok(record)
-    }
-
-    pub async fn get_token_usage_statistics(&self, req: &Value) -> Result<UsageStatistics, String> {
-        let time_range = get_non_empty_str(req, &["timeRange", "time_range"]).unwrap_or("last24Hours");
-        let granularity = match get_non_empty_str(req, &["granularity"]).unwrap_or("hour") {
-            "day" => UsageGranularity::Day,
-            _ => UsageGranularity::Hour,
-        };
-        let start_str = get_non_empty_str(req, &["start"]);
-        let end_str = get_non_empty_str(req, &["end"]);
-        let include_subagent =
-            get_bool(req, &["includeSubagent", "include_subagent"]).unwrap_or(false);
-        let filter_kind = match get_non_empty_str(req, &["filterKind", "filter_kind"])
-            .unwrap_or("all")
-        {
-            "provider" => UsageStatisticsFilterKind::Provider,
-            "model" => UsageStatisticsFilterKind::Model,
-            _ => UsageStatisticsFilterKind::All,
-        };
-        let filter_query = get_non_empty_str(req, &["filterQuery", "filter_query"])
-            .map(str::to_lowercase);
-
-        let (bound_start, bound_end) = resolve_time_bounds(time_range, start_str, end_str)?;
-        let configured_models = load_configured_models_map(&self.config_store).await;
-
-        let records = self.load_token_usage_doc_async().await?.records;
-
-        let mut total_requests = 0u32;
-        let mut failed_requests = 0u32;
-        let mut total_tokens = 0u64;
-        let mut total_input_tokens = 0u64;
-        let mut total_output_tokens = 0u64;
-        let mut total_cached_tokens = 0u64;
-        let mut total_cache_write_tokens = 0u64;
-        let mut total_cache_reported_input_tokens = 0u64;
-
-        let mut by_model: HashMap<String, EntryAccumulator> = HashMap::new();
-        let mut by_group: HashMap<String, EntryAccumulator> = HashMap::new();
-        let mut by_endpoint: HashMap<String, EntryAccumulator> = HashMap::new();
-        let mut trend_buckets: BTreeMap<DateTime<Utc>, TrendAccumulator> = BTreeMap::new();
-
-        for rec in records {
-            if !include_subagent && rec.is_subagent {
-                continue;
-            }
-            if let Some(start) = bound_start {
-                if rec.timestamp < start {
-                    continue;
-                }
-            }
-            if let Some(end) = bound_end {
-                if rec.timestamp > end {
-                    continue;
-                }
-            }
-
-            let meta = if rec.model_config_id.is_empty() {
-                None
-            } else {
-                configured_models.get(&rec.model_config_id)
-            };
-
-            let attribution_status = if rec.model_config_id.is_empty() {
-                UsageAttributionStatus::ConfigIdMissing
-            } else if meta.is_some() {
-                UsageAttributionStatus::Resolved
-            } else {
-                UsageAttributionStatus::ConfigMissing
-            };
-
-            let model_display = meta
-                .map(|m| m.name.clone())
-                .filter(|n| !n.is_empty())
-                .unwrap_or_else(|| rec.effective_model_name.clone());
-            let provider_display = meta
-                .and_then(|m| m.provider.clone())
-                .or(rec.provider_name)
-                .unwrap_or_else(|| "Unknown".to_string());
-            let endpoint_display = meta
-                .and_then(|m| m.endpoint.clone())
-                .or(rec.endpoint)
-                .unwrap_or_else(|| "default".to_string());
-
-            if let Some(ref query) = filter_query {
-                let matches = match filter_kind {
-                    UsageStatisticsFilterKind::Provider => {
-                        provider_display.to_lowercase().contains(query)
-                    }
-                    UsageStatisticsFilterKind::Model => {
-                        model_display.to_lowercase().contains(query)
-                            || rec.effective_model_name.to_lowercase().contains(query)
-                    }
-                    UsageStatisticsFilterKind::All => {
-                        provider_display.to_lowercase().contains(query)
-                            || model_display.to_lowercase().contains(query)
-                            || rec.effective_model_name.to_lowercase().contains(query)
-                            || endpoint_display.to_lowercase().contains(query)
-                    }
-                };
-                if !matches {
-                    continue;
-                }
-            }
-
-            total_requests = total_requests.saturating_add(1);
-            if rec.failed {
-                failed_requests = failed_requests.saturating_add(1);
-            }
-            total_tokens = total_tokens.saturating_add(rec.total_tokens);
-            total_input_tokens = total_input_tokens.saturating_add(rec.input_tokens);
-            total_output_tokens = total_output_tokens.saturating_add(rec.output_tokens);
-            total_cached_tokens = total_cached_tokens.saturating_add(rec.cached_tokens);
-            total_cache_write_tokens =
-                total_cache_write_tokens.saturating_add(rec.cache_write_tokens);
-            if rec.cached_tokens_available {
-                total_cache_reported_input_tokens =
-                    total_cache_reported_input_tokens.saturating_add(rec.input_tokens);
-            }
-
-            let model_key = if rec.model_config_id.is_empty() {
-                rec.effective_model_name.clone()
-            } else {
-                rec.model_config_id.clone()
-            };
-            by_model
-                .entry(model_key.clone())
-                .or_insert_with(|| EntryAccumulator {
-                    key: model_key,
-                    name: model_display,
-                    provider_name: Some(provider_display.clone()),
-                    attribution_status: Some(attribution_status),
-                    ..Default::default()
-                })
-                .add(
-                    rec.total_tokens,
-                    rec.cached_tokens,
-                    rec.input_tokens,
-                    rec.cached_tokens_available,
-                );
-
-            by_group
-                .entry(provider_display.clone())
-                .or_insert_with(|| EntryAccumulator {
-                    key: provider_display.clone(),
-                    name: provider_display.clone(),
-                    provider_name: None,
-                    attribution_status: Some(attribution_status),
-                    ..Default::default()
-                })
-                .add(
-                    rec.total_tokens,
-                    rec.cached_tokens,
-                    rec.input_tokens,
-                    rec.cached_tokens_available,
-                );
-
-            by_endpoint
-                .entry(endpoint_display.clone())
-                .or_insert_with(|| EntryAccumulator {
-                    key: endpoint_display.clone(),
-                    name: endpoint_display,
-                    provider_name: Some(provider_display),
-                    attribution_status: Some(attribution_status),
-                    ..Default::default()
-                })
-                .add(
-                    rec.total_tokens,
-                    rec.cached_tokens,
-                    rec.input_tokens,
-                    rec.cached_tokens_available,
-                );
-
-            let bucket_ts = truncate_to_bucket(rec.timestamp, granularity);
-            let bucket = trend_buckets.entry(bucket_ts).or_default();
-            bucket.input_tokens = bucket.input_tokens.saturating_add(rec.input_tokens);
-            bucket.output_tokens = bucket.output_tokens.saturating_add(rec.output_tokens);
-            bucket.cache_read_tokens = bucket.cache_read_tokens.saturating_add(rec.cached_tokens);
-            bucket.cache_write_tokens =
-                bucket.cache_write_tokens.saturating_add(rec.cache_write_tokens);
-            if rec.cached_tokens_available {
-                bucket.reported_input_tokens =
-                    bucket.reported_input_tokens.saturating_add(rec.input_tokens);
-            }
-        }
-
-        let finish_sorted = |map: HashMap<String, EntryAccumulator>| -> Vec<UsageStatisticsEntry> {
-            let mut entries: Vec<UsageStatisticsEntry> =
-                map.into_values().map(EntryAccumulator::finish).collect();
-            entries.sort_by(|a, b| b.tokens.cmp(&a.tokens).then_with(|| a.name.cmp(&b.name)));
-            entries
-        };
-
-        let mut trend: Vec<UsageTrendPoint> = trend_buckets
-            .into_iter()
-            .map(|(bucket, acc)| UsageTrendPoint {
-                bucket,
-                input_tokens: acc.input_tokens,
-                output_tokens: acc.output_tokens,
-                cache_read_tokens: acc.cache_read_tokens,
-                cache_write_tokens: acc.cache_write_tokens,
-                cache_hit_rate: if acc.reported_input_tokens > 0 {
-                    Some(acc.cache_read_tokens as f64 / acc.reported_input_tokens as f64)
-                } else {
-                    None
-                },
-            })
-            .collect();
-        if trend.len() > MAX_TREND_POINTS {
-            let keep_from = trend.len() - MAX_TREND_POINTS;
-            trend = trend.split_off(keep_from);
-        }
-
-        Ok(UsageStatistics {
-            total_requests,
-            unknown_usage_requests: 0,
-            failed_requests,
-            by_account: Vec::new(),
-            by_channel: Vec::new(),
-            recent_attempts: Vec::new(),
-            attempts_truncated: false,
-            total_tokens,
-            total_input_tokens,
-            total_output_tokens,
-            total_cached_tokens,
-            total_cache_write_tokens,
-            total_cache_reported_input_tokens,
-            by_model: finish_sorted(by_model),
-            by_group: finish_sorted(by_group),
-            by_endpoint: finish_sorted(by_endpoint),
-            trend,
-            granularity,
-        })
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3183,6 +2828,1356 @@ fn register_diff_commands(router: &mut DaemonRouter) {
         );
         Ok(Value::Null)
     });
+}
+
+// Targeted rollback is a mutation of persistent history, not a snapshot-index lookup.
+mod targeted_rollback {
+    use super::*;
+    use crate::config::FlintStorageRoots;
+    use crate::sessions::{
+        DialogTurnData, DialogTurnKind, SessionMetadata, SessionStore, TurnStatus,
+    };
+    use openbitfun_core::service::session::SessionWriteLock;
+    use serde_json::json;
+    use std::io;
+    use std::sync::{OnceLock, Weak};
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Request {
+        #[serde(alias = "session_id")]
+        session_id: String,
+        #[serde(alias = "target_turn_id")]
+        target_turn_id: String,
+        #[serde(
+            default,
+            alias = "expected_storage_turn_index",
+            alias = "storageIndex",
+            alias = "turnIndex",
+            alias = "turn_index"
+        )]
+        expected_storage_turn_index: Option<usize>,
+        #[serde(default, alias = "expected_catalog_revision", alias = "revision")]
+        expected_catalog_revision: Option<String>,
+    }
+
+    fn read(path: &Path) -> Result<Vec<u8>, String> {
+        let meta = fs::symlink_metadata(path)
+            .map_err(|e| format!("Cannot read '{}': {e}", path.display()))?;
+        if !meta.is_file() {
+            return Err(format!("Not a regular file: '{}'", path.display()));
+        }
+        fs::read(path).map_err(|e| format!("Cannot read '{}': {e}", path.display()))
+    }
+
+    fn exists(path: &Path) -> Result<bool, String> {
+        match fs::symlink_metadata(path) {
+            Ok(m) if m.file_type().is_symlink() => {
+                Err(format!("Refusing linked rollback path: {}", path.display()))
+            }
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(format!("Cannot inspect '{}': {e}", path.display())),
+        }
+    }
+
+    fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
+        serde_json::from_slice(&read(path)?)
+            .map_err(|e| format!("Invalid persisted data '{}': {e}", path.display()))
+    }
+
+    fn indexed_file(path: &Path, prefixes: &[&str]) -> Option<usize> {
+        let name = path.file_name()?.to_str()?.strip_suffix(".json")?;
+        prefixes
+            .iter()
+            .find_map(|p| name.strip_prefix(p))?
+            .parse()
+            .ok()
+    }
+
+    fn indexed_files(dir: &Path, prefixes: &[&str]) -> Result<Vec<(usize, PathBuf)>, String> {
+        let mut rows = Vec::new();
+        if exists(dir)? {
+            for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
+                let entry = entry.map_err(|e| e.to_string())?;
+                if let Some(i) = indexed_file(&entry.path(), prefixes) {
+                    if !entry.file_type().map_err(|e| e.to_string())?.is_file() {
+                        return Err(format!(
+                            "Not a regular history file: {}",
+                            entry.path().display()
+                        ));
+                    }
+                    rows.push((i, entry.path()));
+                }
+            }
+        }
+        rows.sort_by_key(|r| r.0);
+        Ok(rows)
+    }
+
+    struct History {
+        turns: Vec<(PathBuf, DialogTurnData)>,
+        target: usize, // ordinal in the sorted disk rows; never a storage index
+    }
+
+    impl History {
+        fn load(dir: &Path, req: &Request) -> Result<Self, String> {
+            if !fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+                return Err("Session storage is not a regular directory".into());
+            }
+            if exists(&dir.join("session-revert.json"))? {
+                return Err("A session revert is already staged or requires recovery".into());
+            }
+            let mut turns = Vec::new();
+            let mut ids = HashSet::new();
+            let mut last = None;
+            let mut target = None;
+            for (i, path) in indexed_files(&dir.join("turns"), &["turn-", "turn_"])? {
+                let raw: Value = read_json(&path)?;
+                // The read DTO supplies a default index for display compatibility.
+                // A destructive operation cannot use that default as evidence.
+                if get_usize(&raw, &["turnIndex", "turn_index"]) != Some(i) {
+                    return Err(format!(
+                        "Invalid persisted turn index in '{}'",
+                        path.display()
+                    ));
+                }
+                let turn: DialogTurnData =
+                    serde_json::from_value(raw).map_err(|e| e.to_string())?;
+                if turn.session_id != req.session_id
+                    || turn.turn_id.trim().is_empty()
+                    || last == Some(i)
+                    || !ids.insert(turn.turn_id.clone())
+                {
+                    return Err(format!(
+                        "Ambiguous persisted turn identity in '{}'",
+                        path.display()
+                    ));
+                }
+                if turn.status == TurnStatus::InProgress {
+                    return Err("Session rollback requires settled turns".into());
+                }
+                if turn.turn_id == req.target_turn_id {
+                    target = Some(turns.len());
+                }
+                last = Some(i);
+                turns.push((path, turn));
+            }
+            let target = target.ok_or_else(|| {
+                format!(
+                    "Turn '{}' not found in persisted session '{}'",
+                    req.target_turn_id, req.session_id
+                )
+            })?;
+            if req
+                .expected_storage_turn_index
+                .is_some_and(|i| i != turns[target].1.turn_index)
+            {
+                return Err("Rollback target storage index is stale".into());
+            }
+            Ok(Self { turns, target })
+        }
+
+        fn boundary(&self) -> usize {
+            self.turns[self.target].1.turn_index
+        }
+
+        fn validate_catalog(&self, req: &Request, catalog: &Value) -> Result<(), String> {
+            if req
+                .expected_catalog_revision
+                .as_deref()
+                .is_some_and(|rev| catalog["revision"] != rev)
+            {
+                return Err("Rollback target catalog revision is stale".into());
+            }
+            let rows = catalog["entries"]
+                .as_array()
+                .ok_or("Invalid session catalog")?;
+            let mut ids = HashSet::new();
+            let mut slots = HashSet::new();
+            for row in rows {
+                let id = row["turnId"]
+                    .as_str()
+                    .ok_or("Missing catalog turn identity")?;
+                let idx =
+                    get_usize(row, &["storageTurnIndex"]).ok_or("Missing catalog turn index")?;
+                if !ids.insert(id) || !slots.insert(idx) {
+                    return Err("Ambiguous session catalog boundary".into());
+                }
+            }
+            if !rows.iter().any(|r| {
+                r["turnId"] == req.target_turn_id && r["storageTurnIndex"] == self.boundary()
+            }) {
+                return Err("Target turn is not in the current session catalog".into());
+            }
+            Ok(())
+        }
+
+        fn metadata_after(&self, mut meta: SessionMetadata) -> SessionMetadata {
+            let kept = &self.turns[..self.target];
+            meta.turn_count = kept.len();
+            meta.message_count = kept
+                .iter()
+                .map(|(_, t)| {
+                    1 + t
+                        .model_rounds
+                        .iter()
+                        .map(|r| r.text_items.len())
+                        .sum::<usize>()
+                })
+                .sum();
+            meta.tool_call_count = kept
+                .iter()
+                .flat_map(|(_, t)| &t.model_rounds)
+                .map(|r| r.tool_items.len())
+                .sum();
+            let user_turns = kept
+                .iter()
+                .map(|(_, t)| t)
+                .filter(|t| t.kind == DialogTurnKind::UserDialog);
+            meta.last_finished_at = user_turns.clone().filter_map(|t| t.end_time).max();
+            let last = user_turns.last();
+            meta.last_turn = last.map(|t| crate::sessions::SessionLastTurn {
+                turn_id: t.turn_id.clone(),
+                turn_index: t.turn_index,
+                status: t.status,
+                end_time: t.end_time,
+                execution_generation: None,
+                recovery_pending: None,
+            });
+            meta.last_user_dialog_agent_type = last.and_then(|t| t.agent_type.clone());
+            if meta
+                .current_context_usage
+                .as_ref()
+                .is_some_and(|u| !kept.iter().any(|(_, t)| u["turnId"] == t.turn_id))
+            {
+                meta.current_context_usage = None;
+            }
+            meta.unread_completion = None;
+            meta.needs_user_attention = None;
+            meta.last_active_at = now_unix_millis().max(meta.last_active_at);
+            meta
+        }
+    }
+
+    // Keep immutable images as handles until the journal needs their bytes. A long
+    // session may touch many binary files; never materialize the whole suffix.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Image {
+        Missing,
+        Snapshot(PathBuf),
+        Git { oid: String, mode: u32 },
+        Json { expected: Vec<u8>, updated: Vec<u8> },
+    }
+
+    type Changes = Vec<(PathBuf, Image)>;
+
+    fn git_bytes(workspace: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+        let out = openbitfun_core::util::process_manager::create_command("git")
+            .current_dir(workspace)
+            .args(["--no-optional-locks", "--no-replace-objects"])
+            .args(args)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .output()
+            .map_err(|e| format!("Cannot read Git checkpoint: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "Cannot read Git checkpoint: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        Ok(out.stdout)
+    }
+
+    impl Image {
+        fn read(&self, workspace: &Path) -> Result<Option<Vec<u8>>, String> {
+            match self {
+                Self::Missing => Ok(None),
+                Self::Snapshot(path) => read(path).map(Some),
+                Self::Git { oid, .. } => git_bytes(workspace, &["cat-file", "blob", oid]).map(Some),
+                Self::Json { updated, .. } => Ok(Some(updated.clone())),
+            }
+        }
+
+        fn matches_file(&self, path: &Path, workspace: &Path) -> Result<bool, String> {
+            let contents = match fs::symlink_metadata(path) {
+                Ok(m) if m.is_file() => {
+                    #[cfg(unix)]
+                    if let Self::Git { mode, .. } = self {
+                        use std::os::unix::fs::PermissionsExt;
+                        if (m.permissions().mode() & 0o111 != 0) != (*mode == 0o755) {
+                            return Ok(false);
+                        }
+                    }
+                    Some(read(path)?)
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                _ => return Err(format!("Not a regular rollback file: {}", path.display())),
+            };
+            Ok(contents == self.read(workspace)?)
+        }
+
+        fn git(oid: &str, mode: &str) -> Result<Self, String> {
+            if !is_git_oid(oid) {
+                return Err("Invalid Git checkpoint object ID".into());
+            }
+            match mode {
+                "000000" if oid.bytes().all(|b| b == b'0') => Ok(Self::Missing),
+                "100644" | "100755" => Ok(Self::Git {
+                    oid: oid.to_owned(),
+                    mode: if mode == "100755" { 0o755 } else { 0o644 },
+                }),
+                _ => Err(format!("Unsupported file mode in Git checkpoint: {mode}")),
+            }
+        }
+    }
+
+    fn is_git_oid(id: &str) -> bool {
+        matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
+    }
+
+    struct FileDelta {
+        before: Image,
+        after: Image,
+    }
+
+    // Group by real path and persisted storage boundary, not by the order that
+    // the two snapshot producers happen to be read. A native before/after pair
+    // brackets the whole turn, including legacy per-operation snapshots.
+    type FilePlan = BTreeMap<PathBuf, (String, BTreeMap<usize, FileDelta>)>;
+
+    fn plan_workspace(
+        files: FilePlan,
+        workspace: &Path,
+        changes: &mut Changes,
+        heads: &mut BTreeMap<PathBuf, Image>,
+    ) -> Result<Vec<String>, String> {
+        let mut restored = Vec::new();
+        for (path, (name, turns)) in files {
+            let mut deltas = turns.into_values();
+            let FileDelta { before, mut after } =
+                deltas.next().ok_or("Empty file rollback plan")?;
+            for next in deltas {
+                let mode_conflict = matches!((&after, &next.before),
+                    (Image::Git {mode: a, ..}, Image::Git {mode: b, ..}) if a != b);
+                if mode_conflict
+                    || (after != next.before
+                        && after.read(workspace)? != next.before.read(workspace)?)
+                {
+                    return Err(format!("File '{name}' changed between captured turns"));
+                }
+                after = next.after;
+            }
+            // A legacy preview can already be at its before-image. Do not
+            // rewrite it or a user's later edit to the same path.
+            if before.matches_file(&path, workspace)? {
+                continue;
+            }
+            if !after.matches_file(&path, workspace)? {
+                return Err(format!("File '{name}' changed since its recorded snapshot"));
+            }
+            heads.insert(path.clone(), after);
+            changes.push((path, before));
+            restored.push(name);
+        }
+        Ok(restored)
+    }
+
+    // Reject linked parents (even dangling ones) and Git's administrative state.
+    fn workspace_file(root: &Path, name: &str) -> Result<PathBuf, String> {
+        use std::path::Component;
+        let name = Path::new(name);
+        let relative = if name.is_absolute() {
+            dunce::simplified(name)
+                .strip_prefix(dunce::simplified(root))
+                .map_err(|_| format!("Snapshot path outside workspace: {}", name.display()))?
+        } else {
+            name
+        };
+        let mut path = root.to_owned();
+        for part in relative.components() {
+            match part {
+                Component::CurDir => continue,
+                Component::Normal(p) if !p.eq_ignore_ascii_case(".git") => path.push(p),
+                _ => return Err(format!("Unsafe snapshot path: {}", name.display())),
+            }
+            match fs::symlink_metadata(&path) {
+                Ok(m) if m.file_type().is_symlink() => {
+                    return Err(format!("Linked snapshot path: {}", path.display()))
+                }
+                Ok(_) => {
+                    path = fs::canonicalize(&path).map_err(|e| e.to_string())?;
+                    if !path.starts_with(root) {
+                        return Err(format!(
+                            "Snapshot path escapes workspace: {}",
+                            name.display()
+                        ));
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                Err(e) => return Err(format!("Cannot inspect '{}': {e}", path.display())),
+            }
+        }
+        if path == root {
+            return Err("Snapshot path names the workspace itself".into());
+        }
+        Ok(path)
+    }
+
+    fn snapshot_changes(
+        store: &AiToolsStore,
+        scope: &SnapshotScope,
+        sid: &str,
+        history: &History,
+        files: &mut FilePlan,
+        changes: &mut Changes,
+    ) -> Result<(), String> {
+        let path = store.snapshot_index_path(&scope.workspace_key);
+        if !exists(&path)? {
+            return Ok(());
+        }
+        let expected = read(&path)?;
+        let mut index: WorkspaceSnapshotIndex =
+            serde_json::from_slice(&expected).map_err(|e| e.to_string())?;
+        let Some(session) = index.sessions.get_mut(sid) else {
+            return Ok(());
+        };
+        let boundary = history.boundary();
+        let mut turns = BTreeMap::new();
+        for op in session
+            .operations
+            .iter()
+            .filter(|op| op.turn_index >= boundary)
+        {
+            if op.session_id != sid
+                || history
+                    .turns
+                    .binary_search_by_key(&op.turn_index, |(_, t)| t.turn_index)
+                    .is_err()
+            {
+                return Err("Snapshot operation has no matching persisted session turn".into());
+            }
+            let (first, last) = turns
+                .entry((&op.file_path, op.turn_index))
+                .or_insert((op, op));
+            if op.seq_in_turn < first.seq_in_turn {
+                *first = op;
+            }
+            if op.seq_in_turn > last.seq_in_turn {
+                *last = op;
+            }
+        }
+        if turns.is_empty() {
+            return Ok(());
+        }
+        if index.workspace_id != scope.workspace_id
+            || !paths_equal(&index.workspace_path, &scope.workspace_path)
+            || session.session_id != sid
+        {
+            return Err("Snapshot index does not match the session workspace".into());
+        }
+        let root = fs::canonicalize(&scope.workspace_path)
+            .map_err(|e| format!("Cannot resolve workspace: {e}"))?;
+        let image = |exists: bool, id: Option<&str>| -> Result<Image, String> {
+            if !exists {
+                return Ok(Image::Missing);
+            }
+            let id = id.ok_or("Missing file image in snapshot index")?;
+            if Path::new(id).file_name().and_then(|s| s.to_str()) != Some(id) {
+                return Err("Invalid snapshot blob identity".into());
+            }
+            Ok(Image::Snapshot(
+                store
+                    .snapshot_blobs_dir(&scope.workspace_key)
+                    .join(format!("{id}.dat")),
+            ))
+        };
+        for ((name, idx), (first, last)) in turns {
+            let path = workspace_file(&root, name)?;
+            let delta = FileDelta {
+                before: image(first.before_existed, first.before_blob_id.as_deref())?,
+                after: image(last.after_existed, last.after_blob_id.as_deref())?,
+            };
+            if files
+                .entry(path)
+                .or_insert_with(|| (name.clone(), BTreeMap::new()))
+                .1
+                .insert(idx, delta)
+                .is_some()
+            {
+                return Err(format!(
+                    "Ambiguous snapshot records for '{name}' in turn {idx}"
+                ));
+            }
+        }
+        session.operations.retain(|op| op.turn_index < boundary);
+        session.updated_at_ms = now_unix_millis();
+        changes.push((
+            path,
+            Image::Json {
+                expected,
+                updated: serde_json::to_vec(&index).map_err(|e| e.to_string())?,
+            },
+        ));
+        Ok(())
+    }
+
+    // Diff *immutable checkpoint trees*, not HEAD, the index or today's worktree.
+    // In particular, a new unrelated untracked file is never a rollback candidate.
+    fn add_git_delta(
+        root: &Path,
+        turn: usize,
+        before: &str,
+        after: &str,
+        files: &mut FilePlan,
+    ) -> Result<(), String> {
+        if !is_git_oid(before) || !is_git_oid(after) {
+            return Err("Invalid checkpoint commit ID".into());
+        }
+        let raw = git_bytes(
+            root,
+            &[
+                "diff-tree",
+                "-r",
+                "--raw",
+                "-z",
+                "--no-abbrev",
+                "--no-renames",
+                "--no-commit-id",
+                "--no-ext-diff",
+                "--ignore-submodules=none",
+                before,
+                after,
+                "--",
+            ],
+        )?;
+        if raw.is_empty() {
+            return Ok(());
+        }
+        // -z pairs an ASCII raw header with one unquoted path; renames are a
+        // deletion and an addition, so spaces, tabs and newlines aren't delimiters.
+        let fields = std::str::from_utf8(&raw)
+            .map_err(|_| "Unrepresentable Git checkpoint path")?
+            .strip_suffix('\0')
+            .ok_or("Incomplete checkpoint diff")?;
+        let mut fields = fields.split('\0');
+        while let Some(header) = fields.next() {
+            let name = fields.next().ok_or("Missing checkpoint path")?;
+            let parts: Vec<_> = header
+                .strip_prefix(':')
+                .ok_or("Invalid checkpoint diff")?
+                .split(' ')
+                .collect();
+            let [mode_before, mode_after, old, new, _] = parts.as_slice() else {
+                return Err("Invalid checkpoint delta".into());
+            };
+            let path = workspace_file(root, name)?;
+            files
+                .entry(path)
+                .or_insert_with(|| (name.to_owned(), BTreeMap::new()))
+                .1
+                .insert(
+                    turn,
+                    FileDelta {
+                        before: Image::git(old, mode_before)?,
+                        after: Image::git(new, mode_after)?,
+                    },
+                );
+        }
+        Ok(())
+    }
+
+    fn native_changes(
+        store: &AiToolsStore,
+        sid: &str,
+        ws_id: Option<&str>,
+        ws_path: Option<&str>,
+        history: &History,
+        retired: &BTreeMap<String, usize>,
+        mut required: BTreeSet<(String, String)>,
+        files: &mut FilePlan,
+        changes: &mut Changes,
+    ) -> Result<(), String> {
+        use openbitfun_core::flint_checkpoint::{
+            CheckpointIndex, CheckpointStore, TurnCheckpointRecord, TurnWorkspaceCheckpointQuality,
+            CHECKPOINT_SCHEMA_VERSION,
+        };
+        let checkpoints = CheckpointStore::new(store.base_dir.join("turn_checkpoints"));
+        let dir = checkpoints.session_dir(sid).map_err(|e| e.to_string())?;
+        let path = dir.join("session-workspace-checkpoints.json");
+        if !exists(&path)? {
+            return if required.is_empty() {
+                Ok(())
+            } else {
+                Err("Missing kernel turn checkpoint index".into())
+            };
+        }
+        // A read-only preflight must not quarantine or repair an unreadable index.
+        let expected = read(&path)?;
+        let mut doc: Value = serde_json::from_slice(&expected).map_err(|e| e.to_string())?;
+        let index = CheckpointIndex::deserialize(&doc).map_err(|e| e.to_string())?;
+        if index.schema_version != CHECKPOINT_SCHEMA_VERSION || index.session_id != sid {
+            return Err("Invalid kernel turn checkpoint index".into());
+        }
+        let mut pairs = BTreeMap::<usize, [Option<&TurnCheckpointRecord>; 2]>::new();
+        for rec in &index.checkpoints {
+            if rec.session_id != sid {
+                return Err("Kernel checkpoint session mismatch".into());
+            }
+            let Some(&idx) = retired.get(&rec.turn_id) else {
+                if rec.turn_index as usize >= history.boundary() {
+                    return Err(format!(
+                        "No matching session turn for checkpoint '{}'",
+                        rec.checkpoint_id
+                    ));
+                }
+                continue;
+            };
+            if idx != rec.turn_index as usize
+                || rec.schema_version != CHECKPOINT_SCHEMA_VERSION
+                || ws_id.is_some_and(|id| rec.workspace_id != id)
+                || !ws_path.is_some_and(|p| {
+                    paths_equal(p, &rec.workspace_path)
+                        && paths_equal(p, &rec.snapshot.workspace_path)
+                })
+            {
+                return Err(format!(
+                    "Kernel checkpoint '{}' does not match the session boundary",
+                    rec.checkpoint_id
+                ));
+            }
+            let slot = usize::from(!rec.boundary.is_before());
+            if pairs.entry(idx).or_default()[slot].replace(rec).is_some() {
+                return Err(format!("Duplicate kernel checkpoint for {}", rec.turn_id));
+            }
+            required.remove(&(rec.turn_id.clone(), rec.checkpoint_id.clone()));
+        }
+        if !required.is_empty() {
+            return Err("Missing recorded kernel checkpoint for retired turn".into());
+        }
+        if pairs.is_empty() {
+            return Ok(());
+        }
+
+        for (idx, pair) in pairs {
+            let [Some(before), Some(after)] = pair else {
+                return Err(format!("Incomplete kernel checkpoint pair for turn {idx}"));
+            };
+            // Non-Git kernels record conversation-only markers even for text-only
+            // turns. They cannot witness a tool's changes to the filesystem.
+            if pair
+                .iter()
+                .flatten()
+                .all(|r| r.quality == TurnWorkspaceCheckpointQuality::Unavailable)
+                && history.turns.iter().any(|(_, t)| {
+                    t.turn_id == before.turn_id
+                        && t.model_rounds.iter().all(|r| r.tool_items.is_empty())
+                })
+            {
+                continue;
+            }
+            let commit = |r: &'_ TurnCheckpointRecord| -> Result<String, String> {
+                if r.quality != TurnWorkspaceCheckpointQuality::Exact
+                    || r.quality != r.snapshot.quality
+                    || !r.snapshot.omissions.is_empty()
+                    || r.checkpoint_commit != r.snapshot.checkpoint_commit
+                {
+                    return Err(format!(
+                        "Cannot restore incomplete kernel checkpoint '{}'",
+                        r.checkpoint_id
+                    ));
+                }
+                r.snapshot
+                    .checkpoint_commit
+                    .clone()
+                    .ok_or_else(|| format!("Missing Git commit for '{}'", r.checkpoint_id))
+            };
+            let root = fs::canonicalize(&before.workspace_path).map_err(|e| e.to_string())?;
+            if !root.join(".git").try_exists().map_err(|e| e.to_string())? {
+                return Err("Checkpoint workspace is no longer a repository root".into());
+            }
+            add_git_delta(&root, idx, &commit(before)?, &commit(after)?, files)?;
+        }
+        // Stage the same index truncation as CheckpointStore, alongside both
+        // history and workspace files. Preserve the kept records byte-for-value,
+        // Git objects/refs and pre-existing rewind safety copies.
+        doc["checkpoints"]
+            .as_array_mut()
+            .ok_or("Invalid checkpoint records")?
+            .retain(|r| {
+                !r["turnId"]
+                    .as_str()
+                    .is_some_and(|id| retired.contains_key(id))
+            });
+        changes.push((
+            path,
+            Image::Json {
+                expected,
+                updated: serde_json::to_vec(&doc).map_err(|e| e.to_string())?,
+            },
+        ));
+        Ok(())
+    }
+
+    // A workspace and its session can be on different volumes. Keep the old
+    // inode beside each destination (rename, never a cross-device move). A
+    // small write-ahead manifest makes the inverse idempotent after a crash.
+    #[derive(Serialize, Deserialize)]
+    struct Journal {
+        id: Uuid,
+        session_dir: PathBuf,
+        session_id: String,
+        files: Vec<(PathBuf, bool)>,
+        // Native history is append-only. Moving its live leaf is the last
+        // step, and is itself a durable commit record if the reply is lost.
+        kernel_commit_leaf: Option<String>,
+    }
+
+    fn remove_if_present(path: &Path) -> Result<(), String> {
+        match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("Cannot remove '{}': {e}", path.display())),
+        }
+    }
+
+    impl Journal {
+        fn prepare(
+            dir: &Path,
+            req: &Request,
+            changes: &Changes,
+            leaf: Option<String>,
+        ) -> Result<Self, String> {
+            let mut files = Vec::new();
+            let mut seen = HashSet::new();
+            for (path, _) in changes {
+                if !seen.insert(path) {
+                    return Err(format!(
+                        "Conflicting rollback records for '{}'",
+                        path.display()
+                    ));
+                }
+                let existed = match fs::symlink_metadata(path) {
+                    Ok(m) if m.is_file() => true,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+                    Ok(_) => {
+                        return Err(format!("Not a regular rollback file: '{}'", path.display()))
+                    }
+                    Err(e) => return Err(format!("Cannot inspect '{}': {e}", path.display())),
+                };
+                files.push((path.clone(), existed));
+            }
+            Ok(Self {
+                id: Uuid::new_v4(),
+                session_dir: dir.to_owned(),
+                session_id: req.session_id.clone(),
+                files,
+                kernel_commit_leaf: leaf,
+            })
+        }
+
+        fn path(&self, store: &AiToolsStore) -> PathBuf {
+            store
+                .base_dir
+                .join("rollback-transactions")
+                .join(format!("{}.pending", self.id))
+        }
+
+        fn backup(&self, i: usize) -> PathBuf {
+            self.files[i]
+                .0
+                .with_file_name(format!(".flint-rollback-{}-{i}", self.id))
+        }
+
+        fn apply(
+            &self,
+            changes: Changes,
+            workspace: &Path,
+            heads: &BTreeMap<PathBuf, Image>,
+        ) -> Result<(), String> {
+            for (i, (path, image)) in changes.into_iter().enumerate() {
+                let replacement = image.read(workspace)?;
+                let backup = self.backup(i);
+                if self.files[i].1 {
+                    fs::rename(&path, &backup)
+                        .map_err(|e| format!("Cannot stage '{}': {e}", path.display()))?;
+                    // A checkpoint capture or metadata save can have a separate
+                    // writer. Compare the bytes we actually claimed, not a cached mtime.
+                    if let Image::Json { expected, .. } = &image {
+                        if read(&backup)? != *expected {
+                            return Err(format!(
+                                "Stored state changed during rollback: {}",
+                                path.display()
+                            ));
+                        }
+                    }
+                    if let Some(head) = heads.get(&path) {
+                        if !head.matches_file(&backup, workspace)? {
+                            return Err(format!(
+                                "File changed during rollback: {}",
+                                path.display()
+                            ));
+                        }
+                    }
+                } else if exists(&path)?
+                    || matches!(image, Image::Json { .. })
+                    || heads.get(&path).is_some_and(|head| *head != Image::Missing)
+                {
+                    return Err(format!("File changed during rollback: {}", path.display()));
+                } else if replacement.is_some() {
+                    fs::create_dir_all(path.parent().ok_or("Missing file parent")?)
+                        .map_err(|e| e.to_string())?;
+                    // Witness that this transaction reached this absent path;
+                    // recovery must not delete files for steps never started.
+                    fs::File::create_new(&backup).map_err(|e| e.to_string())?;
+                }
+                if let Some(bytes) = replacement {
+                    atomic_write_bytes(&path, &bytes)?;
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let source = if self.files[i].1 { &backup } else { &path };
+                        let mut permissions = fs::metadata(source)
+                            .map_err(|e| e.to_string())?
+                            .permissions();
+                        if let Image::Git { mode, .. } = image {
+                            let base = permissions.mode() & 0o777;
+                            let exec = if mode == 0o755 {
+                                (base & 0o444) >> 2
+                            } else {
+                                0
+                            };
+                            permissions.set_mode((base & !0o111) | exec);
+                        }
+                        fs::set_permissions(&path, permissions).map_err(|e| e.to_string())?;
+                    }
+                }
+            }
+            Ok(())
+        }
+
+        fn undo(&self) -> Result<(), String> {
+            for (i, (path, existed)) in self.files.iter().enumerate().rev() {
+                let backup = self.backup(i);
+                if exists(&backup)? {
+                    if *existed {
+                        fs::rename(&backup, path)
+                            .map_err(|e| format!("Cannot restore '{}': {e}", path.display()))?;
+                    } else {
+                        remove_if_present(path)?;
+                        remove_if_present(&backup)?;
+                    }
+                }
+            }
+            Ok(())
+        }
+
+        fn cleanup(&self) -> Result<(), String> {
+            for i in 0..self.files.len() {
+                remove_if_present(&self.backup(i))?;
+            }
+            Ok(())
+        }
+
+        fn invalidate_list_cache(&self) -> Result<(), String> {
+            // index.json is derived from all sessions' metadata. Never restore
+            // a saved copy of a shared index over another session's update.
+            remove_if_present(
+                &self
+                    .session_dir
+                    .parent()
+                    .ok_or("Missing session storage root")?
+                    .join("index.json"),
+            )
+        }
+    }
+
+    fn kernel_tree(store: &AiToolsStore, sid: &str) -> PathBuf {
+        store
+            .base_dir
+            .join("kernel_sessions")
+            .join(sid)
+            .join("session.jsonl")
+    }
+
+    fn journals(store: &AiToolsStore) -> Result<Vec<(PathBuf, Journal)>, String> {
+        let root = store.base_dir.join("rollback-transactions");
+        let mut journals = Vec::new();
+        if !exists(&root)? {
+            return Ok(journals);
+        }
+        for entry in fs::read_dir(root).map_err(|e| e.to_string())? {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            let extension = path.extension().and_then(|e| e.to_str());
+            if !matches!(extension, Some("pending" | "done")) {
+                continue;
+            }
+            let journal: Journal = read_json(&path)?;
+            crate::sessions::validate_session_id(&journal.session_id)?;
+            if path.file_stem().and_then(|p| p.to_str()) != Some(&journal.id.to_string())
+                || journal.session_dir.file_name().and_then(|p| p.to_str())
+                    != Some(journal.session_id.as_str())
+                || !fs::symlink_metadata(&journal.session_dir).is_ok_and(|m| m.is_dir())
+            {
+                return Err(format!("Invalid rollback journal '{}'", path.display()));
+            }
+            journals.push((path, journal));
+        }
+        Ok(journals)
+    }
+
+    fn recover(store: &AiToolsStore) -> Result<(), String> {
+        for (path, journal) in journals(store)? {
+            let extension = path.extension().and_then(|e| e.to_str());
+            let bucket = journal
+                .session_dir
+                .parent()
+                .ok_or("Missing recovery storage root")?;
+            let _guard = SessionWriteLock::try_acquire_for_maintenance(bucket, &journal.session_id)
+                .map_err(|e| format!("Cannot recover session '{}': {e}", journal.session_id))?;
+            let committed = extension == Some("done")
+                || match journal.kernel_commit_leaf.as_deref() {
+                    None => false,
+                    Some(leaf) => {
+                        flint_kernel::SessionTree::load_history_index(kernel_tree(
+                            store,
+                            &journal.session_id,
+                        ))
+                        .map_err(|e| e.to_string())?
+                        .active_leaf_id()
+                            == Some(leaf)
+                    }
+                };
+            if committed {
+                journal.invalidate_list_cache()?;
+                journal.cleanup()?;
+            } else {
+                journal.undo()?;
+                journal.invalidate_list_cache()?;
+            }
+            remove_if_present(&path)?;
+        }
+        Ok(())
+    }
+
+    // Resolve through the persistence owner (worktrees, legacy buckets and
+    // product-home overrides), not relative to the caller's workspace path.
+    async fn resolve(
+        store: &AiToolsStore,
+        raw: &Value,
+        req: &Request,
+    ) -> Result<(crate::sessions::SessionScope, SessionStore, PathBuf), String> {
+        if get_non_empty_str(raw, &["workspaceHostname", "workspace_hostname"])
+            .is_some_and(|h| !h.eq_ignore_ascii_case("localhost"))
+        {
+            return Err("Rollback is unavailable for remote workspaces".into());
+        }
+        let mut scope = crate::sessions::SessionScope::from_value(raw);
+        let base = store.base_dir.clone();
+        let (sessions, workspaces) = tokio::task::spawn_blocking(move || {
+            let env = FlintStorageRoots::from_env();
+            let roots = if env.user_root == base {
+                env
+            } else {
+                FlintStorageRoots::from_user_root(base.clone())
+            };
+            let ws = Arc::new(crate::workspace::WorkspaceStore::with_roots(roots.clone()));
+            let sessions = SessionStore::with_roots(roots, Some(ws.clone()));
+            let _ = sessions
+                .kernel_sessions_root
+                .set(base.join("kernel_sessions"));
+            (sessions, ws)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        let binding = if let Some(id) = &scope.workspace_id {
+            workspaces.find_workspace_any(id).await
+        } else if let Some(path) = &scope.workspace_path {
+            workspaces.find_workspace_by_path(path).await
+        } else {
+            return Err("Session workspace is required for rollback".into());
+        };
+        if let Some(ws) = binding {
+            if ws.workspace_kind == "remote" {
+                return Err("Rollback is unavailable for remote workspaces".into());
+            }
+            if scope
+                .workspace_path
+                .as_ref()
+                .is_some_and(|p| !paths_equal(p, &ws.root_path))
+            {
+                return Err("Workspace path does not match its registered ID".into());
+            }
+            scope.workspace_id.get_or_insert(ws.id);
+            scope.workspace_path.get_or_insert(ws.root_path);
+        }
+        let dir = sessions
+            .resolve_storage_directory(
+                scope.workspace_id.as_deref(),
+                scope.workspace_path.as_deref(),
+                Some(&req.session_id),
+            )
+            .await?;
+        Ok((scope, sessions, dir))
+    }
+
+    fn rollback(
+        store: &AiToolsStore,
+        req: Request,
+        scope: crate::sessions::SessionScope,
+        dir: PathBuf,
+        sessions: SessionStore,
+        router: Option<Arc<DaemonRouter>>,
+        events: &DaemonEventBus,
+    ) -> Result<Value, String> {
+        let rt = tokio::runtime::Handle::current();
+        let sid = req.session_id.as_str();
+        if journals(store)?
+            .iter()
+            .any(|(p, j)| j.session_id == sid && p.extension().is_some_and(|e| e == "pending"))
+        {
+            return Err(
+                "A previous rollback requires recovery; reopen the daemon before retrying".into(),
+            );
+        }
+        let tree_path = kernel_tree(store, sid);
+        // Identity and index come from disk, never from a synthesized view. Do
+        // the ordinary (no compaction) stale check before creating a lock file.
+        // The display loader can repair abandoned turns, so it must *only* run
+        // under the maintenance lock, even when called for a read-only guard.
+        let has_projection = || -> Result<bool, String> {
+            if !exists(&tree_path)? {
+                return Ok(false);
+            }
+            let tree = flint_kernel::SessionTree::load_history_index(&tree_path)
+                .map_err(|e| e.to_string())?;
+            let projected = tree
+                .entries()
+                .any(|e| matches!(e.kind, flint_kernel::SessionEntryKind::Compaction { .. }));
+            Ok(projected)
+        };
+        let raw_catalog = |history: &History| {
+            Arc::new(crate::chat_ai::build_turn_catalog(
+                sid,
+                history.turns.iter().map(|(_, t)| t),
+            ))
+        };
+        {
+            let initial = History::load(&dir, &req)?;
+            if req.expected_catalog_revision.is_some() && !has_projection()? {
+                initial.validate_catalog(&req, &raw_catalog(&initial))?;
+            }
+        }
+        let bucket = dir.parent().ok_or("Missing session storage root")?;
+        let _writer = SessionWriteLock::try_acquire_for_maintenance(bucket, sid)
+            .map_err(|e| format!("Cannot lock persisted session for rollback: {e}"))?;
+        let history = History::load(&dir, &req)?;
+        let metadata_path = dir.join("metadata.json");
+        let metadata_bytes = read(&metadata_path)?;
+        let metadata: SessionMetadata =
+            serde_json::from_slice(&metadata_bytes).map_err(|e| e.to_string())?;
+        if metadata
+            .last_turn
+            .as_ref()
+            .is_some_and(|h| h.status == TurnStatus::InProgress)
+        {
+            return Err("Session rollback requires a settled history head".into());
+        }
+        let has_tree = exists(&tree_path)?;
+        let catalog = if has_tree && has_projection()? {
+            // Include headless compression receipts and exclude inactive ones,
+            // using exactly the same catalog the view/window API returns.
+            rt.block_on(sessions.load_indexed_window(
+                scope.clone(),
+                sid,
+                crate::sessions::ViewRange::Tail(1),
+            ))?
+            .ok_or("Session catalog not found")?
+            .catalog
+        } else {
+            raw_catalog(&history)
+        };
+        history.validate_catalog(&req, &catalog)?;
+        let boundary = history.boundary();
+        if metadata.session_id != sid
+            || metadata.remote_connection_id.is_some()
+            || metadata.remote_ssh_host.is_some()
+            || metadata
+                .workspace_hostname
+                .as_deref()
+                .is_some_and(|h| !h.is_empty() && !h.eq_ignore_ascii_case("localhost"))
+        {
+            return Err("Session is not bound to the requested local workspace".into());
+        }
+        if let (Some(asked), Some(owner)) = (&scope.workspace_id, &metadata.workspace_id) {
+            if asked != owner {
+                return Err("Session workspace ID mismatch".into());
+            }
+        }
+        if let (Some(asked), Some(owner)) = (&scope.workspace_path, &metadata.workspace_path) {
+            if !paths_equal(asked, owner) {
+                return Err("Session workspace path mismatch".into());
+            }
+        }
+        // resolve_storage_directory also supports old cross-bucket lookups by
+        // Session ID. Require positive ownership, not just an ID found in a scan.
+        if !scope
+            .workspace_id
+            .as_ref()
+            .zip(metadata.workspace_id.as_ref())
+            .is_some_and(|(a, b)| a == b)
+            && !scope
+                .workspace_path
+                .as_ref()
+                .zip(metadata.workspace_path.as_ref())
+                .is_some_and(|(a, b)| paths_equal(a, b))
+        {
+            return Err("Cannot verify the workspace that owns the persisted session".into());
+        }
+        let ws_path = metadata
+            .workspace_path
+            .as_deref()
+            .or(scope.workspace_path.as_deref());
+        let ws_id = metadata
+            .workspace_id
+            .as_deref()
+            .or(scope.workspace_id.as_deref());
+
+        // Check the live host queue as well as the durable turn status. For an
+        // ACP-owned upstream transcript a local truncate cannot prove a rewind.
+        if crate::chat_ai::is_acp_session_metadata(sid, &metadata) {
+            return Err("History rollback is unavailable for provider-owned ACP sessions".into());
+        }
+        if let Some(queue) = router
+            .as_ref()
+            .and_then(|r| r.handlers.get("manage_dialog_queue"))
+        {
+            let queue = rt.block_on(queue(
+                json!({"request":{"sessionId":sid, "action":"list"}}),
+                events.clone(),
+            ))?;
+            if !queue["activeTurnId"].is_null()
+                || queue["items"]
+                    .as_array()
+                    .is_none_or(|items| !items.is_empty())
+            {
+                return Err("Session rollback requires an idle session with an empty queue".into());
+            }
+        }
+
+        let mut changes = Vec::new();
+        let mut files = FilePlan::new();
+        // Older snapshot producers key by path; current ones key by workspace ID.
+        let mut identities = BTreeSet::new();
+        if let Some(id) = ws_id {
+            identities.insert(id.to_owned());
+        }
+        if let Some(path) = ws_path {
+            identities.insert(normalize_path_string(path));
+        }
+        for identity in identities {
+            let scope = SnapshotScope {
+                workspace_key: sanitize_path_key(&identity),
+                workspace_id: identity,
+                workspace_path: ws_path.unwrap_or_default().to_owned(),
+            };
+            snapshot_changes(store, &scope, sid, &history, &mut files, &mut changes)?;
+        }
+
+        let mut retired = Vec::new();
+        let mut indices = BTreeMap::new();
+        let mut catalog_ids = HashSet::new();
+        for entry in catalog["entries"]
+            .as_array()
+            .ok_or("Invalid turn catalog")?
+        {
+            let idx =
+                get_usize(entry, &["storageTurnIndex"]).ok_or("Missing catalog storage index")?;
+            let id = entry["turnId"]
+                .as_str()
+                .ok_or("Missing catalog turn identity")?;
+            catalog_ids.insert(id);
+            if idx >= boundary {
+                indices.insert(id.to_owned(), idx);
+                retired.push(id.to_owned());
+            }
+        }
+        let mut required = BTreeSet::new();
+        let leaf = if has_tree {
+            let tree = flint_kernel::SessionTree::load_history_index(&tree_path)
+                .map_err(|e| e.to_string())?;
+            let branch = tree.active_branch();
+            let mut leaf = None;
+            for e in branch {
+                let Some(id) = e.turn_id.as_ref() else {
+                    continue;
+                };
+                if indices.contains_key(id) {
+                    if leaf.is_none() {
+                        leaf = Some(
+                            e.parent_id
+                                .clone()
+                                .ok_or("Missing preceding kernel entry")?,
+                        );
+                    }
+                    if let flint_kernel::SessionEntryKind::CheckpointRef { checkpoint_id, .. } =
+                        &e.kind
+                    {
+                        required.insert((id.to_owned(), checkpoint_id.clone()));
+                    }
+                } else if leaf.is_some() || !catalog_ids.contains(id.as_str()) {
+                    return Err("Kernel branch does not match the persisted history suffix".into());
+                }
+            }
+            leaf
+        } else {
+            None
+        };
+        let switch = router
+            .as_ref()
+            .and_then(|r| r.handlers.get("flint_kernel_switch_branch"));
+        if leaf.is_some() && switch.is_none() {
+            return Err("Kernel history owner is unavailable".into());
+        }
+        native_changes(
+            store,
+            sid,
+            ws_id,
+            ws_path,
+            &history,
+            &indices,
+            required,
+            &mut files,
+            &mut changes,
+        )?;
+        let workspace = PathBuf::from(ws_path.unwrap_or_default());
+        let mut file_changes = Vec::new();
+        let mut heads = BTreeMap::new();
+        let restored = plan_workspace(files, &workspace, &mut file_changes, &mut heads)?;
+        file_changes.append(&mut changes);
+        let mut changes = file_changes;
+
+        for (path, _) in &history.turns[history.target..] {
+            changes.push((path.clone(), Image::Missing));
+        }
+        for (idx, path) in indexed_files(&dir.join("snapshots"), &["context-", "skill-agent-"])? {
+            if idx >= boundary {
+                changes.push((path, Image::Missing));
+            }
+        }
+        if exists(&dir.join("turn-catalog.json"))? {
+            changes.push((dir.join("turn-catalog.json"), Image::Missing));
+        }
+        changes.push((
+            metadata_path,
+            Image::Json {
+                expected: metadata_bytes,
+                updated: serde_json::to_vec(&history.metadata_after(metadata))
+                    .map_err(|e| e.to_string())?,
+            },
+        ));
+
+        let journal = Journal::prepare(&dir, &req, &changes, leaf.clone())?;
+        let pending = journal.path(store);
+        let done = pending.with_extension("done");
+        atomic_write_json(&pending, &serialize_json(&journal, "rollback journal")?)?;
+        let recovery_required = |reason: String| {
+            json!({
+                "status": "recovery_required", "sessionId": sid, "mutationId": journal.id,
+                "affectedFiles": restored, "reason": reason,
+            })
+        };
+        let mut switched = false;
+        let result = (|| -> Result<(), String> {
+            journal.apply(changes, &workspace, &heads)?;
+            if let (Some(leaf), Some(switch)) = (leaf, switch) {
+                rt.block_on(switch(
+                    json!({"request":{"sessionId":sid,"targetEntryId":leaf}}),
+                    events.clone(),
+                ))?;
+                switched = true;
+            }
+            fs::rename(&pending, &done).map_err(|e| format!("Cannot commit session rollback: {e}"))
+        })();
+        if let Err(failure) = result {
+            if switched {
+                return Ok(recovery_required(failure));
+            }
+            if let Err(undo) = journal.undo().and_then(|_| remove_if_present(&pending)) {
+                return Ok(recovery_required(format!(
+                    "{failure}; cannot undo staged changes: {undo}"
+                )));
+            }
+            return Err(failure);
+        }
+        // Garbage collection is never a commit step. No referenced blob is
+        // deleted until an interrupted transaction can no longer need it.
+        // An uncommitted failure never drops the shared navigation cache.
+        if let Err(err) = journal.invalidate_list_cache() {
+            return Ok(recovery_required(err));
+        }
+        if let Err(err) = journal.cleanup().and_then(|_| remove_if_present(&done)) {
+            log::warn!(
+                "Deferred cleanup of committed session rollback {}: {err}",
+                journal.id
+            );
+        }
+        // Only retire index entries. Leave unreachable objects for snapshot
+        // maintenance; a sweep here could collect another writer's new blob.
+        events.emit("session_rolled_back", json!({
+            "session_id":sid, "target_turn_id":req.target_turn_id, "files_count":restored.len(), "session_deleted":false,
+        }));
+        events.emit(
+            "agentic://session-history-changed",
+            json!({"sessionId":sid, "settledTurnId":null}),
+        );
+        Ok(json!({
+            "status":"completed", "sessionId":sid, "targetTurnId":req.target_turn_id,
+            "boundaryStorageTurnIndex":boundary, "retiredTurnIds":retired,
+            "hiddenTurnCount":retired.len(), "changed":true, "restoredFiles":restored,
+            "transcript":{"sessionId":sid,"messages":[]}, "composer":{"kind":"preserve"}, "reloadRequired":true,
+        }))
+    }
+
+    pub(super) fn register(router: &mut DaemonRouter, store: Arc<AiToolsStore>) {
+        let live = Arc::new(OnceLock::<Weak<DaemonRouter>>::new());
+        let (binding, recovery) = (live.clone(), store.clone());
+        // Wait for the complete router (kernel commands are registered later).
+        // Recover before the daemon serves its first history load after a crash.
+        router.before_ready(move |router, _| {
+            let _ = binding.set(Arc::downgrade(router));
+            let store = recovery.clone();
+            async move {
+                store
+                    .with_snapshot_blocking(recover)
+                    .await
+                    .map_err(io::Error::other)
+            }
+        });
+        router.register("rollback_session_to_turn", move |params, events| {
+            let store = store.clone();
+            let router = live.get().and_then(Weak::upgrade);
+            async move {
+                let raw = unwrap_request(&params);
+                let req: Request = serde_json::from_value(raw.clone())
+                    .map_err(|e| format!("Invalid rollback request: {e}"))?;
+                crate::sessions::validate_session_id(&req.session_id)?;
+                if req.target_turn_id.trim().is_empty() {
+                    return Err("A nonempty targetTurnId is required".into());
+                }
+                crate::kernel::require_native_local_scope(raw)?;
+                let (scope, sessions, dir) = resolve(&store, raw, &req).await?;
+                store
+                    .with_snapshot_blocking(move |store| {
+                        rollback(store, req, scope, dir, sessions, router, &events)
+                    })
+                    .await
+            }
+        });
+    }
 }
 
 fn register_snapshot_commands(router: &mut DaemonRouter, store: Arc<AiToolsStore>) {
@@ -3440,91 +4435,7 @@ fn register_snapshot_commands(router: &mut DaemonRouter, store: Arc<AiToolsStore
         });
     }
 
-    {
-        let store = Arc::clone(&store);
-        router.register("rollback_session_to_turn", move |params, events| {
-            let store = Arc::clone(&store);
-            async move {
-                let req = unwrap_request(&params);
-                let scope = extract_snapshot_scope(req);
-                let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
-                    .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?
-                    .to_string();
-                let target_turn_id = get_non_empty_str(req, &["targetTurnId", "target_turn_id"])
-                    .unwrap_or("0")
-                    .to_string();
-                let target_turn_index = get_usize(
-                    req,
-                    &["expectedStorageTurnIndex", "expected_storage_turn_index", "turnIndex", "turn_index"],
-                )
-                .or_else(|| target_turn_id.parse::<usize>().ok())
-                .unwrap_or(0);
-
-                let sid = session_id.clone();
-                let (restored_files, hidden_turns) = store
-                    .with_snapshot_blocking(move |store| {
-                        let mut index = store.load_snapshot_index(&scope);
-                        let mut restored_files = Vec::new();
-                        let mut hidden_turns: BTreeSet<usize> = BTreeSet::new();
-
-                        if let Some(sess) = index.sessions.get_mut(&sid) {
-                            let mut earliest_from_target: BTreeMap<String, (bool, Option<String>)> =
-                                BTreeMap::new();
-                            for op in &sess.operations {
-                                if op.turn_index >= target_turn_index {
-                                    hidden_turns.insert(op.turn_index);
-                                    earliest_from_target
-                                        .entry(op.file_path.clone())
-                                        .or_insert_with(|| {
-                                            (op.before_existed, op.before_blob_id.clone())
-                                        });
-                                }
-                            }
-                            for (file_path, (existed, blob_id)) in earliest_from_target {
-                                store.restore_file_state(
-                                    &scope.workspace_key,
-                                    &index.workspace_path,
-                                    &file_path,
-                                    existed,
-                                    blob_id.as_deref(),
-                                )?;
-                                restored_files.push(file_path);
-                            }
-                            sess.operations.retain(|op| op.turn_index < target_turn_index);
-                            sess.updated_at_ms = now_unix_millis();
-                        }
-
-                        store.save_snapshot_index(&scope, &index)?;
-                        store.prune_unreferenced_blobs(&scope.workspace_key, &index);
-                        Ok((restored_files, hidden_turns))
-                    })
-                    .await?;
-
-                events.emit(
-                    "session_rolled_back",
-                    serde_json::json!({
-                        "session_id": session_id,
-                        "target_turn_id": target_turn_id,
-                        "files_count": restored_files.len(),
-                        "session_deleted": false,
-                    }),
-                );
-
-                Ok(serde_json::json!({
-                    "status": "completed",
-                    "sessionId": session_id,
-                    "transcript": { "turns": [] },
-                    "composer": { "kind": "preserve" },
-                    "retiredTurnIds": [],
-                    "changed": !restored_files.is_empty() || !hidden_turns.is_empty(),
-                    "hiddenTurnCount": hidden_turns.len(),
-                    "boundaryStorageTurnIndex": target_turn_index,
-                    "targetTurnId": target_turn_id,
-                    "restoredFiles": restored_files,
-                }))
-            }
-        });
-    }
+    targeted_rollback::register(router, store.clone());
 
     {
         let store = Arc::clone(&store);
@@ -4176,6 +5087,7 @@ fn register_snapshot_commands(router: &mut DaemonRouter, store: Arc<AiToolsStore
             let store = Arc::clone(&store);
             async move {
                 let req = unwrap_request(&params);
+                let git_isolated = store.isolated_checkout_branch(req).await.is_ok();
                 let scope = extract_snapshot_scope(req);
                 store
                     .with_snapshot_blocking(move |store| {
@@ -4184,7 +5096,7 @@ fn register_snapshot_commands(router: &mut DaemonRouter, store: Arc<AiToolsStore
                         let total_ops: usize =
                             index.sessions.values().map(|s| s.operations.len()).sum();
                         Ok(serde_json::json!({
-                            "git_isolated": true,
+                            "git_isolated": git_isolated,
                             "openbitfun_dir": ws_dir.to_string_lossy(),
                             "total_sessions": index.sessions.len(),
                             "total_operations": total_ops,
@@ -4215,11 +5127,27 @@ fn register_snapshot_commands(router: &mut DaemonRouter, store: Arc<AiToolsStore
     }
 
     {
-        router.register("check_git_isolation", |_params, _events| async move {
-            Ok(serde_json::json!({
-                "git_isolated": true,
-                "message": "Git repository is safely isolated",
-            }))
+        let store = Arc::clone(&store);
+        router.register("check_git_isolation", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                Ok(match store.isolated_checkout_branch(unwrap_request(&params)).await {
+                    Ok(branch) => serde_json::json!({
+                        "git_isolated": true,
+                        "branch": branch,
+                        "message": "Linked worktree with a dedicated branch or detached HEAD",
+                    }),
+                    Err(err) => {
+                        // Shared Git helpers return structured worktree errors; keep the human
+                        // message readable for snapshot clients that don't understand that shape.
+                        let detail = serde_json::from_str::<Value>(&err).unwrap_or(Value::Null);
+                        serde_json::json!({
+                            "git_isolated": false,
+                            "message": detail["message"].as_str().unwrap_or(&err),
+                        })
+                    }
+                })
+            }
         });
     }
 
@@ -5083,7 +6011,7 @@ fn register_token_usage_commands(router: &mut DaemonRouter, store: Arc<AiToolsSt
                 })
                 .to_string();
                 let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
-                    .unwrap_or("global")
+                    .unwrap_or_default()
                     .to_string();
                 let turn_id = get_non_empty_str(req, &["turnId", "turn_id"])
                     .unwrap_or("")
@@ -5099,7 +6027,7 @@ fn register_token_usage_commands(router: &mut DaemonRouter, store: Arc<AiToolsSt
                 let cached_tokens = get_u64(req, &["cachedTokens", "cached_tokens"]).unwrap_or(0);
                 let cached_tokens_available =
                     get_bool(req, &["cachedTokensAvailable", "cached_tokens_available"])
-                        .unwrap_or(cached_tokens > 0);
+                        .unwrap_or(get_u64(req, &["cachedTokens", "cached_tokens"]).is_some());
                 let cache_write_tokens =
                     get_u64(req, &["cacheWriteTokens", "cache_write_tokens"]).unwrap_or(0);
                 let total_tokens = get_u64(req, &["totalTokens", "total_tokens"])
@@ -5115,7 +6043,23 @@ fn register_token_usage_commands(router: &mut DaemonRouter, store: Arc<AiToolsSt
                 };
 
                 let record = StoredTokenUsageRecord {
-                    id: format!("usage-{}", Uuid::new_v4().simple()),
+                    id: get_non_empty_str(req, &["id"]).unwrap_or_default().into(),
+                    attempt_id: get_non_empty_str(req, &["attemptId","attempt_id"]).map(str::to_owned),
+                    request_id: get_non_empty_str(req, &["requestId","request_id"]).map(str::to_owned),
+                    workspace_id: get_non_empty_str(req, &["workspaceId","workspace_id"]).map(str::to_owned),
+                    assistant_id: get_non_empty_str(req, &["assistantId","assistant_id"]).map(str::to_owned),
+                    channel_name: get_non_empty_str(req, &["channelName","channel_name"]).map(str::to_owned),
+                    group: get_non_empty_str(req, &["group"]).map(str::to_owned),
+                    provider_instance_id: get_non_empty_str(req, &["providerInstanceId", "provider_instance_id"]).map(str::to_owned),
+                    engine_kind: get_non_empty_str(req, &["engineKind","engine_kind"]).map(str::to_owned),
+                    cache_reported_input_tokens: get_u64(req, &["cacheReportedInputTokens","cache_reported_input_tokens"]),
+                    authentication: get_non_empty_str(req, &["authentication"]).map(str::to_owned),
+                    protocol: get_non_empty_str(req, &["protocol"]).map(str::to_owned),
+                    binding_fingerprint: get_non_empty_str(req, &["bindingFingerprint","binding_fingerprint"]).map(str::to_owned),
+                    unknown_usage: get_bool(req, &["unknownUsage", "unknown_usage"]).unwrap_or_else(|| {
+                        get_u64(req, &["inputTokens", "input_tokens", "outputTokens", "output_tokens", "totalTokens", "total_tokens"]).is_none()
+                    }),
+                    response_model: get_non_empty_str(req, &["responseModel","response_model"]).map(str::to_owned),
                     model_config_id,
                     effective_model_name,
                     provider_name,
@@ -5149,71 +6093,19 @@ fn register_token_usage_commands(router: &mut DaemonRouter, store: Arc<AiToolsSt
                 let include_subagent =
                     get_bool(req, &["includeSubagent", "include_subagent"]).unwrap_or(true);
 
-                let records = store.load_token_usage_doc_async().await?.records;
-
-                let mut total_requests = 0u32;
-                let mut total_input = 0u64;
-                let mut total_output = 0u64;
-                let mut total_cached = 0u64;
-                let mut total_cache_write = 0u64;
-                let mut reported_input = 0u64;
-                let mut total_tokens = 0u64;
-                let mut by_model: HashMap<String, EntryAccumulator> = HashMap::new();
-
-                for rec in records {
-                    if rec.session_id != session_id || (!include_subagent && rec.is_subagent) {
-                        continue;
-                    }
-                    total_requests = total_requests.saturating_add(1);
-                    total_input = total_input.saturating_add(rec.input_tokens);
-                    total_output = total_output.saturating_add(rec.output_tokens);
-                    total_cached = total_cached.saturating_add(rec.cached_tokens);
-                    total_cache_write = total_cache_write.saturating_add(rec.cache_write_tokens);
-                    total_tokens = total_tokens.saturating_add(rec.total_tokens);
-                    if rec.cached_tokens_available {
-                        reported_input = reported_input.saturating_add(rec.input_tokens);
-                    }
-                    let key = if rec.model_config_id.is_empty() {
-                        rec.effective_model_name.clone()
-                    } else {
-                        rec.model_config_id.clone()
-                    };
-                    by_model
-                        .entry(key.clone())
-                        .or_insert_with(|| EntryAccumulator {
-                            key,
-                            name: rec.effective_model_name.clone(),
-                            provider_name: rec.provider_name.clone(),
-                            attribution_status: Some(UsageAttributionStatus::Resolved),
-                            ..Default::default()
-                        })
-                        .add(
-                            rec.total_tokens,
-                            rec.cached_tokens,
-                            rec.input_tokens,
-                            rec.cached_tokens_available,
-                        );
-                }
-
-                let cache_hit_rate = if reported_input > 0 {
-                    Some(total_cached as f64 / reported_input as f64)
-                } else {
-                    None
-                };
-                let mut models: Vec<UsageStatisticsEntry> =
-                    by_model.into_values().map(EntryAccumulator::finish).collect();
-                models.sort_by(|a, b| b.tokens.cmp(&a.tokens).then_with(|| a.name.cmp(&b.name)));
-
+                let stats = store.get_token_usage_statistics(&serde_json::json!({
+                    "timeRange": "all", "sessionId": session_id, "includeSubagent": include_subagent
+                })).await?;
                 Ok(serde_json::json!({
                     "sessionId": session_id,
-                    "totalRequests": total_requests,
-                    "totalInputTokens": total_input,
-                    "totalOutputTokens": total_output,
-                    "totalCachedTokens": total_cached,
-                    "totalCacheWriteTokens": total_cache_write,
-                    "totalTokens": total_tokens,
-                    "cacheHitRate": cache_hit_rate,
-                    "byModel": models,
+                    "totalRequests": stats.total_requests,
+                    "totalInputTokens": stats.total_input_tokens,
+                    "totalOutputTokens": stats.total_output_tokens,
+                    "totalCachedTokens": stats.total_cached_tokens,
+                    "totalCacheWriteTokens": stats.total_cache_write_tokens,
+                    "totalTokens": stats.total_tokens,
+                    "cacheHitRate": stats.cache_hit_rate,
+                    "byModel": stats.by_model,
                 }))
             }
         });
@@ -5226,27 +6118,7 @@ fn register_token_usage_commands(router: &mut DaemonRouter, store: Arc<AiToolsSt
             async move {
                 let req = unwrap_request(&params);
                 let session_id = get_non_empty_str(req, &["sessionId", "session_id"]).map(str::to_string);
-                let path = store.token_usage_path();
-                let filter_sid = session_id.clone();
-                let (removed, remaining) = {
-                    let _guard = store.token_usage_lock.lock().await;
-                    tokio::task::spawn_blocking(move || {
-                        let mut doc: TokenUsageStoreDocument = read_json_or_default(&path);
-                        let before = doc.records.len();
-                        match filter_sid.as_deref() {
-                            Some(sid) => doc.records.retain(|r| r.session_id != sid),
-                            None => doc.records.clear(),
-                        }
-                        let removed = before.saturating_sub(doc.records.len());
-                        let remaining = doc.records.len();
-                        let val = serialize_json(&doc, "token usage store")?;
-                        atomic_write_json(&path, &val)?;
-                        Ok::<(usize, usize), String>((removed, remaining))
-                    })
-                    .await
-                    .map_err(|err| format!("Token usage reset task failed: {err}"))??
-                };
-
+                let (removed, remaining) = store.reset_usage(session_id.clone()).await?;
                 events.emit(
                     "token_usage://reset",
                     serde_json::json!({
@@ -5272,6 +6144,10 @@ fn register_token_usage_commands(router: &mut DaemonRouter, store: Arc<AiToolsSt
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
+
+    mod rollback_tests {
+        include!("ai_tools/rollback_tests.rs");
+    }
 
     static TEST_DIR_SEQ: AtomicUsize = AtomicUsize::new(0);
 
@@ -5619,7 +6495,7 @@ mod tests {
             router,
             events,
             ..
-        } = setup_router("snapshots");
+        } = rollback_tests::setup_rollback_router("snapshots");
         let ws_dir = dir.path.join("workspace");
         fs::create_dir_all(&ws_dir).unwrap();
         let file_a = ws_dir.join("hello.rs");
@@ -5627,6 +6503,12 @@ mod tests {
 
         let ws_id = "ws-snap-1";
         let ws_path = ws_dir.to_string_lossy().into_owned();
+
+        rollback_tests::save_rollback_turns(
+            &router, &events,
+            &serde_json::json!({"workspaceId": ws_id, "workspacePath": ws_path, "sessionId":"s1"}),
+            &[(0, "first-turn"), (1, "second-turn")],
+        ).await;
 
         // Turn 0 edit on hello.rs
         let snap1 = router
@@ -5717,7 +6599,7 @@ mod tests {
                         "workspaceId": ws_id,
                         "workspacePath": ws_path,
                         "sessionId": "s1",
-                        "targetTurnId": "1",
+                        "targetTurnId": "second-turn",
                         "expectedStorageTurnIndex": 1
                     }
                 }),
@@ -5775,6 +6657,112 @@ mod tests {
             .result
             .unwrap();
         assert_eq!(cleaned["removedSessions"], 1);
+    }
+
+    #[tokio::test]
+    async fn git_isolation_uses_the_live_checkout_and_branch() {
+        let TestHarness {
+            dir,
+            router,
+            events,
+            ..
+        } = setup_router("git-isolation");
+        let check = |req| {
+            router.dispatch(
+                "check_git_isolation",
+                serde_json::json!({"request":req}),
+                events.clone(),
+            )
+        };
+        let repo = dir.path.join("repo");
+        let linked = dir.path.join("linked checkout");
+        fs::create_dir(&repo).unwrap();
+        let request = |path: &Path| serde_json::json!({ "workspacePath": path });
+        assert_eq!(
+            check(Value::Null).await.result.unwrap()["git_isolated"],
+            false
+        );
+        assert_eq!(
+            check(request(&repo)).await.result.unwrap()["git_isolated"],
+            false
+        );
+
+        run_git_sync(&repo, &["init"]);
+        run_git_sync(
+            &repo,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "initial",
+            ],
+        );
+        assert_eq!(
+            check(request(&repo)).await.result.unwrap()["git_isolated"],
+            false
+        );
+        run_git_sync(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "dedicated",
+                linked.to_str().unwrap(),
+            ],
+        );
+        let report = check(request(&linked)).await.result.unwrap();
+        assert_eq!(report["git_isolated"], true);
+        assert_eq!(report["branch"], "dedicated");
+
+        let other = dir.path.join("forced");
+        run_git_sync(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "--force",
+                other.to_str().unwrap(),
+                "dedicated",
+            ],
+        );
+        let shared = check(request(&linked)).await.result.unwrap();
+        assert_eq!(shared["git_isolated"], false);
+        assert!(shared["message"]
+            .as_str()
+            .unwrap()
+            .contains("multiple worktrees"));
+        run_git_sync(&linked, &["checkout", "--detach"]);
+        let detached = check(request(&linked)).await.result.unwrap();
+        assert_eq!(detached["git_isolated"], true);
+        assert!(detached["branch"].is_null());
+
+        let catalog = crate::config::FlintStorageRoots::from_user_root(dir.path.join("data"))
+            .workspace_data_file();
+        atomic_write_json(&catalog, &serde_json::json!({"workspaces": {
+            "local": {"id":"local","name":"Linked","rootPath":linked,"openedAt":"","lastAccessed":""},
+            "remote": {"id":"remote","name":"Remote","rootPath":linked,"workspaceKind":"remote","openedAt":"","lastAccessed":""}
+        }})).unwrap();
+        assert_eq!(
+            check(serde_json::json!({"workspaceId":"local"}))
+                .await
+                .result
+                .unwrap()["git_isolated"],
+            true
+        );
+        assert_eq!(
+            check(serde_json::json!({"workspaceId":"remote","workspacePath":linked}))
+                .await
+                .result
+                .unwrap()["git_isolated"],
+            false
+        );
     }
 
     #[tokio::test]
@@ -6286,7 +7274,7 @@ mod tests {
             .await
             .result
             .unwrap();
-        assert_eq!(sys_stats["git_isolated"], true);
+        assert_eq!(sys_stats["git_isolated"], false, "a plain folder is not a linked checkout");
         assert_eq!(sys_stats["total_sessions"], 2);
         assert_eq!(sys_stats["total_operations"], 4);
 
@@ -6495,7 +7483,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn record_token_usage_bounds_history_to_max_records() {
+    async fn record_token_usage_preserves_full_legacy_history_and_writes_daily_page() {
         let dir = TempTestDir::new("token-cap");
         let config_store = Arc::new(ConfigStore::new(dir.path.join("config").join("app.json")));
         let store = Arc::new(AiToolsStore::new(dir.path.join("data"), Arc::clone(&config_store)));
@@ -6503,37 +7491,15 @@ mod tests {
         register_ai_tools_commands(&mut router, Arc::clone(&store));
         let events = DaemonEventBus::new(16);
 
-        // Pre-seed MAX_TOKEN_USAGE_RECORDS + 3 records directly on disk.
-        let mut initial_records = Vec::with_capacity(MAX_TOKEN_USAGE_RECORDS + 3);
+        // An immutable legacy store may already exceed the former rolling cap.
+        const FORMER_ROLLING_CAP: usize = 5000;
         let now = Utc::now();
-        for idx in 0..(MAX_TOKEN_USAGE_RECORDS + 3) {
-            initial_records.push(StoredTokenUsageRecord {
-                id: format!("tok-{idx:05}"),
-                model_config_id: "m1".to_string(),
-                effective_model_name: "model".to_string(),
-                provider_name: Some("OpenAI".to_string()),
-                endpoint: None,
-                session_id: "cap-session".to_string(),
-                turn_id: format!("turn-{idx}"),
-                timestamp: now,
-                input_tokens: 10,
-                output_tokens: 5,
-                cached_tokens: 0,
-                cached_tokens_available: false,
-                cache_write_tokens: 0,
-                total_tokens: 15,
-                is_subagent: false,
-                failed: false,
-            });
-        }
-        let doc = TokenUsageStoreDocument {
-            version: TOKEN_USAGE_STORE_VERSION,
-            records: initial_records,
-        };
-        let encoded = serialize_json(&doc, "seed token usage").unwrap();
-        atomic_write_json(&store.token_usage_path(), &encoded).unwrap();
+        let rows = (0..FORMER_ROLLING_CAP + 3).map(|idx| serde_json::json!({
+            "id":format!("tok-{idx}"), "timestamp":now, "sessionId":"cap-session",
+            "inputTokens":10, "outputTokens":5, "totalTokens":15
+        })).collect::<Vec<_>>();
+        atomic_write_json(&store.base_dir.join("token_usage.json"), &serde_json::json!({"version":1,"records":rows})).unwrap();
 
-        // Recording one more via RPC trims oldest entries so total stays MAX_TOKEN_USAGE_RECORDS.
         let rec_resp = router
             .dispatch(
                 "record_token_usage",
@@ -6551,17 +7517,15 @@ mod tests {
             )
             .await;
         assert!(rec_resp.error.is_none());
-        let saved_id = rec_resp
-            .result
-            .as_ref()
-            .and_then(|v| v.get("id"))
-            .and_then(serde_json::Value::as_str)
-            .expect("record_token_usage should return generated id")
-            .to_string();
-
-        let persisted = store.load_token_usage_doc_async().await.unwrap();
-        assert_eq!(persisted.records.len(), MAX_TOKEN_USAGE_RECORDS);
-        assert_eq!(persisted.records.first().unwrap().id, "tok-00004");
-        assert_eq!(persisted.records.last().unwrap().id, saved_id);
+        let stats = store.get_token_usage_statistics(&serde_json::json!({"timeRange":"all"})).await.unwrap();
+        assert_eq!(stats.total_requests as usize, FORMER_ROLLING_CAP + 4);
+        let page = store.base_dir.join("data/token_usage/daemon-records").join(format!("{}.00000000.json", Utc::now().date_naive()));
+        let doc: Value = serde_json::from_slice(&fs::read(page).unwrap()).unwrap();
+        assert_eq!(doc["records"].as_array().unwrap().len(), 1);
+        assert_eq!(doc["records"][0]["id"], "tok-latest");
     }
+    mod token_usage {
+        include!("ai_tools/token_usage_tests.rs");
+    }
+
 }

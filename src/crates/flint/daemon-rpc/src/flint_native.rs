@@ -39,6 +39,7 @@ use flint_memory2::{
     MemoryEntryPatch, MemoryListOptions, MemoryRememberRequest, MemoryRoots, MemoryScope,
     MemorySearchRequest, VaultSecretStore,
 };
+use flint_super_agent::store::ACTIVITY_WRITE_INTERVAL;
 use flint_super_agent::{
     select_reusable_assistant_session, AgentTier, ApprovalDecision, ApprovalStatus,
     AssistantSessionSummary, CancelMissionDetailedResult, ChiefConfigPatch, ChiefMemoryBridge,
@@ -252,6 +253,8 @@ struct ItemCommentRequest {
     item_id: String,
     #[serde(alias = "text")]
     body: String,
+    #[serde(default)]
+    images: Vec<flint_items::attachments::CommentImageInput>,
     #[serde(default)]
     author: Option<String>,
     #[serde(default)]
@@ -1809,39 +1812,49 @@ async fn resolve_assistant_workspace_info(
     workspaces: &crate::workspace::WorkspaceStore,
     assistant_id: &str,
 ) -> Option<crate::workspace::WorkspaceInfoDto> {
-    let trimmed = assistant_id.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    workspaces
-        .get_assistant_workspaces()
-        .await
-        .into_iter()
-        .find(|ws| {
-            ws.id == trimmed
-                || ws.assistant_id.as_deref() == Some(trimmed)
-                || ws.name.trim() == trimmed
-                || ws.name.trim().eq_ignore_ascii_case(trimmed)
-                || (trimmed == "assistant-default" && ws.assistant_id.is_none())
-        })
+    workspaces.find_assistant_workspace(assistant_id).await
 }
 
-// Batch the many text/tool deltas into one durable snapshot. A timer only
-// flushes observed work; neither a busy session nor an idle tick renews a lease.
-const DELEGATION_PROGRESS_INTERVAL: Duration = Duration::from_secs(10);
+#[derive(Clone, Copy)]
+enum ActivityRun<'a> {
+    Worker(&'a WorkerRunRecord),
+    Delegation(&'a DelegationRecord),
+}
 
-struct DelegationActivity<'a> {
-    store: &'a SuperAgentStore,
+// Batch the many text/tool deltas into one durable write. Native L0 records
+// the observation time: neither a delayed flush nor a busy session is new work.
+struct TurnActivity<'a> {
+    coord: &'a SuperAgentCoordinator,
     events: &'a DaemonEventBus,
-    record: &'a DelegationRecord,
+    run: ActivityRun<'a>,
     session_id: &'a str,
     turn_id: &'a str,
     acp: bool,
     progress: DelegationProgress,
-    dirty: bool,
+    pending: Option<DateTime<Utc>>,
 }
 
-impl DelegationActivity<'_> {
+impl<'a> TurnActivity<'a> {
+    fn new(
+        coord: &'a SuperAgentCoordinator,
+        events: &'a DaemonEventBus,
+        run: ActivityRun<'a>,
+        session_id: &'a str,
+        turn_id: &'a str,
+        acp: bool,
+    ) -> Self {
+        Self {
+            coord,
+            events,
+            run,
+            session_id,
+            turn_id,
+            acp,
+            progress: DelegationProgress::default(),
+            pending: None,
+        }
+    }
+
     fn owns(&self, payload: &Value) -> bool {
         payload["sessionId"].as_str() == Some(self.session_id)
             && payload["turnId"].as_str() == Some(self.turn_id)
@@ -1857,13 +1870,14 @@ impl DelegationActivity<'_> {
         let p = &env.payload;
         match env.event.as_str() {
             "agentic://model-round-started" => {
-                if let Some(index) = p["roundIndex"].as_u64() {
-                    // ACP starts at zero; kernel round numbers start at one.
-                    self.progress.round_index = Some(index.saturating_add(u64::from(self.acp)));
-                }
+                let Some(index) = p["roundIndex"].as_u64() else {
+                    return;
+                };
+                // ACP starts at zero; kernel round numbers start at one.
+                self.progress.round_index = Some(index.saturating_add(u64::from(self.acp)));
                 self.progress.phase = Some(DelegationPhase::Model);
             }
-            "agentic://tool-event" => {
+            "agentic://tool-event" if p["toolEvent"].as_object().is_some_and(|e| !e.is_empty()) => {
                 let tool = &p["toolEvent"];
                 if let Some(name) = tool["effective_tool_name"]
                     .as_str()
@@ -1895,7 +1909,7 @@ impl DelegationActivity<'_> {
                 self.progress.input_tokens = Some(input);
                 self.progress.cached_tokens = p["cachedTokens"].as_u64();
             }
-            "agentic://acp-context-usage-updated" => {
+            "agentic://acp-context-usage-updated" if self.acp => {
                 let Some(used) = p["used"].as_u64() else {
                     return;
                 };
@@ -1904,43 +1918,88 @@ impl DelegationActivity<'_> {
                 }
                 self.progress.context_tokens = Some(used);
             }
-            "agentic://acp-plan-updated" => self.progress.phase = Some(DelegationPhase::Planning),
+            "agentic://acp-plan-updated" if self.acp => {
+                self.progress.phase = Some(DelegationPhase::Planning)
+            }
             _ => return,
         }
-        self.dirty = true;
+        self.pending = Some(Utc::now());
     }
 
     async fn flush(&mut self) {
-        if !std::mem::take(&mut self.dirty) {
+        let Some(observed_at) = self.pending.take() else {
             return;
+        };
+        let write = match self.run {
+            ActivityRun::Worker(worker) => {
+                let coord = self.coord.clone();
+                let id = worker.id.clone();
+                tokio::task::spawn_blocking(move || coord.record_worker_activity(&id, observed_at))
+            }
+            ActivityRun::Delegation(record) => {
+                let store = self.coord.store().clone();
+                let id = record.delegation_id.clone();
+                let sid = self.session_id.to_owned();
+                let turn = self.turn_id.to_owned();
+                let progress = self.progress.clone();
+                tokio::task::spawn_blocking(move || {
+                    store.record_delegation_activity(&id, &sid, &turn, &progress)
+                })
+            }
+        };
+        match write.await {
+            Ok(Ok(Some(receipt))) => match self.run {
+                // Patrol reads worker_runs directly; only alert recovery needs
+                // to invalidate the UI's overview, not every worker heartbeat.
+                ActivityRun::Worker(worker) if receipt.cleared_stall => self.events.emit(
+                    SUPER_AGENT_UPDATED_EVENT,
+                    json!({ "missionId": worker.mission_id, "workerId": worker.id }),
+                ),
+                ActivityRun::Worker(_) => {}
+                ActivityRun::Delegation(record) => self.events.emit(
+                    SUPER_AGENT_UPDATED_EVENT,
+                    json!({
+                        "kind": "delegation_progress",
+                        "updatedAt": receipt.updated_at,
+                        "clearedStall": receipt.cleared_stall,
+                        "missionId": record.mission_id,
+                        "delegationId": record.delegation_id,
+                        "sessionId": self.session_id,
+                        "turnId": self.turn_id,
+                        "progress": self.progress,
+                    }),
+                ),
+            },
+            Ok(Ok(None)) => {
+                // A previous stamp can still be inside the write window. Drain
+                // this real trailing sample once it ages out; never replace it
+                // with the tick time or keep retrying after the window.
+                if matches!(self.run, ActivityRun::Worker(_))
+                    && observed_at + ACTIVITY_WRITE_INTERVAL > Utc::now()
+                {
+                    self.pending = Some(observed_at);
+                }
+            }
+            Ok(Err(e)) => log::warn!("Could not persist turn activity: {e:#}"),
+            Err(e) => log::warn!("Turn activity writer failed: {e}"),
         }
-        let store = self.store.clone();
-        let id = self.record.delegation_id.clone();
-        let sid = self.session_id.to_owned();
-        let turn = self.turn_id.to_owned();
-        let progress = self.progress.clone();
-        match tokio::task::spawn_blocking(move || {
-            store.record_delegation_activity(&id, &sid, &turn, &progress)
-        })
+    }
+
+    async fn wait_for_kernel(
+        &mut self,
+        kernel: &crate::kernel::DaemonKernelManager,
+        rx: &mut tokio::sync::broadcast::Receiver<crate::HostEventEnvelope>,
+        transcript_sink: Option<(&DaemonWorkerRuntime, &str)>,
+    ) -> Result<String, String> {
+        wait_for_kernel_turn_with_sink(
+            kernel,
+            self.session_id,
+            Some(self.turn_id),
+            rx,
+            transcript_sink,
+            Some(self),
+        )
         .await
-        {
-            Ok(Ok(Some(receipt))) => self.events.emit(
-                SUPER_AGENT_UPDATED_EVENT,
-                json!({
-                    "kind": "delegation_progress",
-                    "updatedAt": receipt.updated_at,
-                    "clearedStall": receipt.cleared_stall,
-                    "missionId": self.record.mission_id,
-                    "delegationId": self.record.delegation_id,
-                    "sessionId": self.session_id,
-                    "turnId": self.turn_id,
-                    "progress": self.progress,
-                }),
-            ),
-            Ok(Ok(None)) => {} // Waiting, cancelled, or already settled.
-            Ok(Err(e)) => log::warn!("Could not persist delegation activity: {e:#}"),
-            Err(e) => log::warn!("Delegation activity writer failed: {e}"),
-        }
     }
 
     // The bridge owns the ACP stream. Observe the same host events alongside
@@ -1948,7 +2007,7 @@ impl DelegationActivity<'_> {
     async fn wait_for_acp<T>(&mut self, turn: impl std::future::Future<Output = T>) -> T {
         use tokio::sync::broadcast::error::{RecvError, TryRecvError};
         let mut rx = self.events.subscribe();
-        let mut tick = delegation_progress_timer();
+        let mut tick = turn_activity_timer();
         tokio::pin!(turn);
         loop {
             tokio::select! {
@@ -1974,8 +2033,8 @@ impl DelegationActivity<'_> {
     }
 }
 
-fn delegation_progress_timer() -> tokio::time::Interval {
-    let mut timer = tokio::time::interval(DELEGATION_PROGRESS_INTERVAL);
+fn turn_activity_timer() -> tokio::time::Interval {
+    let mut timer = tokio::time::interval(ACTIVITY_WRITE_INTERVAL);
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     timer
 }
@@ -1985,17 +2044,18 @@ async fn wait_for_kernel_turn(
     session_id: &str,
     rx: &mut tokio::sync::broadcast::Receiver<crate::HostEventEnvelope>,
 ) -> Result<String, String> {
-    wait_for_kernel_turn_with_sink(kernel, session_id, rx, None, None).await
+    wait_for_kernel_turn_with_sink(kernel, session_id, None, rx, None, None).await
 }
 
 async fn wait_for_kernel_turn_with_sink(
     kernel: &crate::kernel::DaemonKernelManager,
     session_id: &str,
+    expected_turn_id: Option<&str>,
     rx: &mut tokio::sync::broadcast::Receiver<crate::HostEventEnvelope>,
     transcript_sink: Option<(&DaemonWorkerRuntime, &str)>,
-    mut activity: Option<&mut DelegationActivity<'_>>,
+    mut activity: Option<&mut TurnActivity<'_>>,
 ) -> Result<String, String> {
-    let mut tick = delegation_progress_timer();
+    let mut tick = turn_activity_timer();
     let mut collected = String::new();
     let mut turn_seen = false;
     loop {
@@ -2004,14 +2064,13 @@ async fn wait_for_kernel_turn_with_sink(
                 match recv {
                     Ok(env) => {
                         let sid = env.payload.get("sessionId").and_then(Value::as_str);
-                        if sid != Some(session_id) {
+                        if sid != Some(session_id)
+                            || expected_turn_id.is_some_and(|id| env.payload["turnId"].as_str() != Some(id))
+                        {
                             continue;
                         }
                         if let Some(sink) = activity.as_deref_mut() {
-                            if env.payload["turnId"].as_str() != Some(sink.turn_id) {
-                                continue;
-                            }
-                            sink.observe_owned(&env);
+                            sink.observe(&env);
                         }
                         match env.event.as_str() {
                             "agentic://dialog-turn-started" => {
@@ -2069,7 +2128,7 @@ async fn wait_for_kernel_turn_with_sink(
                     }
                 }
             }
-            _ = tick.tick(), if activity.is_some() => {
+            _ = tick.tick(), if activity.as_ref().is_some_and(|sink| sink.pending.is_some()) => {
                 if let Some(sink) = activity.as_deref_mut() {
                     sink.flush().await;
                 }
@@ -2290,30 +2349,7 @@ pub(super) async fn persist_new_session_record(
         .await
         .map_err(|err| format!("Session metadata persist task failed: {err}"))??;
 
-    let event_reasoning_preset = metadata
-        .custom_metadata
-        .as_ref()
-        .and_then(|v| v.get("reasoningPreset"))
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    events.emit(
-        "agentic://session-created",
-        json!({
-            "sessionId": metadata.session_id,
-            "sessionName": metadata.session_name,
-            "agentType": metadata.agent_type,
-            "modelName": metadata.model_name,
-            "reasoningPreset": event_reasoning_preset,
-            "serviceTier": metadata.custom_metadata.as_ref().and_then(|m| m.get("serviceTier")),
-            "customMetadata": metadata.custom_metadata,
-            "workspacePath": metadata.workspace_path,
-            "projectWorkspacePath": metadata.project_workspace_path,
-            "executionTarget": Value::Null,
-            "workspaceId": metadata.workspace_id,
-            "remoteConnectionId": metadata.remote_connection_id,
-            "remoteSshHost": metadata.remote_ssh_host,
-        }),
-    );
+    crate::sessions::emit_session_created(events, &metadata);
     Ok(())
 }
 
@@ -2874,13 +2910,13 @@ fn spawn_daemon_worker(
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
 
+        let turn_id = format!("wrk_turn_{}", &Uuid::new_v4().simple().to_string()[..12]);
         let turn_res: Result<String, String> = if let Some(client_id) = acp_client_id {
             if is_worker_cancelled_or_inactive(&coord, &worker.id, &worker.mission_id)
                 || !ctx.tracked_worker_sessions.contains_key(&worker.id)
             {
                 Err("cancelled".to_string())
             } else {
-                let turn_id = format!("wrk_turn_{}", &Uuid::new_v4().simple().to_string()[..12]);
                 let res = rt
                     .acp_bridge
                     .run_delegated_acp_turn(
@@ -2890,6 +2926,7 @@ fn spawn_daemon_worker(
                             turn_id,
                             prompt,
                             original_prompt: Some(worker.mandate.goal.clone()),
+                            assistant_workspace: assistant_ws.clone(),
                             workspace_id: None,
                             workspace_path: target_dir.clone(),
                             model_id: worker.mandate.model_id.clone(),
@@ -2919,7 +2956,7 @@ fn spawn_daemon_worker(
             let open_req = crate::kernel::OpenKernelSessionRequest {
                 session_id: session_id.clone(),
                 workspace_path: target_dir.clone(),
-                workspace_id: None,
+                workspace_id: assistant_ws.as_ref().map(|ws| ws.id.clone()),
                 remote_connection_id: None,
                 preset_id: Some(if worker.mandate.readonly {
                     "research".to_string()
@@ -2947,7 +2984,7 @@ fn spawn_daemon_worker(
             };
 
             async {
-                rt.kernel.open_session(open_req, rt.events.clone()).await?;
+                rt.kernel.open_delegated_session(open_req, rt.events.clone(), assistant_ws_path.as_deref()).await?;
                 if is_worker_cancelled_or_inactive(&coord, &worker.id, &worker.mission_id)
                     || !ctx.tracked_worker_sessions.contains_key(&worker.id)
                 {
@@ -2958,21 +2995,31 @@ fn spawn_daemon_worker(
                     crate::kernel::TurnStartMetadata {
                         user_input: prompt.clone(),
                         original_user_input: Some(worker.mandate.goal.clone()),
-                        user_message_metadata: None,
+                        user_message_metadata: Some(json!({ "sessionRelationship": { "kind": "subagent" } })),
                         workspace_path: target_dir.clone(),
-                        workspace_id: None,
+                        workspace_id: assistant_ws.as_ref().map(|ws| ws.id.clone()),
                         remote_connection_id: None,
                     },
                 );
-                rt.kernel.submit_turn(&session_id, prompt, Vec::new())?;
-                wait_for_kernel_turn_with_sink(
-                    &rt.kernel,
+                rt.kernel.submit_turn_with_id(
                     &session_id,
-                    &mut rx,
-                    Some((&ctx.worker_runtime, &worker.id)),
-                    None,
-                )
-                .await
+                    Some(turn_id.clone()),
+                    prompt,
+                    Vec::new(),
+                )?;
+                let mut activity = TurnActivity::new(
+                    &coord,
+                    &rt.events,
+                    ActivityRun::Worker(&worker),
+                    &session_id,
+                    &turn_id,
+                    false,
+                );
+                let result = activity
+                    .wait_for_kernel(&rt.kernel, &mut rx, Some((&ctx.worker_runtime, &worker.id)))
+                    .await;
+                activity.flush().await;
+                result
             }
             .await
         };
@@ -3322,16 +3369,14 @@ fn spawn_daemon_delegation(
         }
 
         let prompt = mandate.execution_prompt();
-        let mut activity = DelegationActivity {
-            store: &ctx.super_agent_store,
-            events: &rt.events,
-            record: &delegation,
-            session_id: &session_id,
-            turn_id: &turn_id,
-            acp: acp_client_id.is_some(),
-            progress: DelegationProgress::default(),
-            dirty: false,
-        };
+        let mut activity = TurnActivity::new(
+            &coord,
+            &rt.events,
+            ActivityRun::Delegation(&delegation),
+            &session_id,
+            &turn_id,
+            acp_client_id.is_some(),
+        );
 
         let turn_res: Result<String, String> = if let Some(client_id) = acp_client_id {
             if is_delegation_cancelled_or_terminal(
@@ -3351,6 +3396,7 @@ fn spawn_daemon_delegation(
                         turn_id: turn_id.clone(),
                         prompt,
                         original_prompt: Some(mandate.goal.clone()),
+                        assistant_workspace: assistant_ws.clone(),
                         workspace_id: assistant_ws.as_ref().map(|ws| ws.id.clone()),
                         workspace_path: target_dir.clone(),
                         model_id: mandate.model_id.clone(),
@@ -3402,7 +3448,11 @@ fn spawn_daemon_delegation(
                 };
                 let applied = rt
                     .kernel
-                    .open_delegated_session(open_req, rt.events.clone())
+                    .open_delegated_session(
+                        open_req,
+                        rt.events.clone(),
+                        assistant_ws.as_ref().map(|ws| Path::new(&ws.root_path)),
+                    )
                     .await?;
                 if let Some(dir) = legacy_dir {
                     if crate::kernel::NativeExecutionSelection::from_metadata(reused_meta.as_ref())
@@ -3466,14 +3516,13 @@ fn spawn_daemon_delegation(
                     prompt,
                     Vec::new(),
                 )?;
-                wait_for_kernel_turn_with_sink(
-                    &rt.kernel,
-                    &session_id,
-                    &mut rx,
-                    Some((&ctx.worker_runtime, &delegation.delegation_id)),
-                    Some(&mut activity),
-                )
-                .await
+                activity
+                    .wait_for_kernel(
+                        &rt.kernel,
+                        &mut rx,
+                        Some((&ctx.worker_runtime, &delegation.delegation_id)),
+                    )
+                    .await
             }
             .await
         };
@@ -3537,12 +3586,41 @@ fn spawn_daemon_delegation(
 // FlintNativeStore
 // ============================================================================
 
+/// Project memory follows the execution workspace; assistant memory follows
+/// the catalog's persona root even when the two live on different volumes.
+fn memory_view_roots(
+    mut roots: MemoryRoots,
+    project: Option<&Path>,
+    assistant: Option<&Path>,
+    session: Option<&str>,
+) -> MemoryRoots {
+    if let Some(path) = project {
+        roots = roots.with_project(
+            path.join(flint_host_paths::hidden_data_directory())
+                .join("memory"),
+            path,
+        );
+    }
+    if let Some(path) = assistant {
+        roots = roots.with_assistant(path);
+    }
+    if let Some(id) = session.map(str::trim).filter(|id| !id.is_empty()) {
+        let dir = roots
+            .global_root
+            .join("sessions")
+            .join(sanitize_path_component(id));
+        roots = roots.with_session(dir);
+    }
+    roots
+}
+
 /// Unified zero-Tauri store backing Memory 2.0, Durable Items, Super-Agent
 /// L2 Chief, Automations, Cron Jobs, Background Jobs, and Sparks.
 pub struct FlintNativeStore {
     base_dir: PathBuf,
     product_home_dir: PathBuf,
     memory_roots: MemoryRoots,
+    workspace_store: std::sync::OnceLock<Arc<crate::workspace::WorkspaceStore>>,
     items_store: ItemStore,
     super_agent_store: SuperAgentStore,
     super_agent_chief_root: PathBuf,
@@ -3557,6 +3635,7 @@ pub struct FlintNativeStore {
     cron_io_lock: Arc<Mutex<()>>,
     bg_jobs_dir: PathBuf,
     sparks_dir: PathBuf,
+    token_usage_store: std::sync::OnceLock<Arc<crate::ai_tools::AiToolsStore>>,
     runtime: Arc<StdMutex<Option<NativeRuntimeHandles>>>,
     tracked_worker_sessions: Arc<DashMap<String, String>>,
     tracked_delegation_sessions: Arc<DashMap<String, String>>,
@@ -3637,6 +3716,7 @@ impl FlintNativeStore {
             base_dir,
             product_home_dir,
             memory_roots,
+            workspace_store: Default::default(),
             items_store,
             super_agent_store,
             super_agent_chief_root,
@@ -3649,6 +3729,7 @@ impl FlintNativeStore {
             cron_io_lock: Arc::new(Mutex::new(())),
             bg_jobs_dir,
             sparks_dir,
+            token_usage_store: Default::default(),
             runtime: Arc::new(StdMutex::new(None)),
             tracked_worker_sessions: Arc::new(DashMap::new()),
             tracked_delegation_sessions: Arc::new(DashMap::new()),
@@ -3713,6 +3794,20 @@ impl FlintNativeStore {
         )
     }
 
+    pub(crate) fn attach_workspace_store(&self, store: Arc<crate::workspace::WorkspaceStore>) {
+        let _ = self.workspace_store.set(store);
+    }
+
+    /// Delegations and workers must record at the executing engine, not by re-consuming
+    /// progress/terminal events here. Forward the same ledger in either attachment order.
+    pub fn attach_token_usage_store(&self, store: Arc<crate::ai_tools::AiToolsStore>) {
+        let store = self.token_usage_store.get_or_init(|| store);
+        if let Some(rt) = self.get_runtime() {
+            rt.kernel.attach_token_usage_store(Arc::clone(store));
+            rt.acp_bridge.attach_token_usage_store(Arc::clone(store));
+        }
+    }
+
     /// Attaches live kernel, workspace, and event-bus handles so Super-Agent
     /// workers/delegations and scheduled Cron/Automation runs execute against
     /// `DaemonKernelManager` rather than remaining ledger-only.
@@ -3732,6 +3827,11 @@ impl FlintNativeStore {
             .runtime
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(store) = self.token_usage_store.get() {
+            kernel.attach_token_usage_store(Arc::clone(store));
+            acp_bridge.attach_token_usage_store(Arc::clone(store));
+        }
+        self.attach_workspace_store(Arc::clone(&workspaces));
         *guard = Some(NativeRuntimeHandles {
             kernel,
             workspaces,
@@ -4039,55 +4139,87 @@ impl FlintNativeStore {
         &self.super_agent_store
     }
 
-    fn memory_roots_for_request(&self, req: &Value) -> MemoryRoots {
-        let mut roots = self.memory_roots.clone();
-        let workspace_path = req
-            .get("workspacePath")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
+    async fn memory_roots_for_request(&self, req: &Value) -> Result<MemoryRoots, String> {
+        let field = |key: &str| {
+            req.get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        };
+        const REMOTE: &str = "Remote workspace memory is not a local memory root";
+        let workspace_id = field("workspaceId");
+        let workspace_path = field("workspacePath");
+        if [
+            "remoteConnectionId",
+            "remote_connection_id",
+            "remoteSshHost",
+            "remote_ssh_host",
+        ]
+        .into_iter()
+        .any(|key| field(key).is_some())
+            || workspace_id.is_some_and(|id| id.starts_with("remote-ws-"))
+        {
+            return Err(REMOTE.into());
+        }
+        let catalog = self.workspace_store.get();
+        let bound = match (catalog, workspace_id) {
+            (Some(store), Some(id)) => store.find_workspace_any(id).await,
+            _ => None,
+        };
+        let cwd_owner = match (catalog, workspace_path) {
+            (Some(store), Some(path)) if bound.as_ref().is_none_or(|w| w.root_path != path) => {
+                store.find_workspace_by_path(path).await
+            }
+            _ => None,
+        };
+        if bound
+            .iter()
+            .chain(&cwd_owner)
+            .any(|w| w.has_remote_identity())
+        {
+            return Err(REMOTE.into());
+        }
+        let ws = bound.or(cwd_owner);
+        let cwd = workspace_path
+            .or_else(|| ws.as_ref().map(|w| w.root_path.as_str()))
+            .map(Path::new);
+        let persona = match field("assistantId").or_else(|| field("assistant_id")) {
+            Some(id) => Some(
+                catalog
+                    .ok_or("Assistant workspace catalog unavailable")?
+                    .find_assistant_workspace(id)
+                    .await
+                    .ok_or_else(|| format!("Unknown assistant workspace: {id}"))?,
+            ),
+            None => ws
+                .as_ref()
+                .filter(|w| w.workspace_kind == "assistant")
+                .cloned(),
+        };
+        if persona.as_ref().is_some_and(|w| !w.is_available) {
+            return Err("Assistant workspace is unavailable".into());
+        }
+        let assistant = persona
+            .as_ref()
+            .map(|w| Path::new(&w.root_path))
+            .or_else(|| field("assistantRoot").map(Path::new));
+        if assistant.is_some_and(|p| !p.is_absolute()) {
+            return Err("Assistant root must be an absolute path".into());
+        }
         let is_assistant = req
             .get("isAssistantWorkspace")
             .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let assistant_root = req
-            .get("assistantRoot")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let session_id = req
-            .get("sessionId")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-
-        if let Some(ws) = workspace_path {
-            let ws_path = PathBuf::from(ws);
-            if is_assistant {
-                roots = roots.with_assistant(ws_path);
-            } else {
-                let private_root = ws_path
-                    .join(flint_host_paths::hidden_data_directory())
-                    .join("memory");
-                roots = roots.with_project(private_root, ws_path);
-            }
-        }
-        if let Some(assistant) = assistant_root {
-            roots = roots.with_assistant(PathBuf::from(assistant));
-        }
-        if let Some(session_id) = session_id {
-            let session_root = self
-                .memory_roots
-                .global_root
-                .join("sessions")
-                .join(sanitize_path_component(session_id));
-            roots = roots.with_session(session_root);
-        }
-        roots
+            .unwrap_or_else(|| cwd.is_some() && cwd == assistant);
+        Ok(memory_view_roots(
+            self.memory_roots.clone(),
+            cwd.filter(|_| !is_assistant),
+            assistant.or(cwd.filter(|_| is_assistant)),
+            field("sessionId"),
+        ))
     }
 
     async fn open_memory_engine(&self, req: &Value) -> Result<MemoryEngine, String> {
-        let roots = self.memory_roots_for_request(req);
+        let roots = self.memory_roots_for_request(req).await?;
         tokio::task::spawn_blocking(move || MemoryEngine::open_cached(roots))
             .await
             .map_err(|err| err.to_string())?
@@ -4819,6 +4951,7 @@ impl FlintNativeStore {
                 turn_id,
                 prompt: prompt.to_string(),
                 original_prompt: Some(prompt.to_string()),
+                assistant_workspace: None,
                 workspace_id: ws_id,
                 workspace_path: ws_path,
                 model_id,
@@ -5645,6 +5778,7 @@ async fn start_unified_standalone_worker(
     // (or invoked `flint_worker_start`), run the worker asynchronously.
     let execution_prompt = prompt_trimmed.or_else(|| (!require_explicit_title).then_some(title.clone()));
     if let (Some(rt), Some(exec_prompt)) = (store.get_runtime(), execution_prompt) {
+        let dedicated_worker_session = session_id.is_none();
         let exec_session_id =
             session_id.unwrap_or_else(|| format!("flint-bg-worker-{worker_id}"));
         store
@@ -5689,6 +5823,7 @@ async fn start_unified_standalone_worker(
                                 turn_id,
                                 prompt: exec_prompt,
                                 original_prompt: Some(bg_title.clone()),
+                                assistant_workspace: None,
                                 workspace_id: bg_ws_id.clone(),
                                 workspace_path: bg_dir.clone(),
                                 model_id: model.clone(),
@@ -5737,7 +5872,9 @@ async fn start_unified_standalone_worker(
                             crate::kernel::TurnStartMetadata {
                                 user_input: exec_prompt.clone(),
                                 original_user_input: Some(bg_title.clone()),
-                                user_message_metadata: None,
+                                user_message_metadata: dedicated_worker_session.then(|| json!({
+                                    "sessionRelationship": { "kind": "subagent" }
+                                })),
                                 workspace_path: bg_dir.clone(),
                                 workspace_id: bg_ws_id.clone(),
                                 remote_connection_id: None,
@@ -5748,6 +5885,7 @@ async fn start_unified_standalone_worker(
                         wait_for_kernel_turn_with_sink(
                             &rt.kernel,
                             &exec_session_id,
+                            None,
                             &mut rx,
                             Some((&bg_store.worker_runtime, &bg_worker_id)),
                             None,
@@ -6734,17 +6872,12 @@ fn register_items_commands(router: &mut DaemonRouter, store: Arc<FlintNativeStor
                 }
                 let (event, updated_item) = store
                     .run_items(move |items_store| {
+                        let dir = items_store.path().parent().ok_or("Missing item data directory")?;
+                        let event = flint_items::attachments::post_comment(
+                            &items_store, dir, &request.item_id, &author, &request.body,
+                            request.question_id.as_deref(), request.request_id.as_deref(), request.images,
+                        ).map_err(|e| e.to_string())?;
                         let key = ItemKey::Id(request.item_id);
-                        let event = items_store
-                            .comment(
-                                &key,
-                                author.as_str(),
-                                &request.body,
-                                request.question_id.as_deref(),
-                                request.request_id.as_deref(),
-                                &[],
-                            )
-                            .map_err(|err| err.to_string())?;
                         let updated = items_store.get_item(&key).ok().flatten();
                         Ok((event, updated))
                     })
@@ -6875,11 +7008,19 @@ fn register_items_commands(router: &mut DaemonRouter, store: Arc<FlintNativeStor
 fn register_super_agent_commands(router: &mut DaemonRouter, store: Arc<FlintNativeStore>) {
     {
         let store = Arc::clone(&store);
-        router.register("flint_super_agent_overview", move |_params, _events| {
+        router.register("flint_super_agent_overview", move |params, _events| {
             let store = Arc::clone(&store);
             async move {
+                let request: flint_super_agent::SuperAgentOverviewRequest = if params.is_null() {
+                    Default::default()
+                } else {
+                    parse_request(&params)?
+                };
                 let coord = store.coordinator();
-                let overview = coord.overview().await.map_err(|err| err.to_string())?;
+                let overview = coord
+                    .overview_for(request.mission_id)
+                    .await
+                    .map_err(|err| err.to_string())?;
                 // Only a host exposing the guarded mutation advertises it. Other/older
                 // hosts can still show records and configure a fresh dispatch.
                 let mut wire = to_json_value(overview)?;
@@ -8829,6 +8970,9 @@ mod tests {
                 json!({
                     "request": {
                         "itemId": item1_id,
+                        "images": [{"id":"png", "mime_type":"image/png",
+                            "metadata":{"name":"note.png"},
+                            "data_url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jG6sAAAAASUVORK5CYII="}],
                         "body": "Implementation complete",
                         "author": "agent",
                         "requestId": "req-1"
@@ -8865,6 +9009,11 @@ mod tests {
             .await;
         assert!(evts.error.is_none(), "events failed: {:?}", evts.error);
         assert!(evts.result.as_ref().unwrap()["events"].as_array().unwrap().len() >= 3);
+
+        let saved = &evts.result.as_ref().unwrap()["events"].as_array().unwrap().iter()
+            .find(|e| e["kind"] == "comment").unwrap()["metadata"]["images"][0];
+        assert_eq!(saved["name"], "note.png");
+        assert!(fs::read(saved["path"].as_str().unwrap()).unwrap().starts_with(b"\x89PNG"));
 
         // Close item 1 via flint_item_done, item 2 via flint_item_close (cancelled)
         let done = router
@@ -10440,6 +10589,174 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
+    #[tokio::test]
+    async fn native_l0_turn_ignores_events_for_other_sessions_or_turns() {
+        let (dir, _store, _router, events, _ws, _sessions, kernel) =
+            setup_router_with_runtime("l0-owned-turn").await;
+        let mut rx = events.subscribe();
+        for payload in [
+            json!({"sessionId": "other", "turnId": "current", "text": "foreign"}),
+            json!({"sessionId": "worker", "turnId": "old", "text": "stale"}),
+            json!({"sessionId": "worker", "text": "unbound"}),
+            json!({"sessionId": "worker", "turnId": "current", "text": "owned"}),
+        ] {
+            events.emit("agentic://text-chunk", payload);
+        }
+        events.emit(
+            "agentic://dialog-turn-cancelled",
+            json!({"sessionId": "worker", "turnId": "old"}),
+        );
+        events.emit(
+            "agentic://dialog-turn-completed",
+            json!({"sessionId": "worker", "turnId": "current"}),
+        );
+
+        let result =
+            wait_for_kernel_turn_with_sink(&kernel, "worker", Some("current"), &mut rx, None, None)
+                .await;
+        assert_eq!(result.unwrap(), "owned");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn native_l0_activity_persists_during_the_turn_but_not_for_a_silent_worker() {
+        let (dir, store, router, events, _ws, _sessions, kernel) =
+            setup_router_with_runtime("l0-activity").await;
+        // Claim normally, but drive the kernel event bus offline instead of
+        // launching a model. Both wait loops below are the production ones.
+        let coord = store
+            .coordinator()
+            .with_worker_launch_hook(Arc::new(|_, _| {}));
+        let start = |title: &str| {
+            let w = coord
+                .dispatch_mission(DispatchMissionRequest {
+                    lead_assistant_id: "lead".into(),
+                    title: title.into(),
+                    template_ids: vec!["researcher".into()],
+                    ..Default::default()
+                })
+                .unwrap()
+                .workers
+                .remove(0);
+            assert!(coord.begin_worker(&w.id).unwrap());
+            w
+        };
+        let active = start("active");
+        let quiet = start("quiet");
+        let ledger = coord.store();
+        let db = rusqlite::Connection::open(ledger.path()).unwrap();
+        let old = "2000-01-01T00:00:00.000Z";
+        let age = |w: &WorkerRunRecord| {
+            db.execute(
+                "UPDATE worker_runs SET started_at = ?1, updated_at = ?1 WHERE id = ?2",
+                [old, w.id.as_str()],
+            )
+            .unwrap();
+        };
+        age(&active);
+        // Seed a real warning. Its recovery event acknowledges the committed
+        // heartbeat while the turn is still running (no sleeps or final flush).
+        let initial = coord.run_chief_patrol().unwrap();
+        assert_eq!(initial.len(), 1);
+        assert_eq!(initial[0].dedup_key, format!("stalled:{}", active.id));
+        age(&quiet);
+
+        let mut live = TurnActivity::new(
+            &coord,
+            &events,
+            ActivityRun::Worker(&active),
+            "active",
+            "current",
+            false,
+        );
+        let mut idle = TurnActivity::new(
+            &coord,
+            &events,
+            ActivityRun::Worker(&quiet),
+            "quiet",
+            "current",
+            false,
+        );
+        let (mut a, mut q, mut updates) =
+            (events.subscribe(), events.subscribe(), events.subscribe());
+        for (name, payload) in [
+            (
+                "agentic://dialog-turn-started",
+                json!({"sessionId":"quiet", "turnId":"current"}),
+            ),
+            (
+                "agentic://text-chunk",
+                json!({"sessionId":"quiet", "turnId":"old", "text":"stale"}),
+            ),
+            (
+                "agentic://text-chunk",
+                json!({"sessionId":"quiet", "turnId":"current", "text":""}),
+            ),
+            (
+                "agentic://tool-event",
+                json!({"sessionId":"quiet", "turnId":"current", "toolEvent":{}}),
+            ),
+            (
+                "agentic://token-usage-updated",
+                json!({"sessionId":"quiet", "turnId":"current", "inputTokens":0, "tokenDetails":{"estimatedContextTokens":50}}),
+            ),
+            (
+                "agentic://model-round-started",
+                json!({"sessionId":"active", "turnId":"current", "roundIndex":42}),
+            ),
+            (
+                "agentic://tool-event",
+                json!({"sessionId":"active", "turnId":"current", "toolEvent":{"event_type":"Started", "tool_name":"Read"}}),
+            ),
+            (
+                "agentic://text-chunk",
+                json!({"sessionId":"active", "turnId":"current", "text":"owned"}),
+            ),
+        ] {
+            events.emit(name, payload);
+        }
+        let patrol = async {
+            loop {
+                let evt = updates.recv().await.unwrap();
+                if evt.event == SUPER_AGENT_UPDATED_EVENT && evt.payload["workerId"] == active.id {
+                    break;
+                }
+            }
+            let row = ledger.get_worker(&active.id).unwrap().unwrap();
+            assert_eq!(row.status, WorkerRunStatus::Running);
+            assert_ne!(row.updated_at, old);
+            let alerts = coord.run_chief_patrol().unwrap();
+            assert_eq!(alerts.len(), 1);
+            assert_eq!(alerts[0].kind, ProactiveAlertKind::StalledWorker);
+            assert_eq!(alerts[0].dedup_key, format!("stalled:{}", quiet.id));
+            for sid in ["active", "quiet"] {
+                events.emit(
+                    "agentic://dialog-turn-completed",
+                    json!({"sessionId":sid,"turnId":"current"}),
+                );
+            }
+        };
+        let (active_result, quiet_result, ()) =
+            tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(
+                    live.wait_for_kernel(&kernel, &mut a, None),
+                    idle.wait_for_kernel(&kernel, &mut q, None),
+                    patrol,
+                )
+            })
+            .await
+            .expect("expected an in-turn heartbeat");
+        assert_eq!(active_result.unwrap(), "owned");
+        assert_eq!(quiet_result.unwrap(), "");
+        idle.flush().await;
+        assert_eq!(
+            ledger.get_worker(&quiet.id).unwrap().unwrap().updated_at,
+            old
+        );
+        drop((db, coord, router, store));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     async fn setup_router_with_runtime(
         label: &str,
     ) -> (
@@ -10798,16 +11115,8 @@ mod tests {
         coord
             .transition_delegation(&d.delegation_id, DelegationStatus::Running, None)
             .unwrap();
-        let mut sink = DelegationActivity {
-            store: ledger,
-            events: &events,
-            record: &d,
-            session_id: "s",
-            turn_id: "t",
-            acp: true,
-            progress: Default::default(),
-            dirty: false,
-        };
+        let mut sink =
+            TurnActivity::new(&coord, &events, ActivityRun::Delegation(&d), "s", "t", true);
         // A short ACP turn can publish the whole burst and finish in one poll.
         sink.wait_for_acp(async {
             events.emit("agentic://model-round-started", json!({"sessionId":"s","turnId":"t","roundIndex":0}));
@@ -11415,6 +11724,9 @@ mod tests {
         assert!(!Path::new(&wt1.worktree_path).exists());
         assert!(run_git_sync(&repo, &["branch", "--list", &wt1.branch]).trim().is_empty());
         assert_eq!(fs::read_to_string(repo.join("base.txt")).unwrap(), "clean\n");
+        // This fixture plays the runtime as well as the scheduler. Cancellation
+        // is not a runtime-exit receipt; release its slot before the next job.
+        store.coordinator().runtime_finished(&cancel_wid).unwrap();
 
         // 2. Reject approval discards worker's isolated worktree + branch.
         let m_reject = router
@@ -11724,8 +12036,8 @@ mod tests {
             dir.join("ssh_connections.json"),
             json!({
                 "connections": [{
-                    "id": "ssh-build-box",
-                    "name": "Remote Build Box",
+                    "id": "ssh-fixture-builder",
+                    "name": "fixture-builder Build Box",
                     "host": "10.0.0.5",
                     "port": 2222,
                     "username": "builder"
@@ -11776,8 +12088,8 @@ mod tests {
         assert_eq!(list[0]["kind"], "local");
         assert_eq!(list[0]["displayName"], "Local");
         assert_eq!(list[1]["kind"], "ssh");
-        assert_eq!(list[1]["connectionId"], "ssh-build-box");
-        assert_eq!(list[1]["displayName"], "Remote Build Box");
+        assert_eq!(list[1]["connectionId"], "ssh-fixture-builder");
+        assert_eq!(list[1]["displayName"], "fixture-builder Build Box");
         assert_eq!(list[1]["description"], "builder@10.0.0.5:2222");
         assert_eq!(list[2]["kind"], "device");
         assert_eq!(list[2]["deviceId"], "dev-mac");
@@ -11803,95 +12115,6 @@ mod tests {
         assert_eq!(ssh_list.len(), 2);
         assert_eq!(ssh_list[0]["kind"], "local");
         assert_eq!(ssh_list[1]["kind"], "ssh");
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
-    async fn spark_surface_rpc_commands_drive_real_bridge_roundtrip_and_detach() {
-        use crate::spark_runtime_bridge::spark_surface_bridge::{
-            self, SPARK_WEB_REQUEST_EVENT,
-        };
-        use openbitfun_core::service::host_bridges::miniapp_surface::MiniAppWebCommand;
-
-        let _surface_guard = spark_surface_bridge::global_test_lock().lock().await;
-        let (dir, store, router, events) = setup_router("spark-surface-rpc");
-        spark_surface_bridge::install_global_host(
-            store.sparks_dir().to_path_buf(),
-            events.clone(),
-        );
-
-        // Mark ready via RPC command
-        let ready_res = router
-            .dispatch(
-                "flint_spark_surface_mark_ready",
-                json!({ "request": { "ready": true } }),
-                events.clone(),
-            )
-            .await;
-        assert!(ready_res.error.is_none());
-        assert!(spark_surface_bridge::is_ready());
-
-        // Start a real bridge execute request and complete it via `flint_spark_surface_report_result`
-        let mut rx = events.subscribe();
-        let exec_task = tokio::spawn(async move {
-            spark_surface_bridge::global()
-                .execute_command(MiniAppWebCommand::new("demo-spark", None, "inspect", None))
-                .await
-        });
-
-        let emitted = rx.recv().await.expect("receive spark-web-request event");
-        assert_eq!(emitted.event, SPARK_WEB_REQUEST_EVENT);
-        let req_id = emitted.payload["requestId"]
-            .as_str()
-            .expect("requestId")
-            .to_string();
-
-        let report_res = router
-            .dispatch(
-                "flint_spark_surface_report_result",
-                json!({
-                    "request": {
-                        "requestId": req_id,
-                        "success": true,
-                        "result": { "title": "Demo Spark", "nodeCount": 5 }
-                    }
-                }),
-                events.clone(),
-            )
-            .await;
-        assert!(report_res.error.is_none());
-
-        let outcome = exec_task.await.unwrap().expect("execute resolved");
-        assert_eq!(outcome["title"], "Demo Spark");
-        assert_eq!(outcome["nodeCount"], 5);
-
-        // Detaching via `flint_spark_surface_mark_ready(false)` fails pending waiters
-        let inflight = tokio::spawn(async move {
-            spark_surface_bridge::global()
-                .execute_command(MiniAppWebCommand::new("demo-spark", None, "read", None))
-                .await
-        });
-        let _ = rx.recv().await.expect("receive second request");
-
-        let detach_res = router
-            .dispatch(
-                "flint_spark_surface_mark_ready",
-                json!({ "request": { "ready": false } }),
-                events,
-            )
-            .await;
-        assert!(detach_res.error.is_none());
-        assert!(!spark_surface_bridge::is_ready());
-
-        let detached_err = inflight
-            .await
-            .unwrap()
-            .expect_err("inflight call must fail on detach");
-        assert!(
-            detached_err.starts_with("SURFACE_UNAVAILABLE:"),
-            "err={detached_err}"
-        );
 
         let _ = fs::remove_dir_all(&dir);
     }

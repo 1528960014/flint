@@ -5,6 +5,7 @@
 //! byte-for-byte parity with Tauri desktop across Antigravity, Freehand, OMP,
 //! Claude Code, Codex, OpenCode, Cursor, and custom ACP clients.
 
+use crate::ai_tools::{AiToolsStore, StoredTokenUsageRecord};
 use crate::config::{
     canonical_workspace_root_norm, local_workspace_stable_storage_id, unwrap_request,
     FlintStorageRoots,
@@ -93,6 +94,8 @@ pub struct DelegatedAcpTurnRequest {
     pub turn_id: String,
     pub prompt: String,
     pub original_prompt: Option<String>,
+    /// Host-resolved persona; distinct from the execution and storage workspace.
+    pub assistant_workspace: Option<WorkspaceInfoDto>,
     pub workspace_id: Option<String>,
     pub workspace_path: Option<String>,
     pub model_id: Option<String>,
@@ -317,6 +320,7 @@ impl Drop for AcpTurnLease {
 /// unrelated `flint-daemon` unit tests and startup paths pay zero cost.
 pub struct DaemonAcpBridge {
     service: OnceCell<Arc<AcpClientService>>,
+    token_usage_store: StdRwLock<Option<Arc<AiToolsStore>>>,
     event_journal: Arc<SessionEventJournal>,
     event_bus: Arc<StdRwLock<Option<DaemonEventBus>>>,
     emitter_installed: OnceCell<()>,
@@ -339,6 +343,7 @@ impl DaemonAcpBridge {
     pub fn with_roots(roots: FlintStorageRoots) -> Self {
         Self {
             service: OnceCell::new(),
+            token_usage_store: StdRwLock::new(None),
             event_journal: Arc::new(SessionEventJournal::new()),
             event_bus: Arc::new(StdRwLock::new(None)),
             emitter_installed: OnceCell::new(),
@@ -451,6 +456,40 @@ impl DaemonAcpBridge {
         if let Ok(mut guard) = self.event_bus.write() {
             *guard = Some(events);
         }
+    }
+
+    /// Composition-root injection; the bridge never creates a competing ledger.
+    pub fn attach_token_usage_store(&self, store: Arc<AiToolsStore>) {
+        *self
+            .token_usage_store
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(store);
+    }
+
+    fn usage_target(
+        &self,
+        scope: Option<&AcpWorkspaceScope>,
+        worker: bool,
+        sid: &str,
+    ) -> Option<AcpUsageTarget> {
+        let store = self.token_usage_store.read().ok()?.clone()?;
+        let metadata = scope
+            .filter(|_| openbitfun_core_types::session::validate_session_id(sid).is_ok())
+            .map(|s| {
+                let parent = if s.is_remote {
+                    s.session_storage_path.clone()
+                } else {
+                    self.roots
+                        .local_workspace_sessions_dir(&s.owning_workspace_path)
+                };
+                parent.join(sid).join("metadata.json")
+            });
+        Some(AcpUsageTarget {
+            store,
+            metadata,
+            worker,
+            assistant_id: scope.and_then(|s| s.assistant_id.clone()),
+        })
     }
 
     /// Returns the lazily-initialized `AcpClientService`, installing the global
@@ -628,6 +667,19 @@ impl DaemonAcpBridge {
             .is_some_and(|snap| snap.running)
     }
 
+    /// Do not initialize ACP or clone its event log during a history read.
+    pub(crate) fn while_history_turn_inactive<T>(
+        &self,
+        sid: &str,
+        tid: &str,
+        action: impl FnOnce() -> T,
+    ) -> Option<T> {
+        match self.service.get() {
+            Some(service) => service.while_history_turn_inactive(sid, tid, action),
+            None => Some(action()),
+        }
+    }
+
     /// Attempts to inject steering input into an active ACP turn.
     pub async fn steer_session(
         &self,
@@ -776,6 +828,7 @@ impl DaemonAcpBridge {
         let emitter = AcpDaemonEventEmitter::new(events.clone(), Arc::clone(&service));
         emitter.publish("agentic://dialog-turn-started", start_payload);
 
+        let usage_target = self.usage_target(scope.as_ref(), false, session_id);
         let sid = session_id.to_string();
         let tid = turn_id.to_string();
         let cid = client_id.to_string();
@@ -799,6 +852,7 @@ impl DaemonAcpBridge {
                 service,
                 emitter,
                 AcpStreamTurnParams {
+                    usage_target,
                     lease,
                     session_id: sid,
                     turn_id: tid,
@@ -1102,7 +1156,7 @@ impl DaemonAcpBridge {
         self.attach_event_bus(events.clone());
         let service = self.service().await?;
 
-        let scope = resolve_optional_acp_session_scope(
+        let scope = resolve_acp_turn_scope(
             &self.roots,
             workspace_store,
             &service,
@@ -1111,6 +1165,13 @@ impl DaemonAcpBridge {
             request.workspace_path.as_deref(),
             None,
             None,
+            request
+                .assistant_workspace
+                .as_ref()
+                .map(|workspace| TurnPersona {
+                    workspace,
+                    delegated_cwd: request.workspace_path.as_deref(),
+                }),
         )
         .await?;
 
@@ -1265,6 +1326,7 @@ impl DaemonAcpBridge {
             armed: true,
         };
         let events = events.clone();
+        let usage_target = self.usage_target(scope.as_ref(), request.is_worker_session, &request.session_id);
         let completed = tokio::spawn(async move {
             if pending_history_seed.is_some() {
                 if let Some(storage_path) = session_storage_path.as_deref() {
@@ -1304,6 +1366,7 @@ impl DaemonAcpBridge {
                 Arc::clone(&service),
                 emitter,
                 AcpStreamTurnParams {
+                    usage_target,
                     lease,
                     session_id: request.session_id,
                     turn_id: request.turn_id,
@@ -1340,6 +1403,8 @@ struct AcpWorkspaceScope {
     project_workspace_id: String,
     project_workspace_path: String,
     owning_workspace_path: PathBuf,
+    storage_roots: FlintStorageRoots,
+    assistant_root: Option<PathBuf>,
     is_assistant: bool,
     is_remote: bool,
     assistant_id: Option<String>,
@@ -1359,8 +1424,8 @@ impl AcpWorkspaceScope {
         fallback_remote_connection_id: Option<&str>,
         fallback_remote_ssh_host: Option<&str>,
     ) -> Self {
-        let is_remote = workspace.workspace_kind == "remote";
-        let is_assistant = workspace.workspace_kind == "assistant";
+        let is_remote = workspace.has_remote_identity();
+        let is_assistant = !is_remote && workspace.workspace_kind == "assistant";
         let metadata_str = |keys: &[&str]| -> Option<String> {
             let obj = workspace.metadata.as_ref()?.as_object()?;
             for key in keys {
@@ -1419,6 +1484,8 @@ impl AcpWorkspaceScope {
 
         Self {
             workspace_id: workspace.id,
+            storage_roots: roots.clone(),
+            assistant_root: is_assistant.then(|| PathBuf::from(&workspace.root_path)),
             workspace_path: workspace.root_path,
             project_workspace_id,
             project_workspace_path,
@@ -1433,6 +1500,25 @@ impl AcpWorkspaceScope {
             harness_profile_dir: workspace.harness_profile_dir,
             harness_model_id: workspace.harness_model_id,
         }
+    }
+
+    fn memory_roots(
+        &self,
+        session: &str,
+    ) -> flint_memory2::MemoryResult<flint_memory2::MemoryRoots> {
+        let cwd = if self.is_assistant {
+            Path::new(&self.workspace_path)
+        } else {
+            &self.owning_workspace_path
+        };
+        flint_memory2::MemoryEngine::resolve_workspace_roots(
+            &self.storage_roots,
+            Some(cwd),
+            Some(cwd) == self.assistant_root.as_deref(),
+            None,
+            self.assistant_root.as_deref(),
+            Some(session),
+        )
     }
 
     fn launch_overrides(&self) -> Option<AcpSessionLaunchOverrides> {
@@ -1606,7 +1692,7 @@ async fn resolve_acp_workspace_scope(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned);
-        let is_remote = remote_conn.is_some();
+        let is_remote = remote_conn.is_some() || ssh_host.is_some();
         let owning_path = PathBuf::from(path);
         let stable_id = trimmed_id.map(ToOwned::to_owned).unwrap_or_else(|| {
             if is_remote {
@@ -1633,6 +1719,8 @@ async fn resolve_acp_workspace_scope(
             workspace_path: path.to_string(),
             project_workspace_id: stable_id,
             project_workspace_path: path.to_string(),
+            storage_roots: roots.clone(),
+            assistant_root: is_assistant.then(|| owning_path.clone()),
             owning_workspace_path: owning_path,
             is_assistant,
             is_remote,
@@ -1660,6 +1748,83 @@ async fn resolve_optional_acp_session_scope(
     remote_connection_id: Option<&str>,
     remote_ssh_host: Option<&str>,
 ) -> Result<Option<AcpWorkspaceScope>, String> {
+    resolve_acp_turn_scope(
+        roots,
+        workspace_store,
+        service,
+        session_id,
+        workspace_id,
+        workspace_path,
+        remote_connection_id,
+        remote_ssh_host,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn resolve_acp_turn_scope(
+    roots: &FlintStorageRoots,
+    workspace_store: &WorkspaceStore,
+    service: &AcpClientService,
+    session_id: &str,
+    workspace_id: Option<&str>,
+    workspace_path: Option<&str>,
+    remote_connection_id: Option<&str>,
+    remote_ssh_host: Option<&str>,
+    persona: Option<TurnPersona<'_>>,
+) -> Result<Option<AcpWorkspaceScope>, String> {
+    let Some(mut scope) = resolve_turn_workspace(
+        roots,
+        workspace_store,
+        workspace_id,
+        workspace_path,
+        remote_connection_id,
+        remote_ssh_host,
+        persona,
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    if let Some(target) = service
+        .load_flow_session_execution_target(&scope.session_storage_path, session_id)
+        .await
+        .map_err(|error| error.to_string())?
+    {
+        scope.workspace_path = target.root_path;
+    }
+    Ok(Some(scope))
+}
+
+#[derive(Clone, Copy)]
+struct TurnPersona<'a> {
+    workspace: &'a WorkspaceInfoDto,
+    /// Only an internal delegation may override the execution path hint.
+    /// Ordinary ACP RPCs retain the catalog workspace id / persisted target precedence.
+    delegated_cwd: Option<&'a str>,
+}
+
+async fn resolve_turn_workspace(
+    roots: &FlintStorageRoots,
+    workspace_store: &WorkspaceStore,
+    workspace_id: Option<&str>,
+    workspace_path: Option<&str>,
+    remote_connection_id: Option<&str>,
+    remote_ssh_host: Option<&str>,
+    persona: Option<TurnPersona<'_>>,
+) -> Result<Option<AcpWorkspaceScope>, String> {
+    let remote_hint = [remote_connection_id, remote_ssh_host]
+        .into_iter()
+        .flatten()
+        .any(|s| !s.trim().is_empty());
+    if persona.is_some() && remote_hint {
+        return Err("A remote ACP session cannot use a local assistant memory view".into());
+    }
+    let workspace_id = match (workspace_id, workspace_path, persona) {
+        (None, None, Some(p)) => Some(p.workspace.id.as_str()),
+        _ => workspace_id,
+    };
     let has_id = workspace_id.map(str::trim).is_some_and(|id| !id.is_empty());
     let has_path = workspace_path
         .map(str::trim)
@@ -1676,12 +1841,46 @@ async fn resolve_optional_acp_session_scope(
         remote_ssh_host,
     )
     .await?;
-    if let Some(target) = service
-        .load_flow_session_execution_target(&scope.session_storage_path, session_id)
-        .await
-        .map_err(|error| error.to_string())?
-    {
-        scope.workspace_path = target.root_path;
+    if (remote_hint && !scope.is_remote) || (scope.is_remote && persona.is_some()) {
+        return Err("Remote ACP workspace conflicts with local workspace binding".into());
+    }
+    if !scope.is_remote {
+        // Storage still belongs to the owner. On a cross-project delegated
+        // first turn the cwd can differ even without a persisted execution target.
+        if let Some(persona) = persona {
+            if scope.is_assistant {
+                if let Some(path) = persona.delegated_cwd.filter(|p| Path::new(p).is_absolute()) {
+                    if workspace_store
+                        .find_workspace_by_path(path)
+                        .await
+                        .is_some_and(|ws| ws.has_remote_identity())
+                    {
+                        return Err("Cannot bind a remote project as a local assistant cwd".into());
+                    }
+                    scope.workspace_path = path.to_owned();
+                }
+            }
+            let persona = persona.workspace;
+            if !persona.is_available {
+                return Err("Assistant workspace is unavailable".into());
+            }
+            scope.assistant_root = Some(PathBuf::from(&persona.root_path));
+            scope.assistant_id = Some(persona.assistant_id.as_ref().unwrap_or(&persona.id).clone());
+        } else if scope.assistant_root.is_none() {
+            if let Some(id) = &scope.assistant_id {
+                scope.assistant_root = workspace_store
+                    .find_assistant_workspace(id)
+                    .await
+                    .map(|ws| PathBuf::from(ws.root_path));
+            }
+        }
+        if scope
+            .assistant_root
+            .as_ref()
+            .is_some_and(|p| !p.is_absolute())
+        {
+            return Err("Assistant root must be an absolute path".into());
+        }
     }
     Ok(Some(scope))
 }
@@ -1821,6 +2020,8 @@ struct DeleteAcpFlowSessionRequest {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StartAcpDialogTurnRequest {
+    #[serde(default, alias = "assistant_id")]
+    assistant_id: Option<String>,
     #[serde(alias = "session_id")]
     session_id: String,
     #[serde(alias = "client_id")]
@@ -2212,15 +2413,15 @@ async fn build_acp_first_turn_context(
         ));
     }
 
-    match openbitfun_core::flint_memory2::build_memory2_prompt_context(
-        Some(&scope.owning_workspace_path),
-        is_assistant,
-        scope.assistant_id.as_deref(),
-        Some(session_id),
-        Some(user_input),
-        3_200,
-        true,
-    )
+    match async {
+        flint_memory2::engine::build_memory2_prompt_context_for_roots(
+            scope.memory_roots(session_id)?,
+            Some(user_input),
+            3_200,
+            true,
+        )
+        .await
+    }
     .await
     {
         Ok(Some(memory_section)) => sections.push(memory_section),
@@ -2250,7 +2451,129 @@ async fn build_acp_first_turn_context(
 // Stream Turn Execution Engine (shared by interactive RPC and delegations)
 // ---------------------------------------------------------------------------
 
+struct AcpUsageTarget {
+    store: Arc<AiToolsStore>,
+    assistant_id: Option<String>,
+    metadata: Option<PathBuf>,
+    worker: bool,
+}
+
+impl AcpUsageTarget {
+    fn enqueue(
+        self,
+        mut record: StoredTokenUsageRecord,
+        service: Arc<AcpClientService>,
+        cwd: Option<String>,
+        storage: Option<PathBuf>,
+        events: DaemonEventBus,
+    ) {
+        use futures_util::FutureExt;
+        let client = record.engine_kind.clone().unwrap_or_default();
+        let is_freehand = client == "freehand";
+        let sid = record.session_id.clone();
+        let mut observation = Box::pin(async move {
+            service
+                .observe_session_options(&client, &sid, cwd.as_deref(), storage.as_deref())
+                .await
+        });
+        // Prime the passive watch read before the lease is released. Any auth
+        // checks or I/O finish off-turn; never use a later or stale saved model.
+        let first_poll = observation.as_mut().now_or_never();
+        tokio::spawn(async move {
+            let observation = match first_poll {
+                Some(value) => value,
+                None => observation.await,
+            };
+            if let Ok(options) = observation {
+                if let Some(id) = options
+                    .current_model_id
+                    .filter(|_| !options.agent_disconnected)
+                {
+                    if is_freehand {
+                        record.model_config_id.clone_from(&id);
+                    }
+                    if record.effective_model_name.is_empty() {
+                        record.effective_model_name = id.clone();
+                    }
+                    record.provider_name = options
+                        .available_models
+                        .iter()
+                        .find(|m| m.id == id)
+                        .and_then(|m| m.provider_name.clone());
+                }
+            }
+            self.persist(record, events).await;
+        });
+    }
+
+    async fn persist(self, mut record: StoredTokenUsageRecord, events: DaemonEventBus) {
+        record.assistant_id = self.assistant_id;
+        record.is_subagent = self.worker;
+        if let Some(path) = self.metadata {
+            if let Some(meta) = tokio::fs::read(path)
+                .await
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            {
+                record.is_subagent |=
+                    meta["sessionKind"] == "subagent" || meta["session_kind"] == "subagent";
+            }
+        }
+        if let Err(error) = self
+            .store
+            .record_token_usage_entry(record, Some(&events))
+            .await
+        {
+            log::warn!("ACP usage receipt could not be persisted: {error}");
+        }
+    }
+}
+
+fn acp_usage_record(
+    report: openbitfun_acp::client::AcpPromptUsage,
+    client: &str,
+    sid: &str,
+    tid: &str,
+    workspace: Option<String>,
+    failed: bool,
+) -> Option<StoredTokenUsageRecord> {
+    let u = report.usage;
+    if u.input_tokens == 0 && u.output_tokens == 0 && u.total_tokens == 0 {
+        return None;
+    }
+    let channel = match client {
+        "antigravity" => "Antigravity",
+        "omp" => "OMP",
+        "freehand" => "Freehand",
+        "claude-code" => "Claude Code",
+        "codex" => "Codex",
+        other => other,
+    };
+    let key = format!("acp:{}", json!([client, sid, tid]));
+    Some(StoredTokenUsageRecord {
+        id: key.clone(),
+        request_id: Some(key),
+        session_id: sid.into(),
+        turn_id: tid.into(),
+        timestamp: chrono::Utc::now(),
+        workspace_id: workspace,
+        effective_model_name: report.model.unwrap_or_default(),
+        channel_name: Some(channel.to_string()),
+        protocol: Some("acp".into()),
+        engine_kind: Some(client.into()),
+        input_tokens: u.input_tokens,
+        output_tokens: u.output_tokens,
+        total_tokens: u.total_tokens,
+        cached_tokens: u.cached_read_tokens.unwrap_or(0),
+        cached_tokens_available: u.cached_read_tokens.is_some(),
+        cache_write_tokens: u.cached_write_tokens.unwrap_or(0),
+        failed,
+        ..Default::default()
+    })
+}
+
 struct AcpStreamTurnParams {
+    usage_target: Option<AcpUsageTarget>,
     lease: AcpTurnLease,
     session_id: String,
     turn_id: String,
@@ -2294,6 +2617,7 @@ async fn execute_acp_stream_turn(
     params: AcpStreamTurnParams,
 ) -> AcpTurnOutcome {
     let AcpStreamTurnParams {
+        usage_target,
         lease: _turn_lease,
         session_id,
         turn_id,
@@ -2313,12 +2637,12 @@ async fn execute_acp_stream_turn(
     let mut terminal: Option<(&'static str, Value)> = None;
     let mut cancelled = false;
 
-    let result = service
+    let prompt_future = service
         .prompt_agent_stream(
             &client_id,
             prompt,
-            workspace_id,
-            workspace_path,
+            workspace_id.clone(),
+            workspace_path.clone(),
             remote_connection_id,
             session_id.clone(),
             Some(&turn_id),
@@ -2499,8 +2823,18 @@ async fn execute_acp_stream_turn(
                 }
                 Ok(())
             },
-        )
-        .await;
+        );
+    let (result, report) = openbitfun_acp::client::capture_prompt_usage(prompt_future).await;
+
+    if let (Some(target), Some(report)) = (usage_target, report) {
+        if let Some(record) = acp_usage_record(
+            report, &client_id, &session_id, &turn_id, workspace_id, result.is_err(),
+        ) {
+            target.enqueue(
+                record, service.clone(), workspace_path, session_storage_path.clone(), emitter.events.clone(),
+            );
+        }
+    }
 
     if had_pending_history_seed && !service.was_prompt_submitted(&session_id) {
         if let Some(storage_path) = session_storage_path.as_deref() {
@@ -3190,22 +3524,18 @@ fn register_acp_session_and_turn_commands(
                 let session_id = req.session_id.clone();
                 let turn_id = req.turn_id.clone();
                 let user_input = req.user_input.clone();
-                let original_user_input = req
-                    .original_user_input
-                    .clone()
-                    .unwrap_or_else(|| req.user_input.clone());
-
-                let scope = resolve_optional_acp_session_scope(
-                    &bridge.roots,
-                    &ws_store,
-                    &service,
-                    &session_id,
-                    req.workspace_id.as_deref(),
-                    req.workspace_path.as_deref(),
-                    req.remote_connection_id.as_deref(),
-                    req.remote_ssh_host.as_deref(),
-                )
-                .await?;
+                let original_user_input = req.original_user_input.clone().unwrap_or_else(|| req.user_input.clone());
+                let persona = match req.assistant_id.as_deref() {
+                    Some(id) => Some(ws_store.find_assistant_workspace(id).await
+                        .ok_or_else(|| format!("Unknown assistant workspace: {id}"))?),
+                    None => None,
+                };
+                let scope = resolve_acp_turn_scope(
+                    &bridge.roots, &ws_store, &service, &session_id,
+                    req.workspace_id.as_deref(), req.workspace_path.as_deref(),
+                    req.remote_connection_id.as_deref(), req.remote_ssh_host.as_deref(),
+                    persona.as_ref().map(|workspace| TurnPersona { workspace, delegated_cwd: None }),
+                ).await?;
 
                 inline_acp_images(
                     &mut image_contexts,
@@ -3356,6 +3686,7 @@ fn register_acp_session_and_turn_commands(
                 let emitter = AcpDaemonEventEmitter::new(events, Arc::clone(&service));
                 emitter.publish("agentic://dialog-turn-started", start_payload);
 
+                let usage_target = bridge.usage_target(scope.as_ref(), false, &session_id);
                 let client_id = req.client_id;
                 let timeout_seconds = req.timeout_seconds;
                 tokio::spawn(async move {
@@ -3385,6 +3716,7 @@ fn register_acp_session_and_turn_commands(
                         service,
                         emitter,
                         AcpStreamTurnParams {
+                            usage_target,
                             lease,
                             session_id,
                             turn_id,
@@ -3789,6 +4121,106 @@ mod turn_permissions_tests {
     }
 
     #[tokio::test]
+    async fn memory2_acp_first_turn_reads_the_catalog_persona_across_project_and_worker_cwds() {
+        use flint_memory2::{MarkdownStore, MemoryRememberRequest, MemoryScope};
+        let base = std::env::temp_dir().join(format!("flint-memory-acp-{}", uuid::Uuid::new_v4()));
+        let roots = FlintStorageRoots::from_test_root(base.clone());
+        let store = WorkspaceStore::with_roots(roots.clone());
+        let ws = store
+            .create_assistant_workspace(Some("Fixture persona"), None, None)
+            .await
+            .unwrap();
+        let project = base.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let project = store.open_path(project.to_str().unwrap()).await.unwrap();
+        const FACT: &str =
+            "The fixture assistant uses labeled examples when documenting a decision.";
+        MarkdownStore::new(roots.global_memory_roots().with_assistant(&ws.root_path))
+            .remember(&MemoryRememberRequest {
+                scope: Some(MemoryScope::Assistant),
+                text: FACT.into(),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let selected = store.find_assistant_workspace(&ws.id).await.unwrap();
+        // A connection hint cannot turn a local catalog row into a remote view,
+        // even without an explicit persona selector.
+        assert!(resolve_turn_workspace(
+            &roots,
+            &store,
+            Some(&ws.id),
+            None,
+            None,
+            Some("ssh-fixture"),
+            None,
+        )
+        .await
+        .is_err());
+        assert!(resolve_turn_workspace(
+            &roots,
+            &store,
+            None,
+            None,
+            Some("ssh-fixture"),
+            None,
+            Some(TurnPersona {
+                workspace: &selected,
+                delegated_cwd: None
+            })
+        )
+        .await
+        .is_err());
+        for (owner, hint, delegated_cwd, worker) in [
+            (None, None, None, false),
+            (
+                Some(ws.id.as_str()),
+                Some(project.root_path.as_str()),
+                Some(project.root_path.as_str()),
+                false,
+            ),
+            (
+                Some(project.id.as_str()),
+                Some(project.root_path.as_str()),
+                Some(project.root_path.as_str()),
+                true,
+            ),
+        ] {
+            let scope = resolve_turn_workspace(
+                &roots,
+                &store,
+                owner,
+                hint,
+                None,
+                None,
+                Some(TurnPersona {
+                    workspace: &selected,
+                    delegated_cwd,
+                }),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            let view = scope.memory_roots("fixture-turn").unwrap();
+            assert_eq!(
+                view.assistant_root.as_deref(),
+                Some(Path::new(&ws.root_path))
+            );
+            assert_eq!(view.project_workspace.as_deref(), hint.map(Path::new));
+            let context =
+                build_acp_first_turn_context(&scope, "fixture-turn", "documentation", worker)
+                    .await
+                    .unwrap();
+            assert!(context.contains(FACT));
+        }
+        assert!(!roots
+            .personal_assistant_dir()
+            .join(format!("workspace-{}", ws.id))
+            .exists());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
     async fn reused_policy_survives_a_failed_delegation_without_a_disk_write() {
         let root = std::env::temp_dir().join(format!("acp-policy-{}", uuid::Uuid::new_v4()));
         let roots = FlintStorageRoots::from_test_root(root.clone());
@@ -3852,5 +4284,53 @@ mod turn_permissions_tests {
         publish(Some(Mode::ReadOnly));
         let _c = policy.admit(route("c", Some(Mode::AllowOnce)), publish);
         assert_eq!(*current.lock().unwrap(), Some(Mode::ReadOnly));
+    }
+}
+
+#[cfg(test)]
+mod assembled_usage_tests;
+
+#[cfg(test)]
+mod token_usage_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn token_usage_bridge_replayed_terminal_is_durable_once() {
+        let root = std::env::temp_dir().join(format!("flint-acp-usage-{}", uuid::Uuid::new_v4()));
+        let store = Arc::new(AiToolsStore::new(
+            root.clone(),
+            Arc::new(crate::config::ConfigStore::new(root.join("config.json"))),
+        ));
+        let bridge = DaemonAcpBridge::with_roots(FlintStorageRoots::from_test_root(root.clone()));
+        bridge.attach_token_usage_store(store.clone());
+        let bus = DaemonEventBus::new(32);
+        for _ in 0..2 {
+            let receipt = openbitfun_acp::client::AcpPromptUsage {
+                model:Some("gpt-5".into()), usage:serde_json::from_value(json!({"inputTokens":20,"outputTokens":5,"totalTokens":25,"cachedReadTokens":0})).unwrap(),
+            };
+            let row =
+                acp_usage_record(receipt, "codex", "s", "t", Some("ws".into()), false).unwrap();
+            bridge
+                .usage_target(None, true, "s")
+                .unwrap()
+                .persist(row, bus.clone())
+                .await;
+        }
+        let stats = store
+            .get_token_usage_statistics(&json!({"timeRange":"all","includeSubagent":true}))
+            .await
+            .unwrap();
+        assert_eq!(
+            (
+                stats.total_requests,
+                stats.total_tokens,
+                stats.main_tokens,
+                stats.total_cache_reported_input_tokens
+            ),
+            (1, 25, 0, 20)
+        );
+        assert_eq!(stats.by_channel[0].entry.name, "Codex");
+        assert_eq!(stats.by_assistant_channel[0].assistant_key, "ws");
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

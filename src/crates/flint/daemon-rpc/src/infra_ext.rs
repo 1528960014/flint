@@ -6,6 +6,9 @@
 //! `flint-daemon-rpc/Cargo.toml` (`std`, `serde`, `serde_json`, `tokio`, `chrono`,
 //! `uuid`) plus sibling daemon stores (`ConfigStore`, `WorkspaceStore`, `system`).
 
+#[path = "external_listener.rs"]
+mod external_listener;
+
 use crate::chat_ai::{BoundedLruMap, BoundedLruSet};
 use crate::config::{atomic_write_json, resolve_flint_data_dir, unwrap_request, ConfigStore};
 use crate::search_bridge::SearchIndexBridge;
@@ -258,7 +261,6 @@ const FILE_WATCH_EXCLUDED_DIRS: &[&str] = &[
 
 static DOWNLOAD_ID_SEQ: AtomicU32 = AtomicU32::new(1);
 static UPLOAD_ID_SEQ: AtomicU64 = AtomicU64::new(1);
-static EXTERNAL_SOURCE_GEN: AtomicU64 = AtomicU64::new(1);
 static PRODUCT_CONTROL_REV: AtomicU64 = AtomicU64::new(1);
 
 // ─── Pure-Rust SHA-256 (FIPS 180-4) ──────────────────────────────────────────
@@ -1033,7 +1035,8 @@ fn resolve_electron_install_dir(daemon_exe_dir: &Path) -> PathBuf {
 
 fn read_json_file_best_effort(path: &Path) -> Option<Value> {
     let raw = fs::read_to_string(path).ok()?;
-    serde_json::from_str::<Value>(&raw).ok()
+    // Launcher metadata may have been written by Windows PowerShell.
+    serde_json::from_str(raw.trim_start_matches('\u{feff}')).ok()
 }
 
 fn non_empty_json_str(value: &Value, keys: &[&str]) -> Option<String> {
@@ -1108,6 +1111,9 @@ fn detect_installed_release_metadata(
             continue;
         }
         if let Some(json) = read_json_file_best_effort(&candidate) {
+            if meta.release_tag.is_none() {
+                meta.release_tag = non_empty_json_str(&json, &["releaseTag", "release_tag"]);
+            }
             if meta.git_head.is_none() {
                 meta.git_head = non_empty_json_str(&json, &["gitCommit", "git_commit", "gitHead"]);
             }
@@ -1115,7 +1121,11 @@ fn detect_installed_release_metadata(
         }
     }
 
-    if meta.release_tag.is_none() {
+    // A bare Cargo version is common to many preview builds; it is not evidence of
+    // an installed stable release tag. Keep the exact tag unknown in that case.
+    if meta.release_tag.is_none()
+        && ParsedUpdateReleaseTag::parse(app_version).is_some_and(|v| !v.prerelease.is_empty())
+    {
         meta.release_tag = Some(format!("v{}", app_version.trim_start_matches(['v', 'V'])));
     }
     meta
@@ -1156,6 +1166,9 @@ struct RemoteReleaseInfoDto {
     asset_url: String,
     asset_size: u64,
     checksums_url: Option<String>,
+    /// Other compatible Windows executables available from the release page.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    alternative_asset_names: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1269,75 +1282,61 @@ fn is_remote_release_newer(installed_release_tag: Option<&str>, remote_tag: &str
     }
 }
 
-fn score_electron_release_asset(asset_name: &str, target_os: &str, target_arch: &str) -> Option<u8> {
+fn score_electron_release_asset(
+    asset_name: &str,
+    target_os: &str,
+    target_arch: &str,
+    prefer_portable: bool,
+) -> Option<u8> {
     let lower = asset_name.to_ascii_lowercase();
-    if lower == "sha256sums.txt" || lower.ends_with(".sha256") || lower.ends_with(".blockmap") {
-        return None;
-    }
-    let is_electron = lower.contains("electron");
-    let matches_arch = match target_arch {
-        "aarch64" | "arm64" => lower.contains("arm64") || lower.contains("aarch64"),
-        _ => lower.contains("x64") || lower.contains("x86_64") || lower.contains("amd64"),
+    let arch = match target_arch {
+        "x86_64" | "x64" | "amd64" => "x64",
+        "aarch64" | "arm64" => "arm64",
+        "x86" | "i686" | "ia32" => "ia32",
+        _ => return None,
     };
-    match target_os {
-        "windows" => {
-            if is_electron && lower.contains("win") && lower.ends_with(".exe") {
-                if lower.contains("setup") {
-                    Some(if matches_arch { 100 } else { 95 })
-                } else if lower.contains("portable") {
-                    Some(if matches_arch { 90 } else { 85 })
-                } else {
-                    Some(80)
-                }
-            } else if is_electron && lower.contains("win") && lower.ends_with(".zip") {
-                Some(75)
-            } else if lower.contains("win") && (lower.ends_with(".exe") || lower.ends_with(".zip"))
-            {
-                Some(50)
-            } else {
-                None
-            }
-        }
-        "macos" => {
-            if is_electron && lower.ends_with(".dmg") {
-                Some(if matches_arch { 100 } else { 90 })
-            } else if (lower.contains("mac") || lower.contains("darwin"))
-                && (lower.ends_with(".dmg") || lower.ends_with(".zip"))
-            {
-                Some(if matches_arch { 70 } else { 60 })
-            } else {
-                None
-            }
-        }
-        "linux" => {
-            if is_electron && lower.ends_with(".appimage") {
-                Some(if matches_arch { 100 } else { 90 })
-            } else if lower.contains("linux")
-                && (lower.ends_with(".appimage") || lower.ends_with(".tar.gz"))
-            {
-                Some(if matches_arch { 70 } else { 60 })
-            } else {
-                None
-            }
-        }
-        _ => None,
-    }
+    let (stem, score) = match target_os {
+        "windows" if !prefer_portable && lower.ends_with("-setup.exe") =>
+            (lower.strip_suffix("-setup.exe")?, 100),
+        "windows" if lower.ends_with("-portable.exe") =>
+            (lower.strip_suffix("-portable.exe")?, 90),
+        "windows" => (lower.strip_suffix(".zip")?, 75),
+        "macos" => (lower.strip_suffix(".dmg")?, 100),
+        "linux" => (lower.strip_suffix(".appimage")?, 100),
+        _ => return None,
+    };
+    // Published Windows previews retain their track prefix. electron-builder
+    // uses Flint-<version>-<arch> for the unrenamed assets.
+    let preview_prefix = match target_os { "windows" => "flint-electron-win-", "macos" => "flint-electron-mac-",
+        "linux" => "flint-electron-linux-", _ => return None };
+    let (asset_arch, version) = if let Some(rest) = stem.strip_prefix(preview_prefix) {
+        rest.split_once('-')?
+    } else {
+        let (version, arch) = stem.strip_prefix("flint-")?.rsplit_once('-')?;
+        (arch, version)
+    };
+    let dated_preview = stem.starts_with(preview_prefix) && version.split_once('-').is_some_and(|(date, n)|
+        date.len() == 8 && date.bytes().all(|v| v.is_ascii_digit()) && !n.is_empty() && n.bytes().all(|v| v.is_ascii_digit()));
+    (asset_arch == arch && (ParsedUpdateReleaseTag::parse(version).is_some() || dated_preview)).then_some(score)
 }
 
 fn select_electron_platform_release(
     releases: Vec<GitHubReleaseDto>,
     target_os: &str,
     target_arch: &str,
+    requested_tag: Option<&str>,
+    prefer_portable: bool,
 ) -> Option<RemoteReleaseInfoDto> {
+    let wanted = requested_tag.map(str::trim).filter(|s| !s.is_empty());
     for rel in releases {
-        if rel.draft {
+        if rel.draft || wanted.is_some_and(|tag| tag != rel.tag_name.trim()) {
             continue;
         }
         let best_asset = rel
             .assets
             .iter()
             .filter_map(|asset| {
-                score_electron_release_asset(&asset.name, target_os, target_arch)
+                score_electron_release_asset(&asset.name, target_os, target_arch, prefer_portable)
                     .map(|score| (score, asset))
             })
             .max_by_key(|(score, _)| *score)
@@ -1365,26 +1364,21 @@ fn select_electron_platform_release(
             asset_url: asset.browser_download_url.clone(),
             asset_size: asset.size,
             checksums_url,
+            alternative_asset_names: rel
+                .assets
+                .iter()
+                .filter(|other| {
+                    target_os == "windows"
+                        && other.name != asset.name
+                        && other.name.to_ascii_lowercase().ends_with(".exe")
+                        && score_electron_release_asset(&other.name, target_os, target_arch, false)
+                            .is_some()
+                })
+                .map(|other| other.name.clone())
+                .collect(),
         });
     }
     None
-}
-
-fn select_electron_platform_release_for_tag(
-    releases: Vec<GitHubReleaseDto>,
-    target_os: &str,
-    target_arch: &str,
-    requested_tag: Option<&str>,
-) -> Option<RemoteReleaseInfoDto> {
-    let wanted = requested_tag.map(str::trim).filter(|s| !s.is_empty());
-    let filtered: Vec<GitHubReleaseDto> = match wanted {
-        Some(tag) => releases
-            .into_iter()
-            .filter(|r| !r.draft && r.tag_name.trim() == tag)
-            .collect(),
-        None => releases,
-    };
-    select_electron_platform_release(filtered, target_os, target_arch)
 }
 
 fn ensure_updater_tls_provider() {
@@ -1405,19 +1399,12 @@ fn build_updater_http_client(app_version: &str, timeout: Option<Duration>) -> Re
         .map_err(|e| format!("Failed to create HTTP client for update operation: {e}"))
 }
 
-async fn fetch_latest_github_release(
-    api_base: &str,
-    repo: &str,
-    app_version: &str,
-) -> Result<Option<RemoteReleaseInfoDto>, String> {
-    fetch_github_release_for_tag(api_base, repo, app_version, None).await
-}
-
 async fn fetch_github_release_for_tag(
     api_base: &str,
     repo: &str,
     app_version: &str,
     requested_tag: Option<&str>,
+    prefer_portable: bool,
 ) -> Result<Option<RemoteReleaseInfoDto>, String> {
     let url = format!(
         "{}/repos/{}/releases?per_page=15",
@@ -1449,11 +1436,12 @@ async fn fetch_github_release_for_tag(
         .json()
         .await
         .map_err(|e| format!("Failed to parse GitHub Releases payload: {e}"))?;
-    Ok(select_electron_platform_release_for_tag(
+    Ok(select_electron_platform_release(
         releases,
         std::env::consts::OS,
         std::env::consts::ARCH,
         requested_tag,
+        prefer_portable,
     ))
 }
 
@@ -1476,28 +1464,17 @@ fn is_update_dir_writable(dir: &Path) -> bool {
 }
 
 fn parse_sha256_for_asset(checksums_text: &str, asset_name: &str) -> Option<String> {
-    let cleaned = checksums_text.trim_start_matches('\u{feff}');
-    for line in cleaned.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let mut parts = trimmed.split_whitespace();
-        let Some(hash) = parts.next() else {
-            continue;
-        };
-        let Some(file_part) = parts.next() else {
-            continue;
-        };
-        let candidate_name = file_part.trim_start_matches('*');
-        if hash.len() == 64
-            && hash.chars().all(|c| c.is_ascii_hexdigit())
-            && candidate_name.eq_ignore_ascii_case(asset_name)
-        {
-            return Some(hash.to_ascii_lowercase());
-        }
+    let mut found: Option<String> = None;
+    for raw in checksums_text.trim_start_matches('\u{feff}').lines() {
+        let line = raw.trim();
+        let Some((hash, file)) = line.split_once(char::is_whitespace) else { continue };
+        let file = file.trim_start();
+        if !file.strip_prefix('*').unwrap_or(file).eq_ignore_ascii_case(asset_name) { continue; }
+        if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
+        if found.as_ref().is_some_and(|prior| !prior.eq_ignore_ascii_case(hash)) { return None; }
+        found = Some(hash.to_ascii_lowercase());
     }
-    None
+    found
 }
 
 fn sanitize_update_asset_filename(asset_name: &str) -> Result<String, String> {
@@ -1515,7 +1492,9 @@ fn sanitize_update_asset_filename(asset_name: &str) -> Result<String, String> {
 
 fn classify_update_artifact(asset_name: &str) -> (&'static str, &'static str) {
     let lower = asset_name.trim().to_ascii_lowercase();
-    if lower.ends_with(".msi")
+    if lower.ends_with("-portable.exe") {
+        ("portable-exe", "reveal-package")
+    } else if lower.ends_with(".msi")
         || (lower.ends_with(".exe") && (lower.contains("setup") || lower.contains("installer")))
     {
         ("nsis-installer", "launch-installer")
@@ -1621,13 +1600,20 @@ fn inspect_staged_electron_update(stage_root: &Path) -> Option<Value> {
 }
 
 fn revalidate_staged_update_for_apply(stage_root: &Path, staged: &Value) -> Result<Value, String> {
+    if staged["checksumVerified"].as_bool() != Some(true) {
+        return Err("No publisher checksum for this update; use the release page".into());
+    }
     let stage_dir = stage_root.join("staged");
     let asset_path_str = staged
         .get("assetPath")
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| "Staged update manifest is missing assetPath".to_string())?;
+    let name = sanitize_update_asset_filename(staged["assetName"].as_str().ok_or("Missing asset name")?)?;
     let asset_path = Path::new(asset_path_str);
+    if asset_path != Path::new(&strip_windows_verbatim(stage_dir.join(&name))) {
+        return Err("Staged filename does not match verified package".into());
+    }
     if !asset_path.is_file() {
         return Err(format!(
             "Staged update file no longer exists: {}",
@@ -1655,7 +1641,12 @@ fn revalidate_staged_update_for_apply(stage_root: &Path, staged: &Value) -> Resu
             ));
         }
     }
-    Ok(staged.clone())
+    let mut verified = staged.clone();
+    let (kind, mode) = classify_update_artifact(&name);
+    verified["stageDir"] = Value::String(strip_windows_verbatim(stage_dir));
+    verified["artifactKind"] = kind.into();
+    verified["applyMode"] = mode.into();
+    Ok(verified)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1684,6 +1675,12 @@ struct AppUpdateRuntimeState {
     last_checked_at_utc: Option<String>,
     #[serde(skip)]
     in_flight_tag: Option<String>,
+    #[serde(skip)]
+    download_task_id: Option<String>,
+    #[serde(skip)]
+    verified_slot: Option<Value>,
+    #[serde(skip)]
+    cancel_download: Option<tokio_util::sync::CancellationToken>,
 }
 
 impl AppUpdateRuntimeState {
@@ -1700,7 +1697,12 @@ impl AppUpdateRuntimeState {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| DEFAULT_GITHUB_API_BASE.to_string());
         let stage_root = base_dir.join("updates");
-        let is_unpacked_direct = installed.install_mode.as_deref() == Some("unpacked-direct");
+        let install_mode = installed.install_mode.or_else(|| {
+            // electron-builder's portable launcher supplies this to its children.
+            (cfg!(windows) && std::env::var_os("PORTABLE_EXECUTABLE_FILE").is_some_and(|v| !v.is_empty()))
+                .then(|| "portable".to_string())
+        });
+        let is_unpacked_direct = install_mode.as_deref() == Some("unpacked-direct");
         let can_self_update = !is_unpacked_direct && is_update_dir_writable(&stage_root);
         let staged = if is_unpacked_direct {
             None
@@ -1713,7 +1715,7 @@ impl AppUpdateRuntimeState {
             installed_release_tag: installed.release_tag,
             installed_git_head: installed.git_head,
             installed_frontend_revision: installed.frontend_revision,
-            install_mode: installed.install_mode,
+            install_mode,
             install_dir,
             stage_root,
             can_self_update,
@@ -1730,7 +1732,21 @@ impl AppUpdateRuntimeState {
             download_error: None,
             last_checked_at_utc: None,
             in_flight_tag: None,
+            download_task_id: None,
+            verified_slot: None,
+            cancel_download: None,
         }
+    }
+
+    fn is_newer_tag(&self, remote: &str) -> bool {
+        // Without a known tag only offer automatic upgrades proven newer than the
+        // local base version. The UI still exposes ambiguous same-base previews.
+        if let Some(installed) = self.installed_release_tag.as_deref() {
+            return is_remote_release_newer(Some(installed), remote);
+        }
+        ParsedUpdateReleaseTag::parse(&self.current_version)
+            .zip(ParsedUpdateReleaseTag::parse(remote))
+            .is_some_and(|(local, release)| release > local)
     }
 
     fn to_status_json(&self) -> Value {
@@ -1746,6 +1762,7 @@ impl AppUpdateRuntimeState {
             "latestRelease": self.latest_release,
             "updateAvailable": self.update_available,
             "download": {
+                "taskId": self.download_task_id,
                 "phase": self.download_phase,
                 "releaseTag": self.download_release_tag,
                 "downloadedBytes": self.downloaded_bytes,
@@ -1755,6 +1772,28 @@ impl AppUpdateRuntimeState {
             },
             "lastCheckedAtUtc": self.last_checked_at_utc,
         })
+    }
+}
+
+async fn publisher_digest(client: &reqwest::Client, release: &RemoteReleaseInfoDto) -> Result<String,String> {
+    // 1. Require publisher SHA256SUMS.txt before downloading the binary.
+    if let Some(checksums_url) = release.checksums_url.as_deref() {
+        let resp = client
+            .get(checksums_url)
+            .send()
+            .await
+            .map_err(|e| format!("Failed to fetch SHA256SUMS.txt: {e}"))?;
+        // A published manifest is a verification promise for the selected asset.
+        // Never fall through to unchecked staging if it is unavailable or incomplete.
+        if !resp.status().is_success() {
+            return Err(format!("SHA256SUMS.txt returned HTTP {}. Open the release page to verify the package manually.", resp.status()));
+        }
+        let text = resp.text().await.map_err(|e| format!("Failed to read SHA256SUMS.txt: {e}"))?;
+        parse_sha256_for_asset(&text, &release.asset_name).ok_or_else(|| {
+            format!("SHA256SUMS.txt has no valid entry for '{}'. Open the release page to verify the package manually.", release.asset_name)
+        })
+    } else {
+        Err("No publisher checksum manifest. Open the release page to download manually.".into())
     }
 }
 
@@ -1768,25 +1807,7 @@ async fn download_verify_and_stage_electron_update(
     let client = build_updater_http_client(app_version, None)?;
     let safe_asset_name = sanitize_update_asset_filename(&release.asset_name)?;
 
-    // 1. Fetch optional SHA256SUMS.txt before downloading the binary.
-    let expected_sha256 = if let Some(checksums_url) = release.checksums_url.as_deref() {
-        let resp = client
-            .get(checksums_url)
-            .send()
-            .await
-            .map_err(|e| format!("Failed to fetch SHA256SUMS.txt: {e}"))?;
-        if resp.status().is_success() {
-            let text = resp
-                .text()
-                .await
-                .map_err(|e| format!("Failed to read SHA256SUMS.txt: {e}"))?;
-            parse_sha256_for_asset(&text, &release.asset_name)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
+    let expected_sha256 = publisher_digest(&client, release).await?;
 
     fs::create_dir_all(stage_root)
         .map_err(|e| format!("Failed to create update staging root: {e}"))?;
@@ -1796,6 +1817,12 @@ async fn download_verify_and_stage_electron_update(
         Uuid::new_v4().simple()
     ));
 
+    // Dropping the future on cancellation also removes its partial download.
+    struct TempDownload(PathBuf);
+    impl Drop for TempDownload {
+        fn drop(&mut self) { let _ = fs::remove_file(&self.0); }
+    }
+    let _temp_cleanup = TempDownload(temp_part.clone());
     // 2. Stream release asset to disk while hashing incrementally.
     let response = client
         .get(&release.asset_url)
@@ -1869,17 +1896,9 @@ async fn download_verify_and_stage_electron_update(
     }
 
     let actual_sha256 = format!("{:x}", hasher.finalize());
-    let checksum_verified = if let Some(expected) = expected_sha256 {
-        if !actual_sha256.eq_ignore_ascii_case(&expected) {
-            let _ = fs::remove_file(&temp_part);
-            return Err(format!(
-                "Downloaded update SHA-256 verification failed (expected {expected}, got {actual_sha256})"
-            ));
-        }
-        true
-    } else {
-        false
-    };
+    if !actual_sha256.eq_ignore_ascii_case(&expected_sha256) {
+        return Err(format!("Downloaded update SHA-256 verification failed (expected {expected_sha256}, got {actual_sha256})"));
+    }
 
     if let Err(err) = validate_downloaded_artifact_file(&temp_part, &safe_asset_name) {
         let _ = fs::remove_file(&temp_part);
@@ -1920,7 +1939,7 @@ async fn download_verify_and_stage_electron_update(
         "assetPath": final_asset_path_display,
         "artifactKind": artifact_kind,
         "applyMode": apply_mode,
-        "checksumVerified": checksum_verified,
+        "checksumVerified": true,
         "releaseUrl": release.html_url,
     });
     let manifest_bytes = serde_json::to_string_pretty(&staged_manifest)
@@ -1944,9 +1963,102 @@ async fn download_verify_and_stage_electron_update(
 
 #[derive(Debug, Clone)]
 struct HtmlPreviewBundle {
-    root_dir: PathBuf,
-    entry_file: PathBuf,
+    root: Arc<flint_host_paths::confined::Directory>,
     entry_relative: String,
+    scripts_allowed: bool,
+    // A loose file or a page at the workspace root does not grant all subtrees.
+    loose_page: bool,
+}
+
+fn require_local_html_preview(request: &Value) -> Result<(), String> {
+    // A legacy request has no device hints. If supplied, every hint must agree
+    // that this daemon owns the file, even for reads using an existing session.
+    for (id_key, mode_key) in [
+        ("peerDeviceId", "peerDeviceMode"),
+        ("peer_device_id", "peer_device_mode"),
+    ] {
+        let id = &request[id_key];
+        let mode = &request[mode_key];
+        if (!id.is_null() && id.as_str() != Some("local"))
+            || (!mode.is_null() && mode.as_bool() != Some(false))
+        {
+            return Err("Electron does not support HTML preview for peer devices".into());
+        }
+    }
+    Ok(())
+}
+
+fn read_local_html_preview(
+    bundle: &HtmlPreviewBundle, relative: &str, metadata_only: bool, offset: u64,
+) -> Result<Value, String> {
+    use flint_host_paths::confined::validate_relative;
+    let path = Path::new(relative);
+    validate_relative(path).map_err(|e| e.to_string())?;
+    if relative != bundle.entry_relative {
+        let web_asset = matches!(path.extension().and_then(|v| v.to_str())
+            .unwrap_or("").to_ascii_lowercase().as_str(),
+            "css" | "js" | "mjs" | "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico" |
+            "avif" | "woff" | "woff2" | "ttf" | "otf" | "mp3" | "mp4" | "webm" | "ogg" | "wav");
+        let mut parts = path.iter();
+        let top = parts.next().and_then(|v| v.to_str()).unwrap_or("");
+        if !web_asset || path.iter().any(|p| p.to_string_lossy().starts_with('.')) ||
+            (bundle.loose_page && parts.next().is_some() && !matches!(top,
+                "assets" | "static" | "css" | "js" | "images" | "img" | "fonts" | "media")) {
+            return Err("Forbidden HTML preview resource".into());
+        }
+    }
+    let open = || -> std::io::Result<_> {
+        let entry = bundle.root.entry(path)?;
+        if metadata_only {
+            let meta = entry.metadata()?;
+            if !meta.is_file() { return Err(std::io::ErrorKind::NotFound.into()); }
+            Ok((meta.len(), meta.modified()?.into_std(), None))
+        } else {
+            let file = entry.read()?;
+            let meta = file.metadata()?;
+            Ok((meta.len(), meta.modified()?, Some(file)))
+        }
+    };
+    let (size, modified, file) = match open() {
+        Ok(result) => result,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(serde_json::json!({
+            "ok": false, "error": {"code": "not_found", "message": "Preview resource not found"}
+        })),
+        Err(e) => return Err(format!("Forbidden or unreadable preview resource: {e}")),
+    };
+    let revision = sha256_hex(
+        format!(
+            "{}\0{size}\0{}",
+            relative,
+            chrono::DateTime::<Utc>::from(modified)
+        )
+        .as_bytes(),
+    );
+    let body = if let Some(mut file) = file {
+        let mut data = Vec::new();
+        file.read_to_end(&mut data)
+            .map_err(|err| format!("Failed to read preview resource: {err}"))?;
+        if data.len() as u64 != size {
+            return Err("Preview resource changed while reading".into());
+        }
+        Some(base64_encode(&data[offset.min(size) as usize..]))
+    } else { None };
+    Ok(serde_json::json!({
+        "ok": true,
+        "resource": {
+            "metadata": {
+                "entryPath": bundle.entry_relative,
+                "scriptsAllowed": bundle.scripts_allowed,
+                "mimeType": mime_type_for_path(path),
+                "size": size,
+                "revision": revision,
+                "source": "local",
+            },
+            "offset": offset,
+            "eof": true,
+            "dataBase64": body,
+        }
+    }))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1966,6 +2078,8 @@ struct ExternalControlGrant {
     id: String,
     name: String,
     workspace_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    token_hash: Option<String>,
     origin: Option<String>,
 }
 
@@ -1991,6 +2105,7 @@ impl Default for DesktopExternalControlPersisted {
 struct ControlHostRuntimeState {
     surface_ready: bool,
     creation_api_version: u64,
+    pending_control: HashMap<String, tokio::sync::oneshot::Sender<Result<Value, String>>>,
     last_control_results: BoundedLruMap<String, Value>,
     last_ide_results: BoundedLruMap<String, Value>,
 }
@@ -2000,6 +2115,7 @@ impl Default for ControlHostRuntimeState {
         Self {
             surface_ready: false,
             creation_api_version: 0,
+            pending_control: HashMap::new(),
             last_control_results: BoundedLruMap::new(MAX_CONTROL_RESULTS),
             last_ide_results: BoundedLruMap::new(MAX_CONTROL_RESULTS),
         }
@@ -2055,6 +2171,7 @@ pub struct InfraExtStore {
     active_searches: Mutex<BoundedLruMap<String, Arc<AtomicBool>>>,
     acp_runtime: Mutex<AcpRuntimeState>,
     acp_live: Arc<AcpLiveCoordinator>,
+    upload_scope: String,
     app_update: Mutex<AppUpdateRuntimeState>,
     prevent_sleep: AtomicBool,
     clipboard_image: Mutex<ClipboardImageCache>,
@@ -2063,6 +2180,7 @@ pub struct InfraExtStore {
     frontend_updates: Mutex<BoundedLruMap<String, FrontendUpdateTx>>,
     control_host: Mutex<ControlHostRuntimeState>,
     external_control: Mutex<DesktopExternalControlPersisted>,
+    listener: Mutex<external_listener::Listener>,
 }
 
 impl InfraExtStore {
@@ -2118,6 +2236,7 @@ impl InfraExtStore {
             active_searches: Mutex::new(BoundedLruMap::new(MAX_ACTIVE_SEARCHES)),
             acp_runtime: Mutex::new(AcpRuntimeState::default()),
             acp_live: Arc::new(AcpLiveCoordinator::new()),
+            upload_scope: Uuid::new_v4().to_string(),
             app_update: Mutex::new(app_update),
             prevent_sleep: AtomicBool::new(false),
             clipboard_image: Mutex::new(ClipboardImageCache::default()),
@@ -2126,6 +2245,7 @@ impl InfraExtStore {
             frontend_updates: Mutex::new(BoundedLruMap::new(MAX_FRONTEND_UPDATES)),
             control_host: Mutex::new(ControlHostRuntimeState::default()),
             external_control: Mutex::new(external_control),
+            listener: Mutex::default(),
         }
     }
 
@@ -2142,7 +2262,18 @@ impl InfraExtStore {
 
     /// Gracefully stops all live ACP child processes and drops the active
     /// `notify` filesystem watcher on daemon shutdown.
+    pub(crate) async fn restore_external_listener(self: &Arc<Self>) {
+        let settings = self.external_control.lock().await;
+        self.listener.lock().await.reconcile(self, &settings, false).await;
+    }
+
     pub async fn shutdown_all(&self) {
+        if let Err(e) = openbitfun_core::service::filesystem::upload::retire_account_uploads(&self.upload_scope).await {
+            log::warn!("Unable to retire workspace uploads: {e}");
+        }
+        self.listener.lock().await.stop().await;
+        if let Some(cancel) = &self.app_update.lock().await.cancel_download { cancel.cancel(); }
+
         // 1. Stop filesystem watcher & debounce task.
         {
             let mut watch_guard = self.file_watch.lock().await;
@@ -2259,6 +2390,39 @@ impl InfraExtStore {
             return Ok(PathBuf::from(active.root_path));
         }
         Err("Unable to resolve workspace root: provide 'workspaceId' or 'workspacePath'".to_string())
+    }
+
+    async fn preview_bundle(&self, req: &Value, scripts_allowed: bool) -> Result<HtmlPreviewBundle, String> {
+        let id = param_str(req, &["workspaceId", "workspace_id"]);
+        if self.is_remote_workspace_id(id).await {
+            return Err("Remote workspace HTML preview requires a remote resource provider".into());
+        }
+        let workspace = if let Some(id) = id {
+            let ws = self.workspace_store.find_workspace_any(id).await.ok_or("Unknown preview workspace")?;
+            if ws.has_remote_identity() { return Err("Remote HTML preview requires a remote resource provider".into()); }
+            Some(PathBuf::from(ws.root_path))
+        } else {
+            param_str(req, &["workspacePath", "workspace_path"]).map(PathBuf::from)
+        };
+        let path = Path::new(param_str(req, &["filePath", "file_path", "path"]).ok_or("Missing preview filePath")?);
+        let path = if path.is_absolute() { path.to_owned() } else {
+            flint_host_paths::confined::validate_relative(path).map_err(|e| e.to_string())?;
+            workspace.as_ref().ok_or("Missing preview workspace")?.join(path)
+        };
+        if workspace.as_ref().is_some_and(|root| !path.starts_with(root)) {
+            return Err("Preview entry outside workspace".into());
+        }
+        tokio::task::spawn_blocking(move || {
+            let parent = path.parent().ok_or("Invalid preview entry")?;
+            let root = flint_host_paths::confined::Directory::open(parent).map_err(|e| e.to_string())?;
+            let name = path.file_name().and_then(|v| v.to_str()).ok_or("Invalid preview filename")?;
+            if !matches!(path.extension().and_then(|v| v.to_str()).unwrap_or("").to_ascii_lowercase().as_str(), "html" | "htm")
+                || !root.entry(Path::new(name)).and_then(|entry| entry.metadata()).map_err(|e| e.to_string())?.is_file() {
+                return Err("Invalid HTML preview entry".into());
+            }
+            Ok(HtmlPreviewBundle { root: Arc::new(root), entry_relative: name.into(), scripts_allowed,
+                loose_page: workspace.as_deref().is_none_or(|ws| ws == parent) })
+        }).await.map_err(|e| format!("Preview open task failed: {e}"))?
     }
 
     async fn resolve_operand_path(
@@ -2910,56 +3074,11 @@ fn image_ext_from_mime_or_name(mime: Option<&str>, name: &str) -> &'static str {
 
 // ─── Section 2 Implementations: Search Index, Streams & External Sources ─────
 
-fn pattern_matches(text: &str, pattern: &str, case_sensitive: bool, whole_word: bool) -> Option<(usize, usize)> {
-    if pattern.is_empty() {
-        return None;
-    }
-    if case_sensitive {
-        let mut search_from = 0usize;
-        while let Some(pos) = text[search_from..].find(pattern) {
-            let start = search_from + pos;
-            let end = start + pattern.len();
-            if !whole_word || is_word_bounded(text, start, end) {
-                return Some((start, end));
-            }
-            search_from = start + 1;
-        }
-        None
-    } else {
-        let lower_text = text.to_lowercase();
-        let lower_pat = pattern.to_lowercase();
-        let mut search_from = 0usize;
-        while let Some(pos) = lower_text[search_from..].find(&lower_pat) {
-            let start = search_from + pos;
-            let end = start + lower_pat.len();
-            if !whole_word || is_word_bounded(&lower_text, start, end) {
-                if text.is_char_boundary(start) && text.is_char_boundary(end) {
-                    return Some((start, end));
-                }
-                return Some((0, text.len()));
-            }
-            search_from = start + 1;
-        }
-        None
-    }
-}
-
-fn is_word_bounded(text: &str, start: usize, end: usize) -> bool {
-    let left_ok = !text[..start]
-        .chars()
-        .next_back()
-        .is_some_and(|c| c.is_alphanumeric() || c == '_');
-    let right_ok = !text[end..]
-        .chars()
-        .next()
-        .is_some_and(|c| c.is_alphanumeric() || c == '_');
-    left_ok && right_ok
-}
-
 fn run_filename_search_stream_sync(
     root: &Path,
     pattern: &str,
     case_sensitive: bool,
+    use_regex: bool,
     whole_word: bool,
     include_directories: bool,
     limit: usize,
@@ -2968,6 +3087,7 @@ fn run_filename_search_stream_sync(
     if !root.is_dir() {
         return Err(format!("Search root is not a directory: '{}'", root.display()));
     }
+    let matcher = crate::filesystem::compile_search_matcher(pattern, case_sensitive, use_regex, whole_word)?;
     let mut groups = Vec::new();
     let mut truncated = false;
     let mut stack = vec![root.to_path_buf()];
@@ -3009,7 +3129,9 @@ fn run_filename_search_stream_sync(
                     continue;
                 }
             }
-            if pattern_matches(&name, pattern, case_sensitive, whole_word).is_some() {
+            if matcher(if !use_regex && pattern.contains('/') {
+                path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/")
+            } else { name.clone() }.as_str()).is_some() {
                 let display = strip_windows_verbatim(path);
                 let item = serde_json::json!({
                     "path": display,
@@ -3035,6 +3157,7 @@ fn run_content_search_stream_sync(
     root: &Path,
     pattern: &str,
     case_sensitive: bool,
+    use_regex: bool,
     whole_word: bool,
     limit: usize,
     cancel_flag: Option<&AtomicBool>,
@@ -3042,6 +3165,7 @@ fn run_content_search_stream_sync(
     if !root.is_dir() {
         return Err(format!("Search root is not a directory: '{}'", root.display()));
     }
+    let matcher = crate::filesystem::compile_search_matcher(pattern, case_sensitive, use_regex, whole_word)?;
     let mut groups = Vec::new();
     let mut total_matches = 0usize;
     let mut candidate_docs = 0usize;
@@ -3113,7 +3237,7 @@ fn run_content_search_stream_sync(
                     truncated = true;
                     break;
                 }
-                if let Some((start, end)) = pattern_matches(line, pattern, case_sensitive, whole_word)
+                if let Some((start, end)) = matcher(line)
                 {
                     let preview_before = line[..start]
                         .chars()
@@ -3154,108 +3278,25 @@ fn run_content_search_stream_sync(
     Ok((groups, truncated, candidate_docs))
 }
 
-fn build_external_source_control_snapshot(force_refresh: bool) -> Value {
-    let generation = if force_refresh {
-        EXTERNAL_SOURCE_GEN.fetch_add(1, Ordering::Relaxed) + 1
-    } else {
-        EXTERNAL_SOURCE_GEN.load(Ordering::Relaxed)
-    };
-    let preference_revision = 1u64;
-    let host_capabilities = serde_json::json!({
-        "canRefresh": true,
-        "canMutatePolicy": true,
-        "canManageSources": true,
-        "canApproveRuntime": true,
-        "canExecuteExternalAssets": true,
-        "canSetSafeMode": true,
-        "canRevealSourceLocation": true,
-    });
-
-    let capabilities = serde_json::json!([
-        {
-            "kind": "command",
-            "revision": generation,
-            "itemCount": 0,
-            "pendingReviewCount": 0,
-            "unresolvedConflictCount": 0,
-            "runtime": "not_applicable",
-            "support": "supported",
-        },
-        {
-            "kind": "tool",
-            "revision": generation,
-            "itemCount": 0,
-            "pendingReviewCount": 0,
-            "unresolvedConflictCount": 0,
-            "runtime": "inactive",
-            "support": "supported",
-        },
-        {
-            "kind": "subagent",
-            "revision": generation,
-            "itemCount": 0,
-            "pendingReviewCount": 0,
-            "unresolvedConflictCount": 0,
-            "runtime": "inactive",
-            "support": "supported",
-        },
-        {
-            "kind": "mcp",
-            "revision": generation,
-            "itemCount": 0,
-            "pendingReviewCount": 0,
-            "unresolvedConflictCount": 0,
-            "runtime": "inactive",
-            "support": "supported",
-        },
-    ]);
-
-    let control = serde_json::json!({
-        "schemaVersion": 1,
-        "executionDomainId": "local-daemon",
-        "refreshGeneration": generation,
-        "preferenceRevision": preference_revision,
-        "safeMode": false,
-        "hostCapabilities": host_capabilities,
-        "sources": [],
-        "capabilities": capabilities,
-        "diagnostics": [],
-        "recoveryActions": [],
-    });
-
-    let catalog = serde_json::json!({
-        "generation": generation,
-        "preferenceRevision": preference_revision,
-        "discoveryPending": false,
-        "hostCapabilities": host_capabilities,
-        "sources": [],
-        "commands": [],
-        "tools": [],
-        "mcpServers": [],
-        "subagents": [],
-        "diagnostics": [],
-        "integrationPolicy": {
-            "schemaMajor": 1,
-            "status": "compatible",
-            "userDefaults": {
-                "enabled": true,
-                "ecosystems": {},
-            },
-            "globalEffective": {
-                "enabled": true,
-                "ecosystems": {},
-            },
-            "effective": {
-                "enabled": true,
-                "ecosystems": {},
-            },
-            "registeredEcosystems": [],
-        },
-    });
-
+/// External-source discovery and removed-session import were retired from the
+/// bundled host. This is capability negotiation, not a zero-result scan.
+fn external_source_availability() -> Value {
     serde_json::json!({
-        "control": control,
-        "catalog": catalog,
+        "schemaVersion": 1,
+        "status": "unsupported",
+        "code": "host_capability_unavailable",
+        "detail": "This host does not include the external source service",
+        "retryable": false,
+        "supportedCommands": [],
+        "hostCapabilities": {
+            "canRefresh": false,
+            "canMutatePolicy": false,
+            "canManageSources": false,
+            "canApproveRuntime": false,
+            "canExecuteExternalAssets": false,
+            "canSetSafeMode": false,
+            "canRevealSourceLocation": false
+        }
     })
 }
 
@@ -5999,6 +6040,58 @@ async fn ensure_acp_live_client(
 
 // ─── Section 4 Implementations: Config, Diagnostics, Packs, Preview, Control ─
 
+/// Diagnose the persisted document, not ConfigStore's (possibly defaulted) in-memory view.
+async fn global_config_health(path: &Path) -> Value {
+    use openbitfun_core::service::config::types::{validate_current_config_value, GlobalConfig};
+
+    let failure = |code: &str, message: String| {
+        serde_json::json!({
+            "healthy": false, "path": path,
+            "diagnostics": [{ "code": code, "severity": "error", "message": message }],
+        })
+    };
+    let bytes = match tokio::fs::read(path).await {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            let code = if err.kind() == std::io::ErrorKind::NotFound {
+                "missing_file"
+            } else {
+                "unreadable_file"
+            };
+            return failure(code, format!("Cannot read the global configuration: {err}"));
+        }
+    };
+    let document: Value = match serde_json::from_slice(&bytes) {
+        Ok(value) => value,
+        Err(err) => {
+            return failure(
+                "invalid_json",
+                format!(
+                    "Invalid JSON at line {}, column {}",
+                    err.line(),
+                    err.column()
+                ),
+            )
+        }
+    };
+    if let Err(err) = validate_current_config_value(&document, "Global configuration") {
+        return failure("invalid_schema", err);
+    }
+    let mut validation = validate_config_value(&document);
+    if validation["valid"] == true && GlobalConfig::deserialize(&document).is_err() {
+        // Deserializer errors can quote persisted values, including credentials.
+        return failure(
+            "invalid_schema",
+            "A configuration field has the wrong type or is missing".into(),
+        );
+    }
+    serde_json::json!({
+        "healthy": validation["valid"],
+        "path": path,
+        "diagnostics": validation["diagnostics"].take(),
+    })
+}
+
 fn validate_config_value(config: &Value) -> Value {
     let mut errors = Vec::<Value>::new();
     let mut warnings = Vec::<Value>::new();
@@ -6435,6 +6528,7 @@ pub fn register_infra_ext_commands(router: &mut DaemonRouter, store: Arc<InfraEx
     register_watch_search_external_commands(router, &store);
     register_acp_lifecycle_commands(router, &store);
     register_config_system_preview_control_commands(router, &store);
+    crate::filesystem::guard_local_workspace_io(router, store.workspace_store.clone(), store.workspace_ext_state_path());
 
     let store_for_shutdown = Arc::clone(&store);
     router.on_shutdown(move |_events| {
@@ -6481,6 +6575,25 @@ fn register_workspace_fs_ext_commands(router: &mut DaemonRouter, store: &Arc<Inf
             let store = Arc::clone(&store);
             async move {
                 let req = unwrap_request(&params);
+                if req.get("transferId").is_some() {
+                    use openbitfun_core::service::filesystem::upload::{
+                        local_workspace_file_upload, WorkspaceUploadRequest,
+                    };
+                    let upload: WorkspaceUploadRequest = serde_json::from_value(req.clone())
+                        .map_err(|e| format!("Invalid upload request: {e}"))?;
+                    let workspace = if let Some(id) = &upload.workspace_id {
+                        store.workspace_store.find_workspace_any(id).await
+                    } else if let Some(path) = &upload.workspace_path {
+                        store.workspace_store.find_workspace_by_path(path).await
+                    } else { None }.ok_or("Upload requires a known workspace")?;
+                    if workspace.has_remote_identity() {
+                        return Err("Remote workspace upload requires a remote provider".into());
+                    }
+                    let receipt = local_workspace_file_upload(
+                        store.upload_scope.clone(), &workspace.id, Path::new(&workspace.root_path), upload,
+                    ).await?;
+                    return serde_json::to_value(receipt).map_err(|e| e.to_string());
+                }
                 let action = param_str(req, &["action", "operation"]).unwrap_or("single");
                 match action {
                     "begin" => {
@@ -6615,7 +6728,7 @@ fn register_workspace_fs_ext_commands(router: &mut DaemonRouter, store: &Arc<Inf
                             "status": "cancelled",
                         }))
                     }
-                    _ => {
+                    "single" => {
                         let workspace_id = param_str(req, &["workspaceId", "workspace_id"]);
                         let workspace_path = param_str(req, &["workspacePath", "workspace_path"]);
                         let rel = param_str(req, &["relativePath", "relative_path", "path"])
@@ -6643,6 +6756,7 @@ fn register_workspace_fs_ext_commands(router: &mut DaemonRouter, store: &Arc<Inf
                             "path": strip_windows_verbatim(dest),
                         }))
                     }
+                    _ => Err("Unknown upload action or missing transferId".into()),
                 }
             }
         });
@@ -7768,6 +7882,7 @@ fn register_watch_search_external_commands(router: &mut DaemonRouter, store: &Ar
                     .map(str::to_string)
                     .unwrap_or_else(|| format!("filenames-stream-{}", Uuid::new_v4().simple()));
                 let case_sensitive = param_bool(req, &["caseSensitive", "case_sensitive"]).unwrap_or(false);
+                let use_regex = param_bool(req, &["useRegex", "use_regex"]).unwrap_or(false);
                 let whole_word = param_bool(req, &["wholeWord", "whole_word"]).unwrap_or(false);
                 let include_directories =
                     param_bool(req, &["includeDirectories", "include_directories"]).unwrap_or(true);
@@ -7791,6 +7906,7 @@ fn register_watch_search_external_commands(router: &mut DaemonRouter, store: &Ar
                             &resolved,
                             &pattern,
                             case_sensitive,
+                            use_regex,
                             whole_word,
                             include_directories,
                             limit,
@@ -7894,6 +8010,7 @@ fn register_watch_search_external_commands(router: &mut DaemonRouter, store: &Ar
                     .map(str::to_string)
                     .unwrap_or_else(|| format!("content-stream-{}", Uuid::new_v4().simple()));
                 let case_sensitive = param_bool(req, &["caseSensitive", "case_sensitive"]).unwrap_or(false);
+                let use_regex = param_bool(req, &["useRegex", "use_regex"]).unwrap_or(false);
                 let whole_word = param_bool(req, &["wholeWord", "whole_word"]).unwrap_or(false);
                 let limit = param_u64(req, &["maxResults", "max_results"])
                     .map(|v| (v as usize).clamp(1, HARD_MAX_SEARCH_LIMIT))
@@ -7915,6 +8032,7 @@ fn register_watch_search_external_commands(router: &mut DaemonRouter, store: &Ar
                             &resolved,
                             &pattern,
                             case_sensitive,
+                            use_regex,
                             whole_word,
                             limit,
                             Some(task_cancel.as_ref()),
@@ -8014,11 +8132,10 @@ fn register_watch_search_external_commands(router: &mut DaemonRouter, store: &Ar
 
     // 33. get_external_source_control_snapshot
     {
-        router.register("get_external_source_control_snapshot", |params, _events| async move {
-            let req = unwrap_request(&params);
-            let force_refresh = param_bool(req, &["forceRefresh", "force_refresh"]).unwrap_or(false);
-            Ok(build_external_source_control_snapshot(force_refresh))
-        });
+        router.register(
+            "get_external_source_control_snapshot",
+            |_params, _events| async move { Ok(external_source_availability()) },
+        );
     }
 }
 
@@ -9308,8 +9425,18 @@ fn register_config_system_preview_control_commands(
 
     // 51. get_global_config_health
     {
-        router.register("get_global_config_health", |_params, _events| async move {
-            Ok(Value::Bool(true))
+        let store = Arc::clone(store);
+        router.register("get_global_config_health", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let report = global_config_health(store.config_store.path()).await;
+                // Keep the original bool RPC contract for clients that did not request details.
+                if unwrap_request(&params)["includeDiagnostics"] == true {
+                    Ok(report)
+                } else {
+                    Ok(report["healthy"].clone())
+                }
+            }
         });
     }
 
@@ -9484,22 +9611,22 @@ fn register_config_system_preview_control_commands(
         router.register("app_update_check", move |_params, _events| {
             let store = Arc::clone(&store);
             async move {
-                let (api_base, repo, current_version, installed_tag) = {
+                let (api_base, repo, current_version, prefer_portable) = {
                     let guard = store.app_update.lock().await;
                     (
                         guard.api_base.clone(),
                         guard.repo.clone(),
                         guard.current_version.clone(),
-                        guard.installed_release_tag.clone(),
+                        guard.install_mode.as_deref() == Some("portable"),
                     )
                 };
-                let latest =
-                    fetch_latest_github_release(&api_base, &repo, &current_version).await?;
+                let latest = fetch_github_release_for_tag(
+                    &api_base, &repo, &current_version, None, prefer_portable,
+                ).await?;
                 let mut guard = store.app_update.lock().await;
                 guard.last_checked_at_utc = Some(now_iso_utc());
                 if let Some(release) = latest {
-                    let remote_newer =
-                        is_remote_release_newer(installed_tag.as_deref(), &release.tag_name);
+                    let remote_newer = guard.is_newer_tag(&release.tag_name);
                     guard.update_available = guard.staged.is_some() || remote_newer;
                     guard.latest_release = serde_json::to_value(&release).ok();
                 } else {
@@ -9518,147 +9645,104 @@ fn register_config_system_preview_control_commands(
             let store = Arc::clone(&store);
             async move {
                 let req = unwrap_request(&params);
+                // Same controller-local registry operation as start; never send
+                // an update task ID to the currently rendered peer.
+                if req["action"].as_str() == Some("cancel") {
+                    let id = req["taskId"].as_str().ok_or("Missing taskId")?;
+                    let state = store.app_update.lock().await;
+                    if state.download_task_id.as_deref() != Some(id) { return Err("Unknown update task".into()); }
+                    if let Some(cancel) = &state.cancel_download { cancel.cancel(); }
+                    return Ok(state.to_status_json());
+                }
                 let requested_tag =
                     param_str(req, &["releaseTag", "release_tag"]).map(str::to_string);
 
-                let (api_base, repo, current_version, stage_root, cached_release) = {
-                    let mut guard = store.app_update.lock().await;
-                    if guard.install_mode.as_deref() == Some("unpacked-direct")
-                        || !guard.can_self_update
-                    {
-                        let msg = if guard.install_mode.as_deref() == Some("unpacked-direct") {
-                            "In-place self-update is disabled for unpacked-direct Electron installs; open the GitHub Release page or run the upgrade script to update safely.".to_string()
-                        } else {
-                            "Update staging directory is not writable for this Electron installation; open the GitHub Release page to download and upgrade.".to_string()
+                let mut state = store.app_update.lock().await;
+                if !state.can_self_update || state.install_mode.as_deref() == Some("unpacked-direct") {
+                    return Err(format!("In-place self-update is unavailable ({}). Open the release page.", state.install_mode.as_deref().unwrap_or("not writable")));
+                }
+                if state.cancel_download.is_some() {
+                    if requested_tag.is_some() && requested_tag != state.in_flight_tag {
+                        return Err("Another update is downloading".into());
+                    }
+                    return Ok(state.to_status_json());
+                }
+                let cancel = tokio_util::sync::CancellationToken::new();
+                let (api_base, repo, version, stage_root, portable) = (
+                    state.api_base.clone(), state.repo.clone(), state.current_version.clone(),
+                    state.stage_root.clone(), state.install_mode.as_deref() == Some("portable"),
+                );
+                let cached = state.latest_release.as_ref()
+                    .and_then(|v| serde_json::from_value::<RemoteReleaseInfoDto>(v.clone()).ok())
+                    .filter(|r| requested_tag.as_ref().is_none_or(|t| *t == r.tag_name));
+                state.in_flight_tag = requested_tag.clone();
+                state.download_task_id = Some(Uuid::new_v4().to_string());
+                state.cancel_download = Some(cancel.clone());
+                state.download_phase = "downloading".into();
+                state.download_release_tag = requested_tag.clone();
+                state.downloaded_bytes = 0;
+                state.total_bytes = None;
+                state.percent = Some(0.0);
+                state.download_error = None;
+                let receipt = state.to_status_json();
+                events.emit(APP_UPDATE_PROGRESS_EVENT, receipt["download"].clone());
+                drop(state);
+
+                tokio::spawn(async move {
+                    let work = async {
+                        let release = match cached {
+                            Some(r) => r,
+                            None => fetch_github_release_for_tag(
+                                &api_base, &repo, &version, requested_tag.as_deref(), portable,
+                            ).await?.ok_or_else(|| format!("No compatible Electron package for this installation. Open https://github.com/{repo}/releases"))?,
                         };
-                        guard.download_phase = "error".to_string();
-                        guard.download_release_tag = requested_tag;
-                        guard.download_error = Some(msg.clone());
-                        let progress = guard.to_status_json()["download"].clone();
-                        drop(guard);
-                        events.emit(APP_UPDATE_PROGRESS_EVENT, progress);
-                        return Err(msg);
-                    }
-                    if let Some(in_flight) = &guard.in_flight_tag {
-                        if requested_tag.as_deref().is_none()
-                            || requested_tag.as_deref() == Some(in_flight.as_str())
                         {
-                            return Ok(guard.to_status_json());
+                            let mut state = store.app_update.lock().await;
+                            state.last_checked_at_utc = Some(now_iso_utc());
+                            state.update_available = state.staged.is_some() || state.is_newer_tag(&release.tag_name);
+                            state.latest_release = serde_json::to_value(&release).ok();
+                            state.in_flight_tag = Some(release.tag_name.clone());
+                            state.download_release_tag = Some(release.tag_name.clone());
                         }
-                    }
-                    let cached = guard
-                        .latest_release
-                        .as_ref()
-                        .and_then(|v| serde_json::from_value::<RemoteReleaseInfoDto>(v.clone()).ok());
-                    (
-                        guard.api_base.clone(),
-                        guard.repo.clone(),
-                        guard.current_version.clone(),
-                        guard.stage_root.clone(),
-                        cached,
-                    )
-                };
-
-                let release = match cached_release {
-                    Some(rel)
-                        if requested_tag.as_deref().is_none()
-                            || requested_tag.as_deref() == Some(rel.tag_name.as_str()) =>
-                    {
-                        rel
-                    }
-                    _ => {
-                        let fetched = fetch_github_release_for_tag(
-                            &api_base,
-                            &repo,
-                            &current_version,
-                            requested_tag.as_deref(),
-                        )
-                        .await?;
-                        let mut guard = store.app_update.lock().await;
-                        guard.last_checked_at_utc = Some(now_iso_utc());
-                        if let Some(rel) = fetched.clone() {
-                            let remote_newer = is_remote_release_newer(
-                                guard.installed_release_tag.as_deref(),
-                                &rel.tag_name,
-                            );
-                            guard.update_available = guard.staged.is_some() || remote_newer;
-                            guard.latest_release = serde_json::to_value(&rel).ok();
+                        download_verify_and_stage_electron_update(&store, &events, &stage_root, &release, &version).await
+                    };
+                    let result = tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => None,
+                        result = work => Some(result),
+                    };
+                    let mut state = store.app_update.lock().await;
+                    state.cancel_download = None;
+                    state.in_flight_tag = None;
+                    match result {
+                        Some(Ok(staged)) => {
+                            state.downloaded_bytes = staged["binaryBytes"].as_u64().unwrap_or(0);
+                            state.total_bytes = Some(state.downloaded_bytes);
+                            state.percent = Some(100.0);
+                            state.verified_slot = Some(staged.clone());
+                            state.staged = Some(staged);
+                            state.update_available = true;
+                            state.download_phase = "ready".into();
                         }
-                        fetched.ok_or_else(|| {
-                            "No compatible Electron release artifact found on GitHub".to_string()
-                        })?
+                        Some(Err(err)) => {
+                            state.download_phase = "error".into();
+                            state.download_error = Some(err);
+                        }
+                        None => state.download_phase = "cancelled".into(),
                     }
-                };
-
-                {
-                    let mut guard = store.app_update.lock().await;
-                    if guard.in_flight_tag.is_some() {
-                        return Ok(guard.to_status_json());
-                    }
-                    guard.in_flight_tag = Some(release.tag_name.clone());
-                    guard.download_phase = "downloading".to_string();
-                    guard.download_release_tag = Some(release.tag_name.clone());
-                    guard.downloaded_bytes = 0;
-                    guard.total_bytes = (release.asset_size > 0).then_some(release.asset_size);
-                    guard.percent = Some(0.0);
-                    guard.download_error = None;
-                    let progress = guard.to_status_json()["download"].clone();
-                    drop(guard);
-                    events.emit(APP_UPDATE_PROGRESS_EVENT, progress);
-                }
-
-                let download_res = download_verify_and_stage_electron_update(
-                    &store,
-                    &events,
-                    &stage_root,
-                    &release,
-                    &current_version,
-                )
-                .await;
-
-                let mut guard = store.app_update.lock().await;
-                guard.in_flight_tag = None;
-                match download_res {
-                    Ok(staged_manifest) => {
-                        let final_bytes = staged_manifest
-                            .get("binaryBytes")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(release.asset_size);
-                        guard.staged = Some(staged_manifest);
-                        guard.update_available = true;
-                        guard.download_phase = "ready".to_string();
-                        guard.download_release_tag = Some(release.tag_name.clone());
-                        guard.downloaded_bytes = final_bytes;
-                        guard.total_bytes = Some(final_bytes);
-                        guard.percent = Some(100.0);
-                        guard.download_error = None;
-                        let status = guard.to_status_json();
-                        let progress = status["download"].clone();
-                        drop(guard);
-                        events.emit(APP_UPDATE_PROGRESS_EVENT, progress);
-                        Ok(status)
-                    }
-                    Err(err) => {
-                        guard.download_phase = "error".to_string();
-                        guard.download_release_tag = Some(release.tag_name.clone());
-                        guard.download_error = Some(err.clone());
-                        let progress = guard.to_status_json()["download"].clone();
-                        drop(guard);
-                        events.emit(APP_UPDATE_PROGRESS_EVENT, progress);
-                        Err(err)
-                    }
-                }
+                    events.emit(APP_UPDATE_PROGRESS_EVENT, state.to_status_json()["download"].clone());
+                });
+                Ok(receipt)
             }
         });
     }
-
     // 58. app_update_apply_and_restart (verified staged artifact -> Electron host apply)
     {
         let store = Arc::clone(store);
         router.register("app_update_apply_and_restart", move |_params, events| {
             let store = Arc::clone(&store);
             async move {
-                let (install_mode, stage_root, staged, release_url) = {
+                let (install_mode, stage_root, staged, release_url, cached, api_base, repo, version) = {
                     let guard = store.app_update.lock().await;
                     if guard.install_mode.as_deref() == Some("unpacked-direct")
                         || !guard.can_self_update
@@ -9671,66 +9755,58 @@ fn register_config_system_preview_control_commands(
                     let Some(staged) = guard.staged.clone() else {
                         return Err("No staged update is ready to apply".to_string());
                     };
-                    let release_url = staged
-                        .get("releaseUrl")
-                        .and_then(Value::as_str)
-                        .or_else(|| {
-                            guard
-                                .latest_release
-                                .as_ref()
-                                .and_then(|v| v.get("htmlUrl"))
-                                .and_then(Value::as_str)
-                        })
-                        .map(ToOwned::to_owned);
-                    (
-                        guard.install_mode.clone(),
-                        guard.stage_root.clone(),
-                        staged,
-                        release_url,
-                    )
+                    if guard.cancel_download.is_some() { return Err("An update is downloading".into()); }
+                    let release_url = format!("https://github.com/{}/releases", guard.repo);
+                    (guard.install_mode.clone(), guard.stage_root.clone(), staged.clone(), release_url,
+                        guard.verified_slot.as_ref() == Some(&staged), guard.api_base.clone(), guard.repo.clone(), guard.current_version.clone())
                 };
 
+                if staged["checksumVerified"].as_bool() != Some(true) {
+                    // Upgrade compatibility: old unchecked slots are manual-only.
+                    events.emit("host://app-update-apply", serde_json::json!({ "releaseUrl": release_url }));
+                    return Ok(Value::Null);
+                }
+                let name = staged["assetName"].as_str().ok_or("Missing staged artifact name")?;
+                let portable = install_mode.as_deref() == Some("portable");
+                if score_electron_release_asset(name, std::env::consts::OS, std::env::consts::ARCH, portable).is_none() {
+                    return Err("Staged artifact is incompatible with this host".into());
+                }
+                if !cached {
+                    // After daemon restart the manifest on disk is not a trust anchor.
+                    let tag = staged["releaseTag"].as_str().ok_or("Missing staged release tag")?;
+                    let digest = async {
+                        let release = fetch_github_release_for_tag(&api_base, &repo, &version, Some(tag), portable).await?
+                            .filter(|r| r.asset_name == name).ok_or("Publisher package unavailable")?;
+                        let client = build_updater_http_client(&version, Some(Duration::from_secs(12)))?;
+                        publisher_digest(&client, &release).await
+                    }.await;
+                    let Ok(sha) = digest else {
+                        // A persisted verification bit or a network failure is
+                        // not authorization. Offer the publisher page, not a path.
+                        events.emit("host://app-update-apply", serde_json::json!({ "releaseUrl": release_url }));
+                        return Ok(Value::Null);
+                    };
+                    if staged["binarySha256"].as_str() != Some(&sha) {
+                        return Err("Publisher checksum does not match the staged manifest".into());
+                    }
+                }
+                let input = staged.clone();
                 let verified_staged = tokio::task::spawn_blocking(move || {
-                    revalidate_staged_update_for_apply(&stage_root, &staged)
+                    revalidate_staged_update_for_apply(&stage_root, &input)
                 })
                 .await
                 .map_err(|e| format!("Failed to validate staged update: {e}"))??;
 
-                let stage_dir = verified_staged
-                    .get("stageDir")
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned);
-                let asset_path = verified_staged
-                    .get("assetPath")
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned);
-                let asset_name = verified_staged
-                    .get("assetName")
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned);
-                let artifact_kind = verified_staged
-                    .get("artifactKind")
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned);
-                let apply_mode = verified_staged
-                    .get("applyMode")
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned);
-
-                events.emit(
-                    "host://app-update-apply",
-                    serde_json::json!({
-                        "requestedAt": now_iso_utc(),
-                        "installMode": install_mode,
-                        "staged": verified_staged,
-                        "stageDir": stage_dir,
-                        "assetPath": asset_path,
-                        "assetName": asset_name,
-                        "artifactKind": artifact_kind,
-                        "applyMode": apply_mode,
-                        "releaseUrl": release_url,
-                    }),
-                );
+                let state = store.app_update.lock().await;
+                if state.staged.as_ref() != Some(&staged) || state.cancel_download.is_some() {
+                    return Err("Staged update changed during verification".into());
+                }
+                events.emit("host://app-update-apply", serde_json::json!({
+                    "requestedAt": now_iso_utc(), "installMode": install_mode,
+                    "stageDir": verified_staged["stageDir"], "assetPath": verified_staged["assetPath"],
+                    "artifactKind": verified_staged["artifactKind"], "applyMode": verified_staged["applyMode"],
+                    "assetName": verified_staged["assetName"], "staged": verified_staged, "releaseUrl": release_url,
+                }));
                 Ok(Value::Null)
             }
         });
@@ -9742,22 +9818,19 @@ fn register_config_system_preview_control_commands(
         router.register("app_update_discard_staged", move |_params, _events| {
             let store = Arc::clone(&store);
             async move {
-                let stage_dir = {
-                    let guard = store.app_update.lock().await;
-                    guard.stage_root.join("staged")
-                };
-                if stage_dir.exists() {
-                    let _ = tokio::task::spawn_blocking(move || fs::remove_dir_all(&stage_dir)).await;
-                }
                 let mut guard = store.app_update.lock().await;
+                if guard.cancel_download.is_some() { return Err("Cancel the download before discarding".into()); }
+                let stage_dir = guard.stage_root.join("staged");
+                if stage_dir.exists() {
+                    tokio::fs::remove_dir_all(stage_dir).await.map_err(|e| format!("Cannot discard staged update: {e}"))?;
+                }
+                guard.verified_slot = None;
                 guard.staged = None;
                 let remote_newer = guard
                     .latest_release
                     .as_ref()
                     .and_then(|v| v.get("tagName").and_then(Value::as_str))
-                    .is_some_and(|tag| {
-                        is_remote_release_newer(guard.installed_release_tag.as_deref(), tag)
-                    });
+                    .is_some_and(|tag| guard.is_newer_tag(tag));
                 guard.update_available = remote_newer;
                 if guard.in_flight_tag.is_none() {
                     guard.download_phase = "idle".to_string();
@@ -10006,57 +10079,29 @@ fn register_config_system_preview_control_commands(
             let store = Arc::clone(&store);
             async move {
                 let req = unwrap_request(&params);
-                let file_path = param_str(req, &["filePath", "file_path", "path"])
-                    .ok_or_else(|| "Missing 'filePath' parameter".to_string())?;
-                let workspace_id =
-                    param_str(req, &["workspaceId", "workspace_id"]).map(str::to_string);
-                let workspace_path = param_str(req, &["workspacePath", "workspace_path"]);
-
-                let entry_file = store
-                    .resolve_operand_path(file_path, workspace_id.as_deref(), workspace_path)
-                    .await?;
-                if !entry_file.is_file() {
-                    return Err(format!(
-                        "HTML preview entry file does not exist: '{}'",
-                        entry_file.display()
-                    ));
-                }
-                let root_dir = store
-                    .resolve_workspace_root(workspace_id.as_deref(), workspace_path)
-                    .await
-                    .ok()
-                    .filter(|root| entry_file.starts_with(root))
-                    .unwrap_or_else(|| {
-                        entry_file
-                            .parent()
-                            .map(Path::to_path_buf)
-                            .unwrap_or_else(|| PathBuf::from("."))
-                    });
-                let entry_relative = entry_file
-                    .strip_prefix(&root_dir)
-                    .unwrap_or(&entry_file)
-                    .to_string_lossy()
-                    .replace('\\', "/");
-
+                require_local_html_preview(req)?;
+                let scripts_allowed = req.get("allowScripts").and_then(Value::as_bool) == Some(true);
+                let bundle = store.preview_bundle(req, scripts_allowed).await?;
+                let entry_relative = bundle.entry_relative.clone();
                 let session_id = Uuid::new_v4().simple().to_string();
                 let token = Uuid::new_v4().simple().to_string();
-                let bundle = HtmlPreviewBundle {
-                    root_dir,
-                    entry_file: entry_file.clone(),
-                    entry_relative: entry_relative.clone(),
-                };
                 store
                     .html_previews
                     .lock()
                     .await
                     .insert(session_id.clone(), bundle);
 
-                let url = format!(
-                    "flint-preview://{session_id}/{entry_relative}?previewToken={token}"
-                );
+                let encoded_path = entry_relative
+                    .split('/')
+                    .map(urlencoding::encode)
+                    .collect::<Vec<_>>()
+                    .join("/");
+                let url = format!("flint-preview://{session_id}/{encoded_path}?previewToken={token}");
                 Ok(serde_json::json!({
                     "url": url,
                     "sessionId": session_id,
+                    "confinedPreview": true,
+                    "scriptsAllowed": scripts_allowed,
                 }))
             }
         });
@@ -10069,98 +10114,23 @@ fn register_config_system_preview_control_commands(
             let store = Arc::clone(&store);
             async move {
                 let req = unwrap_request(&params);
+                require_local_html_preview(req)?;
                 let session_id = param_str(req, &["sessionId", "session_id"]);
-                let workspace_id = param_str(req, &["workspaceId", "workspace_id"]);
-                let workspace_path = param_str(req, &["workspacePath", "workspace_path"]);
-                let file_path = param_str(req, &["filePath", "file_path"]);
                 let resource_path = param_str(req, &["resourcePath", "resource_path"]);
                 let metadata_only = param_bool(req, &["metadataOnly", "metadata_only"]).unwrap_or(false);
                 let offset = param_u64(req, &["offset"]).unwrap_or(0);
 
-                let (root_dir, entry_file, entry_relative) = if let Some(sid) = session_id {
-                    let guard = store.html_previews.lock().await;
-                    let bundle = guard
-                        .get(sid)
-                        .ok_or_else(|| format!("Unknown HTML preview session: '{sid}'"))?;
-                    (
-                        bundle.root_dir.clone(),
-                        bundle.entry_file.clone(),
-                        bundle.entry_relative.clone(),
-                    )
+                let bundle = if let Some(sid) = session_id {
+                    store.html_previews.lock().await.get(sid).cloned().ok_or("Unknown HTML preview session")?
                 } else {
-                    let fp = file_path.ok_or_else(|| {
-                        "Missing 'sessionId' or 'filePath' parameter".to_string()
-                    })?;
-                    let resolved = store
-                        .resolve_operand_path(fp, workspace_id, workspace_path)
-                        .await?;
-                    let root = store
-                        .resolve_workspace_root(workspace_id, workspace_path)
-                        .await
-                        .ok()
-                        .filter(|r| resolved.starts_with(r))
-                        .unwrap_or_else(|| {
-                            resolved
-                                .parent()
-                                .map(Path::to_path_buf)
-                                .unwrap_or_else(|| PathBuf::from("."))
-                        });
-                    let rel = resolved
-                        .strip_prefix(&root)
-                        .unwrap_or(&resolved)
-                        .to_string_lossy()
-                        .replace('\\', "/");
-                    (root, resolved, rel)
+                    store.preview_bundle(req, false).await?
                 };
-
-                let target_file = match resource_path {
-                    Some(rel) if !rel.is_empty() => safe_relative_join(&root_dir, rel)?,
-                    _ => entry_file,
-                };
-                if !target_file.is_file() {
-                    return Ok(serde_json::json!({
-                        "ok": false,
-                        "error": {
-                            "code": "not_found",
-                            "message": format!("Preview resource not found: '{}'", target_file.display()),
-                        }
-                    }));
-                }
-
-                let bytes = tokio::task::spawn_blocking(move || {
-                    let data = fs::read(&target_file)
-                        .map_err(|e| format!("Failed to read preview resource: {e}"))?;
-                    let mime = mime_type_for_path(&target_file).to_string();
-                    Ok::<(Vec<u8>, String), String>((data, mime))
+                let relative = resource_path.unwrap_or(&bundle.entry_relative).to_owned();
+                tokio::task::spawn_blocking(move || {
+                    read_local_html_preview(&bundle, &relative, metadata_only, offset)
                 })
                 .await
-                .map_err(|e| format!("HTML preview read task failed: {e}"))??;
-
-                let (data, mime_type) = bytes;
-                let total_size = data.len() as u64;
-                let revision = sha256_hex(&data);
-                let slice_start = (offset as usize).min(data.len());
-                let body_b64 = if metadata_only {
-                    None
-                } else {
-                    Some(base64_encode(&data[slice_start..]))
-                };
-
-                Ok(serde_json::json!({
-                    "ok": true,
-                    "resource": {
-                        "metadata": {
-                            "entryPath": entry_relative,
-                            "mimeType": mime_type,
-                            "size": total_size,
-                            "revision": revision,
-                            "source": "local",
-                        },
-                        "offset": offset,
-                        "eof": true,
-                        "dataBase64": body_b64,
-                    }
-                }))
+                .map_err(|err| format!("HTML preview read task failed: {err}"))?
             }
         });
     }
@@ -10455,6 +10425,7 @@ fn register_config_system_preview_control_commands(
                 let store = Arc::clone(&store);
                 async move {
                     let mut guard = store.control_host.lock().await;
+                    guard.pending_control.clear();
                     guard.surface_ready = false;
                     guard.creation_api_version = 0;
                     Ok(Value::Null)
@@ -10588,25 +10559,25 @@ fn register_config_system_preview_control_commands(
                             .ok_or_else(|| "Missing 'capabilityId' parameter".to_string())?;
                         let operation_id = param_str(req, &["operationId", "operation_id"]);
                         let item_id = param_str(req, &["itemId", "item_id"]);
-                        let rev = PRODUCT_CONTROL_REV.fetch_add(1, Ordering::Relaxed) + 1;
-                        events.emit(
-                            "product-control://event",
-                            serde_json::json!({
-                                "action": action,
-                                "capabilityId": capability_id,
-                                "operationId": operation_id,
-                                "itemId": item_id,
-                                "arguments": req.get("arguments").cloned().unwrap_or(Value::Null),
-                            }),
-                        );
-                        Ok(serde_json::json!({
-                            "catalogDigest": digest,
-                            "capabilityId": capability_id,
-                            "operationId": operation_id,
-                            "revision": rev,
-                            "effectiveState": "dispatched",
-                            "readBack": false,
-                        }))
+                        let id = Uuid::new_v4().to_string();
+                        let (send, reply) = tokio::sync::oneshot::channel();
+                        {
+                            let mut host = store.control_host.lock().await;
+                            if !host.surface_ready { return Err("Product control surface is unavailable".into()); }
+                            host.pending_control.retain(|_, tx| !tx.is_closed());
+                            if host.pending_control.len() >= MAX_CONTROL_RESULTS {
+                                return Err("Too many pending presentation requests".into());
+                            }
+                            host.pending_control.insert(id.clone(), send);
+                            events.emit("agentic://openbitfun-control-request", serde_json::json!({
+                                "requestId": id, "action": action, "capabilityId": capability_id,
+                                "operationId": operation_id, "itemId": item_id, "arguments": req.get("arguments"),
+                            }));
+                        }
+                        let result = tokio::time::timeout(Duration::from_secs(20), reply).await;
+                        store.control_host.lock().await.pending_control.remove(&id);
+                        result.map_err(|_| "Timed out waiting for product control presentation")?
+                            .map_err(|_| "Product control surface detached")?
                     }
                     other => Err(format!("Unsupported product_control_invoke action: '{other}'")),
                 }
@@ -10624,12 +10595,15 @@ fn register_config_system_preview_control_commands(
                 let request_id = param_str(req, &["requestId", "request_id"])
                     .ok_or_else(|| "Missing 'requestId' parameter".to_string())?
                     .to_string();
-                store
-                    .control_host
-                    .lock()
-                    .await
-                    .last_control_results
-                    .insert(request_id, req.clone());
+                let success = req["success"].as_bool().ok_or("Missing success flag")?;
+                let result = if success { Ok(req["result"].clone()) } else {
+                    Err(req["error"].as_str().unwrap_or("Presentation request failed").to_owned())
+                };
+                let mut host = store.control_host.lock().await;
+                host.pending_control.remove(&request_id)
+                    .ok_or("Product control request is no longer pending")?
+                    .send(result).map_err(|_| "Presentation caller disconnected")?;
+                host.last_control_results.insert(request_id, req.clone());
                 Ok(Value::Null)
             }
         });
@@ -10666,8 +10640,8 @@ fn register_config_system_preview_control_commands(
                 let operation = param_str(req, &["operation"]).unwrap_or("status");
                 let mut issued_token: Option<String> = None;
 
-                {
-                    let mut guard = store.external_control.lock().await;
+                let mut current = store.external_control.lock().await;
+                let mut guard = current.clone();
                     match operation {
                         "status" => {}
                         "setEnabled" => {
@@ -10675,9 +10649,8 @@ fn register_config_system_preview_control_commands(
                                 guard.enabled = enabled;
                             }
                             if let Some(port) = param_u64(req, &["port"]) {
-                                if (1024..=65535).contains(&port) {
-                                    guard.port = port as u16;
-                                }
+                                if !(1024..=65535).contains(&port) { return Err("Invalid listener port".into()); }
+                                guard.port = port as u16;
                             }
                         }
                         "issue" => {
@@ -10698,6 +10671,7 @@ fn register_config_system_preview_control_commands(
                                 id: grant_id,
                                 name,
                                 workspace_ids,
+                                token_hash: Some(sha256_hex(token.as_bytes())),
                                 origin,
                             });
                             issued_token = Some(token);
@@ -10714,26 +10688,29 @@ fn register_config_system_preview_control_commands(
                         }
                     }
 
-                    let persisted_val = serde_json::to_value(&*guard)
-                        .map_err(|e| format!("Failed to serialize external control state: {e}"))?;
-                    atomic_write_json(&store.external_control_path(), &persisted_val)?;
+                if operation != "status" {
+                    let value = serde_json::to_value(&guard).map_err(|e| e.to_string())?;
+                    atomic_write_json(&store.external_control_path(), &value)?;
+                    *current = guard.clone();
                 }
-
+                let mut listener = store.listener.lock().await;
+                listener.reconcile(&store, &guard, operation == "setEnabled").await;
+                let listening = listener.listening();
+                let error = listener.error.clone();
+                drop(listener);
+                drop(current);
                 let opened = store.workspace_store.get_opened().await;
                 let workspaces: Vec<Value> = opened
                     .into_iter()
                     .map(|ws| serde_json::json!({ "id": ws.id, "name": ws.name }))
                     .collect();
-                let snapshot = store.external_control.lock().await.clone();
-
                 Ok(serde_json::json!({
-                    "enabled": snapshot.enabled,
-                    "listening": snapshot.enabled,
-                    "port": snapshot.port,
-                    "endpoint": format!("http://127.0.0.1:{}", snapshot.port),
-                    "error": Value::Null,
+                    "enabled": guard.enabled, "listening": listening, "error": error,
+                    "port": guard.port, "endpoint": format!("http://127.0.0.1:{}/v1", guard.port),
                     "token": issued_token,
-                    "grants": snapshot.grants,
+                    "grants": guard.grants.iter().map(|g| serde_json::json!({
+                        "id":g.id, "name":g.name, "workspaceIds":g.workspace_ids, "origin":g.origin
+                    })).collect::<Vec<_>>(),
                     "workspaces": workspaces,
                 }))
             }
@@ -10773,6 +10750,319 @@ mod tests {
         register_infra_ext_commands(&mut router, Arc::clone(&store));
         let events = DaemonEventBus::new(64);
         (base, store, router, events)
+    }
+
+    #[tokio::test]
+    async fn external_listener_reports_bind_failure_authorizes_reads_and_releases_port() {
+        let (base, _store, router, bus) = build_test_harness("external-listener");
+        let busy = tokio::net::TcpListener::bind(("127.0.0.1",0)).await.unwrap();
+        let addr = busy.local_addr().unwrap();
+        let call = |req| router.dispatch("desktop_external_control", serde_json::json!({"request":req}), bus.clone());
+        let enable = serde_json::json!({"operation":"setEnabled","enabled":true,"port":addr.port()});
+        let snapshot = call(enable.clone()).await.result.unwrap();
+        assert_eq!(snapshot["listening"],false);
+        assert!(snapshot["error"].as_str().unwrap().contains("Cannot listen"));
+        assert_eq!(snapshot["endpoint"],format!("http://{addr}/v1"));
+        assert_eq!(call(serde_json::json!({})).await.result.unwrap()["listening"],false);
+        drop(busy);
+        let mut ready = call(enable.clone()).await.result.unwrap();
+        let mut active_addr = addr;
+        for _ in 0..4 {
+            if ready["listening"] == true {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            ready = call(enable.clone()).await.result.unwrap();
+        }
+        if ready["listening"] != true {
+            // Under heavy parallel test runs another test may claim the just-released ephemeral port.
+            let fresh = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            active_addr = fresh.local_addr().unwrap();
+            drop(fresh);
+            ready = call(serde_json::json!({"operation":"setEnabled","enabled":true,"port":active_addr.port()}))
+                .await
+                .result
+                .unwrap();
+        }
+        assert_eq!(ready["listening"],true);
+        let grant = call(serde_json::json!({"operation":"issue","name":"test","workspaceIds":[]})).await.result.unwrap();
+        let token = grant["token"].as_str().unwrap();
+        let url = format!("http://{active_addr}/v1/workspaces");
+        ensure_updater_tls_provider();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        assert_eq!(client.get(&url).send().await.unwrap().status().as_u16(),401);
+        let read = client.get(&url).bearer_auth(token).send().await.unwrap();
+        assert_eq!(read.status().as_u16(),200);
+        assert_eq!(read.json::<Value>().await.unwrap()["workspaces"],serde_json::json!([]));
+        call(serde_json::json!({"operation":"revoke","id":grant["grants"][0]["id"]})).await.result.unwrap();
+        assert_eq!(client.get(&url).bearer_auth(token).send().await.unwrap().status().as_u16(),401);
+        assert_eq!(call(serde_json::json!({"operation":"setEnabled","enabled":false})).await.result.unwrap()["listening"],false);
+        assert!(client.get(&url).send().await.is_err());
+        drop(client);
+        let mut rebound = false;
+        for _ in 0..8 {
+            if tokio::net::TcpListener::bind(active_addr).await.is_ok() {
+                rebound = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(
+            rebound || tokio::net::TcpStream::connect(active_addr).await.is_err(),
+            "disabled external listener must release {active_addr}"
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
+    async fn product_control_correlates_success_renderer_error_detach_and_timeout() {
+        let (base, store, router, bus) = build_test_harness("product-presentation");
+        let call = |cmd: &'static str, req| router.dispatch(cmd,serde_json::json!({"request":req}),bus.clone());
+        let invoke = || call("product_control_invoke", serde_json::json!({"action":"open","capabilityId":"settings"}));
+        let mut rx = bus.subscribe();
+        assert!(invoke().await.error.is_some());
+        call("mark_openbitfun_control_surface_ready",serde_json::json!({})).await.result.unwrap();
+        for success in [true,false] {
+            let (outcome,id) = tokio::join!(invoke(), async {
+                let e = tokio::time::timeout(Duration::from_secs(2),rx.recv()).await.unwrap().unwrap();
+                assert_eq!(e.event,"agentic://openbitfun-control-request");
+                assert_eq!(e.payload["capabilityId"],"settings");
+                let id = e.payload["requestId"].as_str().unwrap().to_owned();
+                Uuid::parse_str(&id).unwrap();
+                assert!(call("report_openbitfun_control_result",serde_json::json!({"requestId":"unrelated","success":true})).await.error.is_some());
+                call("report_openbitfun_control_result",serde_json::json!({"requestId":id,"success":success,
+                    "result":{"opened":"settings"},"error":"renderer declined"})).await.result.unwrap();
+                id
+            });
+            if success {assert_eq!(outcome.result.unwrap()["opened"],"settings");}
+            else {assert_eq!(outcome.error.unwrap().message,"renderer declined");}
+            assert!(call("report_openbitfun_control_result",serde_json::json!({"requestId":id,"success":true})).await.error.is_some());
+        }
+        let (outcome,()) = tokio::join!(invoke(), async {
+            rx.recv().await.unwrap();
+            call("mark_openbitfun_control_surface_unready",serde_json::json!({})).await.result.unwrap();
+        });
+        assert!(outcome.error.unwrap().message.contains("detached"));
+        call("mark_openbitfun_control_surface_ready",serde_json::json!({})).await.result.unwrap();
+        assert!(invoke().await.error.unwrap().message.contains("Timed out"));
+        assert!(store.control_host.lock().await.pending_control.is_empty());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
+    async fn stream_search_regex_switch_matches_literal_and_regex_for_both_kinds() {
+        let (base, _store, router, bus) = build_test_harness("regex-switch");
+        let root = base.join("workspace");
+        fs::create_dir_all(&root).unwrap();
+        for name in ["a.b","axb"] { fs::write(root.join(name), name).unwrap(); }
+        let mut rx = bus.subscribe();
+        for name in ["start_search_filenames_stream","start_search_file_contents_stream"] {
+            for (regex, expected) in [(false,1u64),(true,2)] {
+                let args = serde_json::json!({"rootPath":root,"pattern":"a.b","searchId":"switch","useRegex":regex});
+                let remote = router.dispatch(name,serde_json::json!({"connectionId":"offline","request":args}),bus.clone()).await;
+                assert!(remote.error.is_some());
+                router.dispatch(name,serde_json::json!({"request":args}),bus.clone()).await.result.unwrap();
+                tokio::time::timeout(Duration::from_secs(3),async {
+                    loop {
+                        let e=rx.recv().await.unwrap();
+                        if e.event == FILE_SEARCH_COMPLETE_EVENT {
+                            assert_eq!(e.payload["totalResults"],expected,"{name} regex={regex}: {}",e.payload);
+                            break;
+                        }
+                    }
+                }).await.unwrap();
+            }
+        }
+        let _ = fs::remove_dir_all(base);
+    }
+
+    async fn wait_for_update(store: &InfraExtStore, receipt: &Value) -> Value {
+        let task = receipt["download"]["taskId"].as_str().expect("task receipt");
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let state = store.app_update.lock().await;
+                assert_eq!(state.download_task_id.as_deref(), Some(task));
+                if state.cancel_download.is_none() { return state.to_status_json(); }
+                drop(state);
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }).await.expect("download did not terminate")
+    }
+
+    const PREVIEW_TAG: &str = "v1.0.12-preview.20261210-1";
+    const SETUP_EXE: &str = "Flint-Electron-win-x64-1.0.12-preview.20261210-1-setup.exe";
+    const PORTABLE_EXE: &str = "Flint-Electron-win-x64-1.0.12-preview.20261210-1-portable.exe";
+    const TAURI_ZIP: &str = "Flint-Preview-win-x64-20261210-1.zip";
+
+    fn preview_assets(names: &[&str]) -> Vec<GitHubReleaseDto> {
+        let page = format!("https://github.com/{DEFAULT_APP_UPDATE_REPO}/releases");
+        let assets: Vec<_> = names.iter().map(|name| serde_json::json!({
+            "name": name, "size": 128, "browser_download_url": format!("{page}/download/{PREVIEW_TAG}/{name}")
+        })).collect();
+        serde_json::from_value(serde_json::json!([{
+            "tag_name": PREVIEW_TAG, "prerelease": true, "html_url": format!("{page}/tag/{PREVIEW_TAG}"),
+            "assets": assets
+        }])).unwrap()
+    }
+
+    #[test]
+    fn builder_architecture_and_platform_contract() {
+        for (name, os, arch) in [("Flint-1.0.12-x64-setup.exe","windows","x86_64"),
+            ("Flint-1.0.12-x64-portable.exe","windows","x64"),
+            ("Flint-1.0.12-arm64.dmg","macos","aarch64"), ("Flint-1.0.12-x64.AppImage","linux","x64")] {
+            assert!(score_electron_release_asset(name,os,arch,false).is_some());
+            for wrong in ["unknown", if arch == "aarch64" { "x64" } else { "aarch64" }] {
+                assert!(score_electron_release_asset(name,os,wrong,false).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn electron_preview_windows_dual_and_mixed_track_fixtures() {
+        for names in [
+            vec![PORTABLE_EXE, SETUP_EXE, "SHA256SUMS.txt"],
+            vec![TAURI_ZIP, SETUP_EXE, PORTABLE_EXE, "SHA256SUMS.txt"],
+        ] {
+            for (portable, expected, alternative, action) in [
+                (false, SETUP_EXE, PORTABLE_EXE, "launch-installer"),
+                (true, PORTABLE_EXE, SETUP_EXE, "reveal-package"),
+            ] {
+                let release = select_electron_platform_release(
+                    preview_assets(&names),
+                    "windows",
+                    "x86_64",
+                    Some(PREVIEW_TAG),
+                    portable,
+                )
+                .unwrap();
+                assert!(release.prerelease);
+                assert_eq!(release.tag_name, PREVIEW_TAG);
+                assert!(is_remote_release_newer(
+                    Some("v1.0.12-preview.20261209-2"),
+                    &release.tag_name
+                ));
+                assert_eq!(release.asset_name, expected);
+                assert_eq!(release.alternative_asset_names, [alternative]);
+                assert!(release.asset_url.ends_with(expected));
+                assert!(release.html_url.ends_with(PREVIEW_TAG));
+                assert!(release.checksums_url.unwrap().ends_with("/SHA256SUMS.txt"));
+                assert_eq!(classify_update_artifact(&release.asset_name).1, action);
+            }
+        }
+    }
+
+    #[test]
+    fn electron_preview_does_not_treat_a_legacy_zip_or_another_arch_as_an_installer() {
+        let wrong_arch = "Flint-Electron-win-arm64-1.0.12-setup.exe";
+        let names = [wrong_arch, TAURI_ZIP, "SHA256SUMS.txt"];
+        assert!(select_electron_platform_release(
+            preview_assets(&names),
+            "windows",
+            "x86_64",
+            None,
+            false
+        )
+        .is_none());
+        let release = select_electron_platform_release(
+            preview_assets(&[wrong_arch, PORTABLE_EXE]),
+            "windows",
+            "x86_64",
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(release.asset_name, PORTABLE_EXE);
+        assert!(select_electron_platform_release(
+            preview_assets(&[SETUP_EXE]),
+            "windows",
+            "x86_64",
+            None,
+            true
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn electron_preview_version_uses_a_real_tag_or_requires_manual_comparison() {
+        let base = fresh_test_dir("preview-without-release-tag");
+        let install = base.join("electron-app");
+        fs::create_dir(&install).unwrap();
+        let state = AppUpdateRuntimeState::new("1.0.12", install.display().to_string(), &base);
+        assert!(state.installed_release_tag.is_none());
+        assert!(
+            !state.is_newer_tag(PREVIEW_TAG),
+            "an untagged same-base preview needs manual comparison"
+        );
+        assert!(state.is_newer_tag("v1.0.13"));
+        assert!(!state.is_newer_tag("untagged"));
+        let previous_tag = "v1.0.12-preview.20261209-2";
+        let metadata = serde_json::json!({"releaseTag": previous_tag, "installMode":"portable"});
+        fs::write(
+            base.join("active-runtime.json"),
+            format!("\u{feff}{metadata}"),
+        )
+        .unwrap();
+        let tagged = AppUpdateRuntimeState::new("1.0.12", install.display().to_string(), &base);
+        assert_eq!(tagged.installed_release_tag.as_deref(), Some(previous_tag));
+        assert_eq!(tagged.install_mode.as_deref(), Some("portable"));
+        assert!(tagged.is_newer_tag(PREVIEW_TAG));
+        assert!(!tagged.is_newer_tag(previous_tag));
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[tokio::test]
+    async fn global_config_health_reads_disk_and_preserves_the_boolean_contract() {
+        let (base, store, router, events) = build_test_harness("config-health");
+        let path = store.config_store.path();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let check = |params| router.dispatch("get_global_config_health", params, events.clone());
+        let details = || check(serde_json::json!({"request": {"includeDiagnostics": true}}));
+        assert_eq!(
+            details().await.result.unwrap()["diagnostics"][0]["code"],
+            "missing_file"
+        );
+        assert!(!path.exists());
+
+        let valid = serde_json::to_value(openbitfun_core::service::config::GlobalConfig::default())
+            .unwrap();
+        fs::write(path, serde_json::to_vec(&valid).unwrap()).unwrap();
+        assert_eq!(check(Value::Null).await.result.unwrap(), true);
+        let report = details().await.result.unwrap();
+        assert_eq!(report["healthy"], true);
+        assert_eq!(report["diagnostics"], serde_json::json!([]));
+
+        let mut wrong_version = valid.clone();
+        wrong_version["schema_version"] = 0.into();
+        let mut invalid = valid;
+        invalid["app"] = Value::String("do-not-echo-this-value".into());
+        for (bytes, code) in [
+            (b"{".to_vec(), "invalid_json"),
+            (b"[]".to_vec(), "invalid_schema"),
+            (
+                serde_json::to_vec(&wrong_version).unwrap(),
+                "invalid_schema",
+            ),
+            (serde_json::to_vec(&invalid).unwrap(), "invalid_schema"),
+        ] {
+            fs::write(path, &bytes).unwrap();
+            assert_eq!(check(Value::Null).await.result.unwrap(), false);
+            let report = details().await.result.unwrap();
+            assert_eq!(report["healthy"], false);
+            assert_eq!(report["diagnostics"][0]["code"], code);
+            assert!(!report.to_string().contains("do-not-echo-this-value"));
+            assert_eq!(
+                fs::read(path).unwrap(),
+                bytes,
+                "diagnostics must not repair the file"
+            );
+        }
+        fs::remove_file(path).unwrap();
+        fs::create_dir(path).unwrap();
+        assert_eq!(
+            details().await.result.unwrap()["diagnostics"][0]["code"],
+            "unreadable_file"
+        );
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
@@ -11059,7 +11349,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn watch_search_streams_and_external_source_control_match_contracts() {
+    async fn watch_and_search_streams_match_contracts() {
         let (base, _store, router, events) = build_test_harness("watch-search");
         let ws = base.join("repo");
         fs::create_dir_all(&ws).unwrap();
@@ -11111,30 +11401,34 @@ mod tests {
         }
         assert!(saw_complete, "expected file-search://complete event");
 
-        // External source control snapshot invariants matching ExternalSourcesAPI.ts
-        let ext_snap = router
-            .dispatch(
-                "get_external_source_control_snapshot",
-                serde_json::json!({ "request": { "forceRefresh": true } }),
-                events.clone(),
-            )
-            .await
-            .result
-            .unwrap();
-        assert_eq!(ext_snap["control"]["schemaVersion"], 1);
-        assert_eq!(
-            ext_snap["control"]["refreshGeneration"],
-            ext_snap["catalog"]["generation"]
-        );
-        assert_eq!(
-            ext_snap["control"]["preferenceRevision"],
-            ext_snap["catalog"]["preferenceRevision"]
-        );
-        assert_eq!(
-            ext_snap["control"]["hostCapabilities"],
-            ext_snap["catalog"]["hostCapabilities"]
-        );
+        let _ = fs::remove_dir_all(&base);
+    }
 
+    #[tokio::test]
+    async fn external_source_unsupported_is_never_an_empty_scan() {
+        let (base, _store, router, events) = build_test_harness("external-unsupported");
+        for refresh in [false, true] {
+            let reply = router
+                .dispatch(
+                    "get_external_source_control_snapshot",
+                    serde_json::json!({ "request": { "forceRefresh": refresh } }),
+                    events.clone(),
+                )
+                .await
+                .result
+                .unwrap();
+            assert_eq!(reply["status"], "unsupported");
+            assert_eq!(reply["code"], "host_capability_unavailable");
+            assert_eq!(reply["retryable"], false);
+            assert!(reply["supportedCommands"].as_array().unwrap().is_empty());
+            assert_eq!(reply["hostCapabilities"]["canMutatePolicy"], false);
+            assert!(reply["hostCapabilities"]
+                .as_object()
+                .unwrap()
+                .values()
+                .all(|v| v == false));
+            assert!(reply.get("control").is_none() && reply.get("catalog").is_none());
+        }
         let _ = fs::remove_dir_all(&base);
     }
 
@@ -11403,6 +11697,150 @@ mod tests {
             .live_clients
             .insert(client_id.to_string(), client);
         recorded_methods
+    }
+
+    #[tokio::test]
+    async fn html_preview_rejects_peer_create_and_read_before_local_lookup() {
+        let (base, store, router, events) = build_test_harness("preview-device");
+        let file = base.join("index.html");
+        fs::write(&file, "local content").unwrap();
+        let local = router
+            .dispatch(
+                "html_preview_create",
+                serde_json::json!({ "request": { "filePath": file, "peerDeviceId": "local" } }),
+                events.clone(),
+            )
+            .await
+            .result
+            .unwrap();
+        for request in [
+            serde_json::json!({ "filePath": file, "peerDeviceId": "other", "peerDeviceMode": false }),
+            serde_json::json!({ "filePath": file, "peer_device_mode": true }),
+            serde_json::json!({ "sessionId": local["sessionId"], "peer_device_id": "other" }),
+        ] {
+            for command in ["html_preview_create", "html_preview_read_resource"] {
+                let reply = router
+                    .dispatch(command, serde_json::json!({ "request": request }), events.clone())
+                    .await;
+                assert!(reply.result.is_none(), "{command} returned local data");
+                assert!(reply.error.unwrap().message.contains("peer devices"));
+            }
+        }
+        assert_eq!(store.html_previews.lock().await.len(), 1);
+        router.dispatch("html_preview_release",serde_json::json!({"sessionId": local["sessionId"]}),events).await;
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[tokio::test]
+    async fn html_preview_url_encodes_each_path_segment_once() {
+        let (base, _store, router, events) = build_test_harness("preview-url");
+        let relative = "docs #1/rev%23 café.html";
+        fs::create_dir(base.join("docs #1")).unwrap();
+        fs::write(base.join(relative), "encoded entry").unwrap();
+        let preview = router
+            .dispatch(
+                "html_preview_create",
+                serde_json::json!({ "request": { "workspacePath": base, "filePath": relative } }),
+                events.clone(),
+            )
+            .await
+            .result
+            .unwrap();
+        let url = url::Url::parse(preview["url"].as_str().unwrap()).unwrap();
+        assert_eq!(url.host_str(), preview["sessionId"].as_str());
+        assert_eq!(url.path(), "/rev%2523%20caf%C3%A9.html");
+        assert!(url.fragment().is_none());
+        assert!(url.query_pairs().any(|(k, v)| k == "previewToken" && !v.is_empty()));
+
+        let decoded = urlencoding::decode(url.path().trim_start_matches('/')).unwrap();
+        let reply = router
+            .dispatch(
+                "html_preview_read_resource",
+                serde_json::json!({ "request": { "sessionId": preview["sessionId"], "resourcePath": decoded } }),
+                events.clone(),
+            )
+            .await
+            .result
+            .unwrap();
+        let resource = &reply["resource"];
+        assert_eq!(resource["metadata"]["entryPath"], "rev%23 café.html");
+        assert_eq!(resource["dataBase64"], base64_encode(b"encoded entry"));
+        router.dispatch("html_preview_release",serde_json::json!({"sessionId": preview["sessionId"]}),events).await;
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[tokio::test]
+    async fn html_preview_scripts_never_expand_the_page_root_or_enable_peer_reads() {
+        let (base, _store, router, events) = build_test_harness("preview-scope");
+        fs::create_dir(base.join("site")).unwrap();
+        fs::write(base.join("site/index.html"), "page").unwrap();
+        fs::write(base.join("site/site.css"), "style").unwrap();
+        fs::write(base.join("unrelated.css"), "private").unwrap();
+        #[cfg(unix)] std::os::unix::fs::symlink(base.join("unrelated.css"),base.join("site/link.css")).unwrap();
+        for enabled in [false, true] {
+            let args = serde_json::json!({"workspacePath":base,"filePath":"site/index.html","allowScripts":enabled});
+            let preview = router.dispatch("html_preview_create", args.clone(), events.clone()).await.result.unwrap();
+            for session in [None, Some(preview["sessionId"].clone())] {
+                let mut request = args.clone();
+                if let Some(sid) = session.as_ref() { request["sessionId"] = sid.clone(); }
+                request["resourcePath"] = "site.css".into();
+                let read = router.dispatch("html_preview_read_resource",request.clone(),events.clone()).await.result.unwrap();
+                assert_eq!(read["resource"]["dataBase64"], base64_encode(b"style"));
+                assert_eq!(read["resource"]["metadata"]["scriptsAllowed"], enabled && session.is_some());
+                for rel in ["unrelated.css", "../unrelated.css", "link.css", ".git/config"] {
+                    request["resourcePath"] = rel.into();
+                    let reply = router.dispatch("html_preview_read_resource",request.clone(),events.clone()).await;
+                    assert_ne!(reply.result.unwrap_or_default()["ok"], true);
+                }
+            }
+            router.dispatch("html_preview_release",serde_json::json!({"sessionId":preview["sessionId"]}),events.clone()).await;
+        }
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[tokio::test]
+    async fn html_preview_head_uses_file_metadata_without_reading_the_body() {
+        let (base, _store, router, events) = build_test_harness("preview-head");
+        let file = base.join("entry.html");
+        fs::write(&file, "body").unwrap();
+        let read = |metadata_only, offset: u64| {
+            router.dispatch(
+                "html_preview_read_resource",
+                serde_json::json!({ "request": { "filePath": file, "metadataOnly": metadata_only, "offset": offset } }),
+                events.clone(),
+            )
+        };
+        let get = read(false, 2).await.result.unwrap();
+        let resource = &get["resource"];
+        assert_eq!(resource["offset"], 2);
+        assert_eq!(resource["dataBase64"], base64_encode(b"dy"));
+        let eof = read(false, 4).await.result.unwrap();
+        assert_eq!(eof["resource"]["metadata"], resource["metadata"]);
+        assert_eq!(eof["resource"]["offset"], 4);
+        assert_eq!(eof["resource"]["eof"], true);
+        assert_eq!(eof["resource"]["dataBase64"], "");
+
+        // Metadata remains available when another handle denies content reads.
+        #[cfg(windows)]
+        let exclusive = {
+            use std::os::windows::fs::OpenOptionsExt;
+            OpenOptions::new().read(true).share_mode(0).open(&file).unwrap()
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        let head = read(true, 2).await.result.unwrap();
+        assert_eq!(head["resource"]["offset"], 2);
+        let metadata = &head["resource"]["metadata"];
+        assert_eq!(metadata, &resource["metadata"]);
+        assert_eq!(metadata["size"], 4);
+        assert_eq!(metadata["mimeType"], "text/html; charset=utf-8");
+        assert!(head["resource"]["dataBase64"].is_null());
+        #[cfg(windows)]
+        drop(exclusive);
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[tokio::test]
@@ -11821,6 +12259,10 @@ mod tests {
                 }),
             )
             .route(
+                "/download/SHA256SUMS-other.txt",
+                axum::routing::get(|| async { format!("{}  {TAURI_ZIP}", "a".repeat(64)) }),
+            )
+            .route(
                 "/download/SHA256SUMS-bad.txt",
                 axum::routing::get({
                     let text = checksums_bad.clone();
@@ -11842,7 +12284,7 @@ mod tests {
             upd_guard.api_base = dl_base.clone();
             upd_guard.latest_release = None;
         }
-        let downloaded = router
+        let receipt = router
             .dispatch(
                 "app_update_download",
                 serde_json::json!({ "request": { "releaseTag": "v1.0.12-preview.20261209-3" } }),
@@ -11851,6 +12293,8 @@ mod tests {
             .await
             .result
             .expect("app_update_download should succeed with matching SHA-256");
+        assert_eq!(receipt["download"]["phase"], "downloading");
+        let downloaded = wait_for_update(&store, &receipt).await;
         assert_eq!(downloaded["download"]["phase"], "ready");
         assert_eq!(downloaded["staged"]["checksumVerified"], true);
         assert_eq!(downloaded["staged"]["binarySha256"], fake_asset_sha);
@@ -11879,6 +12323,18 @@ mod tests {
         assert!(saw_ready_progress);
         assert!(saw_apply_event);
 
+        // A restart loses in-memory publisher authority. Exercise both an
+        // independently re-fetched digest and an unavailable release catalog.
+        store.app_update.lock().await.verified_slot = None;
+        router.dispatch("app_update_apply_and_restart", serde_json::json!({}), events.clone()).await.result.unwrap();
+        assert_eq!(upd_rx.try_recv().unwrap().payload["assetPath"],staged_asset_path);
+        store.app_update.lock().await.api_base = format!("{dl_base}/offline");
+        router.dispatch("app_update_apply_and_restart", serde_json::json!({}), events.clone()).await.result.unwrap();
+        let manual = upd_rx.try_recv().unwrap();
+        assert!(manual.payload["assetPath"].is_null() && manual.payload["staged"].is_null());
+        assert!(manual.payload["releaseUrl"].is_string());
+        store.app_update.lock().await.api_base = dl_base.clone();
+
         // Discard deletes staged artifact on disk and resets state
         let discarded = router
             .dispatch("app_update_discard_staged", serde_json::json!({}), events.clone())
@@ -11888,30 +12344,53 @@ mod tests {
         assert!(discarded["staged"].is_null());
         assert!(!Path::new(&staged_asset_path).exists());
 
-        // SHA-256 mismatch must fail verification and leave no staged update
-        {
-            let mut upd_guard = store.app_update.lock().await;
-            if let Some(rel) = upd_guard.latest_release.as_mut().and_then(Value::as_object_mut) {
-                rel.insert(
-                    "checksumsUrl".to_string(),
-                    Value::String(format!("{dl_base}/download/SHA256SUMS-bad.txt")),
-                );
-            }
-        }
-        let mismatch_resp = router
-            .dispatch(
+        // An advertised manifest must verify this specific package, even when a
+        // dual-track release has a valid digest for its other artifact.
+        for (path, expected) in [
+            ("SHA256SUMS-bad.txt", "SHA-256 verification failed"),
+            ("missing-manifest.txt", "HTTP 404"),
+            ("SHA256SUMS-other.txt", "no valid entry"),
+        ] {
+            store.app_update.lock().await.latest_release.as_mut().unwrap()["checksumsUrl"] =
+                Value::String(format!("{dl_base}/download/{path}"));
+            let response = router.dispatch(
                 "app_update_download",
                 serde_json::json!({ "request": { "releaseTag": "v1.0.12-preview.20261209-3" } }),
                 events.clone(),
-            )
-            .await;
-        assert!(mismatch_resp.error.is_some());
-        assert!(mismatch_resp
-            .error
-            .as_ref()
-            .unwrap()
-            .message
-            .contains("SHA-256 verification failed"));
+            ).await;
+            let final_status = wait_for_update(&store, &response.result.unwrap()).await;
+            assert!(final_status["download"]["error"].as_str().unwrap().contains(expected));
+            assert!(store.app_update.lock().await.staged.is_none());
+            assert!(!Path::new(&staged_asset_path).exists());
+        }
+        // A legacy manifest and an absent publisher manifest can only lead to
+        // the release page, even if the local file's own hash is correct.
+        store.app_update.lock().await.latest_release.as_mut().unwrap()["checksumsUrl"] = Value::Null;
+        let receipt = router.dispatch("app_update_download", serde_json::json!({}), events.clone()).await.result.unwrap();
+        assert!(wait_for_update(&store,&receipt).await["download"]["error"].as_str().unwrap().contains("No publisher checksum"));
+        let mut unchecked = downloaded["staged"].clone();
+        unchecked["checksumVerified"] = false.into();
+        store.app_update.lock().await.staged = Some(unchecked);
+        let mut rx = events.subscribe();
+        let apply = router.dispatch("app_update_apply_and_restart",serde_json::json!({}),events.clone()).await;
+        assert!(apply.error.is_none());
+        let manual = rx.try_recv().unwrap();
+        assert!(manual.payload["assetPath"].is_null() && manual.payload["staged"].is_null());
+        assert!(manual.payload["releaseUrl"].as_str().unwrap().ends_with("/releases"));
+        // Hold the publisher request open. A second start returns the same
+        // task; only cancelling that task can terminate it.
+        let stalled = tokio::net::TcpListener::bind(("127.0.0.1",0)).await.unwrap();
+        store.app_update.lock().await.latest_release.as_mut().unwrap()["checksumsUrl"] =
+            format!("http://{}/manifest",stalled.local_addr().unwrap()).into();
+        let download = || router.dispatch("app_update_download", serde_json::json!({}), events.clone());
+        let receipt = download().await.result.unwrap();
+        let (_socket,_) = tokio::time::timeout(Duration::from_secs(2),stalled.accept()).await.unwrap().unwrap();
+        assert_eq!(receipt["download"]["taskId"], download().await.result.unwrap()["download"]["taskId"]);
+        let cancel = |id: Value| router.dispatch("app_update_download",serde_json::json!({"request":{"action":"cancel","taskId":id}}),events.clone());
+        assert!(cancel("other-task".into()).await.error.is_some());
+        cancel(receipt["download"]["taskId"].clone()).await.result.unwrap();
+        assert_eq!(wait_for_update(&store,&receipt).await["download"]["phase"],"cancelled");
+        assert!(!Path::new(&staged_asset_path).exists());
         dl_server.abort();
 
         // Artifact classification & checksum parser checks
@@ -12139,6 +12618,7 @@ mod tests {
             "needle",
             false,
             false,
+            false,
             100,
             Some(&pre_cancelled),
         )
@@ -12321,7 +12801,7 @@ mod tests {
         }
         assert_eq!(
             store.control_host.lock().await.last_control_results.len(),
-            MAX_CONTROL_RESULTS
+            0, "unsolicited replies must not enter the result cache"
         );
         for i in 0..(MAX_FRONTEND_UPDATES + 10) {
             let _ = router
