@@ -1,4 +1,7 @@
 /** @vitest-environment jsdom */
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -157,5 +160,22 @@ describe('ReasoningEffortSlider', () => {
     act(() => effortVisualsStore.getState().setEnabled(true));
     expect(host.querySelector('.openbitfun-effort-slider')?.getAttribute('data-effort-fluid')).toBe('true');
     expect(surface.querySelector('.openbitfun-effort-surface__light')).not.toBeNull();
+  });
+
+  it('keeps idle effort stylesheets free of non-composited background-position animations', () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const files = [
+      resolve(here, 'composer/EffortMaterial.scss'),
+      resolve(here, 'composer/ComposerEffortSurface.scss'),
+      resolve(here, 'ReasoningPresetSelector.scss'),
+      resolve(here, 'ReasoningEffortSlider.scss'),
+    ];
+    for (const file of files) {
+      const css = readFileSync(file, 'utf8');
+      expect(css, `${file} must not reference flint-effort-current`).not.toContain('flint-effort-current');
+      expect(css, `${file} must not animate background-position`).not.toMatch(/background-position\s*:/);
+    }
+    const presetCss = readFileSync(resolve(here, 'ReasoningPresetSelector.scss'), 'utf8');
+    expect(presetCss).not.toMatch(/animation\s*:[^;]*infinite/);
   });
 });

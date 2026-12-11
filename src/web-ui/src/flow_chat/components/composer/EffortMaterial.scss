@@ -40,7 +40,8 @@
   &[data-effort-band='max'] { --effort-energy: 1; }
 }
 
-@keyframes flint-effort-current {
-  from { background-position: 0% 50%; }
-  to { background-position: 100% 50%; }
-}
+// Note: Do NOT animate background-position on always-mounted effort surfaces.
+// Non-composited background-position animations force main-thread RecalcStyle +
+// Paint on every display refresh (120-240Hz) and leak Blink nodes/tiles under
+// masked/blurred composer overlays. Keep idle effort visuals static and only
+// animate GPU-composited properties (transform / opacity) during interaction.

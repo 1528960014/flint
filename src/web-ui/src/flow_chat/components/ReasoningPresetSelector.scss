@@ -62,10 +62,7 @@
       border-radius: inherit;
       background-image: linear-gradient(color-mix(in srgb, var(--openbitfun-color-content-on-dark) 48%, transparent),
         transparent 56%), var(--effort-spectrum);
-      background-size: 100% 100%, 240% 100%;
-      @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-        animation: flint-effort-current 6s ease-in-out infinite alternate;
-      }
+      background-size: 100% 100%, 100% 100%;
     }
 
     > i {

@@ -27,11 +27,10 @@
     display: block;
     position: absolute;
     inset: -1px;
-    container-type: size;
     overflow: hidden;
     border-radius: calc(var(--openbitfun-control-composer-surface-radius) + 1px);
     background-image: var(--effort-spectrum);
-    background-size: 240% 100%;
+    background-size: 100% 100%;
     opacity: var(--effort-brightness);
   }
 
@@ -47,7 +46,7 @@
     pointer-events: none;
     background-image: radial-gradient(ellipse at var(--effort-x) 0%, var(--effort-c), transparent 57%),
       var(--effort-spectrum);
-    background-size: 100% 100%, 240% 100%;
+    background-size: 100% 100%, 100% 100%;
     filter: blur(5px);
     opacity: calc(.42 * var(--effort-brightness));
   }
@@ -62,16 +61,18 @@
       inset: -1px;
       border-radius: inherit;
       background-image: var(--effort-spectrum);
-      background-size: 240% 100%;
+      background-size: 100% 100%;
     }
   }
 
   @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-    > .openbitfun-effort-surface__light {
-      animation: flint-effort-current 8s ease-in-out infinite alternate, flint-effort-breathe 3.2s ease-in-out infinite alternate;
+    // Only breathe while actively dragging the effort slider (GPU-composited opacity).
+    // Idle composer surfaces stay 0fps with zero main-thread RecalcStyle / Paint cost.
+    &[data-effort-dragging] > .openbitfun-effort-surface__light {
+      animation: flint-effort-breathe 1.8s ease-in-out infinite alternate;
     }
-    &::after, [data-openbitfun-action='send'] .openbitfun-chat-input__send-button::after {
-      animation: flint-effort-current 8s ease-in-out infinite alternate;
+    &[data-effort-pulse] > .openbitfun-effort-surface__light {
+      container-type: size;
     }
     &[data-effort-pulse] > .openbitfun-effort-surface__light::after {
       content: '';

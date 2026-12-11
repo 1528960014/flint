@@ -95,7 +95,7 @@
     background-image: linear-gradient(180deg,
       color-mix(in srgb, var(--effort-glass) 26%, transparent), transparent 50%,
       color-mix(in srgb, var(--effort-depth) 23%, transparent)), var(--effort-spectrum);
-    background-size: 100% 100%, 240% 100%;
+    background-size: 100% 100%, 100% 100%;
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--effort-glass) 28%, transparent);
 
     // A glossy meniscus and a tiled diagonal caustic. One tile of travel
@@ -217,7 +217,6 @@
   &[data-disabled='true'] :is(&__rail, button) { cursor: default; }
 
   @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-    &__fill { animation: flint-effort-current 5s ease-in-out infinite alternate; }
     &__fill::after { animation: flint-effort-ribbon 2.8s linear infinite; }
     &__handle { transition: transform 120ms ease-out; }
     &__handle::before { animation: flint-effort-halo 2.6s ease-in-out infinite alternate; }
@@ -241,7 +240,6 @@
         }
       }
     }
-    &[data-disabled='true'] &__fill,
     &[data-disabled='true'] &__fill::after,
     &[data-disabled='true'] &__handle::before { animation-play-state: paused; }
   }
