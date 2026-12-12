@@ -40,15 +40,6 @@ function isObserverOnlyDispatchSession(
   return resolveSessionDriverId(sessionId, session) === 'dispatch';
 }
 
-function getDialogTurn(context: FlowChatContext, sessionId: string, turnId: string): DialogTurn | undefined {
-  return context.flowChatStore
-    .getState()
-    .sessions
-    .get(sessionId)
-    ?.dialogTurns
-    .find(turn => turn.id === turnId);
-}
-
 function isTerminalDialogTurnStatus(status: DialogTurn['status']): boolean {
   return status === 'completed' || status === 'cancelled' || status === 'error';
 }
@@ -189,6 +180,18 @@ export function calculateTurnHash(dialogTurn: DialogTurn): string {
  * continuous model output must still reach persistence so Peer Device
  * snapshot recovery can advance while a turn is running.
  */
+function isAcpRuntimeOwnedTurn(
+  session: { config?: { agentType?: string }; mode?: string } | undefined,
+  dialogTurn: DialogTurn | undefined,
+): boolean {
+  return Boolean(
+    session
+    && dialogTurn
+    && isAcpFlowSession(session as any)
+    && dialogTurn.userMessage.metadata?.acpRuntimeOwnsHistory === true,
+  );
+}
+
 export function debouncedSaveDialogTurn(
   context: FlowChatContext,
   sessionId: string,
@@ -196,6 +199,12 @@ export function debouncedSaveDialogTurn(
   delay: number = 2000
 ): void {
   const key = `${sessionId}:${turnId}`;
+  const session = context.flowChatStore.getState().sessions.get(sessionId);
+  const dialogTurn = session?.dialogTurns.find(turn => turn.id === turnId);
+  if (isAcpRuntimeOwnedTurn(session, dialogTurn)) {
+    clearSaveTimer(context, key);
+    return;
+  }
   
   const existingTimer = context.saveDebouncers.get(key);
   if (existingTimer) {
@@ -223,10 +232,14 @@ export function immediateSaveDialogTurn(
   skipDuplicateCheck: boolean = false
 ): void {
   const key = `${sessionId}:${turnId}`;
-  const dialogTurn = getDialogTurn(context, sessionId, turnId);
+  const session = context.flowChatStore.getState().sessions.get(sessionId);
+  const dialogTurn = session?.dialogTurns.find(turn => turn.id === turnId);
+  if (isAcpRuntimeOwnedTurn(session, dialogTurn)) {
+    clearSaveTimer(context, key);
+    return;
+  }
   
   if (!skipDuplicateCheck) {
-    const session = context.flowChatStore.getState().sessions.get(sessionId);
     if (session) {
       if (dialogTurn) {
         const currentHash = calculateTurnHash(dialogTurn);

@@ -26,6 +26,7 @@ import {
 } from '@/flow_chat/contexts/conversationViewScope';
 import { ModernFlowChatContainer as FlowChatContainer } from '@/flow_chat/components/modern/ModernFlowChatContainer';
 import { useFlowChatSync } from '@/flow_chat/components/modern/useFlowChatSync';
+import { claimScopedActiveSessionProjection } from '@/flow_chat/services/storeSync';
 import { useSceneStore } from '@/app/stores/sceneStore';
 import { parseSessionSceneTabId } from '@/app/components/SceneBar/types';
 import type { LineRange } from '@/shared/editor/LineRange';
@@ -137,6 +138,8 @@ const HotSessionViewProvider: React.FC<HotSessionViewProviderProps> = ({
       );
     }
 
+    const releaseScopedProjection = claimScopedActiveSessionProjection(sessionId);
+
     const sync = () => {
       const session = selectSession();
       if (!isSameRenderedSession(projection.getState().activeSession, session)) {
@@ -159,6 +162,7 @@ const HotSessionViewProvider: React.FC<HotSessionViewProviderProps> = ({
     return () => {
       unsubscribe();
       stopSurface();
+      releaseScopedProjection();
     };
   }, [isActive, projection, selectSession, surfaceId, sessionId]);
 

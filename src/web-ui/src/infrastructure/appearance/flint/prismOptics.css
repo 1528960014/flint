@@ -573,6 +573,22 @@
   --flint-backdrop-floating: none;
   --openbitfun-overlay-dialog-backdrop-blur: none;
   --openbitfun-overlay-dialog-footer-blur: none;
+  --openbitfun-effect-blur-subtle: none;
+  --openbitfun-effect-blur-base: none;
+  --openbitfun-effect-blur-medium: none;
+  --openbitfun-effect-blur-strong: none;
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'][data-flint-prism-reduced-blur='on'] :is(
+  .openbitfun-effort-slider__chip,
+  .openbitfun-reasoning-preset-selector__sheet,
+  .acp-startup-pill,
+  .spark-island,
+  .spark-pip-strip,
+  .openbitfun-context-drop-zone__overlay
+) {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 :root[data-openbitfun-appearance^='flint-prism-'][data-contrast='high'] .openbitfun-workspace-body__scene-surface::after {

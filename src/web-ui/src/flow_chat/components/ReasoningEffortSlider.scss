@@ -190,8 +190,8 @@
     box-shadow:
       inset 0 0 0 1px rgb(255 255 255 / 18%),
       inset 0 1px 0 rgb(255 255 255 / 10%);
-    -webkit-backdrop-filter: blur(6px);
-    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: var(--flint-backdrop-floating, blur(6px));
+    backdrop-filter: var(--flint-backdrop-floating, blur(6px));
     transform: translate(-50%, -50%);
     pointer-events: none;
     white-space: nowrap;
@@ -236,15 +236,23 @@
     &:not([data-disabled='true']) {
       &[data-heat='3'] .openbitfun-effort-slider__glow {
         animation: flint-effort-glow-breathe 2.4s ease-in-out infinite alternate;
+        will-change: opacity;
       }
 
       &[data-heat='4'] .openbitfun-effort-slider__glow {
         animation: flint-effort-glow-breathe 1.4s ease-in-out infinite alternate;
+        will-change: opacity;
       }
 
       &[data-heat='5'] .openbitfun-effort-slider__glow {
         animation: flint-effort-glow-flicker 0.32s steps(2) infinite alternate;
+        will-change: opacity;
       }
+    }
+
+    :root[data-flint-prism-reduced-blur='on'] & .openbitfun-effort-slider__glow {
+      animation: none;
+      will-change: auto;
     }
   }
 

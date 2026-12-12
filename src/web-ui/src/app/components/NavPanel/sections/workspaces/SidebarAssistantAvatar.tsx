@@ -6,5 +6,5 @@ export function SidebarAssistantAvatar({ workspace, name }: { workspace: Workspa
   const running = useAssistantRunning(workspace);
   return <AssistantAvatar size={28} presetId={workspace.identity?.avatar} emoji={workspace.identity?.emoji}
     stableKey={workspace.assistantId || workspace.id} name={name}
-    status={running ? 'running' : 'idle'} active={running} />;
+    status={running ? 'running' : 'idle'} active={running} fps={8} />;
 }

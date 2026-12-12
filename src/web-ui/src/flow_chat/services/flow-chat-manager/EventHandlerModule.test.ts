@@ -2702,4 +2702,47 @@ describe('model round host timing', () => {
     expect(updated?.draft).toBeUndefined();
     expect(updated?.dialogTurns.map(turn => turn.id)).toEqual(['reserved-acp-turn-0']);
   });
+
+  it('merges acpRuntimeOwnsHistory and cancels queued saves even when storageTurnIndex was pre-assigned', () => {
+    const store = FlowChatStore.getInstance();
+    store.createSession(
+      'acp-live-session',
+      { modelName: 'gemini-4-neon', agentType: 'acp:antigravity', workspaceId: 'ws-1', workspacePath: '/ws' },
+      undefined,
+      'ACP Session',
+      32_000,
+      'acp:antigravity',
+      '/ws',
+    );
+    store.addDialogTurn('acp-live-session', {
+      id: 'turn-366',
+      sessionId: 'acp-live-session',
+      userMessage: { id: 'user-366', content: 'hello', timestamp: 1000 },
+      modelRounds: [],
+      status: 'pending',
+      startTime: 1000,
+      storageTurnIndex: 366,
+    });
+
+    const context = createFlowChatContext();
+    const timer = setTimeout(() => {}, 10_000);
+    context.saveDebouncers.set('acp-live-session:turn-366', timer);
+    context.deferredStorageIdentitySaves?.add('acp-live-session:turn-366');
+
+    __test_only__.handleDialogTurnStarted(context, {
+      sessionId: 'acp-live-session',
+      turnId: 'turn-366',
+      turnIndex: 366,
+      userInput: 'hello',
+      originalUserInput: 'hello',
+      userMessageMetadata: { acpRuntimeOwnsHistory: true },
+    });
+
+    const updatedTurn = store.getState().sessions.get('acp-live-session')?.dialogTurns[0];
+    expect(updatedTurn?.userMessage.metadata?.acpRuntimeOwnsHistory).toBe(true);
+    expect(updatedTurn?.backendTurnIndex).toBe(366);
+    expect(updatedTurn?.storageTurnIndex).toBe(366);
+    expect(context.saveDebouncers.has('acp-live-session:turn-366')).toBe(false);
+    expect(context.deferredStorageIdentitySaves?.has('acp-live-session:turn-366')).toBe(false);
+  });
 });

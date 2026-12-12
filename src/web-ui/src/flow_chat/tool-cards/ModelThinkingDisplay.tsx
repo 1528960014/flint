@@ -87,15 +87,20 @@ const ThinkingElapsedChip: React.FC<{ active: boolean; identity: string }> = Rea
       streamStartRef.current = { identity, startedAt: Date.now() };
       setElapsedSeconds(0.1);
     }
+    // Tick at 1Hz (instead of 4Hz) while visible to avoid triggering
+    // ThinkingBlock's MutationObserver + getBoundingClientRect reflows every 250ms.
     const timer = window.setInterval(() => {
-      if (streamStartRef.current?.identity !== identity) return;
-      setElapsedSeconds(Math.max(0.1, (Date.now() - streamStartRef.current.startedAt) / 1000));
-    }, 250);
+      if (document.hidden || streamStartRef.current?.identity !== identity) return;
+      setElapsedSeconds(Math.max(1, Math.floor((Date.now() - streamStartRef.current.startedAt) / 1000)));
+    }, 1000);
     return () => window.clearInterval(timer);
   }, [active, identity]);
 
   if (elapsedSeconds === null) return null;
-  return <span className="thinking-meta-chip">{elapsedSeconds.toFixed(1)}s</span>;
+  const label = active && elapsedSeconds >= 1
+    ? `${Math.floor(elapsedSeconds)}s`
+    : `${elapsedSeconds.toFixed(1)}s`;
+  return <span className="thinking-meta-chip">{label}</span>;
 });
 
 function countUnicodeCodePoints(str: string): number {

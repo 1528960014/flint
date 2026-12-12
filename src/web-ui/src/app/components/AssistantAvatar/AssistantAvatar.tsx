@@ -20,6 +20,8 @@ export interface AssistantAvatarProps {
   decorative?: boolean;
   /** Play character motion when status is active or explicitly requested. */
   animate?: boolean;
+  /** Target frame rate cap for animated scene-graph characters (defaults to 12). */
+  fps?: number;
   /** Add a subtle figurine pedestal shadow beneath large hero avatars. */
   pedestal?: boolean;
   className?: string;
@@ -51,6 +53,7 @@ const AssistantAvatar: React.FC<AssistantAvatarProps> = ({
   active = false,
   decorative = true,
   animate,
+  fps = 12,
   pedestal = false,
   className = '',
 }) => {
@@ -112,7 +115,7 @@ const AssistantAvatar: React.FC<AssistantAvatarProps> = ({
             state={characterState}
             animate={shouldAnimate}
             framing={framing}
-            fps={12}
+            fps={fps}
             aria-hidden
           />
         ) : (

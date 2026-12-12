@@ -2271,7 +2271,7 @@ impl SessionStore {
         let meta_for_disk = metadata.clone();
         tokio::task::spawn_blocking(move || {
             write_session_metadata(&bucket_dir, &meta_for_disk)?;
-            rebuild_and_write_index(&bucket_dir, &count_path, now)
+            upsert_session_index_entry(&bucket_dir, &count_path, &meta_for_disk, true, now)
         })
         .await
         .map_err(|err| format!("Failed to persist new session: {err}"))??;
@@ -2675,7 +2675,7 @@ impl SessionStore {
                 };
 
             write_session_metadata(&bucket_dir, &final_meta)?;
-            rebuild_and_write_index(&bucket_dir, &count_path, now)?;
+            upsert_session_index_entry(&bucket_dir, &count_path, &final_meta, created_new, now)?;
             Ok::<(SessionMetadata, bool), String>((final_meta, created_new))
         })
         .await
@@ -2804,16 +2804,23 @@ impl SessionStore {
                     return Ok(None);
                 }
             }
+            let had_turns_dir = session_turns_dir(&bucket_dir, &turn.session_id).is_dir();
+            let previous_turn_state = if had_turns_dir {
+                let turn_path = session_turn_path(&bucket_dir, &turn.session_id, turn.turn_index);
+                match read_turn_file(&turn_path) {
+                    Ok(prev) => Some(Some(prev)),
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(None),
+                    Err(_) => None,
+                }
+            } else {
+                Some(None)
+            };
             let writer = (turn.status == TurnStatus::InProgress)
                 .then(|| repair.writer_id())
                 .transpose()?;
             write_session_turn(&bucket_dir, &mut turn, writer)?;
-            let turns = read_all_session_turns(
-                &bucket_dir,
-                &turn.session_id,
-                can_repair.then_some(&repair),
-            )?;
 
+            let created_new_metadata = existing.is_none();
             let (mut metadata, publish) = match existing {
                 Some(existing) => {
                     let was_draft = existing.is_unpublished_draft();
@@ -2866,13 +2873,32 @@ impl SessionStore {
                 metadata.relationship = Some(link);
                 metadata.session_kind = SessionKind::Subagent;
             }
-            if metadata.has_default_title() {
-                if let Some(first) = turns.iter().find(|t| t.kind == DialogTurnKind::UserDialog
-                    && (!user_title_text(&t.user_message).is_empty() || is_image_only_message(&t.user_message))) {
-                    metadata.session_name = derive_title_from_turn(first);
+            let effective_active_at = now.max(turn.timestamp);
+            let refreshed_incrementally = match previous_turn_state.as_ref() {
+                Some(previous_turn) => try_refresh_metadata_incrementally(
+                    &bucket_dir,
+                    &mut metadata,
+                    &turn,
+                    previous_turn.as_ref(),
+                    !had_turns_dir,
+                    effective_active_at,
+                ),
+                None => false,
+            };
+            if !refreshed_incrementally {
+                let turns = read_all_session_turns(
+                    &bucket_dir,
+                    &turn.session_id,
+                    can_repair.then_some(&repair),
+                )?;
+                if metadata.has_default_title() {
+                    if let Some(first) = turns.iter().find(|t| t.kind == DialogTurnKind::UserDialog
+                        && (!user_title_text(&t.user_message).is_empty() || is_image_only_message(&t.user_message))) {
+                        metadata.session_name = derive_title_from_turn(first);
+                    }
                 }
+                refresh_metadata_from_turns(&mut metadata, &turns, effective_active_at);
             }
-            refresh_metadata_from_turns(&mut metadata, &turns, now.max(turn.timestamp));
             if let Some(ref agent_type) = turn.agent_type {
                 if turn.kind == DialogTurnKind::UserDialog {
                     metadata.last_user_dialog_agent_type = Some(agent_type.clone());
@@ -2880,7 +2906,13 @@ impl SessionStore {
                 }
             }
             write_session_metadata(&bucket_dir, &metadata)?;
-            rebuild_and_write_index(&bucket_dir, &count_path, now)?;
+            upsert_session_index_entry(
+                &bucket_dir,
+                &count_path,
+                &metadata,
+                created_new_metadata,
+                now,
+            )?;
             Ok::<_, String>(publish.then_some(metadata))
         })
         .await
@@ -2914,6 +2946,7 @@ impl SessionStore {
         let sid = session_id.to_string();
         tokio::task::spawn_blocking(move || {
             let session_dir = bucket_dir.join(&sid);
+            let had_metadata_file = session_metadata_path(&bucket_dir, &sid).is_file();
             if session_dir.exists() {
                 fs::remove_dir_all(&session_dir).map_err(|err| {
                     format!(
@@ -2922,7 +2955,7 @@ impl SessionStore {
                     )
                 })?;
             }
-            rebuild_and_write_index(&bucket_dir, &count_path, now_unix_ms())
+            remove_session_index_entry(&bucket_dir, &count_path, &sid, had_metadata_file, now_unix_ms())
         })
         .await
         .map_err(|err| format!("Failed to delete session: {err}"))??;
@@ -2953,7 +2986,7 @@ impl SessionStore {
             let now = now_unix_ms();
             metadata.last_active_at = now.max(metadata.last_active_at);
             write_session_metadata(&bucket_dir, &metadata)?;
-            rebuild_and_write_index(&bucket_dir, &count_path, now)
+            upsert_session_index_entry(&bucket_dir, &count_path, &metadata, false, now)
         })
         .await
         .map_err(|err| format!("Failed to touch session activity: {err}"))?
@@ -3029,7 +3062,7 @@ impl SessionStore {
             metadata.custom_metadata = Some(Value::Object(custom));
 
             write_session_metadata(&bucket_dir, &metadata)?;
-            rebuild_and_write_index(&bucket_dir, &count_path, now)?;
+            upsert_session_index_entry(&bucket_dir, &count_path, &metadata, false, now)?;
             Ok(normalized)
         })
         .await
@@ -3548,7 +3581,7 @@ impl SessionStore {
             refresh_metadata_from_turns(&mut new_meta, &reindexed_turns, now);
 
             write_session_metadata(&bucket_dir, &new_meta)?;
-            rebuild_and_write_index(&bucket_dir, &count_path, now)?;
+            upsert_session_index_entry(&bucket_dir, &count_path, &new_meta, true, now)?;
             Ok::<SessionMetadata, String>(new_meta)
         })
         .await
@@ -4528,29 +4561,17 @@ fn read_navigation_count(bucket: &Path, count_path: &Path) -> Result<usize, Stri
     Ok(total)
 }
 
-fn rebuild_and_write_index(
+fn write_session_index(
     bucket_dir: &Path,
     count_path: &Path,
-    updated_at: u64,
+    mut index: StoredSessionIndexFile,
 ) -> Result<(), String> {
-    let all = read_all_session_metadata_from_dirs(bucket_dir)?;
-    let metadata_file_count = all.len();
-    let mut visible: Vec<SessionMetadata> = all
-        .into_iter()
-        .filter(SessionMetadata::published_in_history)
-        .collect();
-    visible.sort_by(|a, b| {
+    index.sessions.sort_by(|a, b| {
         b.last_active_at
             .cmp(&a.last_active_at)
             .then_with(|| a.session_id.cmp(&b.session_id))
     });
-    let navigation_count = navigation_top_level_count(&visible);
-    let index = StoredSessionIndexFile {
-        schema_version: SESSION_STORAGE_SCHEMA_VERSION,
-        updated_at,
-        metadata_file_count,
-        sessions: visible,
-    };
+    let navigation_count = navigation_top_level_count(&index.sessions);
     let value = serde_json::to_value(&index)
         .map_err(|err| format!("Failed to serialize session index: {err}"))?;
     atomic_write_json(&bucket_dir.join("index.json"), &value)?;
@@ -4559,6 +4580,93 @@ fn rebuild_and_write_index(
         save_navigation_count(bucket_dir, count_path, revision, navigation_count);
     }
     Ok(())
+}
+
+fn read_stored_session_index(bucket_dir: &Path) -> Option<StoredSessionIndexFile> {
+    let content = fs::read_to_string(bucket_dir.join("index.json")).ok()?;
+    let mut index = serde_json::from_str::<StoredSessionIndexFile>(&content).ok()?;
+    if index.schema_version != SESSION_STORAGE_SCHEMA_VERSION
+        || index.metadata_file_count < index.sessions.len()
+    {
+        return None;
+    }
+    for meta in &mut index.sessions {
+        meta.normalize_read_compatibility();
+    }
+    Some(index)
+}
+
+/// Incrementally upsert one session's metadata into `index.json` without scanning
+/// every `<session_id>/metadata.json` in the workspace bucket (which can hold
+/// thousands of historical sessions). Falls back to `rebuild_and_write_index`
+/// whenever `index.json` is absent, outdated, or inconsistent.
+fn upsert_session_index_entry(
+    bucket_dir: &Path,
+    count_path: &Path,
+    metadata: &SessionMetadata,
+    created_new: bool,
+    updated_at: u64,
+) -> Result<(), String> {
+    let Some(mut index) = read_stored_session_index(bucket_dir) else {
+        return rebuild_and_write_index(bucket_dir, count_path, updated_at);
+    };
+    index
+        .sessions
+        .retain(|entry| entry.session_id != metadata.session_id);
+    if metadata.published_in_history() {
+        index.sessions.push(metadata.clone());
+    }
+    if created_new {
+        index.metadata_file_count = index.metadata_file_count.saturating_add(1);
+    }
+    if index.metadata_file_count < index.sessions.len() {
+        return rebuild_and_write_index(bucket_dir, count_path, updated_at);
+    }
+    index.updated_at = updated_at;
+    write_session_index(bucket_dir, count_path, index)
+}
+
+fn remove_session_index_entry(
+    bucket_dir: &Path,
+    count_path: &Path,
+    session_id: &str,
+    removed_metadata_file: bool,
+    updated_at: u64,
+) -> Result<(), String> {
+    let Some(mut index) = read_stored_session_index(bucket_dir) else {
+        return rebuild_and_write_index(bucket_dir, count_path, updated_at);
+    };
+    index
+        .sessions
+        .retain(|entry| entry.session_id != session_id);
+    if removed_metadata_file {
+        index.metadata_file_count = index.metadata_file_count.saturating_sub(1);
+    }
+    if index.metadata_file_count < index.sessions.len() {
+        return rebuild_and_write_index(bucket_dir, count_path, updated_at);
+    }
+    index.updated_at = updated_at;
+    write_session_index(bucket_dir, count_path, index)
+}
+
+fn rebuild_and_write_index(
+    bucket_dir: &Path,
+    count_path: &Path,
+    updated_at: u64,
+) -> Result<(), String> {
+    let all = read_all_session_metadata_from_dirs(bucket_dir)?;
+    let metadata_file_count = all.len();
+    let visible: Vec<SessionMetadata> = all
+        .into_iter()
+        .filter(SessionMetadata::published_in_history)
+        .collect();
+    let index = StoredSessionIndexFile {
+        schema_version: SESSION_STORAGE_SCHEMA_VERSION,
+        updated_at,
+        metadata_file_count,
+        sessions: visible,
+    };
+    write_session_index(bucket_dir, count_path, index)
 }
 
 fn write_session_turn(
@@ -5115,6 +5223,150 @@ fn merge_ui_owned_session_metadata(
         }
         current.custom_metadata = (!custom.is_empty()).then_some(Value::Object(custom));
     }
+}
+
+fn finished_user_turn_end_time(turn: &DialogTurnData) -> Option<u64> {
+    (turn.kind == DialogTurnKind::UserDialog
+        && matches!(
+            turn.status,
+            TurnStatus::Completed | TurnStatus::Error | TurnStatus::Cancelled
+        ))
+    .then_some(turn.end_time)
+    .flatten()
+}
+
+/// Update `metadata` in O(1) from the single saved `turn` and its prior on-disk
+/// snapshot (`previous_turn`), avoiding an O(N) full-session turn scan on every
+/// streaming checkpoint. Returns `false` whenever any edge case requires a full
+/// `read_all_session_turns` scan.
+fn try_refresh_metadata_incrementally(
+    bucket_dir: &Path,
+    metadata: &mut SessionMetadata,
+    turn: &DialogTurnData,
+    previous_turn: Option<&DialogTurnData>,
+    was_new_session_dir: bool,
+    last_active_at: u64,
+) -> bool {
+    if bucket_dir
+        .join(&turn.session_id)
+        .join("session-revert.json")
+        .exists()
+    {
+        return false;
+    }
+
+    if metadata.last_turn.as_ref().is_some_and(|last| {
+        last.turn_index != turn.turn_index && last.status == TurnStatus::InProgress
+    }) {
+        return false;
+    }
+
+    if metadata.turn_count > 0 && metadata.last_turn.is_none() {
+        return false;
+    }
+
+    if metadata.has_default_title() && turn.turn_index > 0 {
+        return false;
+    }
+
+    if was_new_session_dir {
+        if turn.turn_index != 0 {
+            return false;
+        }
+        if metadata.has_default_title()
+            && turn.kind == DialogTurnKind::UserDialog
+            && (!user_title_text(&turn.user_message).is_empty()
+                || is_image_only_message(&turn.user_message))
+        {
+            metadata.session_name = derive_title_from_turn(turn);
+        }
+        refresh_metadata_from_turns(metadata, std::slice::from_ref(turn), last_active_at);
+        return true;
+    }
+
+    let new_msgs = turn.estimate_message_count();
+    let new_tools = turn.count_tool_calls();
+    let prev_fin = previous_turn.and_then(finished_user_turn_end_time);
+    let new_fin = finished_user_turn_end_time(turn);
+
+    if prev_fin.is_some() && prev_fin == metadata.last_finished_at && new_fin < prev_fin {
+        return false;
+    }
+
+    if previous_turn.is_some_and(|p| p.kind == DialogTurnKind::UserDialog)
+        && turn.kind != DialogTurnKind::UserDialog
+        && metadata
+            .last_turn
+            .as_ref()
+            .is_some_and(|last| last.turn_index == turn.turn_index)
+    {
+        return false;
+    }
+
+    match previous_turn {
+        Some(prev) => {
+            if metadata.turn_count <= turn.turn_index {
+                return false;
+            }
+            let old_msgs = prev.estimate_message_count();
+            let old_tools = prev.count_tool_calls();
+            if metadata.message_count < old_msgs || metadata.tool_call_count < old_tools {
+                return false;
+            }
+            metadata.message_count = metadata.message_count - old_msgs + new_msgs;
+            metadata.tool_call_count = metadata.tool_call_count - old_tools + new_tools;
+        }
+        None => {
+            if turn.turn_index != metadata.turn_count {
+                return false;
+            }
+            if turn.turn_index > 0
+                && !session_turn_path(bucket_dir, &turn.session_id, turn.turn_index - 1).is_file()
+            {
+                return false;
+            }
+            if session_turn_path(bucket_dir, &turn.session_id, turn.turn_index + 1).exists() {
+                return false;
+            }
+            metadata.turn_count += 1;
+            metadata.message_count += new_msgs;
+            metadata.tool_call_count += new_tools;
+        }
+    }
+
+    if metadata.has_default_title()
+        && turn.turn_index == 0
+        && turn.kind == DialogTurnKind::UserDialog
+        && (!user_title_text(&turn.user_message).is_empty()
+            || is_image_only_message(&turn.user_message))
+    {
+        metadata.session_name = derive_title_from_turn(turn);
+    }
+
+    if let Some(end_time) = new_fin {
+        metadata.last_finished_at = Some(
+            metadata
+                .last_finished_at
+                .map_or(end_time, |cur| cur.max(end_time)),
+        );
+    }
+    if turn.kind == DialogTurnKind::UserDialog
+        && metadata
+            .last_turn
+            .as_ref()
+            .is_none_or(|last| turn.turn_index >= last.turn_index)
+    {
+        metadata.last_turn = Some(SessionLastTurn {
+            turn_id: turn.turn_id.clone(),
+            turn_index: turn.turn_index,
+            status: turn.status,
+            end_time: turn.end_time,
+            execution_generation: None,
+            recovery_pending: None,
+        });
+    }
+    metadata.last_active_at = last_active_at.max(metadata.last_active_at);
+    true
 }
 
 fn refresh_metadata_from_turns(
@@ -9718,5 +9970,160 @@ mod tests {
         meta.remote_ssh_host = Some("devbox-01".to_string());
         let remote_report = build_usage_report(&meta, &[], &scope, false);
         assert_eq!(remote_report["workspace"]["kind"], "remote_ssh");
+    }
+
+    #[tokio::test]
+    async fn save_session_turn_updates_metadata_and_index_incrementally_with_exact_parity() {
+        let root = std::env::temp_dir().join(format!(
+            "flint-daemon-inc-save-{}-{}",
+            std::process::id(),
+            now_unix_ms()
+        ));
+        let roots = FlintStorageRoots::from_user_root(root.join("user"));
+        let ws_dir = root.join("workspace");
+        fs::create_dir_all(&ws_dir).unwrap();
+
+        let ws_store = Arc::new(crate::workspace::WorkspaceStore::with_roots(roots.clone()));
+        let ws_info = ws_store
+            .open_path(ws_dir.to_string_lossy().as_ref())
+            .await
+            .unwrap();
+        let store = Arc::new(SessionStore::with_roots(roots, Some(Arc::clone(&ws_store))));
+
+        let mut router = DaemonRouter::new();
+        register_session_commands(&mut router, Arc::clone(&store));
+        let events = DaemonEventBus::new(16);
+        let sid = "sess-inc-1";
+        let now = now_unix_ms();
+
+        // Seed 6 completed turns sequentially, then repeatedly update turn 5 in place
+        // and verify incremental metadata + index.json match full-scan values exactly.
+        for idx in 0..6usize {
+            let turn = serde_json::json!({
+                "turnId": format!("turn-{idx}"),
+                "turnIndex": idx,
+                "sessionId": sid,
+                "timestamp": now + (idx as u64) * 1000,
+                "endTime": now + (idx as u64) * 1000 + 500,
+                "kind": "user_dialog",
+                "userMessage": { "id": format!("u-{idx}"), "content": format!("Question {idx}"), "timestamp": now + (idx as u64) * 1000 },
+                "modelRounds": [{
+                    "id": format!("r-{idx}"),
+                    "turnId": format!("turn-{idx}"),
+                    "roundIndex": 0,
+                    "timestamp": now + (idx as u64) * 1000 + 100,
+                    "textItems": [{ "id": format!("t-{idx}"), "content": "answer", "isStreaming": false, "timestamp": now + (idx as u64) * 1000 + 200, "status": "completed", "orderIndex": 0 }],
+                    "toolItems": [{ "id": format!("tool-{idx}"), "toolName": "read_file", "status": "completed", "timestamp": now + (idx as u64) * 1000 + 150, "orderIndex": 1 }],
+                    "status": "completed"
+                }],
+                "status": "completed"
+            });
+            assert!(router
+                .dispatch(
+                    "save_session_turn",
+                    serde_json::json!({ "request": { "workspaceId": ws_info.id, "turnData": turn } }),
+                    events.clone(),
+                )
+                .await
+                .error
+                .is_none());
+        }
+
+        // Update turn 5 in place with an extra tool call (simulating streaming checkpoint -> completion)
+        let updated_turn_5 = serde_json::json!({
+            "turnId": "turn-5",
+            "turnIndex": 5,
+            "sessionId": sid,
+            "timestamp": now + 5000,
+            "endTime": now + 9000,
+            "kind": "user_dialog",
+            "userMessage": { "id": "u-5", "content": "Question 5", "timestamp": now + 5000 },
+            "modelRounds": [{
+                "id": "r-5",
+                "turnId": "turn-5",
+                "roundIndex": 0,
+                "timestamp": now + 5100,
+                "textItems": [{ "id": "t-5", "content": "updated answer", "isStreaming": false, "timestamp": now + 8000, "status": "completed", "orderIndex": 0 }],
+                "toolItems": [
+                    { "id": "tool-5a", "toolName": "read_file", "status": "completed", "timestamp": now + 5150, "orderIndex": 1 },
+                    { "id": "tool-5b", "toolName": "grep", "status": "completed", "timestamp": now + 5200, "orderIndex": 2 }
+                ],
+                "status": "completed"
+            }],
+            "status": "completed"
+        });
+        assert!(router
+            .dispatch(
+                "save_session_turn",
+                serde_json::json!({ "request": { "workspaceId": ws_info.id, "turnData": updated_turn_5 } }),
+                events.clone(),
+            )
+            .await
+            .error
+            .is_none());
+
+        let meta_val = router
+            .dispatch(
+                "load_persisted_session_metadata",
+                serde_json::json!({ "request": { "workspaceId": ws_info.id, "sessionId": sid } }),
+                events.clone(),
+            )
+            .await
+            .result
+            .unwrap();
+        assert_eq!(meta_val["turnCount"], 6);
+        assert_eq!(meta_val["toolCallCount"], 7);
+        assert_eq!(meta_val["lastFinishedAt"], now + 9000);
+        assert_eq!(meta_val["lastTurn"]["turnId"], "turn-5");
+        assert_eq!(meta_val["lastTurn"]["turnIndex"], 5);
+        assert_eq!(meta_val["sessionName"], "Question 0");
+
+        // Verify incremental helper performs zero extra turn file reads on in-place update.
+        let bucket_dir = store
+            .locate_session_dir_async(&SessionScope::default(), sid)
+            .await
+            .unwrap()
+            .unwrap()
+            .dir;
+        let mut meta_direct = read_session_metadata(&bucket_dir, sid).unwrap().unwrap();
+        let prev_turn = read_turn_file(&session_turn_path(&bucket_dir, sid, 5)).unwrap();
+        let mut next_turn = prev_turn.clone();
+        next_turn.end_time = Some(now + 12_000);
+
+        VIEW_TURN_READS.with(|n| n.set(0));
+        let used_fast_path = try_refresh_metadata_incrementally(
+            &bucket_dir,
+            &mut meta_direct,
+            &next_turn,
+            Some(&prev_turn),
+            false,
+            now + 12_000,
+        );
+        assert!(used_fast_path, "expected O(1) incremental metadata fast path");
+        assert_eq!(VIEW_TURN_READS.with(|n| n.get()), 0);
+        assert_eq!(meta_direct.turn_count, 6);
+        assert_eq!(meta_direct.tool_call_count, 7);
+        assert_eq!(meta_direct.last_finished_at, Some(now + 12_000));
+
+        // Verify index.json has exact metadata_file_count after upsert and delete.
+        let index_before = read_stored_session_index(&bucket_dir).unwrap();
+        assert_eq!(index_before.metadata_file_count, 1);
+        assert_eq!(index_before.sessions.len(), 1);
+        assert_eq!(index_before.sessions[0].tool_call_count, 7);
+
+        assert!(router
+            .dispatch(
+                "delete_session",
+                serde_json::json!({ "request": { "workspaceId": ws_info.id, "sessionId": sid } }),
+                events.clone(),
+            )
+            .await
+            .error
+            .is_none());
+        let index_after = read_stored_session_index(&bucket_dir).unwrap();
+        assert_eq!(index_after.metadata_file_count, 0);
+        assert!(index_after.sessions.is_empty());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

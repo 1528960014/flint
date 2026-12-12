@@ -45,6 +45,54 @@ export function syncSessionToModernStore(sessionId: string): void {
   syncActiveSessionToModernStore();
 }
 
+const scopedProjectionOwners = new Map<string, number>();
+
+function hasSameShellSessionSummary(a: Session | null, b: Session): boolean {
+  if (!a) return false;
+  if (a === b) return true;
+  return (
+    a.sessionId === b.sessionId
+    && a.workspaceId === b.workspaceId
+    && a.workspacePath === b.workspacePath
+    && a.projectWorkspaceId === b.projectWorkspaceId
+    && a.projectWorkspacePath === b.projectWorkspacePath
+    && a.remoteConnectionId === b.remoteConnectionId
+    && a.remoteSshHost === b.remoteSshHost
+    && a.title === b.title
+    && a.status === b.status
+    && a.mode === b.mode
+    && a.historyState === b.historyState
+    && a.config === b.config
+  );
+}
+
+/**
+ * Mark `sessionId` as projected by a scoped `ModernFlowChatStore` (for example
+ * `KeepAliveFlowChatHost`'s active hot slot) so the default singleton store does
+ * not duplicate `virtualItems` projection or retain a second copy on every
+ * streaming update.
+ */
+export function claimScopedActiveSessionProjection(sessionId: string): () => void {
+  scopedProjectionOwners.set(sessionId, (scopedProjectionOwners.get(sessionId) ?? 0) + 1);
+  if (flowChatStore.getState().activeSessionId === sessionId) {
+    syncActiveSessionToModernStore();
+  }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const next = (scopedProjectionOwners.get(sessionId) ?? 0) - 1;
+    if (next <= 0) {
+      scopedProjectionOwners.delete(sessionId);
+    } else {
+      scopedProjectionOwners.set(sessionId, next);
+    }
+    if (syncConsumers.size > 0 && flowChatStore.getState().activeSessionId === sessionId) {
+      syncActiveSessionToModernStore();
+    }
+  };
+}
+
 function syncActiveSessionToModernStore(): void {
   const state = flowChatStore.getState();
   const session = state.activeSessionId ? state.sessions.get(state.activeSessionId) : undefined;
@@ -55,6 +103,14 @@ function syncActiveSessionToModernStore(): void {
     if (modernStore.activeSession || modernStore.virtualItems.length || modernStore.visibleTurnInfo) {
       modernStore.clear();
     }
+    return;
+  }
+
+  if ((scopedProjectionOwners.get(session.sessionId) ?? 0) > 0) {
+    if (modernStore.virtualItems.length === 0 && hasSameShellSessionSummary(modernStore.activeSession, session)) {
+      return;
+    }
+    modernStore.setActiveSessionReference?.(session);
     return;
   }
 

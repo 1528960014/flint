@@ -2164,7 +2164,10 @@ function handleDialogTurnStarted(context: FlowChatContext, event: any): void {
       const deferredNewKey = `${sessionId}:${turnId}`;
       const hadDeferredOldSave = context.deferredStorageIdentitySaves?.delete(deferredOldKey) === true;
       const hadDeferredNewSave = context.deferredStorageIdentitySaves?.delete(deferredNewKey) === true;
-      if (hadDeferredOldSave || hadDeferredNewSave) {
+      if (mergedMetadata?.acpRuntimeOwnsHistory === true) {
+        cleanupSaveState(context, sessionId, optimisticTurn.id);
+        cleanupSaveState(context, sessionId, turnId);
+      } else if (hadDeferredOldSave || hadDeferredNewSave) {
         void saveDialogTurnToDisk(context, sessionId, turnId).catch(error => log.warn('Deferred turn save failed', { sessionId, turnId, error }));
       }
     }
@@ -2236,26 +2239,38 @@ function handleDialogTurnStarted(context: FlowChatContext, event: any): void {
     return;
   }
 
-  if (
-    typeof turnIndex === 'number'
-    && dialogTurn.storageTurnIndex === undefined
-    && dialogTurn.backendTurnIndex === undefined
-  ) {
+  const hasIncomingMetadata = Boolean(
+    userMessageMetadata && Object.keys(userMessageMetadata).length > 0,
+  );
+  const needsStorageTurnIndex =
+    typeof turnIndex === 'number' && dialogTurn.storageTurnIndex === undefined;
+  const needsBackendTurnIndex =
+    typeof turnIndex === 'number' && dialogTurn.backendTurnIndex === undefined;
+  const needsKind = !dialogTurn.kind && Boolean(turnKind);
+
+  if (needsStorageTurnIndex || needsBackendTurnIndex || hasIncomingMetadata || needsKind) {
+    const runtimeOwnsAcpHistory =
+      userMessageMetadata?.acpRuntimeOwnsHistory === true
+      || dialogTurn.userMessage.metadata?.acpRuntimeOwnsHistory === true;
     store.updateDialogTurn(sessionId, turnId, turn => ({
       ...turn,
       kind: turn.kind || turnKind,
-      userMessage: {
-        ...turn.userMessage,
-        metadata: {
-          ...(turn.userMessage.metadata ?? {}),
-          ...(userMessageMetadata ?? {}),
-        },
-      },
-      storageTurnIndex: turnIndex,
-      backendTurnIndex: turnIndex,
+      userMessage: hasIncomingMetadata
+        ? {
+            ...turn.userMessage,
+            metadata: {
+              ...(turn.userMessage.metadata ?? {}),
+              ...(userMessageMetadata ?? {}),
+            },
+          }
+        : turn.userMessage,
+      storageTurnIndex: typeof turnIndex === 'number' ? turnIndex : turn.storageTurnIndex,
+      backendTurnIndex: typeof turnIndex === 'number' ? turnIndex : turn.backendTurnIndex,
     }));
     const deferredKey = `${sessionId}:${turnId}`;
-    if (context.deferredStorageIdentitySaves?.delete(deferredKey)) {
+    if (runtimeOwnsAcpHistory) {
+      cleanupSaveState(context, sessionId, turnId);
+    } else if (needsStorageTurnIndex && context.deferredStorageIdentitySaves?.delete(deferredKey)) {
       void saveDialogTurnToDisk(context, sessionId, turnId).catch(error => log.warn('Deferred turn save failed', { sessionId, turnId, error }));
     }
   }

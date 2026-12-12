@@ -594,4 +594,20 @@ describe('PersistenceModule', () => {
     expect(calculateTurnHash(completed)).not.toBe(calculateTurnHash(base));
     stringifySpy.mockRestore();
   });
+
+  it('short-circuits debounced and immediate saves for ACP runtime-owned turns without timers', async () => {
+    const turn = createDialogTurn('processing');
+    turn.userMessage.metadata = { acpRuntimeOwnsHistory: true };
+    const context = createContext(turn, { workspaceId: 'workspace-local', config: { agentType: 'acp:antigravity' } });
+
+    debouncedSaveDialogTurn(context, SESSION_ID, TURN_ID, 500);
+    expect(context.saveDebouncers.size).toBe(0);
+
+    immediateSaveDialogTurn(context, SESSION_ID, TURN_ID);
+    expect(context.saveDebouncers.size).toBe(0);
+    expect(context.lastSaveHashes.size).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(mockSaveSessionTurn).not.toHaveBeenCalled();
+  });
 });

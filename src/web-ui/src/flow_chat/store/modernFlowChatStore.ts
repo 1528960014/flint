@@ -38,6 +38,8 @@ export interface ModernFlowChatState {
   visibleTurnInfo: VisibleTurnInfo | null;
 
   setActiveSession: (session: Session | null) => void;
+  /** Keep `activeSession` metadata synchronized for outer shell consumers without duplicating `virtualItems`. */
+  setActiveSessionReference?: (session: Session | null) => void;
   updateVirtualItems: () => void;
   setVisibleTurnInfo: (info: VisibleTurnInfo | null) => void;
   clear: () => void;
@@ -698,6 +700,15 @@ export const createModernFlowChatStore = (initialSession?: Session | null) => {
           ...(state.activeSession?.sessionId !== session?.sessionId ? { visibleTurnInfo: null } : null),
           activeSession: session,
           virtualItems: items,
+        }));
+      },
+
+      setActiveSessionReference: (session) => {
+        projectSession(null);
+        set((state) => ({
+          ...(state.activeSession?.sessionId !== session?.sessionId ? { visibleTurnInfo: null } : null),
+          activeSession: session,
+          virtualItems: state.virtualItems.length === 0 ? state.virtualItems : [],
         }));
       },
 

@@ -604,6 +604,20 @@
 
 [data-openbitfun-appearance^='flint-'] [data-openbitfun-part='sendButton'][data-openbitfun-action='cancel'] .openbitfun-chat-input__send-button[data-openbitfun-component='icon-button'] svg.lucide-square {
   animation: flint-stop-square-pulse 2s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+/* Isolate high-frequency active spinners (121-keyframe WAAPI over SVG mask)
+ * onto their own composited paint boundary so 144Hz/165Hz displays never
+ * expand dirty rects across the chat reading column or toolbar. */
+[data-openbitfun-appearance^='flint-'] [data-openbitfun-component='spinner'][data-active='true'] {
+  contain: strict;
+  isolation: isolate;
+}
+
+[data-openbitfun-appearance^='flint-'] [data-openbitfun-component='spinner'][data-variant='logo'][data-active='true'] > span {
+  will-change: transform, opacity;
+  backface-visibility: hidden;
 }
 
 [data-openbitfun-appearance^='flint-'] .openbitfun-chat-input__agent-boost-add[data-openbitfun-component='icon-button'] {

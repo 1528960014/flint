@@ -14,6 +14,10 @@ const syncMocks = vi.hoisted(() => {
     setActiveSession: vi.fn((session: Session | null) => {
       modernState.activeSession = session;
     }),
+    setActiveSessionReference: vi.fn((session: Session | null) => {
+      modernState.activeSession = session;
+      modernState.virtualItems = [];
+    }),
     clear: vi.fn(() => {
       modernState.activeSession = null;
       modernState.virtualItems = [];
@@ -46,7 +50,11 @@ vi.mock('../store/modernFlowChatStore', () => ({
   },
 }));
 
-import { startAutoSync, syncSessionToModernStore } from './storeSync';
+import {
+  claimScopedActiveSessionProjection,
+  startAutoSync,
+  syncSessionToModernStore,
+} from './storeSync';
 
 function createSession(overrides: Partial<Session> = {}): Session {
   return {
@@ -77,6 +85,7 @@ describe('storeSync history session state', () => {
     syncMocks.modernState.virtualItems = [];
     syncMocks.modernState.visibleTurnInfo = null;
     syncMocks.modernState.setActiveSession.mockClear();
+    syncMocks.modernState.setActiveSessionReference.mockClear();
     syncMocks.modernState.clear.mockClear();
   });
 
@@ -223,5 +232,49 @@ describe('storeSync history session state', () => {
     expect(syncMocks.modernState.activeSession).toBeNull();
     stopShell();
     expect(syncMocks.listeners.size).toBe(0);
+  });
+
+  it('suppresses duplicate default-store virtualItems projection while a scoped owner claims the active session', () => {
+    const initial = createSession({ sessionId: 'hot-1', isHistorical: false, historyState: 'ready' });
+    syncMocks.flowState.sessions.set(initial.sessionId, initial);
+    syncMocks.flowState.activeSessionId = initial.sessionId;
+    syncMocks.modernState.virtualItems = [{ id: 'stale-item' }];
+
+    const stopShell = startAutoSync();
+    expect(syncMocks.modernState.setActiveSession).toHaveBeenCalledTimes(1);
+    syncMocks.modernState.setActiveSession.mockClear();
+
+    const release = claimScopedActiveSessionProjection('hot-1');
+    expect(syncMocks.modernState.setActiveSessionReference).toHaveBeenCalledWith(initial);
+    expect(syncMocks.modernState.virtualItems).toEqual([]);
+    syncMocks.modernState.setActiveSessionReference.mockClear();
+
+    // Streaming-only turn updates must not rebuild default virtualItems or churn shell reference.
+    const streamed = {
+      ...initial,
+      dialogTurns: [{
+        id: 'turn-1',
+        sessionId: 'hot-1',
+        userMessage: { id: 'u-1', content: 'hi', timestamp: 1 },
+        modelRounds: [],
+        status: 'processing' as const,
+        startTime: 1,
+      }],
+    };
+    syncMocks.flowState.sessions.set('hot-1', streamed);
+    syncMocks.listeners.forEach(listener => listener(syncMocks.flowState));
+    expect(syncMocks.modernState.setActiveSession).not.toHaveBeenCalled();
+    expect(syncMocks.modernState.setActiveSessionReference).not.toHaveBeenCalled();
+
+    // Metadata change (e.g. title) updates reference only, still without virtualItems projection.
+    const renamed = { ...streamed, title: 'Renamed' };
+    syncMocks.flowState.sessions.set('hot-1', renamed);
+    syncMocks.listeners.forEach(listener => listener(syncMocks.flowState));
+    expect(syncMocks.modernState.setActiveSession).not.toHaveBeenCalled();
+    expect(syncMocks.modernState.setActiveSessionReference).toHaveBeenCalledWith(renamed);
+
+    release();
+    expect(syncMocks.modernState.setActiveSession).toHaveBeenCalledWith(renamed);
+    stopShell();
   });
 });
