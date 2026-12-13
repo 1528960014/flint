@@ -723,6 +723,8 @@ impl DaemonAcpBridge {
         session_id: &str,
         turn_id: &str,
         content: &str,
+        display: &str,
+        origin: Option<&str>,
         raw_image_contexts: Vec<Value>,
         workspace_id: Option<&str>,
         workspace_path: Option<&str>,
@@ -746,6 +748,11 @@ impl DaemonAcpBridge {
             None,
         )
         .await?;
+        if origin == Some(crate::chief_delivery::ORIGIN)
+            && !scope.as_ref().is_some_and(|s| Some(s.workspace_id.as_str()) == workspace_id)
+        {
+            return Err("Chief delivery no longer has its original ACP workspace".into());
+        }
         inline_acp_images(
             &mut image_contexts,
             scope.as_ref().map(|s| s.owning_workspace_path.as_path()),
@@ -798,13 +805,19 @@ impl DaemonAcpBridge {
                 session_id,
                 turn_id,
                 client_id,
-                content,
-                content,
-                None,
+                // The model receives `prompt` built from content above. The journal,
+                // transcript and UI must only see the compact delivery notice.
+                display,
+                display,
+                origin.map(|value| json!({ "origin": value })),
                 storage_path.as_deref(),
             )
             .await?
         else {
+            // Admission returned a duplicate receipt, not a new execution.
+            if origin == Some(crate::chief_delivery::ORIGIN) {
+                return Err("Chief delivery ACP turn already admitted".into());
+            }
             return Ok(());
         };
         let lease = DaemonAcpBridge::lease(
@@ -4314,6 +4327,8 @@ mod turn_permissions_tests {
 
 #[cfg(test)]
 mod assembled_usage_tests;
+#[cfg(test)]
+mod chief_delivery_tests;
 
 #[cfg(test)]
 mod token_usage_tests {

@@ -3956,6 +3956,9 @@ impl AcpClientService {
         if client.remote_connection_id.is_some() {
             return Vec::new();
         }
+        // Derive identity from the host-owned ACP connection, never a remote
+        // thread id, tool arguments or the currently selected UI session.
+        let endpoint = session_orchestration_endpoint(client, cwd);
         let extra = self.extra_mcp_servers.read().await;
         let mut servers: Vec<McpServer> = extra
             .iter()
@@ -3977,7 +3980,16 @@ impl AcpClientService {
             .collect();
         drop(extra);
         if let Some(resolver) = self.workspace_http_mcp_resolver.read().await.as_ref() {
-            for s in resolver(cwd) {
+            for mut s in resolver(cwd) {
+                if let Some(ep) = endpoint.as_ref().filter(|ep| {
+                    s.name == "flint-orchestration" && s.url == ep.url
+                }) {
+                    for (key, value) in &mut s.headers {
+                        if key.eq_ignore_ascii_case("Authorization") {
+                            *value = format!("Bearer {}", ep.token);
+                        }
+                    }
+                }
                 let mut http = McpServerHttp::new(s.name, s.url);
                 if !s.headers.is_empty() {
                     http = http.headers(
@@ -5055,9 +5067,13 @@ impl AcpClientService {
                 });
             // Only the endpoint minted for this workspace is handed over; a
             // token from another workspace must never reach this child.
-            let endpoint = scoped_root
-                .as_deref()
-                .and_then(openbitfun_core::flint_mcp_orchestration::loopback_server_for_workspace);
+            // The local stdio harness and HTTP session/new, load and resume
+            // must use the same host session even when multiple tabs share cwd.
+            let endpoint = scoped_root.as_deref().and_then(|root| {
+                session_orchestration_endpoint(connection, Path::new(root)).or_else(|| {
+                    openbitfun_core::flint_mcp_orchestration::loopback_server_for_workspace(root)
+                })
+            });
             if let (Some(root), Some(loopback)) = (scoped_root, endpoint) {
                 let request =
                     openbitfun_core::flint_mcp_orchestration::InjectionRequest::new(harness, root)
@@ -5657,6 +5673,16 @@ fn cwd_paths_equivalent(a: &Path, b: &Path) -> bool {
 /// stale `ActiveSessionHandler` to silently swallow all `session/update` events.
 fn build_session_key(openbitfun_session_id: &str, client_id: &str, _cwd: &Path) -> String {
     format!("{}:{}", openbitfun_session_id, client_id)
+}
+
+fn session_orchestration_endpoint(
+    connection: &AcpClientConnection,
+    cwd: &Path,
+) -> Option<openbitfun_core::flint_mcp_orchestration::ActiveLoopbackEndpoint> {
+    let sid = openbitfun_session_id_from_connection_id(&connection.id, &connection.client_id)?;
+    openbitfun_core::flint_mcp_orchestration::acp_injection::loopback_server_for_session(
+        cwd.to_str()?, sid,
+    )
 }
 
 fn session_client_connection_id(client_id: &str, openbitfun_session_id: &str) -> String {
@@ -6753,6 +6779,20 @@ mod tests {
             },
             None,
         ))
+    }
+
+    #[test]
+    fn orchestration_endpoint_binds_the_flint_session_not_the_agent_id() {
+        use openbitfun_core::flint_mcp_orchestration::{acp_injection::authenticate_loopback_caller, register_loopback_base};
+        register_loopback_base("http://127.0.0.1:4567/mcp", b"fixture");
+        let cwd = std::env::current_dir().unwrap();
+        for sid in ["caller-a", "caller-b"] {
+            let client = test_antigravity_client_connection(&session_client_connection_id(antigravity::ID, sid));
+            let ep = session_orchestration_endpoint(&client, &cwd).unwrap();
+            assert_eq!(authenticate_loopback_caller(&ep.token).unwrap().1.as_deref(), Some(sid));
+        }
+        let unbound = test_antigravity_client_connection(antigravity::ID);
+        assert!(session_orchestration_endpoint(&unbound, &cwd).is_none());
     }
 
     async fn cached_metadata(handle: &AcpSessionHandle) -> AcpSessionOptions {

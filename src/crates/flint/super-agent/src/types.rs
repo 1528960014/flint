@@ -707,9 +707,19 @@ pub fn select_reusable_assistant_session<'a>(
     best.map(|(session, _, _)| session)
 }
 
+/// Trusted origin of a Chief delegation, distinct from the receiving L1 session.
+#[derive(Clone, Debug, Serialize, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChiefDeliveryTarget {
+    pub session_id: String,
+    pub workspace_id: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WorkerMandate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chief_delivery: Option<ChiefDeliveryTarget>,
     pub goal: String,
     pub summary: String,
     pub allowed_paths: Vec<String>,
@@ -1824,6 +1834,9 @@ pub struct ChiefMemorySearchResponse {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DispatchMissionRequest {
+    /// Set only by the host from the authenticated Chief turn, never tool arguments.
+    #[serde(skip)]
+    pub chief_delivery: Option<ChiefDeliveryTarget>,
     /// Who initiates the dispatch (`Chief` for L2->L1 delegation, `Assistant` for L1->L0 direct).
     pub caller_tier: Option<AgentTier>,
     pub lead_assistant_id: String,
@@ -2073,6 +2086,9 @@ fn default_draft_source() -> String {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct UpsertWorkflowDraftRequest {
+    /// Set only by the host from the authenticated Chief turn, never tool arguments.
+    #[serde(skip)]
+    pub chief_delivery: Option<ChiefDeliveryTarget>,
     pub id: Option<String>,
     pub title: String,
     pub summary: Option<String>,

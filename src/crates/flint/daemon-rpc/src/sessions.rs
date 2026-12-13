@@ -2549,6 +2549,25 @@ impl SessionStore {
         })
     }
 
+    /// Delivery must never use locate_session_dir_async's cross-bucket
+    /// fallback or synthesize a missing owner from caller-supplied scope.
+    pub(crate) async fn owned_session_metadata(
+        &self,
+        scope: SessionScope,
+        session_id: &str,
+    ) -> Option<SessionMetadata> {
+        validate_session_id(session_id).ok()?;
+        let owner = scope.workspace_id.clone()?;
+        let dir = self.resolve_sessions_dir_async(&scope, false).await.ok()?.dir;
+        let sid = session_id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            read_session_metadata(&dir, &sid).ok().flatten().filter(|meta| {
+                meta.session_id == sid && meta.workspace_id.as_ref() == Some(&owner)
+                    && !meta.is_hidden_from_user_lists() && meta.parent_session_id().is_none()
+            })
+        }).await.ok().flatten()
+    }
+
     pub(crate) async fn load_session_metadata(
         &self,
         scope: SessionScope,

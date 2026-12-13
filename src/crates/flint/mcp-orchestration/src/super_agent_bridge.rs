@@ -18,6 +18,23 @@ use flint_super_agent::{
     WorkerLaunchHook, CHIEF_ALERT_EVENT, SUPER_AGENT_UPDATED_EVENT,
 };
 
+tokio::task_local! {
+    static DELIVERY_SOURCE: Option<flint_super_agent::ChiefDeliveryTarget>;
+}
+
+/// Scope the authenticated host identity to one synchronous MCP dispatch, not
+/// the provider (which is shared by every session in the same workspace).
+pub fn with_delivery_source<R>(
+    source: Option<flint_super_agent::ChiefDeliveryTarget>,
+    call: impl FnOnce() -> R,
+) -> R {
+    DELIVERY_SOURCE.sync_scope(source, call)
+}
+
+fn delivery_source() -> Option<flint_super_agent::ChiefDeliveryTarget> {
+    DELIVERY_SOURCE.try_with(Clone::clone).ok().flatten()
+}
+
 type CoordinatorFactory = Arc<dyn Fn() -> Result<SuperAgentCoordinator, String> + Send + Sync>;
 pub type AssistantWorkspaceResolver = Arc<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>;
 pub type AssistantSessionLister =
@@ -202,6 +219,7 @@ impl SuperAgentBackend for SuperAgentMcpBackend {
         if let Some(normalize) = &self.normalize_dispatch_request {
             request = normalize(request).map_err(McpToolError::invalid_params)?;
         }
+        request.chief_delivery = delivery_source();
         let coord = self.coordinator()?;
         let result = coord.dispatch_mission(request).map_err(|e| {
             let msg = e.to_string();
@@ -535,6 +553,7 @@ impl SuperAgentBackend for SuperAgentMcpBackend {
                 McpToolError::invalid_params(format!("Invalid workflow draft arguments: {e}"))
             })?;
         request.source = Some("chief".to_string());
+        request.chief_delivery = delivery_source();
         let coord = self.coordinator()?;
         let draft = coord.upsert_workflow_draft(request).map_err(|e| {
             let msg = e.to_string();

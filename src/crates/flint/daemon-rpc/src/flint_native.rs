@@ -1746,6 +1746,7 @@ impl MergeExecutor for DaemonGitMergeExecutor {
 
 #[derive(Clone)]
 struct NativeRuntimeHandles {
+    delivery_router: std::sync::Weak<crate::DaemonRouter>,
     kernel: Arc<crate::kernel::DaemonKernelManager>,
     workspaces: Arc<crate::workspace::WorkspaceStore>,
     sessions: Arc<crate::sessions::SessionStore>,
@@ -3174,6 +3175,31 @@ fn spawn_daemon_worker(
     });
 }
 
+fn settle_delegation(
+    rt: &NativeRuntimeHandles,
+    coord: &SuperAgentCoordinator,
+    delegation: &DelegationRecord,
+    status: DelegationStatus,
+    report: &str,
+) {
+    match coord.transition_delegation(&delegation.delegation_id, status, Some(report)) {
+        Ok(true) if matches!(status, DelegationStatus::Completed | DelegationStatus::Failed) => {
+            crate::chief_delivery::schedule_chief_delivery(
+                coord.store().clone(),
+                rt.delivery_router.clone(),
+                Arc::clone(&rt.sessions),
+                rt.events.clone(),
+                delegation.delegation_id.clone(),
+                delegation.mission_id.clone(),
+            );
+        }
+        Ok(_) => {}
+        Err(_) => crate::chief_delivery::log_delivery(
+            &delegation.delegation_id, &delegation.mission_id, "", "failed", "", "transition_failed",
+        ),
+    }
+}
+
 fn spawn_daemon_delegation(
     ctx: SuperAgentRuntimeCtx,
     delegation: DelegationRecord,
@@ -3240,11 +3266,14 @@ fn spawn_daemon_delegation(
             Err(err) => {
                 ctx.tracked_delegation_sessions
                     .remove(&delegation.delegation_id);
-                let _ = coord.transition_delegation(
+                settle_delegation(&rt, &coord, &delegation, DelegationStatus::Failed, &err);
+                if let Some(view) = ctx.worker_runtime.set_status(
                     &delegation.delegation_id,
-                    DelegationStatus::Failed,
-                    Some(&err),
-                );
+                    crate::worktree_runtime::delegation_status_to_wire(DelegationStatus::Failed),
+                    Some(err),
+                ) {
+                    emit_worker_updated(&rt.events, &view);
+                }
                 rt.events.emit(
                     SUPER_AGENT_UPDATED_EVENT,
                     json!({
@@ -3531,11 +3560,7 @@ fn spawn_daemon_delegation(
             ),
             Err(err) => (DelegationStatus::Failed, err),
         };
-        let _ = coord.transition_delegation(
-            &delegation.delegation_id,
-            final_status,
-            Some(&report),
-        );
+        settle_delegation(&rt, &coord, &delegation, final_status, &report);
         let wire_status = crate::worktree_runtime::delegation_status_to_wire(final_status);
         if let Some(view) =
             ctx.worker_runtime
@@ -3805,6 +3830,7 @@ impl FlintNativeStore {
         }
         self.attach_workspace_store(Arc::clone(&workspaces));
         *guard = Some(NativeRuntimeHandles {
+            delivery_router: std::sync::Weak::new(),
             kernel,
             workspaces,
             sessions,
@@ -3818,6 +3844,12 @@ impl FlintNativeStore {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
+    }
+
+    pub(crate) fn attach_delivery_router(&self, router: &Arc<crate::DaemonRouter>) {
+        if let Some(rt) = self.runtime.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            rt.delivery_router = Arc::downgrade(router);
+        }
     }
 
     pub fn worktree_manager(&self) -> &DaemonWorktreeManager {
@@ -10785,6 +10817,65 @@ mod tests {
         let mut router = DaemonRouter::new();
         register_flint_native_commands(&mut router, Arc::clone(&store));
         (base, store, router, events, ws, sessions, kernel)
+    }
+
+    #[tokio::test]
+    async fn chief_delivery_returns_once_to_owner_for_both_engines_and_early_failure() {
+        use crate::chief_delivery::{resolve_source, valid_target, ORIGIN};
+        let (base, store, mut router, events, ws, sessions, _kernel) =
+            setup_router_with_runtime("chief-delivery").await;
+        let chief = ws.create_assistant_workspace(Some("Chief".into()), None, None).await.unwrap();
+        ws.update_workspace_info(&json!({"workspaceId": chief.id, "tags": [DEFAULT_CHIEF_ID]}))
+            .await.unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        router.register("flint_turn_enqueue_or_steer", move |params, _| {
+            let tx = tx.clone();
+            async move {
+                tx.send(params).unwrap();
+                Ok(json!({"id":"queued-turn", "status":"pending"}))
+            }
+        });
+        let router = Arc::new(router);
+        store.attach_delivery_router(&router);
+        let rt = store.get_runtime().unwrap();
+        let coord = store.coordinator().with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+        for (sid, engine, status) in [
+            ("first", "standard", DelegationStatus::Completed),
+            ("second", "acp:antigravity", DelegationStatus::Failed),
+        ] {
+            persist_new_session_record(&sessions, &events, sid, "Chief", engine, None, None, None,
+                Some(&chief.id), Some(&chief.root_path), None, None, None, None).await.unwrap();
+            let source = resolve_source(&sessions, sid, &chief.root_path).await.unwrap();
+            assert_eq!(source.workspace_id, chief.id);
+            assert!(resolve_source(&sessions, sid, base.to_str().unwrap()).await.is_none());
+            assert!(!valid_target(&sessions, sid, "other").await);
+            let d = coord.dispatch_mission(DispatchMissionRequest {
+                caller_tier: Some(AgentTier::Chief), chief_delivery: Some(source),
+                lead_assistant_id: "lead".into(), title: "delivery fixture".into(),
+                ..Default::default()
+            }).unwrap().delegation.unwrap();
+            if status == DelegationStatus::Completed {
+                coord.store().bind_delegation(&d.delegation_id, DelegationBinding {
+                    target_workspace_id: "child", project_workspace_id: None,
+                    session_id: "child-session", turn_id: "child-turn", engine, reused_session: false,
+                }).unwrap();
+            }
+            settle_delegation(&rt, &coord, &d, status, "private outcome");
+            settle_delegation(&rt, &coord, &d, status, "duplicate");
+            let req = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.unwrap().unwrap();
+            assert_eq!(req["sessionId"], sid);
+            assert_eq!(req["workspaceId"], chief.id);
+            assert_eq!(req["mode"], "queue");
+            assert_eq!(req["origin"], ORIGIN);
+            assert!(req["content"].as_str().unwrap().contains("private outcome"));
+            assert!(!req["composerDraft"].to_string().contains("private outcome"));
+            let dir = sessions.resolve_storage_directory(Some(&chief.id), Some(&chief.root_path), Some(sid)).await.unwrap();
+            fs::remove_dir_all(dir).unwrap();
+            assert!(!valid_target(&sessions, sid, &chief.id).await);
+        }
+        assert!(rx.try_recv().is_err());
+        drop((rt, router, coord, store));
+        let _ = fs::remove_dir_all(base);
     }
 
     #[tokio::test]

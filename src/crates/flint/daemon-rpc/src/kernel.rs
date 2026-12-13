@@ -67,6 +67,7 @@ pub type OrchestrationToolInvoker = Arc<
             String,
             Value,
             Option<PathBuf>,
+            String,
         ) -> Pin<Box<dyn Future<Output = Result<Value, String>> + Send>>
         + Send
         + Sync,
@@ -3286,7 +3287,7 @@ impl KernelTool for OrchestrationKernelTool {
         _on_update: ToolUpdateSink,
     ) -> Result<ToolOutput, ToolError> {
         let workdir = Some(ctx.config.workdir.clone());
-        let val = (self.invoker)(self.def.name.clone(), input, workdir)
+        let val = (self.invoker)(self.def.name.clone(), input, workdir, ctx.session_id.clone())
             .await
             .map_err(ToolError::Execution)?;
         let content_for_llm = match &val {
@@ -9852,12 +9853,13 @@ mod tests {
         let events = DaemonEventBus::new(32);
         seed_test_config(&config_store, &events).await;
 
-        let invoker: OrchestrationToolInvoker = Arc::new(|name, args, workdir| {
+        let invoker: OrchestrationToolInvoker = Arc::new(|name, args, workdir, session_id| {
             Box::pin(async move {
                 Ok(json!({
                     "invoked": name,
                     "args": args,
                     "hasWorkdir": workdir.is_some(),
+                    "caller": session_id,
                 }))
             })
         });
@@ -9932,6 +9934,7 @@ mod tests {
         let structured = output.structured_result.unwrap();
         assert_eq!(structured["invoked"], "super_agent_dispatch");
         assert_eq!(structured["hasWorkdir"], true);
+        assert_eq!(structured["caller"], ctx.session_id);
 
         let _ = fs::remove_dir_all(&base);
     }

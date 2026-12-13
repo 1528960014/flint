@@ -1234,6 +1234,8 @@ struct FlintTurnQueuePrompt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     origin: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    delivery_ids: Option<[String; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     composer_draft: Option<Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     image_contexts: Vec<Value>,
@@ -1248,6 +1250,29 @@ struct FlintTurnQueuePrompt {
 }
 
 impl FlintTurnQueuePrompt {
+    fn is_delivery(&self) -> bool {
+        self.origin.as_deref() == Some(crate::chief_delivery::ORIGIN)
+    }
+
+    fn display_text(&self) -> &str {
+        if !self.is_delivery() {
+            return &self.content;
+        }
+        self.composer_draft.as_ref()
+            .and_then(|d| d.get("value")).and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty()).unwrap_or("「协作交付」")
+    }
+
+    // Queue events and receipts must not expose the model's internal prompt.
+    fn public_view(&self) -> Self {
+        let mut view = self.clone();
+        if self.is_delivery() {
+            view.content = self.display_text().to_owned();
+            view.delivery_ids = None;
+        }
+        view
+    }
+
     fn require_native_local_scope(&self) -> Result<(), String> {
         if self.requires_remote_workspace {
             return Err(crate::kernel::NATIVE_SSH_UNBOUND.into());
@@ -1621,7 +1646,15 @@ impl ChatAiStore {
                             }
                         }
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        // A dropped terminal event must not strand a delivery indefinitely.
+                        let pending: BTreeSet<_> = store.state.lock().await.turn_queue.prompts
+                            .iter().filter(|p| p.status == "pending" && p.is_delivery())
+                            .map(|p| p.session_id.clone()).collect();
+                        for sid in pending {
+                            store.drain_flint_turn_queue_for_session(&sid, &events).await;
+                        }
+                    }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
             }
@@ -1645,31 +1678,7 @@ impl ChatAiStore {
             .load_session_metadata(SessionScope::from_value(&Value::Object(req_map)), session_id)
             .await
         {
-            let exec_path = meta
-                .custom_metadata
-                .as_ref()
-                .and_then(|c| c.get("executionTarget"))
-                .and_then(|t| t.get("rootPath").or_else(|| t.get("root_path")))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned);
-            let resolved_agent_type =
-                if let Some(acp_client) = extract_acp_client_id_from_metadata(session_id, &meta) {
-                    format!("acp:{acp_client}")
-                } else {
-                    meta.agent_type
-                };
-            return (
-                Some(resolved_agent_type),
-                meta.workspace_id.or_else(|| hint_ws_id.map(ToOwned::to_owned)),
-                exec_path
-                    .or(meta.workspace_path)
-                    .or(meta.project_workspace_path)
-                    .or_else(|| hint_ws_path.map(ToOwned::to_owned)),
-                meta.remote_connection_id,
-                (!meta.model_name.trim().is_empty()).then_some(meta.model_name),
-            );
+            return Self::routing_from_metadata(session_id, meta, hint_ws_id, hint_ws_path);
         }
         let fallback_agent_type =
             infer_acp_client_id_from_session_id(session_id).map(|client| format!("acp:{client}"));
@@ -1679,6 +1688,32 @@ impl ChatAiStore {
             hint_ws_path.map(ToOwned::to_owned),
             None,
             None,
+        )
+    }
+
+    fn routing_from_metadata(
+        session_id: &str,
+        meta: SessionMetadata,
+        hint_ws_id: Option<&str>,
+        hint_ws_path: Option<&str>,
+    ) -> (Option<String>, Option<String>, Option<String>, Option<String>, Option<String>) {
+        let exec_path = meta.custom_metadata.as_ref()
+            .and_then(|c| c.get("executionTarget"))
+            .and_then(|t| t.get("rootPath").or_else(|| t.get("root_path")))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let agent = extract_acp_client_id_from_metadata(session_id, &meta)
+            .map(|client| format!("acp:{client}"))
+            .unwrap_or(meta.agent_type);
+        (
+            Some(agent),
+            meta.workspace_id.or_else(|| hint_ws_id.map(ToOwned::to_owned)),
+            exec_path.or(meta.workspace_path).or(meta.project_workspace_path)
+                .or_else(|| hint_ws_path.map(ToOwned::to_owned)),
+            meta.remote_connection_id,
+            (!meta.model_name.trim().is_empty()).then_some(meta.model_name),
         )
     }
 
@@ -1828,13 +1863,20 @@ impl ChatAiStore {
                 "ACP session '{session_id}' cannot be dispatched to built-in flint-kernel"
             ));
         }
-        let (meta_agent_type, meta_ws_id, meta_ws_path, meta_remote_conn, meta_model) = self
-            .resolve_session_routing_info(
+        let delivery = payload.user_message_metadata.as_ref()
+            .and_then(|m| m.get("origin")).and_then(Value::as_str) == Some(crate::chief_delivery::ORIGIN);
+        let (meta_agent_type, meta_ws_id, meta_ws_path, meta_remote_conn, meta_model) = if delivery {
+            let owner = payload.workspace_id.as_deref().ok_or("Missing Chief workspace")?;
+            let meta = crate::chief_delivery::target_metadata(&self.sessions_store, session_id, owner)
+                .await.ok_or("Chief delivery target no longer exists")?;
+            Self::routing_from_metadata(session_id, meta, None, None)
+        } else {
+            self.resolve_session_routing_info(
                 session_id,
                 payload.workspace_id.as_deref(),
                 payload.workspace_path.as_deref(),
-            )
-            .await;
+            ).await
+        };
         if meta_agent_type
             .as_deref()
             .is_some_and(|a| a.starts_with("acp:"))
@@ -1882,7 +1924,11 @@ impl ChatAiStore {
         km.prepare_turn_context(
             session_id,
             crate::kernel::TurnStartMetadata {
-                user_input: payload.content.clone(),
+                user_input: if delivery {
+                    payload.original_user_input.clone().unwrap_or_else(|| "「协作交付」".into())
+                } else {
+                    payload.content.clone()
+                },
                 original_user_input: payload.original_user_input.clone(),
                 user_message_metadata: payload.user_message_metadata.clone(),
                 workspace_path,
@@ -1957,13 +2003,25 @@ impl ChatAiStore {
         prompt: &FlintTurnQueuePrompt,
         events: &DaemonEventBus,
     ) -> Result<(), String> {
-        let (agent_type, ws_id, ws_path, remote_conn, model_name) = self
-            .resolve_session_routing_info(
+        let (agent_type, ws_id, ws_path, remote_conn, model_name) = if prompt.is_delivery() {
+            // Never route a delivery using another bucket's metadata, inferred
+            // engine or active workspace, even when the original session is gone.
+            let owner = prompt.workspace_id.as_deref().ok_or("Missing Chief workspace")?;
+            let meta = crate::chief_delivery::target_metadata(&self.sessions_store, &prompt.session_id, owner)
+                .await.ok_or("Chief delivery target no longer exists")?;
+            if is_acp_session_metadata(&prompt.session_id, &meta)
+                && extract_acp_client_id_from_metadata(&prompt.session_id, &meta).is_none()
+            {
+                return Err("Chief ACP client unavailable".into());
+            }
+            Self::routing_from_metadata(&prompt.session_id, meta, None, None)
+        } else {
+            self.resolve_session_routing_info(
                 &prompt.session_id,
                 prompt.workspace_id.as_deref(),
                 prompt.workspace_path.as_deref(),
-            )
-            .await;
+            ).await
+        };
         if let Some(client_id) = agent_type
             .as_deref()
             .and_then(|a| a.strip_prefix("acp:"))
@@ -1985,6 +2043,8 @@ impl ChatAiStore {
                     &prompt.session_id,
                     &prompt.id,
                     &prompt.content,
+                    prompt.display_text(),
+                    prompt.origin.as_deref(),
                     prompt.image_contexts.clone(),
                     ws_id.as_deref(),
                     ws_path.as_deref(),
@@ -2003,7 +2063,7 @@ impl ChatAiStore {
         let payload = DialogQueueExecutionPayload {
             turn_id: Some(prompt.id.clone()),
             content: prompt.content.clone(),
-            original_user_input: Some(prompt.content.clone()),
+            original_user_input: Some(prompt.display_text().to_owned()),
             images,
             user_message_metadata: prompt
                 .origin
@@ -2024,7 +2084,7 @@ impl ChatAiStore {
         .await
     }
 
-    async fn is_session_actively_running(&self, session_id: &str) -> bool {
+    fn is_session_actively_running(&self, session_id: &str) -> bool {
         if self
             .sessions_store
             .get_acp_bridge()
@@ -2037,24 +2097,25 @@ impl ChatAiStore {
     }
 
     async fn drain_flint_turn_queue_for_session(&self, session_id: &str, events: &DaemonEventBus) {
-        if self.is_session_actively_running(session_id).await {
-            return;
-        }
         if self.get_kernel_manager().is_none() && self.sessions_store.get_acp_bridge().is_none() {
             return;
         }
+        // A failed admission has no terminal event. A very short turn can also
+        // finish while its receipt is still dispatching. Recheck after each claim.
+        while self.drain_one_turn(session_id, events).await {}
+    }
+
+    async fn drain_one_turn(&self, session_id: &str, events: &DaemonEventBus) -> bool {
         // Atomically claim the head pending prompt under the queue lock (`pending -> dispatching`)
         // so single-flight draining never double-dispatches and `flint_turn_queue_cancel` cannot
         // report `true` for a prompt that is already being dispatched.
         let next_prompt = {
             let mut guard = self.state.lock().await;
-            if guard
-                .turn_queue
-                .prompts
-                .iter()
-                .any(|p| p.session_id == session_id && p.status == "dispatching")
+            if self.is_session_actively_running(session_id)
+                || guard.turn_queue.prompts.iter()
+                    .any(|p| p.session_id == session_id && p.status == "dispatching")
             {
-                return;
+                return false;
             }
             let mut claimed: Option<FlintTurnQueuePrompt> = None;
             for item in &mut guard.turn_queue.prompts {
@@ -2067,18 +2128,27 @@ impl ChatAiStore {
             claimed
         };
         let Some(prompt) = next_prompt else {
-            return;
+            return false;
         };
         let res = self.dispatch_flint_turn_prompt(&prompt, events).await;
+        // Another ACP submit may have won admission after the busy snapshot.
+        let (status, reason) = match res.err().as_deref() {
+            None => ("dispatched", ""),
+            Some("ACP session is still executing its previous turn") => ("pending", "admission_busy"),
+            Some("Chief delivery target no longer exists") => ("failed", "missing_or_invalid_target"),
+            Some(_) => ("failed", "dispatch_rejected"),
+        };
+        if let Some([delegation, mission]) = &prompt.delivery_ids {
+            crate::chief_delivery::log_delivery(delegation, mission, session_id, status, &prompt.id, reason);
+        }
         let published = {
             let mut guard = self.state.lock().await;
             for item in &mut guard.turn_queue.prompts {
                 if item.id == prompt.id && item.status == "dispatching" {
-                    item.status = if res.is_ok() {
-                        "dispatched".to_string()
-                    } else {
-                        "failed".to_string()
-                    };
+                    item.status = status.to_owned();
+                    if item.is_delivery() && status != "pending" {
+                        item.content = item.display_text().to_owned();
+                    }
                     break;
                 }
             }
@@ -2088,7 +2158,7 @@ impl ChatAiStore {
                 .prompts
                 .iter()
                 .filter(|p| p.session_id == session_id && p.status != "cancelled")
-                .cloned()
+                .map(FlintTurnQueuePrompt::public_view)
                 .collect::<Vec<_>>()
         };
         let _ = self
@@ -2097,6 +2167,7 @@ impl ChatAiStore {
             })
             .await;
         events.emit("flint://turn-queue-updated", json!(published));
+        true
     }
 
     async fn persist_state_json<F>(
@@ -7436,6 +7507,21 @@ fn register_orchestration_and_stream_commands(
                 if requires_remote_workspace && !store.is_acp_session(&session_id, req).await {
                     return Err(crate::kernel::NATIVE_SSH_UNBOUND.into());
                 }
+                let delivery_ids = if origin.as_deref() == Some(crate::chief_delivery::ORIGIN) {
+                    let owner = workspace_id.as_deref().ok_or("Missing Chief workspace")?;
+                    if mode != "queue" || requires_remote_workspace || workspace_path.is_some() {
+                        return Err("Chief delivery requires the original local queue".into());
+                    }
+                    if !crate::chief_delivery::valid_target(&store.sessions_store, &session_id, owner).await {
+                        return Err("Chief delivery target no longer exists".into());
+                    }
+                    serde_json::from_value::<[String; 2]>(req["deliveryIds"].clone()).ok()
+                        .filter(|ids| ids.iter().zip(["dlg_", "msn_"]).all(|(id, prefix)| {
+                            id.strip_prefix(prefix).is_some_and(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                        }))
+                } else {
+                    None
+                };
                 let mut prompt = FlintTurnQueuePrompt {
                     id: Uuid::new_v4().to_string(),
                     session_id: session_id.clone(),
@@ -7444,6 +7530,7 @@ fn register_orchestration_and_stream_commands(
                     created_at: now_iso(),
                     status: "pending".to_string(),
                     origin,
+                    delivery_ids,
                     composer_draft,
                     image_contexts: image_contexts.clone(),
                     workspace_id: workspace_id.clone(),
@@ -7453,9 +7540,15 @@ fn register_orchestration_and_stream_commands(
 
                 let has_runtime = store.get_kernel_manager().is_some()
                     || store.sessions_store.get_acp_bridge().is_some();
+                if !has_runtime && prompt.is_delivery() {
+                    return Err("Chief delivery runtime unavailable".into());
+                }
                 if has_runtime {
                     store.ensure_queue_drain_watcher(events.clone());
-                    let is_busy = store.is_session_actively_running(&session_id).await;
+                }
+                // Simultaneous deliveries always go through the single-flight drain.
+                if has_runtime && !prompt.is_delivery() {
+                    let is_busy = store.is_session_actively_running(&session_id);
                     let (agent_type, ws_id, ws_path, _, _) = store
                         .resolve_session_routing_info(
                             &session_id,
@@ -7534,7 +7627,7 @@ fn register_orchestration_and_stream_commands(
                     .prompts
                     .iter()
                     .filter(|p| p.session_id == session_id && p.status != "cancelled")
-                    .cloned()
+                    .map(FlintTurnQueuePrompt::public_view)
                     .collect();
                 drop(guard);
                 store
@@ -7550,7 +7643,7 @@ fn register_orchestration_and_stream_commands(
                 // the single-flight drainer right away so the prompt is never stranded.
                 if prompt.status == "pending"
                     && has_runtime
-                    && !store.is_session_actively_running(&session_id).await
+                    && !store.is_session_actively_running(&session_id)
                 {
                     store
                         .drain_flint_turn_queue_for_session(&session_id, &events)
@@ -7567,7 +7660,7 @@ fn register_orchestration_and_stream_commands(
                     }
                 }
 
-                to_json(&prompt, "flint turn queue prompt")
+                to_json(&prompt.public_view(), "flint turn queue prompt")
             }
         });
     }
@@ -7587,7 +7680,7 @@ fn register_orchestration_and_stream_commands(
                     .prompts
                     .iter()
                     .filter(|p| p.session_id == session_id && p.status != "cancelled")
-                    .cloned()
+                    .map(FlintTurnQueuePrompt::public_view)
                     .collect();
                 items.sort_by(|a, b| a.created_at.cmp(&b.created_at));
                 to_json(&items, "flint turn queue list")
@@ -7609,6 +7702,9 @@ fn register_orchestration_and_stream_commands(
                 for item in &mut guard.turn_queue.prompts {
                     if item.id == message_id && item.status == "pending" {
                         item.status = "cancelled".to_string();
+                        if item.is_delivery() {
+                            item.content = item.display_text().to_owned();
+                        }
                         cancelled_prompt = Some(item.clone());
                         break;
                     }
@@ -7621,9 +7717,9 @@ fn register_orchestration_and_stream_commands(
                         .prompts
                         .iter()
                         .filter(|p| p.session_id == sid && p.status != "cancelled")
-                        .cloned()
+                        .map(FlintTurnQueuePrompt::public_view)
                         .collect();
-                    published.push(prompt);
+                    published.push(prompt.public_view());
                     drop(guard);
                     store
                         .persist_state_json("turn_queue.json", "turn queue", |s| {
@@ -7665,6 +7761,9 @@ fn register_orchestration_and_stream_commands(
                         .iter()
                         .position(|item| item.id == message_id && item.status == "pending");
                     if let Some(idx) = pos {
+                        if guard.turn_queue.prompts[idx].is_delivery() {
+                            return Err("Chief delivery cannot interrupt an active dialog".into());
+                        }
                         if interrupt_active {
                             let mut item = guard.turn_queue.prompts.remove(idx);
                             item.mode = "queue".to_string();
@@ -7696,7 +7795,7 @@ fn register_orchestration_and_stream_commands(
                     || store.sessions_store.get_acp_bridge().is_some();
                 if has_runtime {
                     store.ensure_queue_drain_watcher(events.clone());
-                    let is_busy = store.is_session_actively_running(&sid).await;
+                    let is_busy = store.is_session_actively_running(&sid);
                     let (agent_type, ws_id, ws_path, _, _) = store
                         .resolve_session_routing_info(
                             &sid,
@@ -7775,7 +7874,7 @@ fn register_orchestration_and_stream_commands(
                         .prompts
                         .iter()
                         .filter(|p| p.session_id == sid && p.status != "cancelled")
-                        .cloned()
+                        .map(FlintTurnQueuePrompt::public_view)
                         .collect()
                 };
                 store
@@ -7784,7 +7883,7 @@ fn register_orchestration_and_stream_commands(
                     })
                     .await?;
                 events.emit("flint://turn-queue-updated", json!(published));
-                to_json(&prompt, "flint turn queue prompt")
+                to_json(&prompt.public_view(), "flint turn queue prompt")
             }
         });
     }

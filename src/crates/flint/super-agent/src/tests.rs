@@ -1484,6 +1484,90 @@ fn editable_drafts_preserve_inherited_speed_controls_until_dispatch() {
 }
 
 #[test]
+fn chief_delivery_elects_one_winner_and_isolates_origins_and_cancelled_work() {
+    use crate::ChiefDeliveryTarget;
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb.coord.clone().with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+    let start = |title: &str, workflow: Option<&str>, sid: Option<&str>| {
+        let d = coord.dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            chief_delivery: sid.map(|sid| ChiefDeliveryTarget {
+                session_id: sid.into(), workspace_id: "chief".into(),
+            }),
+            title: title.into(), lead_assistant_id: "lead".into(),
+            workflow_id: workflow.map(str::to_owned), ..Default::default()
+        }).unwrap().delegation.unwrap();
+        sb.store.bind_delegation(&d.delegation_id, DelegationBinding {
+            target_workspace_id: "child", project_workspace_id: None, session_id: title,
+            turn_id: "turn", engine: "standard", reused_session: false,
+        }).unwrap();
+        d.delegation_id
+    };
+    let settle = |id: &str, status| {
+        assert!(sb.store.transition_delegation(id, status, Some("report")).unwrap());
+        assert!(!sb.store.transition_delegation(id, status, Some("duplicate")).unwrap());
+    };
+    let claim = |id: &str| sb.store.claim_chief_delivery(id).unwrap();
+    let a = start("a", Some("group"), Some("one"));
+    let b = start("b", Some("group"), Some("one"));
+    let other = start("other", Some("group"), Some("two"));
+    settle(&a, DelegationStatus::Completed);
+    assert!(claim(&a).is_none());
+    settle(&b, DelegationStatus::Completed);
+    let (left, right) = std::thread::scope(|scope| {
+        let l = scope.spawn(|| claim(&a));
+        let r = scope.spawn(|| claim(&b));
+        (l.join().unwrap(), r.join().unwrap())
+    });
+    assert_ne!(left.is_some(), right.is_some());
+    let winner = if left.is_some() { &a } else { &b };
+    let target = left.or(right).unwrap();
+    assert_eq!(target.session_id, "one");
+    let steps = sb.store.chief_delivery_group(winner, &target).unwrap();
+    assert_eq!(steps.iter().map(|d| d.title.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+    assert!(claim(&a).is_none() && claim(&b).is_none());
+    settle(&other, DelegationStatus::Completed);
+    let second = claim(&other).unwrap();
+    assert_eq!(second.session_id, "two");
+    assert!(sb.store.chief_delivery_group(winner, &second).unwrap().is_empty());
+    let fail = start("fail", Some("race"), Some("one"));
+    let late = start("late", Some("race"), Some("one"));
+    settle(&fail, DelegationStatus::Failed);
+    assert!(claim(&fail).is_some());
+    settle(&late, DelegationStatus::Failed);
+    assert!(claim(&late).is_none());
+    let cancelled = start("cancel", None, Some("one"));
+    settle(&cancelled, DelegationStatus::Cancelled);
+    assert!(claim(&cancelled).is_none());
+    let legacy = start("legacy", None, None);
+    settle(&legacy, DelegationStatus::Completed);
+    assert!(claim(&legacy).is_none());
+}
+
+#[test]
+fn draft_delivery_is_bound_before_even_a_synchronous_first_completion() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let store = sb.store.clone();
+    let coord = sb.coord.clone().with_delegation_launch_hook(Arc::new(move |d, _, mandate| {
+        assert_eq!(store.list_delegations().unwrap().len(), 2);
+        assert_eq!(mandate.chief_delivery.unwrap().session_id, "origin");
+        assert!(store.transition_delegation(&d.delegation_id, DelegationStatus::Failed, Some("failed")).unwrap());
+    }));
+    let draft = coord.upsert_workflow_draft(UpsertWorkflowDraftRequest {
+        title: "draft".into(), source: Some("chief".into()),
+        chief_delivery: Some(crate::ChiefDeliveryTarget { session_id: "origin".into(), workspace_id: "owner".into() }),
+        steps: ["a", "b"].into_iter().map(|id| WorkflowDraftStep {
+            id: id.into(), title: id.into(), lead_assistant_id: "lead".into(), ..Default::default()
+        }).collect(), ..Default::default()
+    }).unwrap();
+    sb.store.upsert_workflow_draft(&draft).unwrap();
+    coord.launch_workflow_draft(&draft.id).unwrap();
+    assert!(coord.launch_workflow_draft(&draft.id).is_err());
+    assert_eq!(sb.store.list_delegations().unwrap().iter().filter(|d|
+        sb.store.claim_chief_delivery(&d.delegation_id).unwrap().is_some()).count(), 1);
+}
+
+#[test]
 fn legacy_delegation_json_and_v8_rows_need_no_progress_or_execution_overrides() {
     let legacy: DelegationRecord = serde_json::from_value(serde_json::json!({
         "delegationId": "d", "missionId": "m", "targetAssistantId": "lead",
@@ -1517,7 +1601,8 @@ fn legacy_delegation_json_and_v8_rows_need_no_progress_or_execution_overrides() 
         .delegation_id;
     let db = rusqlite::Connection::open(sb.store.path()).unwrap();
     db.execute_batch(
-        "ALTER TABLE delegations DROP COLUMN progress_json;
+        "ALTER TABLE workflow_drafts DROP COLUMN chief_delivery_json;
+                      ALTER TABLE delegations DROP COLUMN progress_json;
                       UPDATE delegations SET mandate_json = '{}';
                       PRAGMA user_version = 8;",
     )

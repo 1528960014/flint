@@ -1182,6 +1182,16 @@ fn loopback_tokens_are_workspace_scoped_and_secret_bound() {
         Some(second_root.clone())
     );
 
+    use super::acp_injection::{authenticate_loopback_caller, loopback_server_for_session};
+    let a = loopback_server_for_session(&first_root, "chief-a").unwrap();
+    let b = loopback_server_for_session(&first_root, "chief-b").unwrap();
+    assert_ne!(a.token, b.token);
+    assert_eq!(authenticate_loopback_caller(&a.token), Some((first_root.clone(), Some("chief-a".into()))));
+    assert_eq!(authenticate_loopback_caller(&first_endpoint.token), Some((first_root.clone(), None)));
+    assert!(authenticate_loopback_caller(&a.token.replace("flint2.", "flint1.")).is_none());
+    let forged = format!("{}.{}", a.token.rsplit_once('.').unwrap().0, b.token.rsplit_once('.').unwrap().1);
+    assert!(authenticate_loopback_caller(&forged).is_none());
+
     let mut tampered = first_endpoint.token.clone();
     tampered.push('0');
     assert_eq!(authenticate_loopback_token(&tampered), None);
@@ -1348,6 +1358,31 @@ fn super_agent_mcp_tools_allow_any_harness_to_orchestrate_and_query_chief_memory
     );
     let patrol = call(&tools, "super_agent_patrol", json!({}));
     assert!(patrol["surfacedAlerts"].is_array());
+}
+
+#[cfg(feature = "flint-memory2")]
+#[test]
+fn dispatch_uses_only_host_source_and_never_leaks_it_to_next_call() {
+    use super::super_agent_bridge::with_delivery_source;
+    use flint_memory2::engine::InMemorySecretStore;
+    use flint_super_agent::{ChiefDeliveryTarget, ChiefMemoryBridge, LedgerOnlyMergeExecutor, SuperAgentCoordinator, SuperAgentStore};
+    let dir = tempfile::tempdir().unwrap();
+    let store = SuperAgentStore::at(dir.path().join("sa.db"));
+    let memory = ChiefMemoryBridge::new(store.clone(), dir.path().join("chief"), Arc::new(InMemorySecretStore::new()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let coord = SuperAgentCoordinator::new(store, memory, Arc::new(LedgerOnlyMergeExecutor))
+        .with_delegation_launch_hook(Arc::new(move |_, _, mandate| tx.send(mandate.chief_delivery).unwrap()));
+    let backend = super::SuperAgentMcpBackend::from_coordinator(coord);
+    let dispatch = || super::SuperAgentBackend::super_agent_dispatch(&backend, json!({
+        "callerTier": "chief", "title": "fixture", "leadAssistantId": "lead",
+        "callerSessionId": "forged", "chiefSessionId": "forged",
+        "chiefDelivery": {"sessionId": "forged", "workspaceId": "forged"}
+    })).unwrap();
+    let source = ChiefDeliveryTarget { session_id: "trusted".into(), workspace_id: "owner".into() };
+    with_delivery_source(Some(source.clone()), dispatch);
+    assert_eq!(rx.try_recv().unwrap(), Some(source));
+    dispatch();
+    assert_eq!(rx.try_recv().unwrap(), None);
 }
 
 #[cfg(feature = "flint-memory2")]

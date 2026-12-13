@@ -439,7 +439,8 @@ impl SuperAgentCoordinator {
                 .unwrap_or_else(|| now.clone()),
             updated_at: now,
         };
-        self.store.upsert_workflow_draft(&record)?;
+        self.store
+            .upsert_workflow_draft_with_delivery(&record, req.chief_delivery.as_ref())?;
         Ok(record)
     }
 
@@ -483,7 +484,7 @@ impl SuperAgentCoordinator {
         let ordered = topo_sort_draft_steps(&normalized_steps)?;
         let workflow_id = format!("wf_plan_{}", &Uuid::new_v4().simple().to_string()[..10]);
         let mut step_to_mission_id: HashMap<String, String> = HashMap::new();
-        let mut launched_missions: Vec<MissionRecord> = Vec::with_capacity(ordered.len());
+        let mut batch = Vec::with_capacity(ordered.len());
 
         for step in ordered {
             let depends_on_mission_ids: Vec<String> = step
@@ -495,8 +496,10 @@ impl SuperAgentCoordinator {
                 .workspace_path
                 .clone()
                 .or_else(|| workspace_path.clone());
-            let result = self.dispatch_mission(DispatchMissionRequest {
+            let req = DispatchMissionRequest {
                 caller_tier: Some(AgentTier::Chief),
+                // The store binds the persisted origin atomically with the whole DAG.
+                chief_delivery: None,
                 lead_assistant_id: step.lead_assistant_id.clone(),
                 title: step.title.clone(),
                 summary: if step.summary.trim().is_empty() {
@@ -526,20 +529,28 @@ impl SuperAgentCoordinator {
                 preset_id: step.preset_id.clone(),
                 target_session_id: step.target_session_id.clone(),
                 session_policy: step.session_policy,
-            })?;
-            step_to_mission_id.insert(step.id.clone(), result.mission.id.clone());
-            launched_missions.push(result.mission);
+            };
+            let result = self.dispatch_mission_inner(req, Some(&mut batch))?;
+            step_to_mission_id.insert(step.id.clone(), result.mission.id);
         }
 
-        let updated_draft = self
-            .store
-            .mark_workflow_draft_launched(&draft.id, &workflow_id)?
-            .unwrap_or(WorkflowDraftRecord {
-                status: WorkflowDraftStatus::Launched,
-                launched_workflow_id: Some(workflow_id.clone()),
-                updated_at: now_rfc3339(),
-                ..draft
-            });
+        // Even a synchronous launch hook must see the entire workflow. Otherwise a
+        // fast root could claim success before its siblings have been inserted.
+        let updated_draft = self.store.launch_workflow_batch(
+            draft,
+            &workflow_id,
+            &mut batch,
+            &EXECUTION_EPOCH,
+        )?;
+        let mut launched_missions = Vec::with_capacity(batch.len());
+        for (mission, delegation, mandate) in batch {
+            if delegation.status == DelegationStatus::Starting {
+                if let Some(launch) = &self.launch_delegation {
+                    launch(delegation, mission.workspace_path.clone(), mandate);
+                }
+            }
+            launched_missions.push(mission);
+        }
 
         Ok(LaunchWorkflowDraftResult {
             draft: updated_draft,
@@ -717,6 +728,14 @@ impl SuperAgentCoordinator {
     // -----------------------------------------------------------------------
 
     pub fn dispatch_mission(&self, req: DispatchMissionRequest) -> Result<DispatchMissionResult> {
+        self.dispatch_mission_inner(req, None)
+    }
+
+    fn dispatch_mission_inner(
+        &self,
+        req: DispatchMissionRequest,
+        draft_batch: Option<&mut Vec<(MissionRecord, DelegationRecord, WorkerMandate)>>,
+    ) -> Result<DispatchMissionResult> {
         let caller = req.caller_tier.unwrap_or(AgentTier::Assistant);
         match caller {
             AgentTier::Chief => {
@@ -762,6 +781,12 @@ impl SuperAgentCoordinator {
         for raw_dep in &req.depends_on_mission_ids {
             let dep_id = raw_dep.trim();
             if dep_id.is_empty() || !seen_deps.insert(dep_id.to_string()) {
+                continue;
+            }
+            // Draft dependencies are already topologically validated and all new.
+            if draft_batch.is_some() {
+                upstream_blocked = true;
+                depends_on_mission_ids.push(dep_id.to_string());
                 continue;
             }
             let upstream = self
@@ -870,6 +895,7 @@ impl SuperAgentCoordinator {
             let readonly = !req.template_ids.is_empty()
                 && selected_tpls.iter().all(|template| template.readonly);
             let mandate = WorkerMandate {
+                chief_delivery: req.chief_delivery,
                 readonly,
                 ..mandate
             };
@@ -897,17 +923,21 @@ impl SuperAgentCoordinator {
                 created_at: now.clone(),
                 updated_at: now,
             };
-            self.store.insert_mission_with_delegation(
-                &mission,
-                &delegation,
-                &mandate,
-                &EXECUTION_EPOCH,
-            )?;
-            if !upstream_blocked {
-                launch(delegation.clone(), mission.workspace_path.clone(), mandate);
+            if let Some(batch) = draft_batch {
+                batch.push((mission.clone(), delegation.clone(), mandate));
             } else {
-                // Re-check in case upstream completed concurrently during insert
-                self.schedule();
+                self.store.insert_mission_with_delegation(
+                    &mission,
+                    &delegation,
+                    &mandate,
+                    &EXECUTION_EPOCH,
+                )?;
+                if !upstream_blocked {
+                    launch(delegation.clone(), mission.workspace_path.clone(), mandate);
+                } else {
+                    // Re-check in case upstream completed concurrently during insert
+                    self.schedule();
+                }
             }
             return Ok(DispatchMissionResult {
                 mission,
@@ -1057,6 +1087,8 @@ impl SuperAgentCoordinator {
             retry_round: 0,
             superseded_by: None,
             mandate: WorkerMandate {
+                // A reinforced L0 worker must not inherit the Chief's return address.
+                chief_delivery: None,
                 done_means: req.done_means.unwrap_or(inherited.done_means.clone()),
                 isolate_worktree: tpl.uses_worktree,
                 readonly: tpl.readonly,

@@ -22,6 +22,7 @@ pub mod acp_bridge;
 pub mod ai_tools;
 pub mod chat_ai;
 pub mod checkpoint_bridge;
+mod chief_delivery;
 pub mod config;
 pub mod extensions;
 pub mod filesystem;
@@ -541,6 +542,7 @@ pub fn register_all_commands_with_roots(
                 events.clone(),
             );
 
+            flint_native_store.attach_delivery_router(live_router);
             let mcp_server = Arc::clone(&mcp_server);
             let kernel_manager = Arc::clone(&kernel_manager);
             let flint_native_store = Arc::clone(&flint_native_store);
@@ -568,10 +570,10 @@ pub fn register_all_commands_with_roots(
                     })
                     .collect();
                 let invoker: kernel::OrchestrationToolInvoker =
-                    Arc::new(move |tool_name, args, workspace_root| {
+                    Arc::new(move |tool_name, args, workspace_root, session_id| {
                         let srv = Arc::clone(&mcp_server);
                         Box::pin(async move {
-                            srv.call_tool(&tool_name, args, workspace_root.as_deref())
+                            srv.call_from_session(&tool_name, args, workspace_root.as_deref(), Some(session_id))
                                 .await
                         })
                     });

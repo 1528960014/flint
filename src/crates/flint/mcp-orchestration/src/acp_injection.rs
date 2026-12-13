@@ -524,20 +524,51 @@ pub fn loopback_server_for_workspace(workspace_root: &str) -> Option<ActiveLoopb
     })
 }
 
-/// Verify a bearer token minted by [`register_loopback_base`] and return the
-/// canonical workspace root it is bound to. Tampered, truncated, or foreign
-/// tokens return `None`.
+/// Bind an ACP child to its host session as well as its execution directory.
+/// Domain separation prevents reinterpreting a legacy path as a session claim.
+pub fn loopback_server_for_session(root: &str, session_id: &str) -> Option<ActiveLoopbackEndpoint> {
+    if session_id.trim().is_empty() {
+        return None;
+    }
+    let claim = serde_json::to_vec(&(loopback_workspace_key(root)?, session_id)).ok()?;
+    let guard = loopback_slot().read().ok()?;
+    let base = guard.as_ref()?;
+    let mut mac = Hmac::<Sha256>::new_from_slice(&base.secret).ok()?;
+    mac.update(b"flint2\0");
+    mac.update(&claim);
+    Some(ActiveLoopbackEndpoint {
+        url: base.url.clone(),
+        token: format!("flint2.{}.{}", hex::encode(claim), hex::encode(mac.finalize().into_bytes())),
+    })
+}
+
 pub fn authenticate_loopback_token(token: &str) -> Option<String> {
-    let encoded = token.trim().strip_prefix(WORKSPACE_TOKEN_PREFIX)?;
+    authenticate_loopback_caller(token).map(|(workspace, _)| workspace)
+}
+
+/// Only signed session tokens can supply a return address. Legacy callers
+/// retain workspace access but cannot claim any session via tool arguments.
+pub fn authenticate_loopback_caller(token: &str) -> Option<(String, Option<String>)> {
+    let token = token.trim();
+    let session = token.strip_prefix("flint2.");
+    let encoded = session.or_else(|| token.strip_prefix(WORKSPACE_TOKEN_PREFIX))?;
     let (workspace_hex, tag_hex) = encoded.split_once('.')?;
     let workspace_bytes = hex::decode(workspace_hex).ok()?;
     let presented_tag = hex::decode(tag_hex).ok()?;
     let guard = loopback_slot().read().ok()?;
     let base = guard.as_ref()?;
     let mut mac = Hmac::<Sha256>::new_from_slice(&base.secret).ok()?;
+    if session.is_some() {
+        mac.update(b"flint2\0");
+    }
     mac.update(&workspace_bytes);
     mac.verify_slice(&presented_tag).ok()?;
-    String::from_utf8(workspace_bytes).ok()
+    if session.is_some() {
+        let (root, sid): (String, String) = serde_json::from_slice(&workspace_bytes).ok()?;
+        Some((root, Some(sid)))
+    } else {
+        Some((String::from_utf8(workspace_bytes).ok()?, None))
+    }
 }
 
 /// Resolve the [`AcpHarness`] variant for an ACP client ID and optional command.

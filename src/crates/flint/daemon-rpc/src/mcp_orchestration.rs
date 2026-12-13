@@ -42,7 +42,8 @@ use flint_super_agent::{
     AssistantSessionSummary, ListAssistantSessionsRequest, ListAssistantSessionsResponse,
 };
 use openbitfun_core::flint_mcp_orchestration::{
-    authenticate_loopback_token, build_injection, generate_session_token,
+    acp_injection::authenticate_loopback_caller, build_injection, generate_session_token,
+    super_agent_bridge::with_delivery_source,
     loopback_server_for_workspace, register_loopback_base, AcpHarness, AcpInjection,
     BackgroundJobBackend, BoardPostRequest, BoardPostResponse, FingerprintBrowserBackend,
     FlintMcpTransport, FlintOrchestrationTools, InjectionRequest, ItemAddRequest, ItemCloseRequest,
@@ -1850,8 +1851,9 @@ async fn drain_bg_job_output(
             bytes = stderr.next_chunk(), if !stderr.closed => (1, bytes),
         };
         if let Some(file) = &mut log {
-            let decoded = decode_bg_job_bytes(&bytes);
-            if let Err(error) = file.record(decoded.as_bytes()).await {
+            // Keep the raw sink byte-exact. Decode complete line prefixes for
+            // live and historical previews, not arbitrary pipe chunk boundaries.
+            if let Err(error) = file.record(&bytes).await {
                 log::warn!("Background job log write failed: {error}");
                 log = None; // Keep draining even if the disk fills up.
             }
@@ -2943,17 +2945,48 @@ impl DaemonMcpOrchestrationServer {
         args: Value,
         workspace_root: Option<&Path>,
     ) -> Result<Value, String> {
+        self.call_from_session(tool_name, args, workspace_root, None).await
+    }
+
+    pub(crate) async fn call_from_session(
+        &self,
+        tool_name: &str,
+        args: Value,
+        workspace_root: Option<&Path>,
+        session_id: Option<String>,
+    ) -> Result<Value, String> {
         let key = self.resolve_default_workspace_key(workspace_root).await;
+        // The default key may be the selected UI workspace. It is never proof
+        // of the calling turn's identity when the host omitted its cwd.
+        let source = if workspace_root.is_some() {
+            self.delivery_source(tool_name, &key, session_id).await
+        } else {
+            None
+        };
         let entry = self.workspace_entry(key).await;
         let provider = Arc::clone(&entry.provider);
         let name = tool_name.to_string();
         let mut arguments = if args.is_null() { json!({}) } else { args };
         normalize_tool_arguments(tool_name, &mut arguments);
-        tokio::task::spawn_blocking(move || provider.call_tool(&name, &arguments))
+        tokio::task::spawn_blocking(move || {
+            with_delivery_source(source, || provider.call_tool(&name, &arguments))
+        })
             .await
             .map_err(|err| format!("In-process MCP tool task failed: {err}"))?
             .map(|res| res.value)
             .map_err(|err| err.to_string())
+    }
+
+    async fn delivery_source(
+        &self,
+        tool: &str,
+        cwd: &str,
+        session_id: Option<String>,
+    ) -> Option<flint_super_agent::ChiefDeliveryTarget> {
+        if !matches!(tool, "super_agent_dispatch" | "super_agent_propose_workflow") {
+            return None;
+        }
+        crate::chief_delivery::resolve_source(&self.adapter.sessions, &session_id?, cwd).await
     }
 
     /// Builds an in-process [`flint_harness::McpToolInvoker`] bound to
@@ -3031,12 +3064,12 @@ impl McpToolInvoker for InProcessOrchestrationMcpInvoker {
 // Axum Loopback HTTP Handlers
 // ============================================================================
 
-fn extract_authorized_workspace(headers: &HeaderMap) -> Option<String> {
+fn extract_authorized_workspace(headers: &HeaderMap) -> Option<(String, Option<String>)> {
     headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
-        .and_then(authenticate_loopback_token)
+        .and_then(authenticate_loopback_caller)
 }
 
 /// Keep the advertised schemas canonical. Other tools and unparseable
@@ -3066,18 +3099,25 @@ async fn handle_mcp_http_post(
     body: String,
 ) -> (StatusCode, [(header::HeaderName, &'static str); 1], String) {
     let json_ct = [(header::CONTENT_TYPE, "application/json")];
-    let Some(workspace) = extract_authorized_workspace(&headers) else {
+    let Some((workspace, session_id)) = extract_authorized_workspace(&headers) else {
         return (
             StatusCode::UNAUTHORIZED,
             json_ct,
             "{\"error\":\"unauthorized\"}".to_string(),
         );
     };
+    let source = if session_id.is_some() {
+        let request = serde_json::from_str::<Value>(&body).unwrap_or_default();
+        let tool = request["params"]["name"].as_str().unwrap_or_default();
+        server_host.delivery_source(tool, &workspace, session_id).await
+    } else {
+        None
+    };
     let entry = server_host.workspace_entry(workspace).await;
     let mcp_server = Arc::clone(&entry.server);
     let response = tokio::task::spawn_blocking(move || {
         let body = normalize_memory_call_payload(body);
-        StreamableHttpFraming::handle_request(&mcp_server, &body)
+        with_delivery_source(source, || StreamableHttpFraming::handle_request(&mcp_server, &body))
     })
     .await
     .ok()
@@ -3745,6 +3785,57 @@ pub(crate) mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn bg_job_shutdown_terminates_descendant_and_rejects_late_start() {
         check_bg_job_tree(TreeTestEnd::Shutdown).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn chief_dispatch_routes_signed_http_and_kernel_calls_on_one_workspace() {
+        use openbitfun_core::flint_mcp_orchestration::acp_injection::loopback_server_for_session;
+        let _guard = LOOPBACK_TEST_LOCK.lock().await;
+        let harness = TestHarness::new("chief-mcp-route").await;
+        let server = &harness.server;
+        let host = server.adapter();
+        let chief = host.workspaces.create_assistant_workspace(Some("Chief".into()), None, None).await.unwrap();
+        host.workspaces.update_workspace_info(&json!({"workspaceId": chief.id, "tags": ["flint-chief"]})).await.unwrap();
+        let lead = host.workspaces.create_assistant_workspace(Some("Lead".into()), None, None).await.unwrap();
+        for (sid, engine) in [("chief-a", "acp:antigravity"), ("chief-b", "standard")] {
+            crate::flint_native::persist_new_session_record(
+                &host.sessions, &harness.events, sid, "Chief", engine, None, None, None,
+                Some(&chief.id), Some(&chief.root_path), None, None, None, None,
+            ).await.unwrap();
+        }
+        let url = server.start().await.unwrap();
+        let endpoint = loopback_server_for_session(&chief.root_path, "chief-a").unwrap();
+        let args = json!({"callerTier":"chief", "title":"Verify source", "leadAssistantId":lead.assistant_id});
+        openbitfun_core::service::remote_connect::ensure_rustls_crypto_provider();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let mut http = Value::Null;
+        for (method, params) in [
+            ("initialize", json!({"protocolVersion":"2025-11-25"})),
+            ("tools/call", json!({"name":"super_agent_dispatch", "arguments":args})),
+        ] {
+            http = client.post(&url).bearer_auth(&endpoint.token)
+                .json(&json!({"jsonrpc":"2.0", "id":1, "method":method, "params":params}))
+                .send().await.unwrap().json().await.unwrap();
+            assert!(http["error"].is_null(), "{http}");
+        }
+        let kernel = server.call_from_session(
+            "super_agent_dispatch", args, Some(Path::new(&chief.root_path)), Some("chief-b".into()),
+        ).await.unwrap();
+        let store = host.flint_native.super_agent_store();
+        for row in store.list_delegations().unwrap() {
+            let sid = if kernel["delegation"]["delegationId"] == row.delegation_id {
+                "chief-b"
+            } else {
+                assert!(http.to_string().contains(&row.delegation_id));
+                "chief-a"
+            };
+            assert!(store.transition_delegation(&row.delegation_id, flint_super_agent::DelegationStatus::Failed, Some("fixture")).unwrap());
+            let target = store.claim_chief_delivery(&row.delegation_id).unwrap().unwrap();
+            assert_eq!(target.session_id, sid);
+            assert_eq!(target.workspace_id, chief.id);
+        }
+        assert_eq!(store.list_delegations().unwrap().len(), 2);
+        server.shutdown().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

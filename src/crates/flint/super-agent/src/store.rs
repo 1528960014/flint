@@ -15,6 +15,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 use serde_json::Value;
 
+mod chief_delivery;
 mod overview;
 pub(crate) use overview::preview;
 pub(crate) mod write_scope;
@@ -22,7 +23,8 @@ pub(crate) mod write_scope;
 use crate::types::{
     normalize_reasoning_effort, normalize_service_tier, now_rfc3339, resolve_effective_fast_mode,
     ActiveThreadEntry, ActiveThreadStatus, ApprovalItem, ApprovalKind, ApprovalStatus,
-    AssistantProfileCard, ChiefConfig, DelegationBinding, DelegationProgress, DelegationRecord,
+    AssistantProfileCard, ChiefConfig, ChiefDeliveryTarget, DelegationBinding, DelegationProgress,
+    DelegationRecord,
     DelegationStatus, DigestCategory, DigestTrack, GlobalPoolStats, GlobalTimelineEntry,
     MissionArtifact, MissionKind, MissionRecord, MissionStatus, ProactiveAlert, ProactiveAlertKind,
     ProactiveAlertStatus, TimelineEntryStatus, UpdateQueuedExecutionRequest, WorkerHandoff,
@@ -30,7 +32,12 @@ use crate::types::{
     WorkflowDraftStep, DEFAULT_CHIEF_ID, DEFAULT_STALL_THRESHOLD_SECS,
 };
 
-const SCHEMA_VERSION: i64 = 9;
+const SCHEMA_VERSION: i64 = 10;
+
+const MIGRATE_V10: &str = "
+    ALTER TABLE workflow_drafts ADD COLUMN chief_delivery_json TEXT;
+    PRAGMA user_version = 10;
+";
 
 const MIGRATE_V9: &str = "
     ALTER TABLE delegations ADD COLUMN progress_json TEXT;
@@ -451,6 +458,9 @@ impl SuperAgentStore {
             if current < 9 {
                 tx.execute_batch(MIGRATE_V9)?;
             }
+            if current < 10 {
+                tx.execute_batch(MIGRATE_V10)?;
+            }
             tx.commit()?;
             if let Err(error) = db.execute_batch(TIMELINE_FTS_SQL) {
                 log::warn!(
@@ -585,6 +595,17 @@ impl SuperAgentStore {
     ) -> Result<()> {
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::insert_mission_on(&tx, mission, workers, delegation)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn insert_mission_on(
+        tx: &rusqlite::Transaction<'_>,
+        mission: &MissionRecord,
+        workers: &[WorkerRunRecord],
+        delegation: Option<(&DelegationRecord, &WorkerMandate, &str)>,
+    ) -> Result<()> {
         tx.execute(
             "INSERT INTO missions (
                 id, lead_assistant_id, delegated_by_chief, item_id, workspace_path,
@@ -611,7 +632,7 @@ impl SuperAgentStore {
             ],
         )?;
         for worker in workers {
-            insert_worker_tx(&tx, worker)?;
+            insert_worker_tx(tx, worker)?;
         }
         if let Some((row, mandate, epoch)) = delegation {
             tx.execute(
@@ -632,7 +653,6 @@ impl SuperAgentStore {
                 ],
             )?;
         }
-        tx.commit()?;
         Ok(())
     }
 
@@ -2441,13 +2461,23 @@ impl SuperAgentStore {
     // -----------------------------------------------------------------------
 
     pub fn upsert_workflow_draft(&self, draft: &WorkflowDraftRecord) -> Result<()> {
+        self.upsert_workflow_draft_with_delivery(draft, None)
+    }
+
+    pub(super) fn upsert_workflow_draft_with_delivery(
+        &self,
+        draft: &WorkflowDraftRecord,
+        target: Option<&ChiefDeliveryTarget>,
+    ) -> Result<()> {
         let db = self.connect()?;
         let steps_json = serde_json::to_string(&draft.steps)?;
-        db.execute(
+        // Canvas edits cannot set or redirect the return address. Reusing a closed
+        // draft ID starts a new lifetime and must not resurrect an old binding.
+        let changed = db.execute(
             "INSERT INTO workflow_drafts (
                 id, title, summary, source, status, workspace_path, project_workspace_id,
-                steps_json, launched_workflow_id, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                steps_json, launched_workflow_id, created_at, updated_at, chief_delivery_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
              ON CONFLICT(id) DO UPDATE SET
                 title = excluded.title,
                 summary = excluded.summary,
@@ -2457,7 +2487,13 @@ impl SuperAgentStore {
                 project_workspace_id = excluded.project_workspace_id,
                 steps_json = excluded.steps_json,
                 launched_workflow_id = excluded.launched_workflow_id,
-                updated_at = excluded.updated_at",
+                updated_at = excluded.updated_at,
+                chief_delivery_json = CASE WHEN workflow_drafts.status = 'draft'
+                    THEN COALESCE(excluded.chief_delivery_json, workflow_drafts.chief_delivery_json)
+                    ELSE excluded.chief_delivery_json END
+             WHERE workflow_drafts.status != 'draft' OR workflow_drafts.chief_delivery_json IS NULL
+                OR excluded.chief_delivery_json IS NULL
+                OR workflow_drafts.chief_delivery_json = excluded.chief_delivery_json",
             params![
                 draft.id,
                 draft.title,
@@ -2470,9 +2506,46 @@ impl SuperAgentStore {
                 draft.launched_workflow_id,
                 draft.created_at,
                 draft.updated_at,
+                target.map(serde_json::to_string).transpose()?,
             ],
         )?;
+        if changed == 0 {
+            bail!("Cannot rebind an active workflow draft to another Chief session");
+        }
         Ok(())
+    }
+
+    pub(super) fn launch_workflow_batch(
+        &self,
+        mut draft: WorkflowDraftRecord,
+        workflow_id: &str,
+        batch: &mut [(MissionRecord, DelegationRecord, WorkerMandate)],
+        epoch: &str,
+    ) -> Result<WorkflowDraftRecord> {
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = now_rfc3339();
+        let raw: Option<String> = tx
+            .query_row(
+                "UPDATE workflow_drafts
+                 SET status = 'launched', launched_workflow_id = ?1, updated_at = ?2
+                 WHERE id = ?3 AND status = 'draft' AND updated_at = ?4
+                 RETURNING chief_delivery_json",
+                params![workflow_id, now, draft.id, draft.updated_at],
+                |row| row.get(0),
+            )
+            .optional()?
+            .context("Workflow draft changed or already launched")?;
+        let target: Option<ChiefDeliveryTarget> = raw.as_deref().map(serde_json::from_str).transpose()?;
+        for (mission, delegation, mandate) in batch {
+            mandate.chief_delivery.clone_from(&target);
+            Self::insert_mission_on(&tx, mission, &[], Some((delegation, mandate, epoch)))?;
+        }
+        tx.commit()?;
+        draft.status = WorkflowDraftStatus::Launched;
+        draft.launched_workflow_id = Some(workflow_id.to_owned());
+        draft.updated_at = now;
+        Ok(draft)
     }
 
     pub fn get_workflow_draft(&self, draft_id: &str) -> Result<Option<WorkflowDraftRecord>> {
