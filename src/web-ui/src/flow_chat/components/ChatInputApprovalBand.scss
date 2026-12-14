@@ -15,6 +15,11 @@
 
   &__surface {
     @include surfaces.floating;
+
+    border-radius: var(--openbitfun-control-composer-surface-radius, var(--openbitfun-radius-lg));
+    border-color: var(--flint-hairline-elevated, var(--openbitfun-color-border-subtle));
+    box-shadow: var(--flint-shadow-floating, var(--openbitfun-shadow-md));
+    animation: flint-band-reveal var(--flint-dur-mid, 220ms) var(--flint-ease-arc, cubic-bezier(0.2, 1.08, 0.32, 1)) both;
   }
 
   &__title {
@@ -63,5 +68,11 @@
     justify-content: flex-end;
     gap: var(--openbitfun-space-2);
     margin-inline-start: auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .openbitfun-chat-input-approval__surface {
+    animation: none;
   }
 }

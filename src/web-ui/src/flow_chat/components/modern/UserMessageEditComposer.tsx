@@ -3,7 +3,12 @@ import { Button, Composer, ComposerToolbar } from '@openbitfun/ui';
 import { useImeOwnedKeyGuard } from '@/flow_chat/hooks/useImeOwnedKeyGuard';
 import type { ContextItem } from '@/shared/types/context';
 import { ConversationExcerptAttachments } from '../../selection/ConversationExcerptAttachments';
-import { ChatContextPicker } from '../ChatContextPicker';
+import { lazyWithRecovery } from '@/shared/utils/lazyWithRecovery';
+import { RetainedMountBoundary } from '@/shared/presence';
+
+const ChatContextPicker = lazyWithRecovery(() =>
+  import('../ChatContextPicker').then(module => ({ default: module.ChatContextPicker }))
+);
 import {
   RichTextInput,
   type ContextTriggerState,
@@ -235,18 +240,22 @@ const RichUserMessageEditComposer: React.FC<RichUserMessageEditComposerProps> = 
           onRemoveContext={handleRemoveContext}
           onContextTriggerStateChange={setContextTriggerState}
         />
-        <ChatContextPicker
-          isOpen={contextTriggerState.isActive}
-          searchQuery={contextTriggerState.query}
-          workspacePath={workspacePath}
-          workspaceId={workspaceId}
-          remoteConnectionId={remoteConnectionId}
-          excludeSessionId={excludeSessionId}
-          anchorRef={contextPickerAnchorRef}
-          entryView="files"
-          onSelectContext={handleSelectContext}
-          onClose={() => editorRef.current?.closeContextPicker?.()}
-        />
+        <RetainedMountBoundary present={contextTriggerState.isActive}>
+          <React.Suspense fallback={null}>
+            <ChatContextPicker
+              isOpen={contextTriggerState.isActive}
+              searchQuery={contextTriggerState.query}
+              workspacePath={workspacePath}
+              workspaceId={workspaceId}
+              remoteConnectionId={remoteConnectionId}
+              excludeSessionId={excludeSessionId}
+              anchorRef={contextPickerAnchorRef}
+              entryView="files"
+              onSelectContext={handleSelectContext}
+              onClose={() => editorRef.current?.closeContextPicker?.()}
+            />
+          </React.Suspense>
+        </RetainedMountBoundary>
       </div>
     </Composer>
   );

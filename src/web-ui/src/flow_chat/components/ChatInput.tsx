@@ -9,6 +9,18 @@ import {
   findOrphanedLargePastePlaceholders,
   pickReferencedLargePastes,
 } from '../utils/largePasteMetadata';
+const ChatContextPicker = lazyWithRecovery(() =>
+  import('./ChatContextPicker').then(module => ({ default: module.ChatContextPicker }))
+);
+const AntigravityAuthRecoveryCard = lazyWithRecovery(() =>
+  import('@/features/antigravity/AntigravityAuthRecoveryCard').then(module => ({
+    default: module.AntigravityAuthRecoveryCard,
+  }))
+);
+const AcpPlanPanel = lazyWithRecovery(() =>
+  import('./AcpPlanPanel').then(module => ({ default: module.AcpPlanPanel }))
+);
+
 /**
  * Standalone chat input component
  * Separated from bottom bar, supports session-level state awareness
@@ -27,7 +39,7 @@ import {
   type InlineTriggerState,
   type RichTextInputElement,
 } from './RichTextInput';
-import { ChatContextPicker, type ContextPickerSkill } from './ChatContextPicker';
+import type { ContextPickerSkill } from './ChatContextPicker';
 import { useChatMcpCatalog } from '../hooks/useChatMcpCatalog';
 import type { ContextPickerMcpItem } from './chatMcpItems';
 import { globalEventBus } from '@/infrastructure/event-bus';
@@ -43,11 +55,9 @@ import { useAcpPlan } from '../hooks/useAcpPlan';
 import { usePromptSuggestionsEnabled } from '../hooks/usePromptSuggestionsEnabled';
 import { filterSlashCommands, useAcpSlashCommands } from '../hooks/useAcpSlashCommands';
 import { acpSessionRef, acpSlashCommandText } from '../utils/acpSession';
-import {
-  AntigravityAuthRecoveryCard,
-  isAntigravityAgentType,
-} from '@/features/antigravity';
-import { AcpPlanPanel } from './AcpPlanPanel';
+import { isAntigravityAgentType } from '@/features/antigravity/types';
+import { lazyWithRecovery } from '@/shared/utils/lazyWithRecovery';
+import { RetainedMountBoundary } from '@/shared/presence';
 import type { QueuedMessage } from '../types/flow-chat';
 import type {
   ContextItem,
@@ -6012,9 +6022,15 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         )}
 
         <div className="openbitfun-chat-input__container" data-openbitfun-component="chat-input" data-openbitfun-part="container">
-          <AcpPlanPanel entries={acpPlanEntries} />
+          {acpPlanEntries.length > 0 && (
+            <React.Suspense fallback={null}>
+              <AcpPlanPanel entries={acpPlanEntries} />
+            </React.Suspense>
+          )}
           {isAntigravityAgentType(acpTargetAgentType) && (
-            <AntigravityAuthRecoveryCard agentType={acpTargetAgentType} />
+            <React.Suspense fallback={null}>
+              <AntigravityAuthRecoveryCard agentType={acpTargetAgentType} />
+            </React.Suspense>
           )}
           {/* The request sits directly above the field that answers it, so the
               transcript it is about stays readable while deciding. */}
@@ -6157,40 +6173,44 @@ export const ChatInput: React.FC<ChatInputProps> = ({
               />
 
               
-              <ChatContextPicker
-                isOpen={contextTriggerState.isActive}
-                searchQuery={contextTriggerState.query}
-                workspacePath={sessionBoundWorkspacePath}
-                remoteConnectionId={sessionBoundRemoteConnectionId}
-                workspaceId={hasRegisteredWorkspace
-                  ? undefined
-                  : effectiveTargetSession?.workspaceId || contextWorkspace?.id}
-                excludeSessionId={effectiveTargetSessionId || undefined}
-                anchorRef={inputAreaAnchorRef}
-                entryView={isAcpTargetSession ? 'files' : 'sources'}
-                skills={canUseSkillsForTarget ? userInvocableSkills : []}
-                skillsLoading={resolvedModeSkillsLoading}
-                skillsLoadFailed={resolvedModeSkillsLoadFailed}
-                skillDiagnostics={resolvedSkillDiagnostics}
-                skillDiagnosticsAvailable={resolvedSkillDiagnosticsAvailable}
-                onRetrySkills={retryResolvedModeSkills}
-                onSelectSkill={canUseSkillsForTarget ? selectContextSkill : undefined}
-                mcpCatalog={chatMcp.catalog}
-                mcpLoading={chatMcp.loading}
-                mcpLoadFailed={chatMcp.failed}
-                mcpUnavailable={chatMcp.unavailable}
-                onRefreshMcp={chatMcp.refresh}
-                onSelectMcp={canSelectMcp ? selectContextMcp : undefined}
-                onAddImage={!isAcpTargetSession ? handleContextPickerAddImage : undefined}
-                onSelectContext={(context: FileContext | DirectoryContext | SessionReferenceContext) => {
-                  addContext(context);
-                  richTextInputRef.current?.insertContextTagReplacingTrigger?.(context);
-                }}
-                onClose={() => {
-                  richTextInputRef.current?.closeContextPicker?.();
-                  setContextTriggerState({ isActive: false, query: '', startOffset: 0 });
-                }}
-              />
+              <RetainedMountBoundary present={contextTriggerState.isActive}>
+                <React.Suspense fallback={null}>
+                  <ChatContextPicker
+                    isOpen={contextTriggerState.isActive}
+                    searchQuery={contextTriggerState.query}
+                    workspacePath={sessionBoundWorkspacePath}
+                    remoteConnectionId={sessionBoundRemoteConnectionId}
+                    workspaceId={hasRegisteredWorkspace
+                      ? undefined
+                      : effectiveTargetSession?.workspaceId || contextWorkspace?.id}
+                    excludeSessionId={effectiveTargetSessionId || undefined}
+                    anchorRef={inputAreaAnchorRef}
+                    entryView={isAcpTargetSession ? 'files' : 'sources'}
+                    skills={canUseSkillsForTarget ? userInvocableSkills : []}
+                    skillsLoading={resolvedModeSkillsLoading}
+                    skillsLoadFailed={resolvedModeSkillsLoadFailed}
+                    skillDiagnostics={resolvedSkillDiagnostics}
+                    skillDiagnosticsAvailable={resolvedSkillDiagnosticsAvailable}
+                    onRetrySkills={retryResolvedModeSkills}
+                    onSelectSkill={canUseSkillsForTarget ? selectContextSkill : undefined}
+                    mcpCatalog={chatMcp.catalog}
+                    mcpLoading={chatMcp.loading}
+                    mcpLoadFailed={chatMcp.failed}
+                    mcpUnavailable={chatMcp.unavailable}
+                    onRefreshMcp={chatMcp.refresh}
+                    onSelectMcp={canSelectMcp ? selectContextMcp : undefined}
+                    onAddImage={!isAcpTargetSession ? handleContextPickerAddImage : undefined}
+                    onSelectContext={(context: FileContext | DirectoryContext | SessionReferenceContext) => {
+                      addContext(context);
+                      richTextInputRef.current?.insertContextTagReplacingTrigger?.(context);
+                    }}
+                    onClose={() => {
+                      richTextInputRef.current?.closeContextPicker?.();
+                      setContextTriggerState({ isActive: false, query: '', startOffset: 0 });
+                    }}
+                  />
+                </React.Suspense>
+              </RetainedMountBoundary>
               
               {slashCommandState.isActive && createOverlayPortal(
                 <SlashCommandPicker

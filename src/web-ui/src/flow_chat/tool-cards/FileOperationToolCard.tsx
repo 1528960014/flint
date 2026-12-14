@@ -34,7 +34,11 @@ import {
 } from './fileToolGuidance';
 import { extractFilePathFromJsonBuffer, splitFilePathAndContent } from '@/shared/utils/partialJsonParser';
 import { i18nService } from '@/infrastructure/i18n';
-import { WritePlanDisplay } from './WritePlanDisplay';
+import { lazyWithRecovery } from '@/shared/utils/lazyWithRecovery';
+
+const WritePlanDisplay = lazyWithRecovery(() =>
+  import('./WritePlanDisplay').then(module => ({ default: module.WritePlanDisplay }))
+);
 import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
 import { hasSessionFileProvider, openFileThroughSession } from '../session-drivers/sessionFileNavigation';
 import { FileEditGroupContext } from '../grouping/FileEditGroupContext';
@@ -753,14 +757,16 @@ export const FileOperationToolCard: React.FC<FileOperationToolCardProps> = (prop
 
   if (isPlanWrite) {
     return (
-      <WritePlanDisplay
-        toolItem={props.toolItem}
-        planFilePath={planFilePath}
-        initialContent={writeOperationContent(props.toolItem)}
-        workspaceId={currentWorkspace?.id}
-        workspacePath={currentWorkspace?.rootPath}
-        remoteConnectionId={currentWorkspace?.connectionId}
-      />
+      <React.Suspense fallback={null}>
+        <WritePlanDisplay
+          toolItem={props.toolItem}
+          planFilePath={planFilePath}
+          initialContent={writeOperationContent(props.toolItem)}
+          workspaceId={currentWorkspace?.id}
+          workspacePath={currentWorkspace?.rootPath}
+          remoteConnectionId={currentWorkspace?.connectionId}
+        />
+      </React.Suspense>
     );
   }
 

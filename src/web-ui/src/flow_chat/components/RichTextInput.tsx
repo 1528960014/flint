@@ -3,10 +3,8 @@
  * Supports inline context tags and the @ chat context picker trigger.
  */
 
-import { Button, Dialog, DialogBody, DialogClose, DialogFooter, DialogHeader, DialogHeading, DialogTitle, Icon, Textarea } from '@openbitfun/ui';
+import { Button, Dialog, DialogBody, DialogClose, DialogFooter, DialogHeader, DialogHeading, DialogTitle, Textarea } from '@openbitfun/ui';
 import React, { useRef, useEffect, useCallback, useState } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
-import { MessageCircle, Plug } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { ContextItem } from '../../shared/types/context';
 import { getDesktopPathForFile } from '@/infrastructure/desktop-host';
@@ -46,17 +44,28 @@ import {
 import './RichTextInput.scss';
 import { stripKeyboardControlCharacters } from '../../../../shared/text-input/textInputGuard';
 
-const SKILL_REFERENCE_BADGE_ICON = renderToStaticMarkup(
-  <Icon name="book-open" size="xs" aria-hidden="true" />,
+function buildStaticBadgeIconMarkup(svgClass: string, paths: string, name?: string): string {
+  const nameAttr = name ? ` data-openbitfun-name="${name}" data-openbitfun-artwork="monochrome"` : '';
+  return `<span aria-hidden="true" data-openbitfun-component="icon"${nameAttr} data-openbitfun-source="line" data-openbitfun-tone="inherit" data-size="xs" style="display:inline-flex;align-items:center;justify-content:center;width:var(--openbitfun-control-icon-size-xs);height:var(--openbitfun-control-icon-size-xs)"><svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="var(--openbitfun-control-icon-stroke-width)" stroke-linecap="round" stroke-linejoin="round" class="lucide ${svgClass}" aria-hidden="true" focusable="false">${paths}</svg></span>`;
+}
+
+const SKILL_REFERENCE_BADGE_ICON = buildStaticBadgeIconMarkup(
+  'lucide-book-open',
+  '<path d="M12 7v14"></path><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"></path>',
+  'book-open',
 );
-const ADDITIONAL_MODE_REFERENCE_BADGE_ICON = renderToStaticMarkup(
-  <Icon name="extension" size="xs" aria-hidden="true" />,
+const ADDITIONAL_MODE_REFERENCE_BADGE_ICON = buildStaticBadgeIconMarkup(
+  'lucide-puzzle',
+  '<path d="M15.39 4.39a1 1 0 0 0 1.68-.474 2.5 2.5 0 1 1 3.014 3.015 1 1 0 0 0-.474 1.68l1.683 1.682a2.414 2.414 0 0 1 0 3.414L19.61 15.39a1 1 0 0 1-1.68-.474 2.5 2.5 0 1 0-3.014 3.015 1 1 0 0 1 .474 1.68l-1.683 1.682a2.414 2.414 0 0 1-3.414 0L8.61 19.61a1 1 0 0 0-1.68.474 2.5 2.5 0 1 1-3.014-3.015 1 1 0 0 0 .474-1.68l-1.683-1.682a2.414 2.414 0 0 1 0-3.414L4.39 8.61a1 1 0 0 1 1.68.474 2.5 2.5 0 1 0 3.014-3.015 1 1 0 0 1-.474-1.68l1.683-1.682a2.414 2.414 0 0 1 3.414 0z"></path>',
+  'extension',
 );
-const SESSION_REFERENCE_BADGE_ICON = renderToStaticMarkup(
-  <Icon glyph={MessageCircle} size="xs" aria-hidden="true" />,
+const SESSION_REFERENCE_BADGE_ICON = buildStaticBadgeIconMarkup(
+  'lucide-message-circle',
+  '<path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719"></path>',
 );
-const MCP_REFERENCE_BADGE_ICON = renderToStaticMarkup(
-  <Icon glyph={Plug} size="xs" aria-hidden="true" />,
+const MCP_REFERENCE_BADGE_ICON = buildStaticBadgeIconMarkup(
+  'lucide-plug',
+  '<path d="M12 22v-5"></path><path d="M15 8V2"></path><path d="M17 8a1 1 0 0 1 1 1v4a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1z"></path><path d="M9 8V2"></path>',
 );
 const EMPTY_PENDING_LARGE_PASTES: Record<string, string> = Object.freeze({});
 const LARGE_PASTE_CARET_ANCHOR = '\u200B';

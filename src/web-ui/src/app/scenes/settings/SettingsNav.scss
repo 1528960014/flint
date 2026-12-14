@@ -122,12 +122,12 @@
   }
 
   &__search-highlight {
-    padding: 0;
+    padding: 0 2px;
     margin: 0;
-    background: color-mix(in srgb, var(--openbitfun-color-accent-default) 28%, transparent);
+    background: color-mix(in srgb, var(--openbitfun-color-accent-default) 24%, transparent);
     color: inherit;
     font-weight: inherit;
-    border-radius: 2px;
+    border-radius: var(--openbitfun-radius-xs);
   }
 
   // ── Category hierarchy & hairline dividers ────────────────
@@ -135,7 +135,7 @@
   [data-openbitfun-part='section'] + [data-openbitfun-part='section'] {
     margin-block-start: 2px;
     padding-block-start: 8px;
-    border-block-start: 1px solid color-mix(in srgb, var(--openbitfun-color-border-subtle) 78%, transparent);
+    border-block-start: 1px solid var(--flint-hairline, color-mix(in srgb, var(--openbitfun-color-border-subtle) 78%, transparent));
   }
 
   [data-openbitfun-part='section']:last-child {
@@ -167,16 +167,16 @@
     color: var(--openbitfun-color-content-secondary);
     transform-origin: center;
     transition:
-      background-color 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
-      color 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
-      box-shadow 160ms cubic-bezier(0.2, 0.8, 0.2, 1),
-      transform 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
+      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      box-shadow var(--flint-dur-fast, 160ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      transform var(--flint-dur-fast, 140ms) var(--flint-ease-arc, cubic-bezier(0.2, 1.08, 0.32, 1));
 
     [data-openbitfun-part='leading'] {
       color: var(--openbitfun-color-content-muted);
       transition:
-        color 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
-        transform 170ms cubic-bezier(0.22, 1, 0.36, 1);
+        color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+        transform var(--flint-dur-mid, 170ms) var(--flint-ease-arc, cubic-bezier(0.2, 1.08, 0.32, 1));
     }
 
     &:not([data-disabled='true']):not(:has(> [data-openbitfun-part='trigger'][aria-current])):hover {

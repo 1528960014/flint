@@ -19,8 +19,9 @@ import { SceneChromeProvider } from '../components/SceneTopBar';
 import WorkbenchLayout from '../workbench/WorkbenchLayout';
 import { SceneViewport } from '../scenes';
 import { PluginInstallerPrerequisite } from '../scenes/SceneViewport';
-import SettingsModalOverlay from '../scenes/settings/SettingsModalOverlay';
 import TerminalActionBridge from '../scenes/terminal/TerminalActionBridge';
+import { lazyWithRecovery } from '@/shared/utils/lazyWithRecovery';
+import { RetainedMountBoundary } from '@/shared/presence';
 import { useApp } from '../hooks/useApp';
 import {
   dismissSettingsModal,
@@ -35,6 +36,8 @@ import { useNavResize } from './useNavResize';
 import { PANEL_COMMON_CONFIG } from './panelConfig';
 import { useNativeSceneBackdrop } from './useNativeSceneBackdrop';
 import './WorkspaceBody.scss';
+
+const SettingsModalOverlay = lazyWithRecovery(() => import('../scenes/settings/SettingsModalOverlay'));
 
 const NAV_DEFAULT_WIDTH = 300;
 const NAV_MIN_WIDTH = 216;
@@ -234,10 +237,12 @@ const WorkspaceBody: React.FC<WorkspaceBodyProps> = ({
 
       <React.Suspense fallback={null}>
         {isSettingsModalOpen && <PluginInstallerPrerequisite active />}
-        <SettingsModalOverlay
-          isOpen={isSettingsModalOpen}
-          onClose={handleCloseSettingsModal}
-        />
+        <RetainedMountBoundary present={isSettingsModalOpen}>
+          <SettingsModalOverlay
+            isOpen={isSettingsModalOpen}
+            onClose={handleCloseSettingsModal}
+          />
+        </RetainedMountBoundary>
       </React.Suspense>
     </div>
   );

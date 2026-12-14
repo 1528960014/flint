@@ -2,9 +2,9 @@ import Color from 'colorjs.io';
 import { flintColors } from '../builtins/flintColors';
 import type { AppearanceMode } from '../types';
 import { sanitizeSkinCss } from './skinCss';
-import { skinRoles, SkinValidationError, type FlintSkin, type ParsedSkin, type SkinColors, type SkinOverrides, type SkinRole } from './skinTypes';
+import { MAX_SKIN_BYTES, skinRoles, SkinValidationError, type FlintSkin, type ParsedSkin, type SkinColors, type SkinOverrides, type SkinRole } from './skinTypes';
 
-export const MAX_SKIN_BYTES = 512 * 1024;
+export { MAX_SKIN_BYTES };
 const knownRoles = new Set<string>(skinRoles);
 type Json = Record<string, unknown>;
 

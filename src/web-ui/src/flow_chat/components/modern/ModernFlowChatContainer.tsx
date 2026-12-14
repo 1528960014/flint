@@ -24,7 +24,7 @@ import {
 import type { SessionTreeSelection } from './SessionTreePopover';
 import { FlowChatTurnRail, type FlowChatTurnRailItem } from './FlowChatTurnRail';
 import { composerPresentationToTurnRailPreview, parseComposerPresentation } from '../../utils/composerPresentation';
-import { BackgroundCommandInputDialog } from '../background-command/BackgroundCommandInputDialog';
+import { lazyWithRecovery } from '@/shared/utils/lazyWithRecovery';
 import { WelcomePanel } from '../WelcomePanel';
 import { HistorySessionPlaceholder } from './HistorySessionPlaceholder';
 import { PeerUpdatesPausedNotice } from './PeerUpdatesPausedNotice';
@@ -42,7 +42,7 @@ import { useFlowChatCopyDialog } from './useFlowChatCopyDialog';
 import { useFlowChatSync } from './useFlowChatSync';
 import { useFlowChatToolActions } from './useFlowChatToolActions';
 import { useFlowChatSearch } from './useFlowChatSearch';
-import { TrajectoryExplorer, type TrajectoryExplorerRef, type TrajectorySearchState, type TrajectorySelection } from '../../trajectory/TrajectoryExplorer';
+import type { TrajectoryExplorerRef, TrajectorySearchState, TrajectorySelection } from '../../trajectory/TrajectoryExplorer';
 import { trajectoryNodeKey } from '../../trajectory/trajectoryModel';
 import { TRAJECTORY_NAVIGATE_EVENT, type TrajectoryPanelData, showTrajectoryRange } from '../../trajectory/trajectoryPanel';
 import type { TrajectoryRangeSummary } from '../../trajectory/trajectoryRange';
@@ -116,6 +116,15 @@ import {
   type RenderedTranscriptRange,
 } from './flowChatLiveTailWindow';
 import './ModernFlowChatContainer.scss';
+
+const TrajectoryExplorer = lazyWithRecovery(() =>
+  import('../../trajectory/TrajectoryExplorer').then(module => ({ default: module.TrajectoryExplorer }))
+);
+const BackgroundCommandInputDialog = lazyWithRecovery(() =>
+  import('../background-command/BackgroundCommandInputDialog').then(module => ({
+    default: module.BackgroundCommandInputDialog,
+  }))
+);
 import { pendingPermissionToolCallIdsForSession } from './permissionRequestRouting';
 import { usePermissionRequests } from './usePermissionRequests';
 import {
@@ -2872,20 +2881,29 @@ export const ModernFlowChatContainer: React.FC<ModernFlowChatContainerProps> = (
           onStopAllBackgroundCommands={handleStopAllBackgroundCommands}
         />
 
-        {trajectoryOpen && activeSession && <TrajectoryExplorer
-          ref={trajectoryRef}
-          key={surfaceScope.key('trajectory', activeSession.sessionId)} session={activeSession}
-          searchInput={trajectorySearchInput} onQueryChange={setSearchQuery} onSearchStateChange={setTrajectorySearchState}
-          onSelect={selectTrajectory} onClose={closeTrajectory} onRangeChange={handleTrajectoryRange}
-          onClearSelection={clearTrajectorySelection}
-          selectedNodeKey={trajectorySelection ? trajectoryNodeKey(trajectorySelection.node) : undefined} />}
+        {trajectoryOpen && activeSession && (
+          <React.Suspense fallback={null}>
+            <TrajectoryExplorer
+              ref={trajectoryRef}
+              key={surfaceScope.key('trajectory', activeSession.sessionId)} session={activeSession}
+              searchInput={trajectorySearchInput} onQueryChange={setSearchQuery} onSearchStateChange={setTrajectorySearchState}
+              onSelect={selectTrajectory} onClose={closeTrajectory} onRangeChange={handleTrajectoryRange}
+              onClearSelection={clearTrajectorySelection}
+              selectedNodeKey={trajectorySelection ? trajectoryNodeKey(trajectorySelection.node) : undefined}
+            />
+          </React.Suspense>
+        )}
 
-        <BackgroundCommandInputDialog
-          command={backgroundCommandInputTarget}
-          isSending={isSendingBackgroundCommandInput}
-          onClose={handleCloseBackgroundCommandInput}
-          onSend={handleSendBackgroundCommandInput}
-        />
+        {backgroundCommandInputTarget != null && (
+          <React.Suspense fallback={null}>
+            <BackgroundCommandInputDialog
+              command={backgroundCommandInputTarget}
+              isSending={isSendingBackgroundCommandInput}
+              onClose={handleCloseBackgroundCommandInput}
+              onSend={handleSendBackgroundCommandInput}
+            />
+          </React.Suspense>
+        )}
 
         {showUpdatesPaused ? (
           <PeerUpdatesPausedNotice

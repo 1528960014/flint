@@ -68,8 +68,9 @@
   &__no-shells {
     width: 100%;
     padding: 12px 16px;
-    border: 1px dashed var(--openbitfun-color-border-default);
-    border-radius: var(--openbitfun-radius-sm);
+    border: 1px solid var(--flint-hairline, var(--openbitfun-color-border-subtle));
+    border-radius: var(--openbitfun-radius-base);
+    background: color-mix(in srgb, var(--openbitfun-color-surface-subtle) 70%, transparent);
     color: var(--openbitfun-color-content-muted);
     font-size: var(--openbitfun-type-label-md-font-size);
   }

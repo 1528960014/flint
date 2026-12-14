@@ -15,40 +15,46 @@
   height: 34px;
   padding: 0;
 
-  // Theme-aware surface so the control separates from the transcript; icon uses primary text (SVG stroke)
-  background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 96%, transparent);
-  color: var(--openbitfun-color-content-primary);
+  // Elevated floating glass control aligned with the composer dock.
+  background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 95%, transparent);
+  color: var(--openbitfun-color-content-secondary);
 
-  border: 2px solid var(--openbitfun-color-content-primary);
-  border-radius: 10px;
+  border: 1px solid var(--flint-hairline-elevated, var(--openbitfun-color-border-default));
+  border-radius: var(--openbitfun-radius-pill);
 
-  box-shadow:
-    0 4px 18px color-mix(in srgb, var(--openbitfun-color-content-on-light) 38%, transparent),
-    0 0 0 1px color-mix(in srgb, var(--openbitfun-color-content-primary) 28%, transparent),
-    inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-content-primary) 12%, transparent);
-  
+  box-shadow: var(--flint-shadow-floating, var(--openbitfun-shadow-md));
+
   cursor: pointer;
   transition:
-    transform 100ms cubic-bezier(0.23, 1, 0.32, 1),
-    opacity 100ms ease;
+    transform var(--flint-dur-mid, 220ms) var(--flint-ease-arc, cubic-bezier(0.2, 1.08, 0.32, 1)),
+    opacity var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+    border-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+    color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+    box-shadow var(--flint-dur-mid, 220ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
 
   &[data-visible='true'] {
     @starting-style {
       opacity: 0;
+      transform: translate3d(0, 6px, 0) scale(0.92);
     }
   }
-  
+
   z-index: 10;
 
   &[data-visible='false'] {
     opacity: 0;
-    transform: translateY(4px) scale(0.97);
+    transform: translate3d(0, 6px, 0) scale(0.92);
     pointer-events: none;
   }
 
+  &[data-visible='true']:active {
+    transform: scale(var(--flint-press-scale-icon, 0.92));
+  }
+
   &:focus-visible {
-    outline: 3px solid var(--openbitfun-color-content-primary);
-    outline-offset: 3px;
+    outline: 2px solid var(--openbitfun-color-focus-ring);
+    outline-offset: 2px;
+    color: var(--openbitfun-color-content-primary);
   }
 
   .scroll-icon {
@@ -85,15 +91,10 @@
 
 @media (hover: hover) and (pointer: fine) {
   .scroll-to-bottom-button[data-visible='true']:hover {
-    background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 98%, transparent);
+    background: var(--openbitfun-color-surface-raised);
     color: var(--openbitfun-color-content-primary);
-    border-color: var(--openbitfun-color-content-primary);
-    transform: translateY(-2px);
-
-    box-shadow:
-      0 8px 22px color-mix(in srgb, var(--openbitfun-color-content-on-light) 42%, transparent),
-      0 0 0 1px color-mix(in srgb, var(--openbitfun-color-content-primary) 40%, transparent),
-      inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-content-primary) 16%, transparent);
+    border-color: color-mix(in srgb, var(--openbitfun-color-content-primary) 26%, var(--flint-hairline-elevated, var(--openbitfun-color-border-default)));
+    transform: translate3d(0, -2px, 0);
   }
 }
 
@@ -110,5 +111,6 @@
 @media (prefers-reduced-motion: reduce) {
   .scroll-to-bottom-button {
     transition-duration: 0ms;
+    transform: none;
   }
 }

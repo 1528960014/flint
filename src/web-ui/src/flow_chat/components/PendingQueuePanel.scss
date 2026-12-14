@@ -3,10 +3,11 @@
   box-sizing: border-box;
   width: 100%;
   padding: var(--openbitfun-space-1) var(--openbitfun-space-2);
-  border: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-subtle);
-  border-radius: var(--openbitfun-radius-lg);
-  background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 92%, var(--openbitfun-color-surface-subtle));
-  box-shadow: var(--openbitfun-shadow-sm);
+  border: var(--openbitfun-border-width-default) solid var(--flint-hairline, var(--openbitfun-color-border-subtle));
+  border-radius: var(--openbitfun-control-composer-surface-radius, var(--openbitfun-radius-lg));
+  background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 94%, var(--openbitfun-color-surface-subtle));
+  box-shadow: var(--flint-shadow-card, var(--openbitfun-shadow-sm));
+  animation: flint-band-reveal var(--flint-dur-mid, 220ms) var(--flint-ease-arc, cubic-bezier(0.2, 1.08, 0.32, 1)) both;
 
   &__legacy-note {
     margin: 0;
@@ -98,8 +99,9 @@
   [data-openbitfun-product-part='action'] {
     color: var(--openbitfun-color-content-muted);
     transition:
-      color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
-      background-color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard);
+      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      transform var(--flint-dur-fast, 140ms) var(--flint-ease-arc, cubic-bezier(0.2, 1.08, 0.32, 1));
 
     svg {
       width: 13px;
@@ -109,12 +111,27 @@
 
     &:hover:not(:disabled) {
       color: var(--openbitfun-color-content-primary);
-      background: color-mix(in srgb, var(--openbitfun-color-content-primary) 9%, transparent);
+      background: var(--openbitfun-color-action-quiet-hover);
+    }
+
+    &:active:not(:disabled) {
+      transform: scale(var(--flint-press-scale-icon, 0.92));
     }
   }
 
   [data-testid='pending-queue-steer']:hover:not(:disabled) {
     color: var(--openbitfun-color-accent-default);
     background: color-mix(in srgb, var(--openbitfun-color-accent-default) 12%, transparent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .openbitfun-pending-queue-panel {
+    animation: none;
+
+    [data-openbitfun-product-part='action'] {
+      transition: none;
+      transform: none;
+    }
   }
 }

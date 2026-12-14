@@ -4,7 +4,6 @@ import { resolveSkinMode as resolveMode, resolveSkinSurfaces } from './resolve';
 import { ownedParts, partStateAnchors, skinNodeSelector, SKIN_NODE_ATTRIBUTE } from './targets';
 import { compilePartPaint, partAssetDeclarations } from './part-paint';
 import { VisualSkinImageResources } from './asset-resources';
-import { VisualSkinPackageParser } from './parser';
 import { createVisualSkinStorage, toVisualSkinCatalogEntry, type VisualSkinStorage } from './storage';
 import type {
   StoredVisualSkin,
@@ -406,7 +405,6 @@ export class VisualSkinRuntime {
   };
   private readonly listeners = new Set<(snapshot: VisualSkinSnapshot) => void>();
   private readonly projectionWatchers = new Set<() => boolean>();
-  private readonly parser = new VisualSkinPackageParser();
   private readonly storage: VisualSkinStorage;
   private initializePromise: Promise<void> | null = null;
   private catalogScan = 0;
@@ -485,7 +483,8 @@ export class VisualSkinRuntime {
 
   async importPackage(source: ArrayBuffer): Promise<VisualSkinCatalogEntry> {
     await this.initialize();
-    const parsed = await this.parser.parse(source);
+    const { VisualSkinPackageParser } = await import('./parser');
+    const parsed = await new VisualSkinPackageParser().parse(source);
     await this.storage.put(parsed);
     await this.hydrateCatalog();
     await this.activate(parsed.manifest.id);

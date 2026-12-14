@@ -7,7 +7,6 @@ import {
 } from '../builtins/catalog';
 import { composeAppearancePackage } from '../builtins/composeAppearancePackage';
 import { FLINT_OBSIDIAN_ID } from '../builtins/flintPalette';
-import { resolveSkinMode, skinPackage, exportResolvedSkin } from '../flint/skinPackage';
 import type { FlintSkin } from '../flint/skinTypes';
 import type { AppearancePackageParser } from '../schema/AppearancePackageParser';
 import {
@@ -249,6 +248,7 @@ export class AppearanceService {
   async previewSkin(skin: FlintSkin, mode: AppearancePackage['mode']): Promise<void> {
     await this.initialize();
     await this.enqueueMutation(async () => {
+      const { skinPackage } = await import('../flint/skinPackage');
       const current = await this.runtime.applyPackage(skinPackage('flint-preview', skin, mode), {}, skin.css);
       this.previewingSkin = true;
       this.setSnapshot({ ...this.snapshot, current });
@@ -265,6 +265,7 @@ export class AppearanceService {
 
   async importSkin(skin: FlintSkin, id = `flint-skin.${createEventId()}`): Promise<AppearanceCatalogEntry> {
     await this.initialize();
+    const { skinPackage } = await import('../flint/skinPackage');
     const pkg = skinPackage(id, skin, skin.appearance);
     const zip = await import('@zip.js/zip.js');
     const writer = new zip.ZipWriter(new zip.Uint8ArrayWriter(), { bufferedWrite: true, zip64: false });
@@ -286,6 +287,7 @@ export class AppearanceService {
       ? this.runtime.preflight(this.activeSource.pkg, this.activeSource.assets)
       : this.snapshot.current;
     if (!current) return null;
+    const { exportResolvedSkin } = await import('../flint/skinPackage');
     return exportResolvedSkin(current);
   }
 
@@ -321,7 +323,7 @@ export class AppearanceService {
         `Downloaded appearance version ${parsed.manifest.version} does not match the reviewed release ${marketOrigin.packageVersion}`,
       );
     }
-    const source = this.sourceForStored(parsed);
+    const source = await this.sourceForStored(parsed);
     this.runtime.preflight(source.pkg, source.assets);
 
     return this.enqueueMutation(async () => {
@@ -682,15 +684,24 @@ export class AppearanceService {
     const builtin = getBuiltinAppearance(id);
     if (builtin) return { pkg: builtin, assets: {} };
     const stored = await this.getStoredPackage(id);
-    return stored ? this.sourceForStored(stored) : null;
+    return stored ? await this.sourceForStored(stored) : null;
   }
 
-  private sourceForStored(stored: StoredAppearancePackage): AppearanceSource {
+  private async sourceForStored(stored: StoredAppearancePackage): Promise<AppearanceSource> {
     const skin = stored.flintSkin;
+    let pkg: AppearancePackage;
+    if (skin) {
+      const { resolveSkinMode, skinPackage } = await import('../flint/skinPackage');
+      pkg = skinPackage(
+        stored.manifest.id,
+        skin,
+        resolveSkinMode(skin, getSystemAppearanceId() === FLINT_OBSIDIAN_ID ? 'dark' : 'light'),
+      );
+    } else {
+      pkg = composeAppearancePackage(stored.manifest);
+    }
     return {
-      pkg: skin ? skinPackage(stored.manifest.id, skin,
-        resolveSkinMode(skin, getSystemAppearanceId() === FLINT_OBSIDIAN_ID ? 'dark' : 'light'))
-        : composeAppearancePackage(stored.manifest),
+      pkg,
       assets: stored.assets,
       importedAt: stored.importedAt,
       skinCss: skin?.css,

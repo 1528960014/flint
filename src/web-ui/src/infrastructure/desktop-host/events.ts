@@ -1,6 +1,15 @@
-import * as tauriEvent from '@tauri-apps/api/event';
 import { getDesktopHostBridge } from './runtime';
 import type { DesktopHostUnlisten } from './types';
+
+type TauriEventModule = typeof import('@tauri-apps/api/event');
+let tauriEventPromise: Promise<TauriEventModule> | null = null;
+
+function loadTauriEvent(): Promise<TauriEventModule> {
+  if (!tauriEventPromise) {
+    tauriEventPromise = import('@tauri-apps/api/event');
+  }
+  return tauriEventPromise;
+}
 
 /**
  * Subscribe to a controller-local desktop host event.
@@ -9,31 +18,31 @@ import type { DesktopHostUnlisten } from './types';
  * across both Electron (`window.__FLINT_DESKTOP_HOST__.transport.listen`) and
  * Tauri (`@tauri-apps/api/event`).
  */
-export function listenDesktopEvent<T = unknown>(
+export async function listenDesktopEvent<T = unknown>(
   event: string,
   handler: (payload: T) => void,
 ): Promise<DesktopHostUnlisten> {
   const bridge = getDesktopHostBridge();
   if (bridge) {
-    return Promise.resolve(
-      bridge.transport.listen(event, payload => handler(payload as T)),
-    );
+    return bridge.transport.listen(event, payload => handler(payload as T));
   }
+  const tauriEvent = await loadTauriEvent();
   return tauriEvent.listen<T>(event, ev => handler(ev.payload));
 }
 
-export function emitDesktopEvent(event: string, payload?: unknown): Promise<void> {
+export async function emitDesktopEvent(event: string, payload?: unknown): Promise<void> {
   const bridge = getDesktopHostBridge();
   if (bridge) {
     if (bridge.transport.emit) {
       return bridge.transport.emit(event, payload);
     }
-    return Promise.resolve();
+    return;
   }
+  const tauriEvent = await loadTauriEvent();
   return payload !== undefined ? tauriEvent.emit(event, payload) : tauriEvent.emit(event);
 }
 
-export function emitDesktopEventTo(
+export async function emitDesktopEventTo(
   target: string,
   event: string,
   payload?: unknown,
@@ -46,8 +55,9 @@ export function emitDesktopEventTo(
     if (bridge.transport.emit) {
       return bridge.transport.emit(event, payload);
     }
-    return Promise.resolve();
+    return;
   }
+  const tauriEvent = await loadTauriEvent();
   return payload !== undefined
     ? tauriEvent.emitTo(target, event, payload)
     : tauriEvent.emitTo(target, event);

@@ -319,15 +319,22 @@
   background: transparent;
   color: var(--openbitfun-color-content-secondary);
   cursor: pointer;
-  transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+  transition:
+    background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+    color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+    transform var(--flint-dur-fast, 140ms) var(--flint-ease-arc, cubic-bezier(0.2, 1.08, 0.32, 1));
   align-self: center;
   outline: none;
   user-select: none;
 
   &:hover:not(:disabled) {
-    background: transparent;
+    background: var(--openbitfun-color-action-quiet-hover);
     color: var(--openbitfun-color-content-primary);
     box-shadow: none;
+  }
+
+  &:active:not(:disabled) {
+    transform: scale(var(--flint-press-scale-icon, 0.92));
   }
 
   &:focus-visible {
@@ -416,15 +423,24 @@
   /* Attachment-sized, not a hero image: the text stays the primary content. */
   width: 72px;
   height: 72px;
-  border-radius: 5px;
+  border-radius: var(--openbitfun-radius-base);
   overflow: hidden;
   cursor: pointer;
-  border: 1px solid var(--openbitfun-color-border-default);
-  transition: transform 0.15s ease, box-shadow 0.15s ease;
+  border: 1px solid var(--flint-hairline, var(--openbitfun-color-border-subtle));
+  box-shadow: var(--flint-shadow-card, none);
+  transition:
+    transform var(--flint-dur-fast, 140ms) var(--flint-ease-arc, cubic-bezier(0.2, 1.08, 0.32, 1)),
+    border-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+    box-shadow var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
 
   &:hover {
-    transform: scale(1.03);
-    box-shadow: 0 4px 12px color-mix(in srgb, var(--openbitfun-color-content-on-light) 30%, transparent);
+    border-color: var(--flint-hairline-elevated, var(--openbitfun-color-border-default));
+    transform: translateY(-1px) scale(1.025);
+    box-shadow: var(--flint-shadow-floating, 0 4px 12px color-mix(in srgb, var(--openbitfun-color-content-on-light) 22%, transparent));
+  }
+
+  &:active {
+    transform: scale(var(--flint-press-scale, 0.97));
   }
 
   img {
@@ -502,10 +518,11 @@
   .user-message-item__actions,
   .user-message-item__copy-btn,
   .user-message-item__edit-rollback-btn,
-    .user-message-item__image-thumb,
+  .user-message-item__image-thumb,
   .user-message-item__lightbox-close,
   .user-message-item__lightbox-copy {
     transition-duration: 0ms;
+    transform: none;
   }
 
   .user-message-item__lightbox {

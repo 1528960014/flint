@@ -21,18 +21,20 @@
   --openbitfun-control-tab-group-gap: 2px;
 }
 
-/* Conductor user message bubble: soft neutral surface, no harsh border */
+/* Conductor user message bubble: soft neutral surface with whisper hairline */
 [data-openbitfun-appearance^='flint-'] .user-message-item__surface {
   background: var(--openbitfun-component-conversation-user-surface);
   border-radius: var(--openbitfun-radius-lg);
-  box-shadow: none;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--flint-hairline, var(--openbitfun-color-border-subtle)) 64%, transparent);
 }
 
-/* Crisp 1px hairline code blocks without noisy shadows */
+/* Concentric hairline code blocks aligned with 12px card rhythm */
 [data-openbitfun-appearance^='flint-'] .markdown-renderer :is(pre:not(:has(.code-block-wrapper, .mermaid-block)), .code-block-wrapper) {
   background: var(--openbitfun-component-markdown-code-background);
-  border-radius: var(--openbitfun-radius-base);
-  box-shadow: inset 0 0 0 1px var(--openbitfun-component-markdown-code-border);
+  border-radius: var(--openbitfun-radius-lg);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--openbitfun-component-markdown-code-border) 84%, transparent),
+    var(--flint-specular-subtle, none);
 }
 
 [data-openbitfun-appearance^='flint-'] .markdown-renderer .code-block-wrapper pre {
@@ -41,5 +43,6 @@
 }
 
 [data-openbitfun-appearance^='flint-'] .markdown-renderer .code-block-toolbar {
-  box-shadow: inset 0 -1px var(--openbitfun-component-markdown-code-border);
+  background: color-mix(in srgb, var(--openbitfun-color-surface-tertiary) 78%, var(--openbitfun-component-markdown-code-background));
+  box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--openbitfun-component-markdown-code-border) 78%, transparent);
 }

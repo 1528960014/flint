@@ -31,9 +31,11 @@ import { subscribeToToolSessions } from './useToolSessionParticipant';
 import { isSemanticBuiltinTool } from './builtinToolCardPolicy';
 import { buildBuiltinToolCardModel, type BuiltinCardFamily, type BuiltinCardLink, type BuiltinCardField } from './builtinToolCardModel';
 import { resolveBuiltinAgentSessions } from './builtinAgentSessions';
-import { ChatInlineSparkPreview } from './ChatInlineSparkPreview';
 
 const BuiltinImagePreview = lazyWithRecovery(() => import('./BuiltinImagePreview'));
+const ChatInlineSparkPreview = lazyWithRecovery(() =>
+  import('./ChatInlineSparkPreview').then(module => ({ default: module.ChatInlineSparkPreview }))
+);
 function subscribeToBuiltinOwner(listener: () => void): () => void {
   const unsubscribeSessions = subscribeToToolSessions(listener);
   const unsubscribeSurface = onSurfaceActivated(listener);
@@ -186,14 +188,16 @@ export const BuiltinToolCard: React.FC<ToolCardProps> = ({ toolItem, sessionId, 
           : name === 'ReadMCPResource' ? 'resource' : name === 'ListMCPPrompts' ? 'prompts' : 'prompt'} />
           : <View {...common} />}
     {sparkId && (
-      <ChatInlineSparkPreview
-        sparkId={sparkId}
-        title={typeof sparkResultRecord?.name === 'string' ? sparkResultRecord.name : model.summary}
-        inlineHtml={typeof sparkResultRecord?.source_html === 'string' ? sparkResultRecord.source_html : undefined}
-        inlineCss={typeof sparkResultRecord?.source_css === 'string' ? sparkResultRecord.source_css : undefined}
-        inlineJs={typeof sparkResultRecord?.source_js === 'string' ? sparkResultRecord.source_js : undefined}
-        onResize={dispatchToolCardToggle}
-      />
+      <React.Suspense fallback={null}>
+        <ChatInlineSparkPreview
+          sparkId={sparkId}
+          title={typeof sparkResultRecord?.name === 'string' ? sparkResultRecord.name : model.summary}
+          inlineHtml={typeof sparkResultRecord?.source_html === 'string' ? sparkResultRecord.source_html : undefined}
+          inlineCss={typeof sparkResultRecord?.source_css === 'string' ? sparkResultRecord.source_css : undefined}
+          inlineJs={typeof sparkResultRecord?.source_js === 'string' ? sparkResultRecord.source_js : undefined}
+          onResize={dispatchToolCardToggle}
+        />
+      </React.Suspense>
     )}
   </div>;
 };

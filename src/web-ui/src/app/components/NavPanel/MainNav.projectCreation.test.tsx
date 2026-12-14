@@ -92,17 +92,30 @@ vi.mock('@/infrastructure/account/deviceDirectory', async importOriginal => ({
   },
 }));
 vi.mock('./components/MiniAppShortcuts', () => ({ default: () => <button data-testid="miniapp-shortcut">Notes</button> }));
+const MockSSHConnectionDialog = ({ open, initialTargetType, fixedSource, confirmLabel, onClose, onConnected }: { open: boolean; initialTargetType: string; fixedSource: boolean; confirmLabel: string; onClose: () => void; onConnected: (config: unknown, id: string) => void }) => (
+  open ? <div data-testid="connection-dialog" data-target={initialTargetType} data-fixed={fixedSource} data-confirm-label={confirmLabel}><button onClick={onClose}>cancel connection</button><button onClick={() => { onConnected({ id: 'selected-target', name: 'Host', host: 'example.test' }, 'selected-target'); onClose(); }}>finish connection</button></div> : null
+);
+const MockRemoteFileBrowser = ({ connectionId, onSelect, onCancel }: { connectionId: string; onSelect: (path: string) => void; onCancel: () => void }) => (
+  <div data-testid="remote-browser" data-connection={connectionId}>
+    <button onClick={() => onSelect('/srv/project')}>select remote folder</button>
+    <button onClick={onCancel}>cancel remote folder</button>
+  </div>
+);
 vi.mock('@/features/ssh-remote', () => ({
   useSSHRemoteContext: () => state.remote,
-  SSHConnectionDialog: ({ open, initialTargetType, fixedSource, confirmLabel, onClose, onConnected }: { open: boolean; initialTargetType: string; fixedSource: boolean; confirmLabel: string; onClose: () => void; onConnected: (config: unknown, id: string) => void }) => (
-    open ? <div data-testid="connection-dialog" data-target={initialTargetType} data-fixed={fixedSource} data-confirm-label={confirmLabel}><button onClick={onClose}>cancel connection</button><button onClick={() => { onConnected({ id: 'selected-target', name: 'Host', host: 'example.test' }, 'selected-target'); onClose(); }}>finish connection</button></div> : null
-  ),
-  RemoteFileBrowser: ({ connectionId, onSelect, onCancel }: { connectionId: string; onSelect: (path: string) => void; onCancel: () => void }) => (
-    <div data-testid="remote-browser" data-connection={connectionId}>
-      <button onClick={() => onSelect('/srv/project')}>select remote folder</button>
-      <button onClick={onCancel}>cancel remote folder</button>
-    </div>
-  ),
+  SSHConnectionDialog: MockSSHConnectionDialog,
+  RemoteFileBrowser: MockRemoteFileBrowser,
+}));
+vi.mock('@/features/ssh-remote/SSHRemoteContext', () => ({
+  useSSHRemoteContext: () => state.remote,
+}));
+vi.mock('@/features/ssh-remote/SSHConnectionDialog', () => ({
+  SSHConnectionDialog: MockSSHConnectionDialog,
+  default: MockSSHConnectionDialog,
+}));
+vi.mock('@/features/ssh-remote/RemoteFileBrowser', () => ({
+  RemoteFileBrowser: MockRemoteFileBrowser,
+  default: MockRemoteFileBrowser,
 }));
 
 import MainNav from './MainNav';

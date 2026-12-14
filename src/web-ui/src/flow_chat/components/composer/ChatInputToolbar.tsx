@@ -13,10 +13,14 @@ import {
 } from '@openbitfun/ui/flow-chat';
 import { getAppearanceOverlayHost } from '@/infrastructure/appearance/runtime/AppearanceOverlayHost';
 import type { AnchoredPopoverLayout } from '@/shared/utils/useAnchoredPopoverPosition';
-import {
-  AntigravityAccountSwitcherChip,
-  isAntigravityAgentType,
-} from '@/features/antigravity';
+import { isAntigravityAgentType } from '@/features/antigravity/types';
+import { lazyWithRecovery } from '@/shared/utils/lazyWithRecovery';
+
+const AntigravityAccountSwitcherChip = lazyWithRecovery(() =>
+  import('@/features/antigravity/AntigravityAccountSwitcherChip').then(module => ({
+    default: module.AntigravityAccountSwitcherChip,
+  }))
+);
 import type { SessionDerivedState } from '../../state-machine/types';
 import type { ContextUsageSource } from '../../utils/tokenUsageDisplay';
 import { ChatInputBoostSubmenu } from '../ChatInputBoostSubmenu';
@@ -615,7 +619,9 @@ export const ChatInputEndToolbar: React.FC<ChatInputEndToolbarProps> = ({
     data-openbitfun-part="actionsRight"
   >
       {isAntigravityAgentType(acpTargetAgentType) && (
-        <AntigravityAccountSwitcherChip agentType={acpTargetAgentType} />
+        <React.Suspense fallback={null}>
+          <AntigravityAccountSwitcherChip agentType={acpTargetAgentType} />
+        </React.Suspense>
       )}
       {presentation !== 'conversation' && (
         <div

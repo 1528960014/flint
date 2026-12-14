@@ -4,6 +4,7 @@
  */
 
 import { createLogger } from '@/shared/utils/logger';
+import { lazyWithRecovery } from '@/shared/utils/lazyWithRecovery';
 import { isMcpToolName } from '@/infrastructure/mcp/toolName';
 import { isOrchestrationWorkerToolName } from './orchestrationWorkerTool';
 import type { ToolNameForOwner } from '@openbitfun/flow-chat-presentation/registry';
@@ -41,7 +42,8 @@ export {
 } from './toolCardMetadata';
 
 const log = createLogger('ToolCardRegistry');
-// Tool display components
+// Tool display components (core high-frequency and contract-tested cards stay eager;
+// heavy/infrequent specialized cards are code-split via lazyWithRecovery).
 import { ReadFileDisplay } from './ReadFileDisplay';
 import { GrepSearchDisplay } from './GrepSearchDisplay';
 import { GlobSearchDisplay } from './GlobSearchDisplay';
@@ -53,33 +55,62 @@ import { AgentControlToolCard } from './AgentControlToolCard';
 import { AgentInteractionToolCard } from './AgentInteractionToolCard';
 import { AgentDeleteToolCard } from './AgentDeleteToolCard';
 import { AgentWaitToolCard } from './AgentWaitToolCard';
-import { CodeReviewToolCard } from './CodeReviewToolCard';
 import { FileOperationToolCard } from './FileOperationToolCard';
 import { DefaultToolCard } from './DefaultToolCard';
 import { WebSearchCard } from './WebSearchCard'; // Temporary until WebSearchDisplay exists.
 import { WebFetchCard } from './WebFetchCard';
 import { GetToolSpecCard } from './GetToolSpecCard';
 import { ContextCompressionDisplay } from './ContextCompressionDisplay';
-import { MCPToolDisplay } from './MCPToolDisplay';
 import { SkillDisplay } from './SkillDisplay';
-import { AskUserQuestionCard } from './AskUserQuestionCard';
-import { GetFileDiffDisplay } from './GetFileDiffDisplay';
-import { CreatePlanDisplay } from './CreatePlanDisplay';
-import { RunCodeToolCard } from './RunCodeToolCard';
 import { ExecCommandToolCard } from './ExecCommandToolCard';
 import { WriteStdinToolCard } from './WriteStdinToolCard';
 import { ExecControlToolCard } from './ExecControlToolCard';
-import { InitMiniAppDisplay } from './MiniAppToolDisplay';
-import { ReviewSessionSummaryCard } from './ReviewSessionSummaryCard';
-import { SessionControlToolCard } from './SessionControlToolCard';
-import { SessionMessageToolCard } from './SessionMessageToolCard';
-import { CronToolCard } from './CronToolCard';
-import { ViewImageToolCard } from './ViewImageToolCard';
 import { OpenBitFunControlToolCard } from './OpenBitFunControlToolCard';
-import { ListModelsToolCard } from './ListModelsToolCard';
-import { ControlHubToolCard } from './ControlHubToolCard';
 import { BuiltinToolCard } from './BuiltinToolCard';
 import { GenerateImageToolCard } from './GenerateImageToolCard';
+
+const CodeReviewToolCard = lazyWithRecovery(() =>
+  import('./CodeReviewToolCard').then(module => ({ default: module.CodeReviewToolCard }))
+);
+const MCPToolDisplay = lazyWithRecovery(() =>
+  import('./MCPToolDisplay').then(module => ({ default: module.MCPToolDisplay }))
+);
+const AskUserQuestionCard = lazyWithRecovery(() =>
+  import('./AskUserQuestionCard').then(module => ({ default: module.AskUserQuestionCard }))
+);
+const GetFileDiffDisplay = lazyWithRecovery(() =>
+  import('./GetFileDiffDisplay').then(module => ({ default: module.GetFileDiffDisplay }))
+);
+const CreatePlanDisplay = lazyWithRecovery(() =>
+  import('./CreatePlanDisplay').then(module => ({ default: module.CreatePlanDisplay }))
+);
+const RunCodeToolCard = lazyWithRecovery(() =>
+  import('./RunCodeToolCard').then(module => ({ default: module.RunCodeToolCard }))
+);
+const InitMiniAppDisplay = lazyWithRecovery(() =>
+  import('./MiniAppToolDisplay').then(module => ({ default: module.InitMiniAppDisplay }))
+);
+const ReviewSessionSummaryCard = lazyWithRecovery(() =>
+  import('./ReviewSessionSummaryCard').then(module => ({ default: module.ReviewSessionSummaryCard }))
+);
+const SessionControlToolCard = lazyWithRecovery(() =>
+  import('./SessionControlToolCard').then(module => ({ default: module.SessionControlToolCard }))
+);
+const SessionMessageToolCard = lazyWithRecovery(() =>
+  import('./SessionMessageToolCard').then(module => ({ default: module.SessionMessageToolCard }))
+);
+const CronToolCard = lazyWithRecovery(() =>
+  import('./CronToolCard').then(module => ({ default: module.CronToolCard }))
+);
+const ViewImageToolCard = lazyWithRecovery(() =>
+  import('./ViewImageToolCard').then(module => ({ default: module.ViewImageToolCard }))
+);
+const ListModelsToolCard = lazyWithRecovery(() =>
+  import('./ListModelsToolCard').then(module => ({ default: module.ListModelsToolCard }))
+);
+const ControlHubToolCard = lazyWithRecovery(() =>
+  import('./ControlHubToolCard').then(module => ({ default: module.ControlHubToolCard }))
+);
 
 /**
  * Standard tool adapters backed by concrete `@openbitfun/ui/flow-chat` views.
@@ -225,7 +256,6 @@ export function getToolCardComponent(toolName: string) {
   return component || DefaultToolCard;
 }
 
-export { PlanDisplay } from './CreatePlanDisplay';
 export type { PlanDisplayProps } from './CreatePlanDisplay';
 export { OrchestrationWorkerToolCard } from './OrchestrationWorkerToolCard';
 export { isOrchestrationWorkerToolName, matchOrchestrationWorkerTool } from './orchestrationWorkerTool';

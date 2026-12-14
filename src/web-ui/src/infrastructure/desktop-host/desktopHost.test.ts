@@ -449,7 +449,7 @@ describe('desktop-host facade', () => {
     expect(focusUnlisten).toHaveBeenCalledOnce();
   });
 
-  it('routes desktop-host log calls to Tauri plugin-log when __TAURI_INTERNALS__ is present and returns false on web', () => {
+  it('routes desktop-host log calls to Tauri plugin-log when __TAURI_INTERNALS__ is present and returns false on web', async () => {
     expect(hasDesktopHostLogSink()).toBe(false);
     expect(isDesktopLogHostRuntime()).toBe(false);
     expect(emitDesktopHostLog('warn', 'web warning')).toBe(false);
@@ -459,7 +459,9 @@ describe('desktop-host facade', () => {
     expect(hasDesktopHostLogSink()).toBe(true);
     expect(isDesktopLogHostRuntime()).toBe(true);
     expect(emitDesktopHostLog('warn', 'tauri warning')).toBe(true);
-    expect(tauriLogWarnMock).toHaveBeenCalledWith('tauri warning');
+    await vi.waitFor(() => {
+      expect(tauriLogWarnMock).toHaveBeenCalledWith('tauri warning');
+    });
   });
 
   it('detects clipboard and log sinks accurately under __FLINT_DESKTOP_HOST__', () => {

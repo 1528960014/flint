@@ -67,7 +67,11 @@
 }
 
 @mixin sidebar-hairline-color {
-  border-color: var(--openbitfun-color-border-subtle);
+  border-color: color-mix(
+    in srgb,
+    var(--openbitfun-color-border-subtle) 64%,
+    transparent
+  );
 
   :root[data-openbitfun-appearance-mode='light'] & {
     border-color: color-mix(

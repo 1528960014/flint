@@ -22,8 +22,11 @@ $chevron-box-slack: 5px;
   isolation: isolate;
   // The material and content clip themselves; the elevation layer stays outside.
   overflow: visible;
+  border-color: var(--flint-hairline-elevated, var(--openbitfun-color-border-strong));
+  box-shadow: var(--flint-shadow-floating, var(--openbitfun-shadow-overlay));
   // Keep entrance opacity at 1 so the glass layer can sample the page backdrop.
   animation-name: global-search-surface-enter;
+  animation-timing-function: var(--flint-ease-arc, cubic-bezier(0.2, 1.08, 0.32, 1));
 
   &[data-state='exiting'] {
     // Finish fading before Dialog releases its retained exit surface.
@@ -414,9 +417,9 @@ $chevron-box-slack: 5px;
   }
 
   &__highlight {
-    padding: 0 2px;
-    border-radius: 3px;
-    background: color-mix(in srgb, var(--openbitfun-color-accent-default) 18%, transparent);
+    padding: 0 3px;
+    border-radius: var(--openbitfun-radius-xs);
+    background: color-mix(in srgb, var(--openbitfun-color-accent-default) 20%, transparent);
     color: var(--openbitfun-color-content-primary);
     font-weight: inherit;
   }
@@ -548,10 +551,14 @@ $chevron-box-slack: 5px;
   min-block-size: 1.6em;
   padding-inline: var(--openbitfun-space-1);
   border: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-default);
+  box-shadow:
+    var(--flint-specular-subtle, none),
+    0 1px 0 color-mix(in srgb, var(--openbitfun-color-content-on-light) 10%, transparent);
   font-variant-numeric: tabular-nums;
 
   @media (forced-colors: active) {
     border-color: ButtonText;
+    box-shadow: none;
   }
 }
 
@@ -783,22 +790,31 @@ $chevron-box-slack: 5px;
     border-color: transparent;
     color: var(--openbitfun-color-content-primary);
     background: var(--openbitfun-color-action-neutral-surface);
+    transform-origin: center;
     transition:
       background-color var(--flint-dur-fast) var(--flint-ease-snappy),
       border-color var(--flint-dur-fast) var(--flint-ease-snappy),
-      box-shadow var(--flint-dur-fast) var(--flint-ease-snappy);
+      box-shadow var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-arc);
 
     @media (prefers-reduced-motion: reduce) {
       transition: none;
+      transform: none;
     }
 
     &:hover {
       border-color: var(--openbitfun-color-border-default);
       background: var(--openbitfun-color-action-neutral-surface-hover);
+      box-shadow: var(--flint-shadow-card, none);
+    }
+
+    &:active:not(:disabled) {
+      transform: scale(var(--flint-press-scale-row, 0.988));
     }
 
     &.is-selected {
       background: var(--openbitfun-color-selection-surface);
+      box-shadow: var(--flint-shadow-card, none);
     }
 
     &--action {
@@ -902,7 +918,7 @@ $chevron-box-slack: 5px;
   }
 
   .global-search__footer {
-    border-block-start: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-default);
+    border-block-start: var(--openbitfun-border-width-default) solid var(--flint-hairline, var(--openbitfun-color-border-subtle));
     flex-basis: auto;
     min-height: var(--openbitfun-control-height-md);
     align-items: center;
@@ -995,11 +1011,18 @@ $chevron-box-slack: 5px;
     box-sizing: border-box;
     padding-block: var(--openbitfun-space-component-block);
     padding-inline: var(--global-search-modal-inline-end-inset);
-    border-block-end: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-subtle);
+    border-block-end: var(--openbitfun-border-width-default) solid var(--flint-hairline, var(--openbitfun-color-border-subtle));
+    transition:
+      border-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
+      box-shadow var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease);
 
     &:has(input:focus-visible) {
       border-block-end-color: var(--openbitfun-color-focus-ring);
       box-shadow: inset 0 calc(-1 * var(--openbitfun-border-width-default)) var(--openbitfun-color-focus-ring);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      transition: none;
     }
   }
 
@@ -1112,8 +1135,8 @@ $chevron-box-slack: 5px;
   max-height: min(240px, calc(100vh - 16px));
   overflow-y: auto;
   padding: 10px 14px;
-  background: var(--openbitfun-color-surface-raised);
-  border: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-strong);
+  background: var(--flint-glass-floating, var(--openbitfun-color-surface-raised));
+  border: var(--openbitfun-border-width-default) solid var(--flint-hairline-elevated, var(--openbitfun-color-border-strong));
   border-radius: var(--openbitfun-overlay-menu-surface-radius);
   box-shadow: var(--flint-shadow-floating, var(--openbitfun-shadow-overlay));
   color: var(--openbitfun-color-content-primary);

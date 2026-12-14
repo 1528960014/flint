@@ -2,13 +2,19 @@
   position: fixed;
   z-index: var(--openbitfun-layer-popover, 1060);
   padding: 12px;
-  border-radius: var(--openbitfun-radius-lg, 12px);
-  background: color-mix(in srgb, var(--openbitfun-color-surface-raised, var(--openbitfun-color-surface-scene)) 94%, transparent);
-  backdrop-filter: blur(18px);
+  border-radius: var(--openbitfun-overlay-menu-surface-radius, 12px);
+  background: var(--openbitfun-color-surface-raised, var(--openbitfun-color-surface-scene));
   border: var(--openbitfun-border-width-default, 1px) solid var(--openbitfun-color-border-strong, var(--openbitfun-color-border-default));
-  box-shadow: var(--openbitfun-shadow-overlay, 0 12px 32px rgba(0, 0, 0, 0.16));
+  box-shadow: var(--flint-shadow-floating, var(--openbitfun-shadow-lg));
   user-select: none;
-  animation: openbitfun-snap-picker-in 150ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  transform-origin: top right;
+  animation: openbitfun-snap-picker-in 165ms var(--flint-ease-arc, cubic-bezier(0.2, 1.06, 0.32, 1)) both;
+
+  @supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+    background: var(--flint-glass-floating, var(--openbitfun-color-surface-raised));
+    -webkit-backdrop-filter: var(--flint-backdrop-floating);
+    backdrop-filter: var(--flint-backdrop-floating);
+  }
 
   &__header {
     display: flex;
@@ -19,13 +25,13 @@
   }
 
   &__title {
-    font-size: 12px;
-    font-weight: 600;
+    font-size: var(--openbitfun-type-label-sm-font-size);
+    font-weight: var(--openbitfun-type-label-selected-font-weight);
     color: var(--openbitfun-color-content-primary);
   }
 
   &__target {
-    font-size: 11px;
+    font-size: var(--openbitfun-type-meta-font-size);
     color: var(--openbitfun-color-content-muted);
     max-width: 155px;
     overflow: hidden;
@@ -55,14 +61,14 @@
   &__cell {
     position: absolute;
     padding: 0;
-    border-radius: 5px;
-    background: var(--openbitfun-color-action-neutral-surface, rgba(127, 127, 127, 0.1));
-    border: 1px solid var(--openbitfun-color-border-strong, rgba(127, 127, 127, 0.28));
+    border-radius: var(--openbitfun-radius-sm, 6px);
+    background: var(--openbitfun-color-action-neutral-surface);
+    border: 1px solid color-mix(in srgb, var(--openbitfun-color-border-strong, var(--openbitfun-color-border-default)) 72%, transparent);
     cursor: pointer;
     transition:
-      background-color 110ms ease,
-      border-color 110ms ease,
-      transform 110ms ease;
+      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
+      border-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
+      transform var(--flint-dur-fast, 140ms) var(--flint-ease-arc, ease);
 
     &:hover,
     &:focus-visible {
@@ -72,6 +78,10 @@
       z-index: 2;
     }
 
+    &:active {
+      transform: scale(0.95);
+    }
+
     &.is-current {
       background: color-mix(in srgb, var(--openbitfun-color-accent-default) 26%, transparent);
       border-color: var(--openbitfun-color-accent-default);
@@ -79,25 +89,44 @@
   }
 
   &__name {
-    font-size: 11px;
+    font-size: var(--openbitfun-type-meta-font-size);
     color: var(--openbitfun-color-content-secondary);
-    line-height: 1.2;
+    line-height: var(--openbitfun-type-meta-line-height);
   }
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .openbitfun-snap-picker {
+    background: var(--openbitfun-color-surface-raised, var(--openbitfun-color-surface-scene));
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+:root[data-contrast='high'] .openbitfun-snap-picker {
+  background: var(--openbitfun-color-surface-raised, var(--openbitfun-color-surface-scene));
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 @keyframes openbitfun-snap-picker-in {
   from {
     opacity: 0;
-    transform: translateY(-4px) scale(0.97);
+    transform: translate3d(0, -4px, 0) scale(0.975);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translate3d(0, 0, 0) scale(1);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .openbitfun-snap-picker {
     animation: none;
+  }
+
+  .openbitfun-snap-picker__cell {
+    transition: none;
+    transform: none;
   }
 }

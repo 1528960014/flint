@@ -495,16 +495,16 @@
     background: transparent;
     color: var(--openbitfun-color-content-secondary);
     font-family: inherit;
-    font-size: 12px;
-    font-weight: 500;
+    font-size: var(--openbitfun-type-label-sm-font-size);
+    font-weight: var(--openbitfun-type-label-sm-font-weight);
     cursor: pointer;
     transition:
       color var(--flint-dur-fast) var(--flint-ease-snappy),
       background-color var(--flint-dur-fast) var(--flint-ease-snappy),
-      transform var(--flint-dur-fast) var(--flint-ease-snappy);
+      transform var(--flint-dur-fast) var(--flint-ease-arc, var(--flint-ease-snappy));
 
     &.has-count {
-      padding: 0 6px;
+      padding: 0 7px;
     }
 
     &:hover,
@@ -524,22 +524,23 @@
   }
 
   &__archive-count {
-    min-width: 16px;
-    height: 16px;
+    min-width: 17px;
+    height: 17px;
     padding: 0 4px;
     border-radius: var(--openbitfun-radius-pill, 999px);
     background: color-mix(in srgb, var(--openbitfun-color-accent-default) 14%, transparent);
     color: var(--openbitfun-color-accent-default);
-    font-size: 10.5px;
-    font-weight: 600;
-    line-height: 1;
+    font-size: var(--openbitfun-type-meta-font-size);
+    font-weight: var(--openbitfun-type-label-selected-font-weight);
+    line-height: var(--openbitfun-type-modifier-leading-none-line-height);
+    font-variant-numeric: tabular-nums;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    transition: transform 220ms var(--flint-ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+    transition: transform 220ms var(--flint-ease-arc, var(--flint-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)));
 
     &.is-bump {
-      transform: scale(1.24);
+      transform: scale(1.22);
     }
   }
 }
@@ -564,9 +565,20 @@
     }
   }
 
-  .openbitfun-scene-bar [data-scene-bar-part='closeTab']:hover:not(:disabled) {
-    color: var(--openbitfun-color-status-danger-emphasis);
-    background: var(--openbitfun-color-action-quiet-hover);
+  .openbitfun-scene-bar [data-scene-bar-part='closeTab'] {
+    transition:
+      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
+      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
+      transform var(--flint-dur-fast, 140ms) var(--flint-ease-arc, ease);
+
+    &:hover:not(:disabled) {
+      color: var(--openbitfun-color-status-danger-emphasis);
+      background: var(--openbitfun-color-action-quiet-hover);
+    }
+
+    &:active:not(:disabled) {
+      transform: scale(var(--flint-press-scale-icon, 0.92));
+    }
   }
 }
 
@@ -689,10 +701,13 @@
 @media (prefers-reduced-motion: reduce) {
   .openbitfun-scene-bar__item,
   .openbitfun-scene-bar__drop-hint,
+  .openbitfun-scene-bar__archive-btn,
   .openbitfun-scene-bar__archive-count,
+  .openbitfun-scene-bar [data-scene-bar-part='closeTab'],
   .openbitfun-scene-bar__underglow-bar,
   .openbitfun-scene-bar__underglow-wash {
     transition: none;
+    transform: none;
   }
 
   .openbitfun-scene-bar__item[data-pending] [role='tab'],

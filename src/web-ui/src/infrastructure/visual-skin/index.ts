@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { VisualSkinRuntime } from './runtime';
+import { skinRuntime } from './runtimeInstance';
 
 export * from './types';
 export * from './archive';
@@ -8,8 +8,7 @@ export * from './validator';
 export * from './parser';
 export * from './storage';
 export * from './runtime';
-
-export const skinRuntime = new VisualSkinRuntime();
+export { skinRuntime };
 
 export function useVisualSkin() {
   const snapshot = useSyncExternalStore(

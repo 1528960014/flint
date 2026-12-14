@@ -27,7 +27,6 @@ import { getDeviceOpenIntent, selectsDeviceSession } from '@/infrastructure/peer
 import WorkspaceBody from './WorkspaceBody';
 import { WindowResizeLayout } from './WindowResizeLayout';
 import { useToolbarModeContext } from '../../flow_chat/components/toolbar-mode/ToolbarModeContext';
-import { MCPInteractionDialog } from '../components/MCPInteractionDialog/MCPInteractionDialog';
 import { systemAPI } from '@/infrastructure/api/service-api/SystemAPI';
 import type { CloseBehavior } from '@/infrastructure/api/service-api/SystemAPI';
 import { RetainedMountBoundary } from '@/shared/presence';
@@ -70,6 +69,11 @@ const AboutDialog = lazyWithRecovery(() =>
   import('../components/AboutDialog').then(module => ({ default: module.AboutDialog }))
 );
 const WorkspaceManager = lazyWithRecovery(() => import('../../tools/workspace/components/WorkspaceManager'));
+const MCPInteractionDialog = lazyWithRecovery(() =>
+  import('../components/MCPInteractionDialog/MCPInteractionDialog').then(module => ({
+    default: module.MCPInteractionDialog,
+  }))
+);
 
 interface AppLayoutProps {
   className?: string;
@@ -827,7 +831,9 @@ const AppLayout: React.FC<AppLayoutProps> = ({ className = '' }) => {
           />
         </Suspense>
       </RetainedMountBoundary>
-      <MCPInteractionDialog />
+      <Suspense fallback={null}>
+        <MCPInteractionDialog />
+      </Suspense>
     </>
   );
 };

@@ -1,5 +1,7 @@
 import type { AppearanceMode } from '../types';
 
+export const MAX_SKIN_BYTES = 512 * 1024;
+
 export const skinRoles = [
   'canvas', 'sidebar', 'surface', 'surfaceElevated', 'text', 'textMuted',
   'border', 'borderStrong', 'accent', 'accentForeground', 'messageSurface',

@@ -83,7 +83,7 @@ describe('ReviewPlatform tool card entry points', () => {
     expect(button('toolCards.builtin.links.openReviewPanel')?.disabled).toBe(true);
   });
 
-  it.each(['FinalizeSpark', 'FinalizeMiniApp'])('renders InlineSparkCard inline in chat when %s completes with Spark source', (toolName) => {
+  it.each(['FinalizeSpark', 'FinalizeMiniApp'])('renders InlineSparkCard inline in chat when %s completes with Spark source', async (toolName) => {
     const sparkCall: FlowToolItem = {
       id: 'spark-finalize-1',
       type: 'tool',
@@ -104,11 +104,18 @@ describe('ReviewPlatform tool card entry points', () => {
         },
       },
     };
-    act(() => root.render(
-      <BuiltinToolCard toolItem={sparkCall} config={getToolItemCardConfig(sparkCall)} sessionId="current" />,
-    ));
+    await act(async () => {
+      root.render(
+        <BuiltinToolCard toolItem={sparkCall} config={getToolItemCardConfig(sparkCall)} sessionId="current" />,
+      );
+    });
+    await vi.waitFor(async () => {
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(host.querySelector('[data-testid="chat-inline-spark-preview"]')).not.toBeNull();
+    }, { timeout: 5000 });
     const preview = host.querySelector('[data-testid="chat-inline-spark-preview"]');
-    expect(preview).not.toBeNull();
     expect(preview?.getAttribute('data-spark-id')).toBe('pomodoro-spark');
     const card = host.querySelector('[data-openbitfun-component="inline-spark-card"]');
     expect(card).not.toBeNull();

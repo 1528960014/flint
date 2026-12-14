@@ -1,5 +1,3 @@
-import * as tauriWebview from '@tauri-apps/api/webview';
-import * as tauriWindow from '@tauri-apps/api/window';
 import { getDesktopHostBridge, isElectronDesktopHost } from './runtime';
 import type {
   DesktopFileDropPayload,
@@ -15,6 +13,25 @@ import type {
   DesktopWindowSummary,
   DesktopWindowTitleBarStyle,
 } from './types';
+
+type TauriWindowModule = typeof import('@tauri-apps/api/window');
+type TauriWebviewModule = typeof import('@tauri-apps/api/webview');
+let tauriWindowPromise: Promise<TauriWindowModule> | null = null;
+let tauriWebviewPromise: Promise<TauriWebviewModule> | null = null;
+
+function loadTauriWindow(): Promise<TauriWindowModule> {
+  if (!tauriWindowPromise) {
+    tauriWindowPromise = import('@tauri-apps/api/window');
+  }
+  return tauriWindowPromise;
+}
+
+function loadTauriWebview(): Promise<TauriWebviewModule> {
+  if (!tauriWebviewPromise) {
+    tauriWebviewPromise = import('@tauri-apps/api/webview');
+  }
+  return tauriWebviewPromise;
+}
 
 export interface DesktopWindowController {
   show(): Promise<void>;
@@ -57,114 +74,124 @@ export function getDesktopWindowController(): DesktopWindowController {
     };
   }
 
-  const appWindow = tauriWindow.getCurrentWindow();
+  const getAppWindow = async () => (await loadTauriWindow()).getCurrentWindow();
   return {
-    show: () => appWindow.show(),
-    setFocus: () => appWindow.setFocus(),
-    setWebviewFocus: () => tauriWebview.getCurrentWebview().setFocus(),
-    minimize: () => appWindow.minimize(),
-    maximize: () => appWindow.maximize(),
-    unmaximize: () => appWindow.unmaximize(),
-    close: () => appWindow.close(),
-    isVisible: () => appWindow.isVisible(),
-    isMinimized: () => appWindow.isMinimized(),
-    isMaximized: () => appWindow.isMaximized(),
-    isFullscreen: () => appWindow.isFullscreen(),
-    startDragging: () => appWindow.startDragging(),
-    onResized: listener => appWindow.onResized(() => listener()),
-    onFocusChanged: listener => appWindow.onFocusChanged(ev => listener(Boolean(ev?.payload))),
+    show: async () => (await getAppWindow()).show(),
+    setFocus: async () => (await getAppWindow()).setFocus(),
+    setWebviewFocus: async () => (await loadTauriWebview()).getCurrentWebview().setFocus(),
+    minimize: async () => (await getAppWindow()).minimize(),
+    maximize: async () => (await getAppWindow()).maximize(),
+    unmaximize: async () => (await getAppWindow()).unmaximize(),
+    close: async () => (await getAppWindow()).close(),
+    isVisible: async () => (await getAppWindow()).isVisible(),
+    isMinimized: async () => (await getAppWindow()).isMinimized(),
+    isMaximized: async () => (await getAppWindow()).isMaximized(),
+    isFullscreen: async () => (await getAppWindow()).isFullscreen(),
+    startDragging: async () => (await getAppWindow()).startDragging(),
+    onResized: async listener => (await getAppWindow()).onResized(() => listener()),
+    onFocusChanged: async listener => (await getAppWindow()).onFocusChanged(ev => listener(Boolean(ev?.payload))),
   };
 }
 
-export function showDesktopWindow(): Promise<void> {
+export async function showDesktopWindow(): Promise<void> {
   const bridge = getDesktopHostBridge();
   if (bridge) {
-    return bridge.window?.show ? bridge.window.show() : Promise.resolve();
+    return bridge.window?.show ? bridge.window.show() : undefined;
   }
+  const tauriWindow = await loadTauriWindow();
   return tauriWindow.getCurrentWindow().show();
 }
 
-export function focusDesktopWindow(): Promise<void> {
+export async function focusDesktopWindow(): Promise<void> {
   const bridge = getDesktopHostBridge();
   if (bridge) {
-    return bridge.window?.setFocus ? bridge.window.setFocus() : Promise.resolve();
+    return bridge.window?.setFocus ? bridge.window.setFocus() : undefined;
   }
+  const tauriWindow = await loadTauriWindow();
   return tauriWindow.getCurrentWindow().setFocus();
 }
 
-export function isDesktopWindowVisible(): Promise<boolean> {
+export async function isDesktopWindowVisible(): Promise<boolean> {
   const bridge = getDesktopHostBridge();
   if (bridge) {
-    return bridge.window?.isVisible ? bridge.window.isVisible() : Promise.resolve(true);
+    return bridge.window?.isVisible ? bridge.window.isVisible() : true;
   }
+  const tauriWindow = await loadTauriWindow();
   return tauriWindow.getCurrentWindow().isVisible();
 }
 
-export function isDesktopWindowMinimized(): Promise<boolean> {
+export async function isDesktopWindowMinimized(): Promise<boolean> {
   const bridge = getDesktopHostBridge();
   if (bridge) {
-    return bridge.window?.isMinimized ? bridge.window.isMinimized() : Promise.resolve(false);
+    return bridge.window?.isMinimized ? bridge.window.isMinimized() : false;
   }
+  const tauriWindow = await loadTauriWindow();
   return tauriWindow.getCurrentWindow().isMinimized();
 }
 
-export function isDesktopWindowMaximized(): Promise<boolean> {
+export async function isDesktopWindowMaximized(): Promise<boolean> {
   const bridge = getDesktopHostBridge();
   if (bridge) {
-    return bridge.window?.isMaximized ? bridge.window.isMaximized() : Promise.resolve(false);
+    return bridge.window?.isMaximized ? bridge.window.isMaximized() : false;
   }
+  const tauriWindow = await loadTauriWindow();
   return tauriWindow.getCurrentWindow().isMaximized();
 }
 
-export function isDesktopWindowFullscreen(): Promise<boolean> {
+export async function isDesktopWindowFullscreen(): Promise<boolean> {
   const bridge = getDesktopHostBridge();
   if (bridge) {
-    return bridge.window?.isFullscreen ? bridge.window.isFullscreen() : Promise.resolve(false);
+    return bridge.window?.isFullscreen ? bridge.window.isFullscreen() : false;
   }
+  const tauriWindow = await loadTauriWindow();
   return tauriWindow.getCurrentWindow().isFullscreen();
 }
 
-export function startDesktopWindowDrag(): Promise<void> {
+export async function startDesktopWindowDrag(): Promise<void> {
   const bridge = getDesktopHostBridge();
   if (bridge) {
-    return bridge.window?.startDragging ? bridge.window.startDragging() : Promise.resolve();
+    return bridge.window?.startDragging ? bridge.window.startDragging() : undefined;
   }
+  const tauriWindow = await loadTauriWindow();
   return tauriWindow.getCurrentWindow().startDragging();
 }
 
-export function startDesktopWindowResizeDrag(
+export async function startDesktopWindowResizeDrag(
   direction: DesktopWindowResizeDirection,
 ): Promise<void> {
   const bridge = getDesktopHostBridge();
   if (bridge) {
     return bridge.window?.startResizeDragging
       ? bridge.window.startResizeDragging(direction)
-      : Promise.resolve();
+      : undefined;
   }
+  const tauriWindow = await loadTauriWindow();
   return tauriWindow.getCurrentWindow().startResizeDragging(direction);
 }
 
-export function onDesktopWindowResized(
+export async function onDesktopWindowResized(
   listener: () => void,
 ): Promise<DesktopHostUnlisten> {
   const bridge = getDesktopHostBridge();
   if (bridge) {
     return bridge.window?.onResized
-      ? Promise.resolve(bridge.window.onResized(listener))
-      : Promise.resolve(() => {});
+      ? bridge.window.onResized(listener)
+      : () => {};
   }
+  const tauriWindow = await loadTauriWindow();
   return tauriWindow.getCurrentWindow().onResized(() => listener());
 }
 
-export function onDesktopWindowFocusChanged(
+export async function onDesktopWindowFocusChanged(
   listener: (focused: boolean) => void,
 ): Promise<DesktopHostUnlisten> {
   const bridge = getDesktopHostBridge();
   if (bridge) {
     return bridge.window?.onFocusChanged
-      ? Promise.resolve(bridge.window.onFocusChanged(listener))
-      : Promise.resolve(() => {});
+      ? bridge.window.onFocusChanged(listener)
+      : () => {};
   }
+  const tauriWindow = await loadTauriWindow();
   return tauriWindow.getCurrentWindow().onFocusChanged(ev => listener(Boolean(ev?.payload)));
 }
 
@@ -189,6 +216,7 @@ export async function subscribeDesktopFileDrop(
     return { unlisten, getScaleFactor };
   }
 
+  const tauriWebview = await loadTauriWebview();
   const webview = tauriWebview.getCurrentWebview();
   const getScaleFactor = () => webview.window.scaleFactor();
   const unlisten = await webview.onDragDropEvent(event => handler(event.payload, getScaleFactor));

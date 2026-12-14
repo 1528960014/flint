@@ -8,8 +8,8 @@
 
 .openbitfun-settings-modal {
   --settings-modal-hairline: 1px;
-  --settings-modal-ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
-  --settings-modal-ease-snappy: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --settings-modal-ease-spring: var(--flint-ease-arc, cubic-bezier(0.22, 1, 0.36, 1));
+  --settings-modal-ease-snappy: var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
 
   position: fixed;
   inset: 0;
@@ -88,26 +88,28 @@
     gap: 6px;
     height: 28px;
     padding: 0 8px;
-    border-radius: var(--openbitfun-radius-sm);
-    border: var(--settings-modal-hairline) solid color-mix(in srgb, var(--openbitfun-color-border-subtle) 86%, transparent);
-    background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 84%, transparent);
+    border-radius: var(--openbitfun-radius-base, var(--openbitfun-radius-sm));
+    border: var(--settings-modal-hairline) solid var(--flint-hairline, color-mix(in srgb, var(--openbitfun-color-border-subtle) 86%, transparent));
+    background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 88%, transparent);
+    box-shadow: var(--flint-shadow-card, none);
     color: var(--openbitfun-color-content-secondary);
     cursor: pointer;
     transform-origin: center;
     transition:
-      background-color 140ms var(--settings-modal-ease-snappy),
-      border-color 140ms var(--settings-modal-ease-snappy),
-      color 140ms var(--settings-modal-ease-snappy),
-      transform 120ms var(--settings-modal-ease-snappy);
+      background-color var(--flint-dur-fast, 140ms) var(--settings-modal-ease-snappy),
+      border-color var(--flint-dur-fast, 140ms) var(--settings-modal-ease-snappy),
+      color var(--flint-dur-fast, 140ms) var(--settings-modal-ease-snappy),
+      box-shadow var(--flint-dur-fast, 140ms) var(--settings-modal-ease-snappy),
+      transform var(--flint-dur-fast, 140ms) var(--settings-modal-ease-spring);
 
     &:hover {
       background: var(--openbitfun-color-action-neutral-surface-hover);
-      border-color: color-mix(in srgb, var(--openbitfun-color-border-default) 88%, transparent);
+      border-color: var(--flint-hairline-elevated, color-mix(in srgb, var(--openbitfun-color-border-default) 88%, transparent));
       color: var(--openbitfun-color-content-primary);
     }
 
     &:active {
-      transform: scale(0.96);
+      transform: scale(var(--flint-press-scale, 0.96));
     }
 
     &:focus-visible {
@@ -124,8 +126,9 @@
     line-height: var(--openbitfun-type-meta-line-height);
     letter-spacing: var(--openbitfun-type-body-xs-letter-spacing);
     color: var(--openbitfun-color-content-muted);
-    padding: 0 3px;
+    padding: 0 4px;
     border-radius: var(--openbitfun-radius-xs);
+    border: var(--settings-modal-hairline) solid var(--flint-hairline, color-mix(in srgb, var(--openbitfun-color-border-subtle) 72%, transparent));
     background: color-mix(in srgb, var(--openbitfun-color-content-primary) 5%, transparent);
     pointer-events: none;
   }

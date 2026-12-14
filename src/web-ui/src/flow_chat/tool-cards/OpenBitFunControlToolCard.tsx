@@ -12,7 +12,11 @@ import { useOpenBitFunControlDiscovery } from './useOpenBitFunControlDiscovery';
 import {
   buildOpenBitFunControlCardModel, controlDescription, controlTitle, isOpenBitFunControlDiscovery,
 } from './openBitFunControlCardModel';
-import { ChatInlineSparkPreview } from './ChatInlineSparkPreview';
+import { lazyWithRecovery } from '@/shared/utils/lazyWithRecovery';
+
+const ChatInlineSparkPreview = lazyWithRecovery(() =>
+  import('./ChatInlineSparkPreview').then(module => ({ default: module.ChatInlineSparkPreview }))
+);
 import './OpenBitFunControlToolCard.scss';
 
 export const OpenBitFunControlToolCard: React.FC<ToolCardProps> = ({ toolItem, onExpand }) => {
@@ -178,14 +182,16 @@ export const OpenBitFunControlToolCard: React.FC<ToolCardProps> = ({ toolItem, o
           icon={statusIcon} />} />
     )}
     {sparkInlineId && (
-      <ChatInlineSparkPreview
-        sparkId={sparkInlineId}
-        title={typeof sparkAppObj?.name === 'string' ? sparkAppObj.name : undefined}
-        inlineHtml={typeof sparkSourceObj?.html === 'string' ? sparkSourceObj.html
-          : typeof sparkAppObj?.compiled_html === 'string' ? sparkAppObj.compiled_html : undefined}
-        inlineCss={typeof sparkSourceObj?.css === 'string' ? sparkSourceObj.css : undefined}
-        inlineJs={typeof sparkSourceObj?.ui_js === 'string' ? sparkSourceObj.ui_js : undefined}
-      />
+      <React.Suspense fallback={null}>
+        <ChatInlineSparkPreview
+          sparkId={sparkInlineId}
+          title={typeof sparkAppObj?.name === 'string' ? sparkAppObj.name : undefined}
+          inlineHtml={typeof sparkSourceObj?.html === 'string' ? sparkSourceObj.html
+            : typeof sparkAppObj?.compiled_html === 'string' ? sparkAppObj.compiled_html : undefined}
+          inlineCss={typeof sparkSourceObj?.css === 'string' ? sparkSourceObj.css : undefined}
+          inlineJs={typeof sparkSourceObj?.ui_js === 'string' ? sparkSourceObj.ui_js : undefined}
+        />
+      </React.Suspense>
     )}
   </div>;
 };

@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import viteConfig, {
   createDesignSystemSourceAliases,
   createDevServerResponseHeaders,
+  resolveManualChunk,
 } from '../../../vite.config';
 import type { SourceWatchPlugin } from '../../../../../design-system/tooling/vite/watch-source.mjs';
 
@@ -130,5 +131,16 @@ describe('design-system Vite integration', () => {
     expect(layerContract).toMatch(
       /@layer\s+openbitfun\.tokens\.system,\s*openbitfun\.tokens\.theme,\s*openbitfun\.reset,\s*openbitfun\.base,\s*openbitfun\.components,\s*openbitfun\.overrides\s*;/,
     );
+  });
+
+  it('isolates leaf vendor chunks without pulling lazy ecosystems into the entry bundle', () => {
+    expect(resolveManualChunk('/repo/node_modules/.pnpm/lucide-react@0.560.0/node_modules/lucide-react/dist/esm/icons/plus.js')).toBeUndefined();
+    expect(resolveManualChunk('/repo/node_modules/.pnpm/lucide-react@0.560.0/node_modules/lucide-react/dist/esm/dynamicIconImports.js')).toBeUndefined();
+    expect(resolveManualChunk('/repo/node_modules/.pnpm/@tauri-apps+api@2.10.1/node_modules/@tauri-apps/api/window.js')).toBe('vendor-tauri');
+    expect(resolveManualChunk('/repo/node_modules/.pnpm/colorjs.io@0.7.1/node_modules/colorjs.io/dist/color.js')).toBe('vendor-skin-tools');
+    expect(resolveManualChunk('/repo/node_modules/.pnpm/postcss@8.5.6/node_modules/postcss/lib/parse.js')).toBe('vendor-skin-tools');
+    expect(resolveManualChunk('/repo/node_modules/.pnpm/react-dom@18.3.1/node_modules/react-dom/cjs/react-dom.production.min.js')).toBe('vendor-react');
+    expect(resolveManualChunk('/repo/node_modules/.pnpm/react-dom@18.3.1/node_modules/react-dom/cjs/react-dom-server.browser.production.min.js')).toBe('vendor-react-server');
+    expect(resolveManualChunk('/repo/src/web-ui/src/app/App.tsx')).toBeUndefined();
   });
 });

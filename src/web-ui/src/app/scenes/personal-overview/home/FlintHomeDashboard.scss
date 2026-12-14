@@ -11,8 +11,8 @@
   --flint-home-surface-3: color-mix(in srgb, var(--openbitfun-color-content-primary) 8%, var(--openbitfun-color-surface-tertiary));
   --flint-home-surface-elev: color-mix(in srgb, var(--openbitfun-color-surface-raised) 96%, transparent);
 
-  --flint-home-border: var(--openbitfun-color-border-subtle);
-  --flint-home-border-strong: var(--openbitfun-color-border-default);
+  --flint-home-border: var(--flint-hairline, var(--openbitfun-color-border-subtle));
+  --flint-home-border-strong: var(--flint-hairline-elevated, var(--openbitfun-color-border-default));
   --flint-home-border-glow: color-mix(in srgb, var(--flint-home-brand) 42%, transparent);
 
   --flint-home-ink: var(--openbitfun-color-content-primary);
@@ -53,11 +53,15 @@
   --flint-home-diorama-stroke: color-mix(in srgb, var(--openbitfun-color-content-primary) 16%, transparent);
   --flint-home-diorama-shadow: color-mix(in srgb, var(--openbitfun-color-content-on-light) 34%, transparent);
 
-  --flint-home-shadow-sm: 0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 6%, transparent),
-    0 10px 24px -16px color-mix(in srgb, var(--openbitfun-color-content-on-light) 18%, transparent);
-  --flint-home-shadow-md: 0 18px 40px -14px color-mix(in srgb, var(--openbitfun-color-content-on-light) 26%, transparent),
-    0 0 0 1px var(--flint-home-border);
-  --flint-home-radius-panel: 20px;
+  --flint-home-shadow-sm: var(
+    --flint-shadow-card,
+    0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 6%, transparent)
+  );
+  --flint-home-shadow-md: var(
+    --flint-shadow-floating,
+    0 18px 40px -14px color-mix(in srgb, var(--openbitfun-color-content-on-light) 26%, transparent)
+  );
+  --flint-home-radius-panel: 16px;
 
   position: relative;
   container: flint-home / inline-size;
@@ -79,10 +83,6 @@
     --flint-home-h4: color-mix(in srgb, var(--flint-home-c2) 72%, var(--openbitfun-color-content-on-dark) 28%);
     --flint-home-back-bg: color-mix(in srgb, var(--openbitfun-color-surface-canvas) 82%, var(--openbitfun-color-surface-raised));
     --flint-home-diorama-shadow: color-mix(in srgb, var(--openbitfun-color-content-on-light) 68%, transparent);
-    --flint-home-shadow-sm: 0 2px 4px color-mix(in srgb, var(--openbitfun-color-content-on-light) 30%, transparent),
-      0 14px 30px -18px color-mix(in srgb, var(--openbitfun-color-content-on-light) 72%, transparent);
-    --flint-home-shadow-md: 0 20px 48px -14px color-mix(in srgb, var(--openbitfun-color-content-on-light) 78%, transparent),
-      0 0 0 1px var(--flint-home-border-strong);
   }
 
   &__num {
@@ -283,17 +283,25 @@
     font-weight: 500;
     cursor: pointer;
     white-space: nowrap;
-    transition: color 140ms ease, background 140ms ease, box-shadow 140ms ease;
+    transition:
+      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
+      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
+      box-shadow var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
+      transform var(--flint-dur-fast, 140ms) var(--flint-ease-arc, ease);
 
     &:hover {
       color: var(--flint-home-ink);
+    }
+
+    &:active {
+      transform: scale(var(--flint-press-scale, 0.97));
     }
 
     &.is-active {
       background: var(--flint-home-surface);
       color: var(--flint-home-ink);
       font-weight: 650;
-      box-shadow: 0 1px 3px color-mix(in srgb, var(--openbitfun-color-content-on-light) 14%, transparent);
+      box-shadow: var(--flint-shadow-card, 0 1px 3px color-mix(in srgb, var(--openbitfun-color-content-on-light) 14%, transparent));
     }
   }
 
@@ -308,12 +316,20 @@
     font-weight: 500;
     cursor: pointer;
     white-space: nowrap;
-    transition: color 140ms ease, border-color 140ms ease, background 140ms ease;
+    transition:
+      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
+      border-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
+      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
+      transform var(--flint-dur-fast, 140ms) var(--flint-ease-arc, ease);
 
     &:hover {
       border-color: var(--flint-home-brand);
       color: var(--flint-home-brand);
       background: var(--flint-home-brand-soft);
+    }
+
+    &:active {
+      transform: scale(var(--flint-press-scale, 0.97));
     }
   }
 
@@ -328,12 +344,20 @@
     align-items: center;
     justify-content: center;
     cursor: pointer;
-    transition: color 140ms ease, border-color 140ms ease, background 140ms ease;
+    transition:
+      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
+      border-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
+      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
+      transform var(--flint-dur-fast, 140ms) var(--flint-ease-arc, ease);
 
     &:hover {
       color: var(--flint-home-ink);
       border-color: var(--flint-home-border-strong);
       background: var(--flint-home-surface);
+    }
+
+    &:active {
+      transform: scale(var(--flint-press-scale-icon, 0.92));
     }
   }
 
@@ -800,23 +824,27 @@
     text-align: left;
     border: 1px solid var(--flint-home-border);
     background: var(--flint-home-surface-2);
-    border-radius: 16px;
+    border-radius: var(--openbitfun-radius-lg, 12px);
     cursor: pointer;
     display: flex;
     flex-direction: column;
     justify-content: center;
     transition:
-      transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
-      border-color 160ms ease,
-      background 160ms ease,
-      opacity 200ms ease,
-      box-shadow 180ms ease;
+      transform var(--flint-dur-fast, 160ms) var(--flint-ease-arc, cubic-bezier(0.22, 1, 0.36, 1)),
+      border-color var(--flint-dur-fast, 160ms) var(--flint-ease-snappy, ease),
+      background-color var(--flint-dur-fast, 160ms) var(--flint-ease-snappy, ease),
+      opacity var(--flint-dur-mid, 200ms) var(--flint-ease-snappy, ease),
+      box-shadow var(--flint-dur-mid, 180ms) var(--flint-ease-snappy, ease);
 
     &:hover {
       border-color: var(--flint-home-border-strong);
       background: var(--flint-home-surface);
       transform: translateY(-1px);
       box-shadow: var(--flint-home-shadow-sm);
+    }
+
+    &:active {
+      transform: scale(var(--flint-press-scale-row, 0.988));
     }
 
     &.is-dim {
@@ -884,9 +912,8 @@
 
       &.is-online .flint-home__diorama-led {
         background: var(--flint-home-ok);
-        opacity: 1;
-        box-shadow: 0 0 6px var(--flint-home-ok);
-        animation: flintHomeLedBreathe 2.8s ease-in-out infinite;
+        opacity: 0.96;
+        box-shadow: 0 0 6px color-mix(in srgb, var(--flint-home-ok) 72%, transparent);
       }
     }
 
@@ -1123,12 +1150,13 @@
     top: 0;
     z-index: 90;
     pointer-events: none;
-    background: var(--flint-home-surface-elev);
+    background: var(--flint-glass-floating, var(--flint-home-surface-elev));
     border: 1px solid var(--flint-home-border-strong);
-    border-radius: 12px;
+    border-radius: var(--openbitfun-radius-lg, 12px);
     padding: 9px 12px;
     box-shadow: var(--flint-home-shadow-md);
-    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: var(--flint-backdrop-floating, blur(12px));
+    backdrop-filter: var(--flint-backdrop-floating, blur(12px));
     max-width: 268px;
     font-size: 12px;
   }
@@ -1172,9 +1200,10 @@
     width: min(860px, 92vw);
     background: var(--flint-home-surface);
     border: 1px solid var(--flint-home-border-strong);
-    border-radius: 20px;
+    border-radius: var(--flint-home-radius-panel);
     padding: 18px 20px;
     box-shadow: var(--flint-home-shadow-md);
+    animation: flint-popover-spring var(--flint-dur-mid, 220ms) var(--flint-ease-arc, cubic-bezier(0.2, 1.08, 0.32, 1)) both;
     display: flex;
     flex-direction: column;
     gap: 14px;
@@ -1245,11 +1274,19 @@
   &__btn-primary {
     height: 34px;
     padding: 0 14px;
-    border-radius: 9px;
+    border-radius: var(--openbitfun-radius-base, 8px);
     font-size: 12.5px;
     font-weight: 600;
     cursor: pointer;
-    transition: filter 140ms ease, color 140ms ease, border-color 140ms ease;
+    transition:
+      filter var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
+      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
+      border-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
+      transform var(--flint-dur-fast, 140ms) var(--flint-ease-arc, ease);
+
+    &:active {
+      transform: scale(var(--flint-press-scale, 0.97));
+    }
   }
 
   &__btn-ghost {
@@ -1272,11 +1309,6 @@
       filter: brightness(1.08);
     }
   }
-}
-
-@keyframes flintHomeLedBreathe {
-  0%, 100% { opacity: 0.72; }
-  50% { opacity: 1; }
 }
 
 @container flint-home (max-width: 1360px) {
@@ -1350,17 +1382,39 @@
   }
 }
 
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .flint-home {
+    &__floating-tip {
+      background: var(--openbitfun-color-surface-raised);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+
+    &__modal-backdrop {
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .flint-home {
     &__flip-card,
     &__diorama-actor,
     &__diorama-shadow,
     &__topo-node,
-    &__heat-cell {
+    &__heat-cell,
+    &__range-btn,
+    &__export-btn,
+    &__theme-btn,
+    &__focus-chip,
+    &__btn-ghost,
+    &__btn-primary {
       transition: none;
+      transform: none;
     }
 
-    &__topo-node--agent.is-online .flint-home__diorama-led {
+    &__modal-card {
       animation: none;
     }
   }

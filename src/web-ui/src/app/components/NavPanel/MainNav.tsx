@@ -36,7 +36,7 @@ import type { CreateAssistantRequest } from './components/CreateAssistantModal';
 import { useWorkspaceContext } from '@/infrastructure/contexts/WorkspaceContext';
 import { createLogger } from '@/shared/utils/logger';
 import { isRemoteWorkspace } from '@/shared/types';
-import { useSSHRemoteContext, SSHConnectionDialog, RemoteFileBrowser } from '@/features/ssh-remote';
+import { useSSHRemoteContext } from '@/features/ssh-remote/SSHRemoteContext';
 import { savedConnectionConfig } from '@/features/ssh-remote/savedConnectionConfig';
 import { workspacePresetHost } from '@/features/ssh-remote/useWorkspaceSourceOptions';
 import { canRepairSshCredentials, sshConnectionErrorKey, workspaceSourceErrorKey } from '@/features/ssh-remote/workspaceSourceError';
@@ -72,6 +72,12 @@ const NewProjectDialog = lazyWithRecovery(() =>
 );
 const CreateAssistantModal = lazyWithRecovery(() =>
   import('./components/CreateAssistantModal').then(module => ({ default: module.CreateAssistantModal }))
+);
+const SSHConnectionDialog = lazyWithRecovery(() =>
+  import('@/features/ssh-remote/SSHConnectionDialog').then(module => ({ default: module.SSHConnectionDialog }))
+);
+const RemoteFileBrowser = lazyWithRecovery(() =>
+  import('@/features/ssh-remote/RemoteFileBrowser').then(module => ({ default: module.RemoteFileBrowser }))
 );
 
 const MainNav: React.FC = () => {
@@ -407,40 +413,46 @@ const MainNav: React.FC = () => {
       </RetainedMountBoundary>
 
       {/* SSH Remote Dialogs */}
-      <SSHConnectionDialog
-        open={isSSHConnectionDialogOpen}
-        initialTargetType={connectionTargetType}
-        initialPreset={connectionPreset}
-        fixedSource
-        confirmLabel={t('ssh.remote.connect')}
-        browseAfterConnect={false}
-        onConnected={(config, connectionId) => {
-          remoteHostResolver.current?.({ connectionId, connectionName: config.name, sshHost: config.host });
-          remoteHostResolver.current = null;
-        }}
-        onClose={() => { remoteHostResolver.current?.(null); remoteHostResolver.current = null; setIsSSHConnectionDialogOpen(false); }}
-      />
+      <RetainedMountBoundary present={isSSHConnectionDialogOpen}>
+        <Suspense fallback={null}>
+          <SSHConnectionDialog
+            open={isSSHConnectionDialogOpen}
+            initialTargetType={connectionTargetType}
+            initialPreset={connectionPreset}
+            fixedSource
+            confirmLabel={t('ssh.remote.connect')}
+            browseAfterConnect={false}
+            onConnected={(config, connectionId) => {
+              remoteHostResolver.current?.({ connectionId, connectionName: config.name, sshHost: config.host });
+              remoteHostResolver.current = null;
+            }}
+            onClose={() => { remoteHostResolver.current?.(null); remoteHostResolver.current = null; setIsSSHConnectionDialogOpen(false); }}
+          />
+        </Suspense>
+      </RetainedMountBoundary>
       {(remoteFolderTarget?.remote || (!workspaceDialogOpen && sshRemote.showFileBrowser && sshRemote.connectionId)) && (
-        <RemoteFileBrowser
-          connectionId={remoteFolderTarget?.remote?.connectionId || sshRemote.connectionId!}
-          initialPath={remoteFolderTarget?.path || sshRemote.remoteFileBrowserInitialPath}
-          homePath={sshRemote.remoteFileBrowserInitialPath}
-          selectDirectoriesOnly
-          onSelect={handleSelectRemoteWorkspace}
-          onCancel={() => {
-            if (remoteFolderResolver.current) { finishRemoteFolderPick(null); return; }
-            const hasActiveRemoteWorkspace =
-              Boolean(sshRemote.remoteWorkspace) ||
-              openedWorkspacesList.some(workspace =>
-                isRemoteWorkspace(workspace) &&
-                workspace.connectionId === sshRemote.connectionId
-              );
-            sshRemote.setShowFileBrowser(false);
-            if (!hasActiveRemoteWorkspace) {
-              void sshRemote.disconnect();
-            }
-          }}
-        />
+        <Suspense fallback={null}>
+          <RemoteFileBrowser
+            connectionId={remoteFolderTarget?.remote?.connectionId || sshRemote.connectionId!}
+            initialPath={remoteFolderTarget?.path || sshRemote.remoteFileBrowserInitialPath}
+            homePath={sshRemote.remoteFileBrowserInitialPath}
+            selectDirectoriesOnly
+            onSelect={handleSelectRemoteWorkspace}
+            onCancel={() => {
+              if (remoteFolderResolver.current) { finishRemoteFolderPick(null); return; }
+              const hasActiveRemoteWorkspace =
+                Boolean(sshRemote.remoteWorkspace) ||
+                openedWorkspacesList.some(workspace =>
+                  isRemoteWorkspace(workspace) &&
+                  workspace.connectionId === sshRemote.connectionId
+                );
+              sshRemote.setShowFileBrowser(false);
+              if (!hasActiveRemoteWorkspace) {
+                void sshRemote.disconnect();
+              }
+            }}
+          />
+        </Suspense>
       )}
     </>
   );

@@ -14,7 +14,7 @@ import { Button, Card, CardBody, CardHeader, Checkbox, Dialog, DialogBody, Dialo
 import { getAppearanceOverlayHost } from '@/infrastructure/appearance/runtime/AppearanceOverlayHost';
 import type { DialogTurn, FlowTextItem, FlowToolItem, FlowThinkingItem } from '../../types/flow-chat';
 import { i18nService, useI18n } from '@/infrastructure/i18n';
-import { workspaceAPI } from '@/infrastructure/api';
+import { workspaceAPI } from '@/infrastructure/api/service-api/WorkspaceAPI';
 import { createLogger } from '@/shared/utils/logger';
 import { getBuiltinAppearanceThemeToken } from '@/infrastructure/appearance/builtins/catalog';
 import { withTimeout } from '@/shared/utils/timing';

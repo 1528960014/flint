@@ -10,6 +10,10 @@ const geometryCss = readFileSync(
   fileURLToPath(new URL('./flintGeometry.css', import.meta.url)),
   'utf8',
 );
+const prismOpticsCss = readFileSync(
+  fileURLToPath(new URL('./prismOptics.css', import.meta.url)),
+  'utf8',
+);
 
 describe('Flint macOS craft & interaction physics contract', () => {
   it('defines centralized spring motion tokens and honors prefers-reduced-motion', () => {
@@ -78,5 +82,45 @@ describe('Flint macOS craft & interaction physics contract', () => {
       "[data-openbitfun-part='boostTrigger'][data-openbitfun-state='open'] .openbitfun-chat-input__agent-boost-add[data-openbitfun-component='icon-button'] [data-openbitfun-part='icon']",
     );
     expect(craftCss).toContain('transform: rotate(45deg);');
+  });
+
+  it('defines Arc spring shell curve, tonal classic topbar step, and elastic classic tab indicator', () => {
+    expect(craftCss).toContain('--flint-ease-arc:');
+    expect(craftCss).toContain('--flint-topbar-surface:');
+    expect(craftCss).toContain(
+      ":root[data-openbitfun-appearance^='flint-']:not([data-openbitfun-appearance^='flint-prism-']):not([data-openbitfun-skin-id]) .openbitfun-app-layout:not([data-openbitfun-background-media='video']) .openbitfun-scene-top-bar",
+    );
+    expect(craftCss).toContain('transform: scaleX(0.32);');
+    expect(craftCss).toContain('transform: scaleX(1);');
+    expect(craftCss).toContain("[data-openbitfun-component='tab-group'] [role='tab']::after,");
+  });
+
+  it('refines chat reading hierarchy, concentric code blocks, floating bands, and Prism bubble optics', () => {
+    expect(craftCss).toContain('@keyframes flint-band-reveal');
+    expect(craftCss).toContain('--_thinking-fold-ease: var(--flint-ease-spring);');
+    expect(craftCss).toContain(
+      "[data-openbitfun-appearance^='flint-'] .flow-thinking-item:not([data-thinking-viewport]) .thinking-expand-container--open .thinking-content",
+    );
+    expect(geometryCss).toContain(
+      "[data-openbitfun-appearance^='flint-'] .markdown-renderer :is(pre:not(:has(.code-block-wrapper, .mermaid-block)), .code-block-wrapper)",
+    );
+    expect(geometryCss).toContain('border-radius: var(--openbitfun-radius-lg);');
+    expect(prismOpticsCss).toContain(
+      ":root[data-openbitfun-appearance^='flint-prism-'] .user-message-item__surface,",
+    );
+    expect(prismOpticsCss).toContain(
+      ":root[data-openbitfun-appearance^='flint-prism-'] .markdown-renderer .code-block-wrapper,",
+    );
+  });
+
+  it('extends Prism optical surfaces to Super Agent, Settings, and Personal Overview without idle home LED loops', () => {
+    const homeDashboardScss = readFileSync(
+      fileURLToPath(new URL('../../../app/scenes/personal-overview/home/FlintHomeDashboard.scss', import.meta.url)),
+      'utf8',
+    );
+    expect(prismOpticsCss).toContain(":root[data-openbitfun-appearance^='flint-prism-'] .sa2-mc-node,");
+    expect(prismOpticsCss).toContain(":root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-settings-modal__surface");
+    expect(prismOpticsCss).toContain(":root[data-openbitfun-appearance^='flint-prism-'] .flint-home__panel,");
+    expect(homeDashboardScss).not.toContain('animation: flintHomeLedBreathe');
   });
 });

@@ -1,6 +1,15 @@
-import * as tauriFs from '@tauri-apps/plugin-fs';
 import { getDesktopHostBridge, isTauriDesktopHost } from './runtime';
 import type { DesktopFsDirEntry, DesktopHostUnlisten } from './types';
+
+type TauriFsModule = typeof import('@tauri-apps/plugin-fs');
+let tauriFsPromise: Promise<TauriFsModule> | null = null;
+
+function loadTauriFs(): Promise<TauriFsModule> {
+  if (!tauriFsPromise) {
+    tauriFsPromise = import('@tauri-apps/plugin-fs');
+  }
+  return tauriFsPromise;
+}
 
 // An optional preload capability; older Electron shells use the recovery scan.
 declare module './types' {
@@ -8,8 +17,6 @@ declare module './types' {
     watchThemes?(listener: (kind: 'changed' | 'invalidated') => void): Promise<DesktopHostUnlisten>;
   }
 }
-
-const APP_DATA_OPTIONS = { baseDir: tauriFs.BaseDirectory.AppData };
 
 export interface DesktopAppDataStat {
   isFile: boolean;
@@ -61,8 +68,10 @@ export async function ensureDesktopAppDataDir(relativeDir: string): Promise<void
     }
     return;
   }
-  if (!(await tauriFs.exists(relativeDir, APP_DATA_OPTIONS))) {
-    await tauriFs.mkdir(relativeDir, { ...APP_DATA_OPTIONS, recursive: true });
+  const tauriFs = await loadTauriFs();
+  const appDataOptions = { baseDir: tauriFs.BaseDirectory.AppData };
+  if (!(await tauriFs.exists(relativeDir, appDataOptions))) {
+    await tauriFs.mkdir(relativeDir, { ...appDataOptions, recursive: true });
   }
 }
 
@@ -74,7 +83,8 @@ export async function lstatDesktopAppData(
     // Electron preload returns file size/mtime directly in readDir entries.
     return null;
   }
-  const info = await tauriFs.lstat(relativePath, APP_DATA_OPTIONS);
+  const tauriFs = await loadTauriFs();
+  const info = await tauriFs.lstat(relativePath, { baseDir: tauriFs.BaseDirectory.AppData });
   return {
     isFile: info.isFile,
     isDirectory: info.isDirectory,
@@ -95,7 +105,8 @@ export async function readDesktopAppDataDir(
     const targetDir = await resolveElectronAppDataPath(bridge, relativeDir);
     return bridge.fs.readDir(targetDir);
   }
-  const entries = await tauriFs.readDir(relativeDir, APP_DATA_OPTIONS);
+  const tauriFs = await loadTauriFs();
+  const entries = await tauriFs.readDir(relativeDir, { baseDir: tauriFs.BaseDirectory.AppData });
   return entries.map(entry => ({
     name: entry.name,
     isFile: entry.isFile,
@@ -116,9 +127,11 @@ export async function readDesktopAppDataFile(
     const fullPath = await resolveElectronAppDataPath(bridge, relativePath);
     return bridge.fs.readFile(fullPath);
   }
+  const tauriFs = await loadTauriFs();
+  const appDataOptions = { baseDir: tauriFs.BaseDirectory.AppData };
   if (options?.expectedSize !== undefined) {
     const expectedSize = options.expectedSize;
-    const file = await tauriFs.open(relativePath, { ...APP_DATA_OPTIONS, read: true });
+    const file = await tauriFs.open(relativePath, { ...appDataOptions, read: true });
     const buffer = new Uint8Array(expectedSize + 1);
     let offset = 0;
     try {
@@ -135,7 +148,7 @@ export async function readDesktopAppDataFile(
     }
     return buffer.subarray(0, offset);
   }
-  return tauriFs.readFile(relativePath, APP_DATA_OPTIONS);
+  return tauriFs.readFile(relativePath, appDataOptions);
 }
 
 /**
@@ -157,6 +170,7 @@ export async function watchDesktopAppDataDir(
   }
   // Attach before the first scan so a change during startup cannot be lost.
   await ensureDesktopAppDataDir(relativeDir);
+  const tauriFs = await loadTauriFs();
   return tauriFs.watch(
     relativeDir,
     event => {
@@ -171,19 +185,20 @@ export async function watchDesktopAppDataDir(
       }
       onChange();
     },
-    { ...APP_DATA_OPTIONS, delayMs: options?.delayMs ?? 250 },
+    { baseDir: tauriFs.BaseDirectory.AppData, delayMs: options?.delayMs ?? 250 },
   );
 }
 
-export function writeDesktopFile(path: string, data: Uint8Array): Promise<void> {
+export async function writeDesktopFile(path: string, data: Uint8Array): Promise<void> {
   const bridge = getDesktopHostBridge();
   if (bridge?.fs?.writeFile) {
     return bridge.fs.writeFile(path, data);
   }
+  const tauriFs = await loadTauriFs();
   return tauriFs.writeFile(path, data);
 }
 
-export function writeDesktopTextFile(path: string, content: string): Promise<void> {
+export async function writeDesktopTextFile(path: string, content: string): Promise<void> {
   const bridge = getDesktopHostBridge();
   if (bridge?.fs?.writeTextFile) {
     return bridge.fs.writeTextFile(path, content);
@@ -192,26 +207,29 @@ export function writeDesktopTextFile(path: string, content: string): Promise<voi
   if (bridge?.fs?.writeFile) {
     return bridge.fs.writeFile(path, encoded);
   }
+  const tauriFs = await loadTauriFs();
   return tauriFs.writeFile(path, encoded);
 }
 
-export function readDesktopFile(path: string): Promise<Uint8Array> {
+export async function readDesktopFile(path: string): Promise<Uint8Array> {
   const bridge = getDesktopHostBridge();
   if (bridge?.fs?.readFile) {
     return bridge.fs.readFile(path);
   }
+  const tauriFs = await loadTauriFs();
   return tauriFs.readFile(path);
 }
 
-export function desktopPathExists(path: string): Promise<boolean> {
+export async function desktopPathExists(path: string): Promise<boolean> {
   const bridge = getDesktopHostBridge();
   if (bridge?.fs?.exists) {
     return bridge.fs.exists(path);
   }
+  const tauriFs = await loadTauriFs();
   return tauriFs.exists(path);
 }
 
-export function mkdirDesktopPath(
+export async function mkdirDesktopPath(
   path: string,
   options?: { recursive?: boolean },
 ): Promise<void> {
@@ -219,5 +237,6 @@ export function mkdirDesktopPath(
   if (bridge?.fs?.mkdir) {
     return bridge.fs.mkdir(path, options);
   }
+  const tauriFs = await loadTauriFs();
   return tauriFs.mkdir(path, options);
 }

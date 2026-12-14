@@ -1,17 +1,24 @@
 import {
-  trace as tauriTrace,
-  debug as tauriDebug,
-  info as tauriInfo,
-  warn as tauriWarn,
-  error as tauriError,
-} from '@tauri-apps/plugin-log';
-import {
   getDesktopHostBridge,
   isDesktopHostRuntime,
   isElectronDesktopHost,
   isTauriDesktopHost,
 } from './runtime';
 import type { DesktopHostLog } from './types';
+
+type TauriLogModule = typeof import('@tauri-apps/plugin-log');
+let tauriLogModule: TauriLogModule | null = null;
+let tauriLogPromise: Promise<TauriLogModule> | null = null;
+
+function loadTauriLog(): Promise<TauriLogModule> {
+  if (!tauriLogPromise) {
+    tauriLogPromise = import('@tauri-apps/plugin-log').then(mod => {
+      tauriLogModule = mod;
+      return mod;
+    });
+  }
+  return tauriLogPromise;
+}
 
 export type DesktopHostLogLevel = 'trace' | 'debug' | 'info' | 'warn' | 'error';
 
@@ -81,23 +88,14 @@ export function emitDesktopHostLog(
     return false;
   }
 
-  // Fire and forget - don't await to avoid blocking
-  switch (level) {
-    case 'trace':
-      void tauriTrace(message).catch(() => {});
-      break;
-    case 'debug':
-      void tauriDebug(message).catch(() => {});
-      break;
-    case 'info':
-      void tauriInfo(message).catch(() => {});
-      break;
-    case 'warn':
-      void tauriWarn(message).catch(() => {});
-      break;
-    case 'error':
-      void tauriError(message).catch(() => {});
-      break;
+  // Fire and forget - don't await to avoid blocking; dynamically load Tauri
+  // plugin-log on first Tauri use so Electron/Web startup stays Tauri-free.
+  if (tauriLogModule) {
+    void tauriLogModule[level](message).catch(() => {});
+  } else {
+    void loadTauriLog()
+      .then(mod => mod[level](message))
+      .catch(() => {});
   }
   return true;
 }

@@ -11,13 +11,25 @@
     position: relative;
     inline-size: 44px;
     block-size: 44px;
-    border-radius: var(--openbitfun-radius-sm);
+    border-radius: var(--openbitfun-radius-base);
     background: var(--openbitfun-color-action-neutral-surface-hover);
-    border: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-subtle);
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline, var(--openbitfun-color-border-subtle));
+    box-shadow: var(--flint-shadow-card, none);
     flex-shrink: 0;
+    transition:
+      border-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      transform var(--flint-dur-fast, 140ms) var(--flint-ease-arc, cubic-bezier(0.2, 1.08, 0.32, 1));
+
+    &:hover {
+      border-color: var(--flint-hairline-elevated, var(--openbitfun-color-border-default));
+      transform: translateY(-1px);
+    }
 
     &:hover .openbitfun-chat-input__attachment-remove,
-    &:focus-within .openbitfun-chat-input__attachment-remove { opacity: 1; }
+    &:focus-within .openbitfun-chat-input__attachment-remove {
+      opacity: 1;
+      transform: scale(1);
+    }
   }
 
   &__image-chip-preview {
@@ -58,19 +70,30 @@
     inline-size: 18px;
     block-size: 18px;
     border-radius: var(--openbitfun-radius-pill);
-    border: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-subtle);
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline-elevated, var(--openbitfun-color-border-subtle));
     background: var(--openbitfun-color-surface-raised);
     color: var(--openbitfun-color-content-secondary);
+    box-shadow: var(--flint-shadow-card, none);
     display: inline-flex;
     align-items: center;
     justify-content: center;
     cursor: pointer;
     padding: 0;
     opacity: 0;
+    transform: scale(0.86);
+    transition:
+      opacity var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      transform var(--flint-dur-fast, 140ms) var(--flint-ease-arc, cubic-bezier(0.2, 1.08, 0.32, 1)),
+      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
 
     &:hover {
       background: var(--openbitfun-color-action-neutral-surface-hover);
       color: var(--openbitfun-color-content-primary);
+    }
+
+    &:active {
+      transform: scale(var(--flint-press-scale-icon, 0.92));
     }
 
     &:focus-visible {
@@ -81,5 +104,16 @@
 }
 
 @media (hover: none) {
-  .openbitfun-chat-input__attachment-remove { opacity: 1; }
+  .openbitfun-chat-input__attachment-remove {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .openbitfun-chat-input__attachment,
+  .openbitfun-chat-input__attachment-remove {
+    transition: none;
+    transform: none;
+  }
 }

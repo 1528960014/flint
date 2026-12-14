@@ -241,6 +241,10 @@
   border-color: transparent;
   box-shadow: none;
   color: var(--openbitfun-color-content-secondary);
+  transition:
+    background-color var(--prism-dur-fast) var(--prism-ease-out),
+    color var(--prism-dur-fast) var(--prism-ease-out),
+    transform var(--prism-dur-fast) var(--prism-ease-spring);
 }
 
 :root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-global-page-header__back:hover {
@@ -297,7 +301,7 @@
 /* Keep the attached document tab shell anchored to the bottom seam while giving
  * inner artwork and label a crisp tactile depression on press. */
 :root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab'] > :is([data-openbitfun-part='icon'], [data-openbitfun-part='label'], [data-openbitfun-part='labelSuffix']) {
-  transition: transform var(--prism-dur-fast) var(--prism-ease-out);
+  transition: transform var(--prism-dur-fast) var(--prism-ease-spring);
 }
 
 :root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-scene-bar [data-openbitfun-component='tab-group'] [role='tab']:active:not(:disabled) > :is([data-openbitfun-part='label'], [data-openbitfun-part='labelSuffix']) {
@@ -482,12 +486,35 @@
   box-shadow: var(--flint-shadow-card);
 }
 
+:root[data-openbitfun-appearance^='flint-prism-'] .user-message-item__surface,
 :root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-user-message__bubble,
 :root[data-openbitfun-appearance^='flint-prism-'] [data-openbitfun-component='user-message'] [data-openbitfun-part='bubble'] {
   background-image: var(--prism-surface-sheen);
   box-shadow:
     var(--prism-specular-soft),
     inset 0 0 0 1px var(--prism-border-etched);
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] .markdown-renderer .code-block-wrapper,
+:root[data-openbitfun-appearance^='flint-prism-'] .markdown-renderer .table-wrapper {
+  background-image: var(--prism-surface-sheen);
+  box-shadow:
+    var(--prism-specular-soft),
+    inset 0 0 0 1px var(--prism-border-etched);
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] .host-pending-queue,
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-pending-queue-panel {
+  background-image: var(--prism-surface-sheen);
+  border-color: var(--prism-border-etched);
+  box-shadow: var(--flint-shadow-card);
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] .scroll-to-bottom-button,
+:root[data-openbitfun-appearance^='flint-prism-'] .scroll-to-latest-bar__btn,
+:root[data-openbitfun-appearance^='flint-prism-'] .scroll-to-turn-header-trigger__btn {
+  background-image: var(--prism-surface-sheen);
+  border-color: var(--prism-border-elevated);
 }
 
 :root[data-openbitfun-appearance^='flint-prism-'] [data-openbitfun-part='sendButton']:not([data-openbitfun-action='cancel']) .openbitfun-chat-input__send-button[data-openbitfun-component='icon-button']:not(:disabled) {
@@ -500,7 +527,10 @@
 /* ==================== Prism Home / Overview Optical Glass Cards ==================== */
 
 :root[data-openbitfun-appearance^='flint-prism-'] .personal-overview [data-openbitfun-component='card'],
-:root[data-openbitfun-appearance^='flint-prism-'] .personal-overview__metrics {
+:root[data-openbitfun-appearance^='flint-prism-'] .personal-overview__metrics,
+:root[data-openbitfun-appearance^='flint-prism-'] .flint-home__panel,
+:root[data-openbitfun-appearance^='flint-prism-'] .flint-home__flip-face:not(.flint-home__flip-face--back),
+:root[data-openbitfun-appearance^='flint-prism-'] .flint-home__modal-card {
   background-color: var(--openbitfun-color-surface-raised);
   background-image: var(--prism-surface-sheen);
   border: 1px solid var(--prism-border-etched);
@@ -509,6 +539,42 @@
     border-color var(--prism-dur-fast) var(--prism-ease-out),
     box-shadow var(--prism-dur-mid) var(--prism-ease-out),
     background-color var(--prism-dur-fast) var(--prism-ease-out);
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] .flint-home__modal-card {
+  box-shadow: var(--flint-shadow-floating);
+}
+
+/* ==================== Prism Super Agent & Settings Optical Glass Surfaces ==================== */
+
+:root[data-openbitfun-appearance^='flint-prism-'] .sa2-card,
+:root[data-openbitfun-appearance^='flint-prism-'] .sa2-team-card,
+:root[data-openbitfun-appearance^='flint-prism-'] .sa2-mc-node,
+:root[data-openbitfun-appearance^='flint-prism-'] .sa2-mc-tpl-card,
+:root[data-openbitfun-appearance^='flint-prism-'] .sa2-prompt-chip {
+  background-image: var(--prism-surface-sheen);
+  border-color: var(--prism-border-etched);
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] .sa2-mc-hud,
+:root[data-openbitfun-appearance^='flint-prism-'] .sa2-mc-inspector,
+:root[data-openbitfun-appearance^='flint-prism-'] .sa2-scope-menu,
+:root[data-openbitfun-appearance^='flint-prism-'] .sa2-mc-template-menu,
+:root[data-openbitfun-appearance^='flint-prism-'] .sa2-mc-quick-pick {
+  background-image: var(--prism-surface-sheen);
+  border-color: var(--prism-border-elevated);
+  box-shadow: var(--flint-shadow-floating);
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-settings-modal__surface {
+  border-color: var(--prism-border-elevated);
+  box-shadow: var(--flint-shadow-floating);
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-settings-scene .openbitfun-config-page-section__body:not(.openbitfun-config-page-section__body--flush) {
+  background-image: var(--prism-surface-sheen);
+  border-color: var(--prism-border-etched);
+  box-shadow: var(--flint-shadow-card);
 }
 
 :root[data-openbitfun-appearance^='flint-prism-'] .personal-overview [data-openbitfun-component='card']:hover {

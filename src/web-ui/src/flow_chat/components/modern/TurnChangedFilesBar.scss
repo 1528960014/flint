@@ -25,12 +25,19 @@
   transition:
     background-color var(--flint-dur-fast) var(--flint-ease-snappy),
     border-color var(--flint-dur-fast) var(--flint-ease-snappy),
-    color var(--flint-dur-fast) var(--flint-ease-snappy);
+    color var(--flint-dur-fast) var(--flint-ease-snappy),
+    box-shadow var(--flint-dur-fast) var(--flint-ease-snappy),
+    transform var(--flint-dur-fast) var(--flint-ease-arc);
 
   &:hover {
     background: var(--openbitfun-color-action-quiet-hover);
     border-color: var(--flint-hairline-elevated);
     color: var(--openbitfun-color-content-primary);
+    box-shadow: var(--flint-shadow-card);
+  }
+
+  &:active {
+    transform: scale(var(--flint-press-scale, 0.97));
   }
 
   &:focus-visible {
@@ -71,5 +78,6 @@
 @media (prefers-reduced-motion: reduce) {
   .flint-turn-changed-files__chip {
     transition: none;
+    transform: none;
   }
 }

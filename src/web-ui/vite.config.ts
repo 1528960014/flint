@@ -171,6 +171,69 @@ export function createRelativeDesktopHtmlAssetPlugin(
   };
 }
 
+const NODE_MODULES_PACKAGE_PATTERN =
+  /\/node_modules\/(?:\.pnpm\/[^/]+\/node_modules\/)?(@[^/]+\/[^/]+|[^/]+)\//;
+
+/**
+ * Pure third-party leaf-group chunking to isolate core runtime vendors and
+ * keep lazy ecosystems (`@tauri-apps/*`, `colorjs.io`/`postcss`, `@xterm/*`,
+ * PDF libs) strictly off the startup critical path with zero circular chunk
+ * edges. `lucide-react` is intentionally left to Rollup's default per-icon
+ * code-splitting so `lucide-react/dynamic`'s 1,600+ icon manifest never gets
+ * pulled into startup preloads.
+ */
+export function resolveManualChunk(id: string): string | undefined {
+  const normalized = id.replace(/\\/g, '/');
+  if (!normalized.includes('/node_modules/')) {
+    return undefined;
+  }
+  const match = normalized.match(NODE_MODULES_PACKAGE_PATTERN);
+  if (!match) {
+    return undefined;
+  }
+  const pkg = match[1];
+  if (pkg === 'react' || pkg === 'react-dom' || pkg === 'scheduler') {
+    if (normalized.includes('react-dom/server') || normalized.includes('react-dom-server')) {
+      return 'vendor-react-server';
+    }
+    return 'vendor-react';
+  }
+  if (pkg === 'i18next' || pkg === 'react-i18next') {
+    return 'vendor-i18n';
+  }
+  if (pkg === 'zustand' || pkg === 'immer') {
+    return 'vendor-state';
+  }
+  if (pkg.startsWith('@tauri-apps/')) {
+    return 'vendor-tauri';
+  }
+  if (pkg === 'colorjs.io' || pkg === 'postcss') {
+    return 'vendor-skin-tools';
+  }
+  if (pkg === 'stream-markdown-parser') {
+    return 'vendor-markdown-stream';
+  }
+  if (
+    pkg === 'parse5' ||
+    pkg === 'entities' ||
+    pkg === 'hast-util-raw' ||
+    pkg === 'hast-util-sanitize'
+  ) {
+    return 'vendor-markdown-html';
+  }
+  if (pkg.startsWith('@xterm/')) {
+    return 'vendor-xterm';
+  }
+  if (
+    pkg === 'pdf-lib' ||
+    pkg === 'pako' ||
+    pkg.startsWith('@pdf-lib/')
+  ) {
+    return 'vendor-pdf-lib';
+  }
+  return undefined;
+}
+
 // https://vite.dev/config/
 export default defineConfig(({ mode, command }) => {
   const isProduction = mode === 'production' || (command === 'build' && mode !== 'development');
@@ -289,15 +352,14 @@ export default defineConfig(({ mode, command }) => {
       '@openbitfun/ui',
     ],
     // Force pre-building dependencies
-    // Resolve Vite 7 and React 18 compatibility issues
+    // Resolve Vite 7 and React 18 compatibility issues.
+    // Keep heavy lazy runtimes (e.g. mermaid) out of eager dev pre-bundling.
     include: [
       'react',
       'react-dom',
       'react-dom/client',
       'react/jsx-runtime',
       'react/jsx-dev-runtime',
-      'mermaid',
-      'mermaid/dist/mermaid.esm.min.mjs',
     ],
   },
 
@@ -311,6 +373,11 @@ export default defineConfig(({ mode, command }) => {
     outDir: '../../dist',
     // Empty the output directory
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks: resolveManualChunk,
+      },
+    },
   }
   };
 });

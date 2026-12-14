@@ -40,11 +40,15 @@ import {
 import { RollbackOutcomeUnknownError, rollbackSessionToTurn } from '../../services/SessionRollbackService';
 import { createLogger } from '@/shared/utils/logger';
 import type { SessionUsageReport } from '@/infrastructure/api/service-api/SessionAPI';
-import { SessionUsageReportCard } from '../usage/SessionUsageReportCard';
+import { lazyWithRecovery } from '@/shared/utils/lazyWithRecovery';
 import type { SessionUsagePanelTab } from '../usage/sessionUsagePanelTypes';
 import { coerceSessionUsageReport } from '../usage/usageReportUtils';
 import { resolveSessionRelationship } from '../../utils/sessionMetadata';
 import { isLocalWorkspaceSession } from '../../utils/sessionWorkspace';
+
+const SessionUsageReportCard = lazyWithRecovery(() =>
+  import('../usage/SessionUsageReportCard').then(module => ({ default: module.SessionUsageReportCard }))
+);
 import { resolveSessionDriverId } from '../../session-drivers/resolve';
 import { absoluteSessionTurnIndexForId } from '../../utils/flowChatTurnOrdinal';
 import {
@@ -700,13 +704,15 @@ export const UserMessageItem = React.memo<UserMessageItemProps>(
 
     if (isUsageReportMessage) {
       return (
-        <SessionUsageReportCard
-          report={usageReport}
-          markdown={messageContent}
-          generatedAt={message.metadata?.generatedAt}
-          isLoading={isUsageReportLoading}
-          onOpenDetails={usageReport ? handleOpenUsageReport : undefined}
-        />
+        <React.Suspense fallback={null}>
+          <SessionUsageReportCard
+            report={usageReport}
+            markdown={messageContent}
+            generatedAt={message.metadata?.generatedAt}
+            isLoading={isUsageReportLoading}
+            onOpenDetails={usageReport ? handleOpenUsageReport : undefined}
+          />
+        </React.Suspense>
       );
     }
 

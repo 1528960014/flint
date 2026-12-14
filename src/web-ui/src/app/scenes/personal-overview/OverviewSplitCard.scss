@@ -20,11 +20,12 @@
     position: absolute;
     inset-block: var(--openbitfun-space-6);
     inset-inline-start: 0;
-    border-inline-start: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-subtle);
+    border-inline-start: var(--openbitfun-border-width-default) solid var(--flint-hairline, var(--openbitfun-color-border-subtle));
     pointer-events: none;
   }
   &__pane--action {
     cursor: pointer;
+    transition: background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease);
     &:hover { background: var(--openbitfun-color-action-quiet-hover); }
     &:focus-visible {
       outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
@@ -71,5 +72,11 @@
   }
   &__content--summary &__description {
     min-height: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .overview-split-card__pane--action {
+    transition: none;
   }
 }

@@ -149,6 +149,7 @@
   // Part of the visible header slot, not a floating toolbar over another drag region.
   flex: 0 0 auto;
   -webkit-app-region: no-drag;
+  animation: openbitfun-collapsed-nav-in 180ms var(--flint-ease-arc, cubic-bezier(0.2, 1.08, 0.32, 1)) both;
 }
 
 .openbitfun-workspace-body__nav-divider {
@@ -162,6 +163,36 @@
   z-index: 10;
   width: 8px;
   transition: inset-inline-start var(--flint-dur-panel) var(--flint-ease-spring);
+
+  // Subtle optical resize rail that fades in only on hover/focus/drag without layout shift.
+  &::after {
+    content: '';
+    position: absolute;
+    inset-block: var(--openbitfun-space-2);
+    inset-inline-end: 1px;
+    width: 2px;
+    border-radius: var(--openbitfun-radius-pill);
+    background: color-mix(in srgb, var(--openbitfun-color-accent-default) 52%, var(--openbitfun-color-border-strong));
+    opacity: 0;
+    transform: scaleY(0.72);
+    transform-origin: center;
+    pointer-events: none;
+    transition:
+      opacity var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-mid) var(--flint-ease-spring);
+  }
+
+  &:hover::after,
+  &:focus-visible::after,
+  &[data-resize-active]::after {
+    opacity: 0.78;
+    transform: scaleY(1);
+  }
+
+  &[data-resize-active]::after {
+    opacity: 1;
+    background: var(--openbitfun-color-accent-default);
+  }
 }
 
 .openbitfun-workspace-body__scene-area {
@@ -204,10 +235,26 @@
   min-width: 0;
 }
 
+@keyframes openbitfun-collapsed-nav-in {
+  from {
+    opacity: 0;
+    transform: translate3d(-6px, 0, 0) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .openbitfun-workspace-body__nav-area,
-  .openbitfun-workspace-body__nav-divider {
+  .openbitfun-workspace-body__nav-divider,
+  .openbitfun-workspace-body__nav-divider::after {
     transition: none;
     transform: none;
+  }
+
+  .openbitfun-workspace-body__collapsed-nav {
+    animation: none;
   }
 }

@@ -230,7 +230,13 @@ describe('ModelSelector provider levels', () => {
   };
 
   const smartToggle = () => document.body.querySelector<HTMLInputElement>('[data-testid="model-routing-toggle"]')!;
-  const toggleSmart = async () => { await act(async () => smartToggle().click()); };
+  const toggleSmart = async () => {
+    await vi.waitFor(async () => {
+      await act(async () => { await Promise.resolve(); });
+      expect(smartToggle()).not.toBeNull();
+    }, { timeout: 5000 });
+    await act(async () => smartToggle().click());
+  };
 
   const openProvider = async (providerKey: string) => {
     if (!document.body.querySelector('[data-testid="chat-model-selector-channel"]')) await openModelList();
@@ -751,6 +757,10 @@ describe('ModelSelector provider levels', () => {
     expect(home().querySelector('[data-testid="chat-model-selector-mode-choices"]')).toBeNull();
     Object.assign(routingHost, { ready: true, mode: 'smart' });
     await openSettingsMenu(); await openSettingsMenu();
+    await vi.waitFor(async () => {
+      await act(async () => { await Promise.resolve(); });
+      expect(home().querySelector('[data-testid="model-selection-smart-primary"]')).not.toBeNull();
+    }, { timeout: 5000 });
     expect(home().querySelector('[data-testid="chat-model-selector-settings-context"]')).toBeNull();
     expect(home().querySelector('[data-testid="model-selection-smart-primary"]')).not.toBeNull();
     expect(home().querySelector('[data-testid="model-selection-smart-economy"]')).not.toBeNull();
@@ -843,7 +853,10 @@ describe('ModelSelector provider levels', () => {
     await renderSelector(); await openSettingsMenu();
     expect(document.body.querySelector('[data-testid="model-routing-enable"]')).toBeNull();
     await act(async () => document.body.querySelector<HTMLButtonElement>('[data-testid="model-routing-settings"]')!.click());
-    expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('router.title');
+    await vi.waitFor(async () => {
+      await act(async () => { await Promise.resolve(); });
+      expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('router.title');
+    }, { timeout: 5000 });
     await act(async () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
     expect(document.body.querySelector('[data-testid="model-billing-toggle"]')).toBeNull();
     expect(container.querySelector('[data-testid="chat-model-selector-btn"]')?.getAttribute('aria-expanded')).toBe('true');

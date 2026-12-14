@@ -55,13 +55,18 @@ $track-item-gap: 10px;
   white-space: nowrap;
   cursor: pointer;
   transition:
-    background-color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
-    color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard);
+    background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+    color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+    transform var(--flint-dur-fast, 140ms) var(--flint-ease-arc, cubic-bezier(0.2, 1.08, 0.32, 1));
 
   &:hover:not(:disabled),
   &[aria-expanded='true']:not(:disabled) {
     background: var(--openbitfun-color-action-quiet-hover);
     color: var(--openbitfun-color-content-secondary);
+  }
+
+  &:active:not(:disabled) {
+    transform: scale(var(--flint-press-scale, 0.97));
   }
 
   &:focus-visible {
@@ -633,8 +638,15 @@ $track-item-gap: 10px;
 
 @media (prefers-reduced-motion: reduce) {
   .openbitfun-chat-input-workspace-strip__usage-btn,
-  .openbitfun-chat-input-workspace-strip__usage-ring .is-track {
+  .openbitfun-chat-input-workspace-strip__usage-ring .is-track,
+  .openbitfun-chat-input-workspace-strip__permission-trigger,
+  .openbitfun-chat-input-workspace-strip__goal-btn,
+  .openbitfun-chat-input-workspace-strip__goal-run,
+  .openbitfun-chat-input-workspace-strip__goal-clear,
+  .openbitfun-chat-input-workspace-strip__worktree-toggle,
+  .openbitfun-chat-input-workspace-strip__dispatch-result {
     transition: none;
+    transform: none;
   }
 
   .openbitfun-chat-input-workspace-strip__usage-btn:active:not(:disabled) {

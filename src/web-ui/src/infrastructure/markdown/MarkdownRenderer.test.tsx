@@ -1629,8 +1629,11 @@ Second paragraph.
       );
     });
 
+    await vi.waitFor(async () => {
+      await act(async () => { await Promise.resolve(); });
+      expect(container.querySelector('.flint-visual-card')).not.toBeNull();
+    }, { timeout: 5000 });
     const card = container.querySelector('.flint-visual-card');
-    expect(card).not.toBeNull();
     expect(card?.querySelector('.flint-visual-card__title')?.textContent).toBe('成本对比');
     const iframe = card?.querySelector('iframe');
     expect(iframe?.getAttribute('sandbox')).toBe('allow-scripts');
@@ -1645,7 +1648,10 @@ Second paragraph.
       );
     });
 
-    expect(container.querySelector('.flint-visual-card')).not.toBeNull();
+    await vi.waitFor(async () => {
+      await act(async () => { await Promise.resolve(); });
+      expect(container.querySelector('.flint-visual-card')).not.toBeNull();
+    }, { timeout: 5000 });
     expect(container.querySelector('.code-block-wrapper')).toBeNull();
     expect(container.querySelector('.flint-visual-card')?.getAttribute('data-flint-visual-source')).toBe('html');
   });
@@ -1657,10 +1663,13 @@ Second paragraph.
 
     expect(container.querySelector('.code-block-wrapper')).not.toBeNull();
     expect(container.querySelector('.flint-visual-card')).toBeNull();
+    await vi.waitFor(async () => {
+      await act(async () => { await Promise.resolve(); });
+      expect(container.querySelector<HTMLButtonElement>('.flint-visual-code__toggle')).not.toBeNull();
+    }, { timeout: 5000 });
     const toggle = container.querySelector<HTMLButtonElement>('.flint-visual-code__toggle');
-    expect(toggle).not.toBeNull();
 
-    act(() => toggle?.click());
+    await act(async () => toggle?.click());
     expect(container.querySelector('.flint-visual-card iframe')?.getAttribute('sandbox')).toBe('allow-scripts');
   });
 

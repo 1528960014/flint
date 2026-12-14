@@ -1,6 +1,6 @@
  
 
-import { listen, UnlistenFn } from '@tauri-apps/api/event';
+import type { UnlistenFn } from '@tauri-apps/api/event';
 import { elapsedMs, nowMs } from '@/shared/utils/timing';
 import { ITransportAdapter, type TransportRequestTiming } from './base';
 import { createLogger } from '@/shared/utils/logger';
@@ -59,7 +59,11 @@ function registerSharedTauriEventListener(
   event: string,
   shared: SharedTauriEventListener,
 ): Promise<void> {
-  const registration = listen<unknown>(event, (e) => {
+  const registration = import('@tauri-apps/api/event').then(({ listen }) => {
+    if (shared.closed || sharedTauriEventListeners.get(event) !== shared) {
+      return null;
+    }
+    return listen<unknown>(event, (e) => {
     if (shared.closed) {
       return;
     }
@@ -107,7 +111,11 @@ function registerSharedTauriEventListener(
         }
       },
     );
+    });
   }).then(fn => {
+    if (!fn) {
+      return;
+    }
     if (shared.closed || sharedTauriEventListeners.get(event) !== shared) {
       fn();
     } else {

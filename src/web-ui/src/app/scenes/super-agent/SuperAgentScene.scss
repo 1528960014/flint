@@ -26,8 +26,8 @@
   justify-content: space-between;
   gap: 12px;
   padding: 0 14px;
-  background: var(--openbitfun-color-surface-panel);
-  border-bottom: 1px solid var(--openbitfun-color-border-subtle);
+  background: var(--flint-topbar-surface, var(--openbitfun-color-surface-panel));
+  border-bottom: 1px solid var(--flint-hairline, var(--openbitfun-color-border-subtle));
   z-index: 4;
 }
 
@@ -194,10 +194,11 @@
 
   &--dispatch {
     padding: 0 11px;
-    border-color: var(--openbitfun-color-border-strong);
-    background: var(--openbitfun-color-surface-panel);
+    border-color: var(--flint-hairline-elevated, var(--openbitfun-color-border-strong));
+    background: var(--openbitfun-color-surface-raised);
     color: var(--openbitfun-color-content-primary);
     font-weight: 600;
+    box-shadow: var(--flint-shadow-card, none);
 
     &:hover:not(:disabled) {
       border-color: var(--openbitfun-color-accent-border);
@@ -373,15 +374,20 @@
 
 .sa2-prompt-chip {
   text-align: left;
-  padding: 11px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
-  background: var(--openbitfun-color-surface-panel);
+  padding: 12px 13px;
+  border-radius: var(--openbitfun-radius-lg, 12px);
+  border: 1px solid var(--flint-hairline, var(--openbitfun-color-border-subtle));
+  background: var(--openbitfun-color-surface-raised);
+  box-shadow: var(--flint-shadow-card, none);
   display: flex;
   flex-direction: column;
   gap: 4px;
   cursor: pointer;
-  transition: border-color 0.14s ease, background 0.14s ease, transform 0.14s ease;
+  transition:
+    border-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
+    background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
+    box-shadow var(--flint-dur-mid, 220ms) var(--flint-ease-snappy, ease),
+    transform var(--flint-dur-fast, 140ms) var(--flint-ease-arc, ease);
 
   strong {
     font-size: 12.5px;
@@ -391,13 +397,14 @@
 
   span {
     font-size: 11.5px;
-    line-height: 1.4;
+    line-height: 1.45;
     color: var(--openbitfun-color-content-muted);
   }
 
   &:hover {
-    border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 45%, transparent);
-    background: var(--openbitfun-color-surface-subtle);
+    border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 45%, var(--flint-hairline-elevated, transparent));
+    background: var(--openbitfun-color-surface-raised);
+    box-shadow: var(--flint-shadow-floating, none);
     transform: translateY(-1px);
   }
 }
@@ -419,8 +426,8 @@
   justify-content: space-between;
   gap: 10px;
   padding: 0 12px;
-  background: var(--openbitfun-color-surface-panel);
-  border-bottom: 1px solid var(--openbitfun-color-border-subtle);
+  background: var(--flint-topbar-surface, var(--openbitfun-color-surface-panel));
+  border-bottom: 1px solid var(--flint-hairline, var(--openbitfun-color-border-subtle));
   position: relative;
   z-index: 40;
 }
@@ -505,16 +512,21 @@
   height: 30px;
   max-width: 100%;
   padding: 0 10px 0 11px;
-  border-radius: 8px;
-  border: 1px solid var(--openbitfun-color-border-strong);
-  background: var(--openbitfun-color-surface-scene);
+  border-radius: var(--openbitfun-radius-base, 8px);
+  border: 1px solid var(--flint-hairline-elevated, var(--openbitfun-color-border-strong));
+  background: var(--openbitfun-color-surface-raised);
   color: var(--openbitfun-color-content-primary);
+  box-shadow: var(--flint-shadow-card, none);
   font-family: inherit;
   font-size: 12.5px;
   font-weight: 600;
   line-height: 1;
   cursor: pointer;
-  transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
+  transition:
+    border-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
+    background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
+    box-shadow var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
+    transform var(--flint-dur-fast, 140ms) var(--flint-ease-arc, ease);
 
   svg {
     display: block;
@@ -523,8 +535,12 @@
 
   &:hover,
   &.is-open {
-    border-color: var(--openbitfun-color-accent-default);
-    background: var(--openbitfun-color-surface-panel);
+    border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 56%, var(--flint-hairline-elevated, transparent));
+    background: var(--openbitfun-color-surface-raised);
+  }
+
+  &:active {
+    transform: scale(var(--flint-press-scale, 0.97));
   }
 
   &.is-open .sa2-scope-trigger__chev {
@@ -563,11 +579,12 @@
   z-index: 45;
   width: 296px;
   max-width: calc(100vw - 48px);
-  border-radius: 11px;
-  border: 1px solid var(--openbitfun-color-border-strong);
-  background: var(--openbitfun-color-surface-panel);
-  box-shadow: 0 14px 36px color-mix(in srgb, var(--openbitfun-color-content-primary) 18%, transparent);
+  border-radius: var(--openbitfun-overlay-menu-surface-radius, 12px);
+  border: 1px solid var(--flint-hairline-elevated, var(--openbitfun-color-border-strong));
+  background: var(--flint-glass-floating, var(--openbitfun-color-surface-raised));
+  box-shadow: var(--flint-shadow-floating, var(--openbitfun-shadow-overlay));
   overflow: hidden;
+  animation: flint-popover-spring var(--flint-dur-fast, 140ms) var(--flint-ease-arc, cubic-bezier(0.2, 1.08, 0.32, 1)) both;
 }
 
 .sa2-scope-menu__list {
@@ -757,10 +774,12 @@
   }
 
   &.is-active {
-    background: var(--openbitfun-color-surface-panel);
+    background: var(--openbitfun-color-surface-raised);
     color: var(--openbitfun-color-content-primary);
     font-weight: 500;
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+    box-shadow:
+      inset 0 0 0 1px var(--flint-hairline, var(--openbitfun-color-border-subtle)),
+      var(--flint-shadow-card, none);
   }
 
   &--action {
@@ -783,14 +802,17 @@
 }
 
 .sa2-card {
-  background: var(--openbitfun-color-surface-panel);
-  border: 1px solid var(--openbitfun-color-border-subtle);
-  border-radius: 10px;
-  padding: 11px 12px;
-  transition: border-color 0.14s ease;
+  background: var(--openbitfun-color-surface-raised);
+  border: 1px solid var(--flint-hairline, var(--openbitfun-color-border-subtle));
+  border-radius: var(--openbitfun-radius-lg, 12px);
+  padding: 12px 13px;
+  box-shadow: var(--flint-shadow-card, none);
+  transition:
+    border-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
+    box-shadow var(--flint-dur-mid, 220ms) var(--flint-ease-snappy, ease);
 
   &:hover {
-    border-color: var(--openbitfun-color-border-strong);
+    border-color: var(--flint-hairline-elevated, var(--openbitfun-color-border-strong));
   }
 
   &--approval,
@@ -1099,14 +1121,17 @@
 // ── Team Compact Rows & Inline Profile Editor ─────────────────────────────
 
 .sa2-team-card {
-  border-radius: 10px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
-  background: var(--openbitfun-color-surface-panel);
-  transition: border-color 0.14s ease, background 0.14s ease;
+  border-radius: var(--openbitfun-radius-lg, 12px);
+  border: 1px solid var(--flint-hairline, var(--openbitfun-color-border-subtle));
+  background: var(--openbitfun-color-surface-raised);
+  box-shadow: var(--flint-shadow-card, none);
+  transition:
+    border-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
+    box-shadow var(--flint-dur-mid, 220ms) var(--flint-ease-snappy, ease);
 
   &:hover,
   &.is-editing {
-    border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 42%, transparent);
+    border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 42%, var(--flint-hairline-elevated, transparent));
   }
 }
 
@@ -1349,8 +1374,9 @@
   padding: 22px 14px;
   color: var(--openbitfun-color-content-muted);
   font-size: 12px;
-  border: 1px dashed var(--openbitfun-color-border-subtle);
-  border-radius: 10px;
+  border: 1px solid var(--flint-hairline, var(--openbitfun-color-border-subtle));
+  background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 55%, transparent);
+  border-radius: var(--openbitfun-radius-lg, 12px);
 
   &--live {
     max-width: 360px;
@@ -1903,6 +1929,12 @@
 .sa2-ghost-btn,
 .sa2-restore-bar,
 .sa2-icon-btn,
+.sa2-ops-tool-btn,
+.sa2-ops-icon-btn,
+.sa2-mc-action-btn,
+.sa2-mc-header-btn,
+.sa2-hud-btn,
+.sa2-briefing__cta,
 .sa2-prompt-chip,
 .sa2-team-row,
 .sa2-preview-item {
@@ -1911,7 +1943,8 @@
     background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
     border-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
     color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-    transform var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
+    box-shadow var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+    transform var(--flint-dur-fast, 140ms) var(--flint-ease-arc, cubic-bezier(0.2, 1.08, 0.32, 1));
 }
 
 .sa2-brand:active:not(:disabled),
@@ -1919,11 +1952,17 @@
 .sa2-tab-btn:active:not(:disabled),
 .sa2-filter-chip:active:not(:disabled),
 .sa2-ghost-btn:active:not(:disabled),
-.sa2-restore-bar:active:not(:disabled) {
+.sa2-restore-bar:active:not(:disabled),
+.sa2-ops-tool-btn:active:not(:disabled),
+.sa2-mc-action-btn:active:not(:disabled),
+.sa2-mc-header-btn:active:not(:disabled),
+.sa2-briefing__cta:active:not(:disabled) {
   transform: scale(var(--flint-press-scale, 0.97));
 }
 
-.sa2-icon-btn:active:not(:disabled) {
+.sa2-icon-btn:active:not(:disabled),
+.sa2-ops-icon-btn:active:not(:disabled),
+.sa2-hud-btn:active:not(:disabled) {
   transform: scale(var(--flint-press-scale-icon, 0.92));
 }
 
@@ -1941,11 +1980,29 @@
   .sa2-ghost-btn,
   .sa2-restore-bar,
   .sa2-icon-btn,
+  .sa2-ops-tool-btn,
+  .sa2-ops-icon-btn,
+  .sa2-mc-action-btn,
+  .sa2-mc-header-btn,
+  .sa2-hud-btn,
+  .sa2-briefing__cta,
+  .sa2-scope-trigger,
   .sa2-prompt-chip,
   .sa2-team-row,
-  .sa2-preview-item {
+  .sa2-preview-item,
+  .sa2-mc-tpl-card,
+  .sa2-mc-dock-chip {
     transition: none;
     transform: none;
+  }
+
+  .sa2-dot--running,
+  .sa2-mc-edge.is-animated,
+  .sa2-scope-menu,
+  .sa2-mc-template-menu,
+  .sa2-mc-inspector,
+  .sa2-mc-quick-pick {
+    animation: none;
   }
 }
 
@@ -2579,10 +2636,11 @@
   z-index: 50;
   width: 256px;
   padding: 5px;
-  border-radius: 11px;
-  border: 1px solid var(--openbitfun-color-border-strong);
-  background: var(--openbitfun-color-surface-panel);
-  box-shadow: 0 14px 36px color-mix(in srgb, var(--openbitfun-color-content-primary) 18%, transparent);
+  border-radius: var(--openbitfun-overlay-menu-surface-radius, 12px);
+  border: 1px solid var(--flint-hairline-elevated, var(--openbitfun-color-border-strong));
+  background: var(--flint-glass-floating, var(--openbitfun-color-surface-raised));
+  box-shadow: var(--flint-shadow-floating, var(--openbitfun-shadow-overlay));
+  animation: flint-popover-spring var(--flint-dur-fast, 140ms) var(--flint-ease-arc, cubic-bezier(0.2, 1.08, 0.32, 1)) both;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -2700,12 +2758,16 @@
   flex-direction: column;
   gap: 3px;
   text-align: left;
-  padding: 10px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
-  background: var(--openbitfun-color-surface-panel);
+  padding: 11px 13px;
+  border-radius: var(--openbitfun-radius-lg, 12px);
+  border: 1px solid var(--flint-hairline, var(--openbitfun-color-border-subtle));
+  background: var(--openbitfun-color-surface-raised);
+  box-shadow: var(--flint-shadow-card, none);
   cursor: pointer;
-  transition: border-color 0.14s ease, transform 0.12s ease;
+  transition:
+    border-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
+    box-shadow var(--flint-dur-mid, 220ms) var(--flint-ease-snappy, ease),
+    transform var(--flint-dur-fast, 140ms) var(--flint-ease-arc, ease);
 
   strong {
     font-size: 12px;
@@ -2719,8 +2781,13 @@
   }
 
   &:hover {
-    border-color: var(--openbitfun-color-accent-default);
+    border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 56%, var(--flint-hairline-elevated, transparent));
+    box-shadow: var(--flint-shadow-floating, none);
     transform: translateY(-1px);
+  }
+
+  &:active {
+    transform: scale(var(--flint-press-scale-row, 0.988));
   }
 }
 
@@ -2842,14 +2909,14 @@
   padding: 3px 9px;
   border-radius: 999px;
   border: 1px solid var(--openbitfun-color-status-success-content);
-  background: var(--openbitfun-color-surface-panel);
+  background: var(--openbitfun-color-surface-raised);
   color: var(--openbitfun-color-status-success-content);
   font-size: 11px;
   font-weight: 600;
   white-space: nowrap;
   pointer-events: none;
   z-index: 16;
-  box-shadow: 0 6px 18px color-mix(in srgb, var(--openbitfun-color-content-primary) 16%, transparent);
+  box-shadow: var(--flint-shadow-floating, var(--openbitfun-shadow-md));
 }
 
 @keyframes sa2-mc-flow {
@@ -2895,20 +2962,21 @@
   flex-direction: column;
   justify-content: space-between;
   padding: 10px 12px;
-  border-radius: 12px;
-  border: 1px solid var(--openbitfun-color-border-strong);
-  background: var(--openbitfun-color-surface-panel);
+  border-radius: var(--openbitfun-radius-lg, 12px);
+  border: 1px solid var(--flint-hairline-elevated, var(--openbitfun-color-border-strong));
+  background: var(--openbitfun-color-surface-raised);
   color: var(--openbitfun-color-content-primary);
   cursor: grab;
   user-select: none;
-  box-shadow: 0 4px 14px color-mix(in srgb, var(--openbitfun-color-content-primary) 9%, transparent);
+  box-shadow: var(--flint-shadow-card, var(--openbitfun-shadow-sm));
   transition:
-    border-color 0.14s ease,
-    box-shadow 0.14s ease,
-    opacity 0.16s ease;
+    border-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
+    box-shadow var(--flint-dur-mid, 220ms) var(--flint-ease-snappy, ease),
+    opacity var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease);
 
   &:hover {
-    border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 62%, transparent);
+    border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 56%, var(--flint-hairline-elevated, transparent));
+    box-shadow: var(--flint-shadow-floating, var(--openbitfun-shadow-md));
   }
 
   &.is-dragging {
@@ -2917,13 +2985,15 @@
     transition: none;
     border-color: var(--openbitfun-color-accent-default);
     box-shadow:
-      0 14px 30px color-mix(in srgb, var(--openbitfun-color-content-primary) 24%, transparent),
+      var(--flint-shadow-floating, var(--openbitfun-shadow-overlay)),
       0 0 0 1.5px var(--openbitfun-color-accent-default);
   }
 
   &.is-selected {
     border-color: var(--openbitfun-color-accent-default);
-    box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--openbitfun-color-accent-default) 24%, transparent);
+    box-shadow:
+      var(--flint-shadow-floating, var(--openbitfun-shadow-md)),
+      0 0 0 2.5px color-mix(in srgb, var(--openbitfun-color-accent-default) 24%, transparent);
     z-index: 12;
   }
 
@@ -3193,8 +3263,8 @@
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
-  background: var(--openbitfun-color-surface-panel);
-  border-bottom: 1px solid var(--openbitfun-color-border-subtle);
+  background: var(--flint-topbar-surface, var(--openbitfun-color-surface-panel));
+  border-bottom: 1px solid var(--flint-hairline, var(--openbitfun-color-border-subtle));
 }
 
 .sa2-mc-header__bar {
@@ -3280,13 +3350,14 @@
   &--primary {
     border-color: var(--openbitfun-color-accent-default);
     background: var(--openbitfun-color-accent-default);
-    color: var(--openbitfun-color-content-inverse, #ffffff);
+    color: var(--openbitfun-color-content-on-dark);
     font-weight: 600;
+    box-shadow: var(--flint-specular-subtle, none);
 
     &:hover:not(:disabled) {
       border-color: var(--openbitfun-color-accent-hover);
       background: var(--openbitfun-color-accent-hover);
-      color: var(--openbitfun-color-content-inverse, #ffffff);
+      color: var(--openbitfun-color-content-on-dark);
     }
   }
 }
@@ -3404,16 +3475,16 @@
   align-items: center;
   gap: 6px;
   padding: 5px 8px;
-  border-radius: 11px;
-  border: 1px solid var(--openbitfun-color-border-strong);
-  background: var(--openbitfun-color-surface-panel);
-  box-shadow: 0 8px 24px color-mix(in srgb, var(--openbitfun-color-content-primary) 14%, transparent);
+  border-radius: var(--openbitfun-radius-lg, 12px);
+  border: 1px solid var(--flint-hairline-elevated, var(--openbitfun-color-border-strong));
+  background: var(--flint-glass-floating, var(--openbitfun-color-surface-raised));
+  box-shadow: var(--flint-shadow-floating, var(--openbitfun-shadow-overlay));
 
   &--camera {
     flex: 0 0 auto;
     gap: 2px;
     padding: 4px 5px;
-    border-radius: 10px;
+    border-radius: var(--openbitfun-radius-lg, 12px);
   }
 
   &--team-dock {
@@ -3423,8 +3494,8 @@
     flex-direction: column;
     align-items: stretch;
     gap: 5px;
-    padding: 5px 9px;
-    border-radius: 12px;
+    padding: 6px 10px;
+    border-radius: var(--openbitfun-radius-xl, 14px);
   }
 }
 
@@ -3627,11 +3698,12 @@
   max-width: calc(100% - 24px);
   max-height: calc(100% - 76px);
   overflow-y: auto;
-  padding: 13px;
-  border-radius: 13px;
-  border: 1px solid var(--openbitfun-color-border-strong);
-  background: var(--openbitfun-color-surface-panel);
-  box-shadow: 0 14px 34px color-mix(in srgb, var(--openbitfun-color-content-primary) 18%, transparent);
+  padding: 14px;
+  border-radius: var(--openbitfun-radius-xl, 14px);
+  border: 1px solid var(--flint-hairline-elevated, var(--openbitfun-color-border-strong));
+  background: var(--flint-glass-floating, var(--openbitfun-color-surface-raised));
+  box-shadow: var(--flint-shadow-floating, var(--openbitfun-shadow-overlay));
+  animation: flint-popover-spring var(--flint-dur-mid, 220ms) var(--flint-ease-arc, cubic-bezier(0.2, 1.08, 0.32, 1)) both;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -3738,10 +3810,11 @@
   position: absolute;
   z-index: 30;
   width: 218px;
-  border-radius: 11px;
-  border: 1px solid var(--openbitfun-color-border-strong);
-  background: var(--openbitfun-color-surface-panel);
-  box-shadow: 0 14px 34px color-mix(in srgb, var(--openbitfun-color-content-primary) 18%, transparent);
+  border-radius: var(--openbitfun-overlay-menu-surface-radius, 12px);
+  border: 1px solid var(--flint-hairline-elevated, var(--openbitfun-color-border-strong));
+  background: var(--flint-glass-floating, var(--openbitfun-color-surface-raised));
+  box-shadow: var(--flint-shadow-floating, var(--openbitfun-shadow-overlay));
+  animation: flint-popover-spring var(--flint-dur-fast, 140ms) var(--flint-ease-arc, cubic-bezier(0.2, 1.08, 0.32, 1)) both;
   padding: 6px;
   display: flex;
   flex-direction: column;
@@ -3812,11 +3885,11 @@
   padding: 5px 11px 5px 6px;
   border-radius: 999px;
   border: 1.5px solid var(--openbitfun-color-accent-default);
-  background: var(--openbitfun-color-surface-panel);
+  background: var(--openbitfun-color-surface-raised);
   color: var(--openbitfun-color-content-primary);
   font-size: 12px;
   font-weight: 600;
-  box-shadow: 0 12px 28px color-mix(in srgb, var(--openbitfun-color-content-primary) 24%, transparent);
+  box-shadow: var(--flint-shadow-floating, var(--openbitfun-shadow-overlay));
 }
 
 .sa2-mc-drag-ghost__hint {

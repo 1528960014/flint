@@ -11,14 +11,21 @@ import { SceneChromeContribution } from '@/app/components/SceneTopBar/SceneChrom
 import { useSceneChromeContext } from '@/app/components/SceneTopBar/sceneChromeContext';
 import { useTranslation } from 'react-i18next';
 import { SessionFilesBadge } from './SessionFilesBadge';
-import { SessionTreePopover, type SessionTreeSelection } from './SessionTreePopover';
-import { KernelBranchTreePopover } from './KernelBranchTreePopover';
+import type { SessionTreeSelection } from './SessionTreePopover';
 import { WorktreeSwitcher } from '@/modules/worktree';
 import { useWorkspaceContext } from '@/infrastructure/contexts/WorkspaceContext';
-import { getAppearanceOverlayHost } from '@/infrastructure/appearance';
+import { getAppearanceOverlayHost } from '@/infrastructure/appearance/runtime/AppearanceOverlayHost';
+import { lazyWithRecovery } from '@/shared/utils/lazyWithRecovery';
 import { computeFixedPopoverPosition } from '@/shared/utils/fixedPopoverViewport';
 import { useAnchoredPopoverPosition } from '@/shared/utils/useAnchoredPopoverPosition';
 import './FlowChatHeader.scss';
+
+const SessionTreePopover = lazyWithRecovery(() =>
+  import('./SessionTreePopover').then(module => ({ default: module.SessionTreePopover }))
+);
+const KernelBranchTreePopover = lazyWithRecovery(() =>
+  import('./KernelBranchTreePopover').then(module => ({ default: module.KernelBranchTreePopover }))
+);
 
 export interface FlowChatHeaderCommandSummary {
   execSessionKey: string;
@@ -591,7 +598,9 @@ export const FlowChatHeader: React.FC<FlowChatHeaderProps> = React.memo(({
           </Tooltip>
         ) : null}
         {!isSearchMode && visible && showKernelBranchTree && sessionId ? (
-          <KernelBranchTreePopover sessionId={sessionId} />
+          <React.Suspense fallback={null}>
+            <KernelBranchTreePopover sessionId={sessionId} />
+          </React.Suspense>
         ) : null}
         {!isSearchMode ? (
           <div
@@ -686,19 +695,21 @@ export const FlowChatHeader: React.FC<FlowChatHeaderProps> = React.memo(({
                     </Tooltip>
                   </div>
                   {sessionId ? (
-                    <SessionTreePopover
-                      sessionId={sessionId}
-                      fallbackWorkspaceId={currentWorkspaceId}
-                      onSelectSession={onOpenSessionTreeSession}
-                      hasActiveDescendants={hasActiveSessionTreeDescendants}
-                      onCancelSession={onCancelSessionTreeSession}
-                      onDeleteSession={onDeleteSessionTreeSession}
-                      embedded
-                      activeOnly={activeAgentsOnly}
-                      open={isSessionOverviewOpen}
-                      onRequestClose={() => closeSessionOverview(false)}
-                      t={t}
-                    />
+                    <React.Suspense fallback={null}>
+                      <SessionTreePopover
+                        sessionId={sessionId}
+                        fallbackWorkspaceId={currentWorkspaceId}
+                        onSelectSession={onOpenSessionTreeSession}
+                        hasActiveDescendants={hasActiveSessionTreeDescendants}
+                        onCancelSession={onCancelSessionTreeSession}
+                        onDeleteSession={onDeleteSessionTreeSession}
+                        embedded
+                        activeOnly={activeAgentsOnly}
+                        open={isSessionOverviewOpen}
+                        onRequestClose={() => closeSessionOverview(false)}
+                        t={t}
+                      />
+                    </React.Suspense>
                   ) : (
                     <div
                       className="flowchat-header__session-overview-empty-state"

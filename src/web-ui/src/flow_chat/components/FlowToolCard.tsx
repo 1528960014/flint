@@ -154,18 +154,20 @@ const FlowToolCardCard: React.FC<FlowToolCardProps> = React.memo(({
         sessionId={sessionId}
       >
         <ToolCapsulePresentationProvider value={capsule}>
-          <CardComponent
-            toolItem={effectiveToolItem}
-            config={config}
-            interruptionNote={interruptionNote}
-            onOpenInEditor={toolItem.importedSource ? undefined : onOpenInEditor}
-            onOpenInPanel={toolItem.importedSource ? undefined : onOpenInPanel}
-            onExpand={handleExpand}
-            sessionId={sessionId}
-            turnId={turnId}
-            displayContext={displayContext}
-            isLastItem={isLastItem}
-          />
+          <React.Suspense fallback={null}>
+            <CardComponent
+              toolItem={effectiveToolItem}
+              config={config}
+              interruptionNote={interruptionNote}
+              onOpenInEditor={toolItem.importedSource ? undefined : onOpenInEditor}
+              onOpenInPanel={toolItem.importedSource ? undefined : onOpenInPanel}
+              onExpand={handleExpand}
+              sessionId={sessionId}
+              turnId={turnId}
+              displayContext={displayContext}
+              isLastItem={isLastItem}
+            />
+          </React.Suspense>
         </ToolCapsulePresentationProvider>
       </FlowToolCardErrorBoundary>
       {!toolItem.importedSource && <ToolApprovalBar

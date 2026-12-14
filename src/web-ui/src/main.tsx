@@ -8,7 +8,7 @@ import { isStartupOverlayPresent } from "./app/startup/startupOverlay";
 import { STARTUP_OVERLAY_HIDDEN_EVENT } from "./app/startup/startupSignals";
 import { I18nProvider } from "./infrastructure/i18n/providers/I18nProvider";
 import { OpenBitFunDesignSystemProvider } from "./infrastructure/design-system";
-import { skinRuntime } from './infrastructure/visual-skin';
+import { skinRuntime } from './infrastructure/visual-skin/runtimeInstance';
 import "./app/styles/index.scss";
 
 // The build-selected font profile is linked from index.html before first paint.

@@ -23,7 +23,6 @@ import {
   canPreviewAsInlineVisual,
   remarkFlintVisual,
 } from './flintVisual';
-import { InlineVisualCard, InlineVisualCodeBlock } from './InlineVisualCard';
 import { rehypeRawIfNeeded } from './rehypeRawIfNeeded';
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
 import { visit } from 'unist-util-visit';
@@ -81,6 +80,8 @@ const log = createLogger('Markdown');
 const MarkdownMathRenderer = lazyWithRecovery(() => import('./MarkdownMathRenderer'));
 const MermaidBlock = lazyWithRecovery(() => import('./MermaidBlock').then(module => ({ default: module.MermaidBlock })));
 const ArchitectureBlock = lazyWithRecovery(() => import('./ArchitectureBlock').then(module => ({ default: module.ArchitectureBlock })));
+const InlineVisualCard = lazyWithRecovery(() => import('./InlineVisualCard').then(module => ({ default: module.InlineVisualCard })));
+const InlineVisualCodeBlock = lazyWithRecovery(() => import('./InlineVisualCard').then(module => ({ default: module.InlineVisualCodeBlock })));
 const ThinkingMarkdown = lazyWithRecovery(() => import('./ThinkingMarkdown'));
 const InlineFragment = ({ children }: { children?: ReactNode }) => <>{children}</>;
 
@@ -1506,12 +1507,14 @@ const MarkdownSurface = React.memo<MarkdownRendererProps & { thinking?: boolean;
         const title = node?.properties?.[FLINT_VISUAL_TITLE_ATTRIBUTE];
         const source = node?.properties?.[FLINT_VISUAL_SOURCE_ATTRIBUTE];
         return (
-          <InlineVisualCard
-            html={code}
-            title={typeof title === 'string' ? title : undefined}
-            sourceLanguage={typeof source === 'string' ? source : undefined}
-            isStreaming={streaming}
-          />
+          <React.Suspense fallback={<pre className="markdown-mermaid-loading"><code>{code}</code></pre>}>
+            <InlineVisualCard
+              html={code}
+              title={typeof title === 'string' ? title : undefined}
+              sourceLanguage={typeof source === 'string' ? source : undefined}
+              isStreaming={streaming}
+            />
+          </React.Suspense>
         );
       }
       
@@ -1580,9 +1583,11 @@ const MarkdownSurface = React.memo<MarkdownRendererProps & { thinking?: boolean;
       // sandboxed preview. Mermaid and flint-visual returned above.
       if (!thinking && canPreviewAsInlineVisual(language) && code.length <= 400_000) {
         return (
-          <InlineVisualCodeBlock html={code} sourceLanguage={normalizedLanguage} isStreaming={streaming}>
-            {codeBlock}
-          </InlineVisualCodeBlock>
+          <React.Suspense fallback={codeBlock}>
+            <InlineVisualCodeBlock html={code} sourceLanguage={normalizedLanguage} isStreaming={streaming}>
+              {codeBlock}
+            </InlineVisualCodeBlock>
+          </React.Suspense>
         );
       }
       return codeBlock;

@@ -56,11 +56,20 @@
     border-color: transparent;
     border-radius: var(--openbitfun-radius-base);
     color: var(--openbitfun-color-content-secondary);
+    transition:
+      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
+      border-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
+      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
+      transform var(--flint-dur-fast, 140ms) var(--flint-ease-arc, ease);
 
     &:is(:hover, :active):not(:disabled) {
-      border-color: var(--openbitfun-color-border-default);
+      border-color: var(--flint-hairline-elevated, var(--openbitfun-color-border-default));
       color: var(--openbitfun-color-content-primary);
       text-decoration: none;
+    }
+
+    &:active:not(:disabled) {
+      transform: scale(var(--flint-press-scale, 0.97));
     }
   }
 
@@ -112,8 +121,10 @@
     grid-template-columns: repeat(5, minmax(0, 1fr));
     margin: 0;
     padding: 20px 0;
-    border: 1px solid var(--openbitfun-color-border-subtle);
-    border-radius: var(--openbitfun-radius-3xl);
+    border: 1px solid var(--flint-hairline, var(--openbitfun-color-border-subtle));
+    border-radius: 16px;
+    background: var(--openbitfun-color-surface-raised);
+    box-shadow: var(--flint-shadow-card, none);
   }
 
   &__metric {
@@ -125,7 +136,7 @@
     padding-inline: 12px;
   }
 
-  &__metric + &__metric { border-inline-start: 1px solid var(--openbitfun-color-border-subtle); }
+  &__metric + &__metric { border-inline-start: 1px solid var(--flint-hairline, var(--openbitfun-color-border-subtle)); }
   &__metric-label { color: var(--openbitfun-color-content-secondary); font-size: var(--openbitfun-type-body-sm-font-size); }
   &__metric-value { margin: 0; font-size: var(--openbitfun-type-heading-section-font-size); font-variant-numeric: tabular-nums; }
   &__message { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 16px; color: var(--openbitfun-color-status-warning-content); }
@@ -133,9 +144,9 @@
   &__section { margin-top: 48px; }
   &__section-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; }
   &__section-actions { display: flex; align-items: center; gap: var(--openbitfun-space-2); }
-  &__action-divider { block-size: var(--openbitfun-space-3); border-inline-start: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-default); }
+  &__action-divider { block-size: var(--openbitfun-space-3); border-inline-start: var(--openbitfun-border-width-default) solid var(--flint-hairline, var(--openbitfun-color-border-default)); }
   &__section-title { display: flex; align-items: center; gap: var(--openbitfun-space-3); margin: 0; font-size: var(--openbitfun-type-heading-section-font-size); font-weight: var(--openbitfun-type-heading-section-font-weight); }
-  &__placeholder { display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 20px; min-height: 250px; padding: 28px; border-radius: 22px; background: var(--openbitfun-color-surface-subtle); color: var(--openbitfun-color-content-secondary); text-align: center; }
+  &__placeholder { display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 20px; min-height: 250px; padding: 28px; border: 1px solid var(--flint-hairline, var(--openbitfun-color-border-subtle)); border-radius: 16px; background: var(--openbitfun-color-surface-subtle); color: var(--openbitfun-color-content-secondary); text-align: center; }
 
   &__catalog { display: flex; flex-direction: column; gap: var(--openbitfun-space-6); }
   &__catalog-item-name {
@@ -218,7 +229,7 @@
     padding-block: 20px;
     // Keep the smaller calendar text optically inside the heading's edge.
     padding-inline: calc(var(--openbitfun-space-1) / 2);
-    border-radius: 22px;
+    border-radius: 16px;
   }
 
 }
@@ -240,7 +251,11 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .personal-overview__device-scroll-control { transition: none; }
+  .personal-overview__device-scroll-control,
+  .personal-overview__section-action {
+    transition: none;
+    transform: none;
+  }
 }
 
 @container personal-overview (max-width: 440px) {

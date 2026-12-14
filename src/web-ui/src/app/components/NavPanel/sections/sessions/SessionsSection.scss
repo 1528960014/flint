@@ -839,8 +839,8 @@
     padding: 0 6px 0 var(--openbitfun-nav-session-rail);
     border-radius: var(--openbitfun-radius-sm);
     transition:
-      background 120ms ease,
-      color 120ms ease;
+      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
 
     &:active:not(.is-disabled) {
       background: var(--openbitfun-color-action-neutral-surface-hover);
@@ -856,8 +856,8 @@
   &__inline-item-edit-btn {
     border-radius: var(--openbitfun-radius-sm);
     transition:
-      background 120ms ease,
-      color 120ms ease;
+      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
   }
 
   // Press feedback matches a full-width row, not the 20px icon buttons: the
@@ -865,8 +865,8 @@
   &__inline-toggle {
     border-radius: var(--openbitfun-radius-sm);
     transition:
-      background 120ms ease,
-      color 120ms ease;
+      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
 
     &:active:not(:disabled) {
       background: var(--openbitfun-color-action-neutral-surface-hover);

@@ -93,11 +93,22 @@ import {
 } from '../utils/modelResolution';
 import { getRecentManualModel, setRecentManualModel } from '../utils/manualModelSelection';
 import { useModelRouting } from '../hooks/useModelRouting';
-import { ModelRouterSettings } from '@/infrastructure/config/components/ModelRouterSettings';
-import { NativeModelSelectionPanel, type ModelRole } from './NativeModelSelectionPanel';
+import type { ModelRole } from './NativeModelSelectionPanel';
 import { usePrismSuite } from '@/features/prism-suite/usePrismSuite';
 import { LazyPrismPeriodicModelPicker as PrismPeriodicModelPicker } from '@/features/prism-suite/lazy';
+import { lazyWithRecovery } from '@/shared/utils/lazyWithRecovery';
 import './ModelSelector.scss';
+
+const ModelRouterSettings = lazyWithRecovery(() =>
+  import('@/infrastructure/config/components/ModelRouterSettings').then(module => ({
+    default: module.ModelRouterSettings,
+  }))
+);
+const NativeModelSelectionPanel = lazyWithRecovery(() =>
+  import('./NativeModelSelectionPanel').then(module => ({
+    default: module.NativeModelSelectionPanel,
+  }))
+);
 
 const log = createLogger('ModelSelector');
 const MODEL_SELECTOR_EXIT_DURATION_MS = 100;
@@ -3508,18 +3519,22 @@ const ScopedModelSelector: React.FC<ModelSelectorProps & { ownsTarget: () => boo
                     aria-hidden={activePanel === 'modes' || undefined}
                     {...(activePanel === 'modes' ? { inert: '' } : {})}
                   >
-                    {smartView ? <NativeModelSelectionPanel
-                      key={routingIdentity} models={allModels}
-                      primary={resolveModelReference(allModels, 'primary', defaultModels) ?? undefined}
-                      economy={allModels.find(model => model.id === defaultModels.economy && isSelectableTextChatModel(model))}
-                      routing={{ mode: currentModelMode === 'smart' ? 'smart' : 'manual', available: routing.available, supported: Boolean(routing.status), ready: routing.status?.ready ?? false,
-                        issue: routing.status?.issue }}
-                      disabled={pickerDisabled || configLoadState !== 'ready'}
-                      onModeChange={mode => handleRoutingMode(mode, true)}
-                      onRoutingSettings={() => { if (routing.available) setRouterSettingsScope(routingIdentity); }}
-                      onConfigureModel={handleConfigureRoleModel}
-                      onSettings={handleOpenModelSettings}
-                    /> : currentModelMode ? (
+                    {smartView ? (
+                      <React.Suspense fallback={null}>
+                        <NativeModelSelectionPanel
+                          key={routingIdentity} models={allModels}
+                          primary={resolveModelReference(allModels, 'primary', defaultModels) ?? undefined}
+                          economy={allModels.find(model => model.id === defaultModels.economy && isSelectableTextChatModel(model))}
+                          routing={{ mode: currentModelMode === 'smart' ? 'smart' : 'manual', available: routing.available, supported: Boolean(routing.status), ready: routing.status?.ready ?? false,
+                            issue: routing.status?.issue }}
+                          disabled={pickerDisabled || configLoadState !== 'ready'}
+                          onModeChange={mode => handleRoutingMode(mode, true)}
+                          onRoutingSettings={() => { if (routing.available) setRouterSettingsScope(routingIdentity); }}
+                          onConfigureModel={handleConfigureRoleModel}
+                          onSettings={handleOpenModelSettings}
+                        />
+                      </React.Suspense>
+                    ) : currentModelMode ? (
                       <>
                         {currentModelMode === 'pool' && (
                           <dl className="openbitfun-model-selector__settings-row openbitfun-model-selector__settings-info-row" data-testid="chat-model-selector-settings-current-model">
@@ -3659,9 +3674,13 @@ const ScopedModelSelector: React.FC<ModelSelectorProps & { ownsTarget: () => boo
           { open: dropdownOpen, ownerRef: dropdownRef },
         )}
       </RetainedMountBoundary>
-      {routing.available && routerSettingsScope === routingIdentity && <ModelRouterSettings models={allModels} initialStatus={routing.status ?? undefined}
-        onClose={() => setRouterSettingsScope(null)} onSaved={() => { void loadConfigData(); void routing.refresh(); }}
-        onManageModels={() => { setRouterSettingsScope(null); handleOpenModelSettings(); }} />}
+      {routing.available && routerSettingsScope === routingIdentity && (
+        <React.Suspense fallback={null}>
+          <ModelRouterSettings models={allModels} initialStatus={routing.status ?? undefined}
+            onClose={() => setRouterSettingsScope(null)} onSaved={() => { void loadConfigData(); void routing.refresh(); }}
+            onManageModels={() => { setRouterSettingsScope(null); handleOpenModelSettings(); }} />
+        </React.Suspense>
+      )}
     </div>
   );
 };

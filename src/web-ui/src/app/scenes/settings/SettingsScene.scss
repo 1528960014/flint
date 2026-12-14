@@ -7,9 +7,9 @@
  */
 
 .openbitfun-settings-scene {
-  --settings-ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
-  --settings-ease-bounce: cubic-bezier(0.34, 1.4, 0.64, 1);
-  --settings-ease-snappy: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --settings-ease-spring: var(--flint-ease-arc, cubic-bezier(0.22, 1, 0.36, 1));
+  --settings-ease-bounce: var(--flint-ease-arc, cubic-bezier(0.34, 1.4, 0.64, 1));
+  --settings-ease-snappy: var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
   --settings-hairline: 1px;
 
   // Tactile soft-square switch geometry scoped to Settings (32x20 track, 16x16 thumb, 12px travel)
@@ -73,7 +73,7 @@
 
   .openbitfun-config-page-header__inner {
     padding-block-end: var(--openbitfun-space-4);
-    border-block-end: 1px solid color-mix(in srgb, var(--openbitfun-color-border-subtle) 78%, transparent);
+    border-block-end: 1px solid var(--flint-hairline, color-mix(in srgb, var(--openbitfun-color-border-subtle) 78%, transparent));
   }
 
   [data-openbitfun-component='page-header'] {
@@ -145,25 +145,25 @@
   }
 
   .openbitfun-config-page-section__body:not(.openbitfun-config-page-section__body--flush) {
-    border: var(--settings-hairline) solid color-mix(in srgb, var(--openbitfun-color-border-default) 56%, transparent);
+    border: var(--settings-hairline) solid var(--flint-hairline, color-mix(in srgb, var(--openbitfun-color-border-default) 56%, transparent));
     border-radius: var(--openbitfun-radius-lg);
     box-shadow:
       0 0 0 var(--settings-hairline) color-mix(in srgb, var(--openbitfun-color-content-on-light) 3%, transparent),
       0 1px 1px -1px color-mix(in srgb, var(--openbitfun-color-content-on-light) 9%, transparent),
       0 2px 6px -2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 4.5%, transparent),
-      inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-surface-raised) 88%, transparent);
+      var(--flint-specular-subtle, inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-surface-raised) 88%, transparent));
     transition:
-      border-color 180ms var(--settings-ease-snappy),
-      box-shadow 180ms var(--settings-ease-snappy);
+      border-color var(--flint-dur-mid, 180ms) var(--settings-ease-snappy),
+      box-shadow var(--flint-dur-mid, 180ms) var(--settings-ease-snappy);
 
     &:hover,
     &:focus-within {
-      border-color: color-mix(in srgb, var(--openbitfun-color-border-default) 82%, transparent);
+      border-color: var(--flint-hairline-elevated, color-mix(in srgb, var(--openbitfun-color-border-default) 82%, transparent));
       box-shadow:
         0 0 0 var(--settings-hairline) color-mix(in srgb, var(--openbitfun-color-content-on-light) 4%, transparent),
         0 1px 2px -1px color-mix(in srgb, var(--openbitfun-color-content-on-light) 10%, transparent),
         0 4px 12px -4px color-mix(in srgb, var(--openbitfun-color-content-on-light) 6%, transparent),
-        inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-surface-raised) 92%, transparent);
+        var(--flint-specular-top, inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-surface-raised) 92%, transparent));
     }
   }
 
@@ -183,7 +183,7 @@
       inset-block-start: 0;
       inset-inline: var(--openbitfun-space-5);
       height: var(--settings-hairline);
-      background: color-mix(in srgb, var(--openbitfun-color-border-subtle) 82%, transparent);
+      background: var(--flint-hairline, color-mix(in srgb, var(--openbitfun-color-border-subtle) 82%, transparent));
       pointer-events: none;
     }
   }
@@ -458,8 +458,12 @@
     [data-openbitfun-component='textarea']
   ) {
     transition:
-      border-color 150ms var(--settings-ease-snappy),
-      box-shadow 160ms var(--settings-ease-snappy);
+      border-color var(--flint-dur-fast, 150ms) var(--settings-ease-snappy),
+      box-shadow var(--flint-dur-fast, 160ms) var(--settings-ease-snappy);
+
+    &:focus-within {
+      box-shadow: 0 0 0 2px color-mix(in srgb, var(--openbitfun-color-accent-default) 18%, transparent);
+    }
   }
 
   :where([data-openbitfun-component='checkbox'], [data-openbitfun-component='radio']) {

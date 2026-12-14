@@ -10,8 +10,7 @@ import {
   watchDesktopAppDataDir,
 } from '@/infrastructure/desktop-host';
 import { createLogger } from '@/shared/utils/logger';
-import { MAX_SKIN_BYTES, parseSkin } from './flintSkin';
-import { SkinValidationError, type FlintSkin } from './skinTypes';
+import { MAX_SKIN_BYTES, SkinValidationError, type FlintSkin } from './skinTypes';
 
 const log = createLogger('LocalSkinFiles');
 const DIRECTORY = 'themes';
@@ -162,6 +161,7 @@ export class LocalSkinFiles {
               stat ? { expectedSize: stat.size } : undefined,
             );
             if (buffer.byteLength > MAX_SKIN_BYTES) throw new SkinValidationError('size');
+            const { parseSkin } = await import('./flintSkin');
             const { skin } = parseSkin(
               new TextDecoder('utf-8', { fatal: true }).decode(buffer),
               filename.slice(0, -5),

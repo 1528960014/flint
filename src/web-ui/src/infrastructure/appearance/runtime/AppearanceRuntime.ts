@@ -1,7 +1,6 @@
 import { createLogger } from '@/shared/utils/logger';
 import { AppearanceCompiler } from '../compiler/AppearanceCompiler';
 import type { AppearanceRegistry } from '../registry/AppearanceRegistry';
-import { sanitizeSkinCss } from '../flint/skinCss';
 import { applyPrismPreferencesToRoot } from '../flint/prismPreferences';
 import '../flint/flintGeometry.css';
 import '../flint/flintCraft.css';
@@ -137,9 +136,11 @@ export class AppearanceRuntime {
   ): Promise<ResolvedAppearance> {
     const nextRevision = this.revision + 1;
     const compiled = this.preflight(pkg, storedAssets);
-    const scopedSkinCss = skinCss === undefined ? '' : sanitizeSkinCss(
-      skinCss, `:root[data-openbitfun-appearance-revision="${nextRevision}"]`,
-    );
+    const scopedSkinCss = skinCss === undefined
+      ? ''
+      : (await import('../flint/skinCss')).sanitizeSkinCss(
+        skinCss, `:root[data-openbitfun-appearance-revision="${nextRevision}"]`,
+      );
     const preparedAssets = this.prepareAssets(compiled, storedAssets);
     const next: ResolvedAppearance = Object.freeze({
       ...compiled,
