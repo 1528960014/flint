@@ -77,8 +77,8 @@ export function UnifiedDiffViewer({
           <span className="truncate font-mono text-text" title={filePath ?? 'Unified Diff'}>
             {filePath ?? 'Unified Diff'}
           </span>
-          <span className="shrink-0 font-mono text-[11px] text-[color:var(--diff-plus)]">+{parsed.additions}</span>
-          <span className="shrink-0 font-mono text-[11px] text-[color:var(--diff-minus)]">-{parsed.deletions}</span>
+          <span className="shrink-0 font-mono text-meta text-[color:var(--diff-plus)]">+{parsed.additions}</span>
+          <span className="shrink-0 font-mono text-meta text-[color:var(--diff-minus)]">-{parsed.deletions}</span>
         </div>
         <CopyCodeButton source={diffText} label="复制 Diff" />
       </div>
@@ -99,10 +99,10 @@ export function UnifiedDiffViewer({
                     row.kind === 'meta' && 'bg-surface/60 text-text-muted',
                   )}
                 >
-                  <td className="w-10 select-none border-r-[length:var(--flint-hairline)] border-code-border px-1.5 text-right text-[11px] text-text-muted">
+                  <td className="w-10 select-none border-r-[length:var(--flint-hairline)] border-code-border px-1.5 text-right text-meta text-text-muted">
                     {row.oldLine ?? ''}
                   </td>
-                  <td className="w-10 select-none border-r-[length:var(--flint-hairline)] border-code-border px-1.5 text-right text-[11px] text-text-muted">
+                  <td className="w-10 select-none border-r-[length:var(--flint-hairline)] border-code-border px-1.5 text-right text-meta text-text-muted">
                     {row.newLine ?? ''}
                   </td>
                   <td

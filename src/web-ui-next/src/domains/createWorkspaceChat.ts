@@ -11,7 +11,11 @@ export async function createWorkspaceChat(): Promise<void> {
     return;
   }
   try {
-    const session = await useSessionCatalogStore.getState().createSession({ workspaceId: ws.id, workspacePath: ws.rootPath });
+    const session = await useSessionCatalogStore.getState().createSession({
+      workspaceId: ws.id,
+      workspacePath: ws.rootPath,
+      ...(ws.harnessType ? { mode: ws.harnessType } : {}),
+    });
     const current = selectActiveWorkspace(useWorkspaceStore.getState());
     if (current?.id === ws.id && current.rootPath === ws.rootPath &&
         useSessionCatalogStore.getState().activeSessionId === session.sessionId &&

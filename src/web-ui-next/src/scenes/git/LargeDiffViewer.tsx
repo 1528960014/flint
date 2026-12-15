@@ -35,8 +35,8 @@ function DiffRows({ text, index }: { text: string; index: DiffIndex }) {
           className={cn('absolute left-0 top-0 grid w-max min-w-full grid-cols-[6ch_6ch_3ch_1fr] whitespace-pre leading-5',
             r.kind === 'add' && 'bg-success/5', r.kind === 'del' && 'bg-danger/5',
             r.kind === 'meta' && 'text-text-muted', r.kind === 'hunk' && 'bg-info/5 text-info')}>
-          <span role="cell" className="select-none border-e border-code-border pe-1 text-end text-text-muted">{r.oldLine}</span>
-          <span role="cell" className="select-none border-e border-code-border pe-1 text-end text-text-muted">{r.newLine}</span>
+          <span role="cell" className="select-none border-e-[length:var(--flint-hairline)] border-code-border pe-1 text-end text-text-muted">{r.oldLine}</span>
+          <span role="cell" className="select-none border-e-[length:var(--flint-hairline)] border-code-border pe-1 text-end text-text-muted">{r.newLine}</span>
           <span role="cell" className="select-none text-center">{r.prefix}</span>
           <span role="cell">{r.content || ' '}</span>
         </div>)}
@@ -66,7 +66,7 @@ export function LargeDiffViewer({ filePath, diffText }: { filePath: string; diff
   }, [diffText, attempt]);
   const current = result?.source === diffText ? result : null;
   return <section data-slot="large-diff" className="flex min-h-0 min-w-0 flex-1 flex-col bg-code-bg text-text">
-    <header className="flex h-9 shrink-0 items-center gap-2 border-b border-border bg-surface px-3 text-xs">
+    <header className="flex h-9 shrink-0 items-center gap-2 border-b-[length:var(--flint-hairline)] border-border bg-surface px-3 text-xs">
       <span className="min-w-0 flex-1 truncate font-mono" title={filePath}>{filePath}</span>
       {current?.index && <><span className="text-success">+{current.index.additions}</span>
         <span className="text-danger">-{current.index.deletions}</span></>}

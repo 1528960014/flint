@@ -17,7 +17,7 @@ import { domainEventBus } from '@/domains/events/domainEventBus';
 
 export const MIN_SIDEBAR_WIDTH = 200;
 export const MAX_SIDEBAR_WIDTH = 400;
-export const DEFAULT_SIDEBAR_WIDTH = 256;
+export const DEFAULT_SIDEBAR_WIDTH = 264;
 
 const SIDEBAR_WIDTH_STORAGE_KEY = 'flint.ui-next.sidebarWidth';
 const SIDEBAR_OPEN_STORAGE_KEY = 'flint.ui-next.sidebarOpen';

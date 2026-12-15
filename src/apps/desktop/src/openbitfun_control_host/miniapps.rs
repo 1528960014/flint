@@ -10,7 +10,7 @@ use openbitfun_core::spark::lifecycle::{
 };
 use openbitfun_core::spark::{
     EsmDep, NpmDep, Spark, SparkChrome, SparkManager, SparkPermissions, SparkSource,
-    SparkWorkerPool,
+    SparkSurfaceManifest, SparkWorkerPool,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -47,6 +47,8 @@ struct Input {
     tags: Option<Vec<String>>,
     permissions: Option<SparkPermissions>,
     chrome: Option<SparkChrome>,
+    #[serde(alias = "spark_surfaces")]
+    spark_surfaces: Option<SparkSurfaceManifest>,
     html: Option<String>,
     css: Option<String>,
     ui_js: Option<String>,
@@ -84,6 +86,7 @@ fn editable_app(app: &Spark) -> Value {
         "appId": app.id, "version": app.version, "name": app.name,
         "description": app.description, "icon": app.icon, "category": app.category,
         "tags": app.tags, "permissions": app.permissions, "chrome": app.chrome,
+        "sparkSurfaces": app.spark_surfaces,
         "html": app.source.html, "css": app.source.css, "uiJs": app.source.ui_js,
         "workerJs": app.source.worker_js, "esmDependencies": app.source.esm_dependencies,
         "npmDependencies": app.source.npm_dependencies,
@@ -180,6 +183,7 @@ pub(super) async fn execute(
                     permissions: input.permissions,
                     chrome: input.chrome,
                     ai_context: None,
+                    spark_surfaces: input.spark_surfaces,
                 },
                 None,
             )
@@ -197,6 +201,7 @@ pub(super) async fn execute(
                     permissions: input.permissions.unwrap_or_default(),
                     chrome: input.chrome,
                     ai_context: None,
+                    spark_surfaces: input.spark_surfaces,
                 },
                 None,
             )

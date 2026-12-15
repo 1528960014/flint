@@ -61,7 +61,7 @@ async function exercise() {
     for (const reopen of ['pointer', 'shortcut']) {
       stage = 'collapse using ' + reopen;
       if (reopen === 'pointer') await shortcut(); else await click(toggle);
-      await wait('#flint-sidebar[hidden]');
+      await wait('#flint-rail-surface[hidden]');
       const collapsed = await evaluate(s => {
         const button = document.querySelector(s).getBoundingClientRect();
         const header = document.querySelector('header');
@@ -77,6 +77,16 @@ async function exercise() {
       await assertCaptionHitTests(win, screen, collapsed);
       if (reopen === 'pointer') await click(toggle); else await shortcut();
       await wait('[data-assistant-workspace="qa"]');
+      for (let i = 0; i < 60; ++i) {
+        const settled = await evaluate(() => {
+          const surface = document.querySelector('#flint-rail-surface[data-mode="fixed"]');
+          if (!surface) return false;
+          const r = surface.getBoundingClientRect();
+          return Math.abs(r.left) < 0.5 && getComputedStyle(surface).opacity === '1';
+        });
+        if (settled) break;
+        await sleep(30);
+      }
       stage = 'expanded control bounds';
       const expanded = await evaluate(s => {
         const points = [];

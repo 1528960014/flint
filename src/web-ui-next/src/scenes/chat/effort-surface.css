@@ -1,0 +1,286 @@
+/* Shared reactive effort spectrum & fluid capsule slider for web-ui-next. */
+
+[data-effort-band] {
+  --effort-a: #38bdf8;
+  --effort-b: var(--flint-accent);
+  --effort-c: color-mix(in oklab, var(--effort-a) 72%, #ffffff);
+  --effort-d: var(--effort-a);
+  --effort-energy: 0.48;
+  --effort-spectrum: repeating-linear-gradient(
+    104deg,
+    var(--effort-a) 0%,
+    var(--effort-b) 11%,
+    var(--effort-c) 22%,
+    var(--effort-d) 33%,
+    var(--effort-a) 42%
+  );
+}
+
+[data-effort-band='low'] {
+  --effort-a: #38bdf8;
+  --effort-b: var(--flint-info);
+  --effort-c: #22d3ee;
+  --effort-d: var(--flint-success);
+  --effort-energy: 0.56;
+}
+
+[data-effort-band='medium'] {
+  --effort-a: var(--flint-info);
+  --effort-b: var(--flint-accent);
+  --effort-c: #a855f7;
+  --effort-d: color-mix(in oklab, var(--effort-c) 65%, #ffffff);
+  --effort-energy: 0.72;
+}
+
+[data-effort-band='high'] {
+  --effort-a: var(--flint-accent);
+  --effort-b: #a855f7;
+  --effort-c: #ec4899;
+  --effort-d: color-mix(in oklab, var(--effort-c) 65%, var(--effort-b));
+  --effort-energy: 0.85;
+}
+
+[data-effort-band='xhigh'],
+[data-effort-band='max'] {
+  --effort-a: #818cf8;
+  --effort-b: #a855f7;
+  --effort-c: #ec4899;
+  --effort-d: var(--flint-warning);
+  --effort-energy: 0.94;
+}
+
+[data-effort-band='max'] {
+  --effort-energy: 1;
+}
+
+/* Composer rim lighting & bottom reflection (center masked out so text/hits stay crisp). */
+.flint-effort-surface {
+  position: relative;
+}
+
+.flint-effort-surface__light {
+  display: none;
+}
+
+.flint-effort-surface[data-effort] {
+  --effort-x: var(--effort-origin, 50%);
+  --effort-brightness: var(--effort-energy);
+}
+
+.flint-effort-surface[data-effort][data-effort-dragging] {
+  --effort-brightness: min(1, var(--effort-energy) + 0.2);
+}
+
+.flint-effort-surface[data-effort] > .flint-effort-surface__light {
+  display: block;
+  position: absolute;
+  inset: -1px;
+  box-sizing: border-box;
+  padding: 2px;
+  border-radius: inherit;
+  pointer-events: none;
+  overflow: hidden;
+  background-image: var(--effort-spectrum);
+  background-size: 100% 100%;
+  opacity: var(--effort-brightness);
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+}
+
+.flint-effort-surface[data-effort]::after {
+  content: '';
+  position: absolute;
+  inset-inline: 4%;
+  inset-block-start: 100%;
+  height: 7px;
+  border-radius: 9999px;
+  pointer-events: none;
+  background-image:
+    radial-gradient(ellipse at var(--effort-x) 0%, var(--effort-c), transparent 58%),
+    var(--effort-spectrum);
+  background-size: 100% 100%, 100% 100%;
+  filter: blur(5px);
+  opacity: calc(0.4 * var(--effort-brightness));
+}
+
+.flint-effort-surface[data-effort]:is([data-effort-band='xhigh'], [data-effort-band='max'])
+  [data-effort-send]:not(:disabled) {
+  box-shadow: 0 0 10px color-mix(in srgb, var(--effort-c) 55%, transparent);
+}
+
+/* Fluid capsule reasoning effort slider inside Popover. */
+.flint-effort-slider {
+  --effort-rail-fill: var(--effort-position, var(--effort-fill, 0%));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 248px;
+  padding: 2px;
+  user-select: none;
+}
+
+.flint-effort-slider__rail {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(var(--effort-count, 4), 1fr);
+  align-items: center;
+  height: 24px;
+  cursor: pointer;
+  touch-action: none;
+  outline: none;
+}
+
+.flint-effort-slider__track {
+  position: absolute;
+  inset-inline: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--flint-hover-wash);
+  border: var(--flint-hairline) solid var(--flint-control-edge);
+  overflow: hidden;
+}
+
+.flint-effort-slider__fill {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: var(--effort-rail-fill);
+  border-radius: inherit;
+  background: var(--flint-accent);
+  transition: width 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.flint-effort-slider[data-effort-fluid='true'] .flint-effort-slider__fill {
+  background-image: var(--effort-spectrum);
+  background-size: 100% 100%;
+}
+
+.flint-effort-slider[data-dragging] .flint-effort-slider__fill,
+.flint-effort-slider[data-dragging] .flint-effort-slider__handle {
+  transition: none;
+}
+
+.flint-effort-slider__tick {
+  position: relative;
+  z-index: 1;
+  justify-self: center;
+  width: 4px;
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--flint-border-strong);
+  pointer-events: none;
+}
+
+.flint-effort-slider__tick[data-filled='true'] {
+  background: var(--flint-accent-fg);
+  opacity: 0.7;
+}
+
+.flint-effort-slider__handle-lane {
+  position: absolute;
+  inset-inline: 12px;
+  inset-block: 0;
+  pointer-events: none;
+}
+
+.flint-effort-slider__handle {
+  position: absolute;
+  top: 50%;
+  left: var(--effort-rail-fill);
+  width: 18px;
+  height: 12px;
+  border-radius: 9999px;
+  transform: translate(-50%, -50%);
+  background: var(--flint-surface-elevated);
+  border: 1.5px solid var(--flint-accent);
+  box-shadow: var(--flint-shadow-control);
+  transition: left 200ms cubic-bezier(0.22, 1, 0.36, 1), transform 140ms ease;
+}
+
+.flint-effort-slider[data-effort-fluid='true'] .flint-effort-slider__handle {
+  border-color: var(--effort-b);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--effort-c) 45%, transparent), var(--flint-shadow-control);
+}
+
+.flint-effort-slider[data-dragging] .flint-effort-slider__handle {
+  transform: translate(-50%, -50%) scaleX(1.16) scaleY(0.92);
+}
+
+.flint-effort-slider__labels {
+  display: grid;
+  grid-template-columns: repeat(var(--effort-count, 4), minmax(0, 1fr));
+  gap: 2px;
+}
+
+/* Circular effort ring glyph: static at rest, GPU-free SVG stroke. */
+.flint-effort-ring {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  transform: rotate(-90deg);
+}
+
+.flint-effort-ring__track {
+  fill: none;
+  stroke: var(--flint-control-edge);
+  stroke-width: 1.75;
+}
+
+.flint-effort-ring__arc {
+  fill: none;
+  stroke: var(--effort-b, var(--flint-accent));
+  stroke-width: 1.85;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 180ms cubic-bezier(0.22, 1, 0.36, 1), stroke 160ms ease;
+}
+
+/* Keep idle composer effort surfaces 0fps (zero RecalcStyle / Paint cost).
+   Only animate GPU-composited opacity/transform during active drag or settle pulse. */
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  :root:not([data-flint-reduced-motion='reduce']) .flint-effort-surface[data-effort][data-effort-dragging] > .flint-effort-surface__light {
+    animation: flint-effort-breathe 1.8s ease-in-out infinite alternate;
+  }
+  :root:not([data-flint-reduced-motion='reduce']) .flint-effort-surface[data-effort][data-effort-pulse] > .flint-effort-surface__light {
+    container-type: size;
+  }
+  :root:not([data-flint-reduced-motion='reduce']) .flint-effort-surface[data-effort][data-effort-pulse] > .flint-effort-surface__light::after {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(145cqw, 145cqh);
+    aspect-ratio: 1;
+    background: conic-gradient(transparent 65%, var(--effort-d) 85%, #ffffff 94%, transparent);
+    opacity: 0;
+    animation: flint-effort-orbit-a 480ms ease-out;
+  }
+  :root:not([data-flint-reduced-motion='reduce']) .flint-effort-surface[data-effort][data-effort-pulse='b'] > .flint-effort-surface__light::after {
+    animation-name: flint-effort-orbit-b;
+  }
+}
+
+@media (forced-colors: active) {
+  .flint-effort-surface[data-effort] > .flint-effort-surface__light,
+  .flint-effort-surface[data-effort]::after {
+    display: none;
+  }
+}
+
+@keyframes flint-effort-breathe {
+  from { opacity: calc(0.78 * var(--effort-brightness)); }
+  to { opacity: var(--effort-brightness); }
+}
+
+@keyframes flint-effort-orbit-a {
+  from { transform: translate(-50%, -50%) rotate(-90deg); opacity: 0; }
+  16%, 76% { opacity: 1; }
+  to { transform: translate(-50%, -50%) rotate(270deg); opacity: 0; }
+}
+
+@keyframes flint-effort-orbit-b {
+  from { transform: translate(-50%, -50%) rotate(-90deg); opacity: 0; }
+  16%, 76% { opacity: 1; }
+  to { transform: translate(-50%, -50%) rotate(270deg); opacity: 0; }
+}

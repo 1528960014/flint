@@ -38,7 +38,7 @@ export function TaskFlow({ missions, delegations, bgJobs, onInspect }: {
         </span>)}
       </Card>
     </li>)}</ol>
-    {!!bgJobs.length && <aside className="space-y-2 border-t border-border pt-3">
+    {!!bgJobs.length && <aside className="space-y-2 border-t-[length:var(--flint-hairline)] border-border pt-3">
       <h3 className="flex items-center gap-1.5 text-xs font-semibold"><TerminalSquare size={14} />后台任务队列 ({bgJobs.length})</h3>
       {bgJobs.map(j => <div className="flex justify-between gap-2 text-xs" key={j.jobId}><span className="truncate">{j.title}</span><span>{j.status}</span></div>)}
     </aside>}
@@ -58,11 +58,11 @@ export function RunControls({ missions, delegations, onInspect, onCancel, onRefr
     <p className="text-xs text-text-muted">暂停只中断已绑定的当前回合，不是进程挂起；取消任务会连同仍在排队的下游一起归档。</p>
     {delegations && !running.length && !interrupted.length && <p className="text-xs">没有需要干预的回合或中断任务。</p>}
     {action.error && <ErrorCard title="干预未完成" detail={action.error} />}
-    {running.map(d => <div key={d.id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-border bg-canvas p-2 text-xs">
+    {running.map(d => <div key={d.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border-[length:var(--flint-hairline)] border-border bg-field p-2.5 text-xs">
       <button className="truncate text-left hover:underline" onClick={() => onInspect(d.missionId)}>{titles.get(d.missionId) ?? d.missionId} · {d.turnId}</button>
       <Button size="sm" disabled={action.busy} onClick={() => void action.run(async () => { await interrupt(d); await onRefresh(); })}><Pause size={12} />暂停当前回合</Button>
     </div>)}
-    {interrupted.map(m => <div key={m.missionId} className="flex flex-wrap items-center justify-between gap-2 rounded border border-warning/50 bg-canvas p-2 text-xs">
+    {interrupted.map(m => <div key={m.missionId} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border-[length:var(--flint-hairline)] border-warning/45 bg-warning/5 p-2.5 text-xs">
       <button className="truncate text-left hover:underline" onClick={() => onInspect(m.missionId)}>{m.title} · 已中断</button>
       <Button size="sm" variant="danger" className="text-text" disabled={action.busy} onClick={() => void action.run(() => onCancel(m.missionId))}><Square size={12} />取消中断任务</Button>
     </div>)}

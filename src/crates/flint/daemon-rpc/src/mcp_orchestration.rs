@@ -36,22 +36,25 @@ use flint_items::{
     CloseItem, CreateItem, FlintItem, ItemEvent, ItemKey as StoreItemKey, ItemStatus, ItemStore,
     UpdateItem, ITEM_UPDATED,
 };
-use flint_memory2::mcp_tools::{normalize_tool_arguments, TOOL_MEMORY_REMEMBER, TOOL_MEMORY_SEARCH};
+use flint_memory2::mcp_tools::{
+    normalize_tool_arguments, TOOL_MEMORY_REMEMBER, TOOL_MEMORY_SEARCH,
+};
 use flint_memory2::{MemoryRoots, VaultSecretStore};
 use flint_super_agent::{
     AssistantSessionSummary, ListAssistantSessionsRequest, ListAssistantSessionsResponse,
 };
 use openbitfun_core::flint_mcp_orchestration::{
     acp_injection::authenticate_loopback_caller, build_injection, generate_session_token,
-    super_agent_bridge::with_delivery_source,
-    loopback_server_for_workspace, register_loopback_base, AcpHarness, AcpInjection,
-    BackgroundJobBackend, BoardPostRequest, BoardPostResponse, FingerprintBrowserBackend,
-    FlintMcpTransport, FlintOrchestrationTools, InjectionRequest, ItemAddRequest, ItemCloseRequest,
+    loopback_server_for_workspace, register_loopback_base,
+    super_agent_bridge::with_delivery_source, AcpHarness, AcpInjection, BackgroundJobBackend,
+    BoardPostRequest, BoardPostResponse, FingerprintBrowserBackend, FlintMcpTransport,
+    FlintOrchestrationTools, InjectionRequest, ItemAddRequest, ItemCloseRequest,
     ItemCommentRequest, ItemDetailView, ItemEventView, ItemKey, ItemListFilter, ItemSetRequest,
-    ItemSummary, ItemView, McpServer, McpToolDefinition, McpToolError, Memory2McpBackend,
-    NewChatRequest, NewChatResponse, OrchestrationBackend, StreamableHttpFraming,
-    SuperAgentMcpBackend, ToolProvider, WorkerListFilter, WorkerReadRequest, WorkerReadResponse,
-    WorkerSendRequest, WorkerStartRequest, WorkerStopRequest, WorkerView, SERVER_NAME,
+    ItemSummary, ItemView, McpServer, McpToolCallResult, McpToolDefinition, McpToolError,
+    Memory2McpBackend, NewChatRequest, NewChatResponse, OrchestrationBackend,
+    StreamableHttpFraming, SuperAgentMcpBackend, ToolProvider, WorkerListFilter, WorkerReadRequest,
+    WorkerReadResponse, WorkerSendRequest, WorkerStartRequest, WorkerStopRequest, WorkerView,
+    SERVER_NAME,
 };
 use openbitfun_core::flint_orchestration::WorkerStatus;
 use openbitfun_core::util::process_manager::create_tokio_command;
@@ -240,7 +243,11 @@ fn sanitize_id_component(raw: &str) -> String {
     }
 }
 
-fn is_assistant_workspace_path(workspaces: &WorkspaceStore, path: &Path, info: Option<&WorkspaceInfoDto>) -> bool {
+fn is_assistant_workspace_path(
+    workspaces: &WorkspaceStore,
+    path: &Path,
+    info: Option<&WorkspaceInfoDto>,
+) -> bool {
     if info.is_some_and(|ws| ws.workspace_kind.eq_ignore_ascii_case("assistant")) {
         return true;
     }
@@ -697,7 +704,9 @@ impl DaemonOrchestrationBackend {
             .for_workspace(self.workspace_root.clone())
     }
 
-    async fn fetch_all_workers(adapter: &DaemonMcpRuntimeAdapter) -> Result<Vec<LocalWorkerRecord>, McpToolError> {
+    async fn fetch_all_workers(
+        adapter: &DaemonMcpRuntimeAdapter,
+    ) -> Result<Vec<LocalWorkerRecord>, McpToolError> {
         if let Some(val) = adapter
             .try_dispatch_command("flint_worker_list", json!({}))
             .await
@@ -740,7 +749,9 @@ impl DaemonOrchestrationBackend {
                     .get_worker(&worker_id)
                     .ok()
                     .flatten()
-                    .is_some_and(|record| owner_ids.iter().any(|id| id == &record.lead_assistant_id))
+                    .is_some_and(|record| {
+                        owner_ids.iter().any(|id| id == &record.lead_assistant_id)
+                    })
             })
             .await
             .unwrap_or(false);
@@ -756,9 +767,15 @@ impl DaemonOrchestrationBackend {
         else {
             return false;
         };
-        scoped_workspace_root(&adapter.workspaces, bound_root, project_workspace_id, false, path)
-            .await
-            .is_ok()
+        scoped_workspace_root(
+            &adapter.workspaces,
+            bound_root,
+            project_workspace_id,
+            false,
+            path,
+        )
+        .await
+        .is_ok()
     }
 
     async fn scoped_worker(
@@ -963,9 +980,8 @@ impl OrchestrationBackend for DaemonOrchestrationBackend {
                     }
                 }
             }
-            let record = updated.ok_or_else(|| {
-                McpToolError::not_found(format!("Worker not found: {worker_id}"))
-            })?;
+            let record = updated
+                .ok_or_else(|| McpToolError::not_found(format!("Worker not found: {worker_id}")))?;
             adapter.emit_event(
                 WORKER_UPDATED_EVENT,
                 serde_json::to_value(record.clone().into_view()).unwrap_or(Value::Null),
@@ -1015,7 +1031,10 @@ impl OrchestrationBackend for DaemonOrchestrationBackend {
             Ok::<_, McpToolError>(scoped)
         })??;
 
-        Ok(workers.into_iter().map(LocalWorkerRecord::into_view).collect())
+        Ok(workers
+            .into_iter()
+            .map(LocalWorkerRecord::into_view)
+            .collect())
     }
 
     fn worker_read(&self, request: WorkerReadRequest) -> Result<WorkerReadResponse, McpToolError> {
@@ -1130,9 +1149,8 @@ impl OrchestrationBackend for DaemonOrchestrationBackend {
                     }
                 }
             }
-            let record = updated.ok_or_else(|| {
-                McpToolError::not_found(format!("Worker not found: {worker_id}"))
-            })?;
+            let record = updated
+                .ok_or_else(|| McpToolError::not_found(format!("Worker not found: {worker_id}")))?;
             adapter.emit_event(
                 WORKER_UPDATED_EVENT,
                 serde_json::to_value(record.clone().into_view()).unwrap_or(Value::Null),
@@ -1549,7 +1567,10 @@ fn decode_bg_job_bytes(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
 
 fn bg_job_line_preview(bytes: &[u8]) -> String {
     let text = decode_bg_job_bytes(bytes);
-    strip_ansi_codes(&truncate_chars(text.trim_end_matches('\r'), MAX_BG_JOB_LINE_CHARS))
+    strip_ansi_codes(&truncate_chars(
+        text.trim_end_matches('\r'),
+        MAX_BG_JOB_LINE_CHARS,
+    ))
 }
 
 fn read_tail_lines_from_file(path: &Path, max_lines: usize) -> Vec<String> {
@@ -2151,7 +2172,14 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
         }
 
         let detail = block_on_daemon(async move {
-            if let Some(live) = adapter.live_bg_jobs.lock().await.by_id.get(&job_id).cloned() {
+            if let Some(live) = adapter
+                .live_bg_jobs
+                .lock()
+                .await
+                .by_id
+                .get(&job_id)
+                .cloned()
+            {
                 let guard = live.lock().await;
                 return Ok(DaemonBackgroundJobDetail {
                     job: guard.view.clone(),
@@ -2161,8 +2189,9 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
 
             let jobs_dir = adapter.flint_native.bg_jobs_dir().to_path_buf();
             let meta_path = jobs_dir.join(format!("{}.json", sanitize_id_component(&job_id)));
-            let raw = std::fs::read_to_string(&meta_path)
-                .map_err(|_| McpToolError::not_found(format!("Background job not found: {job_id}")))?;
+            let raw = std::fs::read_to_string(&meta_path).map_err(|_| {
+                McpToolError::not_found(format!("Background job not found: {job_id}"))
+            })?;
             let job: DaemonBackgroundJobView = serde_json::from_str(&raw)
                 .map_err(|err| McpToolError::internal(format!("Invalid job metadata: {err}")))?;
             let tail_lines = read_tail_lines_from_file(Path::new(&job.log_path), tail_limit);
@@ -2196,8 +2225,14 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
                     }
                 }
             }
-            let live_entries: Vec<Arc<TokioMutex<LiveBackgroundJob>>> =
-                adapter.live_bg_jobs.lock().await.by_id.values().cloned().collect();
+            let live_entries: Vec<Arc<TokioMutex<LiveBackgroundJob>>> = adapter
+                .live_bg_jobs
+                .lock()
+                .await
+                .by_id
+                .values()
+                .cloned()
+                .collect();
             for live in live_entries {
                 let guard = live.lock().await;
                 by_id.insert(guard.view.id.clone(), guard.view.clone());
@@ -2215,7 +2250,11 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
                     None => true,
                 })
                 .collect();
-            jobs.sort_by(|a, b| b.started_at.cmp(&a.started_at).then_with(|| a.id.cmp(&b.id)));
+            jobs.sort_by(|a, b| {
+                b.started_at
+                    .cmp(&a.started_at)
+                    .then_with(|| a.id.cmp(&b.id))
+            });
             jobs
         })?;
 
@@ -2233,14 +2272,23 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
         let jobs_dir = adapter.flint_native.bg_jobs_dir().to_path_buf();
 
         let view = block_on_daemon(async move {
-            let live = adapter.live_bg_jobs.lock().await.by_id.get(&job_id).cloned();
+            let live = adapter
+                .live_bg_jobs
+                .lock()
+                .await
+                .by_id
+                .get(&job_id)
+                .cloned();
             if let Some(live) = live {
-                return cancel_live_bg_job(live).await.map_err(McpToolError::internal);
+                return cancel_live_bg_job(live)
+                    .await
+                    .map_err(McpToolError::internal);
             }
 
             let meta_path = jobs_dir.join(format!("{}.json", sanitize_id_component(&job_id)));
-            let raw = std::fs::read_to_string(&meta_path)
-                .map_err(|_| McpToolError::not_found(format!("Background job not found: {job_id}")))?;
+            let raw = std::fs::read_to_string(&meta_path).map_err(|_| {
+                McpToolError::not_found(format!("Background job not found: {job_id}"))
+            })?;
             let mut job: DaemonBackgroundJobView = serde_json::from_str(&raw)
                 .map_err(|err| McpToolError::internal(format!("Invalid job metadata: {err}")))?;
             if !job.status.is_active() {
@@ -2694,7 +2742,7 @@ impl DaemonMcpOrchestrationServer {
             adapter: self.adapter.clone(),
         });
 
-        let provider: Arc<dyn ToolProvider> = Arc::new(
+        let inner_provider: Arc<dyn ToolProvider> = Arc::new(
             FlintOrchestrationTools::new(backend)
                 .with_memory(memory)
                 .with_super_agent(super_agent)
@@ -2702,6 +2750,8 @@ impl DaemonMcpOrchestrationServer {
                 .with_fingerprint_browser(fingerprint_browser)
                 .with_default_workspace_root(workspace_key.clone()),
         );
+        let provider: Arc<dyn ToolProvider> =
+            Arc::new(SparkToolsOverlayProvider::new(inner_provider));
         let server = Arc::new(
             McpServer::new(Arc::clone(&provider), generate_session_token())
                 .with_workspace_root(workspace_key),
@@ -2792,7 +2842,14 @@ impl DaemonMcpOrchestrationServer {
             }
             return active.root_path;
         }
-        if let Some(first) = self.adapter.workspaces.get_opened().await.into_iter().next() {
+        if let Some(first) = self
+            .adapter
+            .workspaces
+            .get_opened()
+            .await
+            .into_iter()
+            .next()
+        {
             if let Some(canonical) = canonical_workspace_root(Path::new(&first.root_path)) {
                 return canonical.to_string_lossy().into_owned();
             }
@@ -2824,7 +2881,9 @@ impl DaemonMcpOrchestrationServer {
             Ok(listener) => listener,
             Err(error) => {
                 self.started.store(false, Ordering::SeqCst);
-                return Err(format!("Flint Orchestration MCP loopback bind failed: {error}"));
+                return Err(format!(
+                    "Flint Orchestration MCP loopback bind failed: {error}"
+                ));
             }
         };
         let bound = match listener.local_addr() {
@@ -2892,7 +2951,9 @@ impl DaemonMcpOrchestrationServer {
         let server = Arc::clone(self);
         handle.spawn(async move {
             if let Err(error) = server.start().await {
-                log::warn!("Flint Daemon Orchestration MCP loopback server failed to start: {error}");
+                log::warn!(
+                    "Flint Daemon Orchestration MCP loopback server failed to start: {error}"
+                );
             }
         });
     }
@@ -2945,7 +3006,8 @@ impl DaemonMcpOrchestrationServer {
         args: Value,
         workspace_root: Option<&Path>,
     ) -> Result<Value, String> {
-        self.call_from_session(tool_name, args, workspace_root, None).await
+        self.call_from_session(tool_name, args, workspace_root, None)
+            .await
     }
 
     pub(crate) async fn call_from_session(
@@ -2971,10 +3033,10 @@ impl DaemonMcpOrchestrationServer {
         tokio::task::spawn_blocking(move || {
             with_delivery_source(source, || provider.call_tool(&name, &arguments))
         })
-            .await
-            .map_err(|err| format!("In-process MCP tool task failed: {err}"))?
-            .map(|res| res.value)
-            .map_err(|err| err.to_string())
+        .await
+        .map_err(|err| format!("In-process MCP tool task failed: {err}"))?
+        .map(|res| res.value)
+        .map_err(|err| err.to_string())
     }
 
     async fn delivery_source(
@@ -2983,7 +3045,10 @@ impl DaemonMcpOrchestrationServer {
         cwd: &str,
         session_id: Option<String>,
     ) -> Option<flint_super_agent::ChiefDeliveryTarget> {
-        if !matches!(tool, "super_agent_dispatch" | "super_agent_propose_workflow") {
+        if !matches!(
+            tool,
+            "super_agent_dispatch" | "super_agent_propose_workflow"
+        ) {
             return None;
         }
         crate::chief_delivery::resolve_source(&self.adapter.sessions, &session_id?, cwd).await
@@ -3021,6 +3086,117 @@ impl DaemonMcpOrchestrationServer {
             injection.http_url = Some(endpoint.url);
         }
         build_injection(injection).map_err(|error| error.to_string())
+    }
+}
+
+/// Wraps the standard orchestration `ToolProvider` to expose Spark 3.0
+/// bidirectional `agent_tools` discovery & invocation (`spark_list_tools` /
+/// `spark_invoke_tool`) to every connected ACP engine and in-process session.
+struct SparkToolsOverlayProvider {
+    inner: Arc<dyn ToolProvider>,
+}
+
+impl SparkToolsOverlayProvider {
+    fn new(inner: Arc<dyn ToolProvider>) -> Self {
+        Self { inner }
+    }
+}
+
+impl ToolProvider for SparkToolsOverlayProvider {
+    fn list_tools(&self) -> Vec<McpToolDefinition> {
+        let mut tools = self.inner.list_tools();
+        tools.push(McpToolDefinition {
+            name: "spark_list_tools".to_string(),
+            description: "Discover Spark 3.0 `agent_tools` declared by installed Sparks and live mounted Spark bridges.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "sparkId": { "type": "string", "description": "Optional Spark ID to filter tools." }
+                },
+                "additionalProperties": false
+            }),
+        });
+        tools.push(McpToolDefinition {
+            name: "spark_invoke_tool".to_string(),
+            description: "Invoke a Spark 3.0 `agent_tool` on an installed Spark (auto-waking idle Sparks via SparkKeepAliveHost when needed).".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "sparkId": { "type": "string", "description": "Target Spark ID." },
+                    "toolName": { "type": "string", "description": "Spark tool / action name (e.g. wave.next, focus.start)." },
+                    "params": { "type": "object", "description": "Optional JSON object parameters." },
+                    "autoWake": { "type": "boolean", "description": "Auto-wake unmounted Spark in background host (default true)." },
+                    "timeoutMs": { "type": "integer", "description": "Optional timeout in ms (100..60000)." }
+                },
+                "required": ["sparkId", "toolName"],
+                "additionalProperties": false
+            }),
+        });
+        tools
+    }
+
+    fn call_tool(&self, name: &str, arguments: &Value) -> Result<McpToolCallResult, McpToolError> {
+        match name {
+            "spark_list_tools" => {
+                let spark_id = arguments
+                    .get("sparkId")
+                    .or_else(|| arguments.get("spark_id"))
+                    .or_else(|| arguments.get("appId"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let result = block_on_daemon(async move {
+                    crate::spark_runtime_bridge::spark_surface_bridge::global()
+                        .list_agent_tools(spark_id.as_deref())
+                        .await
+                })?
+                .map_err(McpToolError::internal)?;
+                Ok(McpToolCallResult::read(result))
+            }
+            "spark_invoke_tool" => {
+                let spark_id = arguments
+                    .get("sparkId")
+                    .or_else(|| arguments.get("spark_id"))
+                    .or_else(|| arguments.get("appId"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .ok_or_else(|| {
+                        McpToolError::invalid_params("spark_invoke_tool requires sparkId")
+                    })?;
+                let tool_name = arguments
+                    .get("toolName")
+                    .or_else(|| arguments.get("tool_name"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .ok_or_else(|| {
+                        McpToolError::invalid_params("spark_invoke_tool requires toolName")
+                    })?;
+                let params = arguments
+                    .get("params")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                let auto_wake = arguments
+                    .get("autoWake")
+                    .or_else(|| arguments.get("auto_wake"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let timeout_ms = arguments
+                    .get("timeoutMs")
+                    .or_else(|| arguments.get("timeout_ms"))
+                    .and_then(Value::as_u64);
+                let result = block_on_daemon(async move {
+                    crate::spark_runtime_bridge::spark_surface_bridge::global()
+                        .invoke_agent_tool(&spark_id, &tool_name, params, auto_wake, timeout_ms)
+                        .await
+                })?
+                .map_err(McpToolError::internal)?;
+                Ok(McpToolCallResult::write(result))
+            }
+            _ => self.inner.call_tool(name, arguments),
+        }
     }
 }
 
@@ -3109,7 +3285,9 @@ async fn handle_mcp_http_post(
     let source = if session_id.is_some() {
         let request = serde_json::from_str::<Value>(&body).unwrap_or_default();
         let tool = request["params"]["name"].as_str().unwrap_or_default();
-        server_host.delivery_source(tool, &workspace, session_id).await
+        server_host
+            .delivery_source(tool, &workspace, session_id)
+            .await
     } else {
         None
     };
@@ -3117,7 +3295,9 @@ async fn handle_mcp_http_post(
     let mcp_server = Arc::clone(&entry.server);
     let response = tokio::task::spawn_blocking(move || {
         let body = normalize_memory_call_payload(body);
-        with_delivery_source(source, || StreamableHttpFraming::handle_request(&mcp_server, &body))
+        with_delivery_source(source, || {
+            StreamableHttpFraming::handle_request(&mcp_server, &body)
+        })
     })
     .await
     .ok()
@@ -3248,8 +3428,14 @@ pub fn register_mcp_orchestration_commands(
                 .await
                 .map_err(|err| format!("bg job list task failed: {err}"))?;
 
-                let live_entries: Vec<Arc<TokioMutex<LiveBackgroundJob>>> =
-                    adapter.live_bg_jobs.lock().await.by_id.values().cloned().collect();
+                let live_entries: Vec<Arc<TokioMutex<LiveBackgroundJob>>> = adapter
+                    .live_bg_jobs
+                    .lock()
+                    .await
+                    .by_id
+                    .values()
+                    .cloned()
+                    .collect();
                 for live in live_entries {
                     let guard = live.lock().await;
                     by_id.insert(guard.view.id.clone(), guard.view.clone());
@@ -3302,7 +3488,14 @@ pub fn register_mcp_orchestration_commands(
                     .unwrap_or(DEFAULT_BG_JOB_TAIL_LINES)
                     .clamp(1, MAX_BG_JOB_TAIL_LINES);
 
-                if let Some(live) = adapter.live_bg_jobs.lock().await.by_id.get(&job_id).cloned() {
+                if let Some(live) = adapter
+                    .live_bg_jobs
+                    .lock()
+                    .await
+                    .by_id
+                    .get(&job_id)
+                    .cloned()
+                {
                     let guard = live.lock().await;
                     let detail = DaemonBackgroundJobDetail {
                         job: guard.view.clone(),
@@ -3351,33 +3544,40 @@ pub fn register_mcp_orchestration_commands(
                     return Ok(Value::Null);
                 };
                 let jobs_dir = adapter.flint_native.bg_jobs_dir().to_path_buf();
-                let live = adapter.live_bg_jobs.lock().await.by_id.get(&job_id).cloned();
+                let live = adapter
+                    .live_bg_jobs
+                    .lock()
+                    .await
+                    .by_id
+                    .get(&job_id)
+                    .cloned();
                 if let Some(live) = live {
                     let updated = cancel_live_bg_job(live).await?;
                     return serde_json::to_value(updated).map_err(|err| err.to_string());
                 }
 
                 let meta_path = jobs_dir.join(format!("{}.json", sanitize_id_component(&job_id)));
-                let updated = tokio::task::spawn_blocking(move || -> Option<DaemonBackgroundJobView> {
-                    if !meta_path.is_file() {
-                        return None;
-                    }
-                    let raw = std::fs::read_to_string(&meta_path).ok()?;
-                    let mut job: DaemonBackgroundJobView = serde_json::from_str(&raw).ok()?;
-                    if !job.status.is_active() {
-                        return Some(job);
-                    }
-                    let now = Utc::now().to_rfc3339();
-                    job.status = BackgroundJobStatus::Cancelled;
-                    job.updated_at = now.clone();
-                    if job.finished_at.is_none() {
-                        job.finished_at = Some(now);
-                    }
-                    persist_bg_job_view(&jobs_dir, &job);
-                    Some(job)
-                })
-                .await
-                .map_err(|err| format!("bg job cancel task failed: {err}"))?;
+                let updated =
+                    tokio::task::spawn_blocking(move || -> Option<DaemonBackgroundJobView> {
+                        if !meta_path.is_file() {
+                            return None;
+                        }
+                        let raw = std::fs::read_to_string(&meta_path).ok()?;
+                        let mut job: DaemonBackgroundJobView = serde_json::from_str(&raw).ok()?;
+                        if !job.status.is_active() {
+                            return Some(job);
+                        }
+                        let now = Utc::now().to_rfc3339();
+                        job.status = BackgroundJobStatus::Cancelled;
+                        job.updated_at = now.clone();
+                        if job.finished_at.is_none() {
+                            job.finished_at = Some(now);
+                        }
+                        persist_bg_job_view(&jobs_dir, &job);
+                        Some(job)
+                    })
+                    .await
+                    .map_err(|err| format!("bg job cancel task failed: {err}"))?;
                 match updated {
                     Some(job) => {
                         let val = serde_json::to_value(&job).unwrap_or(Value::Null);
@@ -3407,7 +3607,14 @@ pub fn register_mcp_orchestration_commands(
                     return Ok(Value::Null);
                 };
                 let jobs_dir = adapter.flint_native.bg_jobs_dir().to_path_buf();
-                if let Some(live) = adapter.live_bg_jobs.lock().await.by_id.get(&job_id).cloned() {
+                if let Some(live) = adapter
+                    .live_bg_jobs
+                    .lock()
+                    .await
+                    .by_id
+                    .get(&job_id)
+                    .cloned()
+                {
                     let updated = {
                         let mut guard = live.lock().await;
                         guard.view.dismissed = true;
@@ -3421,19 +3628,20 @@ pub fn register_mcp_orchestration_commands(
                 }
 
                 let meta_path = jobs_dir.join(format!("{}.json", sanitize_id_component(&job_id)));
-                let updated = tokio::task::spawn_blocking(move || -> Option<DaemonBackgroundJobView> {
-                    if !meta_path.is_file() {
-                        return None;
-                    }
-                    let raw = std::fs::read_to_string(&meta_path).ok()?;
-                    let mut job: DaemonBackgroundJobView = serde_json::from_str(&raw).ok()?;
-                    job.dismissed = true;
-                    job.updated_at = Utc::now().to_rfc3339();
-                    persist_bg_job_view(&jobs_dir, &job);
-                    Some(job)
-                })
-                .await
-                .map_err(|err| format!("bg job dismiss task failed: {err}"))?;
+                let updated =
+                    tokio::task::spawn_blocking(move || -> Option<DaemonBackgroundJobView> {
+                        if !meta_path.is_file() {
+                            return None;
+                        }
+                        let raw = std::fs::read_to_string(&meta_path).ok()?;
+                        let mut job: DaemonBackgroundJobView = serde_json::from_str(&raw).ok()?;
+                        job.dismissed = true;
+                        job.updated_at = Utc::now().to_rfc3339();
+                        persist_bg_job_view(&jobs_dir, &job);
+                        Some(job)
+                    })
+                    .await
+                    .map_err(|err| format!("bg job dismiss task failed: {err}"))?;
                 match updated {
                     Some(job) => {
                         let val = serde_json::to_value(&job).unwrap_or(Value::Null);
@@ -3641,8 +3849,15 @@ pub(crate) mod tests {
         }
         assert!(log.truncated);
         log.finish(&["actual last line".into()]).await.unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(),
-            [b"ABCDE".as_slice(), BG_JOB_LOG_LIMIT_NOTICE, b"actual last line\n"].concat());
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            [
+                b"ABCDE".as_slice(),
+                BG_JOB_LOG_LIMIT_NOTICE,
+                b"actual last line\n"
+            ]
+            .concat()
+        );
         assert_eq!(read_tail_lines_from_file(&path, 1), ["actual last line"]);
     }
 
@@ -3794,14 +4009,39 @@ pub(crate) mod tests {
         let harness = TestHarness::new("chief-mcp-route").await;
         let server = &harness.server;
         let host = server.adapter();
-        let chief = host.workspaces.create_assistant_workspace(Some("Chief".into()), None, None).await.unwrap();
-        host.workspaces.update_workspace_info(&json!({"workspaceId": chief.id, "tags": ["flint-chief"]})).await.unwrap();
-        let lead = host.workspaces.create_assistant_workspace(Some("Lead".into()), None, None).await.unwrap();
+        let chief = host
+            .workspaces
+            .create_assistant_workspace(Some("Chief".into()), None, None)
+            .await
+            .unwrap();
+        host.workspaces
+            .update_workspace_info(&json!({"workspaceId": chief.id, "tags": ["flint-chief"]}))
+            .await
+            .unwrap();
+        let lead = host
+            .workspaces
+            .create_assistant_workspace(Some("Lead".into()), None, None)
+            .await
+            .unwrap();
         for (sid, engine) in [("chief-a", "acp:antigravity"), ("chief-b", "standard")] {
             crate::flint_native::persist_new_session_record(
-                &host.sessions, &harness.events, sid, "Chief", engine, None, None, None,
-                Some(&chief.id), Some(&chief.root_path), None, None, None, None,
-            ).await.unwrap();
+                &host.sessions,
+                &harness.events,
+                sid,
+                "Chief",
+                engine,
+                None,
+                None,
+                None,
+                Some(&chief.id),
+                Some(&chief.root_path),
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
         }
         let url = server.start().await.unwrap();
         let endpoint = loopback_server_for_session(&chief.root_path, "chief-a").unwrap();
@@ -3811,16 +4051,32 @@ pub(crate) mod tests {
         let mut http = Value::Null;
         for (method, params) in [
             ("initialize", json!({"protocolVersion":"2025-11-25"})),
-            ("tools/call", json!({"name":"super_agent_dispatch", "arguments":args})),
+            (
+                "tools/call",
+                json!({"name":"super_agent_dispatch", "arguments":args}),
+            ),
         ] {
-            http = client.post(&url).bearer_auth(&endpoint.token)
+            http = client
+                .post(&url)
+                .bearer_auth(&endpoint.token)
                 .json(&json!({"jsonrpc":"2.0", "id":1, "method":method, "params":params}))
-                .send().await.unwrap().json().await.unwrap();
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
             assert!(http["error"].is_null(), "{http}");
         }
-        let kernel = server.call_from_session(
-            "super_agent_dispatch", args, Some(Path::new(&chief.root_path)), Some("chief-b".into()),
-        ).await.unwrap();
+        let kernel = server
+            .call_from_session(
+                "super_agent_dispatch",
+                args,
+                Some(Path::new(&chief.root_path)),
+                Some("chief-b".into()),
+            )
+            .await
+            .unwrap();
         let store = host.flint_native.super_agent_store();
         for row in store.list_delegations().unwrap() {
             let sid = if kernel["delegation"]["delegationId"] == row.delegation_id {
@@ -3829,8 +4085,17 @@ pub(crate) mod tests {
                 assert!(http.to_string().contains(&row.delegation_id));
                 "chief-a"
             };
-            assert!(store.transition_delegation(&row.delegation_id, flint_super_agent::DelegationStatus::Failed, Some("fixture")).unwrap());
-            let target = store.claim_chief_delivery(&row.delegation_id).unwrap().unwrap();
+            assert!(store
+                .transition_delegation(
+                    &row.delegation_id,
+                    flint_super_agent::DelegationStatus::Failed,
+                    Some("fixture")
+                )
+                .unwrap());
+            let target = store
+                .claim_chief_delivery(&row.delegation_id)
+                .unwrap()
+                .unwrap();
             assert_eq!(target.session_id, sid);
             assert_eq!(target.workspace_id, chief.id);
         }
@@ -3865,7 +4130,10 @@ pub(crate) mod tests {
         let unauth = client
             .post(&url)
             .header("Content-Type", "application/json")
-            .body(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }).to_string())
+            .body(
+                json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })
+                    .to_string(),
+            )
             .send()
             .await
             .expect("send unauthenticated request");
@@ -3876,7 +4144,10 @@ pub(crate) mod tests {
             .post(&url)
             .header("Content-Type", "application/json")
             .header("Authorization", "Bearer flint1.deadbeef.0000")
-            .body(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }).to_string())
+            .body(
+                json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })
+                    .to_string(),
+            )
             .send()
             .await
             .expect("send bad-token request");
@@ -3919,7 +4190,10 @@ pub(crate) mod tests {
             .post(&url)
             .header("Content-Type", "application/json")
             .header("Authorization", format!("Bearer {}", active.token))
-            .body(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }).to_string())
+            .body(
+                json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} })
+                    .to_string(),
+            )
             .send()
             .await
             .expect("send tools/list");
@@ -4072,7 +4346,10 @@ pub(crate) mod tests {
             .dispatch("flint_mcp_server_status", json!({}), harness.events.clone())
             .await;
         assert!(before.error.is_none());
-        assert_eq!(before.result.as_ref().unwrap()["running"], Value::Bool(false));
+        assert_eq!(
+            before.result.as_ref().unwrap()["running"],
+            Value::Bool(false)
+        );
 
         let ws_str = harness.workspace_dir.to_string_lossy().into_owned();
         let inj_before = router
@@ -4101,7 +4378,10 @@ pub(crate) mod tests {
         assert_eq!(status["url"], Value::String(url.clone()));
         assert_eq!(status["endpoint"], Value::String(url.clone()));
         assert!(status["port"].as_u64().unwrap_or(0) > 0);
-        assert!(status["boundAddress"].as_str().unwrap_or("").starts_with("127.0.0.1:"));
+        assert!(status["boundAddress"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with("127.0.0.1:"));
         assert!(status["toolCount"].as_u64().unwrap_or(0) >= 20);
         assert_eq!(status["memoryToolsEnabled"], Value::Bool(true));
         assert_eq!(status["superAgentToolsEnabled"], Value::Bool(true));
@@ -4120,7 +4400,11 @@ pub(crate) mod tests {
                 harness.events.clone(),
             )
             .await;
-        assert!(inj_after.error.is_none(), "unexpected error: {:?}", inj_after.error);
+        assert!(
+            inj_after.error.is_none(),
+            "unexpected error: {:?}",
+            inj_after.error
+        );
         let inj = inj_after.result.unwrap();
         assert_eq!(inj["serverName"], Value::String(SERVER_NAME.to_string()));
         assert_eq!(inj["transport"], Value::String("http".to_string()));

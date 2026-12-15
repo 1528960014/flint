@@ -17,7 +17,7 @@ export function DraftGuardDialog() {
       <AlertDialogContent className="max-w-md p-5">
         <AlertDialogTitle>有未保存的编辑</AlertDialogTitle>
         <AlertDialogDescription className="mt-2">离开前，要保存以下文件的更改吗？</AlertDialogDescription>
-        <ul className="my-4 max-h-48 overflow-auto rounded-md border border-border p-3 text-xs">
+        <ul className="my-4 max-h-48 overflow-auto rounded-lg border-[length:var(--flint-hairline)] border-border bg-surface p-3 text-xs">
           {prompt.paths.map(path => <li key={path} className="break-all font-mono">{path}</li>)}
         </ul>
         <div className="flex justify-end gap-2" aria-busy={prompt.busy}>

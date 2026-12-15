@@ -14,6 +14,7 @@ const BLOCKED_MUTATING_TOOLS: &[&str] = &[
     "RunCode",
     "InitSpark",
     "FinalizeSpark",
+    "InvokeSparkTool",
     "SaveCustomPreset",
     flint_memory2::TOOL_MEMORY_REMEMBER,
     flint_memory2::TOOL_MEMORY_FORGET,

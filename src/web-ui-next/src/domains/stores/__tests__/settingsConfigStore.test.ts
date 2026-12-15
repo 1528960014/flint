@@ -85,10 +85,16 @@ describe('settingsConfigStore', () => {
 
     await useSettingsConfigStore
       .getState()
-      .setFontPreferences({ fontPreset: 'editorial', cjkWeightLock: false, fontSizeScale: 'comfortable' });
+      .setFontPreferences({ fontPreset: 'editorial', cjkWeightLock: false, fontSizeScale: 'default' });
 
     expect(document.documentElement.getAttribute('data-flint-cjk-weight-lock')).toBe('off');
+    expect(document.documentElement.style.getPropertyValue('--flint-font-size-base')).toBe('16px');
+
+    await useSettingsConfigStore.getState().setFontPreferences({ fontSizeScale: 'compact' });
     expect(document.documentElement.style.getPropertyValue('--flint-font-size-base')).toBe('15px');
+
+    await useSettingsConfigStore.getState().setFontPreferences({ fontSizeScale: 'comfortable' });
+    expect(document.documentElement.style.getPropertyValue('--flint-font-size-base')).toBe('18px');
 
     await useSettingsConfigStore.getState().setLocale('en-US');
     expect(document.documentElement.lang).toBe('en-US');

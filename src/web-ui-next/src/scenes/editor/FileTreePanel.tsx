@@ -41,7 +41,7 @@ export function FileTreePanel({ rootPath, directoryCache, expandedDirs, loadingD
     if (!path) return;
     const item = Array.from(el.querySelectorAll<HTMLElement>('[data-tree-entry]')).find(b => b.dataset.treeEntry === path);
     if (item) { pendingFocus.current = null; item.focus({ preventScroll: true }); }
-  });
+  }, [top, bulk, cursor, current, rows]);
   function focus(index: number) {
     const row = rows[index], el = host.current;
     if (!row?.entry || !el) return;
@@ -75,8 +75,8 @@ export function FileTreePanel({ rootPath, directoryCache, expandedDirs, loadingD
         e.preventDefault();
       }}
       style={{ paddingInlineStart: r.depth * 14 + 8, height: ROW }}
-      className={cn('flint-focus-inset flex w-full items-center gap-1.5 rounded-md pe-2 text-left text-xs',
-        active ? 'bg-selection font-medium text-text' : 'text-text-muted hover:bg-surface-elevated hover:text-text')}>
+      className={cn('flint-focus-inset flex w-full items-center gap-1.5 rounded-md pe-2 text-left text-xs transition-colors',
+        active ? 'bg-selection font-medium text-text' : 'text-text-muted hover:bg-hover-wash hover:text-text')}>
       {entry.isDirectory ? <Chevron className="size-3.5 shrink-0" /> : <span className="w-3.5 shrink-0" />}
       <Icon className={cn('size-3.5 shrink-0', entry.isDirectory ? 'text-accent' : 'text-info')} />
       <span className="min-w-0 flex-1 truncate">{entry.name}</span>
@@ -88,13 +88,13 @@ export function FileTreePanel({ rootPath, directoryCache, expandedDirs, loadingD
     .map((row, i) => ({ row, index: first + i })) : [];
   // Keep the one roving focus target alive if the pointer scrolls it offscreen.
   if (bulk && roving >= 0 && !visible.some(v => v.index === roving)) visible.push({ row: rows[roving]!, index: roving });
-  return <aside data-editor-file-tree="true" className="flex h-full w-60 shrink-0 flex-col border-e border-border bg-sidebar">
-    <header className="flex items-center justify-between gap-2 border-b border-border px-2.5 py-2">
-      <span className="truncate text-[11px] font-semibold uppercase tracking-wider text-text-muted" title={rootPath}>
+  return <aside data-editor-file-tree="true" className="flex h-full w-60 shrink-0 flex-col border-e-[length:var(--flint-hairline)] border-border bg-sidebar">
+    <header className="flex items-center justify-between gap-2 border-b-[length:var(--flint-hairline)] border-border px-2.5 py-2">
+      <span className="truncate text-meta font-semibold uppercase tracking-wider text-text-muted" title={rootPath}>
         {rootPath.replace(/\\/g, '/').split('/').filter(Boolean).pop() ?? rootPath}</span>
       <Button variant="ghost" size="icon" onClick={onRefresh} title="刷新文件树" className="size-6"><RefreshCw size={14} /></Button>
     </header>
-    <div className="border-b border-border px-2 py-1.5"><div className="relative flex items-center">
+    <div className="border-b-[length:var(--flint-hairline)] border-border px-2 py-1.5"><div className="relative flex items-center">
       <Search className="pointer-events-none absolute start-2 size-3.5 text-text-muted" />
       <Input value={query} onChange={e => setQuery(e.target.value)} placeholder="过滤文件…" aria-label="过滤文件" className="h-7 ps-7 text-xs" />
     </div></div>

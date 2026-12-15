@@ -113,6 +113,7 @@
   var _rpcSeq = 0;
   var _pendingRpc = {};
   var _surfaceActionListeners = [];
+  var _busEventListeners = [];
 
   function callHostRpc(method, params) {
     return new Promise(function (resolve, reject) {
@@ -198,6 +199,15 @@
         entry.reject(new Error(msg.error.message || String(msg.error)));
       } else {
         entry.resolve(msg.result);
+      }
+      return;
+    }
+    if (msg.type === 'openbitfun:event' && msg.event === 'bus:event') {
+      var busPayload = msg.payload || {};
+      for (var bi = 0; bi < _busEventListeners.length; bi++) {
+        try {
+          _busEventListeners[bi](busPayload);
+        } catch (_busErr) {}
       }
       return;
     }
@@ -306,6 +316,46 @@
       return function () {
         var idx = _surfaceActionListeners.indexOf(listener);
         if (idx >= 0) _surfaceActionListeners.splice(idx, 1);
+      };
+    },
+  };
+
+  window.sparkBus = {
+    call: function (method, params) {
+      return callHostRpc(String(method || ''), params || {});
+    },
+    items: {
+      list: function (params) { return callHostRpc('bus.items.list', params || {}); },
+      read: function (params) { return callHostRpc('bus.items.read', params || {}); },
+      get: function (params) { return callHostRpc('bus.items.get', params || {}); },
+      create: function (params) { return callHostRpc('bus.items.create', params || {}); },
+      update: function (params) { return callHostRpc('bus.items.update', params || {}); },
+      comment: function (params) { return callHostRpc('bus.items.comment', params || {}); },
+      close: function (params) { return callHostRpc('bus.items.close', params || {}); },
+    },
+    workspace: {
+      read: function (params) { return callHostRpc('bus.workspace.read', params || {}); },
+      active: function (params) { return callHostRpc('bus.workspace.active', params || {}); },
+      list: function (params) { return callHostRpc('bus.workspace.list', params || {}); },
+      subscribe: function (params) { return callHostRpc('bus.workspace.subscribe', params || {}); },
+      unsubscribe: function () { return callHostRpc('bus.workspace.unsubscribe', {}); },
+    },
+    schedule: {
+      register: function (params) { return callHostRpc('bus.schedule.register', params || {}); },
+      list: function () { return callHostRpc('bus.schedule.list', {}); },
+      pause: function (jobId) { return callHostRpc('bus.schedule.pause', { jobId: jobId }); },
+      resume: function (jobId) { return callHostRpc('bus.schedule.resume', { jobId: jobId }); },
+      cancel: function (jobIdOrOpts) {
+        return callHostRpc('bus.schedule.cancel', typeof jobIdOrOpts === 'string' ? { jobId: jobIdOrOpts } : (jobIdOrOpts || {}));
+      },
+      trigger: function (jobId) { return callHostRpc('bus.schedule.trigger', { jobId: jobId }); },
+    },
+    onEvent: function (listener) {
+      if (typeof listener !== 'function') return function () {};
+      _busEventListeners.push(listener);
+      return function () {
+        var idx = _busEventListeners.indexOf(listener);
+        if (idx >= 0) _busEventListeners.splice(idx, 1);
       };
     },
   };

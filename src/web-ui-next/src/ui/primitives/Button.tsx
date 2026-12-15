@@ -24,8 +24,8 @@ const face = {
 } satisfies Record<ButtonVariant, string>;
 const ink = { primary: 'text-accent-fg', secondary: 'text-text', ghost: 'text-text-muted enabled:hover:text-text', danger: 'text-danger' };
 const sizeClass = {
-  sm: 'h-7 gap-1.5 rounded-md text-xs', md: 'h-8 gap-2 rounded-lg text-sm',
-  lg: 'h-10 gap-2 rounded-lg text-sm', icon: 'size-8 rounded-lg',
+  sm: 'h-7 gap-1.5 rounded-md text-label', md: 'h-8 gap-2 rounded-lg text-control',
+  lg: 'h-10 gap-2 rounded-lg text-control', icon: 'size-8 rounded-lg',
 };
 const padding = { sm: 'px-2.5', md: 'px-3', lg: 'px-4', icon: 'p-0' };
 

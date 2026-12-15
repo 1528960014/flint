@@ -370,12 +370,24 @@ async fn bench_ttft_parallel_readonly_wave_and_preset_hotswap_latency() {
     );
     assert!(ttft_ms < 250, "expected low TTFT (<250ms), got {ttft_ms}ms");
 
-    // Measure 6-preset hot-swap cycle latency.
+    // Measure 11-preset hot-swap cycle latency.
     let swap_t0 = Instant::now();
-    for preset in ["code", "verify", "research", "creator", "freehand", "code"] {
+    for preset in [
+        "plan",
+        "verify",
+        "debug",
+        "swarm",
+        "autopilot",
+        "code",
+        "freehand",
+        "research",
+        "review",
+        "creator",
+        "code",
+    ] {
         reg.apply_to_session(&mut session, preset).await.unwrap();
     }
-    let avg_swap_ms = swap_t0.elapsed().as_secs_f64() * 1000.0 / 6.0;
+    let avg_swap_ms = swap_t0.elapsed().as_secs_f64() * 1000.0 / 11.0;
     assert!(
         avg_swap_ms < 25.0,
         "expected fast preset hot-swap (<25ms avg), got {avg_swap_ms:.2}ms"

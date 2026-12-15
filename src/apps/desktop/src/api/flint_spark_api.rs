@@ -15,14 +15,15 @@ use openbitfun_core::spark::ai_bridge::{
     MiniAppAiMessagePlan, MiniAppAiMessageRole, MiniAppAiModelDescriptor, MiniAppAiUsage,
 };
 use openbitfun_core::spark::lifecycle::{
-    draft_worker_key, should_emit_worker_restarted, should_stop_worker_for_runtime_update,
-    spark_runtime_event_payload, worker_restart_reason, workspace_root_from_input,
-    miniapp_worker_stopped_payload, SparkCreateInput, SparkUpdatePatch,
+    draft_worker_key, miniapp_worker_stopped_payload, should_emit_worker_restarted,
+    should_stop_worker_for_runtime_update, spark_runtime_event_payload, worker_restart_reason,
+    workspace_root_from_input, SparkCreateInput, SparkUpdatePatch,
 };
 use openbitfun_core::spark::rate_limit::{MiniAppRateLimitState, MiniAppRateLimitSubject};
 use openbitfun_core::spark::{
     dispatch_host, is_host_primitive, EsmDep, NpmDep, RuntimeKind, Spark, SparkAiContext,
     SparkChrome, SparkManager, SparkMeta, SparkPermissions, SparkRuntimeProfile, SparkSource,
+    SparkSurfaceManifest,
 };
 use openbitfun_core::util::types::Message;
 use serde::{Deserialize, Serialize};
@@ -92,6 +93,8 @@ pub struct SparkCreateRequest {
     pub ai_context: Option<SparkAiContext>,
     #[serde(default)]
     pub chrome: Option<SparkChrome>,
+    #[serde(default, alias = "spark_surfaces")]
+    pub spark_surfaces: Option<SparkSurfaceManifest>,
     #[serde(default)]
     pub workspace_path: Option<String>,
 }
@@ -126,6 +129,8 @@ pub struct SparkUpdateRequest {
     pub ai_context: Option<SparkAiContext>,
     #[serde(default)]
     pub chrome: Option<SparkChrome>,
+    #[serde(default, alias = "spark_surfaces")]
+    pub spark_surfaces: Option<SparkSurfaceManifest>,
     #[serde(default)]
     pub workspace_path: Option<String>,
 }
@@ -146,18 +151,33 @@ pub enum SparkManageRequest {
         display_name: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
-    SetIcon { spark_id: String, icon: String },
+    SetIcon {
+        spark_id: String,
+        icon: String,
+    },
     #[serde(rename_all = "camelCase")]
-    Versions { spark_id: String },
+    Versions {
+        spark_id: String,
+    },
     #[serde(rename_all = "camelCase")]
-    Rollback { spark_id: String, version: u32 },
+    Rollback {
+        spark_id: String,
+        version: u32,
+    },
     #[serde(rename_all = "camelCase")]
-    GrantWorkspace { spark_id: String },
+    GrantWorkspace {
+        spark_id: String,
+    },
     #[serde(rename_all = "camelCase")]
-    GrantPath { spark_id: String, path: String },
+    GrantPath {
+        spark_id: String,
+        path: String,
+    },
     RuntimeStatus,
     #[serde(rename_all = "camelCase")]
-    InstallDeps { spark_id: String },
+    InstallDeps {
+        spark_id: String,
+    },
     #[serde(rename_all = "camelCase")]
     Recompile {
         spark_id: String,
@@ -167,7 +187,10 @@ pub enum SparkManageRequest {
         workspace_path: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
-    DialogMessage { spark_id: String, options: Value },
+    DialogMessage {
+        spark_id: String,
+        options: Value,
+    },
     #[serde(rename_all = "camelCase")]
     ImportFromPath {
         path: String,
@@ -183,7 +206,9 @@ pub enum SparkManageRequest {
         workspace_path: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
-    CustomizationMetadata { spark_id: String },
+    CustomizationMetadata {
+        spark_id: String,
+    },
     #[serde(rename_all = "camelCase")]
     DeclineBuiltinUpdate {
         spark_id: String,
@@ -240,7 +265,9 @@ pub enum SparkWorkerRequest {
         workspace_path: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
-    Stop { spark_id: String },
+    Stop {
+        spark_id: String,
+    },
     ListRunning,
     #[serde(rename_all = "camelCase")]
     DraftCall {
@@ -263,7 +290,10 @@ pub enum SparkWorkerRequest {
         workspace_path: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
-    DraftStop { spark_id: String, draft_id: String },
+    DraftStop {
+        spark_id: String,
+        draft_id: String,
+    },
 }
 
 #[derive(Debug, Deserialize)]
@@ -506,7 +536,8 @@ fn validate_market_host_call(method: &str, params: &Value) -> Result<(), String>
             | "perl"
     ) {
         return Err(
-            "Shells and general-purpose interpreters are forbidden for isolated Sparks.".to_string(),
+            "Shells and general-purpose interpreters are forbidden for isolated Sparks."
+                .to_string(),
         );
     }
     Ok(())
@@ -600,6 +631,7 @@ pub async fn flint_spark_create(
                 permissions: request.permissions,
                 ai_context: request.ai_context,
                 chrome: request.chrome,
+                spark_surfaces: request.spark_surfaces,
             },
             workspace_root.as_deref(),
         )
@@ -629,6 +661,7 @@ pub async fn flint_spark_update(
                 permissions: request.permissions,
                 ai_context: request.ai_context,
                 chrome: request.chrome,
+                spark_surfaces: request.spark_surfaces,
             },
             workspace_root.as_deref(),
         )
@@ -1386,8 +1419,10 @@ pub async fn flint_spark_ai(
                     match chunk_result {
                         Ok(chunk) => {
                             let has_text = chunk.text.as_ref().is_some_and(|t| !t.is_empty());
-                            let has_reasoning =
-                                chunk.reasoning_content.as_ref().is_some_and(|t| !t.is_empty());
+                            let has_reasoning = chunk
+                                .reasoning_content
+                                .as_ref()
+                                .is_some_and(|t| !t.is_empty());
                             if has_text || has_reasoning {
                                 if let Some(ref t) = chunk.text {
                                     full_text.push_str(t);
@@ -1398,7 +1433,11 @@ pub async fn flint_spark_ai(
                                     chunk.text,
                                     chunk.reasoning_content,
                                 );
-                                let _ = crate::host_events::emit_host_event_or_tauri(&app_handle, "spark://ai-stream", &payload);
+                                let _ = crate::host_events::emit_host_event_or_tauri(
+                                    &app_handle,
+                                    "spark://ai-stream",
+                                    &payload,
+                                );
                             }
                             if let Some(u) = chunk.usage {
                                 last_usage = Some(MiniAppAiUsage {
@@ -1416,7 +1455,11 @@ pub async fn flint_spark_ai(
                         Err(e) => {
                             let payload =
                                 ai_stream_error_payload(&spark_id, &stream_id, e.to_string());
-                            let _ = crate::host_events::emit_host_event_or_tauri(&app_handle, "spark://ai-stream", &payload);
+                            let _ = crate::host_events::emit_host_event_or_tauri(
+                                &app_handle,
+                                "spark://ai-stream",
+                                &payload,
+                            );
                             ai_stream_registry()
                                 .lock()
                                 .unwrap_or_else(|p| p.into_inner())
@@ -1427,7 +1470,11 @@ pub async fn flint_spark_ai(
                 }
                 let done_payload =
                     ai_stream_done_payload(&spark_id, &stream_id, full_text, last_usage);
-                let _ = crate::host_events::emit_host_event_or_tauri(&app_handle, "spark://ai-stream", &done_payload);
+                let _ = crate::host_events::emit_host_event_or_tauri(
+                    &app_handle,
+                    "spark://ai-stream",
+                    &done_payload,
+                );
                 ai_stream_registry()
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())

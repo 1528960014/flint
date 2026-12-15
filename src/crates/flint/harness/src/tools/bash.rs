@@ -124,7 +124,23 @@ impl KernelTool for BashTool {
             .await
             .map_err(|e| ToolError::Execution(e.to_string()))?;
 
-        let combined = res.formatted_output.clone();
+        let combined = if res.cancelled
+            && !res
+                .formatted_output
+                .contains("[interrupted by the user before this finished]")
+        {
+            if res.formatted_output.trim().is_empty() || res.formatted_output.trim() == "[cancelled]"
+            {
+                "[interrupted by the user before this finished]".to_string()
+            } else {
+                format!(
+                    "{}\n[interrupted by the user before this finished]",
+                    res.formatted_output
+                )
+            }
+        } else {
+            res.formatted_output.clone()
+        };
 
         Ok(ToolOutput {
             content_for_llm: combined,

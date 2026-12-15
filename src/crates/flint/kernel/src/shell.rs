@@ -817,6 +817,115 @@ pub fn classify_command_safety(command: &str) -> CommandSafety {
     CommandSafety::SafeReadOnly
 }
 
+/// Detect unmistakably destructive / high-risk shell commands that should NEVER be silently
+/// auto-approved by broad session grants and must display a prominent high-risk warning.
+pub fn classify_dangerous_command(command: &str) -> Option<&'static str> {
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let tokens: Vec<&str> = lower.split_whitespace().collect();
+
+    // 1. Destructive Git history / working tree wipes
+    if lower.contains("git ") {
+        let mut i = 0;
+        while i < tokens.len() {
+            if tokens[i] == "git" {
+                let rest = &tokens[i + 1..];
+                if let Some((pos, sub)) = rest
+                    .iter()
+                    .enumerate()
+                    .find(|(_, w)| !w.starts_with('-'))
+                {
+                    let sub_args = &rest[pos + 1..];
+                    match *sub {
+                        "push" => {
+                            if sub_args.iter().any(|a| {
+                                *a == "--force" || *a == "-f" || a.starts_with("--force-with-lease")
+                            }) {
+                                return Some("force-pushing Git history");
+                            }
+                        }
+                        "reset" => {
+                            if sub_args.iter().any(|a| *a == "--hard") {
+                                return Some("hard-resetting Git working tree");
+                            }
+                        }
+                        "clean" => {
+                            if sub_args.iter().any(|a| {
+                                a.starts_with('-') && a.contains('f') && (a.contains('d') || a.contains('x'))
+                            }) {
+                                return Some("force-cleaning untracked/ignored files");
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+
+    // 2. Recursive forced deletion targeting root, home, parent traversal, drive root, or .git
+    let has_rm_rf = tokens.windows(2).any(|w| {
+        w[0] == "rm" && w[1].starts_with('-') && w[1].contains('r') && w[1].contains('f')
+    }) || (tokens.contains(&"rm")
+        && tokens.iter().any(|t| *t == "-r" || *t == "-R" || *t == "--recursive")
+        && tokens.iter().any(|t| *t == "-f" || *t == "--force"));
+    if has_rm_rf {
+        let dangerous_target = tokens.iter().any(|t| {
+            let clean = t.trim_matches(|c| c == '\'' || c == '"');
+            clean == "/"
+                || clean == "/*"
+                || clean == "~"
+                || clean == "~/"
+                || clean.starts_with("~/")
+                || clean == "$home"
+                || clean.starts_with("$home/")
+                || clean == ".."
+                || clean.starts_with("../")
+                || clean == ".git"
+                || clean.ends_with("/.git")
+                || clean.starts_with("c:\\")
+                || clean.starts_with("/c/")
+        });
+        if dangerous_target {
+            return Some("recursive force-delete targeting root, home, parent, or .git");
+        }
+    }
+
+    // 3. Windows recursive force delete on sensitive paths
+    if (lower.contains("remove-item") && lower.contains("-recurse") && lower.contains("-force"))
+        || (lower.contains("rmdir") && lower.contains("/s"))
+        || (lower.contains("rd ") && lower.contains("/s"))
+    {
+        if lower.contains("c:\\")
+            || lower.contains("..")
+            || lower.contains(".git")
+            || lower.contains("$home")
+            || lower.contains("%userprofile%")
+        {
+            return Some("recursive Windows delete targeting system, parent, home, or .git");
+        }
+    }
+
+    // 4. Raw disk / system-level destructive utilities
+    if tokens.iter().any(|t| {
+        *t == "mkfs"
+            || t.starts_with("mkfs.")
+            || *t == "shutdown"
+            || *t == "reboot"
+            || *t == "diskpart"
+    }) || lower.contains("dd if=")
+        || lower.contains("chmod -r 777 /")
+    {
+        return Some("system-level or disk-destructive shell command");
+    }
+
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -926,6 +1035,23 @@ mod tests {
             classify_command_safety("ls 2>err.log"),
             CommandSafety::RequiresApproval
         );
+    }
+
+    #[test]
+    fn classifies_high_risk_destructive_commands() {
+        assert!(classify_dangerous_command("git status").is_none());
+        assert!(classify_dangerous_command("rm -rf target/tmp").is_none());
+        assert!(classify_dangerous_command("git push origin feature").is_none());
+
+        assert!(classify_dangerous_command("git push --force origin main").is_some());
+        assert!(classify_dangerous_command("git push -f origin main").is_some());
+        assert!(classify_dangerous_command("git reset --hard HEAD~1").is_some());
+        assert!(classify_dangerous_command("git clean -fdx").is_some());
+        assert!(classify_dangerous_command("rm -rf /").is_some());
+        assert!(classify_dangerous_command("rm -rf ~/.ssh").is_some());
+        assert!(classify_dangerous_command("rm -rf ..").is_some());
+        assert!(classify_dangerous_command("rm -rf .git").is_some());
+        assert!(classify_dangerous_command("dd if=/dev/zero of=/dev/sda").is_some());
     }
 
     #[tokio::test]

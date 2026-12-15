@@ -501,6 +501,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "31b698c5f9a010f6573133b09e0de5408834d0c82f8d7475a89fc1867a71cd90"
 dependencies = [
  "axum-core",
+ "base64 0.22.1",
  "bytes",
  "form_urlencoded",
  "futures-util",
@@ -519,8 +520,10 @@ dependencies = [
  "serde_json",
  "serde_path_to_error",
  "serde_urlencoded",
+ "sha1 0.10.7",
  "sync_wrapper",
  "tokio",
+ "tokio-tungstenite 0.29.0",
  "tower",
  "tower-layer",
  "tower-service",
@@ -2409,10 +2412,14 @@ dependencies = [
  "flint-items",
  "flint-kernel",
  "flint-memory2",
+ "flint-mobile-protocol",
+ "flint-relay-server",
  "flint-spark-runtime",
  "flint-super-agent",
  "futures-util",
  "hex",
+ "hostname",
+ "local-ip-address",
  "log",
  "notify",
  "openbitfun-acp",
@@ -2422,6 +2429,8 @@ dependencies = [
  "openbitfun-events",
  "openbitfun-product-domains",
  "portable-pty 0.8.1",
+ "qrcode",
+ "rand 0.8.7",
  "reqwest",
  "rusqlite",
  "serde",
@@ -2430,6 +2439,7 @@ dependencies = [
  "tar",
  "tempfile",
  "tokio",
+ "tokio-tungstenite 0.29.0",
  "tokio-util",
  "url",
  "urlencoding",
@@ -2618,6 +2628,42 @@ dependencies = [
  "thiserror 2.0.19",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "flint-mobile-protocol"
+version = "1.0.12"
+dependencies = [
+ "aes-gcm",
+ "base64 0.22.1",
+ "chrono",
+ "ed25519-dalek",
+ "hex",
+ "hkdf",
+ "rand 0.8.7",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.19",
+ "url",
+ "x25519-dalek",
+]
+
+[[package]]
+name = "flint-relay-server"
+version = "1.0.12"
+dependencies = [
+ "axum",
+ "clap",
+ "dashmap",
+ "flint-mobile-protocol",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite 0.29.0",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

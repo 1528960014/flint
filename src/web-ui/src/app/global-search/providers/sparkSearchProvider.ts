@@ -1,3 +1,4 @@
+import { useMiniAppStore } from '@/app/scenes/sparks/miniAppStore';
 import { pickLocalizedMeta } from '@/app/scenes/sparks/utils/pickLocalizedString';
 import { createSparkCommandProvider } from '@/features/sparks-kit/sparkCommandProvider';
 import { sparkAPI, type SparkMeta } from '@/infrastructure/api/service-api/SparkAPI';
@@ -55,6 +56,7 @@ export const sparkSearchProvider: GlobalSearchProvider = {
     const locale = request.locale ?? 'en-US';
     const apps = await sparkAPI.listMiniApps();
     if (signal.aborted) throw new DOMException('Search aborted', 'AbortError');
+    useMiniAppStore.getState().setApps(apps);
 
     const provider = createSparkCommandProvider(() => apps.map(app => {
       const { name, description, tags } = pickLocalizedMeta(app, locale);

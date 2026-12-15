@@ -33,6 +33,10 @@ export interface WorkspaceFileScope {
   workspacePath?: string;
 }
 
+export interface WriteFileContentOptions extends WorkspaceFileScope {
+  expectedHash?: string;
+}
+
 export interface WorkspaceInfoPatch {
   name?: string;
   description?: string | null;

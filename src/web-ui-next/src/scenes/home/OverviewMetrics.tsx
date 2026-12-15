@@ -46,7 +46,10 @@ export function OverviewMetrics({ stats, activity, days }: { stats?: Ledger; act
       {cards.map(({ id, title, icon: Icon, value, format, detail, unit, line, note, ratio }) => (
         <Card key={id} variant="outlined" className="home-metric" data-metric={id}>
           <dt className="flex items-center justify-between text-xs font-semibold text-text-muted">
-            {title}<Icon aria-hidden size={16} />
+            <span>{title}</span>
+            <span aria-hidden className="grid size-7 place-items-center rounded-lg bg-hover-wash">
+              <Icon size={15} />
+            </span>
           </dt>
           <dd className="home-metric-value" title={detail}>
             <span hidden={!stats}>{id === 'cost' && value !== null && value > 0 && value < .0001
@@ -57,7 +60,7 @@ export function OverviewMetrics({ stats, activity, days }: { stats?: Ledger; act
             <dd className="mt-1 text-meta text-text-muted">{note}</dd></>
             : <dd><Skeleton className="h-4 w-2/3" /></dd>}
           {ratio != null && <dd aria-hidden className="mt-3"><Progress value={100 * ratio} aria-label={title}>
-            <ProgressTrack className="h-0.5 bg-border"><ProgressIndicator className="bg-[var(--metric-tone)]" /></ProgressTrack>
+            <ProgressTrack className="h-1 bg-border"><ProgressIndicator className="bg-[var(--metric-tone)]" /></ProgressTrack>
           </Progress></dd>}
         </Card>
       ))}

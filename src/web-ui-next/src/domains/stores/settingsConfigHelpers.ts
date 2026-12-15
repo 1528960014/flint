@@ -17,9 +17,9 @@ export type ReducedMotionPreference = 'system' | 'reduce' | 'no-preference';
 
 const CUSTOM_SKINS_STORAGE_KEY = 'flint.ui-next.customSkins';
 const FONT_SCALE_PX: Readonly<Record<FontSizeScale, string>> = {
-  compact: '13px',
-  default: '14px',
-  comfortable: '15px',
+  compact: '15px',
+  default: '16px',
+  comfortable: '18px',
 };
 const FONT_STACK_BY_PRESET: Readonly<Record<FontPresetId, string>> = {
   harmony:

@@ -640,10 +640,17 @@ class WorkspaceManager {
         return workspace;
       }
 
+      const nextName = typeof update.name === 'string' && update.name.trim().length > 0
+        ? update.name
+        : workspace.name;
+      const nextDefaultNameNumber = update.defaultNameNumber !== undefined
+        ? update.defaultNameNumber
+        : (workspace.defaultNameNumber ?? null);
+
       return {
         ...workspace,
-        name: update.name,
-        defaultNameNumber: update.defaultNameNumber ?? null,
+        name: nextName,
+        defaultNameNumber: nextDefaultNameNumber,
         identity: update.identity ?? null,
       };
     };

@@ -8,7 +8,10 @@ import {
   flintKernelAPI,
   type HarnessPresetInfo,
 } from '@/infrastructure/api/service-api/FlintKernelAPI';
-import { KernelPresetSelector } from './KernelPresetSelector';
+import {
+  isLightweightModelForFreehand,
+  KernelPresetSelector,
+} from './KernelPresetSelector';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -65,7 +68,7 @@ describe('KernelPresetSelector', () => {
     container.remove();
   });
 
-  it('lists all 6 built-in presets plus workspace custom presets and hot-swaps mid-session', async () => {
+  it('lists all built-in presets plus workspace custom presets and hot-swaps mid-session', async () => {
     const customList: HarnessPresetInfo[] = [
       ...BUILTIN_KERNEL_PRESETS,
       {
@@ -114,7 +117,14 @@ describe('KernelPresetSelector', () => {
     const options = Array.from(
       document.querySelectorAll<HTMLButtonElement>('[data-testid="chat-kernel-preset-option"]'),
     );
-    expect(options).toHaveLength(7);
+    expect(options).toHaveLength(BUILTIN_KERNEL_PRESETS.length + 1);
+    for (const id of ['standard', 'plan', 'verify', 'debug', 'swarm', 'autopilot', 'review']) {
+      expect(options.some((el) => el.getAttribute('data-preset-id') === id)).toBe(true);
+    }
+    const groupLabels = Array.from(
+      document.querySelectorAll('[data-testid="chat-kernel-preset-group-label"]'),
+    ).map((el) => el.textContent);
+    expect(groupLabels).toEqual(['日常开发', '高阶编排', '只读与定制', '自定义模式']);
 
     const codeOption = options.find((el) => el.getAttribute('data-preset-id') === 'code');
     expect(codeOption).toBeDefined();
@@ -130,5 +140,39 @@ describe('KernelPresetSelector', () => {
     });
     expect(onPresetChange).toHaveBeenCalledWith('code');
     expect(trigger?.textContent).toContain('Code (PTC)');
+  });
+
+  it('shows a gentle hint on Freehand only when paired with a lightweight model', async () => {
+    expect(isLightweightModelForFreehand('gemini-3-flash')).toBe(true);
+    expect(isLightweightModelForFreehand('gpt-5-mini')).toBe(true);
+    expect(isLightweightModelForFreehand('claude-haiku-4-5')).toBe(true);
+    expect(isLightweightModelForFreehand('claude-opus-4-6')).toBe(false);
+    expect(isLightweightModelForFreehand('gpt-6.2-astra')).toBe(false);
+
+    vi.spyOn(flintKernelAPI, 'listPresets').mockResolvedValue([...BUILTIN_KERNEL_PRESETS]);
+
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <KernelPresetSelector
+          sessionId="sess-2"
+          workspacePath="/repo"
+          currentPresetId="standard"
+          currentModelName="gpt-5-mini"
+        />,
+      );
+    });
+
+    const trigger = document.querySelector<HTMLButtonElement>(
+      '[data-testid="chat-kernel-preset-selector-btn"]',
+    );
+    await act(async () => {
+      trigger!.click();
+    });
+    await flushMicrotasks();
+
+    const hint = document.querySelector('[data-testid="chat-kernel-preset-freehand-model-hint"]');
+    expect(hint).not.toBeNull();
+    expect(hint?.textContent).toContain('Standard');
   });
 });

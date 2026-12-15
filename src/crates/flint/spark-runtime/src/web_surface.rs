@@ -224,8 +224,7 @@ impl MiniAppWebCapture {
 
 /// Locator axes in resolution priority order. A CSS selector is the last resort
 /// because it binds to implementation detail rather than user-visible meaning.
-pub const SPARK_WEB_LOCATOR_PRIORITY: &[&str] =
-    &["testId", "roleName", "name", "text", "selector"];
+pub const SPARK_WEB_LOCATOR_PRIORITY: &[&str] = &["testId", "roleName", "name", "text", "selector"];
 
 /// Element locator. All provided axes must match the same node.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -712,6 +711,52 @@ pub fn validate_bridge_payload_size(payload: &Value) -> Result<(), SparkWebError
         return Err(SparkWebErrorCode::InvalidParams);
     }
     Ok(())
+}
+
+/// Boxed async result returned by [`SparkAgentToolHost`].
+pub type SparkAgentToolFuture<'a, T> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, String>> + Send + 'a>>;
+
+/// Process-agnostic host bridge for discovering and invoking Spark 3.0 `agent_tools`.
+///
+/// Implemented by the daemon/desktop surface bridge (`SparkSurfaceBridgeState`)
+/// and consumed by `flint-harness` (`ListSparkTools` / `InvokeSparkTool`) and
+/// orchestration MCP surfaces without upward crate dependencies.
+pub trait SparkAgentToolHost: Send + Sync {
+    fn list_agent_tools<'a>(&'a self, app_id: Option<&'a str>) -> SparkAgentToolFuture<'a, Value>;
+
+    fn invoke_agent_tool<'a>(
+        &'a self,
+        app_id: &'a str,
+        tool_name: &'a str,
+        params: Value,
+        auto_wake: bool,
+        timeout_ms: Option<u64>,
+    ) -> SparkAgentToolFuture<'a, Value>;
+}
+
+fn global_agent_tool_host_slot(
+) -> &'static std::sync::RwLock<Option<std::sync::Arc<dyn SparkAgentToolHost>>> {
+    static SLOT: std::sync::OnceLock<
+        std::sync::RwLock<Option<std::sync::Arc<dyn SparkAgentToolHost>>>,
+    > = std::sync::OnceLock::new();
+    SLOT.get_or_init(|| std::sync::RwLock::new(None))
+}
+
+/// Register the active [`SparkAgentToolHost`] for this process.
+pub fn set_spark_agent_tool_host(host: std::sync::Arc<dyn SparkAgentToolHost>) {
+    let mut guard = global_agent_tool_host_slot()
+        .write()
+        .unwrap_or_else(|p| p.into_inner());
+    *guard = Some(host);
+}
+
+/// Return the active [`SparkAgentToolHost`], if installed by the host runtime.
+pub fn try_get_spark_agent_tool_host() -> Option<std::sync::Arc<dyn SparkAgentToolHost>> {
+    global_agent_tool_host_slot()
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone()
 }
 
 #[cfg(test)]

@@ -41,38 +41,50 @@
   --flint-hover-wash: rgb(255 255 255 / 5%);
   --flint-hover: color-mix(in srgb, var(--flint-text) 5%, var(--flint-surface));
   --flint-field: var(--flint-surface);
-  --flint-pill: color-mix(in srgb, var(--flint-text) 1%, var(--flint-surface-elevated));
-  --flint-shadow-control: inset 0 1px 0 rgb(255 255 255 / 4%), 0 1px 2px rgb(0 0 0 / 12%);
-  --flint-shadow-popup: 0 2px 5px rgb(0 0 0 / 16%), 0 8px 28px rgb(0 0 0 / 24%);
-  --flint-shadow-modal: 0 4px 12px rgb(0 0 0 / 16%), 0 18px 60px rgb(0 0 0 / 36%);
-  --flint-scrim: rgb(8 9 12 / 54%);
+  --flint-pill: color-mix(in srgb, var(--flint-text) 2%, var(--flint-surface-elevated));
+  --flint-shadow-control: inset 0 1px 0 rgb(255 255 255 / 4%), 0 1px 2px rgb(0 0 0 / 16%);
+  --flint-shadow-popup: 0 2px 6px rgb(0 0 0 / 24%), 0 10px 30px rgb(0 0 0 / 34%);
+  --flint-shadow-modal: 0 6px 16px rgb(0 0 0 / 28%), 0 22px 64px rgb(0 0 0 / 48%);
+  --flint-scrim: rgb(8 9 12 / 58%);
   --flint-frame-gap: 2px;
   --flint-frame-radius: 6px;
   --flint-frame-shadow: none;
+  --flint-frame-border: var(--flint-border);
+  --flint-chrome-border: var(--flint-border);
   --flint-chrome-tint: 0%;
+  --flint-composer-bg: var(--flint-surface);
+  --flint-composer-shadow: 0 2px 10px rgb(0 0 0 / 24%);
+  --flint-space-wash-strength: 3%;
 }
 
 :root:where([data-color-scheme="light"], :not([data-color-scheme])[data-openbitfun-appearance-mode="light"]) {
   color-scheme: light;
   --flint-control-edge: rgb(15 23 42 / 11%);
-  --flint-control-hover: rgb(15 23 42 / 18%);
-  --flint-hover-wash: rgb(15 23 42 / 4%);
-  --flint-field: color-mix(in srgb, var(--flint-surface) 68%, var(--flint-canvas));
+  --flint-control-hover: rgb(15 23 42 / 20%);
+  --flint-hover-wash: rgb(15 23 42 / 4.5%);
+  --flint-field: color-mix(in srgb, var(--flint-surface) 72%, var(--flint-canvas));
   --flint-pill: var(--flint-surface-elevated);
-  --flint-shadow-control: 0 1px 2px rgb(15 23 42 / 5%);
-  --flint-shadow-popup: 0 2px 4px rgb(15 23 42 / 4%), 0 8px 24px rgb(15 23 42 / 9%);
-  --flint-shadow-modal: 0 4px 12px rgb(15 23 42 / 6%), 0 18px 64px rgb(15 23 42 / 16%);
-  --flint-scrim: rgb(30 37 54 / 20%);
-  --flint-frame-gap: 7px;
+  --flint-shadow-control: 0 1px 2px rgb(15 23 42 / 4%), 0 0.5px 1px rgb(15 23 42 / 3%);
+  --flint-shadow-popup: 0 2px 6px rgb(15 23 42 / 5%), 0 10px 28px rgb(15 23 42 / 10%);
+  --flint-shadow-modal: 0 6px 16px rgb(15 23 42 / 7%), 0 22px 64px rgb(15 23 42 / 15%);
+  --flint-scrim: rgb(30 37 54 / 22%);
+  --flint-frame-gap: 8px;
   --flint-frame-radius: 12px;
-  --flint-frame-shadow: 0 1px 2px rgb(15 23 42 / 4%), 0 4px 16px rgb(15 23 42 / 5%);
-  --flint-chrome-tint: 4%;
+  --flint-frame-shadow: 0 1px 2px rgb(15 23 42 / 4%), 0 6px 20px rgb(15 23 42 / 6%);
+  --flint-frame-border: rgb(15 23 42 / 7%);
+  --flint-chrome-border: transparent;
+  --flint-chrome-tint: 4.5%;
+  --flint-composer-bg: var(--flint-surface-elevated);
+  --flint-composer-shadow: 0 2px 6px rgb(15 23 42 / 4%), 0 10px 28px rgb(15 23 42 / 6%);
+  --flint-space-wash-strength: 5.5%;
 }
 
 @media (prefers-contrast: more) {
   :root {
     --flint-control-edge: var(--flint-control-mark);
     --flint-control-hover: var(--flint-focus);
+    --flint-frame-border: var(--flint-control-mark);
+    --flint-chrome-border: var(--flint-control-mark);
   }
 }
 
@@ -119,7 +131,7 @@
   --text-meta: var(--flint-type-meta);
   --text-meta--line-height: var(--flint-line-meta);
   --text-label: var(--flint-type-label);
-  --text-label--line-height: var(--flint-line-meta);
+  --text-label--line-height: var(--flint-line-label);
   --text-control: var(--flint-type-control);
   --text-control--line-height: var(--flint-line-control);
   --text-body: var(--flint-type-body);
@@ -184,9 +196,9 @@
    again on each .flint-space boundary: a nested assistant can override the
    colour without mutating :root, the skin projector, or a sibling space. */
 :root, .flint-space {
-  --flint-space-wash: color-mix(in srgb, var(--flint-space-accent, var(--flint-accent)) 6%, var(--flint-canvas));
+  --flint-space-wash: color-mix(in srgb, var(--flint-space-accent, var(--flint-accent)) var(--flint-space-wash-strength, 5%), var(--flint-canvas));
   --flint-space-chrome: color-mix(in srgb, var(--flint-space-accent, var(--flint-accent)) var(--flint-chrome-tint), var(--flint-sidebar));
-  --flint-space-panel: color-mix(in srgb, var(--flint-space-accent, var(--flint-accent)) 5%, var(--flint-surface));
+  --flint-space-panel: color-mix(in srgb, var(--flint-space-accent, var(--flint-accent)) 4.5%, var(--flint-surface));
   --flint-space-gradient: linear-gradient(126deg, var(--flint-space-wash), var(--flint-canvas) 56%);
   --flint-space-sidebar-gradient: linear-gradient(160deg, var(--flint-space-chrome), var(--flint-sidebar) 70%);
   --flint-space-highlight: linear-gradient(135deg, var(--flint-space-panel), var(--flint-surface) 75%);
@@ -222,6 +234,12 @@
   .flint-space-canvas { background-color: var(--flint-canvas); background-image: var(--flint-space-gradient); }
   .flint-space-rail { background-color: var(--flint-sidebar); background-image: var(--flint-space-sidebar-gradient); }
   .flint-space-glass { background-color: var(--flint-space-glass); backdrop-filter: var(--flint-space-backdrop); }
+  .flint-workbench-frame {
+    border-radius: var(--flint-frame-radius);
+    border: var(--flint-hairline) solid var(--flint-frame-border);
+    box-shadow: var(--flint-frame-shadow);
+    background-color: var(--flint-canvas);
+  }
   .flint-scene-page {
     width: 100%;
     max-width: var(--flint-page-max);

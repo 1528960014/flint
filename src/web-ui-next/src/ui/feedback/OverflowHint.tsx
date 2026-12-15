@@ -42,7 +42,7 @@ function Boundary({ children }: { children: ReactNode }) {
       setAnchor(open ? host ?? null : null);
     }}>{({ payload }) => <Base.Portal><Base.Positioner sideOffset={6} className="z-50">
       <Base.Popup data-slot="overflow-tooltip" id={id} role="tooltip"
-        className="max-w-[min(24rem,var(--available-width))] rounded-md border border-border bg-surface-elevated px-2 py-1 text-xs text-text shadow-popup [overflow-wrap:anywhere]">
+        className="max-w-[min(24rem,var(--available-width))] rounded-md border-[length:var(--flint-hairline)] border-border bg-surface-elevated px-2 py-1 text-xs text-text shadow-popup [overflow-wrap:anywhere]">
         {payload || anchor?.textContent}
       </Base.Popup>
     </Base.Positioner></Base.Portal>}</Base.Root>

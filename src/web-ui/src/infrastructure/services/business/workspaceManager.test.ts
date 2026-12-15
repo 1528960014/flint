@@ -1402,3 +1402,77 @@ describe('WorkspaceManager openWorkspace promotion', () => {
     expect(globalStateMocks.reorderOpenedWorkspaces).not.toHaveBeenCalled();
   });
 });
+
+describe('WorkspaceManager assistant identity updates', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    configureGlobalState();
+  });
+
+  it('applies avatar identity updates for the default assistant without dropping opened or catalog entries', async () => {
+    const defaultAssistant = {
+      id: 'local_4c10dbe68132ea6a9dd8a29cdfe96380',
+      name: '小熊',
+      rootPath: 'C:/Users/tester/.flint/personal_assistant/workspace',
+      workspaceKind: 'assistant',
+      assistantId: null,
+      defaultNameNumber: 1,
+      identity: {
+        name: '小熊',
+        creature: 'AI 助手',
+        vibe: '温和、靠谱、简洁',
+        avatar: 'flint-char:v1:tufts:2',
+      },
+    };
+    globalStateMocks.initializeWorkspaceStartupState.mockResolvedValue({
+      cleanupRemovedCount: 0,
+      currentWorkspace: defaultAssistant,
+      openedWorkspaces: [defaultAssistant],
+      recentWorkspaces: [],
+      assistantWorkspaces: [defaultAssistant],
+      primaryAssistantWorkspaceId: defaultAssistant.id,
+      legacyRemoteWorkspace: null,
+    });
+    globalStateMocks.getCurrentWorkspace.mockResolvedValue(defaultAssistant);
+    globalStateMocks.getOpenedWorkspaces.mockResolvedValue([defaultAssistant]);
+    globalStateMocks.getRecentWorkspaces.mockResolvedValue([]);
+    globalStateMocks.getAssistantWorkspaces.mockResolvedValue([defaultAssistant]);
+
+    let identityHandler: ((event: { payload: Record<string, unknown> }) => void) | null = null;
+    listenMock.mockImplementation((eventName, handler) => {
+      if (eventName === 'workspace-identity-changed') {
+        identityHandler = handler;
+      }
+      return Promise.resolve(() => undefined);
+    });
+
+    const manager = await getFreshWorkspaceManager();
+    await manager.initialize();
+    await flushAsyncWork();
+    await flushAsyncWork();
+
+    expect(identityHandler).not.toBeNull();
+    identityHandler?.({
+      payload: {
+        workspaceId: defaultAssistant.id,
+        workspacePath: defaultAssistant.rootPath,
+        name: '小熊',
+        identity: {
+          name: '小熊',
+          creature: 'AI 助手',
+          vibe: '温和、靠谱、简洁',
+          avatar: 'flint-char:v1:tufts:19',
+        },
+        changedFields: ['avatar'],
+      },
+    });
+
+    const next = manager.getState();
+    expect(next.currentWorkspace?.id).toBe(defaultAssistant.id);
+    expect(next.currentWorkspace?.identity?.avatar).toBe('flint-char:v1:tufts:19');
+    expect(next.currentWorkspace?.defaultNameNumber).toBe(1);
+    expect(next.openedWorkspaces.has(defaultAssistant.id)).toBe(true);
+    expect(next.openedWorkspaces.get(defaultAssistant.id)?.identity?.avatar).toBe('flint-char:v1:tufts:19');
+    expect(next.assistantWorkspaces?.find(w => w.id === defaultAssistant.id)?.identity?.avatar).toBe('flint-char:v1:tufts:19');
+  });
+});

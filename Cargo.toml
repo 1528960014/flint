@@ -33,6 +33,8 @@ members = [
     "src/crates/flint/harness",
     "src/crates/flint/freehand",
     "src/crates/flint/daemon-rpc",
+    "src/crates/flint/mobile-protocol",
+    "src/crates/flint/relay-server",
 ]
 
 exclude = [
@@ -251,6 +253,7 @@ fluent-bundle = "0.15"
 unic-langid = "0.9"
 
 # Encryption (Remote Connect E2E)
+ed25519-dalek = { version = "2.2", features = ["rand_core"] }
 x25519-dalek = { version = "2.0", features = ["static_secrets"] }
 aes-gcm = "0.10"
 sha2 = "0.10"

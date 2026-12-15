@@ -56,7 +56,7 @@ impl HarnessRegistry {
         Self::default()
     }
 
-    /// Build a registry pre-populated with all 6 canonical built-in Flint presets.
+    /// Build a registry pre-populated with all canonical built-in Flint presets.
     pub fn with_builtins() -> Self {
         Self::with_standard_options(crate::presets::StandardPresetOptions::default())
     }
@@ -72,14 +72,29 @@ impl HarnessRegistry {
         reg.register(Arc::new(crate::presets::StandardPreset::with_options(
             options.clone(),
         )));
-        reg.register(Arc::new(crate::presets::FreehandPreset::new()));
-        reg.register(Arc::new(crate::presets::CodePreset::with_options(
+        reg.register(Arc::new(crate::presets::PlanPreset::with_options(
             options.clone(),
         )));
         reg.register(Arc::new(crate::presets::VerifyPreset::with_options(
             options.clone(),
         )));
+        reg.register(Arc::new(crate::presets::DebugPreset::with_options(
+            options.clone(),
+        )));
+        reg.register(Arc::new(crate::presets::SwarmPreset::with_options(
+            options.clone(),
+        )));
+        reg.register(Arc::new(crate::presets::AutopilotPreset::with_options(
+            options.clone(),
+        )));
+        reg.register(Arc::new(crate::presets::CodePreset::with_options(
+            options.clone(),
+        )));
+        reg.register(Arc::new(crate::presets::FreehandPreset::new()));
         reg.register(Arc::new(crate::presets::ResearchPreset::with_options(
+            options.clone(),
+        )));
+        reg.register(Arc::new(crate::presets::ReviewPreset::with_options(
             options.clone(),
         )));
         reg.register(Arc::new(crate::presets::CreatorPreset::with_options(
@@ -183,9 +198,12 @@ impl HarnessRegistry {
         }
 
         // Toggle compaction default according to preset policy (`freehand` disables auto-compaction
-        // to preserve its editable transcript projection; all other presets keep compaction on).
+        // on local workspaces to preserve its editable transcript projection; remote SSH workspaces
+        // keep kernel auto-compaction on since remote bash cannot edit host-local transcript.json).
         let info = preset.info();
-        session.set_preset_auto_compaction(!info.editable_transcript_projection);
+        let use_editable_transcript =
+            info.editable_transcript_projection && !session.ports().workspace.is_remote();
+        session.set_preset_auto_compaction(!use_editable_transcript);
 
         session.set_base_system_prompt(prompt);
         if let Some(prev_scope) = session.set_active_preset_scope(info.id, new_scope) {
@@ -206,7 +224,7 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     #[tokio::test]
-    async fn registry_mounts_and_hot_swaps_all_six_builtin_presets_cleanly() {
+    async fn registry_mounts_and_hot_swaps_all_builtin_presets_cleanly() {
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = KernelConfig::default();
         cfg.workdir = dir.path().to_path_buf();
@@ -218,7 +236,19 @@ mod tests {
         let ids: Vec<String> = reg.list().into_iter().map(|p| p.id).collect();
         assert_eq!(
             ids,
-            vec!["standard", "freehand", "code", "verify", "research", "creator"]
+            vec![
+                "standard",
+                "plan",
+                "verify",
+                "debug",
+                "swarm",
+                "autopilot",
+                "code",
+                "freehand",
+                "research",
+                "review",
+                "creator"
+            ]
         );
 
         // 1. Standard
@@ -226,6 +256,15 @@ mod tests {
         assert_eq!(session.preset_id(), "standard");
         assert!(session.tools().get("Edit").is_some());
         assert!(session.tools().get(RUN_CODE_TOOL_NAME).is_none());
+
+        // 1b. Plan: read-only on source code, mounts SavePlan/ListPlans and AskUserQuestion
+        reg.apply_to_session(&mut session, "plan").await.unwrap();
+        assert_eq!(session.preset_id(), "plan");
+        assert!(session.tools().get("Read").is_some());
+        assert!(session.tools().get("AskUserQuestion").is_some());
+        assert!(session.tools().get(crate::presets::SAVE_PLAN_TOOL).is_some());
+        assert!(session.tools().get("Edit").is_none());
+        assert!(session.tools().get("ExecCommand").is_none());
 
         // 2. Code (PTC): RunCode is Eager; Edit is Deferred
         reg.apply_to_session(&mut session, "code").await.unwrap();
@@ -254,6 +293,29 @@ mod tests {
         assert!(session.tools().get("Write").is_none());
         assert!(session.tools().get("Edit").is_none());
         assert!(session.tools().get("ExecCommand").is_none());
+
+        // 4b. Review: strictly read-only + GitInspect
+        reg.apply_to_session(&mut session, "review").await.unwrap();
+        assert_eq!(session.preset_id(), "review");
+        assert!(session.tools().get(crate::presets::GIT_INSPECT_TOOL).is_some());
+        assert!(session.tools().get("Edit").is_none());
+
+        // 4c. Debug: mounts DebugLedger
+        reg.apply_to_session(&mut session, "debug").await.unwrap();
+        assert_eq!(session.preset_id(), "debug");
+        assert!(session.tools().get(crate::presets::DEBUG_LEDGER_TOOL).is_some());
+
+        // 4d. Swarm: coordinator mode with SwarmRegisterSlices and no direct Edit
+        reg.apply_to_session(&mut session, "swarm").await.unwrap();
+        assert_eq!(session.preset_id(), "swarm");
+        assert!(session.tools().get(crate::presets::SWARM_REGISTER_SLICES_TOOL).is_some());
+        assert!(session.tools().get("Edit").is_none());
+
+        // 4e. Autopilot: mounts ConfigureAutopilotGoal + ConfigureVerifyChecks
+        reg.apply_to_session(&mut session, "autopilot").await.unwrap();
+        assert_eq!(session.preset_id(), "autopilot");
+        assert!(session.tools().get(crate::presets::CONFIGURE_AUTOPILOT_GOAL_TOOL).is_some());
+        assert!(session.tools().get(CONFIGURE_VERIFY_CHECKS_TOOL).is_some());
 
         // 5. Creator: mounts SaveCustomPreset
         reg.apply_to_session(&mut session, "creator").await.unwrap();

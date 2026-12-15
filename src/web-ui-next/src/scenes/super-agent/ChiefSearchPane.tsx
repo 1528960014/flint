@@ -35,15 +35,15 @@ export function ChiefSearchPane({ revision }: { revision: number | null }) {
     {result.loading && <p role="status" className="text-xs text-text-muted">正在读取 Chief 记录…</p>}
     {result.data && <>
       <p className="text-xs text-text-muted">{query ? '“' + query + '” · ' + result.data.mode : '最近时间线'} · {result.data.items.length} 条</p>
-      {result.data.degraded && <p role="status" className="rounded border border-warning p-2 text-xs">检索降级：{result.data.degraded}</p>}
+      {result.data.degraded && <p role="status" className="rounded-lg border-[length:var(--flint-hairline)] border-warning/45 bg-warning/5 p-2.5 text-xs">检索降级：{result.data.degraded}</p>}
       {!result.data.items.length && <EmptyState title={query ? '未找到匹配记录' : '时间线暂无记录'} />}
-      <ol className="space-y-2 border-l border-border-strong pl-3">
+      <ol className="space-y-2 border-l-[length:var(--flint-hairline)] border-border-strong pl-3">
         {result.data.items.map(({ entry, match, score }, i) => <Card render={<li />} variant="outlined" className="space-y-1 bg-canvas p-3" key={str(entry.id) || i}>
           <h3 className="text-sm font-medium">{str(entry.title) || str(entry.id)}</h3>
           <p className="text-xs text-text-muted"><time dateTime={str(entry.createdAt)}>{str(entry.createdAt)}</time>{' · '}
             {[entry.assistantId, entry.track, entry.category, entry.status, match, score?.toFixed(3)].filter(Boolean).join(' · ')}</p>
           <p className="whitespace-pre-wrap break-words text-xs">{str(entry.summary)}</p>
-          {!!strings(entry.tags).length && <p className="text-[11px] text-text-muted">{strings(entry.tags).join(' / ')}</p>}
+          {!!strings(entry.tags).length && <p className="text-meta text-text-muted">{strings(entry.tags).join(' / ')}</p>}
         </Card>)}
       </ol>
     </>}

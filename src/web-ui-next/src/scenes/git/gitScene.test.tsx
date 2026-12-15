@@ -58,6 +58,8 @@ describe('GitScene', () => {
       expect(button.disabled).toBe(false);
     }
     await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="移除 Worktree /wt"]')!.click(); });
+    const confirmReject = [...document.querySelectorAll('button')].find(b => b.textContent?.trim() === '确认移除')!;
+    await act(async () => { confirmReject.click(); });
     expect(container.textContent).toContain('remove failed');
     expect(container.querySelector('[data-git-worktree="/wt"]')).not.toBeNull();
   });
@@ -159,7 +161,7 @@ describe('GitScene', () => {
       expect.any(Object),
     );
 
-    // Switch to Worktrees tab and remove non-main worktree
+    // Switch to Worktrees tab, verify cancel is non-destructive, then confirm remove with branch+path dialog
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-git-tab="worktrees"]')?.click();
     });
@@ -168,6 +170,15 @@ describe('GitScene', () => {
     await act(async () => {
       removeBtn?.click();
     });
+    expect(document.body.textContent).toContain('wt/feat');
+    expect(document.body.textContent).toContain('/repo-wt');
+    const cancelBtn = [...document.querySelectorAll('button')].find(b => b.textContent?.trim() === '取消')!;
+    await act(async () => { cancelBtn.click(); });
+    expect(rpcSpy).not.toHaveBeenCalledWith('git_remove_worktree', expect.anything(), expect.anything());
+
+    await act(async () => { removeBtn?.click(); });
+    const confirmBtn = [...document.querySelectorAll('button')].find(b => b.textContent?.trim() === '确认移除')!;
+    await act(async () => { confirmBtn.click(); });
     expect(rpcSpy).toHaveBeenCalledWith(
       'git_remove_worktree',
       { repoPath: '/repo', worktreePath: '/repo-wt', force: false },

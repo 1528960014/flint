@@ -32,11 +32,11 @@ export function ChiefOverviewHeader({
   const maxWrite = chiefConfig?.maxConcurrentWriteWorkers ?? 2;
 
   return (
-    <section className="space-y-3 border-b border-border bg-surface/40 px-5 py-4">
+    <section className="space-y-3 border-b-[length:var(--flint-hairline)] border-border bg-surface/60 px-5 py-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0 space-y-1">
           <div className="flex items-center gap-2">
-            <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-accent/5 text-accent">
+            <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-accent/10 text-accent">
               <Bot className="h-4 w-4" />
             </span>
             <h1 className="truncate text-base font-semibold text-text">
@@ -128,12 +128,12 @@ export function ChiefOverviewHeader({
                     ))}
                   </div>
                 ) : (
-                  <p className="truncate text-[11px] text-text-muted">
+                  <p className="truncate text-meta text-text-muted">
                     {profile.personaSummary || profile.engine}
                   </p>
                 )}
 
-                <div className="mt-auto flex items-center justify-between border-t border-border/60 pt-1.5 text-[11px] text-text-muted">
+                <div className="mt-auto flex items-center justify-between border-t-[length:var(--flint-hairline)] border-border pt-1.5 text-meta text-text-muted">
                   <span className="inline-flex items-center gap-1">
                     <CheckCircle2 className="h-3 w-3 text-success" />
                     完成 {profile.totalCompleted} · 失败 {profile.totalFailed}

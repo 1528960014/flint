@@ -1,9 +1,39 @@
 import { selectActiveWorkspace, useWorkspaceStore } from '@/domains/stores/workspaceStore';
 import { compactUiLabel, spaceThemeStyle } from '@/tokens';
-import { Cpu, Info, Keyboard, Palette, SlidersHorizontal, Wrench, X } from 'lucide-react';
+import {
+  Activity,
+  Archive,
+  BarChart3,
+  Bot,
+  Brain,
+  Cpu,
+  FileCode2,
+  FolderOpen,
+  Gauge,
+  Globe,
+  HardDrive,
+  Info,
+  Keyboard,
+  LayoutGrid,
+  MessageSquare,
+  Mic,
+  Palette,
+  Plug,
+  Puzzle,
+  RotateCcw,
+  Search,
+  Server,
+  Shield,
+  SlidersHorizontal,
+  Smartphone,
+  SquareTerminal,
+  Webhook,
+  Wrench,
+  X,
+} from 'lucide-react';
 import { useSceneSlots } from '@/domains/contracts/sceneSlots';
 import { destinationFor, surfaceSettings } from '@/domains/contracts/extraSettings';
-import { memo, Suspense, useEffect, useState, type ReactNode } from 'react';
+import { memo, startTransition, Suspense, useMemo, useState, type ReactNode } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import type { SettingsTabId } from '@/domains/contracts/navigation';
 import { useAppShellStore } from '@/domains/stores/appShellStore';
@@ -21,13 +51,38 @@ interface SettingsNavItem {
   icon: ReactNode;
 }
 
+const SURFACE_SETTING_ICONS: Readonly<Record<string, ReactNode>> = {
+  remote: <Server className="size-4" />,
+  devices: <Smartphone className="size-4" />,
+  voice: <Mic className="size-4" />,
+  cards: <LayoutGrid className="size-4" />,
+  'application.network': <Globe className="size-4" />,
+  'ai.session': <MessageSquare className="size-4" />,
+  'ai.memory': <Brain className="size-4" />,
+  'ai.execution': <Gauge className="size-4" />,
+  'ai.permissions': <Shield className="size-4" />,
+  'development.editor': <FileCode2 className="size-4" />,
+  'development.terminal': <SquareTerminal className="size-4" />,
+  'development.workspace': <FolderOpen className="size-4" />,
+  'tools.mcp': <Plug className="size-4" />,
+  'tools.web-search': <Search className="size-4" />,
+  'tools.external-agents': <Bot className="size-4" />,
+  'tools.automation': <Webhook className="size-4" />,
+  'tools.modules': <Puzzle className="size-4" />,
+  'data.usage': <BarChart3 className="size-4" />,
+  'data.storage': <HardDrive className="size-4" />,
+  'data.backup': <RotateCcw className="size-4" />,
+  'data.archived': <Archive className="size-4" />,
+  'data.diagnostics': <Activity className="size-4" />,
+};
+
 const SETTINGS_NAV_ITEMS: readonly SettingsNavItem[] = [
   { id: 'appearance', label: '外观与皮肤', icon: <Palette className="h-4 w-4" /> },
   { id: 'general', label: '常规与行为', icon: <SlidersHorizontal className="h-4 w-4" /> },
   { id: 'shortcuts', label: '快捷键', icon: <Keyboard className="h-4 w-4" /> },
   { id: 'models', label: '模型与供应商', icon: <Cpu className="h-4 w-4" /> },
   { id: 'acp', label: '引擎与工具', icon: <Wrench className="h-4 w-4" /> },
-  ...surfaceSettings.map(([id,label]) => ({id,label,icon:<Wrench className="size-4" />})),
+  ...surfaceSettings.map(([id, label]) => ({ id, label, icon: SURFACE_SETTING_ICONS[id] ?? <Wrench className="size-4" /> })),
   { id: 'about', label: '关于与双轨', icon: <Info className="h-4 w-4" /> },
 ];
 
@@ -42,38 +97,43 @@ function groupName(id: SettingsTabId) {
   return '应用';
 }
 const GROUPS = ['应用', '智能', '工作区', '工具', '数据', '帮助'].map(label => ({
-  label, items: SETTINGS_NAV_ITEMS.filter(item => groupName(item.id) === label),
+  label,
+  items: SETTINGS_NAV_ITEMS.filter(item => groupName(item.id) === label).map(item => ({
+    ...item,
+    compactLabel: compactUiLabel(item.label),
+  })),
 }));
 // Tab selection is owned by Base Tabs. Reuse the built-in shared pill and
 // keep all the other tab faces intact while the destination or a draft changes.
 const SettingsNavigation = memo(function SettingsNavigation() {
   const workspace = useWorkspaceStore(selectActiveWorkspace);
-  const dirtyTabs = useSettingsConfigStore(useShallow(state =>
+  const dirtyTabList = useSettingsConfigStore(useShallow(state =>
     Object.keys(state.dirtySections).map(key => key.split(':')[0])));
+  const dirtyTabs = useMemo(() => new Set(dirtyTabList), [dirtyTabList]);
   return (
     <div style={spaceThemeStyle(workspace?.id, workspace?.metadata?.spaceColor)}
-      className="flint-space flint-space-rail flex min-h-full flex-col gap-3 p-3 max-[580px]:p-2">
-      <div className="px-2 pt-1">
-        <DialogTitle className="text-sm font-semibold text-text">设置</DialogTitle>
+      className="flint-space flint-space-rail flex min-h-full flex-col gap-3.5 p-3.5 max-[580px]:p-2">
+      <div className="px-2 pt-0.5">
+        <DialogTitle className="text-sm font-semibold tracking-[-0.01em] text-text">设置</DialogTitle>
         <DialogDescription className="mt-0.5 text-meta text-text-muted">
           Flint Desktop Next
         </DialogDescription>
       </div>
 
-      <TabsList aria-label="设置分组" className="flex flex-col items-stretch gap-3 border-0 bg-transparent p-0">
-        <SlidingPill className="bg-selection" />
+      <TabsList aria-label="设置分组" className="flex flex-col items-stretch gap-3.5 border-0 bg-transparent p-0">
+        <SlidingPill className="bg-pill shadow-control ring-[length:var(--flint-hairline)] ring-inset ring-control-edge" />
         {GROUPS.map(group => <div key={group.label} role="group" aria-label={group.label}
-          className="grid gap-1 max-[580px]:grid-cols-2">
-          <span aria-hidden="true" className="col-span-full px-2 text-meta font-semibold text-text-muted">{group.label}</span>
+          className="grid gap-0.5 max-[580px]:grid-cols-2">
+          <span aria-hidden="true" className="col-span-full px-2 pb-0.5 text-meta font-medium tracking-[0.04em] text-text-muted">{group.label}</span>
           {group.items.map(item => (
           <TabsTrigger
             key={item.id}
             value={item.id}
-            className="flint-focus-inset isolate flex items-center justify-start gap-2 rounded-lg px-2 py-1 text-start text-control font-medium text-text-muted hover:bg-hover hover:text-text data-[active]:bg-transparent data-[active]:text-text"
+            className="flint-focus-inset isolate flex items-center justify-start gap-2 rounded-lg px-2.5 py-1.5 text-start text-control font-medium text-text-muted hover:bg-hover-wash hover:text-text data-[active]:bg-transparent data-[active]:text-text"
           >
             <span aria-hidden="true" className="shrink-0">{item.icon}</span>
-            <span className="min-w-0 break-words">{compactUiLabel(item.label)}</span>
-            {dirtyTabs.includes(item.id) ? (
+            <span className="min-w-0 break-words">{item.compactLabel}</span>
+            {dirtyTabs.has(item.id) ? (
               <span
                 aria-label="有未保存更改"
                 className="ml-auto h-1.5 w-1.5 rounded-full bg-warning"
@@ -91,12 +151,6 @@ function ReadingPanel() {
   return <div role="status" aria-busy="true" className="grid gap-3">
     <p className="text-label text-text-muted">正在读取设置…</p><Skeleton className="h-16" /><Skeleton className="h-16" />
   </div>;
-}
-
-function DraftPanel({ id, active, children }: { id: SettingsTabId; active: SettingsTabId; children: ReactNode }) {
-  const [visited, setVisited] = useState(false);
-  useEffect(() => { if (id === active) setVisited(true); }, [id, active]);
-  return visited || id === active ? <TabsPanel value={id} keepMounted>{children}</TabsPanel> : null;
 }
 
 export interface SettingsModalProps {
@@ -123,11 +177,16 @@ export function SettingsModal({ open: controlledOpen, onOpenChange }: SettingsMo
   );
 
   const [pendingClosePrompt, setPendingClosePrompt] = useState(false);
+  const [visitedTabs, setVisitedTabs] = useState<readonly SettingsTabId[]>(() => []);
 
   const saving = Object.keys(dirtySections).some(id => id.endsWith(':saving'));
   const isOpen = controlledOpen ?? settingsOpen;
   const hasUnsavedChanges = Object.values(dirtySections).some(Boolean);
   const resolvedTab = SETTINGS_NAV_ITEMS.find(item => item.id === destinationFor(activeSettingsTab))?.id ?? 'appearance';
+  const mountedTabs = useMemo(
+    () => (visitedTabs.includes(resolvedTab) ? visitedTabs : [...visitedTabs, resolvedTab]),
+    [visitedTabs, resolvedTab],
+  );
 
   const handleOpenChange = (nextOpen: boolean) => {
     if (!nextOpen) {
@@ -151,13 +210,22 @@ export function SettingsModal({ open: controlledOpen, onOpenChange }: SettingsMo
     onOpenChange?.(false);
   };
 
+  const sidebar = useMemo(() => <SettingsNavigation />, []);
+
   return (
     <Tabs
       value={resolvedTab}
       orientation="vertical"
       onValueChange={next => {
         if (typeof next === 'string') {
-          setSettingsTab(next as SettingsTabId);
+          const nextTab = next as SettingsTabId;
+          setVisitedTabs(prev => {
+            const withCurrent = prev.includes(resolvedTab) ? prev : [...prev, resolvedTab];
+            return withCurrent.includes(nextTab) ? withCurrent : [...withCurrent, nextTab];
+          });
+          startTransition(() => {
+            setSettingsTab(nextTab);
+          });
         }
       }}
     >
@@ -166,7 +234,7 @@ export function SettingsModal({ open: controlledOpen, onOpenChange }: SettingsMo
         onOpenChange={handleOpenChange}
         canClose={canClose}
         sidebarLabel="设置导航" className="flint-space [&_[data-slot=modal-shell-nav]]:[contain:layout] [&_[data-slot=modal-shell-nav]]:p-0 [&_[data-slot=modal-shell-body]]:[contain:layout]"
-        sidebar={<SettingsNavigation />}
+        sidebar={sidebar}
       >
         <div className="flex h-full flex-col">
           <div className="mb-4 flex items-center justify-end gap-3">
@@ -196,24 +264,37 @@ export function SettingsModal({ open: controlledOpen, onOpenChange }: SettingsMo
           </div>
 
           <div className="min-h-0 flex-1" data-active-settings-page={resolvedTab}>
-            <DraftPanel id="appearance" active={resolvedTab}><AppearanceSettingsTab /></DraftPanel>
-            <DraftPanel id="general" active={resolvedTab}><GeneralSettingsTab /></DraftPanel>
-            <DraftPanel id="models" active={resolvedTab}><ModelsSettingsTab /></DraftPanel>
-            <DraftPanel id="acp" active={resolvedTab}><EngineSettingsTab /></DraftPanel>
-            {isOpen && surfaceSettings.map(([id]) => {
-              const panel = Extension ? <Suspense fallback={<ReadingPanel />}><Extension tab={id} /></Suspense>
-                : <EmptyState icon={<Wrench size={20} />} title="此宿主未提供这组设置" description="切换到支持此功能的桌面工作区。" />;
-              // Live transport/media leases are released when their page is left.
-              return ['remote','devices','voice','cards'].includes(id)
-                ? <TabsPanel key={id} value={id}>{resolvedTab === id && panel}</TabsPanel>
-                : <DraftPanel key={id} id={id} active={resolvedTab}>{panel}</DraftPanel>;
-            })}
-            <TabsPanel value="shortcuts">
-              <ShortcutsSettingsTab />
-            </TabsPanel>
-            <TabsPanel value="about">
-              <AboutSettingsTab />
-            </TabsPanel>
+            {isOpen ? <>
+              {mountedTabs.includes('appearance') ? (
+                <TabsPanel value="appearance" keepMounted><AppearanceSettingsTab /></TabsPanel>
+              ) : null}
+              {mountedTabs.includes('general') ? (
+                <TabsPanel value="general" keepMounted><GeneralSettingsTab /></TabsPanel>
+              ) : null}
+              {mountedTabs.includes('models') ? (
+                <TabsPanel value="models" keepMounted><ModelsSettingsTab /></TabsPanel>
+              ) : null}
+              {mountedTabs.includes('acp') ? (
+                <TabsPanel value="acp" keepMounted><EngineSettingsTab /></TabsPanel>
+              ) : null}
+              {surfaceSettings.map(([id]) => {
+                const liveOnly = id === 'remote' || id === 'devices' || id === 'voice' || id === 'cards';
+                const mounted = resolvedTab === id || (!liveOnly && mountedTabs.includes(id));
+                if (!mounted) return null;
+                const panel = Extension ? <Suspense fallback={<ReadingPanel />}><Extension tab={id} /></Suspense>
+                  : <EmptyState icon={<Wrench size={20} />} title="此宿主未提供这组设置" description="切换到支持此功能的桌面工作区。" />;
+                // Live transport/media leases are released when their page is left.
+                return liveOnly
+                  ? <TabsPanel key={id} value={id}>{panel}</TabsPanel>
+                  : <TabsPanel key={id} value={id} keepMounted>{panel}</TabsPanel>;
+              })}
+              {resolvedTab === 'shortcuts' ? (
+                <TabsPanel value="shortcuts"><ShortcutsSettingsTab /></TabsPanel>
+              ) : null}
+              {resolvedTab === 'about' ? (
+                <TabsPanel value="about"><AboutSettingsTab /></TabsPanel>
+              ) : null}
+            </> : null}
           </div>
         </div>
       </ModalShell>

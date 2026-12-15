@@ -6262,6 +6262,11 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                     sessionId: effectiveTargetSessionId,
                     workspacePath: effectiveTargetSession?.workspacePath ?? null,
                     currentPresetId: 'standard',
+                    currentModelName:
+                      modelAvailability.readInitialEffort?.().modelName
+                      ?? dispatchModelSelection?.selectedModelId
+                      ?? targetModeInfo?.model
+                      ?? null,
                   } : null}
                   activeBoostSubmenu={activeBoostSubmenu}
                   onBoostSubmenuOpenChange={setBoostSubmenuOpen}

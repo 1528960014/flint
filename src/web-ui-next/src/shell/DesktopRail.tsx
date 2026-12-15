@@ -95,14 +95,16 @@ export const DesktopRail = memo(function DesktopRail({ fixed, width, blocked, pe
       <button ref={handle} type="button" data-slot="sidebar-peek-trigger" aria-controls="flint-rail-surface"
         aria-expanded={mode === 'peek'} aria-label={peek ? '收起临时导航' : '查看临时导航'}
         onClick={() => { cancelDwell(); setPeek(p => p ? null : 'manual'); }}
-        className="flint-focus absolute start-0 top-1/2 grid size-6 -translate-y-1/2 place-items-center rounded-e-md border border-border bg-sidebar text-text-muted hover:text-text">
+        className="flint-focus absolute start-0 top-1/2 grid h-8 w-5 -translate-y-1/2 place-items-center rounded-e-lg border-[length:var(--flint-hairline)] border-s-0 border-control-edge bg-surface-elevated/90 text-text-muted shadow-control transition-colors hover:border-control-hover hover:text-text">
         <ChevronRight aria-hidden size={14} className={peek ? 'rotate-180 rtl:rotate-0' : 'rtl:rotate-180'} />
       </button>
     </div>}
     <m.div ref={face} id="flint-rail-surface" data-slot="desktop-rail-face" data-mode={mode}
       data-painted={painted} {...{ inert: !shown }} aria-hidden={!shown || undefined}
       hidden={!shown && !painted} style={{ x, opacity, width, pointerEvents: shown ? undefined : 'none' }}
-      className={'absolute inset-y-0 start-0 bg-sidebar' + (mode === 'peek' ? ' shadow-popup' : '')}>
+      className={mode === 'peek'
+        ? 'flint-space-glass absolute inset-y-1.5 start-1.5 overflow-hidden rounded-xl border-[length:var(--flint-hairline)] border-border shadow-popup'
+        : 'absolute inset-y-0 start-0 bg-transparent'}>
       <RailContent visible interactive={shown} onCreateSession={onCreateSession} onNavigate={dismiss} />
     </m.div>
   </div>;

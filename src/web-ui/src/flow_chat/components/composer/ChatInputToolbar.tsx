@@ -267,6 +267,7 @@ export interface ChatInputStartToolbarProps {
     sessionId?: string | null;
     workspacePath?: string | null;
     currentPresetId?: string;
+    currentModelName?: string | null;
     onPresetChange?: (presetId: string) => void | Promise<void>;
   } | null;
   activeBoostSubmenu: 'skills' | null;
@@ -550,6 +551,7 @@ export const ChatInputStartToolbar: React.FC<ChatInputStartToolbarProps> = ({
           sessionId={kernelPresetControl.sessionId}
           workspacePath={kernelPresetControl.workspacePath}
           currentPresetId={kernelPresetControl.currentPresetId}
+          currentModelName={kernelPresetControl.currentModelName}
           onPresetChange={kernelPresetControl.onPresetChange}
         />
       ) : null}

@@ -749,6 +749,12 @@ export function useMiniAppBridge(
           return;
         }
 
+        if (method.startsWith('bus.')) {
+          const result = await sparkAPI.busCall(appId, method, params);
+          reply(result);
+          return;
+        }
+
         if (await handleSparkSurfaceRpc({ app, method, params, reply, replyError })) {
           return;
         }
@@ -933,8 +939,23 @@ export function useMiniAppBridge(
       },
     );
 
+    const busEventName = `spark://bus-event:${currentAppId}`;
+    const unlistenBus = api.listen<Record<string, unknown>>(
+      busEventName,
+      (payload) => {
+        deliveryRef.current?.send(
+          {
+            type: 'openbitfun:event',
+            event: 'bus:event',
+            payload,
+          },
+        );
+      },
+    );
+
     return () => {
       unlisten();
+      unlistenBus();
     };
   }, [app.id, iframeRef]);
 

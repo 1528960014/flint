@@ -1,6 +1,8 @@
 import { daemonRpc, type DaemonRpcClient } from '../rpcClient';
 import type {
   AcpAccountList,
+  AcpAccountUsageRequest,
+  AcpAccountUsageSnapshot,
   AcpAuthSnapshot,
   AcpAuthStatus,
   AcpClientModelInfo,
@@ -51,6 +53,11 @@ export function createAcpDomain(rpc: DaemonRpcClient = daemonRpc) {
     async removeAccount(accountId: string): Promise<AcpAccountList> {
       return rpc.invoke('flint_agy_auth_remove_account', { request: { accountId: requiredId(accountId, 'accountId') } }, {
         timeoutTier: 'heavy', idempotent: false,
+      });
+    },
+    getAccountUsage(request: AcpAccountUsageRequest = {}, signal?: AbortSignal): Promise<AcpAccountUsageSnapshot> {
+      return rpc.invoke('flint_agy_auth_usage', { request }, {
+        timeoutTier: 'heavy', idempotent: true, signal,
       });
     },
     async listClients(signal?: AbortSignal): Promise<AcpClientSummary[]> {

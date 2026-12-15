@@ -128,7 +128,7 @@ function DispatchForm({ seed = {}, profiles, missions, workspaceId, workspacePat
         </fieldset>
         {!validTarget && <p role="status" className="text-xs text-text">没有可用的所选助理，请检查助理目录。</p>}
         {policy === 'reuse' && sessions.error && <div role="alert" className="text-xs text-text">历史会话读取失败：{sessions.error} <Button size="sm" onClick={() => setSessionRevision(n => n + 1)}>重新读取</Button></div>}
-        <fieldset disabled={submitting} className="rounded-lg border border-border p-2.5">
+        <fieldset disabled={submitting} className="rounded-xl border-[length:var(--flint-hairline)] border-border bg-surface/60 p-3">
           <legend className="px-1 text-xs font-medium text-text">上游依赖 · {deps.length} 项</legend>
           <div className="max-h-28 space-y-1 overflow-auto">
             {!missions.length && <p className="text-xs text-text-muted">暂无可串联的上游任务</p>}
@@ -140,7 +140,7 @@ function DispatchForm({ seed = {}, profiles, missions, workspaceId, workspacePat
           </div>
           {!validDeps && <p role="alert" className="text-xs text-text">某个上游任务已失效，请先移除该依赖。</p>}
         </fieldset>
-        <details open={seed.reviewScope || undefined} className="rounded-lg border border-border p-2.5 text-xs text-text">
+        <details open={seed.reviewScope || undefined} className="rounded-xl border-[length:var(--flint-hairline)] border-border bg-surface/60 p-3 text-xs text-text">
           <summary className="cursor-pointer font-medium">路径与只读权限</summary>
           <div className="mt-2 space-y-2">
             <label className="flex items-center gap-2"><Checkbox checked={readOnly} disabled={submitting} onCheckedChange={setReadOnly} />只读研究（单兵）</label>

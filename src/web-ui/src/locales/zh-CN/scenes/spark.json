@@ -183,6 +183,32 @@
       "installed": "已安装应用"
     },
     "highlights": "功能亮点",
+    "spark3": {
+      "title": "表面与能力",
+      "surfacesLabel": "已声明表面",
+      "runtimeFlagsLabel": "后台与总线能力",
+      "agentToolsLabel": "AI 可调用工具（{{count}}）",
+      "commandsLabel": "全局快捷命令（{{count}}）",
+      "surfaces": {
+        "stage": "主舞台",
+        "tile": "工作台分屏",
+        "pip": "悬浮画中画",
+        "island": "顶部灵动岛",
+        "sidebar_widget": "侧栏微件",
+        "command": "全局命令"
+      },
+      "flags": {
+        "backgroundAudio": "后台保活",
+        "mediaWebview": "独立媒体视口",
+        "mediaWebviewScoped": "媒体视口（{{domains}}）"
+      },
+      "bus": {
+        "items": "Flint 待办读写",
+        "workspace": "工作区感知",
+        "schedule": "后台定时调度",
+        "db": "独立本地数据库"
+      }
+    },
     "activity": {
       "running": "应用正在运行"
     },

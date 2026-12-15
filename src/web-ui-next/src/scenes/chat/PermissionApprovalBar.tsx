@@ -53,7 +53,7 @@ export function PermissionApprovalBar({ sessionId }: PermissionApprovalBarProps)
       aria-label="工具执行权限审批"
       className="mx-auto mb-2 w-full max-w-3xl px-5"
     >
-      <Card variant="outlined" className="border-warning/40 bg-warning/5 p-3 text-xs text-text shadow-sm">
+      <Card variant="outlined" className="border-warning/40 bg-warning/5 p-3 text-xs text-text">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex min-w-0 items-start gap-2">
             <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
@@ -66,7 +66,7 @@ export function PermissionApprovalBar({ sessionId }: PermissionApprovalBarProps)
                 <p className="m-0 text-text-muted">{activePermission.description}</p>
               ) : null}
               {activePermission.commandPreview || activePermission.filePath ? (
-                <pre className="m-0 max-h-24 overflow-auto rounded-lg bg-code-bg px-2.5 py-1.5 font-mono text-[11px] text-text border-[length:var(--flint-hairline)] border-code-border">
+                <pre className="m-0 max-h-24 overflow-auto rounded-lg bg-code-bg px-2.5 py-1.5 font-mono text-meta text-text border-[length:var(--flint-hairline)] border-code-border">
                   {activePermission.commandPreview ?? activePermission.filePath}
                 </pre>
               ) : null}

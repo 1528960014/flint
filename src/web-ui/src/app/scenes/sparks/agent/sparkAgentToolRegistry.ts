@@ -79,6 +79,20 @@ export function listDiscoveredSparkAgentTools(): DiscoveredSparkAgentTool[] {
   return discovered;
 }
 
+async function waitForBridgeAnnouncement(
+  appId: string,
+  budgetMs: number,
+): Promise<ReturnType<typeof getMiniAppAgentSurface>> {
+  const deadline = Date.now() + Math.max(0, budgetMs);
+  let surface = getMiniAppAgentSurface(appId);
+  while (surface && (!surface.bridge.announced || !surface.bridge.capabilities.includes('act'))) {
+    if (Date.now() >= deadline) break;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    surface = getMiniAppAgentSurface(appId);
+  }
+  return surface;
+}
+
 export async function invokeSparkAgentTool(
   appId: string,
   toolName: string,
@@ -90,8 +104,13 @@ export async function invokeSparkAgentTool(
 
   if (!surface && options.autoWake !== false) {
     useSparkSurfaceStore.getState().setKeepAlive(appId, true, 'agent-tool');
+    const wakeStartedAt = Date.now();
     try {
       surface = await waitForMiniAppAgentSurface(appId, timeoutMs);
+      const remainingMs = Math.min(1500, Math.max(0, timeoutMs - (Date.now() - wakeStartedAt)));
+      if (surface && (!surface.bridge.announced || !surface.bridge.capabilities.includes('act')) && remainingMs > 0) {
+        surface = await waitForBridgeAnnouncement(appId, remainingMs);
+      }
     } catch {
       // Fall back to queued surface action if the app does not announce an agent bridge.
       surface = getMiniAppAgentSurface(appId);

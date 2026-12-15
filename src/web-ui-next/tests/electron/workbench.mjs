@@ -175,19 +175,15 @@ async function exercise({ windowCreated, root }) {
   await wait('composer for active session', () => has('[data-scene="chat"] textarea'));
   await click('[aria-label="打开设置"]');
   await clickText('[role="tab"]', '常规与行为');
-  const sendPref = 'select[aria-label="Enter 直接发送消息"]';
+  const sendPref = '[role="switch"][aria-label="Enter直接发送消息"]';
   await wait('Enter preference loaded', () => has(sendPref));
-  await evaluate(s => {
-    const el = document.querySelector(s);
-    el.value = 'false';
-    el.dispatchEvent(new Event('change', { bubbles: true }));
-  }, sendPref);
+  await click(sendPref);
   await clickText('section button:enabled', '保存');
   await wait('setting persisted by daemon', () => evaluate(async () => {
     try { return (await window.__FLINT_DESKTOP_HOST__.transport.invoke('get_config', { request: { path: 'chat.sendOnEnter' } })) === false; }
     catch { return false; }
   }));
-  await wait('confirmed form save', () => evaluate(() => [...document.querySelectorAll('[role=status]')].some(n => n.textContent.includes('已保存到 flint-daemon'))));
+  await wait('confirmed form save', () => evaluate(() => [...document.querySelectorAll('[role=status]')].some(n => /已保存到\s*flint-daemon/.test(n.textContent ?? ''))));
   wc.debugger.attach('1.3');
   await wc.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
   await evaluate(s => document.querySelector(s).focus(), sendPref);

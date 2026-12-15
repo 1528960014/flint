@@ -52,13 +52,13 @@ export function SkillMarketPanel({ scope, inventory, onChanged }: Props) {
   };
   return <Card render={<section />} variant="outlined" className="space-y-3 p-4">
     <h2 className="text-sm font-semibold">技能市场</h2>
-    <form className="flex flex-wrap gap-2" onSubmit={e => { e.preventDefault(); void search(); }}>
-      <Input aria-label="市场关键词" value={query} onChange={e => setQuery(e.target.value)} placeholder="搜索技能或浏览推荐" />
-      <Button type="submit" size="sm" disabled={!!installing}>{searching ? '正在搜索…' : '搜索市场'}</Button>
+    <form className="flex flex-wrap items-center gap-2" onSubmit={e => { e.preventDefault(); void search(); }}>
+      <Input className="min-w-44 flex-1" aria-label="市场关键词" value={query} onChange={e => setQuery(e.target.value)} placeholder="搜索技能或浏览推荐" />
       <NativeSelect className="text-xs" aria-label="安装位置" value={level} disabled={!!installing}
         onChange={e => setLevel(e.target.value as InstallLevel)}>
         <option value="user">用户目录</option><option value="project" disabled={!scope.workspaceId && !scope.workspacePath}>当前项目</option>
       </NativeSelect>
+      <Button type="submit" size="sm" disabled={!!installing}>{searching ? '正在搜索…' : '搜索市场'}</Button>
     </form>
     {results?.sourceErrors.map((err,i) => <p key={i} className="text-xs text-warning">{err}</p>)}
     {error && <p role="alert" className="text-xs text-danger">{error}</p>}
@@ -68,7 +68,7 @@ export function SkillMarketPanel({ scope, inventory, onChanged }: Props) {
     {results?.skills.length === 0 && <p className="text-xs text-text-muted">没有返回匹配的技能。</p>}
     {results?.skills.map(item => {
       const installed = inventory?.skills.some(s => s.level === level && s.installationId === item.installId);
-      return <div key={item.installId} className="flex items-center justify-between gap-2 border-t border-border pt-2">
+      return <div key={item.installId} className="flex items-center justify-between gap-2 border-t-[length:var(--flint-hairline)] border-border pt-2.5">
         <div className="min-w-0"><strong className="text-sm">{item.name}</strong>
           <p className="text-xs text-text-muted">{item.description}</p>
           <p className="break-all text-xs text-text-muted">来源：{item.marketName || item.source} · {item.installId}</p></div>

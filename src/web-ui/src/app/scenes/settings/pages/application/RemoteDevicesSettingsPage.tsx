@@ -30,6 +30,7 @@ import { confirmDanger } from '@/infrastructure/confirm-dialog';
 import { useNotification } from '@/shared/notification-system';
 import { createLogger } from '@/shared/utils/logger';
 import { SettingsPage } from '../shared/SettingsPage';
+import MobileGatewaySection from './MobileGatewaySection';
 
 const log = createLogger('RemoteDevicesSettingsPage');
 
@@ -308,38 +309,40 @@ const RemoteDevicesSettingsPage: React.FC = () => {
           </ConfigPageSection>
         )}
 
-        <ConfigPageSection
-          title={t('remoteDevices.companion.title', { defaultValue: '手机伴侣与多设备互联' })}
-          description={t('remoteDevices.companion.description', { defaultValue: '管理远端伴侣访问权限与 Relay 互联状态' })}
-        >
-          <ConfigPageRow
-            label={t('remoteDevices.companion.status', { defaultValue: 'Relay 与伴侣连接状态' })}
-            description={remoteStatus?.bot_connected
-              ? t('remoteDevices.companion.botConnected', { bot: remoteStatus.bot_connected, defaultValue: `已连接 Bot：${remoteStatus.bot_connected}` })
-              : t('remoteDevices.companion.clientsDesc', { count: remoteStatus?.clients?.length ?? 0, defaultValue: `当前已连远端客户端：${remoteStatus?.clients?.length ?? 0}` })}
-            align="center"
-          >
-            <StatusPill tone={remoteStatus?.relay_connected ? 'success' : 'neutral'}>
-              <Smartphone size={12} style={{ marginRight: 4 }} />
-              {remoteStatus?.relay_connected
-                ? t('remoteDevices.companion.connected', { defaultValue: 'Relay 已连接' })
-                : t('remoteDevices.companion.standby', { defaultValue: '待命' })}
-            </StatusPill>
-          </ConfigPageRow>
-          {remoteStatus && typeof remoteStatus.remote_control_allowed === 'boolean' && (
-            <ConfigPageRow
-              label={t('remoteDevices.companion.allowControl', { defaultValue: '允许远端设备操控本机' })}
-              description={t('remoteDevices.companion.allowControlDesc', { defaultValue: '关闭时已配对设备仅可只读查看，不可下发写指令' })}
-              align="center"
-            >
-              <Switch
-                checked={remoteStatus.remote_control_allowed}
-                disabled={savingRemoteAllowed}
-                onChange={(e) => void handleToggleRemoteControl(e.target.checked)}
-              />
-            </ConfigPageRow>
+        <MobileGatewaySection
+          onRefreshExtra={loadAll}
+          legacyRows={(
+            <>
+              <ConfigPageRow
+                label={t('remoteDevices.companion.status', { defaultValue: 'Relay 与伴侣连接状态' })}
+                description={remoteStatus?.bot_connected
+                  ? t('remoteDevices.companion.botConnected', { bot: remoteStatus.bot_connected, defaultValue: `已连接 Bot：${remoteStatus.bot_connected}` })
+                  : t('remoteDevices.companion.clientsDesc', { count: remoteStatus?.clients?.length ?? 0, defaultValue: `当前已连远端客户端：${remoteStatus?.clients?.length ?? 0}` })}
+                align="center"
+              >
+                <StatusPill tone={remoteStatus?.relay_connected ? 'success' : 'neutral'}>
+                  <Smartphone size={12} style={{ marginRight: 4 }} />
+                  {remoteStatus?.relay_connected
+                    ? t('remoteDevices.companion.connected', { defaultValue: 'Relay 已连接' })
+                    : t('remoteDevices.companion.standby', { defaultValue: '待命' })}
+                </StatusPill>
+              </ConfigPageRow>
+              {remoteStatus && typeof remoteStatus.remote_control_allowed === 'boolean' && (
+                <ConfigPageRow
+                  label={t('remoteDevices.companion.allowControl', { defaultValue: '允许远端设备操控本机' })}
+                  description={t('remoteDevices.companion.allowControlDesc', { defaultValue: '关闭时已配对设备仅可只读查看，不可下发写指令' })}
+                  align="center"
+                >
+                  <Switch
+                    checked={remoteStatus.remote_control_allowed}
+                    disabled={savingRemoteAllowed}
+                    onChange={(e) => void handleToggleRemoteControl(e.target.checked)}
+                  />
+                </ConfigPageRow>
+              )}
+            </>
           )}
-        </ConfigPageSection>
+        />
       </ConfigPageSectionStack>
 
       <Dialog open={addOpen} onOpenChange={setAddOpen} size="sm">

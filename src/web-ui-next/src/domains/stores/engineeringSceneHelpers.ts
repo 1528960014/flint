@@ -5,6 +5,11 @@ import type {
   GitWorktreeInfo,
 } from '@/daemon-sdk';
 
+export interface FileSaveConflict {
+  diskContent: string;
+  diskHash: string;
+}
+
 export interface OpenEditorFile {
   owner?: import('../contracts/fileExecution').WorkbenchFiles;
   instanceId: number;
@@ -17,6 +22,8 @@ export interface OpenEditorFile {
   name: string;
   content: string;
   savedContent: string;
+  savedHash?: string;
+  conflict?: FileSaveConflict;
   dirty: boolean;
   loading: boolean;
   saving: boolean;
@@ -76,6 +83,16 @@ export const EMPTY_REPO: RepoGitState = {
 };
 
 export const errMsg = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+export async function sha256Text(text: string): Promise<string> {
+  const bytes = new TextEncoder().encode(text);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+}
+
+export function isFileConflictError(err: unknown): boolean {
+  return /\bFILE_CONFLICT\b/i.test(errMsg(err));
+}
 
 const rec = (raw: unknown): Record<string, unknown> =>
   raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};

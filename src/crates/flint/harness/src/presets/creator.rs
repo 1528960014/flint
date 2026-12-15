@@ -22,7 +22,7 @@ pub const SAVE_CUSTOM_PRESET_TOOL: &str = "SaveCustomPreset";
 pub const CREATOR_SYSTEM_PROMPT: &str = "\
 You are Flint running in `creator` (Harness & Skill Authoring) mode on flint-kernel.
 Help the user design, refine, and persist reusable Flint customizations cleanly inside their workspace:
-1. **Custom Harness Presets** (`.flint/presets/<id>.json`): Use `ListCustomPresets` and `SaveCustomPreset` to author composable presets built on `standard`, `freehand`, `code`, `verify`, or `research` with custom prompts, read-only guards, verify commands, and tool allow/block lists.
+1. **Custom Harness Presets** (`.flint/presets/<id>.json`): Use `ListCustomPresets` and `SaveCustomPreset` to author composable presets built on `standard`, `plan`, `verify`, `debug`, `swarm`, `autopilot`, `code`, `freehand`, `research`, or `review` with custom prompts, read-only guards, verify commands, and tool allow/block lists.
 2. **Custom Subagents** (`.flint/agents/<name>.md`): Author Markdown files with YAML frontmatter (`name`, `description`, `tools`, `readonly`, `model`).
 3. **Custom Skills** (`.flint/skills/<name>/SKILL.md`): Author focused domain skills with concise frontmatter (`name`, `description`) and actionable steps.
 Keep prompts crisp, cache-friendly, and free of redundant fluff. Validate files after writing.";
@@ -103,10 +103,10 @@ impl KernelTool for SaveCustomPresetTool {
         json!({
             "type": "object",
             "properties": {
-                "id": { "type": "string", "description": "Unique lowercase slug (e.g. `rust-auditor`). Must not collide with built-ins (`standard`, `freehand`, `code`, `verify`, `research`, `creator`)." },
+                "id": { "type": "string", "description": "Unique lowercase slug (e.g. `rust-auditor`). Must not collide with built-ins (`standard`, `plan`, `verify`, `debug`, `swarm`, `autopilot`, `code`, `freehand`, `research`, `review`, `creator`)." },
                 "name": { "type": "string", "description": "Human-friendly display name." },
                 "description": { "type": "string", "description": "Short 1-sentence description." },
-                "basePreset": { "type": "string", "enum": ["standard", "freehand", "code", "verify", "research"], "description": "Base built-in preset to inherit tools & extensions from." },
+                "basePreset": { "type": "string", "enum": ["standard", "plan", "verify", "debug", "swarm", "autopilot", "code", "freehand", "research", "review"], "description": "Base built-in preset to inherit tools & extensions from." },
                 "readonly": { "type": "boolean", "description": "Enforce read-only guard on all tool calls." },
                 "systemPrompt": { "type": "string", "description": "Optional full replacement base system prompt." },
                 "appendSystemPrompt": { "type": "string", "description": "Optional instructions appended to the base preset's prompt." },
@@ -193,7 +193,7 @@ impl HarnessPreset for CreatorPreset {
         HarnessPresetInfo {
             id: "creator".to_string(),
             name: "Creator".to_string(),
-            description: "Authoring mode for designing custom Flint Harness Presets (`.flint/presets`), Subagents (`.flint/agents`), and Skills.".to_string(),
+            description: "定制创作模式：专门用来创建和打磨自定义模式预设（.flint/presets）、子代理（.flint/agents）与技能（Skills）。".to_string(),
             readonly: false,
             editable_transcript_projection: false,
         }

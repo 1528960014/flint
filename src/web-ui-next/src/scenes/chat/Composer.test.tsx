@@ -40,8 +40,15 @@ describe('composer', () => {
   const button = (s: string, base: ParentNode = host) => [...base.querySelectorAll('button')].find(b => b.getAttribute('aria-label') === s || b.textContent === s)!;
   const click = async (s: string) => { await act(async () => button(s).click()); };
   const choose = async (label: string, value: string) => {
-    const select = host.querySelector<HTMLSelectElement>('select[aria-label="' + label + '"]')!;
-    await act(async () => { select.value = value; select.dispatchEvent(new Event('change', { bubbles: true })); });
+    const select = host.querySelector<HTMLSelectElement>('select[aria-label="' + label + '"]');
+    if (select) {
+      await act(async () => { select.value = value; select.dispatchEvent(new Event('change', { bubbles: true })); });
+      return;
+    }
+    const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="' + label + '"]')!;
+    await act(async () => { trigger.click(); });
+    const stop = document.querySelector<HTMLButtonElement>('button[data-effort-stop="' + value + '"]')!;
+    await act(async () => { stop.click(); });
   };
   const transfer = (type: 'drop' | 'paste', files: File[], itemsOnly = false) => {
     const e = new Event(type, { bubbles: true, cancelable: true });
@@ -195,6 +202,16 @@ describe('composer', () => {
     expect(tray.hasAttribute('data-chat-drop')).toBe(false);
     await act(async()=>{ field.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',isComposing:true,bubbles:true})); });
     expect(start).not.toHaveBeenCalled(); expect(draft()?.text).toBe('中文');
+    await act(async()=>{
+      field.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));
+      field.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+    });
+    expect(start).not.toHaveBeenCalled(); expect(draft()?.text).toBe('中文');
+    await act(async()=>{
+      field.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true}));
+      field.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+    });
+    expect(start).toHaveBeenCalledTimes(1);
   });
   it('remote read-only mode disables send, stop, attachments and model changes', async () => {
     setText('never send'); await draw(sid, true);

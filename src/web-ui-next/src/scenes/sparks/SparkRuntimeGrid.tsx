@@ -1,10 +1,9 @@
 import { reportOrchestrationError } from '@/domains/stores/orchestrationStore';
-import { daemonSdk, getDesktopHostBridge } from '@/daemon-sdk';
 import { openSparkWindow, supportsSparkWindows } from './sparkWindows';
 import { PackageImport } from './PackageImport';
 import { SparkAvatar } from './SparkAvatar';
+import { SparkDialogs } from './SparkDialogs';
 import { SparkRunner } from './SparkRunner';
-import { SparkInspector } from './SparkInspector';
 import { useRuntimeJournal } from './useRuntimeJournal';
 import { useMemo, useState } from 'react';
 import {
@@ -20,13 +19,8 @@ import {
 import type { HostWindowCorner } from '@/daemon-sdk/types/common';
 import type { ContentRef } from '@/domains/contracts/layout';
 import type { SparkItemView } from '@/domains/stores/orchestrationStore';
-import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogTitle, AlertDialogCancel, AlertDialogAction, ToggleGroup, ToggleGroupItem, Card, Badge,
+import { ToggleGroup, ToggleGroupItem, Card, Badge,
   Button,
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
   EmptyState, LayoutList, MotionProvider, Skeleton,
   Input,
 } from '@/ui';
@@ -195,7 +189,7 @@ export function SparkRuntimeGrid({
             return (
               <Card render={<article />} variant="outlined"
                 data-spark-card={spark.sparkId}
-                className="flex h-full flex-col justify-between gap-3 p-4 hover:border-control-edge"
+                className="flex h-full flex-col justify-between gap-3 p-4 transition-colors hover:border-control-hover"
               >
                 <div className="space-y-1.5">
                   <div className="flex items-start justify-between gap-2">
@@ -232,7 +226,7 @@ export function SparkRuntimeGrid({
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-2.5">
+                <div className="flex flex-wrap items-center gap-1.5 border-t-[length:var(--flint-hairline)] border-border pt-2.5">
                   {isRunning ? (
                     <Button
                       size="sm"
@@ -292,60 +286,23 @@ export function SparkRuntimeGrid({
           }} />
       </MotionProvider>}
 
-      <Dialog open={Boolean(detailSpark)} onOpenChange={open => !open && setDetailSparkId(null)}>
-        <DialogContent className="max-h-[85vh] overflow-auto p-5 space-y-3">
-          {detailSpark ? (
-            <>
-              <DialogTitle>{detailSpark.name}</DialogTitle>
-              <DialogDescription>
-                ID: {detailSpark.sparkId}
-                {detailSpark.version ? ` · v${detailSpark.version}` : ''}
-                {detailSpark.origin ? ` · 来源 ${detailSpark.origin}` : ''}
-              </DialogDescription>
-              <p className="rounded-lg border border-border bg-surface p-3 text-xs text-text">
-                {detailSpark.description || '无附加描述'}
-              </p>
-              {detailSpark.status==='running' && <Button size="sm" onClick={()=>{setRunner(detailSpark.sparkId);setDetailSparkId(null);}}>在工作台运行</Button>}
-              <SparkInspector key={detailSpark.sparkId} id={detailSpark.sparkId} lines={lines} />
-              <div className="flex justify-end gap-2">
-                <Button size="sm" variant="danger" disabled={busyId !== null}
-                  onClick={() => { setActionError(''); setDeleteId(detailSpark.sparkId); setDetailSparkId(null); }}>删除Spark</Button>
-                <DialogClose render={<Button size="sm" variant="ghost">关闭</Button>} />
-                <Button
-                  size="sm"
-                  variant="primary"
-                  disabled={!pipAvailable || busyId !== null}
-                  title={pipAvailable ? undefined : '需要支持加载回执的Electron窗口宿主'}
-                  onClick={() => void runAction(detailSpark.sparkId, async () => { await onOpenPip(detailSpark.sparkId); setDetailSparkId(null); })}
-                >
-                  <PictureInPicture2 className="h-3.5 w-3.5" />
-                  打开PiP浮窗
-                </Button>
-              </div>
-            </>
-          ) : null}
-        </DialogContent>
-      </Dialog>
-      <AlertDialog open={!!deleteId} busy={!!busyId} onOpenChange={open => { if (!open && !busyId) setDeleteId(null); }}>
-        <AlertDialogContent className="space-y-3 p-5">
-          <AlertDialogTitle>删除Spark？</AlertDialogTitle>
-          <AlertDialogDescription>将停止 {deleteId} 的Worker，并永久移除安装目录及其本地数据。此操作无法撤销。</AlertDialogDescription>
-          {actionError && <p role="alert">{actionError}</p>}
-          <div className="flex justify-end gap-2">
-            <AlertDialogCancel>取消</AlertDialogCancel>
-            <AlertDialogAction closeOnSuccess={false} size="sm" variant="danger" disabled={!!busyId || !deleteId} onConfirm={() => {
-              if (!deleteId) return;
-              return runAction(deleteId, async () => {
-                if (activePipSparkId === deleteId) await onClosePip();
-                await getDesktopHostBridge()?.window?.closeWindowByLabel('spark-window-' + deleteId);
-                await daemonSdk.rpc.invoke('flint_spark_delete', { request: { sparkId: deleteId } }, { timeoutTier: 'heavy' });
-                setDeleteId(null);
-                await onChanged();
-              });
-            }}>确认永久删除</AlertDialogAction>
-          </div>
-        </AlertDialogContent>
-      </AlertDialog>
+      <SparkDialogs
+        detailSpark={detailSpark}
+        deleteId={deleteId}
+        activePipSparkId={activePipSparkId}
+        busyId={busyId}
+        pipAvailable={pipAvailable}
+        actionError={actionError}
+        lines={lines}
+        onCloseDetail={() => setDetailSparkId(null)}
+        onRunInWorkbench={sparkId => { setRunner(sparkId); setDetailSparkId(null); }}
+        onRequestDelete={sparkId => { setActionError(''); setDeleteId(sparkId); setDetailSparkId(null); }}
+        onCloseDelete={() => setDeleteId(null)}
+        onOpenPip={onOpenPip}
+        onClosePip={onClosePip}
+        onChanged={onChanged}
+        runAction={runAction}
+      />
     </div>
   );
 }

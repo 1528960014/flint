@@ -613,6 +613,64 @@ impl KernelSession {
         &self.meta
     }
 
+    pub fn meta_mut(&mut self) -> &mut SessionMeta {
+        &mut self.meta
+    }
+
+    /// Replace the active branch's wire history with `items` (e.g., when synchronizing an
+    /// externally recovered or pre-populated Freehand `transcript.json` into `SessionTree`).
+    pub fn replace_wire_history(&mut self, items: Vec<Value>) -> Result<(), KernelError> {
+        let tree_path = self.session_dir.join("session.jsonl");
+        let workspace_hint = self.ports.workspace.root_path().to_string_lossy().into_owned();
+        let provider = self.config.provider;
+        if self.tree.active_wire_items(provider) == items {
+            return Ok(());
+        }
+        // Reset session.jsonl cleanly and seed each wire item in order.
+        let _ = std::fs::remove_file(&tree_path);
+        let mut tree = SessionTree::open_or_create(&tree_path, workspace_hint, &self.preset_id)?;
+        for item in items {
+            tree.append_wire_item(None, provider, item, None)?;
+        }
+        self.tree = tree;
+        Ok(())
+    }
+
+    /// Canonical one-line resource meter (used by Freehand preset when `config.status_line == true`).
+    pub fn format_status_line(&self) -> String {
+        let m = &self.meta;
+        let cost = if m.cost_known {
+            format!(" | ${:.2}", m.cost_usd)
+        } else {
+            String::new()
+        };
+        let window = match self.config.context_window {
+            Some(w) if w > 0 => format!(" / {}", format_commas_u64(w)),
+            _ => String::new(),
+        };
+        let high_hint = match self.config.context_window {
+            Some(w)
+                if w > 0 && m.last_context_tokens.saturating_mul(100) >= w.saturating_mul(80) =>
+            {
+                " | context >=80%; consider trimming stale outputs in transcript.json"
+            }
+            _ => "",
+        };
+        let mins = (unix_now_secs() - m.t0).max(0.0) / 60.0;
+        format!(
+            "[harness] turn {} | context {}{} tokens | total in {} (cached {}) out {}{} | {:.1} min elapsed{}",
+            m.turn,
+            format_commas_u64(m.last_context_tokens),
+            window,
+            format_commas_u64(m.input_tokens),
+            format_commas_u64(m.cached_tokens),
+            format_commas_u64(m.output_tokens),
+            cost,
+            mins,
+            high_hint
+        )
+    }
+
     pub fn tree(&self) -> &SessionTree {
         &self.tree
     }
@@ -955,6 +1013,7 @@ impl KernelSession {
         let max_rounds = self.config.max_turns.unwrap_or(DEFAULT_MAX_ROUNDS_PER_TURN);
         let mut round_index = 0u64;
         let mut overflow_retry = false;
+        let mut edited_rollback_retry = false;
         let mut batch_tracker = TurnBatchTracker::default();
 
         let outcome = 'rounds: loop {
@@ -1007,6 +1066,7 @@ impl KernelSession {
             }
 
             // Stage-1 Pi context transform hook (ephemeral copy — never mutates SessionTree).
+            let pre_transform_items = wire_items.clone();
             {
                 let mut tctx = TransformContextInput {
                     session_id: &self.session_id,
@@ -1018,10 +1078,14 @@ impl KernelSession {
                 };
                 self.extensions.run_transform_context(&mut tctx).await;
             }
+            let context_edited_externally = wire_items != pre_transform_items;
+            if context_edited_externally {
+                self.meta.transcript_edits += 1;
+            }
             crate::image_budget::project_wire_images(&mut wire_items, self.config.provider, &system_prompt, &wire_tools,
                 &crate::image_budget::ImageBudgetConfig::from_freehand_config(&self.config));
 
-            if !overflow_retry {
+            if !overflow_retry && !edited_rollback_retry {
             self.ports.events.emit(KernelEvent::ModelRoundStarted {
                 turn_id: turn_id.clone(),
                 round_index,
@@ -1040,7 +1104,9 @@ impl KernelSession {
                 Err(KernelCallError::Cancelled) => break KernelTurnOutcome::Cancelled,
                 Err(KernelCallError::Model(err)) => {
                     if is_context_overflow(&err) {
-                        if comp_settings.enabled && !overflow_retry {
+                        if !overflow_retry {
+                            // Emergency overflow compaction rescues even when proactive compaction
+                            // is disabled (e.g. Freehand default), matching Freehand semantics.
                             // Transform hooks operate on an ephemeral request, never use their
                             // array indexes as persistent transcript boundaries.
                             let active = self.tree.active_wire_items(self.config.provider);
@@ -1054,11 +1120,45 @@ impl KernelSession {
                         }
                         break KernelTurnOutcome::ContextFull(err.to_string());
                     }
+                    if context_edited_externally
+                        && !edited_rollback_retry
+                        && (400..500).contains(&err.status)
+                    {
+                        // Roll back the rejected external transcript edit and inform the model.
+                        if let Some(leaf) = self.tree.active_leaf_id().map(ToOwned::to_owned) {
+                            self.extensions.run_on_branch_switch(&leaf).await;
+                        }
+                        let mut note_items = Vec::new();
+                        Provider::new(self.config.provider).append_note(
+                            &mut note_items,
+                            &self.config.model,
+                            &format!(
+                                "[harness] the API rejected your edited transcript (HTTP {}: {}). Rolled back to the last good transcript.",
+                                err.status, err.body
+                            ),
+                        );
+                        for note in note_items {
+                            let _ = self.tree.append_wire_item(
+                                Some(turn_id.clone()),
+                                self.config.provider,
+                                note,
+                                Some(DisplayHint {
+                                    role: Some("developer".into()),
+                                    preview: Some("rolled back rejected transcript edit".into()),
+                                    tool_name: None,
+                                }),
+                            );
+                        }
+                        edited_rollback_retry = true;
+                        round_index -= 1;
+                        continue;
+                    }
                     break KernelTurnOutcome::Error(err.to_string());
                 }
             };
 
             overflow_retry = false;
+            edited_rollback_retry = false;
             // Update accounting + CacheBreak telemetry.
             self.account_model_call(&turn_id, &resp).await;
             self.record_usage(&turn_id, &resp, round_index, &system_prompt, &wire_tools, &wire_items);
@@ -1138,6 +1238,31 @@ impl KernelSession {
                 Ok(observations) => observations,
                 Err(error) => break KernelTurnOutcome::Error(error),
             };
+            if self.config.status_line
+                && self.preset_id == "freehand"
+                && !cancel.is_cancelled()
+            {
+                let meter = self.format_status_line();
+                self.ports.events.emit(KernelEvent::Log(meter.clone()));
+                let mut note_items = Vec::new();
+                Provider::new(self.config.provider).append_note(
+                    &mut note_items,
+                    &self.config.model,
+                    &meter,
+                );
+                for note in note_items {
+                    let _ = self.tree.append_wire_item(
+                        Some(turn_id.clone()),
+                        self.config.provider,
+                        note,
+                        Some(DisplayHint {
+                            role: Some("developer".into()),
+                            preview: Some(meter.chars().take(120).collect()),
+                            tool_name: None,
+                        }),
+                    );
+                }
+            }
             // A redirect is new context; don't attach a stale nudge after it.
             let steered = match self.drain_and_inject_steering(&turn_id) {
                 Ok(count) => count,
@@ -1274,7 +1399,7 @@ impl KernelSession {
                     checkpoint.commit_result(
                         &mut self.tree,
                         rem.call_id.clone(),
-                        "[harness] cancelled before execution",
+                        "[interrupted by the user before this finished]",
                         None,
                         None,
                     )?;
@@ -1297,6 +1422,12 @@ impl KernelSession {
                 let start = idx;
                 while idx < calls.len() && is_safe(&calls[idx]) {
                     idx += 1;
+                }
+                if idx - start >= 2 {
+                    self.ports.events.emit(KernelEvent::Log(format!(
+                        "[harness] concurrent_wave count={}",
+                        idx - start
+                    )));
                 }
                 let sem = Arc::new(Semaphore::new(max_conc));
                 let futs = calls[start..idx].iter().map(|call| {
@@ -1354,6 +1485,9 @@ impl KernelSession {
                     completion.fact_receipt.take(),
                 )?;
                 self.meta.tool_calls += 1;
+                if tool_name == "bash" {
+                    self.meta.bash_calls += 1;
+                }
                 if self.extensions.workspace_generation() == generation {
                     observations.push(completion.observation(&tool_name, output));
                 }
@@ -1826,6 +1960,20 @@ impl KernelSession {
             waited_s += wait_s;
         }
     }
+}
+
+/// Format a `u64` with thousands separators (e.g. `272000` -> `"272,000"`).
+fn format_commas_u64(n: u64) -> String {
+    let s = n.to_string();
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (i, &b) in bytes.iter().enumerate() {
+        if i > 0 && (bytes.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(b as char);
+    }
+    out
 }
 
 /// A retained tool result is not just text: stateful compatibility gateways use

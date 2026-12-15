@@ -3,6 +3,14 @@ import { subscribeWithSelector } from 'zustand/middleware';
 import type { KernelPermissionMode, ModelConfigSummary } from '@/daemon-sdk/types/chat';
 import type { AcpPermissionOption } from '@/daemon-sdk/types/acp';
 import type { ChatInteractionActions, SessionComposerDraft } from '../contracts/chat';
+import {
+  clearPersistedDrafts,
+  COMPOSER_DRAFTS_STORAGE_KEY,
+  flushPendingDraftWrite,
+  mergeRecoveredDrafts,
+  readPersistedDrafts,
+  writePersistedDrafts,
+} from './chatDraftStorage';
 
 export interface PendingPermissionItem {
   requestId: string;
@@ -53,6 +61,7 @@ export interface ChatInteractionState extends ChatInteractionActions {
   setSessionModeOverride(sessionId: string, mode: string | undefined): void;
   setSessionPermissionMode(sessionId: string, permissionMode: KernelPermissionMode | undefined): void;
   setSessionReasoningEffort(sessionId: string, reasoningEffort: string | undefined): void;
+  syncDraftsFromStorage(): void;
   setAvailableModels(models: ModelConfigSummary[]): void;
   setModelsLoading(loading: boolean): void;
   enqueuePermission(item: PendingPermissionItem): void;
@@ -68,17 +77,24 @@ export interface ChatInteractionState extends ChatInteractionActions {
   resetAll(): void;
 }
 
-function createEmptyDraft(now = Date.now()): SessionComposerDraft {
-  return {
-    text: '',
-    attachmentPaths: [],
-    updatedAt: now,
-  };
+const createEmptyDraft = (now = Date.now()): SessionComposerDraft => ({
+  text: '',
+  attachmentPaths: [],
+  updatedAt: now,
+});
+
+function patchDraft(
+  drafts: Record<string, SessionComposerDraft>,
+  sessionId: string,
+  patch: Partial<SessionComposerDraft>,
+) {
+  const current = drafts[sessionId] ?? createEmptyDraft();
+  return { draftsBySession: { ...drafts, [sessionId]: { ...current, ...patch, updatedAt: Date.now() } } };
 }
 
 export const useChatInteractionStore = create<ChatInteractionState>()(
   subscribeWithSelector(set => ({
-    draftsBySession: {},
+    draftsBySession: readPersistedDrafts(),
     availableModels: [],
     modelsLoading: false,
     pendingPermissionsById: {},
@@ -88,162 +104,71 @@ export const useChatInteractionStore = create<ChatInteractionState>()(
     rewindTarget: null,
     rewinding: false,
 
-    setDraftText(sessionId, text) {
-      set(state => {
-        const current = state.draftsBySession[sessionId] ?? createEmptyDraft();
-        return {
-          draftsBySession: {
-            ...state.draftsBySession,
-            [sessionId]: { ...current, text, updatedAt: Date.now() },
-          },
-        };
-      });
-    },
+    setDraftText: (sessionId, text) => set(s => patchDraft(s.draftsBySession, sessionId, { text })),
 
     addDraftAttachment(sessionId, filePath) {
       const normalized = filePath.trim();
       if (!normalized) return;
-      set(state => {
-        const current = state.draftsBySession[sessionId] ?? createEmptyDraft();
-        if (current.attachmentPaths.includes(normalized)) return state;
-        return {
-          draftsBySession: {
-            ...state.draftsBySession,
-            [sessionId]: {
-              ...current,
-              attachmentPaths: [...current.attachmentPaths, normalized],
-              updatedAt: Date.now(),
-            },
-          },
-        };
+      set(s => {
+        const current = s.draftsBySession[sessionId] ?? createEmptyDraft();
+        if (current.attachmentPaths.includes(normalized)) return s;
+        return patchDraft(s.draftsBySession, sessionId, { attachmentPaths: [...current.attachmentPaths, normalized] });
       });
     },
 
     removeDraftAttachment(sessionId, filePath) {
-      set(state => {
-        const current = state.draftsBySession[sessionId];
-        if (!current) return state;
-        return {
-          draftsBySession: {
-            ...state.draftsBySession,
-            [sessionId]: {
-              ...current,
-              attachmentPaths: current.attachmentPaths.filter(p => p !== filePath),
-              updatedAt: Date.now(),
-            },
-          },
-        };
+      set(s => {
+        const current = s.draftsBySession[sessionId];
+        if (!current) return s;
+        return patchDraft(s.draftsBySession, sessionId, {
+          attachmentPaths: current.attachmentPaths.filter(p => p !== filePath),
+        });
       });
     },
 
     clearDraft(sessionId) {
-      set(state => {
-        const current = state.draftsBySession[sessionId];
-        if (!current) return state;
-        return {
-          draftsBySession: {
-            ...state.draftsBySession,
-            [sessionId]: {
-              ...current,
-              text: '',
-              attachmentPaths: [],
-              updatedAt: Date.now(),
-            },
-          },
-        };
+      set(s => (s.draftsBySession[sessionId] ? patchDraft(s.draftsBySession, sessionId, { text: '', attachmentPaths: [] }) : s));
+    },
+
+    setSessionModelOverride: (sessionId, modelId) => set(s => patchDraft(s.draftsBySession, sessionId, { modelId })),
+    setSessionModeOverride: (sessionId, mode) => set(s => patchDraft(s.draftsBySession, sessionId, { mode })),
+    setSessionPermissionMode: (sessionId, permissionMode) => set(s => patchDraft(s.draftsBySession, sessionId, { permissionMode })),
+    setSessionReasoningEffort: (sessionId, reasoningEffort) => set(s => patchDraft(s.draftsBySession, sessionId, { reasoningEffort })),
+
+    syncDraftsFromStorage() {
+      flushPendingDraftWrite();
+      const recovered = readPersistedDrafts();
+      set(s => {
+        const merged = mergeRecoveredDrafts(s.draftsBySession, recovered);
+        return merged === s.draftsBySession ? s : { draftsBySession: merged };
       });
     },
 
-    setSessionModelOverride(sessionId, modelId) {
-      set(state => {
-        const current = state.draftsBySession[sessionId] ?? createEmptyDraft();
-        return {
-          draftsBySession: {
-            ...state.draftsBySession,
-            [sessionId]: { ...current, modelId, updatedAt: Date.now() },
-          },
-        };
-      });
-    },
-
-    setSessionModeOverride(sessionId, mode) {
-      set(state => {
-        const current = state.draftsBySession[sessionId] ?? createEmptyDraft();
-        return {
-          draftsBySession: {
-            ...state.draftsBySession,
-            [sessionId]: { ...current, mode, updatedAt: Date.now() },
-          },
-        };
-      });
-    },
-
-    setSessionPermissionMode(sessionId, permissionMode) {
-      set(state => {
-        const current = state.draftsBySession[sessionId] ?? createEmptyDraft();
-        return {
-          draftsBySession: {
-            ...state.draftsBySession,
-            [sessionId]: { ...current, permissionMode, updatedAt: Date.now() },
-          },
-        };
-      });
-    },
-
-    setSessionReasoningEffort(sessionId, reasoningEffort) {
-      set(state => {
-        const current = state.draftsBySession[sessionId] ?? createEmptyDraft();
-        return {
-          draftsBySession: {
-            ...state.draftsBySession,
-            [sessionId]: { ...current, reasoningEffort, updatedAt: Date.now() },
-          },
-        };
-      });
-    },
-
-    setAvailableModels(models) {
-      set({ availableModels: models });
-    },
-
-    setModelsLoading(loading) {
-      set({ modelsLoading: loading });
-    },
+    setAvailableModels: availableModels => set({ availableModels }),
+    setModelsLoading: modelsLoading => set({ modelsLoading }),
 
     enqueuePermission(item) {
-      set(state => {
-        const exists = Boolean(state.pendingPermissionsById[item.requestId]);
-        return {
-          pendingPermissionsById: {
-            ...state.pendingPermissionsById,
-            [item.requestId]: item,
-          },
-          permissionOrder: exists
-            ? state.permissionOrder
-            : [...state.permissionOrder, item.requestId],
-        };
-      });
+      set(s => ({
+        pendingPermissionsById: { ...s.pendingPermissionsById, [item.requestId]: item },
+        permissionOrder: s.pendingPermissionsById[item.requestId] ? s.permissionOrder : [...s.permissionOrder, item.requestId],
+      }));
     },
 
     removePermission(requestId) {
-      set(state => {
-        if (!state.pendingPermissionsById[requestId]) return state;
-        const nextMap = { ...state.pendingPermissionsById };
+      set(s => {
+        if (!s.pendingPermissionsById[requestId]) return s;
+        const nextMap = { ...s.pendingPermissionsById };
         delete nextMap[requestId];
-        return {
-          pendingPermissionsById: nextMap,
-          permissionOrder: state.permissionOrder.filter(id => id !== requestId),
-        };
+        return { pendingPermissionsById: nextMap, permissionOrder: s.permissionOrder.filter(id => id !== requestId) };
       });
     },
 
     syncSessionPermissions(sessionId, items) {
-      set(state => {
+      set(s => {
         const nextMap: Record<string, PendingPermissionItem> = {};
         const nextOrder: string[] = [];
-
-        for (const id of state.permissionOrder) {
-          const existing = state.pendingPermissionsById[id];
+        for (const id of s.permissionOrder) {
+          const existing = s.pendingPermissionsById[id];
           // The kernel interaction snapshot does not own pending ACP options.
           if (existing && (existing.sessionId !== sessionId || existing.acpOptions)) {
             nextMap[id] = existing;
@@ -252,18 +177,16 @@ export const useChatInteractionStore = create<ChatInteractionState>()(
         }
         for (const item of items) {
           nextMap[item.requestId] = item;
-          if (!nextOrder.includes(item.requestId)) {
-            nextOrder.push(item.requestId);
-          }
+          if (!nextOrder.includes(item.requestId)) nextOrder.push(item.requestId);
         }
         return { pendingPermissionsById: nextMap, permissionOrder: nextOrder };
       });
     },
 
     syncSessionQuestions(sessionId, items) {
-      set(state => {
-        const next = { ...state.pendingQuestionsById };
-        const order = state.questionOrder.filter(id => {
+      set(s => {
+        const next = { ...s.pendingQuestionsById };
+        const order = s.questionOrder.filter(id => {
           if (next[id]?.sessionId !== sessionId) return true;
           delete next[id];
           return false;
@@ -277,82 +200,54 @@ export const useChatInteractionStore = create<ChatInteractionState>()(
     },
 
     enqueueQuestion(item) {
-      set(state => {
-        const exists = Boolean(state.pendingQuestionsById[item.questionId]);
-        return {
-          pendingQuestionsById: {
-            ...state.pendingQuestionsById,
-            [item.questionId]: item,
-          },
-          questionOrder: exists
-            ? state.questionOrder
-            : [...state.questionOrder, item.questionId],
-        };
-      });
+      set(s => ({
+        pendingQuestionsById: { ...s.pendingQuestionsById, [item.questionId]: item },
+        questionOrder: s.pendingQuestionsById[item.questionId] ? s.questionOrder : [...s.questionOrder, item.questionId],
+      }));
     },
 
     removeQuestion(questionId) {
-      set(state => {
-        if (!state.pendingQuestionsById[questionId]) return state;
-        const nextMap = { ...state.pendingQuestionsById };
+      set(s => {
+        if (!s.pendingQuestionsById[questionId]) return s;
+        const nextMap = { ...s.pendingQuestionsById };
         delete nextMap[questionId];
-        return {
-          pendingQuestionsById: nextMap,
-          questionOrder: state.questionOrder.filter(id => id !== questionId),
-        };
+        return { pendingQuestionsById: nextMap, questionOrder: s.questionOrder.filter(id => id !== questionId) };
       });
     },
 
-    openRewindDialog(target) {
-      set({ rewindTarget: target, rewinding: false });
-    },
-
-    closeRewindDialog() {
-      set({ rewindTarget: null, rewinding: false });
-    },
-
-    setRewinding(rewinding) {
-      set({ rewinding });
-    },
+    openRewindDialog: rewindTarget => set({ rewindTarget, rewinding: false }),
+    closeRewindDialog: () => set({ rewindTarget: null, rewinding: false }),
+    setRewinding: rewinding => set({ rewinding }),
 
     clearSessionInteractions(sessionId) {
-      set(state => {
-        const nextDrafts = { ...state.draftsBySession };
+      set(s => {
+        const nextDrafts = { ...s.draftsBySession };
         delete nextDrafts[sessionId];
-
         const nextPerms: Record<string, PendingPermissionItem> = {};
         const nextPermOrder: string[] = [];
-        for (const id of state.permissionOrder) {
-          const p = state.pendingPermissionsById[id];
-          if (p && p.sessionId !== sessionId) {
-            nextPerms[id] = p;
-            nextPermOrder.push(id);
-          }
+        for (const id of s.permissionOrder) {
+          const p = s.pendingPermissionsById[id];
+          if (p && p.sessionId !== sessionId) { nextPerms[id] = p; nextPermOrder.push(id); }
         }
-
         const nextQuestions: Record<string, PendingQuestionItem> = {};
         const nextQuestionOrder: string[] = [];
-        for (const id of state.questionOrder) {
-          const q = state.pendingQuestionsById[id];
-          if (q && q.sessionId !== sessionId) {
-            nextQuestions[id] = q;
-            nextQuestionOrder.push(id);
-          }
+        for (const id of s.questionOrder) {
+          const q = s.pendingQuestionsById[id];
+          if (q && q.sessionId !== sessionId) { nextQuestions[id] = q; nextQuestionOrder.push(id); }
         }
-
         return {
           draftsBySession: nextDrafts,
           pendingPermissionsById: nextPerms,
           permissionOrder: nextPermOrder,
           pendingQuestionsById: nextQuestions,
           questionOrder: nextQuestionOrder,
-          rewindTarget:
-            state.rewindTarget?.sessionId === sessionId ? null : state.rewindTarget,
+          rewindTarget: s.rewindTarget?.sessionId === sessionId ? null : s.rewindTarget,
         };
       });
     },
 
     resetAll() {
+      clearPersistedDrafts();
       set({
         draftsBySession: {},
         availableModels: [],
@@ -367,3 +262,23 @@ export const useChatInteractionStore = create<ChatInteractionState>()(
     },
   })),
 );
+
+useChatInteractionStore.subscribe(
+  s => s.draftsBySession,
+  drafts => { writePersistedDrafts(drafts); },
+);
+
+if (typeof window !== 'undefined') {
+  const syncFromWindow = () => {
+    useChatInteractionStore.getState().syncDraftsFromStorage();
+  };
+  window.addEventListener('storage', event => {
+    if (event.key === COMPOSER_DRAFTS_STORAGE_KEY) syncFromWindow();
+  });
+  window.addEventListener('focus', syncFromWindow);
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) syncFromWindow();
+    });
+  }
+}

@@ -1,5 +1,5 @@
 import { LazyMotion, MotionConfig } from 'motion/react';
-import type { ReactNode } from 'react';
+import { createContext, useContext, type ReactNode } from 'react';
 import { useMotionReduced } from './core-reduced-motion';
 
 const loadFeatures = {
@@ -14,15 +14,23 @@ export interface MotionProviderProps {
   features?: MotionFeatures;
 }
 
+const ActiveMotionTier = createContext<MotionFeatures | null>(null);
+
 /** Select the feature tier at the root of a motion subtree, not inside each recipe. */
 export function MotionProvider({ children, features = 'animation' }: MotionProviderProps) {
+  const inherited = useContext(ActiveMotionTier);
   const reduced = useMotionReduced();
+  if (inherited === 'max' || inherited === features) {
+    return <>{children}</>;
+  }
   return (
-    <LazyMotion features={loadFeatures[features]} strict>
-      <MotionConfig reducedMotion={reduced ? 'always' : 'never'} skipAnimations={reduced}>
-        <>{children}</>
-      </MotionConfig>
-    </LazyMotion>
+    <ActiveMotionTier.Provider value={features}>
+      <LazyMotion features={loadFeatures[features]} strict>
+        <MotionConfig reducedMotion={reduced ? 'always' : 'never'} skipAnimations={reduced}>
+          <>{children}</>
+        </MotionConfig>
+      </LazyMotion>
+    </ActiveMotionTier.Provider>
   );
 }
 

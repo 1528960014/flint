@@ -6,6 +6,7 @@ import { useChatInteractionStore } from '@/domains/stores/chatInteractionStore';
 import { useChatStreamStore } from '@/domains/stores/chatStreamStore';
 import { AcpComposerControls } from './AcpComposerControls';
 import { ComposerSelect } from './ComposerSelect';
+import { ReasoningEffortControl } from './ReasoningEffortControl';
 import { useComposerRouting } from './useComposerRouting';
 
 export interface ModelSelectorProps {
@@ -44,16 +45,16 @@ export const ModelSelector = memo(function ModelSelector({ sessionId, workspaceI
   const presetValue = mode || 'standard';
   const efforts = model?.efforts ?? [];
   return <>
-    <ComposerSelect label="选择 AI 模型" disabled={locked || !models.length} value={modelId ?? ''} options={modelChoices}
+    <ComposerSelect label="选择 AI 模型" shortLabel="" disabled={locked || !models.length} value={modelId ?? ''} options={modelChoices}
       onChange={id => run(() => selectSessionModel(sessionId, id))} />
-    <ComposerSelect label="思考强度" disabled={locked || !efforts.length} value={draft.reasoningEffort ?? ''}
-      options={[{ value: '', label: efforts.length ? '模型默认' : '未声明' }, ...efforts]}
+    <ReasoningEffortControl label="思考强度" shortLabel="思考" disabled={locked || !efforts.length} value={draft.reasoningEffort ?? ''}
+      options={[{ value: '', label: efforts.length ? '自动' : '未声明' }, ...efforts]}
       onChange={id => { if (model) run(() => selectSessionModel(sessionId, model.id, undefined, id || null)); }} />
-    <ComposerSelect label="速度档" disabled={locked || !supportsTier} value={supportsTier ? draft.serviceTier ?? '' : ''}
+    <ComposerSelect label="速度档" shortLabel="速度" disabled={locked || !supportsTier} value={supportsTier ? draft.serviceTier ?? '' : ''}
       options={[...(!draft.serviceTier || !supportsTier ? [{ value: '', label: supportsTier ? '跟随会话' : '未声明' }] : []),
         { value: 'default', label: '标准' }, { value: 'priority', label: '快速' }, { value: 'flex', label: '弹性' }]}
       onChange={id => updateComposer(sessionId, () => ({ serviceTier: id as ServiceTier }))} />
-    <ComposerSelect label="Harness" disabled={locked || !presets.length} value={presetValue}
+    <ComposerSelect label="Harness" shortLabel="模式" disabled={locked || !presets.length} value={presetValue}
       options={presets.some(p => p.value === presetValue) ? presets : [{ value: presetValue, label: presetValue }, ...presets]}
       onChange={id => run(() => selectSessionMode(sessionId, id))} />
     {presetError && <button type="button" className="text-xs text-warning" title={presetError} onClick={() => setRefresh(n => n + 1)}>重试预设</button>}

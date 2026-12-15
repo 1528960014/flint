@@ -7,7 +7,7 @@ import {
   Search,
   Settings,
 } from 'lucide-react';
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppShellStore } from '@/domains/stores/appShellStore';
 import { createWorkspaceChat } from '@/domains/createWorkspaceChat';
@@ -73,6 +73,24 @@ const ResultRow = memo(function ResultRow({ item, pattern }: {
   </CommandItem>;
 });
 
+const CommandResultsList = memo(function CommandResultsList({
+  sections,
+  pattern,
+}: {
+  sections: readonly { category: PaletteItemCategory; entries: readonly ReturnType<typeof asEntry>[] }[];
+  pattern: RegExp | null;
+}) {
+  return (
+    <CommandList aria-label="搜索结果" className="min-h-0 max-h-96 space-y-2 overflow-auto overscroll-contain scroll-py-2 px-2">
+      {sections.map(({ category, entries: group }) => <div key={category} role="group" aria-label={CATEGORY_LABELS[category]}>
+        <div aria-hidden className="px-2.5 pt-3 pb-1 text-xs font-medium text-text-muted">{CATEGORY_LABELS[category]}</div>
+        {group.map(item => <ResultRow key={item.id} item={item}
+          pattern={pattern && (pattern.test(item.title) || pattern.test(item.subtitle ?? '')) ? pattern : null} />)}
+      </div>)}
+    </CommandList>
+  );
+});
+
 export interface CommandPaletteProps {
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -132,13 +150,14 @@ export function CommandPalette({
 
   const isOpen = controlledOpen ?? searchOpen;
   const [query, setQuery] = useState('');
-  const pattern = useMemo(() => literalMatch(query), [query]);
+  const deferredQuery = useDeferredValue(query);
+  const pattern = useMemo(() => literalMatch(deferredQuery), [deferredQuery]);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   const workspacePath = activeWorkspaceId ? workspacesById[activeWorkspaceId]?.rootPath : undefined;
   const scope = useMemo(() => activeWorkspaceId?.trim() && workspacePath?.trim()
     ? { workspaceId: activeWorkspaceId, workspacePath } : null, [activeWorkspaceId, workspacePath]);
-  const content = useSessionContentSearch(isOpen ? query.trim() : '', scope);
+  const content = useSessionContentSearch(isOpen ? deferredQuery.trim() : '', scope);
 
   const drafts = useChatInteractionStore(s => s.draftsBySession);
   const activity = useSessionCatalogStore(s => s.activityBySessionId);
@@ -155,21 +174,28 @@ export function CommandPalette({
 
   const allItems = useMemo(
     () =>
-      buildPaletteCatalog({
-        sessions: orderedSessions,
-        workspaces,
-        activeSessionId,
-        activeWorkspaceId,
-        secondaryVisible,
-        resolvedMode, customSkins,
-      }).map(asEntry),
-    [orderedSessions, workspaces, activeSessionId, activeWorkspaceId, secondaryVisible, resolvedMode, customSkins],
+      isOpen
+        ? buildPaletteCatalog({
+            sessions: orderedSessions,
+            workspaces,
+            activeSessionId,
+            activeWorkspaceId,
+            secondaryVisible,
+            resolvedMode,
+            customSkins,
+          }).map(asEntry)
+        : [],
+    [isOpen, orderedSessions, workspaces, activeSessionId, activeWorkspaceId, secondaryVisible, resolvedMode, customSkins],
   );
 
-  const filteredItems = useMemo(() => [
-    ...filterPaletteItems(allItems, query),
-    ...contentHitItems(content.hits).map(asEntry),
-  ], [allItems, query, content.hits]);
+  const filteredItems = useMemo(() => (
+    isOpen
+      ? [
+          ...filterPaletteItems(allItems, deferredQuery),
+          ...contentHitItems(content.hits).map(asEntry),
+        ]
+      : []
+  ), [isOpen, allItems, deferredQuery, content.hits]);
 
   // Keep the catalog's scored order within each group; remote snippet hits
   // have already matched even when the query isn't in their display label.
@@ -249,7 +275,7 @@ export function CommandPalette({
     >
       <DialogContent data-scene="search" initialFocus={inputRef}
         style={spaceThemeStyle(activeWorkspaceId, activeWorkspaceId && workspacesById[activeWorkspaceId]?.metadata?.spaceColor)}
-        className="flint-space flint-space-glass flex max-h-[min(34rem,calc(100dvh-2rem))] w-[min(40rem,calc(100vw-2rem))] max-w-none flex-col overflow-hidden rounded-[var(--flint-radius-modal)] bg-[var(--flint-space-glass)] p-0">
+        className="flint-space flex max-h-[min(34rem,calc(100dvh-2rem))] w-[min(40rem,calc(100vw-2rem))] max-w-none flex-col overflow-hidden rounded-[var(--flint-radius-modal)] bg-surface-elevated p-0">
         <DialogTitle className="sr-only">全局命令面板</DialogTitle>
         <DialogDescription className="sr-only">
           搜索当前工作区的会话及内容、切换工作区、直达设置页或执行快捷命令
@@ -274,13 +300,7 @@ export function CommandPalette({
           {!content.pending && !content.error && <CommandEmpty className="max-h-48 overflow-auto">
             <EmptyState kind="no-match" title={`未找到匹配「${query}」的会话或命令`} description="试试会话名、工作区名或设置项。" />
           </CommandEmpty>}
-          <CommandList aria-label="搜索结果" className="min-h-0 max-h-96 space-y-2 overflow-auto overscroll-contain scroll-py-2 px-2">
-            {sections.map(({ category, entries: group }) => <div key={category} role="group" aria-label={CATEGORY_LABELS[category]}>
-              <div aria-hidden className="px-2.5 pt-3 pb-1 text-xs font-medium text-text-muted">{CATEGORY_LABELS[category]}</div>
-              {group.map(item => <ResultRow key={item.id} item={item}
-                pattern={pattern && (pattern.test(item.title) || pattern.test(item.subtitle ?? '')) ? pattern : null} />)}
-            </div>)}
-          </CommandList>
+          <CommandResultsList sections={sections} pattern={pattern} />
           <Separator />
           <footer className="flex shrink-0 items-center justify-between gap-2 bg-surface px-4 py-2 text-xs text-text-muted">
             <span className="flex items-center gap-1.5"><Kbd>↑↓</Kbd> 选择 <Kbd>Enter</Kbd> 执行</span>

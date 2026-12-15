@@ -119,10 +119,11 @@ const Transcript = memo(function Transcript({ scope, projection,
   useLayoutEffect(() => {
     const viewport = scrollRef.current;
     if (!target || isLoading || targetIndex < 0 || !viewport) return;
-    let frame = 0, cancelled = false, stable = 0, attempts = 0;
-    const stop = () => { cancelled = true; window.cancelAnimationFrame(frame); };
-    const align = () => {
-      if (cancelled || document.hidden) return;
+    let frame = 0, timer = 0, cancelled = false, stable = 0, attempts = 0;
+    const clearPending = () => { window.cancelAnimationFrame(frame); window.clearTimeout(timer); };
+    const stop = () => { cancelled = true; clearPending(); };
+    const step = () => {
+      if (cancelled) return false;
       const row = viewport.querySelector<HTMLElement>('[data-search-hit=true]');
       const top = viewport.getBoundingClientRect().top;
       const delta = row ? row.getBoundingClientRect().top - top : 0;
@@ -132,22 +133,28 @@ const Transcript = memo(function Transcript({ scope, projection,
       // estimated offset (and even a mounted row) is not proof of visibility.
       if (row && viewport.clientHeight > 0 && Math.abs(destination - viewport.scrollTop) < 1 &&
           delta < viewport.clientHeight && delta + row.offsetHeight > 0) {
-        if (++stable >= 3) { setPositioned(target.nonce); stop(); return; }
+        if (++stable >= 3) { setPositioned(target.nonce); stop(); return false; }
       } else {
         stable = 0;
         if (row) viewport.scrollTop = destination;
         else viewport.scrollTop = virtualizer.measurementsCache?.[targetIndex]?.start ?? 0;
       }
-      if (++attempts < 60) frame = window.requestAnimationFrame(align);
+      return ++attempts < 60;
+    };
+    const schedule = () => {
+      if (cancelled) return;
+      if (document.hidden) timer = window.setTimeout(align, 32);
+      else frame = window.requestAnimationFrame(align);
+    };
+    const align = () => {
+      if (cancelled) return;
+      if (step()) schedule();
     };
     // This short, cancellable measurement belongs to one reveal; never pin
     // the reader to a hit once they start navigating on their own.
     const inputs = ['wheel', 'pointerdown', 'keydown', 'touchstart'] as const;
     for (const event of inputs) viewport.addEventListener(event, stop, { passive: true });
-    const resume = () => {
-      window.cancelAnimationFrame(frame);
-      if (!cancelled && !document.hidden) frame = window.requestAnimationFrame(align);
-    };
+    const resume = () => { clearPending(); schedule(); };
     document.addEventListener('visibilitychange', resume);
     resume();
     return () => {
@@ -234,7 +241,7 @@ const Transcript = memo(function Transcript({ scope, projection,
             variant="secondary"
             size="sm"
             onClick={scrollToBottom}
-            className="pointer-events-auto rounded-full shadow-lg"
+            className="pointer-events-auto rounded-full shadow-popup"
           >
             <ArrowDown className="h-3.5 w-3.5" />
             <span>回到底部</span>{follow.unread > 0 && <span aria-label={follow.unread + ' 条新消息'} className="rounded-full bg-accent px-1.5 text-accent-fg tabular-nums">{follow.unread}</span>}

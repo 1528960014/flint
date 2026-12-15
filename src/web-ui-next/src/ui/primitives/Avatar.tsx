@@ -3,7 +3,7 @@ import type { ComponentPropsWithRef } from 'react';
 import { cn } from './cn';
 import { partClass } from './styles';
 
-const sizes = { sm: 'size-5 text-[0.6875rem]', md: 'size-7 text-xs', lg: 'size-9 text-sm' } as const;
+const sizes = { sm: 'size-5 text-meta', md: 'size-7 text-xs', lg: 'size-9 text-sm' } as const;
 export type AvatarProps = ComponentPropsWithRef<typeof Base.Root> & { size?: keyof typeof sizes; label?: string };
 export function Avatar({ size = 'md', label, className, ...props }: AvatarProps) {
   const named = label || props['aria-label'] || props['aria-labelledby'];

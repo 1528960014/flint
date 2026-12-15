@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { daemonSdk, type WorkspaceInfo } from '@/daemon-sdk';
 import { answerDraftGuard, useDraftGuardPrompt } from '../../draftGuard';
 import { useEngineeringSceneStore } from '../engineeringSceneStore';
+import { sha256Text } from '../engineeringSceneHelpers';
 import { domainEventBus } from '@/domains/events/domainEventBus';
 import { selectActiveWorkspace, useWorkspaceStore } from '../workspaceStore';
 
@@ -167,7 +168,11 @@ describe('workspace editor exit transactions', () => {
     const change = action();
     await answerDraftGuard(prompt()!.id, 'save');
     await expect(change).rejects.toThrow('RPC failed');
-    expect(write).toHaveBeenCalledWith(path, 'draft', { workspaceId: owner.id, workspacePath: owner.rootPath });
+    expect(write).toHaveBeenCalledWith(path, 'draft', {
+      workspaceId: owner.id,
+      workspacePath: owner.rootPath,
+      expectedHash: await sha256Text('disk'),
+    });
     expect(ws().activeWorkspaceId).toBe(owner.id);
     expect(event).not.toHaveBeenCalled();
     expect(editor()).toMatchObject({ editorSuspended: false, openFileOrder: [path], activeFilePath: path,

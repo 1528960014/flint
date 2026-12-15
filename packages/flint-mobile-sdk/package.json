@@ -1,0 +1,34 @@
+{
+  "name": "@flint/mobile-sdk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Cross-platform Hermes/React Native compatible encryption and dual-mode transport SDK for Flint Mobile v1",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./base64url": "./src/base64url.ts",
+    "./crypto": "./src/crypto.ts",
+    "./pairing": "./src/pairing.ts",
+    "./types": "./src/types.ts",
+    "./transport": "./src/transport.ts",
+    "./client": "./src/client.ts"
+  },
+  "dependencies": {
+    "@noble/ciphers": "^2.0.0",
+    "@noble/curves": "^2.0.0",
+    "@noble/hashes": "^2.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.7",
+    "@types/ws": "8.18.1",
+    "typescript": "~5.8.3",
+    "vitest": "^4.1.0",
+    "ws": "8.21.3"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "type-check": "tsc --noEmit && tsc -p tsconfig.test.json --noEmit"
+  }
+}

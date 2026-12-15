@@ -175,6 +175,32 @@
       "installed": "已安裝應用"
     },
     "highlights": "功能亮點",
+    "spark3": {
+      "title": "表面與能力",
+      "surfacesLabel": "已聲明表面",
+      "runtimeFlagsLabel": "後台與匯流排能力",
+      "agentToolsLabel": "AI 可調用工具（{{count}}）",
+      "commandsLabel": "全域快捷命令（{{count}}）",
+      "surfaces": {
+        "stage": "主舞台",
+        "tile": "工作台分割視窗",
+        "pip": "懸浮子母畫面",
+        "island": "頂部靈動島",
+        "sidebar_widget": "側欄微件",
+        "command": "全域命令"
+      },
+      "flags": {
+        "backgroundAudio": "後台保活",
+        "mediaWebview": "獨立媒體視口",
+        "mediaWebviewScoped": "媒體視口（{{domains}}）"
+      },
+      "bus": {
+        "items": "Flint 事項讀寫",
+        "workspace": "工作區感知",
+        "schedule": "後台定時排程",
+        "db": "獨立本地資料庫"
+      }
+    },
     "activity": {
       "running": "應用正在運行"
     },

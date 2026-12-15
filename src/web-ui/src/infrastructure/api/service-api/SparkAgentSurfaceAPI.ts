@@ -9,10 +9,14 @@ export const SPARK_AGENT_SURFACE_REQUEST_EVENT = 'agentic://spark-web-request';
 export interface SparkAgentSurfaceRequest {
   requestId: string;
   expiresAt?: number;
-  action: 'open' | 'execute';
+  action: 'open' | 'execute' | 'list_agent_tools' | 'invoke_agent_tool';
   appId?: string;
   name?: string;
   strictRuntime?: boolean;
+  toolName?: string;
+  params?: Record<string, unknown> | null;
+  autoWake?: boolean;
+  timeoutMs?: number;
   command?: {
     appId: string;
     instanceId?: string;

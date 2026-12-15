@@ -41,7 +41,7 @@ export function ApprovalQueueBar({ approvals, onResolve }: ApprovalQueueBarProps
           <ShieldCheck className="h-4 w-4 text-warning" />
           <span>统一待审批队列 ({pending.length})</span>
         </div>
-        <span className="text-[11px] text-text-muted">点击条目查看差异详情或附带审批意见</span>
+        <span className="text-meta text-text-muted">点击条目查看差异详情或附带审批意见</span>
       </div>
 
       {action.error && !selected && <p role="alert" className="mt-2 rounded border border-danger bg-surface p-2 text-xs text-text">{action.error}</p>}
@@ -71,14 +71,14 @@ export function ApprovalQueueBar({ approvals, onResolve }: ApprovalQueueBarProps
                     </Badge>
                   ) : null}
                   {item.branch ? (
-                    <span className="inline-flex items-center gap-1 text-[10px] text-text-muted">
+                    <span className="inline-flex items-center gap-1 text-meta text-text-muted">
                       <GitBranch className="h-3 w-3" />
                       {item.branch}
                     </span>
                   ) : null}
                 </div>
                 {item.summary ? (
-                  <p className="mt-0.5 truncate text-[11px] text-text-muted">{item.summary}</p>
+                  <p className="mt-0.5 truncate text-meta text-text-muted">{item.summary}</p>
                 ) : null}
               </button>
 
@@ -142,7 +142,7 @@ export function ApprovalQueueBar({ approvals, onResolve }: ApprovalQueueBarProps
                 <p className="whitespace-pre-wrap text-text">
                   {selected.summary || '暂无摘要说明'}
                 </p>
-                <div className="flex flex-wrap gap-3 pt-1 text-[11px] text-text-muted">
+                <div className="flex flex-wrap gap-3 pt-1 text-meta text-text-muted">
                   {selected.missionId ? <span>Mission: {selected.missionId}</span> : null}
                   {selected.workerId ? <span>Worker: {selected.workerId}</span> : null}
                   {selected.branch ? <span>Branch: {selected.branch}</span> : null}

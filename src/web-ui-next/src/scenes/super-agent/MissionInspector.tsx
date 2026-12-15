@@ -15,7 +15,7 @@ function Progress({ d }: { d: Delegation }) {
   return <>
     <dl className="grid grid-cols-[repeat(auto-fit,minmax(5.5rem,1fr))] gap-2">
       {metrics.map(([label, n]) => <Card variant="outlined" key={label} className="bg-canvas p-2">
-        <dt className="text-[11px] text-text-muted">{label}</dt><dd className="mt-0.5 break-all text-xs font-semibold tabular-nums">{n ?? '未上报'}</dd>
+        <dt className="text-meta text-text-muted">{label}</dt><dd className="mt-0.5 break-all text-xs font-semibold tabular-nums">{n ?? '未上报'}</dd>
       </Card>)}
     </dl>
     <div className="text-xs"><strong>最新报告</strong><p className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap break-words select-text">{d.report || '尚无报告'}</p></div>
@@ -69,7 +69,7 @@ export function MissionInspector({ modal = false, mission, workers, revision, re
         {canInterrupt(d) && <Button size="sm" disabled={action.busy} title="中断当前回合，不取消整条任务链；并非可原地续跑的挂起"
           onClick={() => void action.run(async () => { await interrupt(d); await onRefresh(); })}><Pause size={12} />暂停当前回合</Button>}
       </header>
-      <p className="break-all text-[11px] text-text-muted">{[d.engine, d.reasoningEffort, d.serviceTier, d.presetId, d.sessionId, d.turnId].filter(Boolean).join(' · ')}</p>
+      <p className="break-all text-meta text-text-muted">{[d.engine, d.reasoningEffort, d.serviceTier, d.presetId, d.sessionId, d.turnId].filter(Boolean).join(' · ')}</p>
       <Progress d={d} />
     </Card>)}
     {detail.data && !ds.length && <p className="text-xs text-text-muted">此任务没有 L1 委派记录。</p>}

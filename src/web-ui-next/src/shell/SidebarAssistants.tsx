@@ -54,7 +54,7 @@ export const SidebarAssistants = memo(function SidebarAssistants({ onNavigate, l
   }
 
   return <section data-slot="sidebar-assistants" aria-label="助理目录" className="space-y-1">
-    <h2 className="px-2 text-[11px] font-medium text-text-muted">助理目录</h2>
+    <h2 className="px-2 pb-0.5 text-meta font-medium tracking-[0.04em] text-text-muted">助理目录</h2>
     {directoryError && <p className="px-2 text-xs text-warning" title={directoryError}>助理目录暂不可用</p>}
     {!assistants.length && !directoryError && <p className="px-2 text-xs text-text-muted">
       {directoryStatus === 'ready' ? '暂无助理' : directoryStatus === 'loading' ? '正在读取助理…' : '尚未读取助理目录'}
@@ -73,11 +73,11 @@ export const SidebarAssistants = memo(function SidebarAssistants({ onNavigate, l
         else if (state === 'error') { label = '出错'; tone = 'danger'; }
         else if (tasks) label = '无运行任务';
       }
-      return <div className="relative isolate rounded-md"><SpringPill active={ws.id === activeWorkspace}
-        layoutId={pill} className="bg-selection" /><Button variant="ghost" size="sm" aria-current={ws.id === activeWorkspace || undefined}
+      return <div className="relative isolate rounded-lg"><SpringPill active={ws.id === activeWorkspace}
+        layoutId={pill} className="bg-pill shadow-control ring-[length:var(--flint-hairline)] ring-inset ring-control-edge" /><Button variant="ghost" size="sm" aria-current={ws.id === activeWorkspace || undefined}
         data-assistant-workspace={ws.id} disabled={!!opening || !usable || !connected || !!directoryError}
         aria-label={`打开助理对话：${assistantName(ws)}，${label}`} aria-busy={opening === ws.id}
-        onClick={() => void open(ws)} className="w-full justify-start px-2">
+        onClick={() => void open(ws)} className="h-8 w-full justify-start [&_[data-slot=button-label]]:w-full" faceClassName="px-2">
         <Bot size={14} className="shrink-0" /><span className="min-w-0 flex-1 truncate text-left">{assistantName(ws)}</span>
         <Badge tone={tone} className="shrink-0">{label}</Badge>
       </Button></div>;

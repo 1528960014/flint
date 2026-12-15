@@ -75,7 +75,7 @@ export function AssistantsScene({ workspaceId, className }: AssistantsSceneProps
         {overview.error && <ErrorCard title="运行状态暂不可用" detail={overview.error}
           action={<Button size="sm" onClick={overview.refresh}>重试</Button>} />}
         {error && <ErrorCard title="未能打开助理对话" detail={error} />}
-        {notice && <p role="status" className="break-words rounded-lg border border-success/30 bg-success/5 px-3 py-2 text-sm">{notice}</p>}
+        {notice && <p role="status" className="break-words rounded-xl border-[length:var(--flint-hairline)] border-success/35 bg-success/10 px-3.5 py-2 text-sm">{notice}</p>}
         {!roster.value && !roster.error && <div role="status" aria-busy="true" className="grid gap-3">
           <p className="text-label text-text-muted">正在读取助理目录…</p>
           <div className="grid gap-3 sm:grid-cols-2"><Skeleton className="h-40" /><Skeleton className="h-40" /></div>

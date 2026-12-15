@@ -390,10 +390,15 @@ export default tseslint.config(
       'no-restricted-syntax': ['error', ...BASE_SYNTAX_SELECTORS],
     },
   },
-  // The Electron regression runs in Node/main and evaluates assertions inside the renderer.
+  // The Electron and visual regressions run in Node and evaluate assertions inside the renderer.
   {
     files: ['tests/electron/*.mjs'],
     languageOptions: { globals: { ...globals.node, ...globals.browser } },
+  },
+  {
+    files: ['tests/visual/**/*.mjs'],
+    languageOptions: { globals: { ...globals.node, ...globals.browser } },
+    rules: { 'no-redeclare': 'off' },
   },
   // Sandboxed Electron preloads are CommonJS, with a restricted builtin loader (no ESM).
   {

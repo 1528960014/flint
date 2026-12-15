@@ -176,6 +176,7 @@ impl SparkManager {
                 permissions,
                 ai_context,
                 chrome: None,
+                spark_surfaces: None,
             },
             workspace_root,
         )
@@ -227,6 +228,7 @@ impl SparkManager {
                 permissions,
                 ai_context,
                 chrome: None,
+                spark_surfaces: None,
             },
             workspace_root,
         )
@@ -239,11 +241,7 @@ impl SparkManager {
         patch: SparkUpdatePatch,
         workspace_root: Option<&Path>,
     ) -> SparkPortResult<Spark> {
-        let previous_app = self
-            .storage
-            .load(spark_id)
-            .await
-            .map_err(map_storage_err)?;
+        let previous_app = self.storage.load(spark_id).await.map_err(map_storage_err)?;
         let now = Utc::now().timestamp_millis();
         let compiled_html = if self.uses_market_strict_runtime(spark_id).await {
             self.compile_market_source(
@@ -416,11 +414,7 @@ impl SparkManager {
             .await
     }
 
-    pub async fn get_draft(
-        &self,
-        spark_id: &str,
-        draft_id: &str,
-    ) -> SparkPortResult<SparkDraft> {
+    pub async fn get_draft(&self, spark_id: &str, draft_id: &str) -> SparkPortResult<SparkDraft> {
         self.runtime_facade()
             .get_draft(
                 spark_id.to_string(),
@@ -571,10 +565,7 @@ impl SparkManager {
     }
 
     fn customization_baseline(&self, spark_id: &str) -> SparkCustomizationBaseline {
-        if let Some(builtin) = BUILTIN_SPARKS
-            .iter()
-            .find(|builtin| builtin.id == spark_id)
-        {
+        if let Some(builtin) = BUILTIN_SPARKS.iter().find(|builtin| builtin.id == spark_id) {
             SparkCustomizationBaseline::Builtin {
                 builtin_id: builtin.id.to_string(),
                 builtin_version: builtin.version,
@@ -666,11 +657,7 @@ impl SparkManager {
         appearance_mode: &str,
         workspace_root: Option<&Path>,
     ) -> SparkPortResult<Spark> {
-        let app = self
-            .storage
-            .load(spark_id)
-            .await
-            .map_err(map_storage_err)?;
+        let app = self.storage.load(spark_id).await.map_err(map_storage_err)?;
         let compiled_html = self.compile_source(
             spark_id,
             &app.source,
@@ -689,11 +676,7 @@ impl SparkManager {
         appearance_mode: &str,
         workspace_root: Option<&Path>,
     ) -> SparkPortResult<Spark> {
-        let previous_app = self
-            .storage
-            .load(spark_id)
-            .await
-            .map_err(map_storage_err)?;
+        let previous_app = self.storage.load(spark_id).await.map_err(map_storage_err)?;
         let source = self
             .storage
             .load_source_only(spark_id)

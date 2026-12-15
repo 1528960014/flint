@@ -45,7 +45,7 @@ export async function exerciseEngines({ wc, root, ev, invoke, wait, click, fill,
     await click('保存','[role=tabpanel]:not([hidden]) section button:enabled');
     await wait('confirmed '+key, async () =>
       await invoke('get_config',{request:{path:key}}) === size &&
-      await ev(() => [...document.querySelectorAll('[role=status]')].some(s=>s.checkVisibility() && s.textContent.includes('已保存到 flint-daemon'))));
+      await ev(() => [...document.querySelectorAll('[role=status]')].some(s=>s.checkVisibility() && /已保存到\s*flint-daemon/.test(s.textContent ?? ''))));
     await click('', '[aria-label="关闭设置"]');
     if (!grid) {
       await wait(scene + ' live font applied', () => ev(([p,m,s]) => document.querySelector(p) === window.__qaEngineNode &&

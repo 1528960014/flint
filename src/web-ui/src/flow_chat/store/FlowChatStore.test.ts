@@ -382,6 +382,41 @@ describe('FlowChatStore workspace-close cancellation', () => {
     expect(flowChatStore.getState().sessions.get(session.sessionId)?.dialogTurns[0].status).toBe('cancelled');
   });
 
+  it('does not cancel running Super-Agent delegation sessions when closing a workspace', async () => {
+    const localSession = runningSession();
+    const delegationSession = createSession({
+      sessionId: 'flint-delegation-dlg_1292b9a8f99c4b18ae9221894ab8f1d0',
+      workspaceId: localSession.workspaceId,
+      workspacePath: '/assistant',
+      dialogTurns: [{
+        id: 'dlg-running-turn',
+        sessionId: 'flint-delegation-dlg_1292b9a8f99c4b18ae9221894ab8f1d0',
+        startTime: 2,
+        status: 'processing',
+        userMessage: { id: 'user-2', content: 'Delegated work', timestamp: 2 },
+        modelRounds: [],
+      }],
+    });
+    flowChatStore.setState(() => ({
+      sessions: new Map([
+        [localSession.sessionId, localSession],
+        [delegationSession.sessionId, delegationSession],
+      ]),
+      activeSessionId: localSession.sessionId,
+    }));
+    apiMocks.cancelSession.mockResolvedValueOnce({ cancelled: true, dialogTurnId: 'running-turn' });
+
+    await expect(flowChatStore.cancelRunningSessionsForWorkspace({
+      id: localSession.workspaceId!,
+      rootPath: '/assistant',
+    })).resolves.toEqual([localSession.sessionId]);
+
+    expect(apiMocks.cancelSession).toHaveBeenCalledTimes(1);
+    expect(apiMocks.cancelSession).toHaveBeenCalledWith(localSession.sessionId);
+    expect(flowChatStore.getState().sessions.get(localSession.sessionId)?.dialogTurns[0].status).toBe('cancelled');
+    expect(flowChatStore.getState().sessions.get(delegationSession.sessionId)?.dialogTurns[0].status).toBe('processing');
+  });
+
   it('does not cancel the newly selected peer projection when an old host replies', async () => {
     const session = runningSession();
     flowChatStore.setState(() => ({ sessions: new Map([[session.sessionId, session]]), activeSessionId: session.sessionId }));

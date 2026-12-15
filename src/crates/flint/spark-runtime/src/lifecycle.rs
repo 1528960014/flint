@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::model::{
     Spark, SparkAiContext, SparkMeta, SparkPermissions, SparkRuntimeState, SparkSource,
+    SparkSurfaceManifest,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -19,6 +20,7 @@ pub struct SparkCreateInput {
     pub permissions: SparkPermissions,
     pub ai_context: Option<SparkAiContext>,
     pub chrome: Option<crate::chrome::SparkChrome>,
+    pub spark_surfaces: Option<SparkSurfaceManifest>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -32,6 +34,7 @@ pub struct SparkUpdatePatch {
     pub permissions: Option<SparkPermissions>,
     pub ai_context: Option<SparkAiContext>,
     pub chrome: Option<crate::chrome::SparkChrome>,
+    pub spark_surfaces: Option<SparkSurfaceManifest>,
 }
 
 impl SparkUpdatePatch {
@@ -79,9 +82,12 @@ pub fn miniapp_content_hash(app: &Spark) -> String {
         "runtimeProfile": app.runtime_profile,
         "i18n": &app.i18n,
     });
-    // Keep hashes of legacy apps stable when the new optional field is absent.
+    // Keep hashes of legacy apps stable when the new optional fields are absent.
     if let Some(chrome) = &app.chrome {
         payload["chrome"] = json!(chrome);
+    }
+    if let Some(spark_surfaces) = &app.spark_surfaces {
+        payload["sparkSurfaces"] = json!(spark_surfaces);
     }
     let payload = canonical_json(payload);
     let encoded = serde_json::to_vec(&payload)
@@ -154,7 +160,7 @@ pub fn build_created_app(
         runtime_profile: Default::default(),
         i18n: None,
         display_name: None,
-        spark_surfaces: None,
+        spark_surfaces: input.spark_surfaces,
     };
     refresh_content_hash(&mut app);
     app
@@ -197,6 +203,9 @@ pub fn apply_update_patch(
     if let Some(ai_context) = patch.ai_context {
         app.ai_context = Some(ai_context);
     }
+    if let Some(spark_surfaces) = patch.spark_surfaces {
+        app.spark_surfaces = Some(spark_surfaces);
+    }
 
     app.version += 1;
     app.updated_at = now;
@@ -226,11 +235,7 @@ pub fn prepare_draft_app(mut app: Spark, compiled_html: String, now: i64) -> Spa
     app
 }
 
-pub fn apply_draft_source_sync_result(
-    mut app: Spark,
-    compiled_html: String,
-    now: i64,
-) -> Spark {
+pub fn apply_draft_source_sync_result(mut app: Spark, compiled_html: String, now: i64) -> Spark {
     app.updated_at = now;
     app.compiled_html = compiled_html;
     app.runtime = build_runtime_state(
@@ -291,6 +296,7 @@ pub fn apply_draft_to_active(
     app.ai_context = draft.ai_context;
     app.i18n = draft.i18n;
     app.chrome = draft.chrome;
+    app.spark_surfaces = draft.spark_surfaces;
     app.version = current.version + 1;
     app.updated_at = now;
     app.compiled_html = compiled_html;
@@ -461,14 +467,16 @@ pub const MINIAPP_DISPLAY_NAME_MAX_CHARS: usize = 64;
 /// and truncates to [`MINIAPP_DISPLAY_NAME_MAX_CHARS`]. Empty input clears the
 /// override (`None`), which restores the author / localized name.
 pub fn normalize_display_name(input: Option<&str>) -> Option<String> {
-    let collapsed = input?
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let collapsed = input?.split_whitespace().collect::<Vec<_>>().join(" ");
     if collapsed.is_empty() {
         return None;
     }
-    Some(collapsed.chars().take(MINIAPP_DISPLAY_NAME_MAX_CHARS).collect())
+    Some(
+        collapsed
+            .chars()
+            .take(MINIAPP_DISPLAY_NAME_MAX_CHARS)
+            .collect(),
+    )
 }
 
 /// Apply a display-name override without touching version, content hash, or
@@ -555,6 +563,7 @@ mod tests {
                 source: SparkSource::default(),
                 permissions: SparkPermissions::default(),
                 ai_context: None,
+                spark_surfaces: None,
             },
             "<html></html>".to_string(),
             123,
@@ -612,6 +621,7 @@ mod tests {
                 source: SparkSource::default(),
                 permissions: SparkPermissions::default(),
                 ai_context: None,
+                spark_surfaces: None,
             },
             "<html></html>".to_string(),
             123,
@@ -676,5 +686,76 @@ mod tests {
         let json = serde_json::to_string(&SparkMeta::from(&app)).unwrap();
         let parsed: SparkMeta = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.display_name.as_deref(), Some("别名"));
+    }
+
+    #[test]
+    fn spark_surfaces_roundtrip_through_create_update_and_draft_apply() {
+        use crate::model::{SparkAgentToolSpec, SparkCommandSpec, SparkSurfaceKind};
+
+        let manifest = SparkSurfaceManifest {
+            surfaces: vec![
+                SparkSurfaceKind::Stage,
+                SparkSurfaceKind::Tile,
+                SparkSurfaceKind::Island,
+            ],
+            commands: vec![SparkCommandSpec {
+                id: "ping".into(),
+                title: "Ping".into(),
+                description: Some("Ping tool".into()),
+                action: "demo.ping".into(),
+                surface: Some(SparkSurfaceKind::Island),
+                keywords: vec!["ping".into()],
+            }],
+            agent_tools: vec![SparkAgentToolSpec {
+                name: "demo.ping".into(),
+                description: "Ping the demo spark".into(),
+                parameters: Some(json!({ "type": "object" })),
+            }],
+            background_audio: true,
+            media_webview: true,
+            media_domains: vec!["bilibili.com".into(), "*.youtube.com".into()],
+        };
+        assert!(manifest.validate().is_ok());
+        assert!(manifest.is_media_domain_allowed("www.bilibili.com"));
+        assert!(manifest.is_media_domain_allowed("music.youtube.com"));
+        assert!(!manifest.is_media_domain_allowed("evil.example.com"));
+
+        let created = build_created_app(
+            "demo-3".into(),
+            SparkCreateInput {
+                name: "Demo 3.0".into(),
+                description: "Desc".into(),
+                icon: "sparkles".into(),
+                category: "utility".into(),
+                tags: vec![],
+                source: SparkSource::default(),
+                permissions: SparkPermissions::default(),
+                ai_context: None,
+                chrome: None,
+                spark_surfaces: Some(manifest.clone()),
+            },
+            "<html></html>".into(),
+            100,
+        );
+        assert_eq!(created.spark_surfaces.as_ref(), Some(&manifest));
+
+        let mut updated_manifest = manifest.clone();
+        updated_manifest.background_audio = false;
+        let updated = apply_update_patch(
+            &created,
+            SparkUpdatePatch {
+                spark_surfaces: Some(updated_manifest.clone()),
+                ..Default::default()
+            },
+            "<html>v2</html>".into(),
+            200,
+        );
+        assert_eq!(updated.spark_surfaces.as_ref(), Some(&updated_manifest));
+        assert_ne!(updated.runtime.content_hash, created.runtime.content_hash);
+
+        let mut draft = updated.clone();
+        draft.spark_surfaces = Some(manifest.clone());
+        let applied = apply_draft_to_active(&updated, draft, "<html>v3</html>".into(), 300);
+        assert_eq!(applied.spark_surfaces.as_ref(), Some(&manifest));
     }
 }

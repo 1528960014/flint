@@ -30,17 +30,17 @@ export function ModalShell({
     <Dialog open={open} onOpenChange={onOpenChange} canClose={canClose}>
       <DialogContent
         className={cn(
-          'flex h-[calc(100vh-96px)] w-[min(1060px,calc(100vw-64px))] max-w-none max-h-none overflow-hidden rounded-[16px] bg-surface-elevated p-0 shadow-modal max-[580px]:h-[calc(100dvh-32px)] max-[580px]:w-full max-[580px]:flex-col',
+          'flex h-[calc(100vh-96px)] w-[min(1060px,calc(100vw-64px))] max-w-none max-h-none overflow-hidden rounded-[16px] border-[length:var(--flint-hairline)] border-border bg-surface-elevated p-0 shadow-modal max-[580px]:h-[calc(100dvh-32px)] max-[580px]:w-full max-[580px]:flex-col',
           className,
         )}
       >
         <ControlScope>
           {sidebar ? (
-            <nav data-slot="modal-shell-nav" aria-label={sidebarLabel} className="flex min-w-0 [overflow-wrap:anywhere] w-[236px] shrink-0 flex-col bg-sidebar border-r-[length:var(--flint-hairline)] border-border p-3 overflow-y-auto max-[760px]:w-[180px] max-[580px]:max-h-[38%] max-[580px]:w-full max-[580px]:border-r-0 max-[580px]:border-b-[length:var(--flint-hairline)] max-[580px]:p-2">
+            <nav data-slot="modal-shell-nav" aria-label={sidebarLabel} className="flex min-w-0 [contain:layout_style] [overflow-wrap:anywhere] w-[236px] shrink-0 flex-col bg-sidebar border-r-[length:var(--flint-hairline)] border-border p-3 overflow-y-auto max-[900px]:w-[200px] max-[760px]:w-[180px] max-[580px]:max-h-[38%] max-[580px]:w-full max-[580px]:border-r-0 max-[580px]:border-b-[length:var(--flint-hairline)] max-[580px]:p-2">
               {sidebar}
             </nav>
           ) : null}
-          <div data-slot="modal-shell-body" className="[overflow-wrap:anywhere] min-h-0 min-w-0 flex-1 overflow-y-auto p-6 max-[580px]:p-4">{children}</div>
+          <div data-slot="modal-shell-body" className="[contain:layout_style] [overflow-wrap:anywhere] min-h-0 min-w-0 flex-1 overflow-y-auto p-6 max-[900px]:p-5 max-[580px]:p-4">{children}</div>
         </ControlScope>
       </DialogContent>
     </Dialog>

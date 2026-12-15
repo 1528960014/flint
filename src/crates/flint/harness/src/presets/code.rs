@@ -103,7 +103,7 @@ impl HarnessPreset for CodePreset {
         HarnessPresetInfo {
             id: "code".to_string(),
             name: "Code (PTC)".to_string(),
-            description: "Programmatic Tool Calling mode with embedded oxc + QuickJS TypeScript sandbox (`RunCode`) for low-context batch analysis and orchestrated edits.".to_string(),
+            description: "脚本编排模式：内置轻量 TypeScript 沙箱（RunCode），一次用代码串联批量读取、分析与修改，省上下文、提速度，适合大范围重构与批处理。".to_string(),
             readonly: false,
             editable_transcript_projection: false,
         }

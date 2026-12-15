@@ -2,8 +2,9 @@
  * Handles Spark 3.0 multi-surface & bidirectional AI host RPC methods
  * (`surface.*`, `host.sendToActiveChat`, `host.saveMemory`) coming from a Spark iframe.
  */
-import type { Spark } from '@/infrastructure/api/service-api/SparkAPI';
+import type { Spark, SparkSurfaceKind } from '@/infrastructure/api/service-api/SparkAPI';
 import {
+  MAX_KEEP_ALIVE_APPS,
   useSparkSurfaceStore,
   type SparkPipCorner,
   type SparkSurfaceActionButton,
@@ -17,6 +18,95 @@ import {
 
 const ISLAND_THROTTLE_MS = 65;
 const lastIslandUpdateAt = new Map<string, number>();
+
+export function parseSafeHttpUrl(rawUrl: string): URL | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return null;
+  }
+  if (parsed.username || parsed.password) {
+    return null;
+  }
+  if (!parsed.hostname) {
+    return null;
+  }
+  return parsed;
+}
+
+export function isHostAllowedByMediaDomains(
+  hostname: string,
+  mediaDomains?: readonly string[],
+): boolean {
+  const host = hostname.trim().toLowerCase().replace(/\.$/, '');
+  if (!host) return false;
+  if (!mediaDomains || mediaDomains.length === 0) {
+    return true;
+  }
+  return mediaDomains.some((rawRule) => {
+    const rule = rawRule.trim().toLowerCase().replace(/\.$/, '');
+    if (!rule) return false;
+    if (rule === '*') return true;
+    if (rule.startsWith('*.')) {
+      const base = rule.slice(2);
+      return Boolean(base) && (host === base || host.endsWith(`.${base}`));
+    }
+    return host === rule;
+  });
+}
+
+function isSparkOwnUrl(rawUrl: string, appId: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'spark:') return false;
+  const host = parsed.hostname.toLowerCase();
+  const safeId = appId.trim().toLowerCase();
+  return host === `${safeId}.localhost` || host === `spark.${safeId}.localhost`;
+}
+
+function hasDeclaredSurfaceAccess(app: Spark, surface: SparkSurfaceKind): boolean {
+  const declared = app.spark_surfaces?.surfaces;
+  if (!declared || declared.length === 0) {
+    return true;
+  }
+  return declared.includes(surface);
+}
+
+function validateExternalMediaUrl(
+  app: Spark,
+  rawUrl: string,
+  methodLabel: string,
+): { ok: true; normalizedUrl: string } | { ok: false; error: string } {
+  if (app.spark_surfaces?.media_webview !== true) {
+    return {
+      ok: false,
+      error: `Spark '${app.id}' must declare spark_surfaces.media_webview = true to use ${methodLabel} with external URLs`,
+    };
+  }
+  const parsed = parseSafeHttpUrl(rawUrl);
+  if (!parsed) {
+    return {
+      ok: false,
+      error: `${methodLabel} requires a valid http(s):// URL without embedded credentials`,
+    };
+  }
+  const domains = app.spark_surfaces?.media_domains;
+  if (!isHostAllowedByMediaDomains(parsed.hostname, domains)) {
+    return {
+      ok: false,
+      error: `Domain '${parsed.hostname}' is not in Spark '${app.id}' media_domains allowlist`,
+    };
+  }
+  return { ok: true, normalizedUrl: parsed.toString() };
+}
 
 function asString(value: unknown, fallback = ''): string {
   return typeof value === 'string' ? value : fallback;
@@ -91,15 +181,35 @@ export async function handleSparkSurfaceRpc(ctx: SparkSurfaceRpcContext): Promis
     }
 
     case 'surface.openPip': {
-      const requestedUrl = asOptionalString(params.url);
-      if (requestedUrl && !/^https?:\/\//i.test(requestedUrl) && !/^spark:\/\//i.test(requestedUrl)) {
-        replyError('surface.openPip only allows http(s):// or spark:// URLs');
+      if (!hasDeclaredSurfaceAccess(app, 'pip')) {
+        replyError(`Spark '${appId}' does not declare the 'pip' surface`);
         return true;
+      }
+      const requestedUrl = asOptionalString(params.url);
+      let validatedUrl: string | undefined;
+      if (requestedUrl) {
+        if (/^https?:\/\//i.test(requestedUrl)) {
+          const check = validateExternalMediaUrl(app, requestedUrl, 'surface.openPip');
+          if (!check.ok) {
+            replyError(check.error);
+            return true;
+          }
+          validatedUrl = check.normalizedUrl;
+        } else if (/^spark:\/\//i.test(requestedUrl)) {
+          if (!isSparkOwnUrl(requestedUrl, appId)) {
+            replyError(`surface.openPip spark:// URL must belong to Spark '${appId}'`);
+            return true;
+          }
+          validatedUrl = requestedUrl;
+        } else {
+          replyError('surface.openPip only allows http(s):// or spark:// URLs');
+          return true;
+        }
       }
       await openSparkPipWindow({
         appId,
         title: asOptionalString(params.title) ?? fallbackTitle,
-        url: requestedUrl,
+        url: validatedUrl,
         corner: parsePipCorner(params.corner),
         width: typeof params.width === 'number' ? params.width : undefined,
         height: typeof params.height === 'number' ? params.height : undefined,
@@ -127,8 +237,13 @@ export async function handleSparkSurfaceRpc(ctx: SparkSurfaceRpcContext): Promis
 
     case 'media.openWebview': {
       const requestedUrl = asOptionalString(params.url);
-      if (!requestedUrl || !/^https?:\/\//i.test(requestedUrl)) {
+      if (!requestedUrl) {
         replyError('media.openWebview requires a valid http(s):// URL');
+        return true;
+      }
+      const check = validateExternalMediaUrl(app, requestedUrl, 'media.openWebview');
+      if (!check.ok) {
+        replyError(check.error);
         return true;
       }
       const { openContentInBestTarget } = await import('@/shared/services/workbenchContentService');
@@ -138,7 +253,7 @@ export async function handleSparkSurfaceRpc(ctx: SparkSurfaceRpcContext): Promis
           type: 'browser',
           title: mediaTitle,
           data: {
-            url: requestedUrl,
+            url: check.normalizedUrl,
             targetId: `spark-media-${appId}`,
           },
           metadata: {
@@ -152,11 +267,15 @@ export async function handleSparkSurfaceRpc(ctx: SparkSurfaceRpcContext): Promis
           focus: true,
         },
       );
-      reply({ opened: true, url: requestedUrl });
+      reply({ opened: true, url: check.normalizedUrl });
       return true;
     }
 
     case 'surface.updateIsland': {
+      if (!hasDeclaredSurfaceAccess(app, 'island')) {
+        replyError(`Spark '${appId}' does not declare the 'island' surface`);
+        return true;
+      }
       const now = Date.now();
       const prev = lastIslandUpdateAt.get(appId) ?? 0;
       const force = params.force === true || typeof params.playing === 'boolean' || Boolean(params.title);
@@ -187,6 +306,10 @@ export async function handleSparkSurfaceRpc(ctx: SparkSurfaceRpcContext): Promis
     }
 
     case 'surface.updateSidebarWidget': {
+      if (!hasDeclaredSurfaceAccess(app, 'sidebar_widget')) {
+        replyError(`Spark '${appId}' does not declare the 'sidebar_widget' surface`);
+        return true;
+      }
       const actions = parseActionButtons(params.primaryAction ? [params.primaryAction] : undefined);
       useSparkSurfaceStore.getState().updateSidebarWidget(appId, {
         title: asString(params.title, fallbackTitle),
@@ -210,6 +333,21 @@ export async function handleSparkSurfaceRpc(ctx: SparkSurfaceRpcContext): Promis
     case 'surface.setKeepAlive': {
       const enabled = params.enabled !== false;
       const reason = asOptionalString(params.reason) ?? 'audio';
+      if (enabled) {
+        if (app.spark_surfaces?.background_audio !== true) {
+          replyError(
+            `Spark '${appId}' must declare spark_surfaces.background_audio = true to enable background keep-alive`,
+          );
+          return true;
+        }
+        const current = useSparkSurfaceStore.getState().keepAliveApps;
+        if (!current[appId] && Object.keys(current).length >= MAX_KEEP_ALIVE_APPS) {
+          replyError(
+            `Background keep-alive slot limit (${MAX_KEEP_ALIVE_APPS}) reached; stop another background Spark first`,
+          );
+          return true;
+        }
+      }
       useSparkSurfaceStore.getState().setKeepAlive(appId, enabled, reason);
       reply({ appId, keepAlive: enabled, reason });
       return true;

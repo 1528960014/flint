@@ -44,7 +44,7 @@ function SlipwingPreferences() {
 export function EngineSettingsTab() {
   return <div className="space-y-4"><h2 className="text-base font-semibold">引擎与工具</h2>
     <RuntimeReadout title="ACP引擎" read={readClients}>{rows => rows.length ? <ul>{rows.map(r =>
-      <li key={r.id} className="flex justify-between gap-3 border-t border-border py-1.5"><span>{r.name || r.id}</span>
+      <li key={r.id} className="flex justify-between gap-3 border-t-[length:var(--flint-hairline)] border-border py-1.5"><span>{r.name || r.id}</span>
         <span>{r.status}{r.sessionCount != null && ' · ' + r.sessionCount + ' 个会话'}</span></li>)}</ul> : '未配置引擎'}</RuntimeReadout>
     <SlipwingPreferences />
     <RuntimeReadout title="指纹浏览器" read={readFingerprint}>{r => <>

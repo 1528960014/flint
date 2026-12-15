@@ -17,8 +17,9 @@ use std::sync::{Arc, Mutex as StdMutex, OnceLock, RwLock as StdRwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flint_spark_runtime::web_surface::{
-    SparkWebAppSummary, SparkWebErrorCode, SparkWebSurfaceInfo, SPARK_WEB_BRIDGE_TIMEOUT_MS,
-    SPARK_WEB_MAX_APPS, SPARK_WEB_MAX_DESCRIPTION_CHARS,
+    set_spark_agent_tool_host, validate_bridge_payload_size, SparkAgentToolFuture,
+    SparkAgentToolHost, SparkWebAppSummary, SparkWebErrorCode, SparkWebSurfaceInfo,
+    SPARK_WEB_BRIDGE_TIMEOUT_MS, SPARK_WEB_MAX_APPS, SPARK_WEB_MAX_DESCRIPTION_CHARS,
 };
 use openbitfun_core::service::host_bridges::miniapp_surface::{
     set_miniapp_web_host, MiniAppWebCommand, MiniAppWebHost, MiniAppWebOpenRequest,
@@ -336,6 +337,102 @@ impl SparkSurfaceBridgeState {
         )
         .await
     }
+
+    /// Discover Spark 3.0 `agent_tools` from the live Web UI registry when attached,
+    /// falling back to disk-declared `spark_surfaces.agent_tools` when the surface is detached.
+    pub async fn list_agent_tools(&self, app_id: Option<&str>) -> Result<Value, String> {
+        let filter_id = app_id
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+
+        if self.is_ready() {
+            let mut payload = serde_json::Map::new();
+            if let Some(ref id) = filter_id {
+                payload.insert("appId".to_string(), Value::String(id.clone()));
+            }
+            return self
+                .dispatch_request(
+                    "list_agent_tools",
+                    Value::Object(payload),
+                    EXECUTE_TIMEOUT,
+                    "list Spark agent tools",
+                )
+                .await;
+        }
+
+        let sparks_dir = self
+            .sparks_dir
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .ok_or_else(|| {
+                format!(
+                    "{}: Spark storage directory is not initialized",
+                    SparkWebErrorCode::HostError.as_str()
+                )
+            })?;
+        let tools = tokio::task::spawn_blocking(move || {
+            scan_declared_agent_tools(&sparks_dir, filter_id.as_deref())
+        })
+        .await
+        .map_err(|err| {
+            format!(
+                "{}: failed to scan Spark agent tools: {err}",
+                SparkWebErrorCode::HostError.as_str()
+            )
+        })??;
+        Ok(json!({ "tools": tools, "source": "manifest" }))
+    }
+
+    /// Invoke a Spark 3.0 `agent_tool` over `agentic://spark-web-request`, allowing
+    /// the Web UI to auto-wake an idle Spark via `SparkKeepAliveHost` if needed.
+    pub async fn invoke_agent_tool(
+        &self,
+        app_id: &str,
+        tool_name: &str,
+        params: Value,
+        auto_wake: bool,
+        timeout_ms: Option<u64>,
+    ) -> Result<Value, String> {
+        let app_id = app_id.trim();
+        let tool_name = tool_name.trim();
+        if app_id.is_empty() || tool_name.is_empty() {
+            return Err(format!(
+                "{}: invoke_agent_tool requires non-empty appId and toolName",
+                SparkWebErrorCode::InvalidParams.as_str()
+            ));
+        }
+        if !params.is_object() && !params.is_null() {
+            return Err(format!(
+                "{}: invoke_agent_tool params must be a JSON object",
+                SparkWebErrorCode::InvalidParams.as_str()
+            ));
+        }
+        validate_bridge_payload_size(&params).map_err(|code| {
+            format!(
+                "{}: invoke_agent_tool params exceed bridge payload limit",
+                code.as_str()
+            )
+        })?;
+
+        let requested_ms = timeout_ms.unwrap_or(8_000).clamp(100, 60_000);
+        let dispatch_timeout = Duration::from_millis(requested_ms.saturating_add(5_000));
+        let normalized_params = if params.is_null() { json!({}) } else { params };
+        self.dispatch_request(
+            "invoke_agent_tool",
+            json!({
+                "appId": app_id,
+                "toolName": tool_name,
+                "params": normalized_params,
+                "autoWake": auto_wake,
+                "timeoutMs": requested_ms,
+            }),
+            dispatch_timeout,
+            "invoke the Spark agent tool",
+        )
+        .await
+    }
 }
 
 /// [`MiniAppWebHost`] implementation backed by [`SparkSurfaceBridgeState`] and
@@ -371,6 +468,27 @@ impl MiniAppWebHost for DaemonSparkWebHost {
     }
 }
 
+impl SparkAgentToolHost for DaemonSparkWebHost {
+    fn list_agent_tools<'a>(&'a self, app_id: Option<&'a str>) -> SparkAgentToolFuture<'a, Value> {
+        Box::pin(async move { self.state.list_agent_tools(app_id).await })
+    }
+
+    fn invoke_agent_tool<'a>(
+        &'a self,
+        app_id: &'a str,
+        tool_name: &'a str,
+        params: Value,
+        auto_wake: bool,
+        timeout_ms: Option<u64>,
+    ) -> SparkAgentToolFuture<'a, Value> {
+        Box::pin(async move {
+            self.state
+                .invoke_agent_tool(app_id, tool_name, params, auto_wake, timeout_ms)
+                .await
+        })
+    }
+}
+
 // ============================================================================
 // Process-Wide Singleton & Global Host Registration
 // ============================================================================
@@ -387,7 +505,9 @@ pub fn install_global_host(sparks_dir: PathBuf, events: DaemonEventBus) {
     let state = global();
     state.set_sparks_dir(sparks_dir);
     state.attach_event_bus(events);
-    set_miniapp_web_host(Arc::new(DaemonSparkWebHost::global()));
+    let host = Arc::new(DaemonSparkWebHost::global());
+    set_miniapp_web_host(Arc::clone(&host) as Arc<dyn MiniAppWebHost>);
+    set_spark_agent_tool_host(host);
 }
 
 pub fn mark_ready(ready: bool) -> usize {
@@ -521,9 +641,103 @@ fn scan_installed_sparks(sparks_dir: &Path) -> Result<Vec<SparkWebAppSummary>, S
             apps.push(summary);
         }
     }
-    apps.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.app_id.cmp(&b.app_id)));
+    apps.sort_by(|a, b| {
+        b.updated_at
+            .cmp(&a.updated_at)
+            .then_with(|| a.app_id.cmp(&b.app_id))
+    });
     apps.truncate(SPARK_WEB_MAX_APPS);
     Ok(apps)
+}
+
+fn scan_declared_agent_tools(
+    sparks_dir: &Path,
+    filter_app_id: Option<&str>,
+) -> Result<Vec<Value>, String> {
+    if !sparks_dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut tools = Vec::new();
+    let entries = fs::read_dir(sparks_dir).map_err(|err| {
+        format!(
+            "{}: failed to scan Spark manifests: {err}",
+            SparkWebErrorCode::HostError.as_str()
+        )
+    })?;
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let Some(dir_name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if dir_name.starts_with('.') {
+            continue;
+        }
+        let Some(manifest_path) = ["meta.json", "spark.json", "manifest.json"]
+            .into_iter()
+            .map(|name| dir.join(name))
+            .find(|p| p.is_file())
+        else {
+            continue;
+        };
+        let Ok(raw_str) = fs::read_to_string(manifest_path) else {
+            continue;
+        };
+        let Ok(raw) = serde_json::from_str::<Value>(&raw_str) else {
+            continue;
+        };
+        let summary = parse_spark_summary(&dir_name, &raw);
+        if let Some(target_id) = filter_app_id {
+            if summary.app_id != target_id {
+                continue;
+            }
+        }
+        let app_name = raw
+            .get("display_name")
+            .or_else(|| raw.get("displayName"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| summary.name.clone());
+        let Some(agent_tools) = raw
+            .get("spark_surfaces")
+            .or_else(|| raw.get("sparkSurfaces"))
+            .and_then(|s| s.get("agent_tools").or_else(|| s.get("agentTools")))
+            .and_then(Value::as_array)
+        else {
+            continue;
+        };
+        for spec in agent_tools {
+            let Some(tool_name) = spec
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let description = spec
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let mut item = json!({
+                "appId": summary.app_id,
+                "appName": app_name,
+                "toolName": tool_name,
+                "description": description,
+                "live": false,
+            });
+            if let Some(params) = spec.get("parameters") {
+                item["parameters"] = params.clone();
+            }
+            tools.push(item);
+        }
+    }
+    Ok(tools)
 }
 
 // ============================================================================
@@ -651,7 +865,12 @@ mod tests {
         let state_call = Arc::clone(&state);
         let inflight = tokio::spawn(async move {
             state_call
-                .dispatch_request("execute", json!({ "k": 1 }), Duration::from_secs(10), "answer")
+                .dispatch_request(
+                    "execute",
+                    json!({ "k": 1 }),
+                    Duration::from_secs(10),
+                    "answer",
+                )
                 .await
         });
         let _ = rx.recv().await.expect("request emitted");
@@ -680,5 +899,111 @@ mod tests {
 
         // 3. Unknown/late report_result returns false without panicking
         assert!(!state.report_result("unknown-id", true, Some(json!({})), None));
+    }
+
+    #[tokio::test]
+    async fn lists_and_invokes_spark_agent_tools_with_manifest_fallback_and_live_roundtrip() {
+        let state = Arc::new(SparkSurfaceBridgeState::new());
+        let events = DaemonEventBus::new(32);
+        let sparks_dir = fresh_sparks_dir("agent-tools");
+        let app_dir = sparks_dir.join("flint-wave");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::write(
+            app_dir.join("meta.json"),
+            json!({
+                "id": "flint-wave",
+                "name": "Flint Wave",
+                "description": "Music",
+                "version": 1,
+                "updated_at": 1000,
+                "spark_surfaces": {
+                    "surfaces": ["stage", "island"],
+                    "background_audio": true,
+                    "agent_tools": [
+                        { "name": "wave.next", "description": "Switch to next track" }
+                    ]
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        state.set_sparks_dir(sparks_dir.clone());
+        state.attach_event_bus(events.clone());
+
+        // Detached surface falls back to disk manifests.
+        let offline = state
+            .list_agent_tools(Some("flint-wave"))
+            .await
+            .expect("manifest fallback list");
+        assert_eq!(offline["source"], "manifest");
+        assert_eq!(offline["tools"][0]["toolName"], "wave.next");
+        assert_eq!(offline["tools"][0]["live"], false);
+
+        // Live surface dispatches list_agent_tools and invoke_agent_tool over event bus.
+        state.mark_ready(true);
+        let mut rx = events.subscribe();
+        let state_bg = Arc::clone(&state);
+        let responder = tokio::spawn(async move {
+            let list_env = rx.recv().await.expect("list_agent_tools event");
+            assert_eq!(list_env.payload["action"], "list_agent_tools");
+            let list_id = list_env.payload["requestId"].as_str().unwrap().to_string();
+            assert!(state_bg.report_result(
+                &list_id,
+                true,
+                Some(json!({
+                    "tools": [{
+                        "appId": "flint-wave",
+                        "appName": "Flint Wave",
+                        "toolName": "wave.next",
+                        "description": "Switch to next track",
+                        "live": true
+                    }]
+                })),
+                None,
+            ));
+
+            let invoke_env = rx.recv().await.expect("invoke_agent_tool event");
+            assert_eq!(invoke_env.payload["action"], "invoke_agent_tool");
+            assert_eq!(invoke_env.payload["appId"], "flint-wave");
+            assert_eq!(invoke_env.payload["toolName"], "wave.next");
+            assert_eq!(invoke_env.payload["autoWake"], true);
+            assert_eq!(invoke_env.payload["params"]["step"], 1);
+            let invoke_id = invoke_env.payload["requestId"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            assert!(state_bg.report_result(
+                &invoke_id,
+                true,
+                Some(json!({
+                    "appId": "flint-wave",
+                    "toolName": "wave.next",
+                    "transport": "agent-bridge",
+                    "result": { "track": "Midnight Mica" }
+                })),
+                None,
+            ));
+        });
+
+        let listed = state.list_agent_tools(None).await.expect("live list");
+        assert_eq!(listed["tools"][0]["live"], true);
+
+        let invoked = state
+            .invoke_agent_tool(
+                "flint-wave",
+                "wave.next",
+                json!({ "step": 1 }),
+                true,
+                Some(5_000),
+            )
+            .await
+            .expect("live invoke");
+        assert_eq!(invoked["transport"], "agent-bridge");
+        assert_eq!(invoked["result"]["track"], "Midnight Mica");
+
+        responder.await.unwrap();
+        assert_eq!(state.pending_count(), 0);
+        let _ = fs::remove_dir_all(&sparks_dir);
     }
 }

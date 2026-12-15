@@ -110,10 +110,7 @@ pub fn apply_draft_customization_metadata(
         },
     });
 
-    if matches!(
-        metadata.origin.kind,
-        SparkCustomizationOriginKind::Builtin
-    ) {
+    if matches!(metadata.origin.kind, SparkCustomizationOriginKind::Builtin) {
         metadata.local_override = true;
         if let SparkCustomizationBaseline::Builtin {
             builtin_version, ..
@@ -369,6 +366,18 @@ pub fn diff_permissions(
     ] {
         diff_enabled_flag(name, active, draft, &mut added, &mut removed);
     }
+    for (name, active, draft) in [
+        ("db", active.db, draft.db),
+        ("flint.items", active.flint_items, draft.flint_items),
+        (
+            "flint.workspace",
+            active.flint_workspace,
+            draft.flint_workspace,
+        ),
+        ("schedule", active.schedule, draft.schedule),
+    ] {
+        diff_enabled_flag(name, active, draft, &mut added, &mut removed);
+    }
 
     let high_risk = added
         .iter()
@@ -398,6 +407,9 @@ pub fn is_high_risk_permission_change(item: &str) -> bool {
         || item == "host.reveal_in_folder"
         || item == "host.deck_render"
         || item == "host.chat_composer"
+        || item == "flint.items"
+        || item == "flint.workspace"
+        || item == "schedule"
 }
 
 fn diff_enabled_flag(
@@ -448,8 +460,8 @@ fn diff_string_list(
 mod tests {
     use crate::customization::SparkCustomizationMetadata;
     use crate::model::{
-        AiPermissions, FsPermissions, SparkPermissions, NetPermissions, NodePermissions,
-        ShellPermissions,
+        AiPermissions, FsPermissions, NetPermissions, NodePermissions, ShellPermissions,
+        SparkPermissions,
     };
 
     fn empty_permissions() -> SparkPermissions {

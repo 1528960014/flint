@@ -183,6 +183,32 @@
       "installed": "Installed app"
     },
     "highlights": "Highlights",
+    "spark3": {
+      "title": "Surfaces & capabilities",
+      "surfacesLabel": "Declared surfaces",
+      "runtimeFlagsLabel": "Background & Flint Bus",
+      "agentToolsLabel": "AI agent tools ({{count}})",
+      "commandsLabel": "Global commands ({{count}})",
+      "surfaces": {
+        "stage": "Stage",
+        "tile": "Workbench tile",
+        "pip": "Floating PiP",
+        "island": "Top island",
+        "sidebar_widget": "Sidebar widget",
+        "command": "Command palette"
+      },
+      "flags": {
+        "backgroundAudio": "Background keep-alive",
+        "mediaWebview": "Media WebView",
+        "mediaWebviewScoped": "Media WebView ({{domains}})"
+      },
+      "bus": {
+        "items": "Flint Items access",
+        "workspace": "Workspace access",
+        "schedule": "Background schedules",
+        "db": "Isolated SQLite DB"
+      }
+    },
     "activity": {
       "running": "App is running"
     },

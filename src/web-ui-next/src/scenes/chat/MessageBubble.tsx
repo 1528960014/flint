@@ -63,15 +63,15 @@ export const MessageBubble = memo(function Bubble({
   if (item.kind === 'user_text') {
     const canRestoreFiles = !!matchedCheckpoint?.checkpointCommit && matchedCheckpoint.quality !== 'unavailable';
     return (
-      <div className="group flex justify-end py-1.5">
-        <div ref={entry} data-slot="chat-user-bubble" className="relative max-w-[82%] rounded-2xl border-[length:var(--flint-hairline)] border-border bg-user-msg-surface px-4 py-2.5 text-[13.5px] leading-[1.6] text-text whitespace-pre-wrap break-words">
+      <div className="group flex justify-end py-2">
+        <div ref={entry} data-slot="chat-user-bubble" className="relative max-w-[82%] rounded-2xl border-[length:var(--flint-hairline)] border-border bg-user-msg-surface px-4 py-2.5 text-body leading-[1.65] text-text whitespace-pre-wrap break-words">
           {item.text}
           <div className="mt-1.5 flex items-center justify-end gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
             {inspect && <Button size="sm" variant="ghost" onClick={e=>inspect(itemId,item.turnId,e.currentTarget)}>回合详情</Button>}
             <Button
               variant="ghost"
               size="sm"
-              className="h-6 px-2 text-[11px]"
+              className="h-6 px-2 text-meta"
               disabled={!workspacePath || !idle || !matchedCheckpoint || (!canRestoreFiles && !conversationOnly)}
               onClick={() =>
                 workspacePath && matchedCheckpoint && openRewindDialog({

@@ -15,7 +15,8 @@ use flint_kernel::{KernelExtension, KernelSession, KernelTool, ToolCallDecision}
 use crate::extensions::{ReadOnlyGuardExtension, VerifyLoopExtension};
 use crate::preset::{HarnessPreset, HarnessPresetInfo};
 use crate::presets::{
-    CodePreset, FreehandPreset, ResearchPreset, StandardPreset, StandardPresetOptions, VerifyPreset,
+    AutopilotPreset, CodePreset, DebugPreset, FreehandPreset, PlanPreset, ResearchPreset,
+    ReviewPreset, StandardPreset, StandardPresetOptions, SwarmPreset, VerifyPreset,
 };
 
 /// Declarative on-disk specification for a user-authored Harness Preset.
@@ -57,7 +58,19 @@ pub fn validate_preset_id(id: &str) -> Result<String, String> {
     {
         return Err("preset id may only contain ASCII letters, digits, `-`, and `_`".into());
     }
-    let reserved = ["standard", "freehand", "code", "verify", "research", "creator"];
+    let reserved = [
+        "standard",
+        "plan",
+        "verify",
+        "debug",
+        "swarm",
+        "autopilot",
+        "code",
+        "freehand",
+        "research",
+        "review",
+        "creator",
+    ];
     if reserved.iter().any(|r| r.eq_ignore_ascii_case(trimmed)) {
         return Err(format!("preset id `{trimmed}` is reserved for a built-in preset"));
     }
@@ -183,10 +196,15 @@ impl CustomPreset {
 
     fn base_preset(&self) -> Box<dyn HarnessPreset> {
         match self.spec.base_preset.trim().to_ascii_lowercase().as_str() {
-            "freehand" => Box::new(FreehandPreset::new()),
-            "code" | "ptc" => Box::new(CodePreset::with_options(self.options.clone())),
+            "plan" => Box::new(PlanPreset::with_options(self.options.clone())),
             "verify" => Box::new(VerifyPreset::with_options(self.options.clone())),
+            "debug" => Box::new(DebugPreset::with_options(self.options.clone())),
+            "swarm" => Box::new(SwarmPreset::with_options(self.options.clone())),
+            "autopilot" => Box::new(AutopilotPreset::with_options(self.options.clone())),
+            "code" | "ptc" => Box::new(CodePreset::with_options(self.options.clone())),
+            "freehand" => Box::new(FreehandPreset::new()),
             "research" => Box::new(ResearchPreset::with_options(self.options.clone())),
+            "review" => Box::new(ReviewPreset::with_options(self.options.clone())),
             _ => Box::new(StandardPreset::with_options(self.options.clone())),
         }
     }
@@ -204,7 +222,9 @@ impl HarnessPreset for CustomPreset {
                 self.spec.description.clone()
             },
             readonly: self.spec.readonly
-                || self.spec.base_preset.eq_ignore_ascii_case("research"),
+                || self.spec.base_preset.eq_ignore_ascii_case("research")
+                || self.spec.base_preset.eq_ignore_ascii_case("review")
+                || self.spec.base_preset.eq_ignore_ascii_case("plan"),
             editable_transcript_projection: self
                 .spec
                 .base_preset

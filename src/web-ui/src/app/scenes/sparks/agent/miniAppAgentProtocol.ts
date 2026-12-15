@@ -44,6 +44,8 @@ export const MINIAPP_AGENT_BRIDGE_RESPONSE_TYPE = 'openbitfun:miniapp-agent-resp
 export const MINIAPP_AGENT_SURFACE_REQUEST_ACTION = {
   open: 'open',
   execute: 'execute',
+  listAgentTools: 'list_agent_tools',
+  invokeAgentTool: 'invoke_agent_tool',
 } as const;
 
 export type MiniAppAgentErrorCode =

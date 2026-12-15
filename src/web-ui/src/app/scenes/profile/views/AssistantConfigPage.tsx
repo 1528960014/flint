@@ -244,6 +244,7 @@ const AssistantConfigPage: React.FC = () => {
     loading: identityLoading,
     hasUnsavedChanges: identityDirty,
     updateField: updateIdentityField,
+    flushSave: flushIdentitySave,
     reload: reloadIdentityDocument,
   } = useAgentIdentityDocument(workspace ? { id: workspace.id, rootPath: workspace.rootPath } : null);
 
@@ -901,7 +902,6 @@ const AssistantConfigPage: React.FC = () => {
       await closeWorkspaceById(workspaceId);
       notificationService.success?.(t('settings.actions.hiddenSuccess'));
       openGallery();
-      useSceneStore.getState().openScene('session');
     } catch (err) {
       log.error('Failed to hide assistant workspace', err);
       notificationService.error(t('settings.actions.hideFailed'));
@@ -1810,7 +1810,10 @@ const AssistantConfigPage: React.FC = () => {
       {/* Avatar Customization Dialog */}
       <Dialog
         open={avatarDialogOpen}
-        onOpenChange={setAvatarDialogOpen}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) flushIdentitySave?.();
+          setAvatarDialogOpen(nextOpen);
+        }}
         size="md"
         className="acp-settings-avatar-dialog"
       >
@@ -1851,7 +1854,15 @@ const AssistantConfigPage: React.FC = () => {
           </div>
         </DialogBody>
         <DialogFooter separator>
-          <Button type="button" variant="primary" size="sm" onClick={() => setAvatarDialogOpen(false)}>
+          <Button
+            type="button"
+            variant="primary"
+            size="sm"
+            onClick={() => {
+              flushIdentitySave?.();
+              setAvatarDialogOpen(false);
+            }}
+          >
             {t('shared:statuses.done')}
           </Button>
         </DialogFooter>

@@ -56,6 +56,24 @@ pub struct SparkPermissions {
     pub notifications: Option<NotificationPermissions>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host: Option<HostPermissions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub db: Option<bool>,
+    #[serde(
+        default,
+        rename = "flint.items",
+        alias = "flint_items",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub flint_items: Option<bool>,
+    #[serde(
+        default,
+        rename = "flint.workspace",
+        alias = "flint_workspace",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub flint_workspace: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -277,6 +295,121 @@ pub struct SparkSurfaceManifest {
     /// Optional domain allowlist for `media_webview` / PiP external URLs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub media_domains: Vec<String>,
+}
+
+const MAX_SPARK_COMMANDS: usize = 32;
+const MAX_SPARK_AGENT_TOOLS: usize = 32;
+const MAX_SPARK_MEDIA_DOMAINS: usize = 64;
+const MAX_SPARK_TOOL_NAME_CHARS: usize = 64;
+
+impl SparkSurfaceManifest {
+    /// Validate declarative surface manifest bounds and identifiers.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.commands.len() > MAX_SPARK_COMMANDS {
+            return Err(format!(
+                "spark_surfaces.commands exceeds max count ({MAX_SPARK_COMMANDS})"
+            ));
+        }
+        let mut seen_cmd_ids = std::collections::HashSet::new();
+        for cmd in &self.commands {
+            let id = cmd.id.trim();
+            if id.is_empty() || id.chars().count() > 64 {
+                return Err("spark_surfaces.commands[].id must be 1..=64 chars".to_string());
+            }
+            if !seen_cmd_ids.insert(id.to_string()) {
+                return Err(format!("duplicate spark_surfaces command id: '{id}'"));
+            }
+            if cmd.title.trim().is_empty() || cmd.title.chars().count() > 120 {
+                return Err(format!(
+                    "spark_surfaces.commands['{id}'].title must be 1..=120 chars"
+                ));
+            }
+            if cmd.action.trim().is_empty()
+                || cmd.action.chars().count() > MAX_SPARK_TOOL_NAME_CHARS
+            {
+                return Err(format!(
+                    "spark_surfaces.commands['{id}'].action must be 1..={MAX_SPARK_TOOL_NAME_CHARS} chars"
+                ));
+            }
+        }
+
+        if self.agent_tools.len() > MAX_SPARK_AGENT_TOOLS {
+            return Err(format!(
+                "spark_surfaces.agent_tools exceeds max count ({MAX_SPARK_AGENT_TOOLS})"
+            ));
+        }
+        let mut seen_tools = std::collections::HashSet::new();
+        for tool in &self.agent_tools {
+            let name = tool.name.trim();
+            if name.is_empty()
+                || name.chars().count() > MAX_SPARK_TOOL_NAME_CHARS
+                || !name
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-' | ':'))
+            {
+                return Err(format!(
+                    "invalid spark_surfaces.agent_tools[].name: '{name}'"
+                ));
+            }
+            if !seen_tools.insert(name.to_string()) {
+                return Err(format!(
+                    "duplicate spark_surfaces agent_tool name: '{name}'"
+                ));
+            }
+            if tool.description.trim().is_empty() || tool.description.chars().count() > 500 {
+                return Err(format!(
+                    "spark_surfaces.agent_tools['{name}'].description must be 1..=500 chars"
+                ));
+            }
+        }
+
+        if self.media_domains.len() > MAX_SPARK_MEDIA_DOMAINS {
+            return Err(format!(
+                "spark_surfaces.media_domains exceeds max count ({MAX_SPARK_MEDIA_DOMAINS})"
+            ));
+        }
+        for domain in &self.media_domains {
+            let trimmed = domain.trim();
+            if trimmed.is_empty()
+                || trimmed.len() > 253
+                || trimmed.contains("://")
+                || trimmed.contains('/')
+                || trimmed
+                    .chars()
+                    .any(|ch| ch.is_whitespace() || ch.is_control())
+            {
+                return Err(format!(
+                    "invalid spark_surfaces.media_domains entry: '{domain}'"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Check whether `host` is permitted for `media_webview` / external PiP.
+    pub fn is_media_domain_allowed(&self, host: &str) -> bool {
+        if !self.media_webview {
+            return false;
+        }
+        let normalized_host = host.trim().to_ascii_lowercase();
+        if normalized_host.is_empty() {
+            return false;
+        }
+        if self.media_domains.is_empty() {
+            return true;
+        }
+        self.media_domains.iter().any(|entry| {
+            let pattern = entry.trim().to_ascii_lowercase();
+            if pattern == "*" {
+                return true;
+            }
+            if let Some(suffix) = pattern.strip_prefix("*.") {
+                normalized_host == suffix || normalized_host.ends_with(&format!(".{suffix}"))
+            } else {
+                normalized_host == pattern || normalized_host.ends_with(&format!(".{pattern}"))
+            }
+        })
+    }
 }
 
 fn is_false(value: &bool) -> bool {

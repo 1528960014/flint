@@ -17,7 +17,7 @@ export function SidebarFrame({
   header,
   children,
   footer,
-  width = 252,
+  width = 264,
   collapsed = false,
   className,
 }: SidebarFrameProps) {

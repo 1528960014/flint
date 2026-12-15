@@ -42,7 +42,7 @@ impl HarnessPreset for VerifyPreset {
         HarnessPresetInfo {
             id: "verify".to_string(),
             name: "Verify".to_string(),
-            description: "Verification-gated engineering mode with automated post-turn test/build checks (`VerifyLoop`) and self-healing retry loop.".to_string(),
+            description: "自动验收模式：每轮改动后自动跑编译或测试检查，不通过就继续自修直到过关，适合对正确性要求高的严谨改动。".to_string(),
             readonly: false,
             editable_transcript_projection: false,
         }

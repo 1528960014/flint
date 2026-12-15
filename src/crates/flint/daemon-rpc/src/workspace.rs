@@ -22,6 +22,128 @@ use tokio::sync::{Mutex, MutexGuard};
 
 const WORKSPACE_PERSISTENCE_FORMAT_VERSION: u32 = 1;
 const WORKSPACE_PERSISTENCE_PRODUCT_ID: &str = "flint";
+const IDENTITY_FILE_NAME: &str = "IDENTITY.md";
+const IDENTITY_FIELD_KEYS: [&str; 5] = ["name", "creature", "vibe", "avatar", "emoji"];
+
+fn normalize_identity_value(raw: Option<&Value>) -> Option<String> {
+    raw.and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+/// Parses `IDENTITY.md` frontmatter into the canonical `WorkspaceIdentity` JSON object
+/// (omitting empty/null fields such as `emoji:`).
+pub(crate) fn parse_identity_markdown(content: &str) -> Result<Option<Value>, String> {
+    let (metadata, _) = openbitfun_core::util::FrontMatterMarkdown::load_str(content)?;
+    let json_meta = serde_json::to_value(&metadata)
+        .map_err(|err| format!("Failed to convert identity frontmatter: {err}"))?;
+    let Some(map) = json_meta.as_object() else {
+        return Ok(None);
+    };
+
+    let mut out = Map::new();
+    for key in IDENTITY_FIELD_KEYS {
+        if let Some(value) = normalize_identity_value(map.get(key)) {
+            out.insert(key.to_string(), Value::String(value));
+        }
+    }
+    if out.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(Value::Object(out)))
+    }
+}
+
+fn load_identity_from_workspace_root_sync(root: &Path) -> Result<(bool, Option<Value>), String> {
+    let identity_path = root.join(IDENTITY_FILE_NAME);
+    let content = match fs::read_to_string(&identity_path) {
+        Ok(content) => content,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok((false, None)),
+        Err(err) => {
+            return Err(format!(
+                "Failed to read identity file '{}': {err}",
+                identity_path.display()
+            ));
+        }
+    };
+    let parsed = parse_identity_markdown(&content)?;
+    Ok((true, parsed))
+}
+
+fn identity_field_str<'a>(identity: Option<&'a Value>, key: &str) -> Option<&'a str> {
+    identity
+        .and_then(Value::as_object)
+        .and_then(|obj| obj.get(key))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+fn collect_identity_changed_fields(
+    previous: Option<&Value>,
+    current: Option<&Value>,
+) -> Vec<String> {
+    IDENTITY_FIELD_KEYS
+        .iter()
+        .filter(|&&key| identity_field_str(previous, key) != identity_field_str(current, key))
+        .map(|&key| key.to_string())
+        .collect()
+}
+
+/// Applies disk `IDENTITY.md` content to an assistant workspace entry without
+/// ever altering workspace membership (`opened_workspace_ids`), `status`, `id`,
+/// or `assistant_id`. Returns changed field names if anything changed.
+fn apply_disk_identity_to_workspace(
+    entry: &mut WorkspaceInfoDto,
+    file_exists: bool,
+    updated_identity: Option<Value>,
+) -> Vec<String> {
+    if entry.workspace_kind != "assistant" {
+        return Vec::new();
+    }
+    if updated_identity.is_none() && entry.identity.is_some() && !file_exists {
+        return Vec::new();
+    }
+
+    let mut changed_fields =
+        collect_identity_changed_fields(entry.identity.as_ref(), updated_identity.as_ref());
+    let mut name_changed = false;
+
+    if let Some(identity_name) = identity_field_str(updated_identity.as_ref(), "name") {
+        let name_source = entry
+            .metadata
+            .as_ref()
+            .and_then(Value::as_object)
+            .and_then(|meta| meta.get("assistantNameSource"))
+            .and_then(Value::as_str);
+        if !matches!(name_source, Some("custom")) && entry.name.trim() != identity_name {
+            entry.name = identity_name.to_string();
+            name_changed = true;
+            if let Some(meta) = entry.metadata.as_mut().and_then(Value::as_object_mut) {
+                meta.insert(
+                    "assistantNameSource".to_string(),
+                    Value::String("identity".to_string()),
+                );
+            }
+        }
+    }
+
+    if changed_fields.is_empty() && !name_changed {
+        return Vec::new();
+    }
+    if name_changed && !changed_fields.iter().any(|field| field == "name") {
+        changed_fields.push("name".to_string());
+    }
+    entry.identity = updated_identity;
+    changed_fields
+}
+
+pub(crate) fn is_identity_markdown_path(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case(IDENTITY_FILE_NAME))
+}
 
 /// Resolves Flint's canonical workspace catalog file (`<user_root>/data/workspace_data.json`),
 /// matching Tauri Flint's `PathManager::workspace_data_file()`.
@@ -675,8 +797,18 @@ fn discover_assistant_workspaces(
         if !local_is_dir(&root_path) {
             continue;
         }
+        let (file_exists, disk_identity) = match load_identity_from_workspace_root_sync(Path::new(&root_path)) {
+            Ok(loaded) => loaded,
+            Err(err) => {
+                log::warn!(
+                    "Ignoring unreadable IDENTITY.md during assistant discovery: path='{}' error={err}",
+                    root_path
+                );
+                (false, None)
+            }
+        };
         let now = current_iso8601_utc();
-        discovered.push(WorkspaceInfoDto {
+        let mut ws = WorkspaceInfoDto {
             id: local_workspace_stable_storage_id(&normalized),
             name,
             root_path,
@@ -687,7 +819,9 @@ fn discover_assistant_workspaces(
             last_accessed: now,
             tags: vec!["assistant".to_string()],
             ..WorkspaceInfoDto::default()
-        });
+        };
+        apply_disk_identity_to_workspace(&mut ws, file_exists, disk_identity);
+        discovered.push(ws);
     }
     Ok(discovered)
 }
@@ -1271,10 +1405,39 @@ impl WorkspaceStore {
         probe: impl FnMut(&Path) -> bool + Send + 'static,
     ) -> Result<Value, String> {
         let dir = self.personal_assistant_root.clone();
-        let (discovered, availability) = tokio::task::spawn_blocking(move || {
+        let existing_assistant_roots: Vec<(String, String)> = self
+            .catalog_snapshot()
+            .await
+            .map(|catalog| {
+                catalog
+                    .workspaces
+                    .values()
+                    .filter(|ws| ws.workspace_kind == "assistant" && !ws.has_remote_identity())
+                    .map(|ws| (ws.id.clone(), ws.root_path.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let (discovered, disk_identities, availability) = tokio::task::spawn_blocking(move || {
             let mut availability = cached_directory_probe(probe);
             let discovered = discover_assistant_workspaces(&dir, &mut availability)?;
-            Ok::<_, String>((discovered, availability))
+            let mut disk_identities = Vec::new();
+            for (ws_id, root_path) in existing_assistant_roots {
+                if !availability(&root_path) {
+                    continue;
+                }
+                match load_identity_from_workspace_root_sync(Path::new(&root_path)) {
+                    Ok((file_exists, identity)) => {
+                        disk_identities.push((ws_id, file_exists, identity));
+                    }
+                    Err(err) => {
+                        log::warn!(
+                            "Ignoring unreadable IDENTITY.md on startup: workspace_id={ws_id} error={err}"
+                        );
+                    }
+                }
+            }
+            Ok::<_, String>((discovered, disk_identities, availability))
         })
         .await
         .map_err(|err| format!("Assistant discovery task failed: {err}"))??;
@@ -1293,6 +1456,13 @@ impl WorkspaceStore {
                         && known_paths.insert(path_comparison_key(&ws.root_path))
                     {
                         catalog.workspaces.insert(ws.id.clone(), ws);
+                        changed = true;
+                    }
+                }
+            }
+            for (ws_id, file_exists, identity) in disk_identities {
+                if let Some(entry) = catalog.workspaces.get_mut(&ws_id) {
+                    if !apply_disk_identity_to_workspace(entry, file_exists, identity).is_empty() {
                         changed = true;
                     }
                 }
@@ -1388,6 +1558,99 @@ impl WorkspaceStore {
         };
         update.commit()?;
         Ok(updated)
+    }
+
+    /// Synchronizes an assistant workspace's cached `identity` (and identity-derived
+    /// `name`) from its on-disk `IDENTITY.md` without modifying `opened_workspace_ids`,
+    /// `current_workspace_id`, `status`, or `assistant_id`.
+    pub async fn sync_identity_from_disk_by_id(
+        &self,
+        workspace_id: &str,
+    ) -> Result<Option<(WorkspaceInfoDto, Vec<String>)>, String> {
+        let trimmed = workspace_id.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let target_root = {
+            let snapshot = self.catalog_snapshot().await?;
+            let Some(ws) = snapshot.workspaces.get(trimmed) else {
+                return Ok(None);
+            };
+            if ws.workspace_kind != "assistant" || ws.has_remote_identity() {
+                return Ok(None);
+            }
+            PathBuf::from(&ws.root_path)
+        };
+
+        let ws_id_for_log = trimmed.to_string();
+        let loaded = tokio::task::spawn_blocking(move || {
+            load_identity_from_workspace_root_sync(&target_root)
+        })
+        .await
+        .map_err(|err| format!("Identity refresh task failed: {err}"))?;
+
+        let (file_exists, updated_identity) = match loaded {
+            Ok(pair) => pair,
+            Err(err) => {
+                log::warn!(
+                    "Failed to parse IDENTITY.md during refresh; preserving existing workspace record: workspace_id={ws_id_for_log} error={err}"
+                );
+                return Ok(None);
+            }
+        };
+
+        let mut update = self.begin_catalog_update().await?;
+        let catalog = &mut update.next;
+        let Some(entry) = catalog.workspaces.get_mut(trimmed) else {
+            update.publish();
+            return Ok(None);
+        };
+        let changed_fields = apply_disk_identity_to_workspace(entry, file_exists, updated_identity);
+        if changed_fields.is_empty() {
+            update.publish();
+            return Ok(None);
+        }
+        let updated_ws = refresh_availability(entry);
+        update.commit()?;
+        Ok(Some((updated_ws, changed_fields)))
+    }
+
+    /// Synchronizes the owning assistant workspace's cached identity whenever a
+    /// local write targets `<assistant_root>/IDENTITY.md`.
+    pub async fn sync_identity_for_file_path(
+        &self,
+        file_path: &Path,
+    ) -> Result<Option<(WorkspaceInfoDto, Vec<String>)>, String> {
+        if !is_identity_markdown_path(file_path) {
+            return Ok(None);
+        }
+        let Some(parent) = file_path.parent() else {
+            return Ok(None);
+        };
+        let parent_display = canonicalize_display_path(parent);
+        let parent_key = path_comparison_key(&parent_display);
+        let raw_parent_key = path_comparison_key(&parent.to_string_lossy());
+
+        let workspace_id = {
+            let snapshot = self.catalog_snapshot().await?;
+            snapshot
+                .workspaces
+                .values()
+                .find(|ws| {
+                    ws.workspace_kind == "assistant"
+                        && !ws.has_remote_identity()
+                        && {
+                            let ws_key = path_comparison_key(&ws.root_path);
+                            ws_key == parent_key || ws_key == raw_parent_key
+                        }
+                })
+                .map(|ws| ws.id.clone())
+        };
+
+        let Some(workspace_id) = workspace_id else {
+            return Ok(None);
+        };
+        self.sync_identity_from_disk_by_id(&workspace_id).await
     }
 
     pub async fn delete_assistant_workspace(&self, workspace_id: &str) -> Result<(), String> {
@@ -1519,7 +1782,7 @@ async fn handle_list_directory_children(
         .map_err(|err| format!("Directory listing task failed: {err}"))?
 }
 
-fn emit_workspace_identity_changed(
+pub(crate) fn emit_workspace_identity_changed(
     events: &DaemonEventBus,
     ws: &WorkspaceInfoDto,
     changed_fields: &[&str],
@@ -1530,6 +1793,8 @@ fn emit_workspace_identity_changed(
         .and_then(|m| {
             m.get("defaultNameNumber")
                 .or_else(|| m.get("default_name_number"))
+                .or_else(|| m.get("assistantNameNumber"))
+                .or_else(|| m.get("assistant_name_number"))
         })
         .and_then(Value::as_u64);
     let mut payload = serde_json::json!({
@@ -2988,6 +3253,247 @@ mod tests {
         assert_eq!(evt.event, "workspace-identity-changed");
         assert_eq!(evt.payload["workspaceId"], main_id);
         assert_eq!(evt.payload["name"], "Main Repo Renamed");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn writing_identity_md_with_empty_emoji_updates_default_assistant_without_hiding_it() {
+        let root = fresh_temp_root("avatar-empty-emoji");
+        let user_data_dir = root.join("data");
+        let personal_assistant_dir = root.join("personal_assistant");
+        let default_assistant_dir = personal_assistant_dir.join("workspace");
+        let shadow_assistant_dir = personal_assistant_dir.join("workspace-shadow-dup");
+        fs::create_dir_all(&user_data_dir).unwrap();
+        fs::create_dir_all(&default_assistant_dir).unwrap();
+        fs::create_dir_all(&shadow_assistant_dir).unwrap();
+
+        let normalized_default =
+            crate::config::canonical_workspace_root_norm(&default_assistant_dir);
+        let default_id = local_workspace_stable_storage_id(&normalized_default);
+        let default_display = canonicalize_display_path(&default_assistant_dir);
+
+        let catalog_path = user_data_dir.join("workspace_data.json");
+        fs::write(
+            &catalog_path,
+            serde_json::to_string_pretty(&json!({
+                "format_version": 1,
+                "product_id": "flint",
+                "current_workspace_id": default_id,
+                "opened_workspace_ids": [default_id],
+                "recent_assistant_workspaces": [default_id],
+                "primary_assistant_key": { "kind": "built_in" },
+                "workspaces": {
+                    default_id.clone(): {
+                        "id": default_id,
+                        "name": "小熊",
+                        "rootPath": default_display,
+                        "workspaceType": "Other",
+                        "workspaceKind": "assistant",
+                        "isAvailable": true,
+                        "status": "Active",
+                        "harnessType": "builtin",
+                        "openedAt": "2026-11-27T21:17:43Z",
+                        "lastAccessed": "2026-12-14T23:22:00Z",
+                        "metadata": {
+                            "assistantNameNumber": 1,
+                            "assistantNameSource": "identity"
+                        },
+                        "identity": {
+                            "name": "小熊",
+                            "creature": "AI 助手",
+                            "vibe": "温和、靠谱、简洁",
+                            "avatar": "flint-char:v1:tufts:2"
+                        }
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let roots = FlintStorageRoots {
+            user_root: root.clone(),
+            user_data_dir: user_data_dir.clone(),
+            product_home_dir: root.clone(),
+        };
+        let store = Arc::new(WorkspaceStore::with_roots(roots));
+        let config_store = Arc::new(crate::config::ConfigStore::new(root.join("config.json")));
+        let infra_ext = Arc::new(crate::infra_ext::InfraExtStore::new(
+            root.clone(),
+            config_store,
+            Arc::clone(&store),
+            "0.0.0-test",
+        ));
+
+        let mut router = DaemonRouter::new();
+        register_workspace_commands(&mut router, Arc::clone(&store));
+        crate::filesystem::register_filesystem_commands_with_infra_ext(
+            &mut router,
+            Some(Arc::clone(&infra_ext)),
+        );
+        let events = DaemonEventBus::new(16);
+        let mut rx = events.subscribe();
+
+        let identity_path = default_assistant_dir.join("IDENTITY.md");
+        let new_identity_md = "---\nname: 小熊\ncreature: AI 助手\nvibe: 温和、靠谱、简洁\navatar: flint-char:v1:tufts:19\nemoji:\n---\n";
+
+        let write_resp = router
+            .dispatch(
+                "write_file_content",
+                json!({
+                    "request": {
+                        "workspaceId": default_id,
+                        "filePath": identity_path.to_string_lossy().to_string(),
+                        "content": new_identity_md
+                    }
+                }),
+                events.clone(),
+            )
+            .await;
+        assert!(
+            write_resp.error.is_none(),
+            "write_file_content failed: {:?}",
+            write_resp.error
+        );
+
+        let evt = rx
+            .recv()
+            .await
+            .expect("expected workspace-identity-changed event after writing IDENTITY.md");
+        assert_eq!(evt.event, "workspace-identity-changed");
+        assert_eq!(evt.payload["workspaceId"], default_id);
+        assert_eq!(evt.payload["name"], "小熊");
+        assert_eq!(evt.payload["defaultNameNumber"], 1);
+        assert_eq!(evt.payload["identity"]["avatar"], "flint-char:v1:tufts:19");
+        assert!(
+            evt.payload["identity"].get("emoji").is_none(),
+            "empty YAML emoji scalar should be omitted, not fail parsing"
+        );
+        assert_eq!(evt.payload["changedFields"], json!(["avatar"]));
+
+        // Default assistant must remain opened, active, and present in workspace_data.json.
+        let opened = store.get_opened().await;
+        assert_eq!(opened.len(), 1);
+        assert_eq!(opened[0].id, default_id);
+        assert_eq!(opened[0].status.as_deref(), Some("Active"));
+        assert_eq!(
+            opened[0]
+                .identity
+                .as_ref()
+                .and_then(|id| id.get("avatar"))
+                .and_then(Value::as_str),
+            Some("flint-char:v1:tufts:19")
+        );
+        assert_eq!(store.get_active().await.map(|w| w.id), Some(default_id.clone()));
+
+        // Malformed IDENTITY.md must degrade gracefully without dropping or closing the assistant.
+        let bad_write = router
+            .dispatch(
+                "write_file_content",
+                json!({
+                    "request": {
+                        "workspaceId": default_id,
+                        "filePath": identity_path.to_string_lossy().to_string(),
+                        "content": "---\nname: [unclosed\n---\n"
+                    }
+                }),
+                events.clone(),
+            )
+            .await;
+        assert!(bad_write.error.is_none());
+        let still_opened = store.get_opened().await;
+        assert_eq!(still_opened.len(), 1);
+        assert_eq!(still_opened[0].id, default_id);
+        assert_eq!(
+            still_opened[0]
+                .identity
+                .as_ref()
+                .and_then(|id| id.get("avatar"))
+                .and_then(Value::as_str),
+            Some("flint-char:v1:tufts:19")
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn startup_state_syncs_stale_cached_avatar_from_disk_identity_md() {
+        let root = fresh_temp_root("startup-identity-sync");
+        let user_data_dir = root.join("data");
+        let personal_assistant_dir = root.join("personal_assistant");
+        let default_assistant_dir = personal_assistant_dir.join("workspace");
+        fs::create_dir_all(&user_data_dir).unwrap();
+        fs::create_dir_all(&default_assistant_dir).unwrap();
+
+        let normalized_default =
+            crate::config::canonical_workspace_root_norm(&default_assistant_dir);
+        let default_id = local_workspace_stable_storage_id(&normalized_default);
+        let default_display = canonicalize_display_path(&default_assistant_dir);
+
+        // Disk IDENTITY.md already has the updated avatar & empty emoji:.
+        fs::write(
+            default_assistant_dir.join("IDENTITY.md"),
+            "---\nname: 小熊\ncreature: AI 助手\nvibe: 温和、靠谱、简洁\navatar: flint-char:v1:tufts:19\nemoji:\n---\n",
+        )
+        .unwrap();
+
+        // Persisted catalog still holds the stale avatar from before the fix.
+        let catalog_path = user_data_dir.join("workspace_data.json");
+        fs::write(
+            &catalog_path,
+            serde_json::to_string_pretty(&json!({
+                "format_version": 1,
+                "product_id": "flint",
+                "current_workspace_id": default_id,
+                "opened_workspace_ids": [default_id],
+                "recent_assistant_workspaces": [default_id],
+                "primary_assistant_key": { "kind": "built_in" },
+                "workspaces": {
+                    default_id.clone(): {
+                        "id": default_id,
+                        "name": "小熊",
+                        "rootPath": default_display,
+                        "workspaceType": "Other",
+                        "workspaceKind": "assistant",
+                        "isAvailable": true,
+                        "status": "Active",
+                        "openedAt": "2026-11-27T21:17:43Z",
+                        "lastAccessed": "2026-12-14T23:22:00Z",
+                        "metadata": {
+                            "assistantNameNumber": 1,
+                            "assistantNameSource": "identity"
+                        },
+                        "identity": {
+                            "name": "小熊",
+                            "creature": "AI 助手",
+                            "vibe": "温和、靠谱、简洁",
+                            "avatar": "flint-char:v1:tufts:2"
+                        }
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let roots = FlintStorageRoots {
+            user_root: root.clone(),
+            user_data_dir: user_data_dir.clone(),
+            product_home_dir: root.clone(),
+        };
+        let store = WorkspaceStore::with_roots(roots);
+        let startup = store.initialize_startup_state().await.unwrap();
+
+        assert_eq!(startup["openedWorkspaces"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            startup["openedWorkspaces"][0]["identity"]["avatar"],
+            "flint-char:v1:tufts:19"
+        );
+        assert_eq!(
+            startup["assistantWorkspaces"][0]["identity"]["avatar"],
+            "flint-char:v1:tufts:19"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

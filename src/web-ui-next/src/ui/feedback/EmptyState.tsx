@@ -15,7 +15,7 @@ export function EmptyState({ kind = 'initial', icon, title, description, action,
   const noMatch = kind === 'no-match';
   const Icon = noMatch ? SearchX : Inbox;
   return <div data-slot="empty-state" data-kind={kind} className={cn(
-    'flex min-w-0 flex-col items-center gap-2 rounded-xl bg-surface/60 px-4 py-8 text-center [overflow-wrap:anywhere]', className)}>
+    'flex min-w-0 flex-col items-center gap-2 rounded-xl border-[length:var(--flint-hairline)] border-border/80 bg-surface/70 px-5 py-8 text-center [overflow-wrap:anywhere]', className)}>
     <span data-slot="empty-state-icon" aria-hidden className="grid size-9 place-items-center rounded-xl bg-selection text-text-muted">
       {icon ?? <Icon size={20} strokeWidth={1.75} />}
     </span>

@@ -15,6 +15,7 @@ import { useSettingsConfigStore } from '@/domains/stores/settingsConfigStore';
 import { Checkbox, BorderBeam, Textarea, Separator, Button, cn } from '@/ui';
 import { AttachmentStrip } from './AttachmentStrip';
 import { captureToDraft, transferredFiles } from './captureAttachments';
+import { ComposerEffortSurface } from './ComposerEffortSurface';
 import { ContextCapsule } from './ContextCapsule';
 import { QueueStrip } from './QueueStrip';
 import { ModelSelector } from './ModelSelector';
@@ -41,6 +42,7 @@ function Composer({ sessionId, workspaceId, workspacePath, disabled = false }: C
   const focusEditor = useCallback(() => textarea.current?.focus({ preventScroll: true }), []);
   const origin = useContext(ComposerOrigin);
   const sending = useRef(false);
+  const composing = useRef(false);
   const [busy, setBusy] = useState(false);
   const [changingModel, setChangingModel] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -125,7 +127,7 @@ function Composer({ sessionId, workspaceId, workspacePath, disabled = false }: C
     finally { sending.current = false; setBusy(false); }
   };
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.nativeEvent.isComposing || e.keyCode === 229 || e.repeat || e.key !== 'Enter') return;
+    if (composing.current || e.nativeEvent.isComposing || e.keyCode === 229 || e.repeat || e.key !== 'Enter') return;
     if (sendOnEnter ? !e.shiftKey : e.ctrlKey || e.metaKey) {
       e.preventDefault();
       void submit(streaming ? 'queue' : 'send');
@@ -146,8 +148,9 @@ function Composer({ sessionId, workspaceId, workspacePath, disabled = false }: C
     textarea.current?.focus();
   };
   const dialog = getDesktopHostBridge()?.dialog;
-  return <div ref={composer} className="max-h-[55%] shrink-0 overflow-y-auto bg-canvas px-4 pb-4 pt-2">
-    <BorderBeam data-chat-composer="" data-chat-drop={dragging && !locked || undefined} aria-label={dragging && !locked ? '松开以添加附件' : undefined} className={cn('mx-auto w-full max-w-3xl rounded-2xl border-[length:var(--flint-hairline)] border-border-strong bg-surface p-3',
+  return <div ref={composer} className="max-h-[55%] shrink-0 overflow-y-auto bg-transparent px-4 pb-4 pt-2">
+    <ComposerEffortSurface className="mx-auto w-full max-w-3xl rounded-2xl">
+    <BorderBeam data-chat-composer="" data-chat-drop={dragging && !locked || undefined} aria-label={dragging && !locked ? '松开以添加附件' : undefined} className={cn('w-full rounded-2xl border-[length:var(--flint-hairline)] border-control-edge bg-[var(--flint-composer-bg)] p-3 shadow-[var(--flint-composer-shadow)] transition-[border-color,box-shadow] duration-[var(--flint-duration-fast)] focus-within:border-control-hover',
       dragging && 'border-accent bg-accent/5')}
       onDragEnter={e => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); dragDepth.current++; setDragging(!locked); } }}
       onDragOver={e => { if (e.dataTransfer.types.includes('Files')) {
@@ -176,24 +179,26 @@ function Composer({ sessionId, workspaceId, workspacePath, disabled = false }: C
       </label>}
       <SharedElement layoutId={editorId} layout="position">
       <Textarea ref={textarea} aria-label="消息草稿" resize="none" rows={2} value={draft.text} disabled={locked}
+        onCompositionStart={() => { composing.current = true; }}
+        onCompositionEnd={() => { composing.current = false; }}
         onChange={e => useChatInteractionStore.getState().setDraftText(sessionId, e.target.value)} onKeyDown={onKey}
         placeholder={streaming ? '生成中：输入下一条消息，加入队列或立即插队…' : sendOnEnter ? '向 Flint 提问，Enter 发送，Shift+Enter 换行…' : '向 Flint 提问，Ctrl+Enter 发送，Enter 换行…'}
         className="[field-sizing:content] w-full max-h-44 min-h-[52px] overflow-y-auto border-0 bg-transparent px-2 py-1 leading-relaxed" />
       </SharedElement>
-      <div className="flex flex-wrap items-center gap-1.5">
+      <div className="mt-1 flex flex-wrap items-center gap-1">
         {Voice && workspaceId && !disabled && <Suspense fallback={null}><Voice composerRef={composer}
           sessionId={sessionId} workspaceId={workspaceId} disabled={locked || busy || loading || changingModel} /></Suspense>}
         <input ref={picker} hidden type="file" multiple aria-label="选择附件" onChange={e => { add(Array.from(e.target.files ?? [])); e.target.value = ''; }} />
-        <Button variant="ghost" size="icon" disabled={locked || !!draft.captureToken} onClick={() => picker.current?.click()}
+        <Button variant="ghost" size="icon" className="size-7 rounded-lg" disabled={locked || !!draft.captureToken} onClick={() => picker.current?.click()}
           title="附加文件快照，也可拖入或粘贴" aria-label="附加文件上下文"><Paperclip className="size-4" /></Button>
-        {dialog && <button type="button" className="text-[11px] text-text-muted" disabled={locked} title="引用文件路径；发送时文件可能已改变"
+        {dialog && <Button variant="ghost" size="sm" className="h-7 px-2 text-meta" disabled={locked} title="引用文件路径；发送时文件可能已改变"
           onClick={() => { void dialog.open({ multiple: true, directory: false }).then(paths => {
             for (const path of Array.isArray(paths) ? paths : paths ? [paths] : []) useChatInteractionStore.getState().addDraftAttachment(sessionId, path);
-          }).catch(e => setError(String(e))); }}>路径引用</button>}
+          }).catch(e => setError(String(e))); }}>路径引用</Button>}
         {disabled ? <span className="text-xs text-text-muted">只读会话</span> :
           <ModelSelector {...scope} disabled={locked || streaming || busy || loading} onBusyChange={setChangingModel} />}
       </div>
-      <Separator className="my-2" />
+      <Separator className="my-2 opacity-75" />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Button variant="ghost" size="sm" disabled={locked || hasDraft || streaming || busy || !!draft.captureToken || !lastUser?.text} onClick={editLast}
           title={hasDraft ? '请先发送或清空当前草稿' : '复制上一轮到输入框，不回退历史'}>
@@ -204,10 +209,11 @@ function Composer({ sessionId, workspaceId, workspacePath, disabled = false }: C
             <Button variant="secondary" size="sm" disabled={!canSubmit} onClick={() => void submit('queue')}><ListPlus className="size-3.5" />排队</Button>
             <Button variant="secondary" size="sm" disabled={!canSubmit} onClick={() => void submit('steer')}><StepForward className="size-3.5" />插队</Button>
             <Button variant="danger" size="sm" disabled={locked || busy} onClick={() => void stop()} aria-label="中断当前生成"><Square className="size-3 fill-current" />停止</Button>
-          </> : <Button variant="primary" size="icon" className="size-7 rounded-full" disabled={!canSubmit} onClick={() => void submit('send')} aria-label="发送消息">
+          </> : <Button variant="primary" size="icon" data-effort-send="" className="size-8 rounded-full" disabled={!canSubmit} onClick={() => void submit('send')} aria-label="发送消息">
             <ArrowUp className="size-4" /></Button>}
         </div>
       </div>
     </BorderBeam>
+    </ComposerEffortSurface>
   </div>;
 }

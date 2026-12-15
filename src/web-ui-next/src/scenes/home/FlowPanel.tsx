@@ -63,7 +63,7 @@ export function FlowPanel({ data, total, routesAvailable, assistantId, channelId
   return (
     <Card render={<section />} variant="outlined" className="home-panel">
       <PanelHeading index="04" label="COMPUTE FABRIC" title="算力渠道拓扑" aside="线宽表示已归属的Token用量" />
-      <div className="mb-2 flex justify-between border-b border-border pb-2 text-xs font-medium text-text-muted">
+      <div className="mb-2 flex justify-between border-b-[length:var(--flint-hairline)] border-border pb-2 text-xs font-medium text-text-muted">
         <span className="flex items-center gap-1.5"><Bot size={14} />账本归属</span>
         <span className="flex items-center gap-1.5">算力渠道<Server size={14} /></span>
       </div>

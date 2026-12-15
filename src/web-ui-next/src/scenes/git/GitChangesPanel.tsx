@@ -51,7 +51,7 @@ function ChangeRow({
       data-git-change-row={path}
       className={cn(
         'group flex items-center gap-1.5 rounded-md px-2 py-1 text-xs transition-colors',
-        active ? 'bg-selection text-text' : 'text-text-muted hover:bg-surface-elevated hover:text-text',
+        active ? 'bg-selection text-text' : 'text-text-muted hover:bg-hover-wash hover:text-text',
       )}
     >
       <button
@@ -63,7 +63,7 @@ function ChangeRow({
       >
         <span
           className={cn(
-            'w-4 shrink-0 text-center font-mono text-[10px] font-semibold uppercase',
+            'w-4 shrink-0 text-center font-mono text-meta font-semibold uppercase',
             badgeTone === 'success' && 'text-success',
             badgeTone === 'warning' && 'text-warning',
             badgeTone === 'info' && 'text-info',
@@ -71,7 +71,7 @@ function ChangeRow({
         >
           {badge}
         </span>
-        <span className="min-w-0 flex-1 truncate font-mono text-[11px]">{path}</span>
+        <span className="min-w-0 flex-1 truncate font-mono text-meta">{path}</span>
       </button>
       <button
         type="button"
@@ -161,7 +161,7 @@ export function GitChangesPanel({
           className="resize-none text-xs"
         />
         <div className="mt-2 flex items-center justify-between gap-2">
-          <span className="text-[11px] text-text-muted">已暂存 {status.staged.length} 个文件</span>
+          <span className="text-meta text-text-muted">已暂存 {status.staged.length} 个文件</span>
           <Button
             variant="primary"
             size="sm"
@@ -178,7 +178,7 @@ export function GitChangesPanel({
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-2">
         <section data-git-group="staged">
           <div className="mb-1 flex items-center justify-between px-1">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-success">
+            <span className="text-meta font-semibold uppercase tracking-wider text-success">
               已暂存 Staged ({status.staged.length})
             </span>
             {status.staged.length > 0 ? (
@@ -187,14 +187,14 @@ export function GitChangesPanel({
                 size="sm"
                 disabled={busy}
                 onClick={() => onUnstageFiles(status.staged.map(f => f.path))}
-                className="h-5 px-1.5 text-[10px]"
+                className="h-6 px-2 text-meta"
               >
                 全部取消暂存
               </Button>
             ) : null}
           </div>
           {status.staged.length === 0 ? (
-            <div className="px-2 py-1 text-[11px] text-text-muted">暂无已暂存变更</div>
+            <div className="px-2 py-1 text-meta text-text-muted">暂无已暂存变更</div>
           ) : (
             <div className="space-y-0.5">
               {status.staged.map(file => (
@@ -217,7 +217,7 @@ export function GitChangesPanel({
 
         <section data-git-group="unstaged">
           <div className="mb-1 flex items-center justify-between px-1">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-warning">
+            <span className="text-meta font-semibold uppercase tracking-wider text-warning">
               未暂存 Unstaged ({status.unstaged.length})
             </span>
             {status.unstaged.length > 0 ? (
@@ -226,14 +226,14 @@ export function GitChangesPanel({
                 size="sm"
                 disabled={busy}
                 onClick={() => onStageFiles(status.unstaged.map(f => f.path))}
-                className="h-5 px-1.5 text-[10px]"
+                className="h-6 px-2 text-meta"
               >
                 全部暂存
               </Button>
             ) : null}
           </div>
           {status.unstaged.length === 0 ? (
-            <div className="px-2 py-1 text-[11px] text-text-muted">工作区干净</div>
+            <div className="px-2 py-1 text-meta text-text-muted">工作区干净</div>
           ) : (
             <div className="space-y-0.5">
               {status.unstaged.map(file => (
@@ -256,7 +256,7 @@ export function GitChangesPanel({
 
         <section data-git-group="untracked">
           <div className="mb-1 flex items-center justify-between px-1">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-info">
+            <span className="text-meta font-semibold uppercase tracking-wider text-info">
               未追踪 Untracked ({status.untracked.length})
             </span>
             {status.untracked.length > 0 ? (
@@ -265,14 +265,14 @@ export function GitChangesPanel({
                 size="sm"
                 disabled={busy}
                 onClick={() => onStageFiles(status.untracked)}
-                className="h-5 px-1.5 text-[10px]"
+                className="h-6 px-2 text-meta"
               >
                 全部暂存
               </Button>
             ) : null}
           </div>
           {status.untracked.length === 0 ? (
-            <div className="px-2 py-1 text-[11px] text-text-muted">无未追踪文件</div>
+            <div className="px-2 py-1 text-meta text-text-muted">无未追踪文件</div>
           ) : (
             <div className="space-y-0.5">
               {status.untracked.map(path => (

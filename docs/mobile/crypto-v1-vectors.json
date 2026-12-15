@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "info": "flint-mobile-v1/session-key",
+  "host": {
+    "ed25519SeedHex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+    "ed25519PubB64u": "ebVWLo_mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ",
+    "x25519SeedHex": "a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0",
+    "x25519PubB64u": "rUOL-uMfbAk9YdQzklXqeYCSyfrdB7l4J_Swrp3ufBw"
+  },
+  "client": {
+    "ed25519SeedHex": "2122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40",
+    "ed25519PubB64u": "5_FioQvsVZr-oZXk3OhLaVaNXSywlj60RsBoXisX8vA",
+    "x25519SeedHex": "c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0",
+    "x25519PubB64u": "OlU9dHktcn76m5pM3j2hrZPxotDAnLY5saPA_aFMviQ"
+  },
+  "ecdh": {
+    "sharedSecretB64u": "iVqJPdn1bXjM7RdLlRinKNOHUkt8caVJTIjigV3wBWk",
+    "saltB64u": "UFFSU1RVVldYWVpbXF1eX2BhYmNkZWZnaGlqa2xtbm8",
+    "sessionKeyB64u": "55XnkgsKuc5IeyjbwZwlWF9In2L3i7cUMk8f7Drtf4s"
+  },
+  "aead": {
+    "nonceB64u": "ABEiM0RVZneImaq7",
+    "plaintext": "{\"jsonrpc\":\"2.0\",\"id\":\"req_1\",\"method\":\"mobile.host.status\",\"params\":{}}",
+    "ciphertextB64u": "o4fIcOgvjLelRtfG_cSpIs6YBzfbnNs3kn0h1j5kiZweuJDzsKLxyPuXmlJ5ioPO4zHuk9vngQGXgFBPFYDjYcrkonqOmRqbTgKWeXulLlGXC0o2MCAxmw"
+  },
+  "signatures": {
+    "relayAuth": {
+      "role": "host",
+      "deviceId": "ebVWLo_mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ",
+      "challengeB64u": "_-7dzLuqmYh3ZlVEMyIRAP_u3cy7qpmId2ZVRDMiEQA",
+      "message": "flint-relay-v1\nhost\nebVWLo_mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ\n_-7dzLuqmYh3ZlVEMyIRAP_u3cy7qpmId2ZVRDMiEQA",
+      "signatureB64u": "gWuGof2L6TI9-rGXYixowVgjgvYFgT-9vL7BtUPnRMNKvPEFVDZmFohl4Hf_fNqKVRSG9dk2jLNwvkGImX9gDg"
+    },
+    "pairInit": {
+      "hostId": "ebVWLo_mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ",
+      "clientId": "5_FioQvsVZr-oZXk3OhLaVaNXSywlj60RsBoXisX8vA",
+      "clientX25519B64u": "OlU9dHktcn76m5pM3j2hrZPxotDAnLY5saPA_aFMviQ",
+      "pairToken": "deadbeefcafebabe0123456789abcdefdeadbeefcafebabe0123456789abcdef",
+      "ts": 1797253800,
+      "message": "flint-pair-v1\nebVWLo_mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ\n5_FioQvsVZr-oZXk3OhLaVaNXSywlj60RsBoXisX8vA\nOlU9dHktcn76m5pM3j2hrZPxotDAnLY5saPA_aFMviQ\ndeadbeefcafebabe0123456789abcdefdeadbeefcafebabe0123456789abcdef\n1797253800",
+      "signatureB64u": "0KAd7ZpHJS-4yWVqbGmP9wFzKPozHMaV7XLD2Nb-yyEiCzZllUzgTnAybN0g5puEj36pHFUoCyJhGrQkJu4SCg"
+    }
+  },
+  "qr": {
+    "payload": {
+      "v": 1,
+      "hostId": "ebVWLo_mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ",
+      "hostName": "Xiaoyu-PC",
+      "hostX25519": "rUOL-uMfbAk9YdQzklXqeYCSyfrdB7l4J_Swrp3ufBw",
+      "pairToken": "deadbeefcafebabe0123456789abcdefdeadbeefcafebabe0123456789abcdef",
+      "exp": 1797254100,
+      "endpoints": {
+        "lan": [
+          "ws://192.168.1.105:18790/mobile/v1"
+        ],
+        "relay": "wss://relay.example.com/v1/tunnel"
+      }
+    },
+    "uri": "flint://pair/v1?d=eyJ2IjoxLCJob3N0SWQiOiJlYlZXTG9fbVZQbEFlTEVTNkttTHA1QWZoVHJtbGI3WDRPT1JDNjBFbG1RIiwiaG9zdE5hbWUiOiJYaWFveXUtUEMiLCJob3N0WDI1NTE5IjoiclVPTC11TWZiQWs5WWRRemtsWHFlWUNTeWZyZEI3bDRKX1N3cnAzdWZCdyIsInBhaXJUb2tlbiI6ImRlYWRiZWVmY2FmZWJhYmUwMTIzNDU2Nzg5YWJjZGVmZGVhZGJlZWZjYWZlYmFiZTAxMjM0NTY3ODlhYmNkZWYiLCJleHAiOjE3OTcyNTQxMDAsImVuZHBvaW50cyI6eyJsYW4iOlsid3M6Ly8xOTIuMTY4LjEuMTA1OjE4NzkwL21vYmlsZS92MSJdLCJyZWxheSI6IndzczovL3JlbGF5LmV4YW1wbGUuY29tL3YxL3R1bm5lbCJ9fQ"
+  }
+}

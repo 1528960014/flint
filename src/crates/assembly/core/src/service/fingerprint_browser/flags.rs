@@ -65,6 +65,13 @@ fn proxy_has_embedded_credentials(proxy: &str) -> bool {
 /// Used both for direct Chromium launches and for `AGENT_BROWSER_ARGS` injection
 /// into Slipwing / `agent-browser`.
 pub fn build_fingerprint_flags(profile: &FingerprintProfile) -> Vec<String> {
+    build_fingerprint_flags_with_extra_disable_spoofing(profile, &[])
+}
+
+fn build_fingerprint_flags_with_extra_disable_spoofing(
+    profile: &FingerprintProfile,
+    extra_disable_spoofing: &[&str],
+) -> Vec<String> {
     let seed = if profile.seed == 0 {
         100_001
     } else {
@@ -83,7 +90,8 @@ pub fn build_fingerprint_flags(profile: &FingerprintProfile) -> Vec<String> {
         args.push(format!("--fingerprint-platform-version={version}"));
     }
 
-    let brand = non_empty_trimmed(Some(profile.brand.as_str())).unwrap_or(DEFAULT_FINGERPRINT_BRAND);
+    let brand =
+        non_empty_trimmed(Some(profile.brand.as_str())).unwrap_or(DEFAULT_FINGERPRINT_BRAND);
     args.push(format!("--fingerprint-brand={brand}"));
 
     if let Some(brand_version) = non_empty_trimmed(profile.brand_version.as_deref()) {
@@ -106,7 +114,13 @@ pub fn build_fingerprint_flags(profile: &FingerprintProfile) -> Vec<String> {
         args.push(format!("--accept-lang={accept_lang}"));
     }
 
-    let disabled = sanitize_disable_spoofing(&profile.disable_spoofing);
+    let mut disabled = sanitize_disable_spoofing(&profile.disable_spoofing);
+    for &extra in extra_disable_spoofing {
+        let lower = extra.trim().to_ascii_lowercase();
+        if VALID_DISABLE_SPOOFING_ITEMS.contains(&lower.as_str()) && !disabled.contains(&lower) {
+            disabled.push(lower);
+        }
+    }
     if !disabled.is_empty() {
         args.push(format!("--disable-spoofing={}", disabled.join(",")));
     }
@@ -122,7 +136,18 @@ pub fn build_chromium_launch_args(
     headless: bool,
     initial_url: Option<&str>,
 ) -> Vec<String> {
-    let mut args = build_fingerprint_flags(profile);
+    // `adryfish/fingerprint-chromium` 150 crashes its renderer against anti-bot Canvas/WebGL
+    // probes (e.g. Tencent `txCaptcha.html` / TDID ~3.5s after load):
+    // - `canvas` spoofing crashes both headed and headless tabs;
+    // - `gpu` spoofing additionally crashes under headless SwiftShader.
+    // Disabling `canvas` (and `gpu` in headless mode) avoids the crash while preserving all
+    // other fingerprint spoofing (`seed`, `platform`, `brand`, `font`, `audio`, `clientrects`).
+    let extra_disable: &[&str] = if headless {
+        &["gpu", "canvas"]
+    } else {
+        &["canvas"]
+    };
+    let mut args = build_fingerprint_flags_with_extra_disable_spoofing(profile, extra_disable);
 
     args.push(format!("--user-data-dir={}", user_data_dir.display()));
     args.push("--no-first-run".to_string());
@@ -159,14 +184,19 @@ pub fn build_slipwing_browser_env(
     profile: &FingerprintProfile,
 ) -> Vec<(String, String)> {
     let exe = executable_path.to_string_lossy().to_string();
-    let fp_flags = build_fingerprint_flags(profile);
+    // Slipwing's background runs always pass `--headless=new --enable-unsafe-swiftshader`.
+    // Disable `gpu` and `canvas` spoofing so SwiftShader WebGL/Canvas anti-bot probes don't crash the renderer tab.
+    let fp_flags = build_fingerprint_flags_with_extra_disable_spoofing(profile, &["gpu", "canvas"]);
     let mut env = vec![
         ("AGENT_BROWSER_EXECUTABLE_PATH".to_string(), exe.clone()),
         ("AGENT_DESKTOP_SPACE_CHROME".to_string(), exe),
         // `agent-browser` parses newline-separated args without splitting commas inside values
         // (crucial for `--accept-lang=zh-CN,zh` and `--disable-spoofing=font,gpu`).
         ("AGENT_BROWSER_ARGS".to_string(), fp_flags.join("\n")),
-        ("AGENT_BROWSER_NO_VERSION_CHECK".to_string(), "1".to_string()),
+        (
+            "AGENT_BROWSER_NO_VERSION_CHECK".to_string(),
+            "1".to_string(),
+        ),
     ];
 
     if let Some(proxy) = non_empty_trimmed(profile.proxy_server.as_deref()) {
@@ -234,7 +264,10 @@ mod tests {
             .iter()
             .any(|arg| arg.starts_with("--remote-allow-origins=http://openbitfun-ui.localhost")));
         assert!(direct.contains(&"--headless=new".to_string()));
-        assert_eq!(direct.last().map(String::as_str), Some("https://example.com"));
+        assert_eq!(
+            direct.last().map(String::as_str),
+            Some("https://example.com")
+        );
 
         let env = build_slipwing_browser_env(&PathBuf::from("C:/fp/chrome.exe"), &profile);
         let env_map: std::collections::HashMap<_, _> = env.into_iter().collect();
@@ -243,12 +276,50 @@ mod tests {
             Some("http://alice:secret@127.0.0.1:7890")
         );
         assert_eq!(
-            env_map.get("AGENT_DESKTOP_SPACE_CHROME").map(String::as_str),
+            env_map
+                .get("AGENT_DESKTOP_SPACE_CHROME")
+                .map(String::as_str),
             Some("C:/fp/chrome.exe")
         );
         // Comma-containing flags remain intact when newline-delimited.
         let args = env_map.get("AGENT_BROWSER_ARGS").unwrap();
-        assert!(args.lines().any(|line| line == "--accept-lang=zh-CN,zh,en-US,en"));
+        assert!(args
+            .lines()
+            .any(|line| line == "--accept-lang=zh-CN,zh,en-US,en"));
+    }
+
+    #[test]
+    fn launch_and_slipwing_apply_crash_guard_spoofing_disables() {
+        let mut profile = sample_profile();
+        profile.disable_spoofing.clear();
+
+        let headed = build_chromium_launch_args(
+            &profile,
+            &PathBuf::from("C:/tmp/profile"),
+            Some(9222),
+            false,
+            None,
+        );
+        assert!(headed.contains(&"--disable-spoofing=canvas".to_string()));
+
+        let headless = build_chromium_launch_args(
+            &profile,
+            &PathBuf::from("C:/tmp/profile"),
+            Some(9222),
+            true,
+            None,
+        );
+        assert!(headless.contains(&"--disable-spoofing=gpu,canvas".to_string()));
+
+        let env = build_slipwing_browser_env(&PathBuf::from("C:/fp/chrome.exe"), &profile);
+        let args = env
+            .into_iter()
+            .find(|(k, _)| k == "AGENT_BROWSER_ARGS")
+            .map(|(_, v)| v)
+            .unwrap();
+        assert!(args
+            .lines()
+            .any(|line| line == "--disable-spoofing=gpu,canvas"));
     }
 
     #[test]

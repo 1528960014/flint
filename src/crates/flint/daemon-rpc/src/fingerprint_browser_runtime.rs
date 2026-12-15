@@ -55,7 +55,10 @@ pub struct PreviewTargetInfo {
 // Only a tree handle returned by a local spawn confers process ownership.
 // A profile id, executable, reported PID or attached Slipwing route does not.
 enum BrowserProcess {
-    Owned { root: Child, tree: TreeGuard },
+    Owned {
+        root: Child,
+        tree: TreeGuard,
+    },
     // The older status RPC fixture supplies an already-waited std Child.
     // Never adopt a live child that was not born in one of our trees.
     #[cfg(test)]
@@ -63,10 +66,11 @@ enum BrowserProcess {
 }
 
 impl BrowserProcess {
-    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+    fn try_wait(&mut self, cdp_port: Option<u16>) -> io::Result<Option<ExitStatus>> {
         match self {
             #[cfg(unix)]
             Self::Owned { root, tree } => {
+                let _ = cdp_port;
                 // Reaping the last group member frees its PGID for reuse. Disarm
                 // the guard while the unreaped root still reserves that number.
                 if !root_exited_without_reaping(root)? {
@@ -75,10 +79,34 @@ impl BrowserProcess {
                 tree.terminate()?;
                 root.wait().map(Some)
             }
-            #[cfg(not(unix))]
-            Self::Owned { root, .. } => root.try_wait(),
+            #[cfg(windows)]
+            Self::Owned { root, tree } => {
+                let Some(status) = root.try_wait()? else {
+                    return Ok(None);
+                };
+                // On Windows, Chromium's outer launcher process may relaunch the real
+                // browser process inside our inherited JobObject and exit cleanly (code 0).
+                // For CDP launches, treat that clean handoff as still running while the
+                // JobObject holds live processes and the assigned CDP port stays reachable.
+                if status.success() {
+                    if let Some(port) = cdp_port {
+                        if tree.has_live_processes().unwrap_or(false) && cdp_port_accepting(port) {
+                            return Ok(None);
+                        }
+                    }
+                }
+                Ok(Some(status))
+            }
+            #[cfg(all(not(unix), not(windows)))]
+            Self::Owned { root, .. } => {
+                let _ = cdp_port;
+                root.try_wait()
+            }
             #[cfg(test)]
-            Self::ExitedFixture(status) => Ok(Some(*status)),
+            Self::ExitedFixture(status) => {
+                let _ = cdp_port;
+                Ok(Some(*status))
+            }
         }
     }
 
@@ -152,9 +180,9 @@ impl BrowserSlot {
                 // remain owned for a subsequent stop. Waiters must not hang
                 // after the launching RPC future is dropped.
                 if attempt.result.borrow().is_none() {
-                    attempt.result.send_replace(Some(Err(
-                        "Fingerprint browser startup was stopped".into(),
-                    )));
+                    attempt
+                        .result
+                        .send_replace(Some(Err("Fingerprint browser startup was stopped".into())));
                 }
                 process.as_mut()
             }
@@ -164,7 +192,10 @@ impl BrowserSlot {
             // The browser root may have exited while its renderers are still
             // running. Terminate the owned tree even when try_wait saw an exit.
             p.child.terminate().map_err(|e| {
-                format!("Failed to stop fingerprint Chromium profile '{}': {e}", p.info.profile_id)
+                format!(
+                    "Failed to stop fingerprint Chromium profile '{}': {e}",
+                    p.info.profile_id
+                )
             })?;
         }
         Ok(())
@@ -226,7 +257,11 @@ impl LaunchGuard<'_> {
             let managed = process
                 .as_mut()
                 .ok_or("Fingerprint Chromium was not spawned")?;
-            if let Some(status) = managed.child.try_wait().map_err(|e| e.to_string())? {
+            if let Some(status) = managed
+                .child
+                .try_wait(managed.info.cdp_port)
+                .map_err(|e| e.to_string())?
+            {
                 return Err(format!(
                     "Fingerprint Chromium exited during startup: {status}"
                 ));
@@ -380,7 +415,7 @@ impl DaemonFingerprintBrowserRuntime {
             let BrowserSlot::Ready(p) = slot else {
                 return true;
             };
-            match p.child.try_wait() {
+            match p.child.try_wait(p.info.cdp_port) {
                 Ok(None) => list.push(p.info.clone()),
                 Ok(Some(_)) => match slot.stop() {
                     Ok(()) => return false,
@@ -440,7 +475,10 @@ impl DaemonFingerprintBrowserRuntime {
                     };
                 }
                 BrowserSlot::Ready(p) => {
-                    if p.child.try_wait().map_err(|e| e.to_string())?.is_none()
+                    if p.child
+                        .try_wait(p.info.cdp_port)
+                        .map_err(|e| e.to_string())?
+                        .is_none()
                         && p.info.mode == mode
                         && (mode == LaunchMode::Cdp || p.info.headed == headed)
                     {
@@ -476,7 +514,10 @@ impl DaemonFingerprintBrowserRuntime {
         info: RunningBrowserInstance,
         mut child: Child,
     ) {
-        let status = child.try_wait().unwrap().expect("expected an exited test fixture");
+        let status = child
+            .try_wait()
+            .unwrap()
+            .expect("expected an exited test fixture");
         self.instances.lock().unwrap().insert(
             profile_id,
             BrowserSlot::Ready(ManagedChild {
@@ -635,9 +676,7 @@ impl DaemonFingerprintBrowserRuntime {
             return Err("Local executable path cannot be empty".to_string());
         }
         let resolved = find_chromium_executable(Path::new(trimmed)).ok_or_else(|| {
-            format!(
-                "Could not find Chromium executable (`chrome.exe` / `chrome`) at: {trimmed}"
-            )
+            format!("Could not find Chromium executable (`chrome.exe` / `chrome`) at: {trimmed}")
         })?;
         let canonical = dunce::canonicalize(&resolved).unwrap_or(resolved);
         let canonical_str = canonical.to_string_lossy().to_string();
@@ -1517,6 +1556,12 @@ fn extract_archive(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
     ))
 }
 
+#[cfg(windows)]
+fn cdp_port_accepting(port: u16) -> bool {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok()
+}
+
 fn allocate_loopback_port() -> Result<u16, String> {
     let listener = TcpListener::bind(("127.0.0.1", 0))
         .map_err(|e| format!("Failed to reserve loopback CDP port: {e}"))?;
@@ -1862,7 +1907,11 @@ mod tests {
             .join("fingerprint-chromium")
             .join("150.0.7871.186");
         fs::create_dir_all(&install_dir).unwrap();
-        let fake_chrome = install_dir.join(if cfg!(windows) { "chrome.exe" } else { "chrome" });
+        let fake_chrome = install_dir.join(if cfg!(windows) {
+            "chrome.exe"
+        } else {
+            "chrome"
+        });
         fs::write(&fake_chrome, b"fake-chromium-binary").unwrap();
 
         let active_manifest_path = roots
@@ -1959,7 +2008,11 @@ mod tests {
         let resp = router
             .dispatch("fingerprint_browser_get_status", json!({}), events.clone())
             .await;
-        assert!(resp.error.is_none(), "unexpected RPC error: {:?}", resp.error);
+        assert!(
+            resp.error.is_none(),
+            "unexpected RPC error: {:?}",
+            resp.error
+        );
         let status = resp.result.unwrap();
 
         assert_eq!(status["installed"], true);
@@ -1982,14 +2035,21 @@ mod tests {
         assert_eq!(profiles[1]["id"], "work-account");
 
         // 5. Verify Slipwing env injection picks up the installed kernel & agent-default seed
-        let env_pairs = store.fingerprint_browser_runtime().resolve_slipwing_env().await;
+        let env_pairs = store
+            .fingerprint_browser_runtime()
+            .resolve_slipwing_env()
+            .await;
         let env_map: HashMap<String, String> = env_pairs.into_iter().collect();
         assert_eq!(
-            env_map.get("AGENT_BROWSER_EXECUTABLE_PATH").map(String::as_str),
+            env_map
+                .get("AGENT_BROWSER_EXECUTABLE_PATH")
+                .map(String::as_str),
             Some(fake_chrome.to_string_lossy().as_ref())
         );
         assert_eq!(
-            env_map.get("AGENT_DESKTOP_SPACE_CHROME").map(String::as_str),
+            env_map
+                .get("AGENT_DESKTOP_SPACE_CHROME")
+                .map(String::as_str),
             Some(fake_chrome.to_string_lossy().as_ref())
         );
         assert!(env_map
@@ -2039,6 +2099,84 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn offline_relaunch_stub_child() {
+        let Some(dir) = std::env::var_os("FLINT_TEST_RELAUNCH_DIR").map(PathBuf::from) else {
+            return;
+        };
+        let port = std::env::var("FLINT_TEST_BROWSER_PORT").unwrap();
+        let mut cmd = process_manager::create_command(std::env::current_exe().unwrap());
+        cmd.args([
+            "--exact",
+            "fingerprint_browser_runtime::tests::offline_chromium_child",
+        ])
+        .env("FLINT_TEST_BROWSER_DIR", &dir)
+        .env("FLINT_TEST_BROWSER_PORT", &port)
+        .env_remove("FLINT_TEST_RELAUNCH_DIR")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+        let _handoff = cmd.spawn().unwrap();
+        // Stub exits cleanly (code 0) immediately after spawning the real browser child.
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn cdp_launch_survives_windows_launcher_relaunch_handoff() {
+        let dir = fresh_temp_dir("win-relaunch-handoff");
+        let config = Arc::new(ConfigStore::new(dir.join("app.json")));
+        let exe = std::env::current_exe().unwrap();
+        config
+            .set_path(
+                "ai.fingerprint_browser",
+                json!({"customExecutablePath": exe}),
+                &DaemonEventBus::new(4),
+            )
+            .await
+            .unwrap();
+        let mut runtime = DaemonFingerprintBrowserRuntime::new(dir, config);
+        runtime.browser_command = |exe, args| {
+            let flag = |name: &str| args.iter().find_map(|v| v.strip_prefix(name));
+            let mut cmd = process_manager::create_command(exe);
+            cmd.args([
+                "--exact",
+                "fingerprint_browser_runtime::tests::offline_relaunch_stub_child",
+            ])
+            .env("FLINT_TEST_RELAUNCH_DIR", flag("--user-data-dir=").unwrap())
+            .env(
+                "FLINT_TEST_BROWSER_PORT",
+                flag("--remote-debugging-port=").unwrap(),
+            );
+            cmd
+        };
+        let profile_dir = runtime
+            .profile_store()
+            .user_data_dir_for(DEFAULT_FINGERPRINT_PROFILE_ID);
+        fs::create_dir_all(&profile_dir).unwrap();
+        fs::write(profile_dir.join("release"), b"").unwrap();
+
+        let ready = runtime
+            .launch_profile(
+                Some(DEFAULT_FINGERPRINT_PROFILE_ID),
+                LaunchMode::Cdp,
+                false,
+                None,
+            )
+            .await
+            .expect("clean Windows launcher relaunch handoff should succeed");
+        let port = ready.cdp_port.unwrap();
+        assert!(ready.ws_endpoint.is_some());
+        assert_eq!(runtime.prune_and_list_running(), vec![ready]);
+
+        assert!(runtime
+            .stop_profile(DEFAULT_FINGERPRINT_PROFILE_ID)
+            .unwrap());
+        wait_for_release(port).await;
+        assert!(runtime.prune_and_list_running().is_empty());
+        fs::remove_dir_all(runtime.user_data_dir()).unwrap();
+    }
+
     #[test]
     fn resolves_electron_bundled_fingerprint_chromium_path() {
         let app_root = fresh_temp_dir("electron-fp-bundled");
@@ -2065,9 +2203,8 @@ mod tests {
         fs::write(&chrome_bin, b"fake-chrome").unwrap();
         fs::write(fp_root.join("version.txt"), "150.0.7871.186\n").unwrap();
 
-        let (resolved_exe, version) =
-            resolve_bundled_executable_from(Some(&fake_exe), None)
-                .expect("should resolve bundled fingerprint-chromium from Electron layout");
+        let (resolved_exe, version) = resolve_bundled_executable_from(Some(&fake_exe), None)
+            .expect("should resolve bundled fingerprint-chromium from Electron layout");
         assert_eq!(resolved_exe, chrome_bin);
         assert_eq!(version.as_deref(), Some("150.0.7871.186"));
 

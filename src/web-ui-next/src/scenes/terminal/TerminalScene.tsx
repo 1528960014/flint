@@ -184,7 +184,7 @@ export function TerminalScene({
         </div>
       )}
 
-      <footer className="flex h-6 shrink-0 items-center justify-between border-t-[length:var(--flint-hairline)] border-border bg-surface px-3 text-[11px] text-text-muted">
+      <footer className="flex h-6 shrink-0 items-center justify-between border-t-[length:var(--flint-hairline)] border-border bg-surface px-3 text-meta text-text-muted">
         <span className="truncate font-mono">
           {activeTerminal ? `${activeTerminal.shell} · ${activeTerminal.cwd || workspacePath || '~'}` : terminalLoading || terminalError ? null : 'Terminal Ready'}
         </span>

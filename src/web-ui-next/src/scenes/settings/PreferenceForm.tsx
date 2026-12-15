@@ -64,17 +64,17 @@ export function PreferenceForm({ title, section, fields }: {
     <h3 className="text-sm font-semibold">{title}</h3>
     {fields.map(f => {
       const value = changes[f.id] ?? base[f.id];
-      return <label key={f.id} className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3 text-sm">
-        <span>{f.label}{f.help && <small className="block max-w-md text-xs text-text-muted">{f.help}</small>}</span>
+      return <label key={f.id} className="flex flex-col gap-2 border-t-[length:var(--flint-hairline)] border-border pt-3 text-sm sm:flex-row sm:items-center sm:justify-between">
+        <span className="min-w-0 flex-1">{f.label}{f.help && <small className="mt-0.5 block max-w-md text-xs text-text-muted">{f.help}</small>}</span>
         {faults[f.id] ? <span role="alert" className="text-xs text-danger">{faults[f.id]}</span> :
           value === undefined ? <span role="status" className="flex items-center gap-2 text-label text-text-muted">读取中<Skeleton className="h-6 w-12" /></span> :
           f.options === yesNo && (value === 'true' || value === 'false') ? <Switch ariaLabel={f.label}
             disabled={saving} checked={value === 'true'} onCheckedChange={next => change(f.id, String(next))} /> :
-          f.options ? <NativeSelect aria-label={f.label} className="text-xs"
+          f.options ? <NativeSelect aria-label={f.label} className="w-full text-xs sm:w-48 sm:shrink-0"
             disabled={saving} value={value} onChange={e => change(f.id, e.target.value)}>
             {!f.options.some(([id]) => id === value) && <option value={value}>当前：{value || '未设置'}</option>}
             {f.options.map(([id,label]) => <option key={id} value={id}>{label}</option>)}
-          </NativeSelect> : <Input aria-label={f.label} className="max-w-sm" value={value} disabled={saving}
+          </NativeSelect> : <Input aria-label={f.label} className="w-full sm:w-48 sm:shrink-0" value={value} disabled={saving}
             onChange={e => change(f.id, e.target.value)} />}
       </label>;
     })}

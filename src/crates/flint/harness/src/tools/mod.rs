@@ -11,7 +11,7 @@ pub mod search_tools;
 pub mod web_fetch;
 
 pub use bash::BashTool;
-pub use exec_command::ExecCommandTool;
+pub use exec_command::{ExecCommandTool, PREPEND_PATH_DIRS_META_KEY};
 pub use fs_tools::{DeleteTool, EditTool, FileStatsTool, LsTool, ReadTool, WriteTool};
 pub use interaction_tools::{
     AskUserQuestionTool, TodoItem, TodoListState, TodoStatus, TodoWriteTool,

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { SparkMeta, SparkPermissions } from '@/infrastructure/api/service-api/SparkAPI';
 import {
   projectMiniAppDetailCapabilities,
+  projectSpark3Capabilities,
   resolveMiniAppDetailSource,
 } from './miniAppDetailPresentation';
 
@@ -50,5 +51,35 @@ describe('Spark detail presentation', () => {
   it('distinguishes built-in and other installed sources', () => {
     expect(resolveMiniAppDetailSource('builtin-ppt-live')).toBe('builtin');
     expect(resolveMiniAppDetailSource('folder-import')).toBe('installed');
+  });
+
+  it('projects Spark 3.0 surfaces, agent_tools, media_webview, and Flint Bus permissions', () => {
+    const empty = projectSpark3Capabilities({ permissions: {} });
+    expect(empty.hasAny).toBe(false);
+
+    const summary = projectSpark3Capabilities({
+      permissions: {
+        'flint.items': true,
+        schedule: true,
+        db: true,
+      },
+      spark_surfaces: {
+        surfaces: ['stage', 'tile', 'island', 'pip'],
+        background_audio: true,
+        media_webview: true,
+        media_domains: ['*.bilibili.com'],
+        agent_tools: [{ name: 'check_balance', description: 'Check meter balance' }],
+        commands: [{ id: 'refresh', title: 'Refresh Now', action: 'refresh' }],
+      },
+    });
+
+    expect(summary.hasAny).toBe(true);
+    expect(summary.surfaces).toEqual(['stage', 'tile', 'island', 'pip']);
+    expect(summary.backgroundAudio).toBe(true);
+    expect(summary.mediaWebview).toBe(true);
+    expect(summary.mediaDomains).toEqual(['*.bilibili.com']);
+    expect(summary.agentTools).toHaveLength(1);
+    expect(summary.commands).toHaveLength(1);
+    expect(summary.busPermissions).toEqual(['flint.items', 'schedule', 'db']);
   });
 });

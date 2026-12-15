@@ -64,6 +64,7 @@ interface QueuedCommand extends SparkSurfaceActionEvent {
 
 const MAX_SPECTRUM_BARS = 12;
 const MAX_PENDING_COMMANDS_PER_APP = 10;
+export const MAX_KEEP_ALIVE_APPS = 4;
 
 function sanitizeSpectrum(values?: number[]): number[] | undefined {
   if (!Array.isArray(values)) return undefined;
@@ -239,12 +240,23 @@ export const useSparkSurfaceStore = create<SparkSurfaceState>((set, get) => ({
       const exists = Boolean(state.keepAliveApps[appId]);
       if (enabled) {
         if (exists && state.keepAliveApps[appId].reason === reason) return state;
-        return {
-          keepAliveApps: {
-            ...state.keepAliveApps,
-            [appId]: { appId, reason, activatedAt: Date.now() },
-          },
-        };
+        const next = { ...state.keepAliveApps };
+        const keys = Object.keys(next);
+        if (!exists && keys.length >= MAX_KEEP_ALIVE_APPS) {
+          if (reason === 'agent-tool' || reason === 'command') {
+            // Host-initiated wake evicts the oldest keep-alive slot so AI tools are never starved.
+            const oldestKey = keys.sort(
+              (a, b) => (next[a]?.activatedAt ?? 0) - (next[b]?.activatedAt ?? 0),
+            )[0];
+            if (oldestKey) {
+              delete next[oldestKey];
+            }
+          } else {
+            return state;
+          }
+        }
+        next[appId] = { appId, reason, activatedAt: Date.now() };
+        return { keepAliveApps: next };
       }
       if (!exists) return state;
       const next = { ...state.keepAliveApps };

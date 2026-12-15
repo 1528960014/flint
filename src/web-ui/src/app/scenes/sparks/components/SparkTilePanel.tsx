@@ -12,12 +12,14 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { sparkAPI, type Spark } from '@/infrastructure/api/service-api/SparkAPI';
+import { api } from '@/infrastructure/api/service-api/ApiClient';
 import { useAppearance } from '@/infrastructure/appearance';
 import { useCurrentWorkspace } from '@/infrastructure/contexts/WorkspaceContext';
 import { useI18n } from '@/infrastructure/i18n';
 import { createLogger } from '@/shared/utils/logger';
 import MiniAppRunner from './MiniAppRunner';
 import { useMiniAppStore } from '../miniAppStore';
+import { cleanupSparkSurfaces } from '../miniAppLifecycle';
 import { pickLocalizedString } from '../utils/pickLocalizedString';
 import { openSparkInStage } from '../sparkSurfaceLauncher';
 import { openSparkPipWindow } from '../sparkPipClient';
@@ -71,6 +73,31 @@ const SparkTilePanel: React.FC<SparkTilePanelProps> = ({
   useEffect(() => {
     void loadApp();
   }, [loadApp]);
+
+  useEffect(() => {
+    const matches = (payload?: { id?: string; sparkId?: string }) =>
+      payload?.id === appId || payload?.sparkId === appId;
+    const refreshEvents = ['spark-updated', 'spark-recompiled', 'spark-rolled-back'] as const;
+    const unlisteners = refreshEvents.map((eventName) =>
+      api.listen<{ id?: string; sparkId?: string }>(eventName, (payload) => {
+        if (matches(payload)) {
+          setReloadKey((k) => k + 1);
+          void loadApp();
+        }
+      }),
+    );
+    const unlistenDeleted = api.listen<{ id?: string; sparkId?: string }>('spark-deleted', (payload) => {
+      if (matches(payload)) {
+        setApp(null);
+        setError('Spark has been removed');
+        cleanupSparkSurfaces(appId);
+      }
+    });
+    return () => {
+      unlisteners.forEach((unlisten) => unlisten());
+      unlistenDeleted();
+    };
+  }, [appId, loadApp]);
 
   const title = app
     ? app.display_name?.trim() || pickLocalizedString(app, currentLanguage, 'name')

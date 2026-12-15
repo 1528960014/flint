@@ -709,6 +709,8 @@ pub struct SubagentExtension {
     workspace_root: PathBuf,
     model_catalog: Option<Arc<dyn ModelCatalogPort>>,
     max_concurrency: usize,
+    readonly_only: bool,
+    allowed_agents: Option<Vec<String>>,
     child_event_sink_factory: Option<ChildEventSinkFactory>,
     on_session_linked: Option<SubagentLinkCallback>,
 }
@@ -723,6 +725,8 @@ impl SubagentExtension {
             workspace_root,
             model_catalog,
             max_concurrency: max_concurrency.max(1),
+            readonly_only: false,
+            allowed_agents: None,
             child_event_sink_factory: None,
             on_session_linked: None,
         }
@@ -730,6 +734,22 @@ impl SubagentExtension {
 
     pub fn for_workspace(workspace_root: PathBuf) -> Self {
         Self::new(workspace_root, None, DEFAULT_MAX_CONCURRENT_SUBAGENTS)
+    }
+
+    /// Restricts mounted subagent catalog to read-only subagent specs only.
+    pub fn with_readonly_only(mut self, readonly_only: bool) -> Self {
+        self.readonly_only = readonly_only;
+        self
+    }
+
+    /// Restricts mounted subagent catalog to an explicit allowlist of subagent IDs (case-insensitive).
+    pub fn with_allowed_agents<I, S>(mut self, agent_ids: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.allowed_agents = Some(agent_ids.into_iter().map(Into::into).collect());
+        self
     }
 
     /// Configures a factory creating a live `EventSinkPort` for each spawned child session,
@@ -754,7 +774,14 @@ impl KernelExtension for SubagentExtension {
     }
 
     async fn on_mount(&self, ctx: &ExtensionMountCtx<'_>) -> Result<(), String> {
-        let catalog = Arc::new(load_subagent_catalog(&self.workspace_root));
+        let mut loaded = load_subagent_catalog(&self.workspace_root);
+        if self.readonly_only {
+            loaded.retain(|_, spec| spec.readonly);
+        }
+        if let Some(allowed) = &self.allowed_agents {
+            loaded.retain(|id, _| allowed.iter().any(|a| a.eq_ignore_ascii_case(id)));
+        }
+        let catalog = Arc::new(loaded);
         let state = SubagentRuntimeState {
             catalog,
             model_catalog: self.model_catalog.clone(),
@@ -1321,5 +1348,73 @@ mod tests {
             )),
             "expected TurnCompleted event for child session {child_sid}, got {events:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn readonly_and_allowlist_filters_exclude_mutating_subagents() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = KernelConfig {
+            workdir: dir.path().to_path_buf(),
+            ..Default::default()
+        };
+        let ports = HostPorts::local_default(dir.path());
+        let session_dir = dir.path().join("sess");
+        let session = KernelSession::open(&session_dir, "plan", "", cfg.clone(), ports.clone())
+            .unwrap();
+        let scope = ScopeId::new();
+        let ext = Arc::new(
+            SubagentExtension::for_workspace(dir.path().to_path_buf())
+                .with_readonly_only(true)
+                .with_allowed_agents(["Explore", "GeneralPurpose", "SwarmPlanner"]),
+        );
+        session
+            .extensions()
+            .mount(
+                scope,
+                ext,
+                session.tools(),
+                session.session_id(),
+                &session_dir,
+                session.config(),
+                session.ports(),
+            )
+            .await
+            .unwrap();
+
+        let ctx = ToolCtx {
+            session_id: session.session_id().to_string(),
+            session_dir,
+            turn_id: "t1".into(),
+            call_id: "c1".into(),
+            config: Arc::new(cfg),
+            ports,
+            cancel: CancellationToken::new(),
+        };
+
+        let list_out = session
+            .tools()
+            .get("AgentList")
+            .unwrap()
+            .execute(json!({}), &ctx, noop_update_sink())
+            .await
+            .unwrap();
+        assert!(list_out.content_for_llm.contains("Explore"));
+        assert!(list_out.content_for_llm.contains("SwarmPlanner"));
+        assert!(!list_out.content_for_llm.contains("GeneralPurpose"));
+        assert!(!list_out.content_for_llm.contains("SwarmWorker"));
+
+        let spawn_out = session
+            .tools()
+            .get("AgentSpawn")
+            .unwrap()
+            .execute(
+                json!({ "agent": "GeneralPurpose", "prompt": "try to edit" }),
+                &ctx,
+                noop_update_sink(),
+            )
+            .await
+            .unwrap();
+        assert!(spawn_out.is_error);
+        assert!(spawn_out.content_for_llm.contains("Unknown subagent"));
     }
 }

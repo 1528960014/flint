@@ -18,13 +18,14 @@ const Destination = memo(function Destination({ item, pill, count, onNavigate }:
 }) {
   const active = useAppShellStore(s => s.activeScene === item.id);
   const Icon = icons[item.id];
-  return <div className="relative isolate min-w-0 rounded-md">
-    {active && <SpringPill layoutId={pill} className="bg-selection ring-[length:var(--flint-hairline)] ring-inset ring-border-strong" />}
+  return <div className="relative isolate min-w-0 rounded-lg">
+    {active && <SpringPill layoutId={pill} className="bg-pill shadow-control ring-[length:var(--flint-hairline)] ring-inset ring-control-edge" />}
     <Button variant="ghost" size="sm" type="button" data-scene-nav={item.id} aria-current={active ? 'page' : undefined}
       onClick={() => { useAppShellStore.getState().setActiveScene(item.id); onNavigate?.(); }}
-      className={cn('h-8 w-full min-w-0 justify-start gap-2 border-0 px-2 text-start text-[0.8125rem]',
-        active ? 'font-semibold text-text hover:bg-transparent' : 'text-text-muted hover:bg-hover hover:text-text')}>
-      <Icon aria-hidden size={16} className={cn('shrink-0', active && 'text-accent')} />
+      faceClassName="px-2"
+      className={cn('h-8 w-full min-w-0 justify-start gap-1.5 border-0 text-start text-label',
+        active ? 'font-semibold text-text hover:bg-transparent' : 'text-text-muted hover:text-text')}>
+      <Icon aria-hidden size={14} className={cn('shrink-0', active && 'text-accent')} />
       <span className="min-w-0 flex-1 truncate">{item.label}</span>
       {count > 0 && <Badge tone="warning" data-scene-badge="super-agent-approvals" className="shrink-0 tabular-nums">{count}</Badge>}
     </Button>

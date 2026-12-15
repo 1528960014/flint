@@ -8,7 +8,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { fileInWorkspace } from '@/domains/stores/engineeringSceneHelpers';
 import { useEngineeringSceneStore } from '@/domains/stores/engineeringSceneStore';
-import { Button, EmptyState, ErrorCard, cn } from '@/ui';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+  Button,
+  EmptyState,
+  ErrorCard,
+  cn,
+} from '@/ui';
 import { inferMonacoLanguage } from './adapters/monacoLazy';
 import { EditorTabBar } from './EditorTabBar';
 import { FileTreePanel } from './FileTreePanel';
@@ -45,6 +56,7 @@ export function EditorScene({
     setActiveFile,
     updateFileDraft,
     saveFile,
+    resolveFileConflict,
     closeFile,
     toggleFileDiffMode,
   } = useEngineeringSceneStore(
@@ -63,6 +75,7 @@ export function EditorScene({
       setActiveFile: s.setActiveFile,
       updateFileDraft: s.updateFileDraft,
       saveFile: s.saveFile,
+      resolveFileConflict: s.resolveFileConflict,
       closeFile: s.closeFile,
       toggleFileDiffMode: s.toggleFileDiffMode,
     })),
@@ -225,7 +238,7 @@ export function EditorScene({
           </div>
         )}
 
-        <footer className="flex h-6 shrink-0 items-center justify-between border-t-[length:var(--flint-hairline)] border-border bg-surface px-3 text-[11px] text-text-muted">
+        <footer className="flex h-6 shrink-0 items-center justify-between border-t-[length:var(--flint-hairline)] border-border bg-surface px-3 text-meta text-text-muted">
           <span className="truncate font-mono">{activeFile?.path ?? workspacePath}</span>
           <div className="flex shrink-0 items-center gap-3">
             {activeFile?.loaded ? (
@@ -240,6 +253,46 @@ export function EditorScene({
           </div>
         </footer>
       </div>
+
+      <AlertDialog
+        open={Boolean(activeFile?.conflict)}
+        busy={Boolean(activeFile?.saving)}
+        onOpenChange={open => {
+          if (!open && activeFile?.conflict) {
+            void resolveFileConflict(activeFile.path, 'cancel', activeFile.instanceId);
+          }
+        }}
+      >
+        <AlertDialogContent className="max-w-md space-y-3 p-5">
+          <AlertDialogTitle>文件已被外部修改</AlertDialogTitle>
+          <AlertDialogDescription>
+            <span className="font-mono text-text">{activeFile?.name}</span> 在磁盘上的内容已发生变化。请选择如何处理当前未保存草稿（取消将保留你的编辑）。
+          </AlertDialogDescription>
+          <div className="flex flex-wrap justify-end gap-2">
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={!activeFile || activeFile.saving}
+              onClick={() => {
+                if (activeFile) void resolveFileConflict(activeFile.path, 'reload', activeFile.instanceId);
+              }}
+            >
+              从磁盘重载
+            </Button>
+            <AlertDialogAction
+              size="sm"
+              variant="danger"
+              disabled={!activeFile || activeFile.saving}
+              onConfirm={async () => {
+                if (activeFile) await resolveFileConflict(activeFile.path, 'overwrite', activeFile.instanceId);
+              }}
+            >
+              覆盖保存
+            </AlertDialogAction>
+          </div>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

@@ -9,6 +9,7 @@ import type {
   WorkspaceInfoPatch,
   WorkspaceKind,
   WorkspaceStartupState,
+  WriteFileContentOptions,
 } from '../types/workspace';
 
 function normalizeWorkspaceInfo(raw: unknown): WorkspaceInfo {
@@ -241,7 +242,7 @@ export function createWorkspaceDomain(rpc: DaemonRpcClient = daemonRpc) {
         truncated: typeof rec.truncated === 'boolean' ? rec.truncated : undefined,
       };
     },
-    writeFileContent(filePath: string, content: string, scope?: WorkspaceFileScope): Promise<void> {
+    writeFileContent(filePath: string, content: string, scope?: WriteFileContentOptions): Promise<void> {
       return rpc.invoke<void>(
         'write_file_content',
         { ...scope, filePath, content },

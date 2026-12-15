@@ -15,17 +15,17 @@ export const MetricReading = memo(function MetricReading({ value, format }: {
     previous.current = value;
     const node = host.current;
     if (!node?.animate || from === null || value === null || from === value) return;
-    let animation: Animation | undefined;
-    const release = whileVisible(node, () => animation?.cancel());
+    const state: { animation?: Animation } = {};
+    const release = whileVisible(node, () => state.animation?.cancel());
     if (!release) return;
     const css = getComputedStyle(node);
     const duration = parseFloat(css.getPropertyValue('--flint-spring-bouncy-duration'));
     if (!(duration > 0)) { release(); return; }
-    animation = node.animate([{transform:'translateY(3px)'}, {transform:'translateY(0)'}], {
+    state.animation = node.animate([{transform:'translateY(3px)'}, {transform:'translateY(0)'}], {
       duration, easing: css.getPropertyValue('--flint-spring-bouncy').trim(),
     });
-    void animation.finished.then(release, release);
-    return () => { animation?.cancel(); release(); };
+    void state.animation.finished.then(release, release);
+    return () => { state.animation?.cancel(); release(); };
   }, [value]);
   return <span ref={host} className="inline-block"><NumberTicker value={value} format={format} /></span>;
 }, (previous, next) => next.pending || (previous.value === next.value && previous.format === next.format));

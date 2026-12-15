@@ -271,13 +271,55 @@ fn push_shell_if_new(
     shell_type: ShellType,
     path: PathBuf,
     discovery_source: &'static str,
-) {
+) -> bool {
     if !is_executable_file(&path) {
-        return;
+        return false;
     }
     let key = normalize_shell_key(&path);
     if seen.insert(key) {
         shells.push(make_shell_info(&shell_type, path, discovery_source));
+        return true;
+    }
+    false
+}
+
+/// Returns true when a Windows `bash.exe` candidate points to the WSL
+/// compatibility launcher or a Microsoft Store execution alias rather than Git Bash.
+#[cfg(any(windows, test))]
+fn is_windows_wsl_bash_path(path: &Path) -> bool {
+    let normalized = path
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    normalized
+        .split('/')
+        .any(|segment| matches!(segment, "system32" | "syswow64" | "windowsapps"))
+}
+
+/// Selects at most one Git Bash executable from prioritized Windows candidates,
+/// skipping WSL launchers (`System32`, `SysWOW64`, `WindowsApps`) and avoiding
+/// duplicate entries for `Git\bin\bash.exe` vs `Git\usr\bin\bash.exe`.
+#[cfg(any(windows, test))]
+fn select_windows_git_bash(
+    candidates: impl IntoIterator<Item = (PathBuf, &'static str)>,
+    is_exec: impl Fn(&Path) -> bool,
+) -> Option<(PathBuf, &'static str)> {
+    candidates
+        .into_iter()
+        .find(|(path, _)| !is_windows_wsl_bash_path(path) && is_exec(path))
+}
+
+#[cfg(windows)]
+fn push_first_valid_shell(
+    shells: &mut Vec<ShellInfo>,
+    seen: &mut HashSet<String>,
+    shell_type: ShellType,
+    candidates: impl IntoIterator<Item = (PathBuf, &'static str)>,
+) {
+    for (path, source) in candidates {
+        if push_shell_if_new(shells, seen, shell_type.clone(), path, source) {
+            break;
+        }
     }
 }
 
@@ -289,130 +331,168 @@ pub fn detect_available_shells() -> Vec<ShellInfo> {
     #[cfg(windows)]
     {
         // 1. PowerShell 7 (pwsh)
-        for path in find_in_path(&["pwsh.exe", "pwsh"]) {
-            push_shell_if_new(
-                &mut shells,
-                &mut seen,
-                ShellType::PowerShellCore,
-                path,
-                "path",
-            );
-        }
+        let mut pwsh_candidates: Vec<(PathBuf, &'static str)> = find_in_path(&["pwsh.exe", "pwsh"])
+            .into_iter()
+            .map(|path| (path, "path"))
+            .collect();
         for env_key in ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"] {
             if let Some(root) = std::env::var_os(env_key) {
-                push_shell_if_new(
-                    &mut shells,
-                    &mut seen,
-                    ShellType::PowerShellCore,
+                pwsh_candidates.push((
                     PathBuf::from(root)
                         .join("PowerShell")
                         .join("7")
                         .join("pwsh.exe"),
                     "systemInstall",
-                );
+                ));
             }
         }
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
             let local_path = PathBuf::from(local);
-            push_shell_if_new(
-                &mut shells,
-                &mut seen,
-                ShellType::PowerShellCore,
+            pwsh_candidates.push((
                 local_path
                     .join("Programs")
                     .join("PowerShell")
                     .join("7")
                     .join("pwsh.exe"),
                 "userInstall",
-            );
-            push_shell_if_new(
-                &mut shells,
-                &mut seen,
-                ShellType::PowerShellCore,
+            ));
+            pwsh_candidates.push((
                 local_path
                     .join("Microsoft")
                     .join("WindowsApps")
                     .join("pwsh.exe"),
                 "windowsAppExecutionAlias",
-            );
+            ));
         }
+        push_first_valid_shell(
+            &mut shells,
+            &mut seen,
+            ShellType::PowerShellCore,
+            pwsh_candidates,
+        );
 
         // 2. Windows PowerShell
+        let mut powershell_candidates = Vec::new();
         if let Some(sysroot) = std::env::var_os("SYSTEMROOT") {
-            push_shell_if_new(
-                &mut shells,
-                &mut seen,
-                ShellType::PowerShell,
+            powershell_candidates.push((
                 PathBuf::from(sysroot)
                     .join("System32")
                     .join("WindowsPowerShell")
                     .join("v1.0")
                     .join("powershell.exe"),
                 "systemInstall",
-            );
+            ));
         }
-        for path in find_in_path(&["powershell.exe"]) {
-            push_shell_if_new(&mut shells, &mut seen, ShellType::PowerShell, path, "path");
-        }
+        powershell_candidates.extend(
+            find_in_path(&["powershell.exe"])
+                .into_iter()
+                .map(|path| (path, "path")),
+        );
+        push_first_valid_shell(
+            &mut shells,
+            &mut seen,
+            ShellType::PowerShell,
+            powershell_candidates,
+        );
 
         // 3. Command Prompt (cmd.exe)
+        let mut cmd_candidates = Vec::new();
         if let Some(comspec) = std::env::var_os("COMSPEC") {
-            push_shell_if_new(
-                &mut shells,
-                &mut seen,
-                ShellType::Cmd,
-                PathBuf::from(comspec),
-                "systemInstall",
-            );
+            cmd_candidates.push((PathBuf::from(comspec), "systemInstall"));
         }
         if let Some(sysroot) = std::env::var_os("SYSTEMROOT") {
-            push_shell_if_new(
-                &mut shells,
-                &mut seen,
-                ShellType::Cmd,
+            cmd_candidates.push((
                 PathBuf::from(sysroot).join("System32").join("cmd.exe"),
                 "systemInstall",
-            );
+            ));
         }
-        for path in find_in_path(&["cmd.exe"]) {
-            push_shell_if_new(&mut shells, &mut seen, ShellType::Cmd, path, "path");
-        }
+        cmd_candidates.extend(
+            find_in_path(&["cmd.exe"])
+                .into_iter()
+                .map(|path| (path, "path")),
+        );
+        push_first_valid_shell(&mut shells, &mut seen, ShellType::Cmd, cmd_candidates);
 
-        // 4. Git Bash
+        // 4. Git Bash (pick at most one valid non-WSL Git Bash executable;
+        //    prefer Git\bin\bash.exe over Git\usr\bin\bash.exe and exclude
+        //    WSL's System32 / SysWOW64 / WindowsApps bash.exe launchers).
+        let mut git_bash_candidates: Vec<(PathBuf, &'static str)> = Vec::new();
+        for git_path in find_in_path(&["git.exe"]) {
+            if let Some(parent) = git_path.parent() {
+                if parent
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| {
+                        name.eq_ignore_ascii_case("cmd") || name.eq_ignore_ascii_case("bin")
+                    })
+                {
+                    if let Some(install) = parent.parent() {
+                        git_bash_candidates.push((install.join("bin").join("bash.exe"), "path"));
+                        git_bash_candidates
+                            .push((install.join("usr").join("bin").join("bash.exe"), "path"));
+                    }
+                }
+            }
+        }
         for env_key in ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"] {
             if let Some(root) = std::env::var_os(env_key) {
                 let root_path = PathBuf::from(root);
-                push_shell_if_new(
-                    &mut shells,
-                    &mut seen,
-                    ShellType::Bash,
+                git_bash_candidates.push((
                     root_path.join("Git").join("bin").join("bash.exe"),
                     "systemInstall",
-                );
-                push_shell_if_new(
-                    &mut shells,
-                    &mut seen,
-                    ShellType::Bash,
-                    root_path.join("Git").join("usr").join("bin").join("bash.exe"),
+                ));
+                git_bash_candidates.push((
+                    root_path
+                        .join("Git")
+                        .join("usr")
+                        .join("bin")
+                        .join("bash.exe"),
                     "systemInstall",
-                );
+                ));
             }
         }
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            push_shell_if_new(
-                &mut shells,
-                &mut seen,
-                ShellType::Bash,
-                PathBuf::from(local)
-                    .join("Programs")
-                    .join("Git")
+            let git_root = PathBuf::from(local).join("Programs").join("Git");
+            git_bash_candidates.push((git_root.join("bin").join("bash.exe"), "userInstall"));
+            git_bash_candidates.push((
+                git_root.join("usr").join("bin").join("bash.exe"),
+                "userInstall",
+            ));
+        }
+        if let Some(user) = std::env::var_os("USERPROFILE") {
+            let apps = PathBuf::from(user).join("scoop").join("apps");
+            git_bash_candidates.push((
+                apps.join("git")
+                    .join("current")
                     .join("bin")
                     .join("bash.exe"),
-                "userInstall",
-            );
+                "packageManager",
+            ));
+            git_bash_candidates.push((
+                apps.join("git")
+                    .join("current")
+                    .join("usr")
+                    .join("bin")
+                    .join("bash.exe"),
+                "packageManager",
+            ));
+            git_bash_candidates.push((
+                apps.join("git-with-openssh")
+                    .join("current")
+                    .join("bin")
+                    .join("bash.exe"),
+                "packageManager",
+            ));
         }
-        for path in find_in_path(&["bash.exe"]) {
-            push_shell_if_new(&mut shells, &mut seen, ShellType::Bash, path, "path");
+        git_bash_candidates.extend(
+            find_in_path(&["bash.exe"])
+                .into_iter()
+                .map(|path| (path, "path")),
+        );
+        if let Some((path, source)) =
+            select_windows_git_bash(git_bash_candidates, is_executable_file)
+        {
+            push_shell_if_new(&mut shells, &mut seen, ShellType::Bash, path, source);
         }
     }
 
@@ -475,15 +555,10 @@ fn resolve_shell(
     if let Some(requested) = shell_type.map(str::trim).filter(|s| !s.is_empty()) {
         // Accept direct executable paths when explicitly specified.
         let requested_path = Path::new(requested);
-        if (requested_path.is_absolute()
-            || requested.contains('/')
-            || requested.contains('\\'))
+        if (requested_path.is_absolute() || requested.contains('/') || requested.contains('\\'))
             && is_executable_file(requested_path)
         {
-            return Ok((
-                ShellType::from_executable(requested),
-                requested.to_string(),
-            ));
+            return Ok((ShellType::from_executable(requested), requested.to_string()));
         }
 
         let target = ShellType::parse(requested)
@@ -1149,10 +1224,7 @@ impl OscStreamParser {
                 let parts: Vec<&str> = body.splitn(3, ';').collect();
                 match parts.first().copied() {
                     Some("E") => {
-                        let cmd = parts
-                            .get(1)
-                            .map(|s| unescape_osc633(s))
-                            .unwrap_or_default();
+                        let cmd = parts.get(1).map(|s| unescape_osc633(s)).unwrap_or_default();
                         self.pending_command = Some(cmd);
                     }
                     Some("C") => {
@@ -1313,7 +1385,12 @@ fn kill_windows_process_tree(pid: u32) {
 }
 
 fn graceful_exit_bytes_for_platform(shell_type: &ShellType, is_windows: bool) -> &'static [u8] {
-    if is_windows && matches!(shell_type, ShellType::PowerShell | ShellType::PowerShellCore) {
+    if is_windows
+        && matches!(
+            shell_type,
+            ShellType::PowerShell | ShellType::PowerShellCore
+        )
+    {
         b"exit\r"
     } else {
         b"exit\r\n"
@@ -1426,10 +1503,9 @@ impl InteractivePtySession {
         std::thread::Builder::new()
             .name(wait_thread_name)
             .spawn(move || {
-                let code = child
-                    .wait()
-                    .ok()
-                    .map(|status| i32::try_from(status.exit_code()).unwrap_or(status.exit_code() as i32));
+                let code = child.wait().ok().map(|status| {
+                    i32::try_from(status.exit_code()).unwrap_or(status.exit_code() as i32)
+                });
                 let _ = exit_tx.send(code);
             })
             .map_err(|err| {
@@ -1483,7 +1559,12 @@ impl InteractivePtySession {
             Ok(())
         })
         .await
-        .map_err(|err| format!("Terminal write task failed for '{}': {err}", self.session_id))?
+        .map_err(|err| {
+            format!(
+                "Terminal write task failed for '{}': {err}",
+                self.session_id
+            )
+        })?
     }
 
     async fn resize(&self, cols: u16, rows: u16) -> Result<(u16, u16), String> {
@@ -1508,7 +1589,12 @@ impl InteractivePtySession {
             Ok::<(), String>(())
         })
         .await
-        .map_err(|err| format!("Terminal resize task failed for '{}': {err}", self.session_id))??;
+        .map_err(|err| {
+            format!(
+                "Terminal resize task failed for '{}': {err}",
+                self.session_id
+            )
+        })??;
 
         self.cols.store(cols, Ordering::Relaxed);
         self.rows.store(rows, Ordering::Relaxed);
@@ -2127,7 +2213,13 @@ fn configure_oneshot_shell_command(
             cmd.args(["/C", command]);
         }
         ShellType::PowerShell | ShellType::PowerShellCore => {
-            cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command]);
+            cmd.args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                command,
+            ]);
         }
         _ => {
             cmd.args(["-c", command]);
@@ -2789,7 +2881,10 @@ impl TerminalManager {
     }
 
     /// Returns internal flow-control and replay metrics for an active terminal session.
-    pub async fn session_metrics(&self, session_id: &str) -> Result<TerminalSessionMetrics, String> {
+    pub async fn session_metrics(
+        &self,
+        session_id: &str,
+    ) -> Result<TerminalSessionMetrics, String> {
         let session = self.require_session(session_id).await?;
         let meta = session.meta.lock().await;
         Ok(TerminalSessionMetrics {
@@ -2947,9 +3042,10 @@ impl TerminalManager {
                 "Terminal session '{session_id}' is not accepting input"
             ));
         }
-        let pty = session.pty.as_ref().ok_or_else(|| {
-            format!("Terminal session '{session_id}' is not accepting input")
-        })?;
+        let pty = session
+            .pty
+            .as_ref()
+            .ok_or_else(|| format!("Terminal session '{session_id}' is not accepting input"))?;
 
         match normalized.as_str() {
             "SIGINT" | "INT" => pty.write_bytes(&[0x03]).await,
@@ -3047,10 +3143,8 @@ impl TerminalManager {
                 session.env.clone(),
             )
         } else {
-            let (shell_type, shell_path) = resolve_shell(
-                request.shell_id.as_deref(),
-                request.shell_type.as_deref(),
-            )?;
+            let (shell_type, shell_path) =
+                resolve_shell(request.shell_id.as_deref(), request.shell_type.as_deref())?;
             let cwd_path = resolve_working_directory(request.cwd.as_deref())?;
             (shell_type, shell_path, cwd_path, HashMap::new())
         };
@@ -3096,23 +3190,24 @@ impl TerminalManager {
             .filter(|&ms| ms > 0)
             .unwrap_or(DEFAULT_EXECUTE_TIMEOUT_MS);
 
-        let (exit_code, completion_reason) = match timeout(Duration::from_millis(timeout_ms), child.wait()).await {
-            Ok(Ok(status)) => (status.code(), "completed".to_string()),
-            Ok(Err(err)) => {
-                if let Some(handle) = stdout_task {
-                    handle.abort();
+        let (exit_code, completion_reason) =
+            match timeout(Duration::from_millis(timeout_ms), child.wait()).await {
+                Ok(Ok(status)) => (status.code(), "completed".to_string()),
+                Ok(Err(err)) => {
+                    if let Some(handle) = stdout_task {
+                        handle.abort();
+                    }
+                    if let Some(handle) = stderr_task {
+                        handle.abort();
+                    }
+                    return Err(format!("Failed waiting for command execution: {err}"));
                 }
-                if let Some(handle) = stderr_task {
-                    handle.abort();
+                Err(_) => {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    (None, "timedOut".to_string())
                 }
-                return Err(format!("Failed waiting for command execution: {err}"));
-            }
-            Err(_) => {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-                (None, "timedOut".to_string())
-            }
-        };
+            };
 
         let mut combined = Vec::new();
         if let Some(mut handle) = stdout_task {
@@ -3441,7 +3536,11 @@ pub fn register_terminal_commands(router: &mut DaemonRouter, manager: Arc<Termin
                 let parsed: CloseSessionRequest = serde_json::from_value(req.clone())
                     .map_err(|err| format!("Invalid terminal_close request: {err}"))?;
                 manager
-                    .close_session(&parsed.session_id, parsed.immediate.unwrap_or(false), &events)
+                    .close_session(
+                        &parsed.session_id,
+                        parsed.immediate.unwrap_or(false),
+                        &events,
+                    )
                     .await?;
                 Ok(Value::Null)
             }
@@ -4188,8 +4287,7 @@ mod tests {
             "create failed: {:?}",
             create_resp.error
         );
-        let session: SessionResponse =
-            serde_json::from_value(create_resp.result.unwrap()).unwrap();
+        let session: SessionResponse = serde_json::from_value(create_resp.result.unwrap()).unwrap();
         assert_eq!(session.name, "Test Shell");
         assert_eq!(session.status, "Running");
         assert_eq!(session.cols, 100);
@@ -4223,7 +4321,10 @@ mod tests {
         let write_data = if cfg!(windows) {
             format!("echo flint-live-stream-4^2{}", test_line_ending())
         } else {
-            format!("printf '%s-%s\\n' flint-live-stream 42{}", test_line_ending())
+            format!(
+                "printf '%s-%s\\n' flint-live-stream 42{}",
+                test_line_ending()
+            )
         };
         let write_resp = router
             .dispatch(
@@ -4390,16 +4491,15 @@ mod tests {
             .await;
         assert!(close_resp.error.is_none());
 
-        let close_events =
-            collect_terminal_events_until(&mut rx, Duration::from_secs(2), |evts| {
-                evts.iter().any(|ev| {
-                    matches!(
-                        ev,
-                        TerminalEvent::SessionDestroyed { session_id } if session_id == &session.id
-                    )
-                })
+        let close_events = collect_terminal_events_until(&mut rx, Duration::from_secs(2), |evts| {
+            evts.iter().any(|ev| {
+                matches!(
+                    ev,
+                    TerminalEvent::SessionDestroyed { session_id } if session_id == &session.id
+                )
             })
-            .await;
+        })
+        .await;
         assert!(close_events.iter().any(|ev| matches!(
             ev,
             TerminalEvent::Resized { session_id, cols: 132, rows: 42 } if session_id == &session.id
@@ -4736,7 +4836,14 @@ mod tests {
             )
             .await;
         assert!(ack_resp.error.is_none());
-        assert_eq!(manager.session_metrics("term-sig").await.unwrap().acknowledged_chars, 128);
+        assert_eq!(
+            manager
+                .session_metrics("term-sig")
+                .await
+                .unwrap()
+                .acknowledged_chars,
+            128
+        );
 
         let sig_resp = router
             .dispatch(
@@ -4933,19 +5040,20 @@ mod tests {
             .await;
         assert!(write_fg.error.is_none());
 
-        let started_events = collect_terminal_events_until(&mut rx, Duration::from_secs(5), |evts| {
-            let combined: String = evts
-                .iter()
-                .filter_map(|ev| match ev {
-                    TerminalEvent::Data { session_id, data } if session_id == "term-int" => {
-                        Some(data.as_str())
-                    }
-                    _ => None,
-                })
-                .collect();
-            combined.contains("fg-started")
-        })
-        .await;
+        let started_events =
+            collect_terminal_events_until(&mut rx, Duration::from_secs(5), |evts| {
+                let combined: String = evts
+                    .iter()
+                    .filter_map(|ev| match ev {
+                        TerminalEvent::Data { session_id, data } if session_id == "term-int" => {
+                            Some(data.as_str())
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                combined.contains("fg-started")
+            })
+            .await;
         let started_text: String = started_events
             .iter()
             .filter_map(|ev| match ev {
@@ -4969,7 +5077,11 @@ mod tests {
                 events.clone(),
             )
             .await;
-        assert!(int_resp.error.is_none(), "interrupt failed: {:?}", int_resp.error);
+        assert!(
+            int_resp.error.is_none(),
+            "interrupt failed: {:?}",
+            int_resp.error
+        );
 
         tokio::time::sleep(Duration::from_millis(150)).await;
         let after_cmd = if cfg!(windows) {
@@ -5058,7 +5170,11 @@ mod tests {
                 events.clone(),
             )
             .await;
-        assert!(resize_resp.error.is_none(), "resize failed: {:?}", resize_resp.error);
+        assert!(
+            resize_resp.error.is_none(),
+            "resize failed: {:?}",
+            resize_resp.error
+        );
 
         let snap: SessionResponse = serde_json::from_value(
             router
@@ -5087,25 +5203,28 @@ mod tests {
                 events.clone(),
             )
             .await;
-        assert!(close_resp.error.is_none(), "graceful close failed: {:?}", close_resp.error);
+        assert!(
+            close_resp.error.is_none(),
+            "graceful close failed: {:?}",
+            close_resp.error
+        );
 
-        let close_events =
-            collect_terminal_events_until(&mut rx, Duration::from_secs(3), |evts| {
-                let saw_exit = evts.iter().any(|ev| {
-                    matches!(
-                        ev,
-                        TerminalEvent::Exit { session_id, .. } if session_id == "term-graceful"
-                    )
-                });
-                let saw_destroyed = evts.iter().any(|ev| {
-                    matches!(
-                        ev,
-                        TerminalEvent::SessionDestroyed { session_id } if session_id == "term-graceful"
-                    )
-                });
-                saw_exit && saw_destroyed
-            })
-            .await;
+        let close_events = collect_terminal_events_until(&mut rx, Duration::from_secs(3), |evts| {
+            let saw_exit = evts.iter().any(|ev| {
+                matches!(
+                    ev,
+                    TerminalEvent::Exit { session_id, .. } if session_id == "term-graceful"
+                )
+            });
+            let saw_destroyed = evts.iter().any(|ev| {
+                matches!(
+                    ev,
+                    TerminalEvent::SessionDestroyed { session_id } if session_id == "term-graceful"
+                )
+            });
+            saw_exit && saw_destroyed
+        })
+        .await;
 
         assert!(close_events.iter().any(|ev| matches!(
             ev,
@@ -5246,5 +5365,85 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn windows_git_bash_selection_excludes_wsl_and_deduplicates_git_installs() {
+        assert!(is_windows_wsl_bash_path(Path::new(
+            r"C:\Windows\System32\bash.exe"
+        )));
+        assert!(is_windows_wsl_bash_path(Path::new(
+            r"C:\Windows\SysWOW64\bash.exe"
+        )));
+        assert!(is_windows_wsl_bash_path(Path::new(
+            r"C:\Users\alice\AppData\Local\Microsoft\WindowsApps\bash.exe"
+        )));
+        assert!(!is_windows_wsl_bash_path(Path::new(
+            r"C:\Program Files\Git\bin\bash.exe"
+        )));
+        assert!(!is_windows_wsl_bash_path(Path::new(
+            r"C:\Program Files\Git\usr\bin\bash.exe"
+        )));
+
+        // Prefers Git\bin\bash.exe over Git\usr\bin\bash.exe and skips WSL bash.exe.
+        let picked = select_windows_git_bash(
+            vec![
+                (PathBuf::from(r"C:\Windows\System32\bash.exe"), "path"),
+                (
+                    PathBuf::from(r"C:\Users\alice\AppData\Local\Microsoft\WindowsApps\bash.exe"),
+                    "path",
+                ),
+                (
+                    PathBuf::from(r"C:\Program Files\Git\bin\bash.exe"),
+                    "systemInstall",
+                ),
+                (
+                    PathBuf::from(r"C:\Program Files\Git\usr\bin\bash.exe"),
+                    "systemInstall",
+                ),
+            ],
+            |_| true,
+        );
+        assert_eq!(
+            picked,
+            Some((
+                PathBuf::from(r"C:\Program Files\Git\bin\bash.exe"),
+                "systemInstall"
+            ))
+        );
+
+        // Returns None when only WSL bash launchers exist.
+        let wsl_only = select_windows_git_bash(
+            vec![
+                (PathBuf::from(r"C:\Windows\System32\bash.exe"), "path"),
+                (
+                    PathBuf::from(r"C:\Users\alice\AppData\Local\Microsoft\WindowsApps\bash.exe"),
+                    "path",
+                ),
+            ],
+            |_| true,
+        );
+        assert_eq!(wsl_only, None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn detect_available_shells_returns_at_most_one_non_wsl_git_bash() {
+        let shells = detect_available_shells();
+        let bash_shells: Vec<&ShellInfo> = shells
+            .iter()
+            .filter(|shell| shell.shell_type == "Bash")
+            .collect();
+        assert!(
+            bash_shells.len() <= 1,
+            "expected at most one Git Bash entry, got: {bash_shells:?}"
+        );
+        for shell in bash_shells {
+            assert!(
+                !is_windows_wsl_bash_path(Path::new(&shell.path)),
+                "WSL bash should never be reported as Git Bash: {}",
+                shell.path
+            );
+        }
     }
 }

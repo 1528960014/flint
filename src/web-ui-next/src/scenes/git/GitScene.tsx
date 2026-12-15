@@ -86,7 +86,7 @@ export function GitScene({
             {status?.branch ?? 'Git'}
           </span>
           {status && (status.ahead > 0 || status.behind > 0) ? (
-            <span className="flex items-center gap-1 font-mono text-[11px] text-text-muted">
+            <span className="flex items-center gap-1 font-mono text-meta text-text-muted">
               {status.ahead > 0 ? <span className="text-success">↑{status.ahead}</span> : null}
               {status.behind > 0 ? <span className="text-warning">↓{status.behind}</span> : null}
             </span>
@@ -203,7 +203,7 @@ export function GitScene({
                           diffText: repoState.selectedDiff,
                         });
                       }}
-                      className="h-6 px-2 text-[11px]"
+                      className="h-6 px-2 text-meta"
                     >
                       <Eye className="h-3 w-3" />
                       <span>{large ? '大 Diff · 当前视图审阅' : '在右侧槽位打开'}</span>

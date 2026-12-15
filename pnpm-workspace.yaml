@@ -1,5 +1,6 @@
 packages:
   - "packages/flow-chat-presentation"
+  - "packages/flint-mobile-sdk"
   - "sdk/typescript"
   - "design-system"
   - "design-system/packages/*"

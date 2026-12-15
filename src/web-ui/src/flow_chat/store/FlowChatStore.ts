@@ -4386,6 +4386,11 @@ export class FlowChatStore {
           // Only the explicit task Stop action owns dispatch cancellation.
           return false;
         }
+        if (session.sessionId.startsWith('flint-delegation-')) {
+          // Super-Agent background delegations are owned by the mission lifecycle
+          // and must not be silently cancelled when hiding/closing an assistant row.
+          return false;
+        }
         const lastTurn = session.dialogTurns[session.dialogTurns.length - 1];
         return Boolean(
           lastTurn &&

@@ -1,18 +1,16 @@
 //! Spark storage - persist and load Spark data under user data dir.
 
 use crate::customization::SparkCustomizationMetadata;
-use crate::ports::{
-    SparkPortError, SparkPortErrorKind, SparkPortFuture, SparkStoragePort,
-};
-use crate::storage_layout::{
-    build_package_json, parse_npm_dependencies, SparkImportBundleWriteRequest,
-    SparkImportLayout, SparkStorageLayout, COMPILED_HTML, DRAFTS_CLEANUP_MARKER,
-    DRAFTS_CLEANUP_PREFIX, DRAFTS_DIR, DRAFT_JSON, ESM_DEPS_JSON, INDEX_HTML, META_JSON,
-    PACKAGE_JSON, REQUIRED_SOURCE_FILES, STORAGE_JSON, STYLE_CSS, UI_JS, WORKER_JS,
-};
-use crate::model::{Spark, SparkMeta, SparkSource, NpmDep};
 use crate::json_file::{
     init_storage_if_missing, read_optional_json_sync, update_locked_json_sync, JsonFileError,
+};
+use crate::model::{NpmDep, Spark, SparkMeta, SparkSource};
+use crate::ports::{SparkPortError, SparkPortErrorKind, SparkPortFuture, SparkStoragePort};
+use crate::storage_layout::{
+    build_package_json, parse_npm_dependencies, SparkImportBundleWriteRequest, SparkImportLayout,
+    SparkStorageLayout, COMPILED_HTML, DRAFTS_CLEANUP_MARKER, DRAFTS_CLEANUP_PREFIX, DRAFTS_DIR,
+    DRAFT_JSON, ESM_DEPS_JSON, INDEX_HTML, META_JSON, PACKAGE_JSON, REQUIRED_SOURCE_FILES,
+    STORAGE_JSON, STYLE_CSS, UI_JS, WORKER_JS,
 };
 use serde_json;
 use std::path::{Path, PathBuf};
@@ -380,9 +378,7 @@ impl SparkStorage {
         if esm_source.exists() {
             std::fs::copy(&esm_source, destination.source_file_path(ESM_DEPS_JSON)).map_err(
                 |error| {
-                    SparkStorageError::io(format!(
-                        "Failed to copy esm_dependencies.json: {error}"
-                    ))
+                    SparkStorageError::io(format!("Failed to copy esm_dependencies.json: {error}"))
                 },
             )?;
         } else {
@@ -625,6 +621,11 @@ impl SparkStorage {
         if let Some(chrome) = &app.chrome {
             chrome.validate().map_err(SparkStorageError::parse)?;
         }
+        if let Some(spark_surfaces) = &app.spark_surfaces {
+            spark_surfaces
+                .validate()
+                .map_err(SparkStorageError::validation)?;
+        }
         tokio::fs::create_dir_all(app_dir).await.map_err(|e| {
             SparkStorageError::io(format!(
                 "Failed to create Spark dir {}: {}",
@@ -678,9 +679,7 @@ impl SparkStorage {
 
         tokio::fs::write(app_dir.join(COMPILED_HTML), &app.compiled_html)
             .await
-            .map_err(|e| {
-                SparkStorageError::io(format!("Failed to write compiled.html: {}", e))
-            })?;
+            .map_err(|e| SparkStorageError::io(format!("Failed to write compiled.html: {}", e)))?;
 
         Ok(())
     }
@@ -718,11 +717,7 @@ impl SparkStorage {
         Ok(())
     }
 
-    pub async fn load_draft_app(
-        &self,
-        app_id: &str,
-        draft_id: &str,
-    ) -> SparkStorageResult<Spark> {
+    pub async fn load_draft_app(&self, app_id: &str, draft_id: &str) -> SparkStorageResult<Spark> {
         self.ensure_active_drafts_root_readable(app_id, draft_id)?;
         let draft_dir = self.draft_dir(app_id, draft_id);
         let meta_content = tokio::fs::read_to_string(draft_dir.join(META_JSON))
@@ -925,9 +920,7 @@ impl SparkStorage {
         let versions_dir = self.layout(app_id).versions_dir();
         tokio::fs::create_dir_all(&versions_dir)
             .await
-            .map_err(|e| {
-                SparkStorageError::io(format!("Failed to create versions dir: {}", e))
-            })?;
+            .map_err(|e| SparkStorageError::io(format!("Failed to create versions dir: {}", e)))?;
         let path = self.version_path(app_id, version);
         let json = serde_json::to_string_pretty(app).map_err(SparkStorageError::parse)?;
         tokio::fs::write(&path, json)
@@ -988,9 +981,9 @@ impl SparkStorage {
         let content = tokio::fs::read_to_string(&path).await.map_err(|e| {
             SparkStorageError::io(format!("Failed to read customization metadata: {}", e))
         })?;
-        serde_json::from_str(&content).map(Some).map_err(|e| {
-            SparkStorageError::parse(format!("Invalid customization metadata: {}", e))
-        })
+        serde_json::from_str(&content)
+            .map(Some)
+            .map_err(|e| SparkStorageError::parse(format!("Invalid customization metadata: {}", e)))
     }
 
     pub async fn save_customization_metadata(
@@ -1012,9 +1005,9 @@ impl SparkStorage {
     pub async fn delete(&self, app_id: &str) -> SparkStorageResult<()> {
         let dir = self.app_dir(app_id);
         if dir.exists() {
-            tokio::fs::remove_dir_all(&dir).await.map_err(|e| {
-                SparkStorageError::io(format!("Failed to delete Spark dir: {}", e))
-            })?;
+            tokio::fs::remove_dir_all(&dir)
+                .await
+                .map_err(|e| SparkStorageError::io(format!("Failed to delete Spark dir: {}", e)))?;
         }
         let drafts_dir = self.app_drafts_dir(app_id);
         if drafts_dir.exists() {
@@ -1096,12 +1089,7 @@ impl SparkStoragePort for SparkStorage {
         Box::pin(async move { self.save(&app).await.map_err(map_miniapp_port_error) })
     }
 
-    fn save_version(
-        &self,
-        app_id: String,
-        version: u32,
-        app: Spark,
-    ) -> SparkPortFuture<'_, ()> {
+    fn save_version(&self, app_id: String, version: u32, app: Spark) -> SparkPortFuture<'_, ()> {
         Box::pin(async move {
             self.save_version(&app_id, version, &app)
                 .await

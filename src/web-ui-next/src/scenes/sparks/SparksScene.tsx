@@ -102,9 +102,9 @@ function LocalSparksScene({
       data-scene="sparks" style={spaceThemeStyle(workspaceId, space?.metadata?.spaceColor)}
       className={cn('flex h-full min-h-0 flex-1 flex-col overflow-hidden flint-space flint-space-canvas text-text', className)}
     >
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-4">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b-[length:var(--flint-hairline)] border-border px-5 py-4">
         <div className="flex items-center gap-2.5">
-          <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-accent/5 text-accent">
+          <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-accent/10 text-accent">
             <Sparkles className="h-4 w-4" />
           </span>
           <div>
@@ -126,7 +126,7 @@ function LocalSparksScene({
         onValueChange={val => { setActiveTab(val as SparksTabId); if (val === 'skills') setSkillsVisited(true); }}
         className="flex min-h-0 flex-1 flex-col overflow-hidden"
       >
-        <div className="border-b border-border px-5 py-2.5">
+        <div className="border-b-[length:var(--flint-hairline)] border-border px-5 py-2.5">
           <TabsList aria-label="扩展能力分组" className="max-w-full flex-wrap">
             <SlidingPill />
             <TabsTrigger value="sparks">Spark运行时 ({sparks.length})</TabsTrigger>

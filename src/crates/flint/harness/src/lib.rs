@@ -19,12 +19,20 @@ pub use extensions::{
 };
 pub use preset::{HarnessPreset, HarnessPresetInfo, HarnessRegistry};
 pub use presets::{
-    builtin_subagent_specs, custom_preset_roots, discover_custom_presets,
-    discover_custom_subagents, load_subagent_catalog, save_custom_preset, validate_preset_id,
-    CodePreset, CreatorPreset, CustomPreset, CustomPresetSpec, FreehandPreset, ResearchPreset,
-    StandardPreset, StandardPresetOptions, SubagentPreset, SubagentSpec, VerifyPreset,
-    CODE_PTC_SYSTEM_PROMPT, CREATOR_SYSTEM_PROMPT, LIST_CUSTOM_PRESETS_TOOL,
-    RESEARCH_SYSTEM_PROMPT, SAVE_CUSTOM_PRESET_TOOL, STANDARD_SYSTEM_PROMPT, VERIFY_SYSTEM_PROMPT,
+    build_readonly_git_command, builtin_subagent_specs, custom_preset_roots,
+    detect_slice_overlaps, discover_custom_presets, discover_custom_subagents,
+    load_subagent_catalog, save_custom_preset, validate_plan_slug, validate_preset_id,
+    AutopilotGoalExtension, AutopilotMilestone, AutopilotPreset, CodePreset, CreatorPreset,
+    CustomPreset, CustomPresetSpec, DebugHypothesis, DebugPreset, DebugProtocolExtension,
+    FreehandPreset, HypothesisStatus, MilestoneStatus, PlanDecisionRecord, PlanPreset,
+    PlanSessionExtension, ResearchPreset, ReviewPreset, StandardPreset, StandardPresetOptions,
+    SubagentPreset, SubagentSpec, SwarmCoordinatorExtension, SwarmPreset, SwarmSlice,
+    VerifyPreset, AUTOPILOT_SYSTEM_PROMPT, CODE_PTC_SYSTEM_PROMPT, CONFIGURE_AUTOPILOT_GOAL_TOOL,
+    CREATOR_SYSTEM_PROMPT, DEBUG_LEDGER_TOOL, DEBUG_SYSTEM_PROMPT,
+    DEFAULT_MAX_AUTOPILOT_CONTINUES, GIT_INSPECT_TOOL, LIST_CUSTOM_PRESETS_TOOL, LIST_PLANS_TOOL,
+    PLANS_REL_DIR, PLAN_SYSTEM_PROMPT, RESEARCH_SYSTEM_PROMPT, REVIEW_SYSTEM_PROMPT,
+    SAVE_CUSTOM_PRESET_TOOL, SAVE_PLAN_TOOL, STANDARD_SYSTEM_PROMPT, SWARM_REGISTER_SLICES_TOOL,
+    SWARM_SYSTEM_PROMPT, UPDATE_AUTOPILOT_MILESTONE_TOOL, VERIFY_SYSTEM_PROMPT,
 };
 pub use tools::{
     all_builtin_tool_entries, all_builtin_tools, builtin_tool_names, find_builtin_tool, read_files,

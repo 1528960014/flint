@@ -26,7 +26,7 @@ import MiniAppDraftPreview from './customization/MiniAppDraftPreview';
 import { useMiniAppCustomizeHotspot } from './customization/useMiniAppCustomizeHotspot';
 import MiniAppRunner from './components/MiniAppRunner';
 import './MiniAppScene.scss';
-import { isMiniAppClosing } from './miniAppLifecycle';
+import { cleanupSparkSurfaces, isMiniAppClosing } from './miniAppLifecycle';
 import { useSceneStore } from '@/app/stores/sceneStore';
 
 import { SceneChromeContribution } from '@/app/components/SceneTopBar/SceneChrome';
@@ -146,6 +146,7 @@ const MiniAppScene: React.FC<MiniAppSceneProps> = ({ appId }) => {
       if (shouldHandle(payload)) {
         const store = useMiniAppStore.getState();
         store.setApps(store.apps.filter(candidate => candidate.id !== appId));
+        cleanupSparkSurfaces(appId);
         closeScene(tabId);
       }
     });

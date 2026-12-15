@@ -53,6 +53,10 @@ export interface SparkPermissions {
     chat_composer?: boolean;
     system_info?: boolean;
   };
+  db?: boolean;
+  'flint.items'?: boolean;
+  'flint.workspace'?: boolean;
+  schedule?: boolean;
 }
 
 // ─── AI Types ─────────────────────────────────────────────────────────────────
@@ -199,6 +203,28 @@ export interface SparkSurfaceManifest {
   media_domains?: string[];
 }
 
+export type SparkScheduleTrigger =
+  | { kind: 'interval'; every_secs: number }
+  | { kind: 'cron'; expr: string; timezone?: string };
+
+export interface SparkScheduleJob {
+  id: string;
+  sparkId: string;
+  name: string;
+  trigger: SparkScheduleTrigger;
+  method: string;
+  params?: Record<string, unknown>;
+  status: 'active' | 'paused';
+  createdAt: number;
+  updatedAt: number;
+  lastRunAt?: number;
+  nextRunAt?: number;
+  runCount: number;
+  consecutiveFailures: number;
+  lastError?: string;
+  lastResultSummary?: unknown;
+}
+
 export interface SparkMeta {
   chrome?: SparkChrome;
   id: string;
@@ -238,6 +264,7 @@ export interface CreateSparkRequest {
   source: SparkSource;
   permissions?: SparkPermissions;
   ai_context?: { original_prompt: string };
+  spark_surfaces?: SparkSurfaceManifest;
 }
 
 export interface UpdateSparkRequest {
@@ -249,6 +276,7 @@ export interface UpdateSparkRequest {
   tags?: string[];
   source?: SparkSource;
   permissions?: SparkPermissions;
+  spark_surfaces?: SparkSurfaceManifest | null;
 }
 
 export interface RuntimeStatus {
@@ -874,6 +902,44 @@ export class SparkAPI {
       });
     } catch (error) {
       throw createTauriCommandError('flint_spark_render_slide_page', error, { sparkId });
+    }
+  }
+
+  async busCall<T = unknown>(
+    sparkId: string,
+    method: string,
+    params: Record<string, unknown> = {},
+  ): Promise<T> {
+    try {
+      return await api.invoke('flint_spark_bus_call', {
+        request: { sparkId, method, params },
+      });
+    } catch (error) {
+      throw createTauriCommandError('flint_spark_bus_call', error, { sparkId, method });
+    }
+  }
+
+  async listSchedules(sparkId: string): Promise<{ jobs: SparkScheduleJob[] }> {
+    try {
+      return await api.invoke('flint_spark_schedule_list', {
+        request: { sparkId },
+      });
+    } catch (error) {
+      throw createTauriCommandError('flint_spark_schedule_list', error, { sparkId });
+    }
+  }
+
+  async cancelSchedule(
+    sparkId: string,
+    jobId?: string,
+    all?: boolean,
+  ): Promise<{ cancelled: boolean | number; jobId?: string }> {
+    try {
+      return await api.invoke('flint_spark_schedule_cancel', {
+        request: { sparkId, jobId, all },
+      });
+    } catch (error) {
+      throw createTauriCommandError('flint_spark_schedule_cancel', error, { sparkId, jobId, all });
     }
   }
 

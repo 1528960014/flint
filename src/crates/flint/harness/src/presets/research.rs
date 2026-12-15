@@ -120,7 +120,7 @@ impl HarnessPreset for ResearchPreset {
         HarnessPresetInfo {
             id: "research".to_string(),
             name: "Research".to_string(),
-            description: "Strictly read-only deep codebase exploration and web research mode with defense-in-depth mutation guard.".to_string(),
+            description: "只读调研模式：严格禁止修改文件与写操作，专注读代码、查资料、理架构与排障分析，安全无副作用。".to_string(),
             readonly: true,
             editable_transcript_projection: false,
         }
@@ -168,7 +168,8 @@ impl HarnessPreset for ResearchPreset {
                     } else {
                         self.options.max_subagent_concurrency
                     },
-                );
+                )
+                .with_readonly_only(true);
                 if let Some(factory) = &self.options.subagent_child_event_sink_factory {
                     subagent_ext = subagent_ext.with_child_event_sink_factory(Arc::clone(factory));
                 }

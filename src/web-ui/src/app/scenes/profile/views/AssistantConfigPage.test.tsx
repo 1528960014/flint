@@ -21,6 +21,8 @@ const mocks = vi.hoisted(() => ({
   deleteAssistantWorkspace: vi.fn(async () => {}),
   resetAssistantWorkspace: vi.fn(async () => {}),
   reloadIdentity: vi.fn(async () => {}),
+  flushIdentitySave: vi.fn(),
+  openGallery: vi.fn(),
   scheduledMount: vi.fn(),
   notifyError: vi.fn(),
   notifySuccess: vi.fn(),
@@ -62,7 +64,7 @@ vi.mock('@/infrastructure/contexts/WorkspaceContext', () => ({
   }),
 }));
 vi.mock('../nurseryStore', () => ({
-  useNurseryStore: () => ({ activeWorkspaceId: 'assistant-1', openGallery: vi.fn() }),
+  useNurseryStore: () => ({ activeWorkspaceId: 'assistant-1', openGallery: mocks.openGallery }),
 }));
 vi.mock('@/app/scenes/my-agent/myAgentStore', () => ({ useMyAgentStore: () => null }));
 vi.mock('@/app/scenes/my-agent/useAgentIdentityDocument', () => ({
@@ -70,6 +72,7 @@ vi.mock('@/app/scenes/my-agent/useAgentIdentityDocument', () => ({
     document: { name: 'Assistant', creature: '', vibe: '', avatar: '', emoji: '' },
     saveStatus: 'idle',
     updateField: vi.fn(),
+    flushSave: mocks.flushIdentitySave,
     reload: mocks.reloadIdentity,
   }),
 }));
@@ -235,7 +238,7 @@ it('renders Orca-grade grouped settings, persists engine/local toggles, and navi
     expect(container.querySelector('[data-testid="assistant-settings-row-mcp"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="assistant-settings-row-skills"]')).not.toBeNull();
 
-    // Clicking the avatar button opens the avatar customization dialog.
+    // Clicking the avatar button opens the avatar customization dialog, and closing flushes pending saves.
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="assistant-settings-avatar-trigger"]')?.click();
     });
@@ -244,6 +247,7 @@ it('renders Orca-grade grouped settings, persists engine/local toggles, and navi
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
       vi.advanceTimersByTime(1000);
     });
+    expect(mocks.flushIdentitySave).toHaveBeenCalled();
 
     // Clicking Open Folder calls revealInExplorer.
     const openFolderBtn = container.querySelector<HTMLButtonElement>(
@@ -284,6 +288,16 @@ it('renders Orca-grade grouped settings, persists engine/local toggles, and navi
       sectionId: 'memory-workbench',
     });
     expect(openSceneSpy).toHaveBeenCalledWith('settings');
+
+    // Hiding an assistant returns to the gallery so it stays discoverable instead of jumping away to session scene.
+    openSceneSpy.mockClear();
+    mocks.openGallery.mockClear();
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="assistant-settings-hide"]')?.click();
+    });
+    expect(mocks.closeWorkspaceById).toHaveBeenCalledWith('assistant-1');
+    expect(mocks.openGallery).toHaveBeenCalledOnce();
+    expect(openSceneSpy).not.toHaveBeenCalledWith('session');
   } finally {
     openSceneSpy.mockRestore();
     openDestinationSpy.mockRestore();

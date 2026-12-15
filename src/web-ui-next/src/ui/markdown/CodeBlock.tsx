@@ -92,17 +92,17 @@ export function CodeBlock({
         className,
       )}
     >
-      <div className="flex items-center justify-between border-b-[length:var(--flint-hairline)] border-code-border bg-surface/60 px-3 py-1.5 text-[11px] text-text-muted">
+      <div className="flex items-center justify-between border-b-[length:var(--flint-hairline)] border-code-border bg-surface/80 px-3.5 py-1.5 text-meta text-text-muted">
         <span title={language || 'text'} className="min-w-0 truncate font-mono uppercase tracking-wide">{language || 'text'}</span>
         <div className="flex shrink-0 items-center gap-1">
-          {lineCount > PREVIEW_LINES && <Button variant="ghost" size="sm" className="h-6 text-[11px]"
+          {lineCount > PREVIEW_LINES && <Button variant="ghost" size="sm" className="h-6 text-meta"
             aria-controls={codeId} aria-expanded={expanded} onClick={() => setExpanded(on => !on)}>
             {expanded ? '收起代码' : '展开 ' + lineCount + ' 行'}
           </Button>}
           <CopyCodeButton source={code} />
         </div>
       </div>
-      <pre id={codeId} tabIndex={0} aria-label={(language || 'text') + ' 代码'} className="markdown-x-scroll flint-focus-inset m-0 overflow-x-auto p-3 font-mono text-[12.5px] leading-[1.6] text-text">
+      <pre id={codeId} tabIndex={0} aria-label={(language || 'text') + ' 代码'} className="markdown-x-scroll flint-focus-inset m-0 overflow-x-auto px-3.5 py-3 font-mono text-[12.5px] leading-[1.65] text-text">
         {lines ? (
           <code>
             {lines.map((line, lineIdx) => (

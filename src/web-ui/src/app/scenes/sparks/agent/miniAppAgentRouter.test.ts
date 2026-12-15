@@ -10,6 +10,8 @@ import {
   updateMiniAppAgentSurfaceStatus,
 } from './miniAppAgentSurfaceRegistry';
 import { MiniAppAgentSurfaceError } from './miniAppAgentProtocol';
+import { useMiniAppStore } from '../miniAppStore';
+import { useSparkSurfaceStore } from '../sparkSurfaceStore';
 
 const HTML = `
   <main>
@@ -106,6 +108,9 @@ async function errorOf(run: Promise<unknown>): Promise<MiniAppAgentSurfaceError>
 
 afterEach(() => {
   while (cleanups.length > 0) cleanups.pop()?.();
+  useMiniAppStore.getState().setApps([]);
+  useSparkSurfaceStore.getState().clearAppSurfaces('demo');
+  useSparkSurfaceStore.getState().clearAppSurfaces('idle-app');
 });
 
 describe('MiniApp agent router', () => {
@@ -304,5 +309,95 @@ describe('MiniApp agent router', () => {
       { ...harness.deps, openTimeoutMs: 50 },
     ));
     expect(error.code).toBe('TIMEOUT');
+  });
+
+  it('lists discovered Spark agent_tools and invokes a live Spark tool through the bridge', async () => {
+    const harness = createHarness();
+    useMiniAppStore.getState().setApps([
+      {
+        id: 'demo',
+        name: 'Demo Spark',
+        description: 'Demo',
+        icon: 'sparkles',
+        category: 'tools',
+        tags: [],
+        version: 1,
+        created_at: 1,
+        updated_at: 1,
+        spark_surfaces: {
+          surfaces: ['stage'],
+          agent_tools: [
+            {
+              name: 'play_track',
+              description: 'Play a track by title',
+              parameters: { type: 'object', properties: { title: { type: 'string' } } },
+            },
+          ],
+        },
+      },
+    ]);
+
+    await handleMiniAppAgentRequest({ requestId: 'req-open', action: 'open', appId: 'demo' }, harness.deps);
+    harness.announce({
+      type: 'openbitfun:miniapp-agent-ready',
+      appId: 'demo',
+      schemaVersion: 'agent.v1',
+      capabilities: ['observe', 'act'],
+      actions: ['play_track'],
+    });
+
+    const listed = await handleMiniAppAgentRequest(
+      { requestId: 'req-list-tools', action: 'list_agent_tools', appId: 'demo' },
+      harness.deps,
+    ) as { tools: Array<{ appId: string; toolName: string; live: boolean }> };
+    expect(listed.tools).toHaveLength(1);
+    expect(listed.tools[0]).toMatchObject({
+      appId: 'demo',
+      toolName: 'play_track',
+      live: true,
+    });
+
+    const invoked = await handleMiniAppAgentRequest(
+      {
+        requestId: 'req-invoke-tool',
+        action: 'invoke_agent_tool',
+        appId: 'demo',
+        toolName: 'play_track',
+        params: { title: 'Rain' },
+        autoWake: false,
+      },
+      harness.deps,
+    ) as { appId: string; toolName: string; transport: string };
+    expect(invoked).toMatchObject({
+      appId: 'demo',
+      toolName: 'play_track',
+      transport: 'agent-bridge',
+    });
+  });
+
+  it('auto-wakes an idle Spark in SparkKeepAliveHost when invoking an agent tool', async () => {
+    const invoked = await handleMiniAppAgentRequest(
+      {
+        requestId: 'req-wake-tool',
+        action: 'invoke_agent_tool',
+        appId: 'idle-app',
+        toolName: 'refresh_status',
+        params: { force: true },
+        autoWake: true,
+        timeoutMs: 60,
+      },
+      createHarness().deps,
+    ) as { appId: string; toolName: string; transport: string; result: { queued: boolean } };
+
+    expect(useSparkSurfaceStore.getState().keepAliveApps['idle-app']).toMatchObject({
+      appId: 'idle-app',
+      reason: 'agent-tool',
+    });
+    expect(invoked).toMatchObject({
+      appId: 'idle-app',
+      toolName: 'refresh_status',
+      transport: 'surface-action',
+      result: { queued: true },
+    });
   });
 });

@@ -65,10 +65,10 @@ export function EditorTabBar({
                 dragged.current = null;
               }}
               className={cn(
-                'group flex h-7 max-w-[190px] shrink-0 items-center gap-1.5 rounded-md border px-2 text-xs transition-colors',
+                'group flex h-7 max-w-[190px] shrink-0 items-center gap-1.5 rounded-md border-[length:var(--flint-hairline)] px-2 text-xs transition-colors',
                 isActive
-                  ? 'border-border-strong bg-canvas text-text font-medium'
-                  : 'border-transparent bg-transparent text-text-muted hover:bg-surface-elevated hover:text-text',
+                  ? 'border-control-edge bg-canvas text-text font-medium shadow-control'
+                  : 'border-transparent bg-transparent text-text-muted hover:bg-hover-wash hover:text-text',
               )}
             >
               <button
@@ -117,7 +117,7 @@ export function EditorTabBar({
             size="sm"
             disabled={!activeFile.loaded || !['code','html'].includes(documentKind(activeFile.path))}
             onClick={onToggleDiff}
-            className="h-6 px-2 text-[11px]"
+            className="h-6 px-2 text-meta"
             title="切换代码编辑 / Diff 对比"
           >
             <GitCompareArrows className="h-3.5 w-3.5" />
@@ -128,7 +128,7 @@ export function EditorTabBar({
               variant="ghost"
               size="sm"
               onClick={onPreviewActive}
-              className="h-6 px-2 text-[11px]"
+              className="h-6 px-2 text-meta"
               title="在右侧预览槽位打开"
             >
               <Eye className="h-3.5 w-3.5" />
@@ -140,7 +140,7 @@ export function EditorTabBar({
             size="sm"
             disabled={!activeFile.loaded || !activeFile.dirty || activeFile.saving}
             onClick={onSaveActive}
-            className="h-6 px-2 text-[11px]"
+            className="h-6 px-2 text-meta"
             title="保存文件 (Ctrl+S)"
           >
             <Save className="h-3.5 w-3.5" />

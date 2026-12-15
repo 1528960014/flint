@@ -1,0 +1,57 @@
+{
+  "generatedAt": "2026-12-13T19:37:03.743Z",
+  "status": "PASS",
+  "failures": [],
+  "results": [
+    {
+      "theme": "flint-paper",
+      "errors": [],
+      "tokens": {
+        "frameGap": "8px",
+        "frameRadius": "12px",
+        "hairline": "0.5px",
+        "scheme": "light"
+      },
+      "text": {
+        "heading": 17.72,
+        "muted": 6.37,
+        "sidebarPrimaryBtn": 7.69,
+        "activeNav": 15.84,
+        "topbarKbd": 6.82,
+        "replyBody": 17.72,
+        "userBubble": 6.32,
+        "composerPlaceholder": 7.13,
+        "dialogDescription": 6.37
+      },
+      "nontext": {
+        "focusOnCanvas": 7.69,
+        "focusOnSidebar": 6.87
+      }
+    },
+    {
+      "theme": "flint-obsidian",
+      "errors": [],
+      "tokens": {
+        "frameGap": "2px",
+        "frameRadius": "6px",
+        "hairline": "0.5px",
+        "scheme": "dark"
+      },
+      "text": {
+        "heading": 15.17,
+        "muted": 7.09,
+        "sidebarPrimaryBtn": 8.49,
+        "activeNav": 15.74,
+        "topbarKbd": 6.48,
+        "replyBody": 15.17,
+        "userBubble": 5.89,
+        "composerPlaceholder": 6.48,
+        "dialogDescription": 7.09
+      },
+      "nontext": {
+        "focusOnCanvas": 8.63,
+        "focusOnSidebar": 8.95
+      }
+    }
+  ]
+}

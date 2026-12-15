@@ -63,7 +63,7 @@ export function ReadonlyCodeViewer({
             {filePath}
           </span>
           {resolvedLang ? (
-            <span className="shrink-0 rounded bg-surface-elevated px-1.5 py-0.5 font-mono text-[10px] uppercase text-text-muted">
+            <span className="shrink-0 rounded bg-surface-elevated px-1.5 py-0.5 font-mono text-meta uppercase text-text-muted">
               {resolvedLang}
             </span>
           ) : null}
@@ -84,7 +84,7 @@ export function ReadonlyCodeViewer({
                   data-line={lineNo}
                   className={cn(isHighlighted && 'bg-selection/80')}
                 >
-                  <td className="w-12 select-none border-r-[length:var(--flint-hairline)] border-code-border pr-2.5 text-right align-top text-[11px] text-text-muted">
+                  <td className="w-12 select-none border-r-[length:var(--flint-hairline)] border-code-border pr-2.5 text-right align-top text-meta text-text-muted">
                     {lineNo}
                   </td>
                   <td className="whitespace-pre px-3 align-top">

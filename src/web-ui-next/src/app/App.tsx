@@ -1,7 +1,7 @@
 import { SceneSlotsContext } from '@/domains/contracts/sceneSlots';
 import { slots } from './sceneSlots';
 import { VisualPane } from './lazyVisualPane';
-import { Suspense, useCallback, useEffect } from 'react';
+import { Suspense, useCallback, useDeferredValue, useEffect } from 'react';
 import { hasDesktopHostBridge } from '@/daemon-sdk';
 import type { ContentRef } from '@/domains/contracts/layout';
 import { useAppShellStore } from '@/domains/stores/appShellStore';
@@ -49,7 +49,8 @@ export function App({ disableShortcuts = false }: AppProps) {
     void hydrateDesktopSessionData();
   }, []);
 
-  const ActiveSceneComponent = getLazySceneComponent(activeScene);
+  const deferredScene = useDeferredValue(activeScene);
+  const ActiveSceneComponent = getLazySceneComponent(deferredScene);
 
   return (
     <div data-flint-ui-next="ready" className="h-full w-full overflow-hidden bg-canvas text-text">
@@ -57,11 +58,11 @@ export function App({ disableShortcuts = false }: AppProps) {
         disableShortcuts={disableShortcuts}
         onRetryDaemon={handleRetryDaemon}
         renderPrimary={slot => {
-          if (activeScene === 'chat' && slot?.contentRef?.kind === 'visual') return <Suspense fallback="正在打开图表…"><VisualPane target={slot.contentRef} placement="main" /></Suspense>;
-          if (unresolvedWorkspace && activeScene !== 'home' && activeScene !== 'assistants') {
+          if (deferredScene === 'chat' && slot?.contentRef?.kind === 'visual') return <Suspense fallback="正在打开图表…"><VisualPane target={slot.contentRef} placement="main" /></Suspense>;
+          if (unresolvedWorkspace && deferredScene !== 'home' && deferredScene !== 'assistants') {
             return <EmptyState title="工作区上下文尚未就绪" description="未加载本机数据。请选择已打开的工作区或重试连接。" />;
           }
-          if (activeWorkspace?.kind === 'remote' && ['git', 'terminal', 'sparks', 'super-agent'].includes(activeScene)) {
+          if (activeWorkspace?.kind === 'remote' && ['git', 'terminal', 'sparks', 'super-agent'].includes(deferredScene)) {
             // These tools, workers and mission worktrees use host-local paths.
             return <EmptyState title="此场景暂不支持远程工作区" description="此操作需要在工作区所在主机执行，不会改用本机路径。" />;
           }
@@ -70,7 +71,7 @@ export function App({ disableShortcuts = false }: AppProps) {
               <div className="flex flex-1 items-center justify-center p-8">
                 <EmptyState
                   title="场景未注册"
-                  description={`当前场景 '${activeScene}' 尚未在 sceneRegistry 中注册。`}
+                  description={`当前场景 '${deferredScene}' 尚未在 sceneRegistry 中注册。`}
                 />
               </div>
             );

@@ -64,53 +64,60 @@ export function CatalogWorkbench() {
     {error && editor?.kind !== 'delete' && <p role="alert" className="text-xs text-danger">{error}</p>}
     {catalog && <fieldset disabled={blocked} className="space-y-3">
       {!editor && <>
-        <div className="flex flex-wrap items-center gap-2">
-          <label>快速档模型 <NativeSelect aria-label="快速档模型" className="text-xs" value={fast ?? catalog.fast}
-            onChange={e => setFast(e.target.value === catalog.fast ? null : e.target.value)}>
-            <option value="">未指定</option>
-            {catalog.models.map(m => <option key={m.id} value={m.id} disabled={summaries.find(r => r.id === m.id)?.enabled === false}>{m.name}</option>)}
-          </NativeSelect></label>
-          {fast !== null && <><Button size="sm" onClick={() => void submit(() => saveFastModel(fast))}>保存快速档</Button>
-            <Button size="sm" variant="ghost" onClick={() => setFast(null)}>放弃</Button></>}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t-[length:var(--flint-hairline)] border-border pt-3">
+          <span className="text-xs font-medium text-text">快速档模型</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <NativeSelect aria-label="快速档模型" className="w-48 text-xs" value={fast ?? catalog.fast}
+              onChange={e => setFast(e.target.value === catalog.fast ? null : e.target.value)}>
+              <option value="">未指定</option>
+              {catalog.models.map(m => <option key={m.id} value={m.id} disabled={summaries.find(r => r.id === m.id)?.enabled === false}>{m.name}</option>)}
+            </NativeSelect>
+            {fast !== null && <><Button size="sm" variant="primary" onClick={() => void submit(() => saveFastModel(fast))}>保存快速档</Button>
+              <Button size="sm" variant="ghost" onClick={() => setFast(null)}>放弃</Button></>}
+          </div>
         </div>
-        <fieldset disabled={fast !== null} className="space-y-2">
-          <div className="flex flex-wrap gap-2">
-            <NativeSelect aria-label="维护模型" className="text-xs" value={modelId} onChange={e => setModelId(e.target.value)}>
+        <fieldset disabled={fast !== null} className="space-y-3 border-t-[length:var(--flint-hairline)] border-border pt-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <NativeSelect aria-label="维护模型" className="min-w-44 flex-1 text-xs" value={modelId} onChange={e => setModelId(e.target.value)}>
               <option value="">选择模型</option>{catalog.models.map(m => <option key={m.id} value={m.id}>{m.name} · {m.id}</option>)}</NativeSelect>
             <Button size="sm" onClick={() => editModel(true)}>新增模型</Button>
             <Button size="sm" disabled={!current} onClick={() => editModel(false)}>编辑模型与推理档</Button>
             <Button size="sm" variant="danger" disabled={!current} onClick={() => setEditor({kind:'delete',target:'model',id:modelId})}>删除模型</Button>
           </div>
-          <div className="flex flex-wrap gap-2">
-            <NativeSelect aria-label="维护供应商" className="text-xs" value={providerId} onChange={e => setProviderId(e.target.value)}>
+          <div className="flex flex-wrap items-center gap-2">
+            <NativeSelect aria-label="维护供应商" className="min-w-44 flex-1 text-xs" value={providerId} onChange={e => setProviderId(e.target.value)}>
               <option value="">选择已配置供应商</option>{Object.keys(providers).map(id => <option key={id}>{id}</option>)}</NativeSelect>
             <Button size="sm" onClick={() => setEditor({kind:'provider',id:'',protocol:'openai'})}>新增供应商</Button>
             <Button size="sm" variant="danger" disabled={!providers[providerId]} onClick={() => setEditor({kind:'delete',target:'provider',id:providerId})}>删除供应商</Button>
           </div>
         </fieldset>
       </>}
-      {editor?.kind === 'model' && <div className="grid gap-2 text-xs">
-        <label>模型ID<Input value={editor.draft.id} disabled={!editor.isNew} onChange={e => patch({id:e.target.value})} /></label>
-        <label>显示名称<Input value={editor.draft.name} onChange={e => patch({name:e.target.value})} /></label>
-        <label>请求模型名<Input value={editor.draft.deployment} onChange={e => patch({deployment:e.target.value})} /></label>
-        <label>供应商 <NativeSelect className="text-xs" value={editor.draft.provider} disabled={!editor.isNew} onChange={e => patch({provider:e.target.value})}>
+      {editor?.kind === 'model' && <div className="grid grid-cols-1 gap-3 border-t-[length:var(--flint-hairline)] border-border pt-3 text-xs sm:grid-cols-2">
+        <label className="grid gap-1 text-text-muted">模型ID<Input value={editor.draft.id} disabled={!editor.isNew} onChange={e => patch({id:e.target.value})} /></label>
+        <label className="grid gap-1 text-text-muted">显示名称<Input value={editor.draft.name} onChange={e => patch({name:e.target.value})} /></label>
+        <label className="grid gap-1 text-text-muted">请求模型名<Input value={editor.draft.deployment} onChange={e => patch({deployment:e.target.value})} /></label>
+        <label className="grid gap-1 text-text-muted">供应商<NativeSelect className="w-full text-xs" value={editor.draft.provider} disabled={!editor.isNew} onChange={e => patch({provider:e.target.value})}>
           {providerIds.map(id => <option key={id}>{id}</option>)}</NativeSelect></label>
-        {!editor.isNew && (current?.presets.length ? <label>默认思考强度 <NativeSelect className="text-xs" value={editor.draft.effort || ''}
+        {!editor.isNew && (current?.presets.length ? <label className="grid gap-1 text-text-muted">默认思考强度<NativeSelect className="w-full text-xs" value={editor.draft.effort || ''}
           onChange={e => patch({effort:e.target.value})}>
           {!current.presets.some(([id]) => id === editor.draft.effort) && <option>{editor.draft.effort || ''}</option>}
           {current.presets.map(([id,name]) => <option key={id} value={id}>{name}</option>)}</NativeSelect></label> :
-          <p className="text-text-muted">模型目录未声明可选思考强度。</p>)}
-        {editor.draft.tier !== undefined && <label>默认服务速度档 <NativeSelect className="text-xs" value={editor.draft.tier}
+          <p className="self-center text-text-muted sm:col-span-2">模型目录未声明可选思考强度。</p>)}
+        {editor.draft.tier !== undefined && <label className="grid gap-1 text-text-muted sm:col-span-2">默认服务速度档<NativeSelect className="w-full text-xs sm:w-52" value={editor.draft.tier}
           onChange={e => patch({tier:e.target.value})}>
           <option value="">供应商默认</option>{[...new Set(['auto','default','priority','flex', ...(editor.draft.tier ? [editor.draft.tier] : [])])].map(t => <option key={t}>{t}</option>)}</NativeSelect>
           <small className="block text-text-muted">用于读取自定义请求体的OpenAI接口；原生Kernel的service_tier由会话选择。</small></label>}
-        <Button size="sm" disabled={!formDirty} onClick={() => void submit(() => mutateModel(editor.isNew ? 'add':'edit',editor.draft,editor.isNew ? undefined : editor.original))}>保存模型</Button>
+        <div className="flex justify-end gap-2 sm:col-span-2">
+          <Button size="sm" variant="primary" disabled={!formDirty} onClick={() => void submit(() => mutateModel(editor.isNew ? 'add':'edit',editor.draft,editor.isNew ? undefined : editor.original))}>保存模型</Button>
+        </div>
       </div>}
-      {editor?.kind === 'provider' && <div className="space-y-2 text-xs">
-        <label>新供应商ID<Input value={editor.id} onChange={e => setEditor({...editor,id:e.target.value})} /></label>
-        <label>协议 <NativeSelect className="text-xs" value={editor.protocol} onChange={e => setEditor({...editor,protocol:e.target.value})}>
+      {editor?.kind === 'provider' && <div className="grid grid-cols-1 gap-3 border-t-[length:var(--flint-hairline)] border-border pt-3 text-xs sm:grid-cols-2">
+        <label className="grid gap-1 text-text-muted">新供应商ID<Input value={editor.id} onChange={e => setEditor({...editor,id:e.target.value})} /></label>
+        <label className="grid gap-1 text-text-muted">协议<NativeSelect className="w-full text-xs" value={editor.protocol} onChange={e => setEditor({...editor,protocol:e.target.value})}>
           {protocols.map(p => <option key={p}>{p}</option>)}</NativeSelect></label>
-        <Button size="sm" disabled={!editor.id.trim()} onClick={() => void submit(() => changeProvider('add',editor.id.trim().toLowerCase(),editor.protocol))}>保存新供应商</Button>
+        <div className="flex justify-end gap-2 sm:col-span-2">
+          <Button size="sm" variant="primary" disabled={!editor.id.trim()} onClick={() => void submit(() => changeProvider('add',editor.id.trim().toLowerCase(),editor.protocol))}>保存新供应商</Button>
+        </div>
       </div>}
       {editor?.kind === 'delete' && <AlertDialog open busy={saving} onOpenChange={open => {
         if (!open) { setEditor(null); setError(''); }

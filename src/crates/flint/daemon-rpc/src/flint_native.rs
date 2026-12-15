@@ -3928,15 +3928,33 @@ impl FlintNativeStore {
         }
         let coord = self.coordinator();
         tokio::task::spawn_blocking(move || {
+            // Prioritize canonical default/exact-id workspaces before any legacy
+            // colliding shadow directory (e.g. `workspace-local_<id>` whose
+            // `assistant_id` matches the built-in default `workspace`'s `id`).
+            let mut ordered = assistant_workspaces;
+            ordered.sort_by_key(|ws| {
+                let is_builtin_default = ws
+                    .assistant_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .is_none();
+                let is_active = ws.status.as_deref() == Some("Active");
+                (!is_builtin_default, !is_active)
+            });
+
             let mut changed = 0usize;
-            for ws in assistant_workspaces {
+            let mut synced_assistant_ids = std::collections::HashSet::new();
+            for ws in ordered {
                 let assistant_id = ws
                     .assistant_id
                     .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .unwrap_or(&ws.id);
-                if assistant_id.trim().is_empty() {
+                if assistant_id.trim().is_empty()
+                    || !synced_assistant_ids.insert(assistant_id.to_string())
+                {
                     continue;
                 }
                 let engine = crate::acp_bridge::DaemonAcpBridge::external_acp_harness_id(&ws)
@@ -12196,5 +12214,97 @@ mod tests {
         assert_eq!(ssh_list[1]["kind"], "ssh");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn sync_super_agent_workspace_profiles_prefers_builtin_default_over_colliding_shadow() {
+        let base = fresh_temp_dir("profile-sync-shadow-dedup");
+        let roots = FlintStorageRoots::from_user_root(base.clone());
+        let default_dir = roots.personal_assistant_dir().join("workspace");
+        let shadow_dir = roots
+            .personal_assistant_dir()
+            .join("workspace-local_default_collision");
+        fs::create_dir_all(&default_dir).unwrap();
+        fs::create_dir_all(&shadow_dir).unwrap();
+        fs::create_dir_all(&roots.user_data_dir).unwrap();
+
+        let default_id = "local_default_collision".to_string();
+        let shadow_id = "local_shadow_entry".to_string();
+        fs::write(
+            roots.workspace_data_file(),
+            serde_json::to_string_pretty(&json!({
+                "format_version": 1,
+                "product_id": "flint",
+                "current_workspace_id": default_id,
+                "opened_workspace_ids": [default_id],
+                "recent_assistant_workspaces": [shadow_id, default_id],
+                "primary_assistant_key": { "kind": "built_in" },
+                "workspaces": {
+                    default_id.clone(): {
+                        "id": default_id,
+                        "name": "小熊",
+                        "rootPath": default_dir.to_string_lossy().to_string(),
+                        "workspaceType": "Other",
+                        "workspaceKind": "assistant",
+                        "isAvailable": true,
+                        "status": "Active",
+                        "openedAt": "2026-11-27T21:17:43Z",
+                        "lastAccessed": "2026-12-14T23:22:00Z"
+                    },
+                    shadow_id.clone(): {
+                        "id": shadow_id,
+                        "assistantId": default_id,
+                        "name": "Assistant local_default_collision",
+                        "rootPath": shadow_dir.to_string_lossy().to_string(),
+                        "workspaceType": "Other",
+                        "workspaceKind": "assistant",
+                        "isAvailable": true,
+                        "status": "Inactive",
+                        "openedAt": "2026-12-08T20:37:32Z",
+                        "lastAccessed": "2026-12-09T10:27:30Z"
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let cfg = Arc::new(crate::config::ConfigStore::new(
+            base.join("config").join("app.json"),
+        ));
+        let ws = Arc::new(crate::workspace::WorkspaceStore::with_roots(roots.clone()));
+        let sessions = Arc::new(crate::sessions::SessionStore::with_roots(
+            roots.clone(),
+            Some(Arc::clone(&ws)),
+        ));
+        let acp_bridge = Arc::new(crate::acp_bridge::DaemonAcpBridge::with_roots(roots.clone()));
+        let kernel = Arc::new(crate::kernel::DaemonKernelManager::new(
+            base.join("kernel-sessions"),
+            cfg,
+            Arc::clone(&ws),
+            Arc::clone(&sessions),
+        ));
+        let store = Arc::new(FlintNativeStore::with_roots(roots));
+        let events = DaemonEventBus::new(32);
+        store.attach_runtime(kernel, ws, sessions, acp_bridge, events.clone());
+        let mut router = DaemonRouter::new();
+        register_flint_native_commands(&mut router, Arc::clone(&store));
+
+        let synced = store.sync_super_agent_workspace_profiles().await;
+        assert_eq!(synced, 1);
+        let overview = router
+            .dispatch("flint_super_agent_overview", json!({}), events)
+            .await;
+        assert!(overview.error.is_none());
+        let profiles = overview.result.as_ref().unwrap()["profiles"]
+            .as_array()
+            .unwrap();
+        let bear = profiles
+            .iter()
+            .find(|p| p["assistantId"] == default_id)
+            .expect("default assistant profile should exist");
+        assert_eq!(bear["displayName"], "小熊");
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

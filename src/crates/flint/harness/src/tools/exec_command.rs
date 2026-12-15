@@ -20,15 +20,55 @@ pub(super) fn output_archive_path(session_dir: &Path, prefix: &str) -> PathBuf {
         .join(format!("{prefix}_{}.txt", uuid::Uuid::new_v4().simple()))
 }
 
+/// Metadata key for prepending extra directories to `PATH` in shell tool invocations
+/// (newline-separated list of directories, used e.g. by the zero-tax `flint-mcp` bridge).
+pub const PREPEND_PATH_DIRS_META_KEY: &str = "_flint_prepend_path_dirs";
+
 /// Build the child environment before dispatch. An explicitly restricted policy
 /// still gets the last word (including excluding the Python defaults entirely).
 pub(super) fn command_env(ctx: &ToolCtx) -> HashMap<String, String> {
-    let mut base = std::env::vars().collect();
+    let mut base: HashMap<String, String> = std::env::vars().collect();
     let policy = ctx.config.shell_environment_policy.as_ref();
-    if cfg!(windows) && !ctx.ports.workspace.is_remote() {
-        add_windows_python_defaults(&mut base, policy);
+    if !ctx.ports.workspace.is_remote() {
+        let session_dir_str = ctx.session_dir.to_string_lossy().into_owned();
+        if !policy.is_some_and(|p| {
+            p.set
+                .keys()
+                .any(|k| k.eq_ignore_ascii_case("FREEHAND_SESSION"))
+        }) {
+            base.retain(|k, _| !k.eq_ignore_ascii_case("FREEHAND_SESSION"));
+            base.insert("FREEHAND_SESSION".into(), session_dir_str);
+        }
+        if cfg!(windows) {
+            add_windows_python_defaults(&mut base, policy);
+        }
     }
-    filter_env(&base, policy)
+    let mut env = filter_env(&base, policy);
+    if !ctx.ports.workspace.is_remote() {
+        if let Some(raw_dirs) = ctx.config.metadata.get(PREPEND_PATH_DIRS_META_KEY) {
+            let extra_dirs: Vec<PathBuf> = raw_dirs
+                .lines()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .collect();
+            if !extra_dirs.is_empty() {
+                let path_key = env
+                    .keys()
+                    .find(|k| k.eq_ignore_ascii_case("PATH"))
+                    .cloned()
+                    .unwrap_or_else(|| "PATH".to_string());
+                let mut paths = extra_dirs;
+                if let Some(existing) = env.get(&path_key) {
+                    paths.extend(std::env::split_paths(existing));
+                }
+                if let Ok(joined) = std::env::join_paths(paths) {
+                    env.insert(path_key, joined.to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
+    env
 }
 
 fn add_windows_python_defaults(

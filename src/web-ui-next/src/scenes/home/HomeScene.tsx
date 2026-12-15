@@ -66,7 +66,7 @@ function Overview({ timeZone: requestedZone }: { timeZone?: string }) {
             <div>
               <div className="home-eyebrow flex items-center gap-2"><Orbit size={15} /> FLINT / PERSONAL OVERVIEW</div>
               <h1 id={titleId} className="home-title">个人概览</h1>
-              <p className="text-xs leading-relaxed text-text-muted">按本地日期汇总用量，点击助理或渠道查看明细。</p>
+              <p className="text-control leading-relaxed text-text-muted">按本地日期汇总用量，点击助理或渠道查看明细。</p>
             </div>
             <div className="flex items-center gap-1.5">
               <Button size="icon" variant="ghost" aria-label="刷新账本" title="刷新账本" onClick={refresh}><RefreshCw size={15} /></Button>
@@ -79,7 +79,7 @@ function Overview({ timeZone: requestedZone }: { timeZone?: string }) {
                 const next = ranges.find(r => String(r) === values[0]);
                 if (next) setDays(next);
               }}>
-              {ranges.map(d => <ToggleGroupItem key={d} className="min-w-10 text-xs" value={String(d)} data-range={d}
+              {ranges.map(d => <ToggleGroupItem key={d} className="min-w-11 text-label" value={String(d)} data-range={d}
                 title={d === 365 ? '最近365个本地日期' : '最近' + d + '个本地日期'}>{rangeLabel(d)}</ToggleGroupItem>)}
             </ToggleGroup>
             <Badge icon={<span className="block size-1.5 rounded-full bg-accent" />} className="font-mono tabular-nums">{today ? rangeStartDate(days, today) + ' — ' + today : '账本时间窗'} · {timeZone}</Badge>

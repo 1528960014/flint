@@ -35,6 +35,7 @@ pub mod process;
 pub mod rate_limit;
 pub mod runtime;
 pub mod runtime_facade;
+pub mod scheduler;
 pub mod snapshots;
 pub mod spark_db;
 pub mod storage;
@@ -65,7 +66,10 @@ pub use exporter::{
     build_export_check_result, export_runtime_label, ExportCheckResult, ExportOptions,
     ExportResult, ExportTarget,
 };
-pub use flint_bus::{FlintBusCapability, FlintBusError, FlintBusGrant, FlintBusPermissionChecker};
+pub use flint_bus::{
+    required_capability_for_bus_method, FlintBusAuthorizer, FlintBusCapability, FlintBusError,
+    FlintBusGrant, FlintBusPermissionChecker,
+};
 pub use host_dispatch::{
     dispatch_host, is_host_primitive, SparkHostDispatchError, SparkHostDispatchErrorKind,
     SparkHostDispatchResult,
@@ -74,9 +78,7 @@ pub use lifecycle::{
     build_worker_revision, should_stop_worker_for_runtime_update, spark_runtime_event_payload,
     SparkCreateInput, SparkUpdatePatch,
 };
-pub use manager::{
-    initialize_global_spark_manager, try_get_global_spark_manager, SparkManager,
-};
+pub use manager::{initialize_global_spark_manager, try_get_global_spark_manager, SparkManager};
 pub use model::{
     AgentPermissions, AiPermissions, EsmDep, FsPermissions, HostPermissions, NetPermissions,
     NodePermissions, NotificationPermissions, NpmDep, PathScope, ShellPermissions, Spark,
@@ -89,20 +91,27 @@ pub use permission_policy::{
 };
 pub use ports::{SparkPortError, SparkPortErrorKind, SparkPortResult};
 pub use runtime::{detect_runtime, DetectedRuntime, RuntimeKind};
+pub use scheduler::{
+    validate_schedule_id, validate_schedule_method, SparkScheduleFile, SparkScheduleJob,
+    SparkScheduleStatus, SparkScheduleStore, SparkScheduleTrigger, MAX_SCHEDULES_PER_SPARK,
+    MIN_SCHEDULE_INTERVAL_SECS, SPARK_SCHEDULE_FILE_NAME,
+};
 pub use snapshots::{
     SparkRollbackResult, SparkSnapshotError, SparkSnapshotFile, SparkSnapshotIndex,
     SparkSnapshotLimits, SparkSnapshotStore, SparkSnapshotSummary, SparkSnapshotVersion,
 };
 pub use spark_db::{SparkDbError, SparkDbLimits, SparkDbManager, SparkQueryResult, SparkSqlValue};
 pub use storage::{SparkStorage, SparkStorageError, SparkStorageErrorKind, SparkStorageResult};
-pub use storage_layout::{
-    SparkImportBundleWriteRequest, SparkImportLayout, SparkStorageLayout,
-};
+pub use storage_layout::{SparkImportBundleWriteRequest, SparkImportLayout, SparkStorageLayout};
 pub use types::{
     now_ms, validate_metadata_key, validate_spark_id, validate_spark_name, validate_spark_version,
     SparkManifest, SparkMetadataValue, SparkPermission, MAX_SPARK_DESCRIPTION_CHARS,
     MAX_SPARK_FILES, MAX_SPARK_FILE_BYTES, MAX_SPARK_ICON_BYTES, MAX_SPARK_PATH_BYTES,
     MAX_SPARK_TOTAL_BYTES, SPARK_BUNDLE_FORMAT_VERSION, SPARK_BUNDLE_KIND,
+};
+pub use web_surface::{
+    set_spark_agent_tool_host, try_get_spark_agent_tool_host, SparkAgentToolFuture,
+    SparkAgentToolHost,
 };
 pub use worker::{
     JsWorker as SparkWorker, SharedSparkWorkerEventSink, SparkWorkerEvent, SparkWorkerEventFuture,

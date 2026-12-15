@@ -6,7 +6,7 @@ import { pickLocalizedString } from './utils/pickLocalizedString';
 import { useSparkSurfaceStore } from './sparkSurfaceStore';
 import { closeSparkPipWindow } from './sparkPipClient';
 
-function cleanupSparkSurfaces(appId: string): void {
+export function cleanupSparkSurfaces(appId: string): void {
   const store = useSparkSurfaceStore.getState();
   const shouldClosePip = store.pip?.appId === appId;
   store.clearAppSurfaces(appId);

@@ -56,7 +56,8 @@ use tokio::sync::{watch, Mutex};
 /// Embedded canonical copy of `worker_host.js` so standalone `flint-daemon`
 /// binaries and hermetic test suites always have a valid worker host script
 /// even when external desktop resource directories are not adjacent.
-const EMBEDDED_WORKER_HOST_JS: &str = include_str!("../../../../apps/desktop/resources/worker_host.js");
+const EMBEDDED_WORKER_HOST_JS: &str =
+    include_str!("../../../../apps/desktop/resources/worker_host.js");
 
 const DEFAULT_AI_STREAM_TIMEOUT_SECS: u64 = 180;
 const DEFAULT_ANTHROPIC_MAX_TOKENS: u32 = 4096;
@@ -298,7 +299,28 @@ impl DaemonSparkRuntimeBridge {
         &self,
         command: openbitfun_core::service::host_bridges::miniapp_surface::MiniAppWebCommand,
     ) -> Result<Value, String> {
-        spark_surface_bridge::global().execute_command(command).await
+        spark_surface_bridge::global()
+            .execute_command(command)
+            .await
+    }
+
+    pub async fn surface_list_agent_tools(&self, app_id: Option<&str>) -> Result<Value, String> {
+        spark_surface_bridge::global()
+            .list_agent_tools(app_id)
+            .await
+    }
+
+    pub async fn surface_invoke_agent_tool(
+        &self,
+        app_id: &str,
+        tool_name: &str,
+        params: Value,
+        auto_wake: bool,
+        timeout_ms: Option<u64>,
+    ) -> Result<Value, String> {
+        spark_surface_bridge::global()
+            .invoke_agent_tool(app_id, tool_name, params, auto_wake, timeout_ms)
+            .await
     }
 
     #[cfg(test)]
@@ -333,9 +355,7 @@ impl DaemonSparkRuntimeBridge {
 
         let root = self.config_store.get_all().await;
         let ai = root.get("ai").unwrap_or(&Value::Null);
-        let defaults = ai
-            .get("default_models")
-            .or_else(|| ai.get("defaultModels"));
+        let defaults = ai.get("default_models").or_else(|| ai.get("defaultModels"));
         let primary_id = defaults
             .and_then(|d| d.get("primary"))
             .and_then(Value::as_str)
@@ -629,7 +649,12 @@ impl DaemonSparkRuntimeBridge {
                 candidates.push(exe_dir.join("resources").join("worker_host.js"));
                 candidates.push(exe_dir.join("worker_host.js"));
                 if let Some(parent) = exe_dir.parent() {
-                    candidates.push(parent.join("Resources").join("resources").join("worker_host.js"));
+                    candidates.push(
+                        parent
+                            .join("Resources")
+                            .join("resources")
+                            .join("worker_host.js"),
+                    );
                     candidates.push(parent.join("Resources").join("worker_host.js"));
                     candidates.push(parent.join("resources").join("worker_host.js"));
                 }
@@ -690,12 +715,10 @@ impl DaemonSparkRuntimeBridge {
                 rt,
                 Some(event_sink),
             ),
-            None => SparkWorkerPool::new(
-                self.sparks_dir.clone(),
-                worker_host_path,
-                Some(event_sink),
-            )
-            .map_err(|err| err.to_string())?,
+            None => {
+                SparkWorkerPool::new(self.sparks_dir.clone(), worker_host_path, Some(event_sink))
+                    .map_err(|err| err.to_string())?
+            }
         };
 
         let pool = Arc::new(pool);
@@ -715,7 +738,11 @@ impl DaemonSparkRuntimeBridge {
         {
             return runtime_status_from_detected(&rt);
         }
-        match tokio::task::spawn_blocking(detect_runtime).await.ok().flatten() {
+        match tokio::task::spawn_blocking(detect_runtime)
+            .await
+            .ok()
+            .flatten()
+        {
             Some(rt) => runtime_status_from_detected(&rt),
             None => SparkRuntimeStatusSnapshot {
                 available: false,
@@ -781,8 +808,18 @@ impl DaemonSparkRuntimeBridge {
         // Old callers use worker.call even for framework methods. A choice
         // of transport must not select the JS implementation of a permission check.
         if is_host_primitive(method) {
-            let result = self.worker_host_call(&ctx.spark_id, &ctx.spark_dir, &ctx.permissions, false,
-                ctx.workspace_path.as_deref(), &ctx.granted_paths, method, params).await?;
+            let result = self
+                .worker_host_call(
+                    &ctx.spark_id,
+                    &ctx.spark_dir,
+                    &ctx.permissions,
+                    false,
+                    ctx.workspace_path.as_deref(),
+                    &ctx.granted_paths,
+                    method,
+                    params,
+                )
+                .await?;
             return Ok((result, false));
         }
         if ctx.permissions.node.as_ref().is_some_and(|n| !n.enabled) {
@@ -934,12 +971,7 @@ impl DaemonSparkRuntimeBridge {
         .map_err(|err| err.to_string())
     }
 
-    pub async fn worker_stop(
-        &self,
-        spark_id: &str,
-        reason: &str,
-        events: &DaemonEventBus,
-    ) -> bool {
+    pub async fn worker_stop(&self, spark_id: &str, reason: &str, events: &DaemonEventBus) -> bool {
         self.record_event_bus(events);
         let pool = { self.worker_pool.lock().await.clone() };
         let was_running = match pool {
@@ -1028,8 +1060,18 @@ impl DaemonSparkRuntimeBridge {
     ) -> Result<Value, String> {
         self.record_event_bus(events);
         if is_host_primitive(method) {
-            return self.worker_host_call(spark_id, draft_dir, permissions, false,
-                workspace_path, granted_paths, method, params).await;
+            return self
+                .worker_host_call(
+                    spark_id,
+                    draft_dir,
+                    permissions,
+                    false,
+                    workspace_path,
+                    granted_paths,
+                    method,
+                    params,
+                )
+                .await;
         }
         if permissions.node.as_ref().is_some_and(|n| !n.enabled) {
             return Err("Node worker permission is disabled".into());
@@ -1183,9 +1225,7 @@ fn validate_market_host_call(method: &str, params: &Value) -> Result<(), String>
         .get("args")
         .and_then(Value::as_array)
         .filter(|args| !args.is_empty())
-        .ok_or_else(|| {
-            "Isolated Sparks must use a non-empty shell.exec args array.".to_string()
-        })?;
+        .ok_or_else(|| "Isolated Sparks must use a non-empty shell.exec args array.".to_string())?;
     if args.iter().any(|value| value.as_str().is_none()) {
         return Err("Isolated shell.exec args must all be strings.".to_string());
     }
@@ -1602,10 +1642,7 @@ fn process_sse_data(
                     .filter(|s| !s.is_empty())
                     .map(str::to_string);
                 let reasoning = delta
-                    .and_then(|d| {
-                        d.get("reasoning_content")
-                            .or_else(|| d.get("reasoning"))
-                    })
+                    .and_then(|d| d.get("reasoning_content").or_else(|| d.get("reasoning")))
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                     .map(str::to_string);
@@ -1785,8 +1822,10 @@ fn process_sse_data(
                 for part in parts {
                     if let Some(text) = part.get("text").and_then(Value::as_str) {
                         if !text.is_empty() {
-                            let is_thought =
-                                part.get("thought").and_then(Value::as_bool).unwrap_or(false);
+                            let is_thought = part
+                                .get("thought")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
                             if is_thought {
                                 emit_chunk_if_needed(sink, None, Some(text.to_string()));
                             } else {

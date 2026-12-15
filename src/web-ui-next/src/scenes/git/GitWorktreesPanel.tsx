@@ -1,7 +1,19 @@
 import { FolderGit2, Plus, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import type { GitWorktreeInfo } from '@/daemon-sdk/types/git';
-import { Card, Badge, Button, Input, Switch } from '@/ui';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+  Badge,
+  Button,
+  Card,
+  Input,
+  Switch,
+} from '@/ui';
 
 export interface GitWorktreesPanelProps {
   worktrees: readonly GitWorktreeInfo[];
@@ -19,6 +31,8 @@ export function GitWorktreesPanel({
   const [branch, setBranch] = useState('');
   const [createBranch, setCreateBranch] = useState(true);
   const [creating, setCreating] = useState(false);
+  const [pendingRemove, setPendingRemove] = useState<GitWorktreeInfo | null>(null);
+  const [removing, setRemoving] = useState(false);
 
   const handleAdd = async () => {
     const trimmed = branch.trim();
@@ -37,7 +51,7 @@ export function GitWorktreesPanel({
   return (
     <div data-git-worktrees-panel="true" className="flex min-h-0 flex-1 flex-col">
       <div className="space-y-2 border-b-[length:var(--flint-hairline)] border-border p-2.5">
-        <div className="text-[11px] font-semibold uppercase tracking-wider text-text-muted">
+        <div className="text-meta font-semibold uppercase tracking-wider text-text-muted">
           新建 Worktree
         </div>
         <div className="flex items-center gap-1.5">
@@ -59,7 +73,7 @@ export function GitWorktreesPanel({
             <span>新建</span>
           </Button>
         </div>
-        <div className="flex items-center justify-between text-[11px] text-text-muted">
+        <div className="flex items-center justify-between text-meta text-text-muted">
           <span>同时创建新分支 (-b)</span>
           <Switch
             checked={createBranch}
@@ -96,11 +110,11 @@ export function GitWorktreesPanel({
                     </Badge>
                   ) : null}
                 </div>
-                <div className="truncate font-mono text-[11px] text-text-muted" title={wt.path}>
+                <div className="truncate font-mono text-meta text-text-muted" title={wt.path}>
                   {wt.path}
                 </div>
                 {wt.head ? (
-                  <div className="font-mono text-[10px] text-text-muted">
+                  <div className="font-mono text-meta text-text-muted">
                     HEAD {wt.head.slice(0, 8)}
                   </div>
                 ) : null}
@@ -113,7 +127,7 @@ export function GitWorktreesPanel({
                   disabled={busy || wt.isLocked}
                   aria-label={`移除 Worktree ${wt.path}`}
                   title="移除 Worktree"
-                  onClick={() => void onRemoveWorktree(wt.path, false).catch(() => { /* shown by GitScene */ })}
+                  onClick={() => setPendingRemove(wt)}
                   className="h-7 w-7 shrink-0 text-danger hover:bg-danger/5"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
@@ -123,6 +137,41 @@ export function GitWorktreesPanel({
           ))
         )}
       </div>
+
+      <AlertDialog
+        open={Boolean(pendingRemove)}
+        busy={removing}
+        onOpenChange={open => { if (!open && !removing) setPendingRemove(null); }}
+      >
+        <AlertDialogContent className="max-w-md space-y-3 p-5">
+          <AlertDialogTitle>移除 Worktree？</AlertDialogTitle>
+          <AlertDialogDescription>
+            即将移除分支 <span className="font-mono text-text">{pendingRemove?.branch || '(detached)'}</span> 对应的 Worktree 目录：
+            <span className="mt-1 block break-all font-mono text-xs text-text">{pendingRemove?.path}</span>
+          </AlertDialogDescription>
+          <div className="flex justify-end gap-2">
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogAction
+              size="sm"
+              variant="danger"
+              disabled={!pendingRemove || removing}
+              onConfirm={async () => {
+                const target = pendingRemove;
+                if (!target) return;
+                setRemoving(true);
+                try {
+                  await onRemoveWorktree(target.path, false).catch(() => { /* shown by GitScene */ });
+                  setPendingRemove(null);
+                } finally {
+                  setRemoving(false);
+                }
+              }}
+            >
+              确认移除
+            </AlertDialogAction>
+          </div>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

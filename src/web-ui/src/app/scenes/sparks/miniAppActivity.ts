@@ -1,5 +1,6 @@
 import type { SceneTab, SceneTabId } from '@/app/components/SceneBar/types';
 import type { SparkMeta } from '@/infrastructure/api/service-api/SparkAPI';
+import { cleanupSparkSurfaces } from './miniAppLifecycle';
 
 const MINIAPP_SCENE_PREFIX = 'spark:';
 
@@ -84,4 +85,5 @@ export async function stopMiniAppActivity(
     await ports.stopWorker(appId);
     ports.markWorkerStopped(appId);
   }
+  cleanupSparkSurfaces(appId);
 }

@@ -179,9 +179,17 @@
     border-top: 1px solid var(--openbitfun-color-border-subtle);
   }
 
-  &__runtime {
+  &__runtime,
+  &__spark3 {
     padding: 34px 56px;
     border-top: 1px solid var(--openbitfun-color-border-subtle);
+  }
+
+  &__spark3 {
+    display: grid;
+    grid-template-columns: 150px minmax(0, 1fr);
+    align-items: start;
+    gap: var(--openbitfun-space-5);
   }
 
   &__section-title {
@@ -342,8 +350,13 @@
     }
 
     &__highlights,
+    &__spark3,
     &__runtime {
       padding: var(--openbitfun-space-6) var(--openbitfun-space-4);
+    }
+
+    &__spark3 {
+      grid-template-columns: 1fr;
     }
 
     &__highlight-grid {
@@ -379,5 +392,66 @@
     &__activity-dot {
       animation: none;
     }
+  }
+}
+
+.miniapp-detail-spark3 {
+  display: flex;
+  flex-direction: column;
+  gap: var(--openbitfun-space-4);
+  min-width: 0;
+
+  &__group {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-2);
+  }
+
+  &__label {
+    color: var(--openbitfun-color-content-secondary);
+    font-family: var(--openbitfun-type-label-sm-font-family);
+    font-size: var(--openbitfun-type-label-sm-font-size);
+    font-weight: var(--openbitfun-type-label-sm-font-weight);
+    line-height: var(--openbitfun-type-label-sm-line-height);
+  }
+
+  &__pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--openbitfun-space-2);
+  }
+
+  &__tools {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-2);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  &__tool {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: var(--openbitfun-space-2);
+    padding: var(--openbitfun-space-2) var(--openbitfun-space-3);
+    border: 1px solid var(--openbitfun-color-border-subtle);
+    border-radius: var(--openbitfun-radius-md);
+    background: var(--openbitfun-color-surface-subtle);
+  }
+
+  &__tool-name {
+    color: var(--openbitfun-color-content-primary);
+    font-family: var(--openbitfun-font-family-mono, monospace);
+    font-size: var(--openbitfun-type-label-sm-font-size);
+    font-weight: var(--openbitfun-type-label-md-font-weight);
+  }
+
+  &__tool-desc {
+    color: var(--openbitfun-color-content-muted);
+    font-family: var(--openbitfun-type-support-font-family);
+    font-size: var(--openbitfun-type-support-font-size);
+    line-height: var(--openbitfun-type-support-line-height);
   }
 }

@@ -1,6 +1,11 @@
-//! Flint Desktop host adapter bridging `flint-kernel` + `flint-harness` directly to
+//! Legacy Tauri Desktop host adapter bridging `flint-kernel` + `flint-harness` directly to
 //! `ConfigService`, Local/Remote SSH workspaces, Git turn checkpoints, and FlowChat `agentic://*`
 //! events.
+//!
+//! **Maintenance boundary (frozen)**: Active desktop execution has migrated to the Electron +
+//! `flint-daemon` architecture (`src/crates/flint/daemon-rpc/src/kernel/`). Keep this module
+//! limited to Tauri fallback compatibility fixes; land all new kernel host features in
+//! `flint-daemon-rpc`.
 
 pub mod agent_catalog;
 pub mod commit_message;

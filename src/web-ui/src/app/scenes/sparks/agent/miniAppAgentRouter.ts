@@ -35,6 +35,10 @@ import {
   type MiniAppAgentLocator,
   type MiniAppAgentSurfaceInfo,
 } from './miniAppAgentProtocol';
+import {
+  invokeSparkAgentTool,
+  listDiscoveredSparkAgentTools,
+} from './sparkAgentToolRegistry';
 
 /** Default budget for mounting a tab and its frame. */
 export const MINIAPP_AGENT_OPEN_TIMEOUT_MS = 60_000;
@@ -46,6 +50,10 @@ export interface MiniAppAgentRequestPayload {
   appId?: string;
   name?: string;
   strictRuntime?: boolean;
+  toolName?: string;
+  params?: Record<string, unknown>;
+  autoWake?: boolean;
+  timeoutMs?: number;
   command?: {
     appId: string;
     instanceId?: string;
@@ -120,6 +128,12 @@ function parseRequest(raw: unknown): MiniAppAgentRequestPayload {
     appId: readString(source, 'appId'),
     name: readString(source, 'name'),
     strictRuntime: source.strictRuntime === true,
+    toolName: readString(source, 'toolName', 64),
+    params: source.params && typeof source.params === 'object' && !Array.isArray(source.params)
+      ? (source.params as Record<string, unknown>)
+      : undefined,
+    autoWake: typeof source.autoWake === 'boolean' ? source.autoWake : undefined,
+    timeoutMs: numberParam(source, 'timeoutMs'),
   };
   const command = source.command as Record<string, unknown> | undefined;
   if (command && typeof command === 'object') {
@@ -289,6 +303,38 @@ export async function handleMiniAppAgentRequest(
       return openSurface(payload, deps) as unknown as Record<string, unknown>;
     case MINIAPP_AGENT_SURFACE_REQUEST_ACTION.execute:
       return executeSurface(payload);
+    case MINIAPP_AGENT_SURFACE_REQUEST_ACTION.listAgentTools: {
+      const allTools = listDiscoveredSparkAgentTools();
+      const tools = payload.appId
+        ? allTools.filter((tool) => tool.appId === payload.appId)
+        : allTools;
+      return { tools, source: 'live-registry' };
+    }
+    case MINIAPP_AGENT_SURFACE_REQUEST_ACTION.invokeAgentTool: {
+      if (!payload.appId) {
+        throw surfaceError('INVALID_PARAMS', 'invoke_agent_tool requires appId.');
+      }
+      if (!payload.toolName) {
+        throw surfaceError('INVALID_PARAMS', 'invoke_agent_tool requires toolName.');
+      }
+      const remainingMs = payload.expiresAt !== undefined
+        ? Math.max(100, payload.expiresAt - Date.now())
+        : undefined;
+      const requestedTimeout = payload.timeoutMs ?? 8000;
+      const effectiveTimeout = remainingMs !== undefined
+        ? Math.min(requestedTimeout, remainingMs)
+        : requestedTimeout;
+      const result = await invokeSparkAgentTool(
+        payload.appId,
+        payload.toolName,
+        payload.params ?? {},
+        {
+          autoWake: payload.autoWake !== false,
+          timeoutMs: effectiveTimeout,
+        },
+      );
+      return result as unknown as Record<string, unknown>;
+    }
     default:
       throw surfaceError('INVALID_PARAMS', `Unsupported MiniApp surface action: ${payload.action || '(empty)'}`);
   }

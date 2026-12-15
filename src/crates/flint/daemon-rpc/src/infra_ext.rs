@@ -2339,6 +2339,10 @@ impl InfraExtStore {
         self.base_dir.join("character_packs")
     }
 
+    pub(crate) fn workspace_store(&self) -> Arc<WorkspaceStore> {
+        Arc::clone(&self.workspace_store)
+    }
+
     fn workspace_icons_dir(&self) -> PathBuf {
         self.base_dir.join("workspace_icons")
     }
@@ -6778,6 +6782,21 @@ fn register_workspace_fs_ext_commands(router: &mut DaemonRouter, store: &Arc<Inf
                 tokio::task::spawn_blocking(move || reset_persona_files_sync(&root_clone))
                     .await
                     .map_err(|e| format!("Reset persona task failed: {e}"))??;
+                if let Some(ws_id) = workspace_id {
+                    if let Ok(Some((ws, changed_fields))) = store
+                        .workspace_store
+                        .sync_identity_from_disk_by_id(ws_id)
+                        .await
+                    {
+                        let changed_refs: Vec<&str> =
+                            changed_fields.iter().map(String::as_str).collect();
+                        crate::workspace::emit_workspace_identity_changed(
+                            &events,
+                            &ws,
+                            &changed_refs,
+                        );
+                    }
+                }
                 events.emit(
                     "workspace://persona-reset",
                     serde_json::json!({
@@ -6975,6 +6994,20 @@ fn register_workspace_fs_ext_commands(router: &mut DaemonRouter, store: &Arc<Inf
                 tokio::task::spawn_blocking(move || reset_persona_files_sync(&root))
                     .await
                     .map_err(|e| format!("Reset assistant workspace task failed: {e}"))??;
+                if let Ok(Some((ws, changed_fields))) = store
+                    .workspace_store
+                    .sync_identity_from_disk_by_id(&target.id)
+                    .await
+                {
+                    let changed_refs: Vec<&str> =
+                        changed_fields.iter().map(String::as_str).collect();
+                    crate::workspace::emit_workspace_identity_changed(
+                        &events,
+                        &ws,
+                        &changed_refs,
+                    );
+                    target = ws;
+                }
                 target.last_accessed = now_iso_utc();
                 events.emit(
                     WORKSPACE_CATALOG_CHANGED_EVENT,

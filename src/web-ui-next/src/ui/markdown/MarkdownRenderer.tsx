@@ -47,7 +47,7 @@ const components: Components = {
   tr: ({ children }) => <TableRow>{children}</TableRow>,
   th: ({ children, style }) => <TableHead style={style}>{children}</TableHead>,
   td: ({ children, style }) => <TableCell className="min-w-20" style={style}>{children}</TableCell>,
-  code: ({ children }) => <code className="rounded border border-code-border bg-code-bg px-1 py-0.5 font-mono text-[12px]">{children}</code>,
+  code: ({ children }) => <code className="rounded-md border-[length:var(--flint-hairline)] border-code-border bg-code-bg px-1.5 py-0.5 font-mono text-[0.875em]">{children}</code>,
   pre: function MarkdownPre({ node, children }) {
     const ctx = useContext(RenderContext);
     const code = node?.children[0];
@@ -86,7 +86,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRe
   const [firstLength] = useState(props.content.length); // initial mount, including recycled history
   const view = useMemo(() => partitionMarkdown(props.content, previous.current), [props.content]);
   useLayoutEffect(() => { previous.current = view; }, [view]);
-  return <div className={cn('min-w-0 text-[0.9375rem]/6 text-text break-words [&_p]:my-2 [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_ul]:my-2 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:my-2 [&_ol]:list-decimal [&_ol]:pl-5 [&_li]:my-0.5 [&_blockquote]:my-2 [&_blockquote]:border-l-2 [&_blockquote]:border-border-strong [&_blockquote]:pl-3 [&_blockquote]:text-text-muted [&_h1]:mt-4 [&_h1]:mb-2 [&_h1]:text-base [&_h1]:font-semibold [&_h2]:mt-3.5 [&_h2]:mb-1.5 [&_h2]:text-[15px] [&_h2]:font-semibold [&_h3]:mt-3 [&_h3]:mb-1 [&_h3]:text-sm [&_h3]:font-semibold', props.className)}>
+  return <div className={cn('min-w-0 text-body text-text break-words [&_p]:my-2 [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_ul]:my-2 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:my-2 [&_ol]:list-decimal [&_ol]:pl-5 [&_li]:my-0.5 [&_blockquote]:my-2 [&_blockquote]:border-l-2 [&_blockquote]:border-border-strong [&_blockquote]:pl-3 [&_blockquote]:text-text-muted [&_h1]:mt-4 [&_h1]:mb-2 [&_h1]:text-lg [&_h1]:font-semibold [&_h2]:mt-3.5 [&_h2]:mb-1.5 [&_h2]:text-base [&_h2]:font-semibold [&_h3]:mt-3 [&_h3]:mb-1 [&_h3]:text-body [&_h3]:font-semibold', props.className)}>
       {view.parts.map((part, index) => <Piece key={part.start} content={part.source} fence={part.fence} tail={index === view.parts.length - 1} streaming={props.streaming}
         enter={!!props.streaming && part.start > 0 && part.start >= firstLength}
         onOpenFileLink={props.onOpenFileLink} renderFence={props.renderFence} />)}

@@ -24,7 +24,7 @@ function edge(kind: Surface, side: string, entering: boolean): Pose {
   if (kind === 'dialog' || kind === 'command') {
     p.y = entering ? 6 : 0;
     p.scale = entering ? .97 : .99;
-    p.blur = kind === 'command' && entering ? 3 : 0;
+    if (kind === 'command') p.blur = entering ? 3 : 0;
   } else if (kind === 'toast') {
     p.y = entering ? 8 : 2;
   } else if (kind !== 'scrim') {
@@ -43,13 +43,15 @@ function keyframe(kind: Surface, p: Pose): Keyframe {
   const frame: Keyframe = { opacity: Math.max(0, Math.min(1, p.opacity)) };
   if (kind === 'toast') frame.translate = '0px ' + p.y + 'px'; // Base owns swipe transform.
   else if (kind !== 'scrim') frame.transform = `translate(${p.x}px, ${p.y}px) scale(${p.scale})`;
-  if (kind === 'command') frame.filter = 'blur(' + Math.max(0, p.blur) + 'px)';
+  if (kind === 'command') frame.filter = `blur(${Math.max(0, p.blur).toFixed(2).replace(/\.00$/, '')}px)`;
   return frame;
 }
 
 type Flight = { effect: Animation; sample: (t: number, velocity?: boolean) => Pose };
+type StaticFlight = { frames: Keyframe[]; duration: number; sample: (t: number, velocity?: boolean) => Pose };
+const staticFlightCache = new Map<string, StaticFlight | null>();
 
-function fly(node: HTMLElement, kind: Surface, from: Pose, to: Pose, velocity: Pose, open: boolean): Flight | null {
+function buildFlight(kind: Surface, from: Pose, to: Pose, velocity: Pose, open: boolean): StaticFlight | null {
   const token = open ? springPresets[enterToken[kind]] : presenceExitSpring;
   const tracks = channels.filter(k => from[k] !== to[k] || velocity[k]).map(k => ({
     k, curve: spring({ ...token, keyframes: [from[k], to[k]], velocity: velocity[k] }),
@@ -62,10 +64,25 @@ function fly(node: HTMLElement, kind: Surface, from: Pose, to: Pose, velocity: P
     return pose;
   };
   // Sampling density only; duration and reversal velocity come from the token.
-  const steps = Math.ceil(duration / (1000 / 120));
+  const steps = Math.max(2, Math.ceil(duration / (1000 / 60)));
   const frames = Array.from({ length: steps + 1 }, (_, i) =>
     keyframe(kind, i === steps ? to : sample(duration * i / steps)));
-  return { effect: node.animate(frames, { duration, fill: 'both' }), sample };
+  return { frames, duration, sample };
+}
+
+function fly(node: HTMLElement, kind: Surface, from: Pose, to: Pose, velocity: Pose, open: boolean, cacheKey?: string): Flight | null {
+  let plan: StaticFlight | null | undefined;
+  if (cacheKey) {
+    plan = staticFlightCache.get(cacheKey);
+    if (plan === undefined) {
+      plan = buildFlight(kind, from, to, velocity, open);
+      staticFlightCache.set(cacheKey, plan);
+    }
+  } else {
+    plan = buildFlight(kind, from, to, velocity, open);
+  }
+  if (!plan) return null;
+  return { effect: node.animate(plan.frames, { duration: plan.duration, fill: 'both' }), sample: plan.sample };
 }
 
 type PopupState = { open: boolean; side?: string };
@@ -101,10 +118,15 @@ function SurfaceFace({ dom, render, kind, open, side, onNode, onExitStart }: Fac
     const logical = side ?? node.dataset.side ?? 'bottom';
     let physical = logical;
     if (['start', 'end', 'inline-start', 'inline-end'].includes(logical)) {
-      physical = logical.endsWith('start') !== (getComputedStyle(node).direction === 'rtl') ? 'left' : 'right';
+      const inlineDir = node.style.direction;
+      const dir = inlineDir || (node.closest('[dir]')?.getAttribute('dir') ?? node.ownerDocument.documentElement.dir);
+      const isRtl = dir ? dir === 'rtl' : getComputedStyle(node).direction === 'rtl';
+      physical = logical.endsWith('start') !== isRtl ? 'left' : 'right';
     }
-    const from = old && (time > 0 || was !== open) ? old.sample(time) : open ? edge(kind, physical, true) : rest;
-    const next = fly(node, kind, from, open ? rest : edge(kind, physical, false), old?.sample(time, true) ?? still, open);
+    const interrupted = !!(old && (time > 0 || was !== open));
+    const from = interrupted ? old.sample(time) : open ? edge(kind, physical, true) : rest;
+    const cacheKey = interrupted ? undefined : `${kind}:${physical}:${open ? 1 : 0}`;
+    const next = fly(node, kind, from, open ? rest : edge(kind, physical, false), old?.sample(time, true) ?? still, open, cacheKey);
     flight.current = next;
     if (was && !open) onExitStart?.(next?.effect);
     if (next) next.effect.onfinish = () => {

@@ -34,6 +34,7 @@ pub mod infra_ext;
 pub mod kernel;
 pub mod mcp_orchestration;
 mod memory2_maintenance;
+pub mod mobile_gateway;
 mod model_reasoning;
 pub mod relay_bridge;
 pub mod remote_spark_voice;
@@ -41,6 +42,7 @@ pub mod search_bridge;
 pub mod sessions;
 pub mod skill_market_bridge;
 pub mod slipwing_runtime;
+pub mod spark_bus_runtime;
 pub mod spark_runtime_bridge;
 pub mod system;
 pub mod terminal;
@@ -280,7 +282,12 @@ impl DaemonRouter {
         names
     }
 
-    pub async fn dispatch(&self, method: &str, params: Value, events: DaemonEventBus) -> RpcResponseFrame {
+    pub async fn dispatch(
+        &self,
+        method: &str,
+        params: Value,
+        events: DaemonEventBus,
+    ) -> RpcResponseFrame {
         self.dispatch_with_id(String::new(), method, params, events)
             .await
     }
@@ -404,6 +411,9 @@ pub fn register_all_commands_with_roots(
     identity_store: Arc<system::AccountIdentityStore>,
 ) {
     let acp_bridge = Arc::new(acp_bridge::DaemonAcpBridge::with_roots(roots.clone()));
+    flint_spark_runtime::initialize_global_spark_manager(Arc::new(
+        flint_spark_runtime::SparkManager::new(roots.sparks_dir()),
+    ));
     session_store.attach_workspace_store(Arc::clone(&workspace_store));
     session_store.attach_acp_bridge(Arc::clone(&acp_bridge));
 
@@ -451,9 +461,11 @@ pub fn register_all_commands_with_roots(
         roots.clone(),
         Arc::clone(&config_store),
     ));
-    remote_spark_voice_store.attach_slipwing_runtime_handles(
-        Arc::clone(&extensions_store),
-        Arc::clone(&acp_bridge),
+    remote_spark_voice_store
+        .attach_slipwing_runtime_handles(Arc::clone(&extensions_store), Arc::clone(&acp_bridge));
+    remote_spark_voice_store.attach_bus_stores(
+        Arc::clone(&flint_native_store),
+        Arc::clone(&workspace_store),
     );
     let checkpoint_service = Arc::new(
         checkpoint_bridge::DaemonCheckpointService::from_turn_checkpoint_service(
@@ -463,12 +475,17 @@ pub fn register_all_commands_with_roots(
             Arc::clone(&kernel_manager),
         ),
     );
+    let mobile_gateway_root = roots.user_root.clone();
     let mcp_server = Arc::new(mcp_orchestration::DaemonMcpOrchestrationServer::new(
         roots,
         Arc::clone(&flint_native_store),
         Arc::clone(&workspace_store),
         Arc::clone(&session_store),
         Arc::clone(&config_store),
+    ));
+    let mobile_gateway = Arc::new(mobile_gateway::MobileGatewayManager::new(
+        mobile_gateway_root,
+        app_version,
     ));
 
     openbitfun_core::service::remote_connect::ensure_rustls_crypto_provider();
@@ -518,6 +535,14 @@ pub fn register_all_commands_with_roots(
         Arc::clone(&acp_bridge),
         Arc::clone(&workspace_store),
     );
+    mobile_gateway::register_mobile_gateway_commands(router, Arc::clone(&mobile_gateway));
+
+    {
+        let mobile_gateway = Arc::clone(&mobile_gateway);
+        router.on_startup_with_router(move |live_router, events| {
+            mobile_gateway.start_with_router(live_router, events);
+        });
+    }
 
     {
         let flint_native_store = Arc::clone(&flint_native_store);
@@ -533,7 +558,9 @@ pub fn register_all_commands_with_roots(
             acp_bridge.attach_event_bus(events.clone());
             mcp_server.attach_event_bus(events.clone());
             mcp_server.attach_router(live_router);
-            remote_spark_voice_store.relay_bridge().attach_catalog(Arc::clone(&workspace_store), live_router);
+            remote_spark_voice_store
+                .relay_bridge()
+                .attach_catalog(Arc::clone(&workspace_store), live_router);
             flint_native_store.attach_runtime(
                 Arc::clone(&kernel_manager),
                 Arc::clone(&workspace_store),
@@ -573,8 +600,13 @@ pub fn register_all_commands_with_roots(
                     Arc::new(move |tool_name, args, workspace_root, session_id| {
                         let srv = Arc::clone(&mcp_server);
                         Box::pin(async move {
-                            srv.call_from_session(&tool_name, args, workspace_root.as_deref(), Some(session_id))
-                                .await
+                            srv.call_from_session(
+                                &tool_name,
+                                args,
+                                workspace_root.as_deref(),
+                                Some(session_id),
+                            )
+                            .await
                         })
                     });
                 kernel_manager.attach_orchestration_invoker(defs, invoker);
@@ -600,8 +632,10 @@ pub fn register_all_commands_with_roots(
         let kernel_manager = Arc::clone(&kernel_manager);
         let acp_bridge = Arc::clone(&acp_bridge);
         let mcp_server = Arc::clone(&mcp_server);
+        let mobile_gateway = Arc::clone(&mobile_gateway);
         let remote_spark_voice_store = Arc::clone(&remote_spark_voice_store);
         async move {
+            mobile_gateway.shutdown().await;
             mcp_server.shutdown().await;
             remote_spark_voice_store.shutdown().await;
             acp_bridge.shutdown().await;
@@ -779,7 +813,13 @@ fn is_control_request(method: &str) -> bool {
     method
         .split('_')
         .any(|word| matches!(word, "cancel" | "interrupt"))
-        || matches!(method, "flint_worker_stop" | "confirm_tool_execution" | "report_openbitfun_control_result" | "mark_openbitfun_control_surface_unready")
+        || matches!(
+            method,
+            "flint_worker_stop"
+                | "confirm_tool_execution"
+                | "report_openbitfun_control_result"
+                | "mark_openbitfun_control_surface_unready"
+        )
 }
 
 async fn serve_requests<R, W>(
@@ -1319,17 +1359,18 @@ mod tests {
         let _loopback_guard = crate::mcp_orchestration::tests::LOOPBACK_TEST_LOCK
             .lock()
             .await;
-        let base = std::env::temp_dir().join(format!(
-            "flint-daemon-rpc-e2e-{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("flint-daemon-rpc-e2e-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let sample_dir = base.join("sample-workspace");
         std::fs::create_dir_all(&sample_dir).unwrap();
         std::fs::write(sample_dir.join("notes.txt"), "flint-ok").unwrap();
 
-        let config_store = Arc::new(config::ConfigStore::new(base.join("config").join("app.json")));
-        let workspace_store = Arc::new(workspace::WorkspaceStore::new(base.join("workspaces.json")));
+        let config_store = Arc::new(config::ConfigStore::new(
+            base.join("config").join("app.json"),
+        ));
+        let workspace_store =
+            Arc::new(workspace::WorkspaceStore::new(base.join("workspaces.json")));
         let mut router = DaemonRouter::new();
         register_default_commands_with_stores(
             &mut router,
@@ -1437,7 +1478,10 @@ mod tests {
         server.await.unwrap().unwrap();
 
         assert!(responses["cfg-set"]["error"].is_null());
-        assert_eq!(responses["i18n-set"]["result"], "Language switched to: en-US");
+        assert_eq!(
+            responses["i18n-set"]["result"],
+            "Language switched to: en-US"
+        );
         assert_eq!(responses["ws-open"]["result"]["name"], "sample-workspace");
         assert_eq!(responses["ws-ls"]["result"][0]["name"], "notes.txt");
         assert!(emitted.iter().any(|e| {
@@ -1449,10 +1493,8 @@ mod tests {
 
     #[tokio::test]
     async fn ndjson_server_handles_bootstrap_dispatch_malformed_frames_and_1200_request_stress() {
-        let temp_dir = std::env::temp_dir().join(format!(
-            "flint-daemon-rpc-stress-{}",
-            std::process::id()
-        ));
+        let temp_dir =
+            std::env::temp_dir().join(format!("flint-daemon-rpc-stress-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&temp_dir);
         std::fs::create_dir_all(&temp_dir).unwrap();
         let existing_file = temp_dir.join("probe.txt");
@@ -1541,7 +1583,9 @@ mod tests {
             if v.get("method").and_then(Value::as_str) == Some("host/event") {
                 continue;
             }
-            if v.get("error").and_then(|e| e.get("code")).and_then(Value::as_i64)
+            if v.get("error")
+                .and_then(|e| e.get("code"))
+                .and_then(Value::as_i64)
                 == Some(ERR_PARSE as i64)
             {
                 parse_errors += 1;
@@ -1558,8 +1602,14 @@ mod tests {
         assert_eq!(parse_errors, 1);
         assert_eq!(responses["bad-ver"]["error"]["code"], ERR_INVALID_REQUEST);
         assert_eq!(responses["ping-0"]["result"]["pong"], true);
-        assert_eq!(responses["ping-0"]["result"]["protocolVersion"], PROTOCOL_VERSION);
-        assert_eq!(responses["sys-0"]["result"]["platform"], std::env::consts::OS);
+        assert_eq!(
+            responses["ping-0"]["result"]["protocolVersion"],
+            PROTOCOL_VERSION
+        );
+        assert_eq!(
+            responses["sys-0"]["result"]["platform"],
+            std::env::consts::OS
+        );
         assert_eq!(responses["sys-0"]["result"]["arch"], std::env::consts::ARCH);
         assert_eq!(responses["exists-1"]["result"], true);
         assert_eq!(responses["exists-0"]["result"], false);

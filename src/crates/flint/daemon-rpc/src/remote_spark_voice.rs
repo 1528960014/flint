@@ -16,21 +16,24 @@ use crate::chat_ai::{BoundedLruMap, BoundedLruSet};
 use crate::config::{atomic_write_json, unwrap_request, ConfigStore};
 use crate::extensions::ExtensionsStore;
 use crate::fingerprint_browser_runtime::DaemonFingerprintBrowserRuntime;
+use crate::flint_native::FlintNativeStore;
 use crate::relay_bridge::{DaemonRelayBridge, RELAY_SESSION_READY_EVENT};
 use crate::slipwing_runtime::{DaemonSlipwingRuntime, SlipwingStatusPayload};
+use crate::spark_bus_runtime::SparkBusRuntime;
 use crate::spark_runtime_bridge::{
     DaemonSparkRuntimeBridge, SparkAiChatMessageInput, SparkAiChatParams, SparkAiCompleteParams,
     SparkWorkerCallContext,
 };
+use crate::workspace::WorkspaceStore;
 use crate::{DaemonEventBus, DaemonRouter};
 use chrono::Utc;
 use flint_memory2::sha256_hex;
 use flint_spark_runtime::model::{NpmDep, SparkPermissions};
 use flint_spark_runtime::{SparkDbManager, SparkSqlValue};
-use openbitfun_core::service::fingerprint_browser::{
-    FingerprintProfileUpsert, LaunchMode,
+use openbitfun_core::service::fingerprint_browser::{FingerprintProfileUpsert, LaunchMode};
+use openbitfun_core::service::remote_connect::{
+    device, ConnectionMethod as RemoteConnectionMethod,
 };
-use openbitfun_core::service::remote_connect::{device, ConnectionMethod as RemoteConnectionMethod};
 use openbitfun_core::util::process_manager;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -45,9 +48,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, RwLock as StdRwLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio_util::sync::CancellationToken;
 use tokio::process::Command;
 use tokio::sync::{oneshot, Mutex};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use voice_input_runtime::{DaemonVoiceInputRuntime, VoiceVocabTerm};
 
@@ -86,10 +89,41 @@ const MAX_PEER_PENDING_INVOKES: usize = 256;
 const PEER_PENDING_INVOKE_TTL_SECS: u64 = 120;
 
 const VOICE_STOP_WORDS: &[&str] = &[
-    "src", "dist", "build", "target", "node_modules", "tests", "test", "docs", "scripts",
-    "assets", "public", "static", "components", "utils", "types", "index", "main", "mod",
-    "lib", "readme", "license", "package", "cargo", "tsconfig", "vite", "config", "common",
-    "shared", "styles", "images", "icons", "fonts", "locales", "default", "internal",
+    "src",
+    "dist",
+    "build",
+    "target",
+    "node_modules",
+    "tests",
+    "test",
+    "docs",
+    "scripts",
+    "assets",
+    "public",
+    "static",
+    "components",
+    "utils",
+    "types",
+    "index",
+    "main",
+    "mod",
+    "lib",
+    "readme",
+    "license",
+    "package",
+    "cargo",
+    "tsconfig",
+    "vite",
+    "config",
+    "common",
+    "shared",
+    "styles",
+    "images",
+    "icons",
+    "fonts",
+    "locales",
+    "default",
+    "internal",
 ];
 
 // ============================================================================
@@ -332,13 +366,25 @@ enum SshAuthMethod {
         key_path: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         passphrase: Option<String>,
-        #[serde(rename = "certificatePath", default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            rename = "certificatePath",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
         certificate_path: Option<String>,
     },
     Agent {
-        #[serde(rename = "keyFingerprint", default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            rename = "keyFingerprint",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
         key_fingerprint: Option<String>,
-        #[serde(rename = "fallbackKeyPath", default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            rename = "fallbackKeyPath",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
         fallback_key_path: Option<String>,
     },
     KeyboardInteractive {
@@ -355,13 +401,25 @@ enum SavedAuthType {
     PrivateKey {
         #[serde(rename = "keyPath")]
         key_path: String,
-        #[serde(rename = "certificatePath", default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            rename = "certificatePath",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
         certificate_path: Option<String>,
     },
     Agent {
-        #[serde(rename = "keyFingerprint", default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            rename = "keyFingerprint",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
         key_fingerprint: Option<String>,
-        #[serde(rename = "fallbackKeyPath", default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            rename = "fallbackKeyPath",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
         fallback_key_path: Option<String>,
     },
     KeyboardInteractive,
@@ -707,7 +765,10 @@ fn ssh_pattern_matches(pattern: &str, host: &str) -> bool {
 
 fn expand_tilde_path(raw: &str) -> String {
     let trimmed = raw.trim().trim_matches('"');
-    if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
+    if let Some(rest) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
+    {
         if let Some(home) = user_home_dir() {
             return home.join(rest).to_string_lossy().into_owned();
         }
@@ -1356,7 +1417,13 @@ fn scan_workspace_vocab_terms(workspace_path: &Path, limit: usize) -> Vec<String
             if path.is_dir() {
                 if matches!(
                     lower.as_str(),
-                    "node_modules" | "target" | "dist" | "build" | ".git" | "vendor" | "__pycache__"
+                    "node_modules"
+                        | "target"
+                        | "dist"
+                        | "build"
+                        | ".git"
+                        | "vendor"
+                        | "__pycache__"
                 ) {
                     continue;
                 }
@@ -1487,7 +1554,9 @@ fn default_spark_category() -> String {
 
 impl SparkRecord {
     fn market_strict(&self) -> bool {
-        self.runtime_profile.as_deref().is_some_and(|p| p.eq_ignore_ascii_case("market_strict"))
+        self.runtime_profile
+            .as_deref()
+            .is_some_and(|p| p.eq_ignore_ascii_case("market_strict"))
     }
 
     fn require_authoring_install(&self) -> Result<(), String> {
@@ -1807,9 +1876,14 @@ fn bundle_payload_path(path: &str, entry: &str) -> Result<bool, String> {
     if excluded_snapshot_path(path) {
         return Err(format!("Spark bundle contains a host data path: '{path}'"));
     }
-    if matches!(first, "spark.json" | "meta.json" | "manifest.json" | "compiled.html") {
+    if matches!(
+        first,
+        "spark.json" | "meta.json" | "manifest.json" | "compiled.html"
+    ) {
         if path != first || path == entry {
-            return Err(format!("Invalid use of reserved Spark bundle path: '{path}'"));
+            return Err(format!(
+                "Invalid use of reserved Spark bundle path: '{path}'"
+            ));
         }
         return Ok(false);
     }
@@ -1818,9 +1892,18 @@ fn bundle_payload_path(path: &str, entry: &str) -> Result<bool, String> {
             return Err(format!("Invalid Spark bundle directory: '{path}'"));
         }
     }
-    for file in ["source/index.html", "source/ui.js", "source/styles.css", "source/worker.js"] {
+    for file in [
+        "source/index.html",
+        "source/ui.js",
+        "source/styles.css",
+        "source/worker.js",
+    ] {
         if lower == file {
-            return if path == file { Ok(true) } else { Err(format!("Aliased Spark source: '{path}'")) };
+            return if path == file {
+                Ok(true)
+            } else {
+                Err(format!("Aliased Spark source: '{path}'"))
+            };
         }
         if lower.starts_with(&format!("{file}/")) {
             return Err(format!("Invalid Spark source directory: '{path}'"));
@@ -1837,15 +1920,22 @@ fn inspect_daemon_bundle(archive_path: String) -> Result<ReviewedSparkBundle, St
         .read_archive_bytes(Path::new(&archive_path))
         .map_err(|e| format!("Failed to read Spark bundle: {e}"))?;
     let archive_sha256 = sha256_hex(&bytes);
-    let SparkBundleArchive { format_version, mut manifest, files: archive_files } =
-        serde_json::from_slice(&bytes).map_err(|e| format!("Invalid Spark bundle archive: {e}"))?;
+    let SparkBundleArchive {
+        format_version,
+        mut manifest,
+        files: archive_files,
+    } = serde_json::from_slice(&bytes).map_err(|e| format!("Invalid Spark bundle archive: {e}"))?;
     if format_version != 1 || manifest.format_version != 1 || manifest.kind != "spark" {
         return Err("Unsupported Spark bundle format".into());
     }
-    if !flint_spark_runtime::types::validate_spark_id(&manifest.id) || !portable_bundle_path(&manifest.id) {
+    if !flint_spark_runtime::types::validate_spark_id(&manifest.id)
+        || !portable_bundle_path(&manifest.id)
+    {
         return Err(format!("Invalid spark id in bundle: '{}'", manifest.id));
     }
-    if !portable_bundle_path(&manifest.entry) || !manifest.entry.to_ascii_lowercase().ends_with(".html") {
+    if !portable_bundle_path(&manifest.entry)
+        || !manifest.entry.to_ascii_lowercase().ends_with(".html")
+    {
         return Err(format!("Invalid Spark HTML entry: '{}'", manifest.entry));
     }
     if archive_files.len() > limits.max_files {
@@ -1853,7 +1943,9 @@ fn inspect_daemon_bundle(archive_path: String) -> Result<ReviewedSparkBundle, St
     }
     // Manifest extension values are not reviewed runtime policy.
     manifest.metadata.clear();
-    if serde_json::to_vec(&manifest).map_err(|e| e.to_string())?.len() as u64
+    if serde_json::to_vec(&manifest)
+        .map_err(|e| e.to_string())?
+        .len() as u64
         > limits.max_manifest_bytes
     {
         return Err("Spark manifest exceeds byte limit".into());
@@ -1880,9 +1972,14 @@ fn inspect_daemon_bundle(archive_path: String) -> Result<ReviewedSparkBundle, St
         {
             return Err(format!("Invalid Spark bundle file length: '{}'", file.path));
         }
-        let data = STANDARD.decode(&file.content_base64)
+        let data = STANDARD
+            .decode(&file.content_base64)
             .map_err(|e| format!("Invalid base64 for '{}': {e}", file.path))?;
-        if file.sha256.as_ref().is_some_and(|expected| !sha256_hex(&data).eq_ignore_ascii_case(expected)) {
+        if file
+            .sha256
+            .as_ref()
+            .is_some_and(|expected| !sha256_hex(&data).eq_ignore_ascii_case(expected))
+        {
             return Err(format!("Spark bundle checksum mismatch: '{}'", file.path));
         }
         if data.len() as u64 != file.bytes {
@@ -1897,21 +1994,39 @@ fn inspect_daemon_bundle(archive_path: String) -> Result<ReviewedSparkBundle, St
         } else {
             warnings.push(format!("Not installed: {}", file.path));
         }
-        files.push(SparkImportFile { path: file.path.clone(), bytes: file.bytes, mode: file.mode });
+        files.push(SparkImportFile {
+            path: file.path.clone(),
+            bytes: file.bytes,
+            mode: file.mode,
+        });
     }
-    let entry = payloads.get(&manifest.entry)
+    let entry = payloads
+        .get(&manifest.entry)
         .ok_or_else(|| format!("Missing Spark bundle entry: '{}'", manifest.entry))?;
-    if std::str::from_utf8(entry).map_err(|_| "Spark bundle entry is not UTF-8")?.trim().is_empty() {
+    if std::str::from_utf8(entry)
+        .map_err(|_| "Spark bundle entry is not UTF-8")?
+        .trim()
+        .is_empty()
+    {
         return Err(format!("Empty Spark bundle entry: '{}'", manifest.entry));
     }
-    let permissions: Vec<_> = manifest.permissions.iter().map(|&p| SparkPermissionReview {
-        permission: p,
-        description: p.description().to_owned(),
-    }).collect();
+    let permissions: Vec<_> = manifest
+        .permissions
+        .iter()
+        .map(|&p| SparkPermissionReview {
+            permission: p,
+            description: p.description().to_owned(),
+        })
+        .collect();
     Ok(ReviewedSparkBundle {
         issued_at: Instant::now(),
         review: SparkImportReview {
-            archive_path, archive_sha256, manifest, files, total_bytes, warnings,
+            archive_path,
+            archive_sha256,
+            manifest,
+            files,
+            total_bytes,
+            warnings,
             requires_permission_approval: !permissions.is_empty(),
             permissions,
         },
@@ -1927,8 +2042,12 @@ fn market_record(
     use flint_spark_runtime::{compile_market_with_request, SparkCompileRequest};
     let manifest = &reviewed.review.manifest;
     let read_text = |path: &str| -> Result<String, String> {
-        reviewed.payloads.get(path).map(|bytes| std::str::from_utf8(bytes).map(str::to_owned))
-            .transpose().map_err(|e| format!("Invalid UTF-8 in '{path}': {e}"))
+        reviewed
+            .payloads
+            .get(path)
+            .map(|bytes| std::str::from_utf8(bytes).map(str::to_owned))
+            .transpose()
+            .map_err(|e| format!("Invalid UTF-8 in '{path}': {e}"))
             .map(Option::unwrap_or_default)
     };
     let src = flint_spark_runtime::model::SparkSource {
@@ -1979,7 +2098,10 @@ fn market_record(
         display_name: None,
         spark_surfaces: None,
         source: SparkSource {
-            html: src.html, css: src.css, ui_js: src.ui_js, worker_js: src.worker_js,
+            html: src.html,
+            css: src.css,
+            ui_js: src.ui_js,
+            worker_js: src.worker_js,
             ..Default::default()
         },
         compiled_html,
@@ -1996,7 +2118,9 @@ impl SparkImportStage {
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         // Atomic mkdir: never adopt or clean up someone else's stage.
-        builder.create(&path).map_err(|e| format!("Failed to create Spark staging directory: {e}"))?;
+        builder
+            .create(&path)
+            .map_err(|e| format!("Failed to create Spark staging directory: {e}"))?;
         Ok(Self(path))
     }
 }
@@ -2027,7 +2151,9 @@ fn publish_new_spark(from: &Path, to: &Path) -> std::io::Result<()> {
         };
         let (from, to) = (wide(from)?, wide(to)?);
         // SAFETY: both arguments are live, NUL-terminated Windows path strings.
-        if unsafe { MoveFileW(from.as_ptr(), to.as_ptr()) } != 0 { return Ok(()); }
+        if unsafe { MoveFileW(from.as_ptr(), to.as_ptr()) } != 0 {
+            return Ok(());
+        }
         Err(std::io::Error::last_os_error())
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -2039,7 +2165,13 @@ fn publish_new_spark(from: &Path, to: &Path) -> std::io::Result<()> {
         #[cfg(target_os = "linux")]
         let rc = {
             unsafe extern "C" {
-                fn renameat2(fd: c_int, old: *const c_char, fd2: c_int, new: *const c_char, flags: u32) -> c_int;
+                fn renameat2(
+                    fd: c_int,
+                    old: *const c_char,
+                    fd2: c_int,
+                    new: *const c_char,
+                    flags: u32,
+                ) -> c_int;
             }
             // SAFETY: valid C strings; AT_FDCWD and RENAME_NOREPLACE are Linux ABI constants.
             unsafe { renameat2(-100, from.as_ptr(), -100, to.as_ptr(), 1) }
@@ -2052,7 +2184,11 @@ fn publish_new_spark(from: &Path, to: &Path) -> std::io::Result<()> {
             // SAFETY: valid C strings; RENAME_EXCL is the Darwin no-replace flag.
             unsafe { renamex_np(from.as_ptr(), to.as_ptr(), 4) }
         };
-        if rc == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
@@ -2070,13 +2206,16 @@ fn install_reviewed_bundle(
     let mut granted = Vec::new();
     for &declared in &manifest.permissions {
         if !approved.contains(&declared) {
-            return Err(format!("Spark bundle requires unapproved permission: {declared:?}"));
+            return Err(format!(
+                "Spark bundle requires unapproved permission: {declared:?}"
+            ));
         }
         granted.push(declared);
     }
     let (root, _) = flint_spark_runtime::snapshots::inspect_snapshot_path(root)
         .map_err(|e| format!("Invalid Spark installation root: {e}"))?;
-    fs::create_dir_all(&root).map_err(|e| format!("Failed to create Spark installation root: {e}"))?;
+    fs::create_dir_all(&root)
+        .map_err(|e| format!("Failed to create Spark installation root: {e}"))?;
     let destination = root.join(&manifest.id);
     match fs::symlink_metadata(&destination) {
         Ok(_) => return Err(format!("Spark '{}' is already installed", manifest.id)),
@@ -2094,7 +2233,8 @@ fn install_reviewed_bundle(
         // Catch aliases as interpreted by the actual target filesystem (not
         // just by our portable name table); never truncate another entry.
         use std::io::Write as _;
-        fs::File::create_new(dst).and_then(|mut f| f.write_all(bytes))
+        fs::File::create_new(dst)
+            .and_then(|mut f| f.write_all(bytes))
             .map_err(|e| format!("Failed to stage '{path}': {e}"))?;
     }
     let app = snapshot_spark_root(&stage.0, &manifest.id)?;
@@ -2289,7 +2429,11 @@ fn decode_wsl_output(bytes: &[u8]) -> String {
     // Windows `wsl.exe -l -q` outputs UTF-16LE with NUL bytes between ASCII chars.
     let has_nul = bytes.contains(&0);
     if has_nul && bytes.len() >= 2 {
-        let start = if bytes.starts_with(&[0xFF, 0xFE]) { 2 } else { 0 };
+        let start = if bytes.starts_with(&[0xFF, 0xFE]) {
+            2
+        } else {
+            0
+        };
         let u16s: Vec<u16> = bytes[start..]
             .chunks_exact(2)
             .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
@@ -2357,37 +2501,70 @@ fn parse_docker_ps_output(stdout: &str) -> Vec<DockerContainerInfo> {
 }
 
 fn valid_ssh_host(host: &str) -> bool {
-    let ipv6 = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
-    ipv6.parse::<std::net::Ipv6Addr>().is_ok() ||
-        (!host.is_empty() && !host.starts_with('-') &&
-        host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')))
+    let ipv6 = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    ipv6.parse::<std::net::Ipv6Addr>().is_ok()
+        || (!host.is_empty()
+            && !host.starts_with('-')
+            && host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')))
 }
 
 fn valid_ssh_user(user: &str) -> bool {
-    !user.starts_with('-') && user.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+    !user.starts_with('-')
+        && user
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
 }
 
 fn valid_jump(jump: &str) -> bool {
     jump.split(',').all(|item| {
         let (user, addr) = item.split_once('@').unwrap_or(("", item));
-        if !valid_ssh_user(user) || item.starts_with('@') { return false; }
+        if !valid_ssh_user(user) || item.starts_with('@') {
+            return false;
+        }
         let (host, port) = if addr.starts_with('[') {
-            let Some(end) = addr.find(']') else { return false };
-            let rest = &addr[end+1..];
-            if !rest.is_empty() && !rest.starts_with(':') { return false; }
+            let Some(end) = addr.find(']') else {
+                return false;
+            };
+            let rest = &addr[end + 1..];
+            if !rest.is_empty() && !rest.starts_with(':') {
+                return false;
+            }
             (&addr[..=end], rest.strip_prefix(':'))
         } else {
-            addr.split_once(':').map_or((addr, None), |(h, p)| (h, Some(p)))
+            addr.split_once(':')
+                .map_or((addr, None), |(h, p)| (h, Some(p)))
         };
-        valid_ssh_host(host) && port.is_none_or(|p| !p.is_empty() &&
-            p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|n| n > 0))
+        valid_ssh_host(host)
+            && port.is_none_or(|p| {
+                !p.is_empty()
+                    && p.bytes().all(|b| b.is_ascii_digit())
+                    && p.parse::<u16>().is_ok_and(|n| n > 0)
+            })
     })
 }
 
-fn validate_ssh_endpoint(host: &str, username: &str, port: u16, jump: Option<&str>) -> std::io::Result<()> {
-    if !valid_ssh_host(host) || !valid_ssh_user(username) || port == 0 ||
-        jump.filter(|j| !j.is_empty()).is_some_and(|j| !valid_jump(j)) {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Invalid SSH endpoint"));
+fn validate_ssh_endpoint(
+    host: &str,
+    username: &str,
+    port: u16,
+    jump: Option<&str>,
+) -> std::io::Result<()> {
+    if !valid_ssh_host(host)
+        || !valid_ssh_user(username)
+        || port == 0
+        || jump
+            .filter(|j| !j.is_empty())
+            .is_some_and(|j| !valid_jump(j))
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Invalid SSH endpoint",
+        ));
     }
     Ok(())
 }
@@ -2462,7 +2639,8 @@ async fn run_active_ssh_command(
                 username,
                 identity_file.as_deref(),
                 proxy_jump.as_deref(),
-            ).map_err(|e| e.to_string())?;
+            )
+            .map_err(|e| e.to_string())?;
             args.push(command.to_string());
             // A one-shot probe must never inherit the daemon's NDJSON stdin.
             // Streaming transfers and forwards manage their own pipes.
@@ -2596,7 +2774,12 @@ async fn run_active_ssh_command_with_stdin(
     stdin_bytes: &[u8],
     timeout: Duration,
 ) -> Result<(String, String, i32), String> {
-    run_transport_child(transport_command(transport, command).map_err(|e| e.to_string())?, stdin_bytes, timeout).await
+    run_transport_child(
+        transport_command(transport, command).map_err(|e| e.to_string())?,
+        stdin_bytes,
+        timeout,
+    )
+    .await
 }
 
 async fn run_transport_child(
@@ -3176,14 +3359,16 @@ pub struct RemoteSparkVoiceStore {
     peer_pending_invokes:
         Mutex<BoundedLruMap<String, (Instant, oneshot::Sender<PeerHostInvokeResult>)>>,
 
-    // Live Spark Runtime (AI streaming + Bun/Node Worker Pool) & Cross-Device Relay Bridge
+    // Live Spark Runtime (AI streaming + Bun/Node Worker Pool), Flint Bus, & Cross-Device Relay Bridge
     events: std::sync::RwLock<Option<DaemonEventBus>>,
     spark_runtime: Arc<DaemonSparkRuntimeBridge>,
+    spark_bus: Arc<SparkBusRuntime>,
     relay_bridge: Arc<DaemonRelayBridge>,
 }
 
 impl Drop for RemoteSparkVoiceStore {
     fn drop(&mut self) {
+        self.spark_bus.shutdown();
         self.fp_runtime.stop_all();
     }
 }
@@ -3262,6 +3447,10 @@ impl RemoteSparkVoiceStore {
             sparks_dir.clone(),
             Arc::clone(&config_store),
         ));
+        let spark_bus = Arc::new(SparkBusRuntime::new(
+            sparks_dir.clone(),
+            Arc::clone(&spark_runtime),
+        ));
         let relay_bridge = Arc::new(DaemonRelayBridge::new(
             Arc::clone(&config_store),
             relay_auto_restore,
@@ -3298,6 +3487,7 @@ impl RemoteSparkVoiceStore {
             peer_pending_invokes: Mutex::new(BoundedLruMap::new(MAX_PEER_PENDING_INVOKES)),
             events: std::sync::RwLock::new(None),
             spark_runtime,
+            spark_bus,
             relay_bridge,
         }
     }
@@ -3330,14 +3520,25 @@ impl RemoteSparkVoiceStore {
             .attach_runtime_handles(extensions_store, acp_bridge);
     }
 
+    /// Attaches live `FlintNativeStore` (Flint Items) and `WorkspaceStore`
+    /// to power fail-closed Flint Bus calls (`bus.items.*`, `bus.workspace.*`).
+    pub fn attach_bus_stores(
+        &self,
+        flint_native: Arc<FlintNativeStore>,
+        workspace_store: Arc<WorkspaceStore>,
+    ) {
+        self.spark_bus.attach_stores(flint_native, workspace_store);
+    }
+
     /// Attaches the live [`DaemonEventBus`] and starts background Relay,
-    /// Spark, and Slipwing runtime hooks. Intended for `DaemonRouter::on_startup` in `lib.rs`.
+    /// Spark, Flint Bus scheduler, and Slipwing runtime hooks. Intended for `DaemonRouter::on_startup` in `lib.rs`.
     pub fn start_with_events(&self, events: DaemonEventBus) {
         {
             let mut guard = self.events.write().unwrap_or_else(|p| p.into_inner());
             *guard = Some(events.clone());
         }
         self.spark_runtime.attach_event_bus(events.clone());
+        self.spark_bus.start(events.clone());
         self.relay_bridge.start_with_events(events.clone());
         {
             let mut slot = live_relay_slot().write().unwrap_or_else(|p| p.into_inner());
@@ -3364,16 +3565,28 @@ impl RemoteSparkVoiceStore {
     async fn stop_forwards(&self, connection: Option<&str>) {
         let mut forwards = self.ssh_forwards.lock().await;
         let mut active = self.ssh_active.lock().await;
-        if let Some(id) = connection { active.remove(id); } else { active.clear(); }
+        if let Some(id) = connection {
+            active.remove(id);
+        } else {
+            active.clear();
+        }
         drop(active);
         Self::retire_forwards(&mut forwards, connection).await;
     }
 
-    async fn retire_forwards(forwards: &mut HashMap<String, LiveForward>, connection: Option<&str>) {
-        let ids: Vec<_> = forwards.iter().filter(|(_, f)| connection.is_none_or(|id| id == f.connection_id))
-            .map(|(id, _)| id.clone()).collect();
+    async fn retire_forwards(
+        forwards: &mut HashMap<String, LiveForward>,
+        connection: Option<&str>,
+    ) {
+        let ids: Vec<_> = forwards
+            .iter()
+            .filter(|(_, f)| connection.is_none_or(|id| id == f.connection_id))
+            .map(|(id, _)| id.clone())
+            .collect();
         for id in ids {
-            if let Some(live) = forwards.remove(&id) { live.stop().await; }
+            if let Some(live) = forwards.remove(&id) {
+                live.stop().await;
+            }
         }
     }
 
@@ -3395,7 +3608,9 @@ impl RemoteSparkVoiceStore {
         {
             let mut transfers = self.transfers.lock().unwrap_or_else(|p| p.into_inner());
             transfers.closed = true;
-            for (stop, _) in transfers.active.values() { stop.cancel(); }
+            for (stop, _) in transfers.active.values() {
+                stop.cancel();
+            }
         }
         self.voice_runtime.shutdown().await;
         self.relay_bridge.shutdown().await;
@@ -3405,6 +3620,7 @@ impl RemoteSparkVoiceStore {
             .unwrap_or_else(|p| p.into_inner())
             .clone()
             .unwrap_or_else(|| DaemonEventBus::new(16));
+        self.spark_bus.shutdown();
         self.spark_runtime.shutdown_all(&events).await;
         self.fp_runtime.stop_all();
     }
@@ -3421,9 +3637,7 @@ impl RemoteSparkVoiceStore {
 
     async fn resync_slipwing_best_effort(&self, events: &DaemonEventBus) {
         if let Err(err) = self.slipwing_runtime.sync_runtime(true, events).await {
-            log::warn!(
-                "Failed to resync Slipwing runtime after fingerprint browser change: {err}"
-            );
+            log::warn!("Failed to resync Slipwing runtime after fingerprint browser change: {err}");
         }
     }
 
@@ -3551,7 +3765,11 @@ impl RemoteSparkVoiceStore {
             device_name: host_machine_name(),
             mac_address: mac,
             device_alias: None,
-            device_model: Some(format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)),
+            device_model: Some(format!(
+                "{}-{}",
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            )),
             device_os: Some(std::env::consts::OS.to_string()),
             device_os_version: None,
             device_kind: Some("desktop".to_string()),
@@ -3677,7 +3895,8 @@ impl RemoteSparkVoiceStore {
             match meta {
                 None => Ok(None),
                 Some(m) if m.is_file() => fs::read_to_string(&path)
-                    .map(Some).map_err(|e| format!("Cannot read Spark '{spark_id}' file '{rel}': {e}")),
+                    .map(Some)
+                    .map_err(|e| format!("Cannot read Spark '{spark_id}' file '{rel}': {e}")),
                 Some(_) => Err(format!("Expected a regular Spark file: '{rel}'")),
             }
         };
@@ -3688,7 +3907,9 @@ impl RemoteSparkVoiceStore {
         let mut record: SparkRecord = serde_json::from_str(&raw)
             .map_err(|err| format!("Failed to parse spark '{spark_id}': {err}"))?;
         if record.id != spark_id {
-            return Err(format!("Spark '{spark_id}' has inconsistent record identity"));
+            return Err(format!(
+                "Spark '{spark_id}' has inconsistent record identity"
+            ));
         }
         for (target, rel) in [
             (&mut record.source.html, "source/index.html"),
@@ -3714,8 +3935,12 @@ impl RemoteSparkVoiceStore {
     fn save_spark_record(&self, record: &SparkRecord) -> Result<(), String> {
         let dir = self.spark_dir(&record.id)?;
         let source_dir = dir.join("source");
-        fs::create_dir_all(&source_dir)
-            .map_err(|err| format!("Failed to create spark directory '{}': {err}", dir.display()))?;
+        fs::create_dir_all(&source_dir).map_err(|err| {
+            format!(
+                "Failed to create spark directory '{}': {err}",
+                dir.display()
+            )
+        })?;
         fs::write(source_dir.join("index.html"), &record.source.html)
             .map_err(|err| format!("Failed to write spark index.html: {err}"))?;
         fs::write(source_dir.join("styles.css"), &record.source.css)
@@ -3725,10 +3950,11 @@ impl RemoteSparkVoiceStore {
         fs::write(source_dir.join("worker.js"), &record.source.worker_js)
             .map_err(|err| format!("Failed to write spark worker.js: {err}"))?;
         save_json_struct(&dir.join("spark.json"), record)?;
+        save_json_struct(&dir.join("meta.json"), &record.to_meta_value())?;
 
         // Keep an M13 Sparks 2.0 manifest.json synchronized alongside spark.json.
         let manifest_path = dir.join("manifest.json");
-        if !manifest_path.is_file() {
+        if !manifest_path.is_file() || !record.market_strict() {
             let manifest = SparkManifest {
                 format_version: 1,
                 kind: "spark".to_string(),
@@ -3744,10 +3970,7 @@ impl RemoteSparkVoiceStore {
                 entry: "source/index.html".to_string(),
                 permissions: extract_declared_spark_permissions(&record.permissions),
                 metadata: BTreeMap::new(),
-                source_revision: record
-                    .runtime
-                    .as_ref()
-                    .map(|r| r.source_revision.clone()),
+                source_revision: record.runtime.as_ref().map(|r| r.source_revision.clone()),
             };
             save_json_struct(&manifest_path, &manifest)?;
         }
@@ -3762,7 +3985,10 @@ impl RemoteSparkVoiceStore {
         Ok(())
     }
 
-    fn spark_declared_permissions(&self, spark_id: &str) -> Result<HashSet<SparkPermission>, String> {
+    fn spark_declared_permissions(
+        &self,
+        spark_id: &str,
+    ) -> Result<HashSet<SparkPermission>, String> {
         let dir = self.spark_dir(spark_id)?;
         let manifest_path = dir.join("manifest.json");
         if manifest_path.is_file() {
@@ -3907,10 +4133,14 @@ fn extract_declared_spark_permissions(perms: &Value) -> Vec<SparkPermission> {
         if obj.get("db").and_then(Value::as_bool) == Some(true) {
             out.push(SparkPermission::Db);
         }
-        if obj.get("flint.items").and_then(Value::as_bool) == Some(true) {
+        if obj.get("flint.items").and_then(Value::as_bool) == Some(true)
+            || obj.get("flint_items").and_then(Value::as_bool) == Some(true)
+        {
             out.push(SparkPermission::FlintItems);
         }
-        if obj.get("flint.workspace").and_then(Value::as_bool) == Some(true) {
+        if obj.get("flint.workspace").and_then(Value::as_bool) == Some(true)
+            || obj.get("flint_workspace").and_then(Value::as_bool) == Some(true)
+        {
             out.push(SparkPermission::FlintWorkspace);
         }
         if obj.get("schedule").and_then(Value::as_bool) == Some(true) {
@@ -3966,7 +4196,10 @@ fn snapshot_spark_root(boundary: &Path, spark_id: &str) -> Result<PathBuf, Strin
 fn read_snapshot_file(root: &Path, rel: &str) -> Result<Vec<u8>, String> {
     let (path, meta) = snapshot_entry(root, rel)?;
     if !meta.is_some_and(|m| m.is_file()) {
-        return Err(format!("Expected a regular Spark file: '{}'", path.display()));
+        return Err(format!(
+            "Expected a regular Spark file: '{}'",
+            path.display()
+        ));
     }
     fs::read(&path).map_err(|err| format!("Failed to read '{}': {err}", path.display()))
 }
@@ -3975,10 +4208,14 @@ fn read_snapshot_file(root: &Path, rel: &str) -> Result<Vec<u8>, String> {
 // Old daemon snapshots can contain storage.json or other private files.
 fn excluded_snapshot_path(rel: &str) -> bool {
     let internal = rel.split('/').next().unwrap_or_default();
-    ["drafts", "versions", "workspaces"].iter().any(|s| internal.eq_ignore_ascii_case(s))
+    ["drafts", "versions", "workspaces"]
+        .iter()
+        .any(|s| internal.eq_ignore_ascii_case(s))
         || is_spark_database_path(Path::new(rel))
         || flint_spark_runtime::types::is_user_data_path(rel)
-        || rel.match_indices('/').any(|(i, _)| flint_spark_runtime::types::is_user_data_path(&rel[..i]))
+        || rel
+            .match_indices('/')
+            .any(|(i, _)| flint_spark_runtime::types::is_user_data_path(&rel[..i]))
 }
 
 fn collect_spark_files(root: &Path, omitted: &mut Vec<String>) -> Result<Vec<String>, String> {
@@ -3995,7 +4232,9 @@ fn collect_spark_files(root: &Path, omitted: &mut Vec<String>) -> Result<Vec<Str
         } else {
             snapshot_directory(root, &prefix)?
         };
-        for entry in fs::read_dir(&dir).map_err(|err| format!("Cannot list '{}': {err}", dir.display()))? {
+        for entry in
+            fs::read_dir(&dir).map_err(|err| format!("Cannot list '{}': {err}", dir.display()))?
+        {
             let entry = entry.map_err(|err| format!("Cannot list '{}': {err}", dir.display()))?;
             let name = entry.file_name();
             let rel = if prefix.is_empty() {
@@ -4005,14 +4244,18 @@ fn collect_spark_files(root: &Path, omitted: &mut Vec<String>) -> Result<Vec<Str
             };
             // Never turn a literal Unix backslash or a lossy name into a
             // different live path when applying a snapshot on another host.
-            if name.to_str().is_none() || !flint_spark_runtime::types::is_safe_spark_relative_path(&rel)
+            if name.to_str().is_none()
+                || !flint_spark_runtime::types::is_safe_spark_relative_path(&rel)
                 || excluded_snapshot_path(&rel)
             {
                 omitted.push(rel);
                 continue;
             }
-            let meta = fs::symlink_metadata(entry.path()).map_err(|err| format!("Cannot inspect '{rel}': {err}"))?;
-            if flint_spark_runtime::snapshots::snapshot_is_link(&meta) || !(meta.is_dir() || meta.is_file()) {
+            let meta = fs::symlink_metadata(entry.path())
+                .map_err(|err| format!("Cannot inspect '{rel}': {err}"))?;
+            if flint_spark_runtime::snapshots::snapshot_is_link(&meta)
+                || !(meta.is_dir() || meta.is_file())
+            {
                 omitted.push(rel);
             } else if meta.is_dir() {
                 stack.push(rel);
@@ -4057,8 +4300,13 @@ fn extract_ssh_config(params: &Value) -> Result<SshConnectionConfig, String> {
     let config: SshConnectionConfig = serde_json::from_value(candidate.clone())
         .map_err(|err| format!("Invalid SSH connection config: {err}"))?;
     if !config.uses_local_process() {
-        validate_ssh_endpoint(&config.host, &config.username, config.port, config.proxy_jump.as_deref())
-            .map_err(|e| e.to_string())?;
+        validate_ssh_endpoint(
+            &config.host,
+            &config.username,
+            config.port,
+            config.proxy_jump.as_deref(),
+        )
+        .map_err(|e| e.to_string())?;
     }
     Ok(config)
 }
@@ -4207,9 +4455,16 @@ fn register_ssh_and_remote_fs_commands(
                             .unwrap_or_else(|| "/".to_string()),
                     };
                     let conn_id = config.id.clone();
-                    store.publish_ssh_connection(conn_id.clone(), ActiveSshConnection {
-                        config: config.clone(), server_info: server_info.clone(), transport: ActiveSshTransport::Local,
-                    }).await;
+                    store
+                        .publish_ssh_connection(
+                            conn_id.clone(),
+                            ActiveSshConnection {
+                                config: config.clone(),
+                                server_info: server_info.clone(),
+                                transport: ActiveSshTransport::Local,
+                            },
+                        )
+                        .await;
                     let mut saved = store.ssh_saved.lock().await;
                     let entry = SavedConnection {
                         id: conn_id.clone(),
@@ -4293,9 +4548,16 @@ fn register_ssh_and_remote_fs_commands(
                             home_dir,
                         };
                         let conn_id = config.id.clone();
-                        store.publish_ssh_connection(conn_id.clone(), ActiveSshConnection {
-                            config: config.clone(), server_info: server_info.clone(), transport,
-                        }).await;
+                        store
+                            .publish_ssh_connection(
+                                conn_id.clone(),
+                                ActiveSshConnection {
+                                    config: config.clone(),
+                                    server_info: server_info.clone(),
+                                    transport,
+                                },
+                            )
+                            .await;
                         let mut saved = store.ssh_saved.lock().await;
                         let entry = SavedConnection {
                             id: conn_id.clone(),
@@ -4426,11 +4688,8 @@ fn register_ssh_and_remote_fs_commands(
                 }
             };
 
-            match run_active_ssh_command(
-                &transport,
-                "uname -s; hostname; printf '%s\\n' \"$HOME\"",
-            )
-            .await
+            match run_active_ssh_command(&transport, "uname -s; hostname; printf '%s\\n' \"$HOME\"")
+                .await
             {
                 Ok((stdout, stderr, code)) if code == 0 => {
                     let mut lines = stdout.lines();
@@ -4450,16 +4709,13 @@ fn register_ssh_and_remote_fs_commands(
                         success: true,
                         stages,
                         server_info: Some(info),
-                        resolved_container_access: config
-                            .container
-                            .as_ref()
-                            .map(|c| {
-                                if c.access == "auto" {
-                                    "docker-exec".to_string()
-                                } else {
-                                    c.access.clone()
-                                }
-                            }),
+                        resolved_container_access: config.container.as_ref().map(|c| {
+                            if c.access == "auto" {
+                                "docker-exec".to_string()
+                            } else {
+                                c.access.clone()
+                            }
+                        }),
                     })
                 }
                 Ok((_, stderr, code)) => {
@@ -4500,70 +4756,77 @@ fn register_ssh_and_remote_fs_commands(
 
     // 7. ssh_list_docker_containers
     {
-        router.register("ssh_list_docker_containers", move |params, _events| async move {
-            let req = unwrap_request(&params);
-            let config = if req.is_null() || req.as_object().is_some_and(|obj| obj.is_empty() || (obj.len() == 1 && obj.get("config").is_some_and(Value::is_null))) {
-                None
-            } else {
-                Some(extract_ssh_config(&params)?)
-            };
-            let docker_bin = config
-                .as_ref()
-                .and_then(|c| c.container.as_ref())
-                .map(|c| c.docker_path.trim())
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .unwrap_or_else(|| "docker".to_string());
-            let format_arg = "{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.State}}";
+        router.register(
+            "ssh_list_docker_containers",
+            move |params, _events| async move {
+                let req = unwrap_request(&params);
+                let config = if req.is_null()
+                    || req.as_object().is_some_and(|obj| {
+                        obj.is_empty()
+                            || (obj.len() == 1 && obj.get("config").is_some_and(Value::is_null))
+                    }) {
+                    None
+                } else {
+                    Some(extract_ssh_config(&params)?)
+                };
+                let docker_bin = config
+                    .as_ref()
+                    .and_then(|c| c.container.as_ref())
+                    .map(|c| c.docker_path.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| "docker".to_string());
+                let format_arg = "{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.State}}";
 
-            let is_local = config.as_ref().is_none_or(|c| {
-                c.host.trim().is_empty()
-                    || c.host.eq_ignore_ascii_case("local")
-                    || c.container.as_ref().is_some_and(|ct| ct.local)
-            });
+                let is_local = config.as_ref().is_none_or(|c| {
+                    c.host.trim().is_empty()
+                        || c.host.eq_ignore_ascii_case("local")
+                        || c.container.as_ref().is_some_and(|ct| ct.local)
+                });
 
-            if is_local {
-                let output = Command::new(&docker_bin)
-                    .args(["ps", "-a", "--format", format_arg])
-                    .output()
-                    .await;
-                let containers = match output {
-                    Ok(out) if out.status.success() => {
-                        parse_docker_ps_output(&String::from_utf8_lossy(&out.stdout))
-                    }
+                if is_local {
+                    let output = Command::new(&docker_bin)
+                        .args(["ps", "-a", "--format", format_arg])
+                        .output()
+                        .await;
+                    let containers = match output {
+                        Ok(out) if out.status.success() => {
+                            parse_docker_ps_output(&String::from_utf8_lossy(&out.stdout))
+                        }
+                        _ => Vec::new(),
+                    };
+                    return to_json_value(containers);
+                }
+
+                let Some(cfg) = config else {
+                    return to_json_value(Vec::<DockerContainerInfo>::new());
+                };
+                let identity_file = match &cfg.auth {
+                    SshAuthMethod::PrivateKey { key_path, .. } => Some(key_path.clone()),
+                    SshAuthMethod::Agent {
+                        fallback_key_path, ..
+                    } => fallback_key_path.clone(),
+                    _ => None,
+                };
+                let transport = ActiveSshTransport::OpenSsh {
+                    host: cfg.host,
+                    port: cfg.port,
+                    username: cfg.username,
+                    identity_file,
+                    proxy_jump: cfg.proxy_jump,
+                };
+                let cmd = format!(
+                    "{} ps -a --format {}",
+                    shell_quote_posix(&docker_bin),
+                    shell_quote_posix(format_arg)
+                );
+                let containers = match run_active_ssh_command(&transport, &cmd).await {
+                    Ok((stdout, _, 0)) => parse_docker_ps_output(&stdout),
                     _ => Vec::new(),
                 };
-                return to_json_value(containers);
-            }
-
-            let Some(cfg) = config else {
-                return to_json_value(Vec::<DockerContainerInfo>::new());
-            };
-            let identity_file = match &cfg.auth {
-                SshAuthMethod::PrivateKey { key_path, .. } => Some(key_path.clone()),
-                SshAuthMethod::Agent {
-                    fallback_key_path, ..
-                } => fallback_key_path.clone(),
-                _ => None,
-            };
-            let transport = ActiveSshTransport::OpenSsh {
-                host: cfg.host,
-                port: cfg.port,
-                username: cfg.username,
-                identity_file,
-                proxy_jump: cfg.proxy_jump,
-            };
-            let cmd = format!(
-                "{} ps -a --format {}",
-                shell_quote_posix(&docker_bin),
-                shell_quote_posix(format_arg)
-            );
-            let containers = match run_active_ssh_command(&transport, &cmd).await {
-                Ok((stdout, _, 0)) => parse_docker_ps_output(&stdout),
-                _ => Vec::new(),
-            };
-            to_json_value(containers)
-        });
+                to_json_value(containers)
+            },
+        );
     }
 
     // 8. ssh_list_wsl_distributions
@@ -4707,7 +4970,10 @@ fn register_ssh_and_remote_fs_commands(
                         if code == 0 {
                             Ok(Value::String(stdout))
                         } else {
-                            Err(format!("Failed to read remote file '{path}': {}", stderr.trim()))
+                            Err(format!(
+                                "Failed to read remote file '{path}': {}",
+                                stderr.trim()
+                            ))
                         }
                     }
                 }
@@ -4747,8 +5013,12 @@ fn register_ssh_and_remote_fs_commands(
                     other => {
                         let cmd = format!("cat > {}", shell_quote_posix(&path));
                         let (_, stderr, code) = run_active_ssh_command_with_stdin(
-                            other, &cmd, content.as_bytes(), Duration::from_secs(120),
-                        ).await?;
+                            other,
+                            &cmd,
+                            content.as_bytes(),
+                            Duration::from_secs(120),
+                        )
+                        .await?;
                         if code == 0 {
                             Ok(Value::Null)
                         } else {
@@ -4844,10 +5114,7 @@ fn register_ssh_and_remote_fs_commands(
                         to_json_value(entries)
                     }
                     other => {
-                        let cmd = format!(
-                            "ls -1Ap -- {}",
-                            shell_quote_posix(&path)
-                        );
+                        let cmd = format!("ls -1Ap -- {}", shell_quote_posix(&path));
                         let (stdout, stderr, code) = run_active_ssh_command(other, &cmd).await?;
                         if code != 0 {
                             return Err(format!(
@@ -4891,11 +5158,7 @@ fn register_ssh_and_remote_fs_commands(
                 let req = unwrap_request(&params);
                 let conn_id = require_str(req, &["connectionId", "connection_id"], "connectionId")?;
                 let path = require_str(req, &["path"], "path")?;
-                let depth = req
-                    .get("depth")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(2)
-                    .min(8) as usize;
+                let depth = req.get("depth").and_then(Value::as_u64).unwrap_or(2).min(8) as usize;
                 let conn = store
                     .ssh_active
                     .lock()
@@ -5295,8 +5558,13 @@ fn register_ssh_and_remote_fs_commands(
                     return Err("remotePort must be greater than 0".to_string());
                 }
                 let mut forwards = store.ssh_forwards.lock().await;
-                let conn = store.ssh_active.lock().await.get(&req.connection_id)
-                    .cloned().ok_or("SSH connection is not active")?;
+                let conn = store
+                    .ssh_active
+                    .lock()
+                    .await
+                    .get(&req.connection_id)
+                    .cloned()
+                    .ok_or("SSH connection is not active")?;
                 let live = LiveForward::start(conn.transport, req).await?;
                 let forward = live.snapshot();
                 forwards.insert(forward.id.clone(), live);
@@ -5313,7 +5581,11 @@ fn register_ssh_and_remote_fs_commands(
             async move {
                 let req = unwrap_request(&params);
                 let forward_id = require_str(req, &["forwardId", "forward_id"], "forwardId")?;
-                let live = store.ssh_forwards.lock().await.remove(&forward_id)
+                let live = store
+                    .ssh_forwards
+                    .lock()
+                    .await
+                    .remove(&forward_id)
                     .ok_or("Unknown port forward")?;
                 live.stop().await;
                 Ok(Value::Null)
@@ -5333,10 +5605,16 @@ fn register_ssh_and_remote_fs_commands(
                     .filter(|s| !s.is_empty());
                 let guard = store.ssh_forwards.lock().await;
                 let mut list: Vec<PortForward> = guard
-                    .values().filter(|f| f.running()).map(LiveForward::snapshot)
+                    .values()
+                    .filter(|f| f.running())
+                    .map(LiveForward::snapshot)
                     .filter(|f| conn_filter.is_none_or(|cid| f.connection_id == cid))
                     .collect();
-                list.sort_by(|a, b| a.local_port.cmp(&b.local_port).then_with(|| a.id.cmp(&b.id)));
+                list.sort_by(|a, b| {
+                    a.local_port
+                        .cmp(&b.local_port)
+                        .then_with(|| a.id.cmp(&b.id))
+                });
                 to_json_value(list)
             }
         });
@@ -5447,9 +5725,10 @@ fn register_remote_connect_and_account_commands(
 
     // 2. remote_connect_get_lan_ip
     {
-        router.register("remote_connect_get_lan_ip", move |_params, _events| async move {
-            Ok(Value::String(detect_lan_ip()))
-        });
+        router.register(
+            "remote_connect_get_lan_ip",
+            move |_params, _events| async move { Ok(Value::String(detect_lan_ip())) },
+        );
     }
 
     // 3. remote_connect_get_lan_network_info
@@ -5549,7 +5828,10 @@ fn register_remote_connect_and_account_commands(
                     .get("allowed")
                     .and_then(Value::as_bool)
                     .ok_or_else(|| "Missing 'allowed' boolean parameter".to_string())?;
-                store.relay_bridge.set_remote_control_allowed(allowed).await?;
+                store
+                    .relay_bridge
+                    .set_remote_control_allowed(allowed)
+                    .await?;
                 emit_remote_connect_status(&store, &events).await?;
                 Ok(Value::Null)
             }
@@ -5619,8 +5901,11 @@ fn register_remote_connect_and_account_commands(
             let store = Arc::clone(&store);
             async move {
                 let req = unwrap_request(&params);
-                let target_device_id =
-                    require_str(req, &["targetDeviceId", "target_device_id"], "targetDeviceId")?;
+                let target_device_id = require_str(
+                    req,
+                    &["targetDeviceId", "target_device_id"],
+                    "targetDeviceId",
+                )?;
                 let content = require_str(req, &["content"], "content")?;
                 let session_id = extract_str(req, &["sessionId", "session_id"]).map(str::to_string);
                 let agent_type = extract_str(req, &["agentType", "agent_type"]).map(str::to_string);
@@ -5733,7 +6018,12 @@ fn register_remote_connect_and_account_commands(
                 let req = unwrap_request(&params);
                 let device_id = require_str(
                     req,
-                    &["targetDeviceId", "target_device_id", "device_id", "deviceId"],
+                    &[
+                        "targetDeviceId",
+                        "target_device_id",
+                        "device_id",
+                        "deviceId",
+                    ],
                     "targetDeviceId",
                 )?;
                 let _ = store.relay_bridge.delete_device_if_live(&device_id).await?;
@@ -5752,8 +6042,11 @@ fn register_remote_connect_and_account_commands(
             let store = Arc::clone(&store);
             async move {
                 let req = unwrap_request(&params);
-                let target_device_id =
-                    require_str(req, &["targetDeviceId", "target_device_id"], "targetDeviceId")?;
+                let target_device_id = require_str(
+                    req,
+                    &["targetDeviceId", "target_device_id"],
+                    "targetDeviceId",
+                )?;
                 let command_json =
                     require_str(req, &["commandJson", "command_json"], "commandJson")?;
                 let _: Value = serde_json::from_str(&command_json)
@@ -5783,10 +6076,12 @@ fn register_remote_connect_and_account_commands(
             let store = Arc::clone(&store);
             async move {
                 let req = unwrap_request(&params);
-                let target_device_id =
-                    require_str(req, &["target_device_id", "targetDeviceId"], "target_device_id")?;
-                let session_id =
-                    require_str(req, &["session_id", "sessionId"], "session_id")?;
+                let target_device_id = require_str(
+                    req,
+                    &["target_device_id", "targetDeviceId"],
+                    "target_device_id",
+                )?;
+                let session_id = require_str(req, &["session_id", "sessionId"], "session_id")?;
                 if let Some(sub_id) = store
                     .relay_bridge
                     .subscribe_session_if_live(
@@ -5831,8 +6126,11 @@ fn register_remote_connect_and_account_commands(
             let store = Arc::clone(&store);
             async move {
                 let req = unwrap_request(&params);
-                let sub_id =
-                    require_str(req, &["subscription_id", "subscriptionId"], "subscription_id")?;
+                let sub_id = require_str(
+                    req,
+                    &["subscription_id", "subscriptionId"],
+                    "subscription_id",
+                )?;
                 let _ = store
                     .relay_bridge
                     .unsubscribe_session_if_live(&sub_id)
@@ -5850,8 +6148,11 @@ fn register_remote_connect_and_account_commands(
             let store = Arc::clone(&store);
             async move {
                 let req = unwrap_request(&params);
-                let sub_id =
-                    require_str(req, &["subscription_id", "subscriptionId"], "subscription_id")?;
+                let sub_id = require_str(
+                    req,
+                    &["subscription_id", "subscriptionId"],
+                    "subscription_id",
+                )?;
                 if store
                     .relay_bridge
                     .load_older_session_if_live(&sub_id)
@@ -6151,7 +6452,10 @@ fn build_workspace_probe_from_kv(workspace_path: &str, kv: &HashMap<String, Stri
     let dirty = kv.get("ws_dirty").map(|v| v == "1");
 
     let mut obj = Map::new();
-    obj.insert("path".to_string(), Value::String(workspace_path.to_string()));
+    obj.insert(
+        "path".to_string(),
+        Value::String(workspace_path.to_string()),
+    );
     obj.insert("exists".to_string(), Value::Bool(exists));
     obj.insert("isDirectory".to_string(), Value::Bool(is_dir));
     obj.insert("isGitRepository".to_string(), Value::Bool(is_git));
@@ -6855,8 +7159,11 @@ fn register_dispatch_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkV
             async move {
                 let req = unwrap_request(&params);
                 let job_id = require_str(req, &["jobId", "job_id"], "jobId")?;
-                if let Some(receipt) = dispatch_runtime::forward_remote(&store, &job_id, "status", req)
-                    .await.map_err(|e| format!("{e:#}"))? {
+                if let Some(receipt) =
+                    dispatch_runtime::forward_remote(&store, &job_id, "status", req)
+                        .await
+                        .map_err(|e| format!("{e:#}"))?
+                {
                     return Ok(receipt);
                 }
                 let cursor = req.get("cursor").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -6897,8 +7204,11 @@ fn register_dispatch_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkV
             async move {
                 let req = unwrap_request(&params);
                 let job_id = require_str(req, &["jobId", "job_id"], "jobId")?;
-                if let Some(receipt) = dispatch_runtime::forward_remote(&store, &job_id, "cancel", req)
-                    .await.map_err(|e| format!("{e:#}"))? {
+                if let Some(receipt) =
+                    dispatch_runtime::forward_remote(&store, &job_id, "cancel", req)
+                        .await
+                        .map_err(|e| format!("{e:#}"))?
+                {
                     return Ok(receipt);
                 }
                 let now = now_rfc3339();
@@ -6950,8 +7260,11 @@ fn register_dispatch_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkV
             async move {
                 let req = unwrap_request(&params);
                 let job_id = require_str(req, &["jobId", "job_id"], "jobId")?;
-                if let Some(receipt) = dispatch_runtime::forward_remote(&store, &job_id, "sync_result", req)
-                    .await.map_err(|e| format!("{e:#}"))? {
+                if let Some(receipt) =
+                    dispatch_runtime::forward_remote(&store, &job_id, "sync_result", req)
+                        .await
+                        .map_err(|e| format!("{e:#}"))?
+                {
                     return Ok(receipt);
                 }
                 let job = {
@@ -6992,8 +7305,11 @@ fn register_dispatch_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkV
             async move {
                 let req = unwrap_request(&params);
                 let job_id = require_str(req, &["jobId", "job_id"], "jobId")?;
-                if let Some(receipt) = dispatch_runtime::forward_remote(&store, &job_id, "answer", req)
-                    .await.map_err(|e| format!("{e:#}"))? {
+                if let Some(receipt) =
+                    dispatch_runtime::forward_remote(&store, &job_id, "answer", req)
+                        .await
+                        .map_err(|e| format!("{e:#}"))?
+                {
                     return Ok(receipt);
                 }
                 let request_id = require_str(req, &["requestId", "request_id"], "requestId")?;
@@ -7033,8 +7349,11 @@ fn register_dispatch_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkV
             async move {
                 let req = unwrap_request(&params);
                 let job_id = require_str(req, &["jobId", "job_id"], "jobId")?;
-                if let Some(receipt) = dispatch_runtime::forward_remote(&store, &job_id, "append", req)
-                    .await.map_err(|e| format!("{e:#}"))? {
+                if let Some(receipt) =
+                    dispatch_runtime::forward_remote(&store, &job_id, "append", req)
+                        .await
+                        .map_err(|e| format!("{e:#}"))?
+                {
                     return Ok(receipt);
                 }
                 let content = require_str(req, &["content"], "content")?;
@@ -7146,10 +7465,14 @@ fn register_dispatch_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkV
                 let kind = require_str(req, &["kind"], "kind")?;
                 if matches!(kind.as_str(), "readFile" | "readFileChunk") {
                     let relative = require_str(req, &["filePath", "file_path"], "filePath")?;
-                    flint_host_paths::confined::validate_relative(Path::new(&relative)).map_err(|e| e.to_string())?;
+                    flint_host_paths::confined::validate_relative(Path::new(&relative))
+                        .map_err(|e| e.to_string())?;
                 }
-                if let Some(receipt) = dispatch_runtime::forward_remote(&store, &job_id, "query", req)
-                    .await.map_err(|e| format!("{e:#}"))? {
+                if let Some(receipt) =
+                    dispatch_runtime::forward_remote(&store, &job_id, "query", req)
+                        .await
+                        .map_err(|e| format!("{e:#}"))?
+                {
                     return Ok(receipt);
                 }
                 let job = {
@@ -7174,7 +7497,8 @@ fn register_dispatch_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkV
                         let file_path = require_str(req, &["filePath", "file_path"], "filePath")?;
                         let (root, rel) = (job.workspace_path.clone(), file_path.clone());
                         let content = tokio::task::spawn_blocking(move || {
-                            std::io::read_to_string(task_resource(&root, &rel)?).map_err(|e| e.to_string())
+                            std::io::read_to_string(task_resource(&root, &rel)?)
+                                .map_err(|e| e.to_string())
                         })
                         .await
                         .map_err(|err| format!("Dispatch readFile task failed: {err}"))??;
@@ -7189,7 +7513,8 @@ fn register_dispatch_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkV
                     "readFileChunk" => {
                         let file_path = require_str(req, &["filePath", "file_path"], "filePath")?;
                         let chunk = req.get("fileChunk").unwrap_or(&Value::Null);
-                        let offset = chunk.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+                        let offset =
+                            chunk.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
                         let limit = chunk
                             .get("limit")
                             .and_then(Value::as_u64)
@@ -7198,8 +7523,11 @@ fn register_dispatch_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkV
                         let (root, rel) = (job.workspace_path.clone(), file_path.clone());
                         let bytes = tokio::task::spawn_blocking(move || {
                             let mut bytes = Vec::new();
-                            std::io::Read::read_to_end(&mut task_resource(&root, &rel)?, &mut bytes)
-                                .map_err(|e| e.to_string())?;
+                            std::io::Read::read_to_end(
+                                &mut task_resource(&root, &rel)?,
+                                &mut bytes,
+                            )
+                            .map_err(|e| e.to_string())?;
                             Ok::<_, String>(bytes)
                         })
                         .await
@@ -7553,18 +7881,21 @@ fn register_voice_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
 
     // 11. flint_voice_vocab_scan_workspace
     {
-        router.register("flint_voice_vocab_scan_workspace", move |params, _events| async move {
-            let req = unwrap_request(&params);
-            let workspace_path =
-                require_str(req, &["workspacePath", "workspace_path"], "workspacePath")?;
-            let limit = req
-                .get("limit")
-                .and_then(Value::as_u64)
-                .unwrap_or(24)
-                .clamp(1, 200) as usize;
-            let terms = scan_workspace_vocab_terms(Path::new(&workspace_path), limit);
-            Ok(json!({ "terms": terms }))
-        });
+        router.register(
+            "flint_voice_vocab_scan_workspace",
+            move |params, _events| async move {
+                let req = unwrap_request(&params);
+                let workspace_path =
+                    require_str(req, &["workspacePath", "workspace_path"], "workspacePath")?;
+                let limit = req
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(24)
+                    .clamp(1, 200) as usize;
+                let terms = scan_workspace_vocab_terms(Path::new(&workspace_path), limit);
+                Ok(json!({ "terms": terms }))
+            },
+        );
     }
 }
 
@@ -7576,12 +7907,18 @@ fn validate_snapshot_names<'a>(paths: impl Iterator<Item = &'a str>) -> Result<(
     flint_spark_runtime::snapshots::validate_snapshot_names(paths).map_err(|e| e.to_string())
 }
 
-fn snapshot_metadata(dir: &Path, spark_id: &str, version_id: &str) -> Result<SparkSnapshotVersion, String> {
+fn snapshot_metadata(
+    dir: &Path,
+    spark_id: &str,
+    version_id: &str,
+) -> Result<SparkSnapshotVersion, String> {
     let bytes = read_snapshot_file(dir, "meta.json")?;
     let ver: SparkSnapshotVersion = serde_json::from_slice(&bytes)
         .map_err(|err| format!("Corrupt Spark snapshot '{version_id}': {err}"))?;
     if ver.spark_id != spark_id || ver.version_id != version_id {
-        return Err(format!("Snapshot '{version_id}' identity does not match its directory"));
+        return Err(format!(
+            "Snapshot '{version_id}' identity does not match its directory"
+        ));
     }
     Ok(ver)
 }
@@ -7596,7 +7933,9 @@ fn visit_snapshot_versions(
         return Ok(());
     }
     for entry in fs::read_dir(&root).map_err(|err| format!("Cannot list Spark snapshots: {err}"))? {
-        let name = entry.map_err(|err| format!("Cannot list Spark snapshots: {err}"))?.file_name();
+        let name = entry
+            .map_err(|err| format!("Cannot list Spark snapshots: {err}"))?
+            .file_name();
         let Some(name) = name.to_str() else { continue };
         let (dir, meta) = snapshot_entry(&root, name)?;
         if meta.is_some_and(|m| m.is_dir()) && snapshot_entry(&dir, "meta.json")?.1.is_some() {
@@ -7612,8 +7951,12 @@ fn capture_spark_snapshot_impl(
     reason: &str,
 ) -> Result<SparkSnapshotVersion, String> {
     let mut existing_rev = 0u32;
-    visit_snapshot_versions(spark_dir, spark_id, |ver| existing_rev = existing_rev.max(ver.revision))?;
-    let revision = existing_rev.checked_add(1).ok_or("Spark snapshot revision overflow")?;
+    visit_snapshot_versions(spark_dir, spark_id, |ver| {
+        existing_rev = existing_rev.max(ver.revision)
+    })?;
+    let revision = existing_rev
+        .checked_add(1)
+        .ok_or("Spark snapshot revision overflow")?;
     let version_id = format!("v{revision}-{}", &Uuid::new_v4().simple().to_string()[..8]);
     let mut omitted = Vec::new();
     let collected = collect_spark_files(spark_dir, &mut omitted)?;
@@ -7621,13 +7964,16 @@ fn capture_spark_snapshot_impl(
 
     let (snapshots_dir, meta) = snapshot_entry(spark_dir, "snapshots")?;
     if meta.is_none() {
-        fs::create_dir(&snapshots_dir).map_err(|err| format!("Cannot create snapshots directory: {err}"))?;
+        fs::create_dir(&snapshots_dir)
+            .map_err(|err| format!("Cannot create snapshots directory: {err}"))?;
     }
     let (snap_dir, _) = snapshot_entry(&snapshots_dir, &version_id)?;
     // Never merge into an existing (even partially populated) version.
-    fs::create_dir(&snap_dir).map_err(|err| format!("Cannot create snapshot '{version_id}': {err}"))?;
+    fs::create_dir(&snap_dir)
+        .map_err(|err| format!("Cannot create snapshot '{version_id}': {err}"))?;
     let (files_dir, _) = snapshot_entry(&snap_dir, "files")?;
-    fs::create_dir(&files_dir).map_err(|err| format!("Cannot create snapshot files directory: {err}"))?;
+    fs::create_dir(&files_dir)
+        .map_err(|err| format!("Cannot create snapshot files directory: {err}"))?;
 
     let mut files = Vec::with_capacity(collected.len());
     let mut total_bytes = 0u64;
@@ -7637,7 +7983,8 @@ fn capture_spark_snapshot_impl(
         let bytes = data.len() as u64;
         let digest = sha256_hex(&data);
         let (dest, _) = snapshot_entry(&files_dir, &rel)?;
-        flint_spark_runtime::snapshots::write_snapshot_bytes(&dest, &data).map_err(|e| e.to_string())?;
+        flint_spark_runtime::snapshots::write_snapshot_bytes(&dest, &data)
+            .map_err(|e| e.to_string())?;
         total_bytes = total_bytes.saturating_add(bytes);
         hash_input.push_str(&rel);
         hash_input.push(':');
@@ -7665,7 +8012,8 @@ fn capture_spark_snapshot_impl(
     // Publish metadata last; listing ignores interrupted captures without it.
     let (meta_path, _) = snapshot_entry(&snap_dir, "meta.json")?;
     let meta = serde_json::to_vec_pretty(&version).map_err(|e| e.to_string())?;
-    flint_spark_runtime::snapshots::write_snapshot_bytes(&meta_path, &meta).map_err(|e| e.to_string())?;
+    flint_spark_runtime::snapshots::write_snapshot_bytes(&meta_path, &meta)
+        .map_err(|e| e.to_string())?;
     Ok(version)
 }
 
@@ -7698,17 +8046,15 @@ fn rollback_spark_snapshot_impl(
         payloads.push((file.path, bytes, 0o100644));
     }
 
-    let safety = capture_spark_snapshot_impl(
-        &spark_dir,
-        spark_id,
-        &format!("pre-rollback:{version_id}"),
-    )?;
+    let safety =
+        capture_spark_snapshot_impl(&spark_dir, spark_id, &format!("pre-rollback:{version_id}"))?;
     let (restored_files, removed_files) = flint_spark_runtime::snapshots::restore_snapshot_files(
         &spark_dir,
         safety.files.into_iter().map(|file| file.path),
         payloads,
         excluded_snapshot_path,
-    ).map_err(|err| err.to_string())?;
+    )
+    .map_err(|err| err.to_string())?;
     Ok(SparkRollbackResult {
         spark_id: spark_id.to_owned(),
         target_version_id: version_id.to_owned(),
@@ -7780,7 +8126,11 @@ mod snapshot_link_tests {
                 .args(["-NoProfile", "-NonInteractive", "-Command",
                     "New-Item -ItemType Junction -Path $env:TEST_LINK -Target $env:TEST_TARGET -ErrorAction Stop | Out-Null"])
                 .env("TEST_LINK", link).env("TEST_TARGET", target).output().unwrap();
-            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
         }
     }
 
@@ -7818,13 +8168,17 @@ mod snapshot_link_tests {
         let manifest: SparkManifest = serde_json::from_value(serde_json::json!({
             "formatVersion":1, "kind":"spark", "id":"demo", "name":"Demo", "version":"1",
             "entry":"src/note", "permissions":[]
-        })).unwrap();
-        let export = |path: &Path| export_spark_bundle_impl(&boundary, manifest.clone(), path.to_str().unwrap().into());
+        }))
+        .unwrap();
+        let export = |path: &Path| {
+            export_spark_bundle_impl(&boundary, manifest.clone(), path.to_str().unwrap().into())
+        };
         let archive = tmp.join("bundle.spark");
         fs::hard_link(outside.join("note"), &archive).unwrap();
         let exported = export(&archive).unwrap();
         assert!(exported.stripped_paths.iter().any(|p| p == "attached"));
-        let bundle: SparkBundleArchive = serde_json::from_slice(&fs::read(&archive).unwrap()).unwrap();
+        let bundle: SparkBundleArchive =
+            serde_json::from_slice(&fs::read(&archive).unwrap()).unwrap();
         assert_eq!(bundle.files.len(), 1);
         assert_eq!(bundle.files[0].path, "src/note");
         assert_eq!(bundle.files[0].content_base64, base64_encode(b"source"));
@@ -7884,7 +8238,8 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
             let store = Arc::clone(&store);
             async move {
                 let req = unwrap_request(&params);
-                let spark_id = require_str(req, &["sparkId", "spark_id", "appId", "id"], "sparkId")?;
+                let spark_id =
+                    require_str(req, &["sparkId", "spark_id", "appId", "id"], "sparkId")?;
                 let _lock = store.lock_spark(&spark_id).await;
                 let record = store.load_spark_record(&spark_id)?;
                 to_json_value(record)
@@ -7928,6 +8283,22 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                     .unwrap_or_default();
                 let permissions = req.get("permissions").cloned().unwrap_or_else(|| json!({}));
                 let chrome = req.get("chrome").cloned();
+                let spark_surfaces =
+                    match req
+                        .get("spark_surfaces")
+                        .or_else(|| req.get("sparkSurfaces"))
+                    {
+                        None | Some(Value::Null) => None,
+                        Some(raw) => {
+                            let parsed: flint_spark_runtime::SparkSurfaceManifest =
+                                serde_json::from_value(raw.clone())
+                                    .map_err(|err| format!("Invalid spark_surfaces: {err}"))?;
+                            parsed.validate()?;
+                            Some(serde_json::to_value(&parsed).map_err(|err| {
+                                format!("Failed to serialize spark_surfaces: {err}")
+                            })?)
+                        }
+                    };
                 let ai_context = req
                     .get("ai_context")
                     .or_else(|| req.get("aiContext"))
@@ -7964,7 +8335,7 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                     runtime_profile: Some("compatibility".to_string()),
                     i18n: None,
                     display_name: None,
-                    spark_surfaces: None,
+                    spark_surfaces,
                     source,
                     compiled_html,
                     ai_context,
@@ -8021,6 +8392,23 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                 if let Some(chrome) = req.get("chrome") {
                     record.chrome = Some(chrome.clone());
                 }
+                if let Some(raw_surfaces) = req
+                    .get("spark_surfaces")
+                    .or_else(|| req.get("sparkSurfaces"))
+                {
+                    if raw_surfaces.is_null() {
+                        record.spark_surfaces = None;
+                    } else {
+                        let parsed: flint_spark_runtime::SparkSurfaceManifest =
+                            serde_json::from_value(raw_surfaces.clone())
+                                .map_err(|err| format!("Invalid spark_surfaces: {err}"))?;
+                        parsed.validate()?;
+                        record.spark_surfaces =
+                            Some(serde_json::to_value(&parsed).map_err(|err| {
+                                format!("Failed to serialize spark_surfaces: {err}")
+                            })?);
+                    }
+                }
 
                 let source_or_perms_changed =
                     req.get("source").is_some() || req.get("permissions").is_some();
@@ -8062,6 +8450,7 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                 let req = unwrap_request(&params);
                 let spark_id = require_str(req, &["sparkId", "spark_id", "id"], "sparkId")?;
                 store.spark_runtime.cancel_spark_streams(&spark_id);
+                let _ = store.spark_bus.cancel_all_for_spark(&spark_id).await;
                 let _ = store
                     .spark_runtime
                     .worker_stop(&spark_id, "spark-deleted", &events)
@@ -8479,7 +8868,8 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                 tokio::task::spawn_blocking(move || {
                     let _lock = guard;
                     if read {
-                        let map = read_storage_file_sync(&storage_path).map_err(|e| e.to_string())?;
+                        let map =
+                            read_storage_file_sync(&storage_path).map_err(|e| e.to_string())?;
                         Ok(map.get(&key).cloned().unwrap_or(Value::Null))
                     } else {
                         update_storage_file_sync(&storage_path, &key, value)
@@ -8509,14 +8899,24 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                     "create" => {
                         let app = store.load_spark_record(&spark_id)?;
                         app.require_authoring_install()?;
-                        let draft_id = format!("draft-{}", &Uuid::new_v4().simple().to_string()[..10]);
+                        let draft_id =
+                            format!("draft-{}", &Uuid::new_v4().simple().to_string()[..10]);
                         let draft_dir = spark_dir.join("drafts").join(&draft_id);
                         fs::create_dir_all(draft_dir.join("source"))
                             .map_err(|err| format!("Failed to create draft dir: {err}"))?;
-                        fs::write(draft_dir.join("source").join("index.html"), &app.source.html).ok();
-                        fs::write(draft_dir.join("source").join("styles.css"), &app.source.css).ok();
+                        fs::write(
+                            draft_dir.join("source").join("index.html"),
+                            &app.source.html,
+                        )
+                        .ok();
+                        fs::write(draft_dir.join("source").join("styles.css"), &app.source.css)
+                            .ok();
                         fs::write(draft_dir.join("source").join("ui.js"), &app.source.ui_js).ok();
-                        fs::write(draft_dir.join("source").join("worker.js"), &app.source.worker_js).ok();
+                        fs::write(
+                            draft_dir.join("source").join("worker.js"),
+                            &app.source.worker_js,
+                        )
+                        .ok();
                         let now = now_ms();
                         let draft = SparkDraftRecord {
                             app_id: spark_id,
@@ -8705,32 +9105,29 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                     "listModels" => {
                         let perms = {
                             let _lock = store.lock_spark(&spark_id).await;
-                            store
-                                .load_spark_record(&spark_id)
-                                .ok()
-                                .map(|r| RemoteSparkVoiceStore::parse_spark_permissions(&r.permissions))
+                            store.load_spark_record(&spark_id).ok().map(|r| {
+                                RemoteSparkVoiceStore::parse_spark_permissions(&r.permissions)
+                            })
                         };
-                        let models = store
-                            .spark_runtime
-                            .ai_list_models(perms.as_ref())
-                            .await?;
+                        let models = store.spark_runtime.ai_list_models(perms.as_ref()).await?;
                         to_json_value(models)
                     }
                     "cancel" => {
-                        let stream_id =
-                            require_str(req, &["streamId", "stream_id"], "streamId")?;
+                        let stream_id = require_str(req, &["streamId", "stream_id"], "streamId")?;
                         store
                             .spark_ai_cancelled
                             .lock()
                             .await
                             .insert(stream_id.clone());
-                        let _ = store.spark_runtime.ai_cancel(&spark_id, &stream_id, &events);
+                        let _ = store
+                            .spark_runtime
+                            .ai_cancel(&spark_id, &stream_id, &events);
                         Ok(Value::Null)
                     }
                     "complete" => {
                         let prompt = require_str(req, &["prompt"], "prompt")?;
-                        let system_prompt =
-                            extract_str(req, &["systemPrompt", "system_prompt"]).map(str::to_string);
+                        let system_prompt = extract_str(req, &["systemPrompt", "system_prompt"])
+                            .map(str::to_string);
                         let model = extract_str(req, &["model"]).map(str::to_string);
                         let max_tokens = req
                             .get("maxTokens")
@@ -8738,11 +9135,9 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                             .and_then(Value::as_u64)
                             .and_then(|v| u32::try_from(v).ok());
                         let temperature = req.get("temperature").and_then(Value::as_f64);
-                        let stream_id = extract_str(
-                            req,
-                            &["streamId", "stream_id", "requestId", "request_id"],
-                        )
-                        .map(str::to_string);
+                        let stream_id =
+                            extract_str(req, &["streamId", "stream_id", "requestId", "request_id"])
+                                .map(str::to_string);
 
                         let perms = {
                             let _lock = store.lock_spark(&spark_id).await;
@@ -8780,8 +9175,8 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                         let messages: Vec<SparkAiChatMessageInput> =
                             serde_json::from_value(messages_val)
                                 .map_err(|err| format!("Invalid 'messages' array: {err}"))?;
-                        let system_prompt =
-                            extract_str(req, &["systemPrompt", "system_prompt"]).map(str::to_string);
+                        let system_prompt = extract_str(req, &["systemPrompt", "system_prompt"])
+                            .map(str::to_string);
                         let model = extract_str(req, &["model"]).map(str::to_string);
                         let max_tokens = req
                             .get("maxTokens")
@@ -8846,9 +9241,8 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                     }
                     "restart" => {
                         let spark_id = require_str(req, &["sparkId", "spark_id"], "sparkId")?;
-                        let workspace_path =
-                            extract_str(req, &["workspacePath", "workspace_path"])
-                                .map(str::to_string);
+                        let workspace_path = extract_str(req, &["workspacePath", "workspace_path"])
+                            .map(str::to_string);
                         let ctx = {
                             let _lock = store.lock_spark(&spark_id).await;
                             let record = store.load_spark_record(&spark_id)?;
@@ -8863,9 +9257,8 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                         let spark_id = require_str(req, &["sparkId", "spark_id"], "sparkId")?;
                         let method = require_str(req, &["method"], "method")?;
                         let call_params = req.get("params").cloned().unwrap_or_else(|| json!({}));
-                        let workspace_path =
-                            extract_str(req, &["workspacePath", "workspace_path"])
-                                .map(str::to_string);
+                        let workspace_path = extract_str(req, &["workspacePath", "workspace_path"])
+                            .map(str::to_string);
                         let ctx = {
                             let _lock = store.lock_spark(&spark_id).await;
                             let record = store.load_spark_record(&spark_id)?;
@@ -8891,9 +9284,8 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                         let spark_id = require_str(req, &["sparkId", "spark_id"], "sparkId")?;
                         let method = require_str(req, &["method"], "method")?;
                         let call_params = req.get("params").cloned().unwrap_or_else(|| json!({}));
-                        let workspace_path =
-                            extract_str(req, &["workspacePath", "workspace_path"])
-                                .map(str::to_string);
+                        let workspace_path = extract_str(req, &["workspacePath", "workspace_path"])
+                            .map(str::to_string);
                         let (spark_dir, perms, market_strict) = {
                             let _lock = store.lock_spark(&spark_id).await;
                             let record = store.load_spark_record(&spark_id)?;
@@ -8922,9 +9314,8 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                         let draft_id = require_str(req, &["draftId", "draft_id"], "draftId")?;
                         let method = require_str(req, &["method"], "method")?;
                         let call_params = req.get("params").cloned().unwrap_or_else(|| json!({}));
-                        let workspace_path =
-                            extract_str(req, &["workspacePath", "workspace_path"])
-                                .map(str::to_string);
+                        let workspace_path = extract_str(req, &["workspacePath", "workspace_path"])
+                            .map(str::to_string);
                         let (draft_dir, perms, src_rev, deps_rev) = {
                             let _lock = store.lock_spark(&spark_id).await;
                             let draft_dir = store
@@ -8977,9 +9368,8 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                         let draft_id = require_str(req, &["draftId", "draft_id"], "draftId")?;
                         let method = require_str(req, &["method"], "method")?;
                         let call_params = req.get("params").cloned().unwrap_or_else(|| json!({}));
-                        let workspace_path =
-                            extract_str(req, &["workspacePath", "workspace_path"])
-                                .map(str::to_string);
+                        let workspace_path = extract_str(req, &["workspacePath", "workspace_path"])
+                            .map(str::to_string);
                         let (draft_dir, perms, strict) = {
                             let _lock = store.lock_spark(&spark_id).await;
                             let draft_dir = store
@@ -9170,7 +9560,8 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                 let spark_id = require_str(req, &["sparkId", "spark_id"], "sparkId")?;
                 let version_id = require_str(req, &["versionId", "version_id"], "versionId")?;
                 let _lock = store.lock_spark(&spark_id).await;
-                let result = rollback_spark_snapshot_impl(&store.sparks_root_dir(), &spark_id, &version_id)?;
+                let result =
+                    rollback_spark_snapshot_impl(&store.sparks_root_dir(), &spark_id, &version_id)?;
                 let payload = json!({
                     "id": spark_id,
                     "sparkId": spark_id,
@@ -9231,7 +9622,11 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                     source_revision,
                 };
 
-                to_json_value(export_spark_bundle_impl(&store.sparks_root_dir(), manifest, archive_path)?)
+                to_json_value(export_spark_bundle_impl(
+                    &store.sparks_root_dir(),
+                    manifest,
+                    archive_path,
+                )?)
             }
         });
     }
@@ -9245,16 +9640,22 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                 let req = unwrap_request(&params);
                 let archive_path =
                     require_str(req, &["archivePath", "archive_path"], "archivePath")?;
-                let reviewed = tokio::task::spawn_blocking(move || inspect_daemon_bundle(archive_path))
-                    .await.map_err(|e| format!("Spark bundle inspection failed: {e}"))??;
+                let reviewed =
+                    tokio::task::spawn_blocking(move || inspect_daemon_bundle(archive_path))
+                        .await
+                        .map_err(|e| format!("Spark bundle inspection failed: {e}"))??;
                 let review = reviewed.review.clone();
                 let review_id = Uuid::new_v4().to_string();
                 // A review holds immutable bytes, not a path that can change.
                 // Bound abandoned review handles as well as individual archives.
                 let mut reviews = store.spark_reviews.lock().await;
-                reviews.retain(|_, bundle| bundle.issued_at.elapsed() < Duration::from_secs(30 * 60));
-                if reviews.len() >= 16 || reviews.values().map(|b| b.review.total_bytes).sum::<u64>()
-                    + review.total_bytes > 64 * 1024 * 1024 {
+                reviews
+                    .retain(|_, bundle| bundle.issued_at.elapsed() < Duration::from_secs(30 * 60));
+                if reviews.len() >= 16
+                    || reviews.values().map(|b| b.review.total_bytes).sum::<u64>()
+                        + review.total_bytes
+                        > 64 * 1024 * 1024
+                {
                     return Err("Too many pending Spark import reviews".into());
                 }
                 reviews.insert(review_id.clone(), reviewed);
@@ -9289,7 +9690,9 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                     .await
                     .remove(&review_id)
                     .filter(|bundle| bundle.issued_at.elapsed() < Duration::from_secs(30 * 60))
-                    .ok_or_else(|| format!("spark import review not found or expired: {review_id}"))?;
+                    .ok_or_else(|| {
+                        format!("spark import review not found or expired: {review_id}")
+                    })?;
 
                 let spark_id = reviewed.review.manifest.id.clone();
                 let gate = store.lock_spark(&spark_id).await;
@@ -9298,7 +9701,9 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                     // Keep the installation gate even if the RPC future is cancelled.
                     let _gate = gate;
                     install_reviewed_bundle(&root, reviewed, approved)
-                }).await.map_err(|e| format!("Spark bundle import failed: {e}"))??;
+                })
+                .await
+                .map_err(|e| format!("Spark bundle import failed: {e}"))??;
 
                 let payload = json!({
                     "id": spark_id,
@@ -9342,7 +9747,122 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
         });
     }
 
+    // 17a. flint_spark_bus_call — fail-closed Flint Bus runtime dispatcher
+    {
+        let store = Arc::clone(&store);
+        router.register("flint_spark_bus_call", move |params, events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let spark_id = require_str(req, &["sparkId", "spark_id", "appId"], "sparkId")?;
+                let method = require_str(req, &["method"], "method")?;
+                let call_params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+                let perms: Vec<flint_spark_runtime::SparkPermission> = store
+                    .spark_declared_permissions(&spark_id)?
+                    .into_iter()
+                    .map(|p| match p {
+                        SparkPermission::Fs => flint_spark_runtime::SparkPermission::Fs,
+                        SparkPermission::Shell => flint_spark_runtime::SparkPermission::Shell,
+                        SparkPermission::Net => flint_spark_runtime::SparkPermission::Net,
+                        SparkPermission::FlintItems => {
+                            flint_spark_runtime::SparkPermission::FlintItems
+                        }
+                        SparkPermission::FlintWorkspace => {
+                            flint_spark_runtime::SparkPermission::FlintWorkspace
+                        }
+                        SparkPermission::Db => flint_spark_runtime::SparkPermission::Db,
+                        SparkPermission::Schedule => flint_spark_runtime::SparkPermission::Schedule,
+                    })
+                    .collect();
+                store
+                    .spark_bus
+                    .dispatch_call(&spark_id, &perms, &method, call_params, &events)
+                    .await
+            }
+        });
+    }
+
+    // 17a-2. flint_spark_schedule_list
+    {
+        let store = Arc::clone(&store);
+        router.register("flint_spark_schedule_list", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let spark_id = require_str(req, &["sparkId", "spark_id", "appId"], "sparkId")?;
+                let jobs = store.spark_bus.list_schedules(&spark_id)?;
+                to_json_value(json!({ "jobs": jobs }))
+            }
+        });
+    }
+
+    // 17a-3. flint_spark_schedule_cancel
+    {
+        let store = Arc::clone(&store);
+        router.register("flint_spark_schedule_cancel", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let spark_id = require_str(req, &["sparkId", "spark_id", "appId"], "sparkId")?;
+                let cancel_all = req.get("all").and_then(Value::as_bool).unwrap_or(false);
+                if cancel_all {
+                    let removed = store.spark_bus.cancel_all_for_spark(&spark_id).await?;
+                    return Ok(json!({ "cancelled": removed }));
+                }
+                let job_id = require_str(req, &["jobId", "job_id", "id"], "jobId")?;
+                let removed = store.spark_bus.cancel_schedule(&spark_id, &job_id)?;
+                Ok(json!({ "cancelled": removed, "jobId": job_id }))
+            }
+        });
+    }
+
     spark_agent::register(router, &store);
+
+    // 17b. flint_spark_agent_tools_list
+    {
+        let store = Arc::clone(&store);
+        router.register("flint_spark_agent_tools_list", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let app_id = extract_str(req, &["sparkId", "spark_id", "appId"]);
+                store.spark_runtime.surface_list_agent_tools(app_id).await
+            }
+        });
+    }
+
+    // 17c. flint_spark_agent_tool_invoke
+    {
+        let store = Arc::clone(&store);
+        router.register("flint_spark_agent_tool_invoke", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let app_id = require_str(req, &["sparkId", "spark_id", "appId"], "sparkId")?;
+                let tool_name = require_str(req, &["toolName", "tool_name"], "toolName")?;
+                let call_params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+                let auto_wake = req
+                    .get("autoWake")
+                    .or_else(|| req.get("auto_wake"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let timeout_ms = req
+                    .get("timeoutMs")
+                    .or_else(|| req.get("timeout_ms"))
+                    .and_then(Value::as_u64);
+                store
+                    .spark_runtime
+                    .surface_invoke_agent_tool(
+                        &app_id,
+                        &tool_name,
+                        call_params,
+                        auto_wake,
+                        timeout_ms,
+                    )
+                    .await
+            }
+        });
+    }
 
     // 23. flint_spark_pip_open
     {
@@ -9581,26 +10101,31 @@ fn register_desktop_card_commands(router: &mut DaemonRouter, store: Arc<RemoteSp
                 if let Some(ds) = data_source {
                     if ds.get("kind").and_then(Value::as_str) == Some("command") {
                         if let Some(cmd_str) = ds.get("command").and_then(Value::as_str) {
-                            let parse_json = ds.get("parse").and_then(Value::as_str) == Some("json");
-                            match run_active_ssh_command(&ActiveSshTransport::Local, cmd_str).await {
+                            let parse_json =
+                                ds.get("parse").and_then(Value::as_str) == Some("json");
+                            match run_active_ssh_command(&ActiveSshTransport::Local, cmd_str).await
+                            {
                                 Ok((stdout, stderr, 0)) => {
                                     let val = if parse_json {
-                                        serde_json::from_str::<Value>(stdout.trim())
-                                            .unwrap_or_else(|_| Value::String(stdout.trim().to_string()))
+                                        serde_json::from_str::<Value>(stdout.trim()).unwrap_or_else(
+                                            |_| Value::String(stdout.trim().to_string()),
+                                        )
                                     } else {
                                         Value::String(stdout.trim().to_string())
                                     };
                                     snapshot["value"] = val;
                                     if !stderr.trim().is_empty() {
-                                        snapshot["warning"] = Value::String(stderr.trim().to_string());
+                                        snapshot["warning"] =
+                                            Value::String(stderr.trim().to_string());
                                     }
                                 }
                                 Ok((_, stderr, code)) => {
-                                    snapshot["error"] = Value::String(if stderr.trim().is_empty() {
-                                        format!("Command exited with code {code}")
-                                    } else {
-                                        stderr.trim().to_string()
-                                    });
+                                    snapshot["error"] =
+                                        Value::String(if stderr.trim().is_empty() {
+                                            format!("Command exited with code {code}")
+                                        } else {
+                                            stderr.trim().to_string()
+                                        });
                                 }
                                 Err(err) => {
                                     snapshot["error"] = Value::String(err);
@@ -9761,11 +10286,11 @@ fn register_computer_use_fp_peer_commands(
             let store = Arc::clone(&store);
             async move {
                 let req = unwrap_request(&params);
-                let restart = req
-                    .get("restart")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let status = store.slipwing_runtime.sync_runtime(restart, &events).await?;
+                let restart = req.get("restart").and_then(Value::as_bool).unwrap_or(false);
+                let status = store
+                    .slipwing_runtime
+                    .sync_runtime(restart, &events)
+                    .await?;
                 to_json_value(status)
             }
         });
@@ -9878,8 +10403,8 @@ fn register_computer_use_fp_peer_commands(
             let store = Arc::clone(&store);
             async move {
                 let req = unwrap_request(&params);
-                let mirror = extract_str(req, &["mirrorPrefix", "mirror_prefix"])
-                    .map(str::to_string);
+                let mirror =
+                    extract_str(req, &["mirrorPrefix", "mirror_prefix"]).map(str::to_string);
                 store
                     .fp_runtime
                     .install_latest_kernel(&events, mirror)
@@ -9936,93 +10461,110 @@ fn register_computer_use_fp_peer_commands(
     // 9. fingerprint_browser_update_settings
     {
         let store = Arc::clone(&store);
-        router.register("fingerprint_browser_update_settings", move |params, events| {
-            let store = Arc::clone(&store);
-            async move {
-                let req = unwrap_request(&params);
-                let enabled = req.get("enabled").and_then(Value::as_bool);
-                let use_with_slipwing = req
-                    .get("useWithSlipwing")
-                    .or_else(|| req.get("use_with_slipwing"))
-                    .and_then(Value::as_bool);
-                let download_mirror_prefix = req
-                    .get("downloadMirrorPrefix")
-                    .or_else(|| req.get("download_mirror_prefix"))
-                    .map(|val| {
-                        val.as_str()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_string)
-                    });
-                store
-                    .fp_runtime
-                    .update_settings(enabled, use_with_slipwing, download_mirror_prefix, &events)
-                    .await?;
-                store.resync_slipwing_best_effort(&events).await;
-                let status = store.fp_runtime.get_status(None).await?;
-                to_json_value(status)
-            }
-        });
+        router.register(
+            "fingerprint_browser_update_settings",
+            move |params, events| {
+                let store = Arc::clone(&store);
+                async move {
+                    let req = unwrap_request(&params);
+                    let enabled = req.get("enabled").and_then(Value::as_bool);
+                    let use_with_slipwing = req
+                        .get("useWithSlipwing")
+                        .or_else(|| req.get("use_with_slipwing"))
+                        .and_then(Value::as_bool);
+                    let download_mirror_prefix = req
+                        .get("downloadMirrorPrefix")
+                        .or_else(|| req.get("download_mirror_prefix"))
+                        .map(|val| {
+                            val.as_str()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string)
+                        });
+                    store
+                        .fp_runtime
+                        .update_settings(
+                            enabled,
+                            use_with_slipwing,
+                            download_mirror_prefix,
+                            &events,
+                        )
+                        .await?;
+                    store.resync_slipwing_best_effort(&events).await;
+                    let status = store.fp_runtime.get_status(None).await?;
+                    to_json_value(status)
+                }
+            },
+        );
     }
 
     // 10. fingerprint_browser_upsert_profile
     {
         let store = Arc::clone(&store);
-        router.register("fingerprint_browser_upsert_profile", move |params, events| {
-            let store = Arc::clone(&store);
-            async move {
-                let req: FingerprintProfileUpsert = parse_request(&params)?;
-                let saved = store.fp_runtime.upsert_profile(req).await?;
-                let status = store.fp_runtime.get_status(None).await?;
-                if status.default_profile_id == saved.id && status.slipwing_injected {
-                    store.resync_slipwing_best_effort(&events).await;
+        router.register(
+            "fingerprint_browser_upsert_profile",
+            move |params, events| {
+                let store = Arc::clone(&store);
+                async move {
+                    let req: FingerprintProfileUpsert = parse_request(&params)?;
+                    let saved = store.fp_runtime.upsert_profile(req).await?;
+                    let status = store.fp_runtime.get_status(None).await?;
+                    if status.default_profile_id == saved.id && status.slipwing_injected {
+                        store.resync_slipwing_best_effort(&events).await;
+                    }
+                    to_json_value(saved)
                 }
-                to_json_value(saved)
-            }
-        });
+            },
+        );
     }
 
     // 11. fingerprint_browser_delete_profile
     {
         let store = Arc::clone(&store);
-        router.register("fingerprint_browser_delete_profile", move |params, events| {
-            let store = Arc::clone(&store);
-            async move {
-                let req = unwrap_request(&params);
-                let profile_id = require_str(req, &["profileId", "profile_id"], "profileId")?;
-                let remove_data_dir = req
-                    .get("removeDataDir")
-                    .or_else(|| req.get("remove_data_dir"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
-                store
-                    .fp_runtime
-                    .delete_profile(&profile_id, remove_data_dir, &events)
-                    .await?;
-                store.resync_slipwing_best_effort(&events).await;
-                let status = store.fp_runtime.get_status(None).await?;
-                to_json_value(status)
-            }
-        });
+        router.register(
+            "fingerprint_browser_delete_profile",
+            move |params, events| {
+                let store = Arc::clone(&store);
+                async move {
+                    let req = unwrap_request(&params);
+                    let profile_id = require_str(req, &["profileId", "profile_id"], "profileId")?;
+                    let remove_data_dir = req
+                        .get("removeDataDir")
+                        .or_else(|| req.get("remove_data_dir"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
+                    store
+                        .fp_runtime
+                        .delete_profile(&profile_id, remove_data_dir, &events)
+                        .await?;
+                    store.resync_slipwing_best_effort(&events).await;
+                    let status = store.fp_runtime.get_status(None).await?;
+                    to_json_value(status)
+                }
+            },
+        );
     }
 
     // 12. fingerprint_browser_set_default_profile
     {
         let store = Arc::clone(&store);
-        router.register("fingerprint_browser_set_default_profile", move |params, events| {
-            let store = Arc::clone(&store);
-            async move {
-                let req = unwrap_request(&params);
-                let profile_id = require_str(req, &["profileId", "profile_id"], "profileId")?;
-                store
-                    .fp_runtime
-                    .set_default_profile(&profile_id, &events)
-                    .await?;
-                store.resync_slipwing_best_effort(&events).await;
-                let status = store.fp_runtime.get_status(None).await?;
-                to_json_value(status)
-            }
-        });
+        router.register(
+            "fingerprint_browser_set_default_profile",
+            move |params, events| {
+                let store = Arc::clone(&store);
+                async move {
+                    let req = unwrap_request(&params);
+                    let profile_id = require_str(req, &["profileId", "profile_id"], "profileId")?;
+                    store
+                        .fp_runtime
+                        .set_default_profile(&profile_id, &events)
+                        .await?;
+                    store.resync_slipwing_best_effort(&events).await;
+                    let status = store.fp_runtime.get_status(None).await?;
+                    to_json_value(status)
+                }
+            },
+        );
     }
 
     // 13. fingerprint_browser_launch_profile
@@ -10062,64 +10604,76 @@ fn register_computer_use_fp_peer_commands(
     // 14. fingerprint_browser_stop_profile
     {
         let store = Arc::clone(&store);
-        router.register("fingerprint_browser_stop_profile", move |params, _events| {
-            let store = Arc::clone(&store);
-            async move {
-                let req = unwrap_request(&params);
-                let profile_id = require_str(req, &["profileId", "profile_id"], "profileId")?;
-                let stopped = store.fp_runtime.stop_profile(&profile_id)?;
-                Ok(Value::Bool(stopped))
-            }
-        });
+        router.register(
+            "fingerprint_browser_stop_profile",
+            move |params, _events| {
+                let store = Arc::clone(&store);
+                async move {
+                    let req = unwrap_request(&params);
+                    let profile_id = require_str(req, &["profileId", "profile_id"], "profileId")?;
+                    let stopped = store.fp_runtime.stop_profile(&profile_id)?;
+                    Ok(Value::Bool(stopped))
+                }
+            },
+        );
     }
 
     // 15. fingerprint_browser_open_runtime_dir
     {
         let store = Arc::clone(&store);
-        router.register("fingerprint_browser_open_runtime_dir", move |_params, _events| {
-            let store = Arc::clone(&store);
-            async move {
-                let path = store.fp_runtime.open_runtime_dir()?;
-                Ok(Value::String(path))
-            }
-        });
+        router.register(
+            "fingerprint_browser_open_runtime_dir",
+            move |_params, _events| {
+                let store = Arc::clone(&store);
+                async move {
+                    let path = store.fp_runtime.open_runtime_dir()?;
+                    Ok(Value::String(path))
+                }
+            },
+        );
     }
 
     // 16. fingerprint_browser_open_preview_target
     {
         let store = Arc::clone(&store);
-        router.register("fingerprint_browser_open_preview_target", move |params, _events| {
-            let store = Arc::clone(&store);
-            async move {
-                let req = unwrap_request(&params);
-                let url = require_str(req, &["url"], "url")?;
-                let profile_id = extract_str(req, &["profileId", "profile_id"]);
-                let target_id = extract_str(req, &["targetId", "target_id"]);
-                let info = store
-                    .fp_runtime
-                    .open_preview_target(profile_id, &url, target_id)
-                    .await?;
-                to_json_value(info)
-            }
-        });
+        router.register(
+            "fingerprint_browser_open_preview_target",
+            move |params, _events| {
+                let store = Arc::clone(&store);
+                async move {
+                    let req = unwrap_request(&params);
+                    let url = require_str(req, &["url"], "url")?;
+                    let profile_id = extract_str(req, &["profileId", "profile_id"]);
+                    let target_id = extract_str(req, &["targetId", "target_id"]);
+                    let info = store
+                        .fp_runtime
+                        .open_preview_target(profile_id, &url, target_id)
+                        .await?;
+                    to_json_value(info)
+                }
+            },
+        );
     }
 
     // 17. fingerprint_browser_close_preview_target
     {
         let store = Arc::clone(&store);
-        router.register("fingerprint_browser_close_preview_target", move |params, _events| {
-            let store = Arc::clone(&store);
-            async move {
-                let req = unwrap_request(&params);
-                let profile_id = require_str(req, &["profileId", "profile_id"], "profileId")?;
-                let target_id = require_str(req, &["targetId", "target_id"], "targetId")?;
-                let closed = store
-                    .fp_runtime
-                    .close_preview_target(&profile_id, &target_id)
-                    .await?;
-                Ok(Value::Bool(closed))
-            }
-        });
+        router.register(
+            "fingerprint_browser_close_preview_target",
+            move |params, _events| {
+                let store = Arc::clone(&store);
+                async move {
+                    let req = unwrap_request(&params);
+                    let profile_id = require_str(req, &["profileId", "profile_id"], "profileId")?;
+                    let target_id = require_str(req, &["targetId", "target_id"], "targetId")?;
+                    let closed = store
+                        .fp_runtime
+                        .close_preview_target(&profile_id, &target_id)
+                        .await?;
+                    Ok(Value::Bool(closed))
+                }
+            },
+        );
     }
 
     // ---- Peer Host (6 commands) ----
@@ -10488,12 +11042,27 @@ Host *
 
     #[test]
     fn ssh_arguments_separate_and_validate_each_endpoint_field() {
-        let args = build_ssh_base_args("fixture.invalid", 2222, "fixture", None, Some("relay@[::1]:22")).unwrap();
-        assert_eq!(&args[args.len()-4..], ["-l", "fixture", "--", "fixture.invalid"]);
-        for (host,user,port,jump) in [("-fixture","",22,None),("host","-fixture",22,None),
-            ("user@host","",22,None),("host","",0,None),("host","",22,Some("-fixture")),
-            ("host","",22,Some("relay:0"))] {
-            assert!(build_ssh_base_args(host,port,user,None,jump).is_err());
+        let args = build_ssh_base_args(
+            "fixture.invalid",
+            2222,
+            "fixture",
+            None,
+            Some("relay@[::1]:22"),
+        )
+        .unwrap();
+        assert_eq!(
+            &args[args.len() - 4..],
+            ["-l", "fixture", "--", "fixture.invalid"]
+        );
+        for (host, user, port, jump) in [
+            ("-fixture", "", 22, None),
+            ("host", "-fixture", 22, None),
+            ("user@host", "", 22, None),
+            ("host", "", 0, None),
+            ("host", "", 22, Some("-fixture")),
+            ("host", "", 22, Some("relay:0")),
+        ] {
+            assert!(build_ssh_base_args(host, port, user, None, jump).is_err());
         }
     }
 
@@ -10503,16 +11072,26 @@ Host *
         let root = dir.path().canonicalize().unwrap();
         fs::write(root.join("report.txt"), "ok").unwrap();
         let job = root.to_str().unwrap();
-        assert_eq!(std::io::read_to_string(task_resource(job, "report.txt").unwrap()).unwrap(),"ok");
-        for bad in ["../report.txt", "a/../report.txt", "C:/file", "/file", "./report.txt"] {
+        assert_eq!(
+            std::io::read_to_string(task_resource(job, "report.txt").unwrap()).unwrap(),
+            "ok"
+        );
+        for bad in [
+            "../report.txt",
+            "a/../report.txt",
+            "C:/file",
+            "/file",
+            "./report.txt",
+        ] {
             assert!(task_resource(job, bad).is_err());
         }
         assert!(task_resource(job, root.join("report.txt").to_str().unwrap()).is_err());
-        #[cfg(unix)] {
+        #[cfg(unix)]
+        {
             let other = tempfile::tempdir().unwrap();
             std::os::unix::fs::symlink(other.path(), root.join("alias")).unwrap();
             fs::write(other.path().join("report.txt"), "private fixture").unwrap();
-            assert!(task_resource(job,"alias/report.txt").is_err());
+            assert!(task_resource(job, "alias/report.txt").is_err());
         }
     }
 
@@ -10548,18 +11127,24 @@ Host *
     }
 
     #[tokio::test]
-    async fn registers_exact_138_commands_without_duplicates() {
+    async fn registers_exact_143_commands_without_duplicates() {
         let (dir, _store, router, _events) = setup_router("count");
         let commands = router.registered_commands();
-        assert_eq!(commands.len(), 138, "expected exactly 138 commands");
-        assert!(
-            commands.iter().any(|c| c == "flint_spark_worker"),
-            "flint_spark_worker should be registered to supersede flint_native stub"
-        );
-        assert!(
-            commands.iter().any(|c| c == "flint_spark_worker_call"),
-            "flint_spark_worker_call should be registered"
-        );
+        assert_eq!(commands.len(), 143, "expected exactly 143 commands");
+        for required in [
+            "flint_spark_worker",
+            "flint_spark_worker_call",
+            "flint_spark_agent_tools_list",
+            "flint_spark_agent_tool_invoke",
+            "flint_spark_bus_call",
+            "flint_spark_schedule_list",
+            "flint_spark_schedule_cancel",
+        ] {
+            assert!(
+                commands.iter().any(|c| c == required),
+                "{required} should be registered"
+            );
+        }
 
         // Ensure commands already owned by flint_native.rs (other than flint_spark_worker)
         // are NOT duplicated here.
@@ -10638,7 +11223,13 @@ Host *
             .dispatch("ssh_list_saved_connections", json!({}), events.clone())
             .await;
         assert_eq!(
-            saved_list.result.as_ref().unwrap().as_array().unwrap().len(),
+            saved_list
+                .result
+                .as_ref()
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
             1
         );
 
@@ -10754,7 +11345,9 @@ Host *
         assert_eq!(exists.result, Some(Value::Bool(true)));
 
         // Explicit local transport fixture (not evidence of SSH authentication).
-        let target = tokio::net::TcpListener::bind(("127.0.0.1",0)).await.unwrap();
+        let target = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
         let pf = router
             .dispatch(
                 "ssh_start_port_forward",
@@ -10774,15 +11367,26 @@ Host *
             .unwrap()
             .to_string();
         let port = pf.result.as_ref().unwrap()["localPort"].as_u64().unwrap() as u16;
-        let mut upstream = tokio::net::TcpStream::connect(("127.0.0.1",port)).await.unwrap();
-        let (mut downstream,_) = tokio::time::timeout(Duration::from_secs(3),target.accept()).await.unwrap().unwrap();
-        let mut bytes = [0;4];
+        let mut upstream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let (mut downstream, _) = tokio::time::timeout(Duration::from_secs(3), target.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut bytes = [0; 4];
         upstream.write_all(b"ping").await.unwrap();
-        tokio::time::timeout(Duration::from_secs(3),downstream.read_exact(&mut bytes)).await.unwrap().unwrap();
-        assert_eq!(&bytes,b"ping");
+        tokio::time::timeout(Duration::from_secs(3), downstream.read_exact(&mut bytes))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&bytes, b"ping");
         downstream.write_all(b"pong").await.unwrap();
-        tokio::time::timeout(Duration::from_secs(3),upstream.read_exact(&mut bytes)).await.unwrap().unwrap();
-        assert_eq!(&bytes,b"pong");
+        tokio::time::timeout(Duration::from_secs(3), upstream.read_exact(&mut bytes))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&bytes, b"pong");
 
         let pf_list = router
             .dispatch(
@@ -10791,7 +11395,10 @@ Host *
                 events.clone(),
             )
             .await;
-        assert_eq!(pf_list.result.as_ref().unwrap().as_array().unwrap().len(), 1);
+        assert_eq!(
+            pf_list.result.as_ref().unwrap().as_array().unwrap().len(),
+            1
+        );
 
         let pf_stop = router
             .dispatch(
@@ -10801,8 +11408,16 @@ Host *
             )
             .await;
         assert!(pf_stop.error.is_none());
-        assert_eq!(tokio::time::timeout(Duration::from_secs(3),upstream.read(&mut bytes)).await.unwrap().unwrap(),0);
-        assert!(tokio::net::TcpListener::bind(("127.0.0.1",port)).await.is_ok());
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(3), upstream.read(&mut bytes))
+                .await
+                .unwrap()
+                .unwrap(),
+            0
+        );
+        assert!(tokio::net::TcpListener::bind(("127.0.0.1", port))
+            .await
+            .is_ok());
 
         // Remote workspace open/get/close
         let open_ws = router
@@ -10822,7 +11437,11 @@ Host *
         assert_eq!(ws_info.result.as_ref().unwrap()["connectionId"], "conn-1");
 
         let _ = router
-            .dispatch("ssh_disconnect", json!({ "connectionId": "conn-1" }), events)
+            .dispatch(
+                "ssh_disconnect",
+                json!({ "connectionId": "conn-1" }),
+                events,
+            )
             .await;
         let _ = fs::remove_dir_all(&dir);
     }
@@ -10847,7 +11466,11 @@ Host *
                 events.clone(),
             )
             .await;
-        assert!(started.error.unwrap().message.contains("LAN relay is disabled"));
+        assert!(started
+            .error
+            .unwrap()
+            .message
+            .contains("LAN relay is disabled"));
 
         let status = router
             .dispatch("remote_connect_status", json!({}), events.clone())
@@ -10864,7 +11487,10 @@ Host *
         let devices = router
             .dispatch("account_list_devices", json!({}), events.clone())
             .await;
-        assert_eq!(devices.result.as_ref().unwrap()[0]["device_alias"], "Workstation");
+        assert_eq!(
+            devices.result.as_ref().unwrap()[0]["device_alias"],
+            "Workstation"
+        );
 
         // Dispatch submit -> status -> append -> continue -> transcript -> cancel
         let ws_dir = dir.join("ws");
@@ -10941,7 +11567,11 @@ Host *
         let (dir, _store, router, events) = setup_router("voice");
 
         let cat = router
-            .dispatch("flint_voice_get_catalog", json!({ "request": {} }), events.clone())
+            .dispatch(
+                "flint_voice_get_catalog",
+                json!({ "request": {} }),
+                events.clone(),
+            )
             .await;
         assert!(cat.error.is_none());
         let models = cat.result.as_ref().unwrap()["models"].as_array().unwrap();
@@ -11000,7 +11630,9 @@ Host *
                 events.clone(),
             )
             .await;
-        let terms = scanned.result.as_ref().unwrap()["terms"].as_array().unwrap();
+        let terms = scanned.result.as_ref().unwrap()["terms"]
+            .as_array()
+            .unwrap();
         assert!(terms.iter().any(|t| t == "flint-daemon-rpc"));
 
         let removed = router
@@ -11532,7 +12164,10 @@ Host *
             )
             .await;
         assert!(queried.error.is_none(), "{:?}", queried.error);
-        assert_eq!(queried.result.as_ref().unwrap()["rows"][0][1]["value"], "Coffee");
+        assert_eq!(
+            queried.result.as_ref().unwrap()["rows"][0][1]["value"],
+            "Coffee"
+        );
 
         // Flint Bus authorization
         let bus_ok = router
@@ -11574,7 +12209,10 @@ Host *
                 events.clone(),
             )
             .await;
-        assert_eq!(snap_list.result.as_ref().unwrap().as_array().unwrap().len(), 1);
+        assert_eq!(
+            snap_list.result.as_ref().unwrap().as_array().unwrap().len(),
+            1
+        );
 
         // Bundle export -> inspect -> rejected import over the live installation
         let install = store.spark_dir(&spark_id).unwrap();
@@ -11624,8 +12262,13 @@ Host *
                 events.clone(),
             )
             .await;
-        let collision = imported.error.expect("import over an existing Spark succeeded");
-        assert!(collision.message.contains("already installed"), "{collision:?}");
+        let collision = imported
+            .error
+            .expect("import over an existing Spark succeeded");
+        assert!(
+            collision.message.contains("already installed"),
+            "{collision:?}"
+        );
         assert_eq!(fs::read(install.join("spark.json")).unwrap(), original);
         assert_eq!(fs::read(&sentinel).unwrap(), b"updated since export");
 
@@ -11638,7 +12281,11 @@ Host *
                 events.clone(),
             )
             .await;
-        assert!(ensured.error.unwrap().message.contains("Agent access is not enabled"));
+        assert!(ensured
+            .error
+            .unwrap()
+            .message
+            .contains("Agent access is not enabled"));
 
         let run = router
             .dispatch(
@@ -11647,7 +12294,11 @@ Host *
                 events.clone(),
             )
             .await;
-        assert!(run.error.unwrap().message.contains("Agent access is not enabled"));
+        assert!(run
+            .error
+            .unwrap()
+            .message
+            .contains("Agent access is not enabled"));
 
         let stale = router
             .dispatch(
@@ -11656,7 +12307,11 @@ Host *
                 events.clone(),
             )
             .await;
-        assert!(stale.error.unwrap().message.contains("Agent access is not enabled"));
+        assert!(stale
+            .error
+            .unwrap()
+            .message
+            .contains("Agent access is not enabled"));
 
         let rendered = router
             .dispatch(
@@ -11718,7 +12373,10 @@ Host *
                 events.clone(),
             )
             .await;
-        assert_eq!(toggled.result.as_ref().unwrap()["template"]["items"][0]["done"], true);
+        assert_eq!(
+            toggled.result.as_ref().unwrap()["template"]["items"][0]["done"],
+            true
+        );
 
         let pinned = router
             .dispatch(
@@ -11767,7 +12425,10 @@ Host *
                 events.clone(),
             )
             .await;
-        assert_eq!(fp_default.result.as_ref().unwrap()["defaultProfileId"], prof_id);
+        assert_eq!(
+            fp_default.result.as_ref().unwrap()["defaultProfileId"],
+            prof_id
+        );
 
         // Peer Host
         let _ = router
@@ -11818,7 +12479,9 @@ Host *
         };
         let _ = child.wait();
         {
-            let pid_name = openbitfun_core::service::fingerprint_browser::DEFAULT_FINGERPRINT_PROFILE_ID.to_string();
+            let pid_name =
+                openbitfun_core::service::fingerprint_browser::DEFAULT_FINGERPRINT_PROFILE_ID
+                    .to_string();
             store.fp_runtime.insert_running_child_for_test(
                 pid_name.clone(),
                 openbitfun_core::service::fingerprint_browser::RunningBrowserInstance {
@@ -11887,7 +12550,10 @@ Host *
             let transfers = store.transfers.lock().unwrap();
             let cancelled = &transfers.early;
             assert_eq!(cancelled.len(), MAX_CANCELLED_TRANSFERS);
-            assert!(!cancelled.contains("tx-0"), "oldest entry should be evicted");
+            assert!(
+                !cancelled.contains("tx-0"),
+                "oldest entry should be evicted"
+            );
             assert!(
                 cancelled.contains("tx-259"),
                 "newest entry must NOT be wiped by abrupt clear()"
@@ -12123,7 +12789,9 @@ Host *
             )
             .await;
         // Either returns Ok([]) or a clean command error without panicking
-        assert!(docker_res.error.is_some() || docker_res.result.as_ref().is_some_and(Value::is_array));
+        assert!(
+            docker_res.error.is_some() || docker_res.result.as_ref().is_some_and(Value::is_array)
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -12360,15 +13028,33 @@ Host *
     #[tokio::test]
     async fn legacy_spark_calls_cannot_promote_read_scopes_or_select_a_different_fs_handler() {
         let (dir, _store, router, events) = setup_router("host-policy");
-        let created = router.dispatch("flint_spark_create", json!({
-            "request": { "name":"Fixture policy", "source":{"html":"<p>fixture</p>"},
-                "permissions":{"node":{"enabled":false},"fs":{"read":[dir]}} }
-        }),events.clone()).await.result.unwrap();
+        let created = router
+            .dispatch(
+                "flint_spark_create",
+                json!({
+                    "request": { "name":"Fixture policy", "source":{"html":"<p>fixture</p>"},
+                        "permissions":{"node":{"enabled":false},"fs":{"read":[dir]}} }
+                }),
+                events.clone(),
+            )
+            .await
+            .result
+            .unwrap();
         let id = created["id"].as_str().unwrap();
         let target = dir.join("read-only");
-        for (rpc, op) in [("flint_spark_worker","hostCall"), ("flint_spark_worker","call"), ("flint_spark_worker_call","call")] {
-            let res = router.dispatch(rpc, json!({"request":{"op":op,"sparkId":id,"method":"fs.writeFile",
-                "params":{"path":target,"data":"denied"}}}),events.clone()).await;
+        for (rpc, op) in [
+            ("flint_spark_worker", "hostCall"),
+            ("flint_spark_worker", "call"),
+            ("flint_spark_worker_call", "call"),
+        ] {
+            let res = router
+                .dispatch(
+                    rpc,
+                    json!({"request":{"op":op,"sparkId":id,"method":"fs.writeFile",
+                "params":{"path":target,"data":"denied"}}}),
+                    events.clone(),
+                )
+                .await;
             assert!(res.error.unwrap().message.contains("not allowed"));
             assert!(!target.exists());
         }
@@ -12544,7 +13230,10 @@ Host *
                     saw_shutdown_stop = true;
                 }
             }
-            assert!(saw_push, "expected worker push event on {worker_push_event}");
+            assert!(
+                saw_push,
+                "expected worker push event on {worker_push_event}"
+            );
             assert!(
                 saw_shutdown_stop,
                 "expected spark-worker-stopped on daemon shutdown"
@@ -12837,7 +13526,11 @@ Host *
             .unwrap();
         store
             .config_store
-            .set_path("ai.default_models", json!({ "primary": "m-primary" }), &events)
+            .set_path(
+                "ai.default_models",
+                json!({ "primary": "m-primary" }),
+                &events,
+            )
             .await
             .unwrap();
 
@@ -12865,7 +13558,9 @@ Host *
         assert_eq!(synced["ai"]["max_rounds"], 9);
         assert_eq!(synced["ai"]["models"][0]["id"], "m-primary");
         assert_eq!(synced["ai"]["models"][0]["api_key"], "sk-test-sync");
-        assert!(synced["ai"]["models"][0]["auth"].get("access_token").is_none());
+        assert!(synced["ai"]["models"][0]["auth"]
+            .get("access_token")
+            .is_none());
         assert_eq!(synced["ai"]["default_models"]["primary"], "m-primary");
 
         // 8. Corrupt existing target app.json refuses to overwrite
@@ -12913,7 +13608,12 @@ Host *
             )
             .route(
                 "/v1/audio/transcriptions",
-                post(|| async { (StatusCode::OK, json!({ "text": "<|zh|> 语音测试通过" }).to_string()) }),
+                post(|| async {
+                    (
+                        StatusCode::OK,
+                        json!({ "text": "<|zh|> 语音测试通过" }).to_string(),
+                    )
+                }),
             );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();

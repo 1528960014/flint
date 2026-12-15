@@ -294,6 +294,37 @@ pub fn build_bridge_script(
       message: (opts) => _rpc('dialog.message', opts || {{}}),
     }},
 
+    // Flint Bus namespace — fail-closed access to Flint Items, Workspace, and per-Spark Schedules.
+    bus: {{
+      call: (method, params) => _rpc(String(method || ''), params || {{}}),
+      items: {{
+        list:    (params) => _rpc('bus.items.list', params || {{}}),
+        read:    (params) => _rpc('bus.items.read', params || {{}}),
+        get:     (params) => _rpc('bus.items.get', params || {{}}),
+        create:  (params) => _rpc('bus.items.create', params || {{}}),
+        update:  (params) => _rpc('bus.items.update', params || {{}}),
+        comment: (params) => _rpc('bus.items.comment', params || {{}}),
+        close:   (params) => _rpc('bus.items.close', params || {{}}),
+      }},
+      workspace: {{
+        read:        (params) => _rpc('bus.workspace.read', params || {{}}),
+        active:      (params) => _rpc('bus.workspace.active', params || {{}}),
+        list:        (params) => _rpc('bus.workspace.list', params || {{}}),
+        subscribe:   (params) => _rpc('bus.workspace.subscribe', params || {{}}),
+        unsubscribe: ()       => _rpc('bus.workspace.unsubscribe', {{}}),
+      }},
+      schedule: {{
+        register: (params) => _rpc('bus.schedule.register', params || {{}}),
+        list:     ()       => _rpc('bus.schedule.list', {{}}),
+        pause:    (jobId)  => _rpc('bus.schedule.pause', {{ jobId }}),
+        resume:   (jobId)  => _rpc('bus.schedule.resume', {{ jobId }}),
+        cancel:   (jobIdOrOpts) => _rpc('bus.schedule.cancel', typeof jobIdOrOpts === 'string' ? {{ jobId: jobIdOrOpts }} : (jobIdOrOpts || {{}})),
+        trigger:  (jobId)  => _rpc('bus.schedule.trigger', {{ jobId }}),
+      }},
+      onEvent:  (fn) => app.on('bus:event', fn),
+      offEvent: (fn) => app.off('bus:event', fn),
+    }},
+
     // AI namespace — proxies to host application AI client (no API key exposure).
     _aiStreams: {{}},
     ai: {{

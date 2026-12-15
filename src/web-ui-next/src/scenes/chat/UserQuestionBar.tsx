@@ -34,7 +34,7 @@ function QuestionForm({ item }: { item: PendingQuestionItem }) {
     void respond(answers);
   };
   return (
-    <form aria-label="待回答问题" onSubmit={submit} className="mx-auto mb-2 max-h-72 w-full max-w-3xl overflow-auto rounded-lg border border-border bg-surface p-3 text-sm">
+    <form aria-label="待回答问题" onSubmit={submit} className="mx-auto mb-2 max-h-72 w-full max-w-3xl overflow-auto rounded-xl border-[length:var(--flint-hairline)] border-border bg-surface p-3.5 text-sm shadow-control">
       {item.questions.map((q, i) => (
         <fieldset key={i} disabled={busy} className="mb-2 space-y-1">
           <legend className="font-medium">{q.question}</legend>

@@ -2557,62 +2557,130 @@ fn register_filesystem_at(
 
     // --- File write & mutation ---
 
-    routing.register(router, "write_file_content", |params, _events| async move {
-        let req = &params;
-        let (_raw, resolved) =
-            resolve_request_path(req, &["filePath", "file_path", "path"], "filePath")?;
-        let content = get_str(req, &["content"])
-            .ok_or_else(|| "Missing 'content' parameter".to_string())?
-            .to_string();
-        let expected_hash =
-            get_str(req, &["expectedHash", "expected_hash"]).map(str::to_string);
+    let write_workspace_store = infra_ext_store.as_ref().map(|s| s.workspace_store());
+    routing.register(router, "write_file_content", move |params, events| {
+        let workspace_store = write_workspace_store.clone();
+        async move {
+            let req = &params;
+            let (_raw, resolved) =
+                resolve_request_path(req, &["filePath", "file_path", "path"], "filePath")?;
+            let content = get_str(req, &["content"])
+                .ok_or_else(|| "Missing 'content' parameter".to_string())?
+                .to_string();
+            let expected_hash =
+                get_str(req, &["expectedHash", "expected_hash"]).map(str::to_string);
 
-        tokio::task::spawn_blocking(move || {
-            atomic_write_bytes_checked(&resolved, content.as_bytes(), expected_hash.as_deref())
-        })
-        .await
-        .map_err(|err| format!("Write file task failed: {err}"))??;
-        Ok(Value::Null)
+            let resolved_for_write = resolved.clone();
+            tokio::task::spawn_blocking(move || {
+                atomic_write_bytes_checked(
+                    &resolved_for_write,
+                    content.as_bytes(),
+                    expected_hash.as_deref(),
+                )
+            })
+            .await
+            .map_err(|err| format!("Write file task failed: {err}"))??;
+
+            if let Some(ws_store) = workspace_store {
+                if crate::workspace::is_identity_markdown_path(&resolved) {
+                    match ws_store.sync_identity_for_file_path(&resolved).await {
+                        Ok(Some((ws, changed_fields))) => {
+                            let changed_refs: Vec<&str> =
+                                changed_fields.iter().map(String::as_str).collect();
+                            crate::workspace::emit_workspace_identity_changed(
+                                &events,
+                                &ws,
+                                &changed_refs,
+                            );
+                        }
+                        Ok(None) => {}
+                        Err(err) => {
+                            log::warn!(
+                                "Failed to sync assistant identity after write_file_content: path='{}' error={err}",
+                                resolved.display()
+                            );
+                        }
+                    }
+                }
+            }
+            Ok(Value::Null)
+        }
     });
 
-    routing.register(router, "create_file", |params, _events| async move {
-        let req = &params;
-        let (_raw, resolved) =
-            resolve_request_path(req, &["path", "filePath", "file_path"], "path")?;
-        let content = get_str(req, &["content"]).unwrap_or("").to_string();
-        let overwrite = get_bool(req, &["overwrite"], false);
+    let create_workspace_store = infra_ext_store.as_ref().map(|s| s.workspace_store());
+    routing.register(router, "create_file", move |params, events| {
+        let workspace_store = create_workspace_store.clone();
+        async move {
+            let req = &params;
+            let (_raw, resolved) =
+                resolve_request_path(req, &["path", "filePath", "file_path"], "path")?;
+            let content = get_str(req, &["content"]).unwrap_or("").to_string();
+            let overwrite = get_bool(req, &["overwrite"], false);
 
-        tokio::task::spawn_blocking(move || {
-            if resolved.is_dir() {
-                return Err(format!(
-                    "Path already exists and is a directory: '{}'",
-                    resolved.display()
-                ));
-            }
-            if overwrite {
-                return atomic_write_bytes(&resolved, content.as_bytes());
-            }
-            if resolved.exists() {
-                return Err(format!("File already exists: '{}'", resolved.display()));
-            }
-            ensure_parent_dir(&resolved)?;
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&resolved)
-                .map_err(|err| format!("Failed to create file '{}': {err}", resolved.display()))?;
-            if !content.is_empty() {
-                file.write_all(content.as_bytes()).map_err(|err| {
-                    format!("Failed to write initial content to '{}': {err}", resolved.display())
+            let resolved_for_create = resolved.clone();
+            tokio::task::spawn_blocking(move || {
+                if resolved_for_create.is_dir() {
+                    return Err(format!(
+                        "Path already exists and is a directory: '{}'",
+                        resolved_for_create.display()
+                    ));
+                }
+                if overwrite {
+                    return atomic_write_bytes(&resolved_for_create, content.as_bytes());
+                }
+                if resolved_for_create.exists() {
+                    return Err(format!(
+                        "File already exists: '{}'",
+                        resolved_for_create.display()
+                    ));
+                }
+                ensure_parent_dir(&resolved_for_create)?;
+                let mut file = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&resolved_for_create)
+                    .map_err(|err| {
+                        format!(
+                            "Failed to create file '{}': {err}",
+                            resolved_for_create.display()
+                        )
+                    })?;
+                if !content.is_empty() {
+                    file.write_all(content.as_bytes()).map_err(|err| {
+                        format!(
+                            "Failed to write initial content to '{}': {err}",
+                            resolved_for_create.display()
+                        )
+                    })?;
+                }
+                file.sync_all().map_err(|err| {
+                    format!(
+                        "Failed to sync file '{}': {err}",
+                        resolved_for_create.display()
+                    )
                 })?;
+                Ok(())
+            })
+            .await
+            .map_err(|err| format!("Create file task failed: {err}"))??;
+
+            if let Some(ws_store) = workspace_store {
+                if crate::workspace::is_identity_markdown_path(&resolved) {
+                    if let Ok(Some((ws, changed_fields))) =
+                        ws_store.sync_identity_for_file_path(&resolved).await
+                    {
+                        let changed_refs: Vec<&str> =
+                            changed_fields.iter().map(String::as_str).collect();
+                        crate::workspace::emit_workspace_identity_changed(
+                            &events,
+                            &ws,
+                            &changed_refs,
+                        );
+                    }
+                }
             }
-            file.sync_all()
-                .map_err(|err| format!("Failed to sync file '{}': {err}", resolved.display()))?;
-            Ok(())
-        })
-        .await
-        .map_err(|err| format!("Create file task failed: {err}"))??;
-        Ok(Value::Null)
+            Ok(Value::Null)
+        }
     });
 
     routing.register(router, "create_directory", |params, _events| async move {

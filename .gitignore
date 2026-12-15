@@ -154,3 +154,4 @@ AGENTS.override.md
 /src/crates/assembly/core/builtin_skills/visualize/authoring/
 
 /.visualize-runtime/
+/.flint/

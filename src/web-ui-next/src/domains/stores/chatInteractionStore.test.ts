@@ -1,10 +1,19 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  COMPOSER_DRAFTS_STORAGE_KEY,
+  flushPendingDraftWrite,
+  hasPendingDraftWrite,
+} from './chatDraftStorage';
 // eslint-disable-next-line no-restricted-imports -- unit test importing its own subject
 import { useChatInteractionStore } from './chatInteractionStore';
 
 describe('chatInteractionStore', () => {
   beforeEach(() => {
     useChatInteractionStore.getState().resetAll();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it('isolates drafts, attachments, and model/mode overrides per session', () => {
@@ -62,5 +71,36 @@ describe('chatInteractionStore', () => {
 
     store.closeRewindDialog();
     expect(useChatInteractionStore.getState().rewindTarget).toBeNull();
+  });
+
+  it('persists drafts, retains pending writes on storage failure, and recovers cross-window updates without clobbering newer edits', () => {
+    const store = useChatInteractionStore.getState();
+    store.setDraftText('s-persist', 'unsent draft');
+    expect(window.localStorage.getItem(COMPOSER_DRAFTS_STORAGE_KEY)).toContain('unsent draft');
+
+    // Simulate quota failure: pending write is retained until storage recovers
+    const setSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+      throw new Error('QuotaExceededError');
+    });
+    store.setDraftText('s-persist', 'after quota error');
+    expect(hasPendingDraftWrite()).toBe(true);
+    setSpy.mockRestore();
+    expect(flushPendingDraftWrite()).toBe(true);
+    expect(hasPendingDraftWrite()).toBe(false);
+    expect(window.localStorage.getItem(COMPOSER_DRAFTS_STORAGE_KEY)).toContain('after quota error');
+
+    // External window writes a newer draft for s-other and an older draft for s-persist
+    const now = Date.now();
+    window.localStorage.setItem(
+      COMPOSER_DRAFTS_STORAGE_KEY,
+      JSON.stringify({
+        's-persist': { text: 'stale external', attachmentPaths: [], updatedAt: now - 60_000 },
+        's-other': { text: 'recovered from window B', attachmentPaths: [], updatedAt: now + 60_000 },
+      }),
+    );
+    store.syncDraftsFromStorage();
+    const after = useChatInteractionStore.getState().draftsBySession;
+    expect(after['s-persist']?.text).toBe('after quota error');
+    expect(after['s-other']?.text).toBe('recovered from window B');
   });
 });

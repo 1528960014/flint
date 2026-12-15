@@ -5,7 +5,7 @@ import { canUseUpstream, statusLabel, statusTone } from './missionPresentation';
 import type { DagNodeLayout } from './types';
 import './dagMotion.css';
 
-const port = 'absolute z-10 grid size-6 place-items-center rounded-full border border-border-strong bg-surface-elevated text-text hover:border-accent focus-visible:outline-accent cursor-crosshair';
+const port = 'absolute z-10 grid size-6 place-items-center rounded-full border-[length:var(--flint-hairline)] border-control-edge bg-surface-elevated text-text shadow-control transition-colors hover:border-accent focus-visible:outline-accent cursor-crosshair';
 export const DagCard = memo(function DagCard({ node: n, draft, selected, linking, busy, added }: {
   node: DagNodeLayout; draft: boolean; selected: boolean; linking: boolean; busy: boolean; added: boolean;
 }) {
@@ -15,8 +15,8 @@ export const DagCard = memo(function DagCard({ node: n, draft, selected, linking
   return <div data-card={n.id} className="absolute" style={{ left: n.x, top: n.y, width: n.width, height: n.height }}>
     <Card render={<button type="button" />} variant="outlined" data-dag-node={n.id}
       aria-pressed={selected} data-new={added || undefined}
-      className={cn('flint-focus flex size-full flex-col justify-between px-3.5 py-2.5 text-left text-text hover:border-border-strong focus-visible:outline-accent cursor-grab',
-        selected ? 'border-accent ring-1 ring-accent' : 'border-border')}>
+      className={cn('flint-focus flex size-full flex-col justify-between px-3.5 py-2.5 text-left text-text transition-colors hover:border-control-hover focus-visible:outline-accent cursor-grab',
+        selected ? 'border-accent bg-surface-elevated ring-1 ring-accent/35' : 'border-border')}>
       <span className="flex items-start justify-between gap-2">
         <span className="line-clamp-2 break-words text-xs font-semibold">{n.title}</span>
         <span className="relative shrink-0" key={n.status}>
@@ -26,7 +26,7 @@ export const DagCard = memo(function DagCard({ node: n, draft, selected, linking
           </span>}
         </span>
       </span>
-      <span className="flex items-center justify-between gap-1 text-[11px] text-text-muted">
+      <span className="flex items-center justify-between gap-1 text-meta text-text-muted">
         <span className="truncate">{n.subtitle}</span><span className="shrink-0">{n.kind === 'draft' ? '蓝图' : n.kind === 'squad' ? '小队' : '单兵'}{n.artifactCount ? ' · ' + n.artifactCount + ' 产物' : ''}</span>
       </span>
     </Card>

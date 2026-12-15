@@ -1,4 +1,23 @@
-import type { SparkMeta, SparkPermissions } from '@/infrastructure/api/service-api/SparkAPI';
+import type {
+  SparkAgentToolSpec,
+  SparkCommandSpec,
+  SparkMeta,
+  SparkPermissions,
+  SparkSurfaceKind,
+} from '@/infrastructure/api/service-api/SparkAPI';
+
+export type SparkBusPermissionFlag = 'flint.items' | 'flint.workspace' | 'schedule' | 'db';
+
+export interface Spark3CapabilitiesSummary {
+  surfaces: SparkSurfaceKind[];
+  agentTools: SparkAgentToolSpec[];
+  commands: SparkCommandSpec[];
+  backgroundAudio: boolean;
+  mediaWebview: boolean;
+  mediaDomains: string[];
+  busPermissions: SparkBusPermissionFlag[];
+  hasAny: boolean;
+}
 
 export type MiniAppDetailSource = 'builtin' | 'installed';
 
@@ -107,4 +126,42 @@ export function projectMiniAppDetailCapabilities(
 
 export function resolveMiniAppDetailSource(appId: string): MiniAppDetailSource {
   return appId.startsWith('builtin-') ? 'builtin' : 'installed';
+}
+
+export function projectSpark3Capabilities(
+  app: Pick<SparkMeta, 'spark_surfaces' | 'permissions'>,
+): Spark3CapabilitiesSummary {
+  const s = app.spark_surfaces;
+  const p = app.permissions ?? {};
+  const surfaces = s?.surfaces ? [...s.surfaces] : [];
+  const agentTools = s?.agent_tools ? [...s.agent_tools] : [];
+  const commands = s?.commands ? [...s.commands] : [];
+  const backgroundAudio = s?.background_audio === true;
+  const mediaWebview = s?.media_webview === true;
+  const mediaDomains = s?.media_domains ? [...s.media_domains] : [];
+
+  const busPermissions: SparkBusPermissionFlag[] = [];
+  if (p['flint.items'] === true) busPermissions.push('flint.items');
+  if (p['flint.workspace'] === true) busPermissions.push('flint.workspace');
+  if (p.schedule === true) busPermissions.push('schedule');
+  if (p.db === true) busPermissions.push('db');
+
+  const hasAny =
+    surfaces.length > 0
+    || agentTools.length > 0
+    || commands.length > 0
+    || backgroundAudio
+    || mediaWebview
+    || busPermissions.length > 0;
+
+  return {
+    surfaces,
+    agentTools,
+    commands,
+    backgroundAudio,
+    mediaWebview,
+    mediaDomains,
+    busPermissions,
+    hasAny,
+  };
 }

@@ -16,6 +16,7 @@ export interface DomainEventMap {
   'settings:dirtyChanged': { dirty: boolean; sectionId: string };
   'daemon:reconnected': { previousState: string };
   'daemon:eventStreamLagged': { sessionId?: string; dropped?: number };
+  'acp:accountSwitched': { accountId: string | null };
   'toast:push': Omit<ToastItem, 'id'>;
 }
 

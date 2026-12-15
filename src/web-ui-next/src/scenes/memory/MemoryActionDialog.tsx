@@ -27,7 +27,7 @@ export function MemoryActionDialog({ action, scopes, busy, blocked, error, onClo
             : '选择一个作用域处理重复记忆。归并后的旧版本不再出现在当前列表中。'}
         </AlertDialogDescription>
         {action.kind === 'forget' ? (
-          <blockquote className="max-h-32 overflow-auto break-words rounded-lg border border-border bg-canvas p-3 text-sm">
+          <blockquote className="max-h-32 overflow-auto break-words rounded-xl border-[length:var(--flint-hairline)] border-border bg-field p-3 text-sm">
             <div className="mb-1 text-xs text-accent">{scopeLabels[action.entry.scope]}</div>
             <strong>{action.entry.title}</strong><p className="mt-1 text-text-muted">{action.entry.text}</p>
           </blockquote>

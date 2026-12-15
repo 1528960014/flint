@@ -1,5 +1,5 @@
 import { Tabs as Base } from '@base-ui/react/tabs';
-import { Children, forwardRef, isValidElement, useId, type ComponentPropsWithRef } from 'react';
+import { Children, forwardRef, isValidElement, useId, useMemo, type ComponentPropsWithRef } from 'react';
 import { SlidingPill, type SlidingPillProps } from '../motion/SlidingPill';
 import { MotionProvider } from '../motion/MotionProvider';
 import { SelectionScope, useSelectionRender } from './Tabs.pill';
@@ -18,11 +18,20 @@ export function TabsList({ className, children, ...props }: TabsListProps) {
   const parts = Children.toArray(children);
   const indicator = parts.find(child => isValidElement(child) && child.type === SlidingPill);
   const legacy = isValidElement<SlidingPillProps>(indicator) ? indicator.props : undefined;
-  const pill = legacy && { ...legacy };
-  if (pill) { delete pill.activeKey; delete pill.targetRef; }
+  const pillClassName = legacy?.className;
+  const pillStyle = legacy?.style;
   const external = !!legacy?.targetRef;
+  const scope = useMemo(() => {
+    if (external) return null;
+    if (!legacy) return { id, pill: undefined };
+    const pill = { ...legacy };
+    delete pill.activeKey;
+    delete pill.targetRef;
+    return { id, pill };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- stabilize pill by visual identity across parent renders
+  }, [external, id, !!legacy, pillClassName, pillStyle]);
   return (
-    <MotionProvider features="max"><SelectionScope.Provider value={external ? null : { id, pill }}>
+    <MotionProvider features="max"><SelectionScope.Provider value={scope}>
       <Base.List data-slot="tabs-list" className={partClass(
         'relative isolate inline-flex items-center gap-0.5 rounded-xl bg-field p-1 data-[orientation=vertical]:flex-col', className,
       )} {...props}>

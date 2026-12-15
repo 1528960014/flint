@@ -48,10 +48,10 @@ export function TerminalTabBar({
               key={id}
               data-terminal-tab={id}
               className={cn(
-                'relative isolate flex h-7 max-w-[180px] shrink-0 items-center gap-1.5 rounded-md border px-2 text-xs transition-colors',
+                'relative isolate flex h-7 max-w-[180px] shrink-0 items-center gap-1.5 rounded-md border-[length:var(--flint-hairline)] px-2 text-xs transition-colors',
                 isActive
-                  ? 'border-border-strong text-text font-medium'
-                  : 'border-transparent text-text-muted hover:bg-surface-elevated hover:text-text',
+                  ? 'border-control-edge text-text font-medium shadow-control'
+                  : 'border-transparent text-text-muted hover:bg-hover-wash hover:text-text',
               )}
             >
               <SpringPill active={isActive} layoutId={pill} className="bg-canvas" />
@@ -111,7 +111,7 @@ export function TerminalTabBar({
             size="sm"
             onClick={() => onInterrupt(activeTerminalId)}
             title="发送 Ctrl+C 中断当前命令"
-            className="h-6 px-2 text-[11px]"
+            className="h-6 px-2 text-meta"
           >
             <StopCircle className="h-3.5 w-3.5 text-warning" />
             <span>中断</span>
@@ -121,7 +121,7 @@ export function TerminalTabBar({
             size="sm"
             onClick={() => onClear(activeTerminalId)}
             title="清空当前终端屏幕"
-            className="h-6 px-2 text-[11px]"
+            className="h-6 px-2 text-meta"
           >
             <Eraser className="h-3.5 w-3.5" />
             <span>清屏</span>

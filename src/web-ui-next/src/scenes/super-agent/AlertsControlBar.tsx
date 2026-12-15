@@ -78,13 +78,13 @@ export function AlertsControlBar({
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
                     <span className="break-words text-xs font-medium text-text">{alert.title}</span>
-                    <span className="text-[11px] text-text">{alert.severity === 'danger' ? '严重' : alert.severity === 'warning' ? '警告' : '提示'}</span>
+                    <span className="text-meta text-text">{alert.severity === 'danger' ? '严重' : alert.severity === 'warning' ? '警告' : '提示'}</span>
                     <Badge>
                       {alert.kind}
                     </Badge>
                   </div>
                   {alert.detail ? (
-                    <p className="mt-0.5 text-[11px] text-text-muted break-words">{alert.detail}</p>
+                    <p className="mt-0.5 text-meta text-text-muted break-words">{alert.detail}</p>
                   ) : null}
                 </div>
               </div>

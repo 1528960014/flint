@@ -7,34 +7,40 @@
 use crate::customization::{
     apply_draft_customization_metadata, decline_builtin_update_metadata,
     declined_builtin_update_needs_local_snapshot, is_current_declined_builtin_update,
-    mark_builtin_update_available_metadata, SparkCustomizationBaseline,
-    MiniAppCustomizationLocalSnapshot, SparkCustomizationMetadata,
+    mark_builtin_update_available_metadata, MiniAppCustomizationLocalSnapshot,
+    SparkCustomizationBaseline, SparkCustomizationMetadata,
 };
-use crate::draft::{
-    build_draft_manifest, build_draft_response, SparkDraft, SparkDraftManifest,
-};
+use crate::draft::{build_draft_manifest, build_draft_response, SparkDraft, SparkDraftManifest};
 use crate::lifecycle::{
     apply_display_name, apply_draft_permission_update_result, apply_draft_source_sync_result,
-    apply_draft_to_active,
-    apply_import_runtime_state, apply_recompile_result, apply_sync_from_fs_result,
-    apply_update_patch, build_created_app, clear_worker_restart_required_state,
-    ensure_runtime_state, mark_deps_installed_state, prepare_draft_app, prepare_rollback_app,
-    SparkCreateInput, SparkUpdatePatch,
+    apply_draft_to_active, apply_import_runtime_state, apply_recompile_result,
+    apply_sync_from_fs_result, apply_update_patch, build_created_app,
+    clear_worker_restart_required_state, ensure_runtime_state, mark_deps_installed_state,
+    prepare_draft_app, prepare_rollback_app, SparkCreateInput, SparkUpdatePatch,
 };
+use crate::model::{Spark, SparkMeta, SparkSource};
 use crate::ports::{
-    SparkCompilePort, SparkImportFromPathRequest, MiniAppImportPort, SparkPortError,
+    MiniAppImportPort, SparkCompilePort, SparkImportFromPathRequest, SparkPortError,
     SparkPortErrorKind, SparkPortResult, SparkStoragePort,
 };
 use crate::storage_layout::{
     build_import_bundle_plan, MiniAppImportBundlePlanError, SparkImportBundleWriteRequest,
 };
-use crate::model::{Spark, SparkMeta, SparkSource};
 
-fn validate_chrome(
-    chrome: Option<&crate::chrome::SparkChrome>,
-) -> SparkPortResult<()> {
+fn validate_chrome(chrome: Option<&crate::chrome::SparkChrome>) -> SparkPortResult<()> {
     if let Some(chrome) = chrome {
         chrome
+            .validate()
+            .map_err(|error| SparkPortError::new(SparkPortErrorKind::InvalidInput, error))?;
+    }
+    Ok(())
+}
+
+fn validate_spark_surfaces(
+    spark_surfaces: Option<&crate::model::SparkSurfaceManifest>,
+) -> SparkPortResult<()> {
+    if let Some(surfaces) = spark_surfaces {
+        surfaces
             .validate()
             .map_err(|error| SparkPortError::new(SparkPortErrorKind::InvalidInput, error))?;
     }
@@ -63,10 +69,7 @@ impl<'a> SparkRuntimeFacade<'a> {
         Ok(metas)
     }
 
-    pub async fn load_app_ensuring_runtime_state(
-        &self,
-        app_id: String,
-    ) -> SparkPortResult<Spark> {
+    pub async fn load_app_ensuring_runtime_state(&self, app_id: String) -> SparkPortResult<Spark> {
         let mut app = self.storage.load(app_id).await?;
         if ensure_runtime_state(&mut app) {
             self.storage.save(app.clone()).await?;
@@ -82,6 +85,7 @@ impl<'a> SparkRuntimeFacade<'a> {
         now: i64,
     ) -> SparkPortResult<Spark> {
         validate_chrome(input.chrome.as_ref())?;
+        validate_spark_surfaces(input.spark_surfaces.as_ref())?;
         let app = build_created_app(id, input, compiled_html, now);
         self.storage.save(app.clone()).await?;
         Ok(app)
@@ -96,6 +100,7 @@ impl<'a> SparkRuntimeFacade<'a> {
         now: i64,
     ) -> SparkPortResult<Spark> {
         validate_chrome(patch.chrome.as_ref())?;
+        validate_spark_surfaces(patch.spark_surfaces.as_ref())?;
         let app = apply_update_patch(&previous_app, patch, compiled_html, now);
         self.storage
             .save_version(app_id, previous_app.version, previous_app)
@@ -143,6 +148,7 @@ impl<'a> SparkRuntimeFacade<'a> {
         let draft_root = draft.draft_root.clone();
         let mut manifest = manifest_from_draft(&draft);
         validate_chrome(draft.app.chrome.as_ref())?;
+        validate_spark_surfaces(draft.app.spark_surfaces.as_ref())?;
         let app = apply_draft_source_sync_result(draft.app, compiled_html, now);
         manifest.updated_at = app.updated_at;
         self.save_draft_with_manifest(app_id, draft_root, app, manifest)
@@ -207,6 +213,7 @@ impl<'a> SparkRuntimeFacade<'a> {
         now: i64,
     ) -> SparkPortResult<Spark> {
         validate_chrome(draft_app.chrome.as_ref())?;
+        validate_spark_surfaces(draft_app.spark_surfaces.as_ref())?;
         let app_id = current.id.clone();
         let app = apply_draft_to_active(&current, draft_app, compiled_html, now);
         if app.version != current.version {
@@ -321,10 +328,7 @@ impl<'a> SparkRuntimeFacade<'a> {
         Ok(app)
     }
 
-    pub async fn clear_worker_restart_required(
-        &self,
-        app_id: String,
-    ) -> SparkPortResult<Spark> {
+    pub async fn clear_worker_restart_required(&self, app_id: String) -> SparkPortResult<Spark> {
         let mut app = self.storage.load(app_id).await?;
         if clear_worker_restart_required_state(&mut app) {
             self.storage.save(app.clone()).await?;
@@ -332,12 +336,7 @@ impl<'a> SparkRuntimeFacade<'a> {
         Ok(app)
     }
 
-    pub async fn rollback(
-        &self,
-        app_id: String,
-        version: u32,
-        now: i64,
-    ) -> SparkPortResult<Spark> {
+    pub async fn rollback(&self, app_id: String, version: u32, now: i64) -> SparkPortResult<Spark> {
         let current = self.storage.load(app_id.clone()).await?;
         let target = self.storage.load_version(app_id.clone(), version).await?;
         let app = prepare_rollback_app(&current, target, now);
@@ -400,10 +399,7 @@ impl<'a> SparkRuntimeFacade<'a> {
         Ok(app)
     }
 
-    pub async fn persist_import_runtime_state(
-        &self,
-        mut app: Spark,
-    ) -> SparkPortResult<Spark> {
+    pub async fn persist_import_runtime_state(&self, mut app: Spark) -> SparkPortResult<Spark> {
         apply_import_runtime_state(&mut app);
         self.storage.save(app.clone()).await?;
         Ok(app)
@@ -556,8 +552,8 @@ fn manifest_from_draft(draft: &SparkDraft) -> SparkDraftManifest {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ports::SparkPortFuture;
     use crate::model::{SparkPermissions, SparkRuntimeState};
+    use crate::ports::SparkPortFuture;
     use std::sync::{Arc, Mutex};
 
     #[derive(Default)]
@@ -613,11 +609,7 @@ mod tests {
             Box::pin(async { unreachable!("not needed for import runtime-state facade test") })
         }
 
-        fn load_draft_app(
-            &self,
-            _app_id: String,
-            _draft_id: String,
-        ) -> SparkPortFuture<'_, Spark> {
+        fn load_draft_app(&self, _app_id: String, _draft_id: String) -> SparkPortFuture<'_, Spark> {
             Box::pin(async { unreachable!("not needed for import runtime-state facade test") })
         }
 

@@ -74,22 +74,31 @@ Flint injects `spark-ui.css` and `window.sparkUI` into every Spark:
 - `window.sparkUI.toast(message, tone?, durationMs?)` — non-blocking toast (`'success' | 'warning' | 'error'`).
 - `window.sparkUI.surface` — current surface (`'inline' | 'tab' | 'window' | 'widget'`).
 
-## 5. Spark 3.0 Multi-Surface SDK & Agent Interoperability
+## 5. Spark 3.0 Multi-Surface SDK, Flint Bus & Bidirectional AI Control
 
-Declare supported surfaces and capabilities in `meta.json` under optional `spark_surfaces`:
-- `surfaces`: `["stage", "tile", "pip", "island", "sidebar_widget", "command"]`
-- `background_audio`: `true` when the Spark should remain alive in the hidden keep-alive slot across scene switches.
-- `media_webview`: `true` when the Spark embeds external video/web pages via native media viewport or PiP.
-- `commands`: `[{ id, title, description, action, surface, keywords }]` indexed directly in Global Search (`Ctrl+K`).
-- `agent_tools`: `[{ name, description, parameters }]` exposed for bidirectional AI assistant control.
+Declare supported surfaces and capabilities in `InitSpark` / `FinalizeSpark` (or `meta.json`) under optional `spark_surfaces`:
+- `surfaces`: `["stage", "tile", "pip", "island", "sidebar_widget", "command"]` — declare only the surfaces the Spark actually uses (`island`, `sidebar_widget`, and `pip` are enforced by the host).
+- `background_audio`: `true` when the Spark needs to remain alive in the hidden keep-alive slot across scene switches (`surface.setKeepAlive(true)` requires this declaration).
+- `media_webview`: `true` when the Spark embeds external video/web pages via `media.openWebview` or external `surface.openPip` URLs.
+- `media_domains`: optional hostname allowlist (e.g. `["*.bilibili.com", "youtube.com"]`); when set, only matching hosts are permitted in `media.openWebview` and external PiP URLs.
+- `commands`: `[{ id, title, description, action, surface, keywords }]` indexed directly in Global Search (`Ctrl+K`) with hot refresh.
+- `agent_tools`: `[{ name, description, parameters }]` exposed for bidirectional AI control — the main Agent discovers them via `ListSparkTools` and invokes them via `InvokeSparkTool` (auto-waking idle Sparks when needed).
 
-### Host Surface & AI Bridges (`window.sparkSurface` & `window.sparkAgentTools`)
+Declare Flint Bus permissions in `permissions` only when truly needed (fail-closed at runtime):
+- `"flint.items": true` — read/create/update/comment/close Flint Items via `window.sparkBus.items.*` / `app.bus.items.*`.
+- `"flint.workspace": true` — read active/opened workspaces and subscribe to workspace switches via `window.sparkBus.workspace.*` / `app.bus.workspace.*`.
+- `"schedule": true` — register persistent per-Spark background interval/cron jobs via `window.sparkBus.schedule.*` / `app.bus.schedule.*`.
+- `"db": true` — isolated per-Spark SQLite storage.
+
+### Host Surface, Agent Tools & Flint Bus Bridges
 - `window.sparkSurface.mountTile({ title? })` / `openStage()` — move or open the Spark in workbench split tiles or main stage.
 - `window.sparkSurface.openPip({ url?, title?, corner? })` / `snapPip('tl'|'tr'|'bl'|'br')` / `closePip()` — control the independent always-on-top 4-corner magnetic PiP window.
-- `window.sparkSurface.openMedia(url, title?)` — open an external media URL in Flint's native child WebView viewport.
+- `window.sparkSurface.openMedia(url, title?)` — open an external media URL in Flint's native child WebView viewport (requires `media_webview: true`).
 - `window.sparkSurface.updateIsland({ title, subtitle?, accentHex?, playing?, progress?, timeText?, spectrum?, actions? })` / `clearIsland()` — project live state into the top floating Island capsule (zero extra iframes).
 - `window.sparkSurface.updateSidebarWidget({ title, subtitle?, accentHex?, playing?, progress?, spectrum?, primaryAction? })` / `clearSidebarWidget()` — project a compact 44px strip at the bottom of the navigation sidebar.
-- `window.sparkSurface.setKeepAlive(enabled, reason?)` — retain background execution across scene switches.
+- `window.sparkSurface.setKeepAlive(enabled, reason?)` — retain background execution across scene switches (requires `background_audio: true`).
 - `window.sparkSurface.sendToChat(text)` / `saveMemory(text, { scope?, tags? })` — push Spark output directly into the active AI session or Memory 2.0.
-- `window.sparkAgentTools.register({ appId?, observe, tools })` — one-line registration that wires `MiniAppAgentBridge` (`observe` / `act`), `Ctrl+K` commands, and Island/Sidebar action buttons to the exact same handler map.
+- `window.sparkAgentTools.register({ appId?, observe, tools })` — one-line registration that wires `MiniAppAgentBridge` (`observe` / `act`), `InvokeSparkTool`, `Ctrl+K` commands, and Island/Sidebar action buttons to the exact same handler map.
+- `window.sparkBus.schedule.register({ id, name, everySecs | cron, timezone?, method?, params? })` — register a persistent background job (survives daemon restart; cleaned up automatically on uninstall). When `source/worker.js` exports `onSchedule(payload)` and returns `{ island?: {...}, sidebarWidget?: {...} }`, the daemon pushes those projections straight to the workbench surfaces autonomously.
+- `window.sparkBus.onEvent(fn)` — subscribe to `schedule.tick`, `schedule.error`, and `workspace.changed` events pushed by the daemon.
 - Persist state via `await window.app.storage.get(key)` / `set(key, value)` or `localStorage` under the isolated `spark://<id>.localhost/` origin.

@@ -3,6 +3,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { daemonRpc, daemonSdk } from '@/daemon-sdk';
 import { useEngineeringSceneStore } from '@/domains/stores/engineeringSceneStore';
+import { sha256Text } from '@/domains/stores/engineeringSceneHelpers';
 import {
   FLINT_MONACO_THEME_NAME,
   __setMonacoLoaderForTest,
@@ -257,7 +258,15 @@ describe('EditorScene & monacoLazy adapter', () => {
     await act(async () => {
       mockMonaco.triggerSaveCommand();
     });
-    expect(writeSpy).toHaveBeenCalledWith('/repo/index.ts', 'export const a = 2;\n', { workspaceId: 'ws-1', workspacePath: '/repo' });
+    expect(writeSpy).toHaveBeenCalledWith(
+      '/repo/index.ts',
+      'export const a = 2;\n',
+      {
+        workspaceId: 'ws-1',
+        workspacePath: '/repo',
+        expectedHash: await sha256Text('export const a = 1;\n'),
+      },
+    );
     expect(container.querySelector('[data-dirty-indicator="true"]')).toBeNull();
 
     // Toggle Diff mode

@@ -119,4 +119,47 @@ describe('useAgentIdentityDocument autosave', () => {
     expect(apiMocks.writeWorkspaceFile).toHaveBeenCalledTimes(2);
     expect(latestResult?.saveStatus).toBe('saved');
   });
+
+  it('flushes avatar updates with empty emoji immediately via flushSave', async () => {
+    apiMocks.readWorkspaceFile.mockReset().mockResolvedValue([
+      '---',
+      'name: 小熊',
+      'creature: AI 助手',
+      'vibe: 温和、靠谱、简洁',
+      'avatar: flint-char:v1:tufts:2',
+      'emoji:',
+      '---',
+      '',
+    ].join('\n'));
+    apiMocks.writeWorkspaceFile.mockReset().mockResolvedValue(undefined);
+
+    await act(async () => {
+      await latestResult?.reload();
+    });
+
+    act(() => latestResult?.updateField('avatar', 'flint-char:v1:tufts:19'));
+    expect(apiMocks.writeWorkspaceFile).not.toHaveBeenCalled();
+
+    await act(async () => {
+      latestResult?.flushSave();
+      await Promise.resolve();
+    });
+
+    expect(apiMocks.writeWorkspaceFile).toHaveBeenCalledTimes(1);
+    expect(apiMocks.writeWorkspaceFile).toHaveBeenCalledWith(
+      'assistant-1',
+      '/tmp/assistant/IDENTITY.md',
+      [
+        '---',
+        'name: 小熊',
+        'creature: AI 助手',
+        'vibe: 温和、靠谱、简洁',
+        'avatar: flint-char:v1:tufts:19',
+        'emoji:',
+        '---',
+        '',
+      ].join('\n'),
+    );
+    expect(latestResult?.saveStatus).toBe('saved');
+  });
 });

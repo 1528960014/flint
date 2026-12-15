@@ -71,7 +71,7 @@ function terminal() {
         document.body.dataset.replayRenderer = document.querySelector<HTMLElement>('[data-terminal-renderer]')?.dataset.terminalRenderer;
         cursor = stream.length; notify?.(id);
       }
-      if (id === 'build' && /^\x1b\[\d+;\d+R$/.test(data)) {
+      if (id === 'build' && data.startsWith('\u001b[') && /^\[\d+;\d+R$/.test(data.slice(1))) {
         document.body.dataset.replayMs = String(performance.now() - started);
         document.body.dataset.parsed = String(cursor);
       }

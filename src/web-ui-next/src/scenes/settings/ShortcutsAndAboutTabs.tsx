@@ -129,7 +129,7 @@ export function AboutSettingsTab() {
           </Badge>
         </div>
 
-        <dl className="grid grid-cols-2 gap-2 rounded-lg border border-border bg-canvas/70 p-3 text-xs">
+        <dl className="grid grid-cols-2 gap-2 rounded-lg border-[length:var(--flint-hairline)] border-border bg-field p-3 text-xs">
           <dt className="text-text-muted">技术栈</dt>
           <dd className="text-right font-mono text-text">React 19 · Tailwind v4 · Base UI</dd>
           <dt className="text-text-muted">当前皮肤</dt>

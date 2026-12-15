@@ -9,6 +9,11 @@ import { createLogger } from '@/shared/utils/logger';
 import { getActiveSurfaceScope, onSurfaceActivated } from '@/infrastructure/peer-device/deviceSurface';
 import { useMiniAppStore } from '../miniAppStore';
 import { useMiniAppNavigationStore } from '../miniAppNavigationStore';
+import { cleanupSparkSurfaces } from '../miniAppLifecycle';
+import {
+  supportsSparkSurface,
+  useSparkSurfaceStore,
+} from '../sparkSurfaceStore';
 
 const log = createLogger('useMiniAppCatalogSync');
 
@@ -73,13 +78,67 @@ export function useMiniAppCatalogSync(options: UseMiniAppCatalogSyncOptions = {}
     const unlistenRecompiled = api.listen('spark-recompiled', () => {
       void refreshApps();
     });
-    const unlistenDeleted = api.listen<{ id?: string }>('spark-deleted', (payload) => {
+    const unlistenChanged = api.listen('flint://sparks-changed', () => {
+      void refreshApps();
+    });
+    const unlistenDeleted = api.listen<{ id?: string; sparkId?: string }>('spark-deleted', (payload) => {
       if (!scope.isCurrent()) return;
-      if (payload?.id) {
-        useMiniAppNavigationStore.getState().setPinned(scope.surfaceId, payload.id, false);
-        markWorkerStopped(payload.id);
+      const deletedId = payload?.id ?? payload?.sparkId;
+      if (deletedId) {
+        useMiniAppNavigationStore.getState().setPinned(scope.surfaceId, deletedId, false);
+        markWorkerStopped(deletedId);
+        cleanupSparkSurfaces(deletedId);
       }
       void refreshApps();
+    });
+    const unlistenProjection = api.listen<{
+      appId?: string;
+      sparkId?: string;
+      island?: {
+        title?: string;
+        subtitle?: string;
+        accentHex?: string;
+        playing?: boolean;
+        progress?: number;
+        timeText?: string;
+      } | null;
+      sidebarWidget?: {
+        title?: string;
+        subtitle?: string;
+        accentHex?: string;
+        playing?: boolean;
+        progress?: number;
+      } | null;
+    }>('spark://surface-projection', (payload) => {
+      if (!scope.isCurrent()) return;
+      const targetId = payload?.appId ?? payload?.sparkId;
+      if (!targetId) return;
+      const app = useMiniAppStore.getState().apps.find((candidate) => candidate.id === targetId);
+      const declared = app?.spark_surfaces?.surfaces;
+      const fallbackTitle = app?.display_name?.trim() || app?.name || targetId;
+      const surfaceStore = useSparkSurfaceStore.getState();
+      if (payload.island && (!declared || declared.length === 0 || supportsSparkSurface(declared, 'island'))) {
+        surfaceStore.updateIsland(targetId, {
+          title: payload.island.title || fallbackTitle,
+          subtitle: payload.island.subtitle,
+          accentHex: payload.island.accentHex,
+          playing: payload.island.playing,
+          progress: payload.island.progress,
+          timeText: payload.island.timeText,
+        });
+      }
+      if (
+        payload.sidebarWidget
+        && (!declared || declared.length === 0 || supportsSparkSurface(declared, 'sidebar_widget'))
+      ) {
+        surfaceStore.updateSidebarWidget(targetId, {
+          title: payload.sidebarWidget.title || fallbackTitle,
+          subtitle: payload.sidebarWidget.subtitle,
+          accentHex: payload.sidebarWidget.accentHex,
+          playing: payload.sidebarWidget.playing,
+          progress: payload.sidebarWidget.progress,
+        });
+      }
     });
     const unlistenRestarted = api.listen<{ id?: string }>('spark-worker-restarted', (payload) => {
       if (scope.isCurrent() && payload?.id) {
@@ -96,7 +155,9 @@ export function useMiniAppCatalogSync(options: UseMiniAppCatalogSyncOptions = {}
       unlistenCreated();
       unlistenUpdated();
       unlistenRecompiled();
+      unlistenChanged();
       unlistenDeleted();
+      unlistenProjection();
       unlistenRestarted();
       unlistenStopped();
     };

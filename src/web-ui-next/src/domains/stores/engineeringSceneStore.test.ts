@@ -80,7 +80,11 @@ describe('engineeringSceneStore', () => {
     expect(useEngineeringSceneStore.getState().openFiles['/repo/src/app.ts']?.originalContent).toBe('const v = 0;\n');
 
     await useEngineeringSceneStore.getState().saveFile('/repo/src/app.ts');
-    expect(writeSpy).toHaveBeenCalledWith('/repo/src/app.ts', 'const v = 2;\n', { workspacePath: '/repo' });
+    expect(writeSpy).toHaveBeenCalledWith(
+      '/repo/src/app.ts',
+      'const v = 2;\n',
+      expect.objectContaining({ workspacePath: '/repo', expectedHash: expect.stringMatching(/^[0-9a-f]{64}$/) }),
+    );
     expect(useEngineeringSceneStore.getState().openFiles['/repo/src/app.ts']?.dirty).toBe(false);
 
     await useEngineeringSceneStore.getState().closeFile('/repo/src/app.ts');
@@ -111,7 +115,10 @@ describe('engineeringSceneStore', () => {
     expect(read).toHaveBeenLastCalledWith(file, scope, undefined);
     editor().updateFileDraft(file, 'first edit');
     expect(await editor().saveFile(file)).toBe(true);
-    expect(write).toHaveBeenCalledWith(file, 'first edit', scope);
+    expect(write).toHaveBeenCalledWith(file, 'first edit', {
+      ...scope,
+      expectedHash: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+    });
   });
 
   it('ignores stale reads and Monaco commands after the same path is reopened by another owner', async () => {
@@ -152,7 +159,10 @@ describe('engineeringSceneStore', () => {
     replies[1]!();
     expect(await Promise.all([second, joined])).toEqual([true, true]);
     expect(editor().openFiles[file]).toMatchObject({ content: 'two', savedContent: 'two', dirty: false, saving: false });
-    expect(write.mock.calls).toEqual([[file, 'one', scope], [file, 'two', scope]]);
+    expect(write.mock.calls).toEqual([
+      [file, 'one', { ...scope, expectedHash: 'cae662172fd450bb0cd710a769079c05bfc5d8e35efa6576edc7d0377afdd4a2' }],
+      [file, 'two', { ...scope, expectedHash: '7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed' }],
+    ]);
   });
 
   it('keeps a tab on save failure without rereading, and never accepts discard of a later revision', async () => {
@@ -350,5 +360,46 @@ describe('engineeringSceneStore', () => {
     await useEngineeringSceneStore.getState().closeTerminal('t2');
     expect(useEngineeringSceneStore.getState().terminalOrder).toEqual(['t1']);
     expect(useEngineeringSceneStore.getState().activeTerminalId).toBe('t1');
+  });
+
+  it('detects FILE_CONFLICT via expectedHash CAS and supports 3-way cancel, reload, and overwrite', async () => {
+    const readSpy = vi.spyOn(daemonSdk.workspace, 'readFileContent')
+      .mockResolvedValueOnce({ path: '/repo/doc.ts', content: 'v1' })
+      .mockResolvedValueOnce({ path: '/repo/doc.ts', content: 'external-v2' })
+      .mockResolvedValueOnce({ path: '/repo/doc.ts', content: 'external-v3' });
+    const writeSpy = vi.spyOn(daemonSdk.workspace, 'writeFileContent')
+      .mockRejectedValueOnce(new Error('FILE_CONFLICT: File changed after it was read'))
+      .mockRejectedValueOnce(new Error('FILE_CONFLICT: File changed after it was read'))
+      .mockResolvedValueOnce(undefined);
+
+    await useEngineeringSceneStore.getState().openFile('/repo/doc.ts', '/repo');
+    useEngineeringSceneStore.getState().updateFileDraft('/repo/doc.ts', 'local-draft');
+
+    // First save hits FILE_CONFLICT: keeps draft dirty and records conflict baseline
+    expect(await useEngineeringSceneStore.getState().saveFile('/repo/doc.ts')).toBe(false);
+    expect(useEngineeringSceneStore.getState().openFiles['/repo/doc.ts']?.dirty).toBe(true);
+    expect(useEngineeringSceneStore.getState().openFiles['/repo/doc.ts']?.content).toBe('local-draft');
+    expect(useEngineeringSceneStore.getState().openFiles['/repo/doc.ts']?.conflict?.diskContent).toBe('external-v2');
+
+    // Cancel clears conflict modal without losing local-draft
+    expect(await useEngineeringSceneStore.getState().resolveFileConflict('/repo/doc.ts', 'cancel')).toBe(false);
+    expect(useEngineeringSceneStore.getState().openFiles['/repo/doc.ts']?.content).toBe('local-draft');
+    expect(useEngineeringSceneStore.getState().openFiles['/repo/doc.ts']?.dirty).toBe(true);
+
+    // Retry hits conflict again, then overwrite saves against the fresh external-v3 hash
+    expect(await useEngineeringSceneStore.getState().saveFile('/repo/doc.ts')).toBe(false);
+    expect(await useEngineeringSceneStore.getState().resolveFileConflict('/repo/doc.ts', 'overwrite')).toBe(true);
+    expect(writeSpy).toHaveBeenCalledTimes(3);
+    expect(useEngineeringSceneStore.getState().openFiles['/repo/doc.ts']?.dirty).toBe(false);
+    expect(useEngineeringSceneStore.getState().openFiles['/repo/doc.ts']?.savedContent).toBe('local-draft');
+
+    // Reload path replaces buffer with disk baseline and clears dirty
+    readSpy.mockResolvedValueOnce({ path: '/repo/doc.ts', content: 'external-v4' });
+    writeSpy.mockRejectedValueOnce(new Error('FILE_CONFLICT: File changed'));
+    useEngineeringSceneStore.getState().updateFileDraft('/repo/doc.ts', 'local-draft-2');
+    expect(await useEngineeringSceneStore.getState().saveFile('/repo/doc.ts')).toBe(false);
+    expect(await useEngineeringSceneStore.getState().resolveFileConflict('/repo/doc.ts', 'reload')).toBe(true);
+    expect(useEngineeringSceneStore.getState().openFiles['/repo/doc.ts']?.content).toBe('external-v4');
+    expect(useEngineeringSceneStore.getState().openFiles['/repo/doc.ts']?.dirty).toBe(false);
   });
 });

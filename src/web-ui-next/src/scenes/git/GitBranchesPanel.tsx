@@ -38,7 +38,7 @@ export function GitBranchesPanel({
   return (
     <div data-git-branches-panel="true" className="flex min-h-0 flex-1 flex-col">
       <div className="space-y-2 border-b-[length:var(--flint-hairline)] border-border p-2.5">
-        <div className="text-[11px] font-semibold uppercase tracking-wider text-text-muted">
+        <div className="text-meta font-semibold uppercase tracking-wider text-text-muted">
           新建分支
         </div>
         <Input
@@ -78,10 +78,10 @@ export function GitBranchesPanel({
               key={branch.name}
               data-git-branch={branch.name}
               className={cn(
-                'flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-xs',
+                'flex items-center justify-between gap-2 rounded-lg border-[length:var(--flint-hairline)] px-2.5 py-2 text-xs transition-colors',
                 branch.current
                   ? 'border-accent/50 bg-selection text-text'
-                  : 'border-border/60 bg-surface text-text-muted hover:border-border-strong hover:text-text',
+                  : 'border-border bg-surface text-text-muted hover:border-control-hover hover:text-text',
               )}
             >
               <div className="min-w-0 flex-1">
@@ -96,7 +96,7 @@ export function GitBranchesPanel({
                   ) : null}
                 </div>
                 {branch.remote || branch.ahead || branch.behind ? (
-                  <div className="mt-0.5 flex items-center gap-2 text-[10px] text-text-muted">
+                  <div className="mt-0.5 flex items-center gap-2 text-meta text-text-muted">
                     {branch.remote ? <span>{branch.remote}</span> : null}
                     {branch.ahead ? <span className="text-success">↑{branch.ahead}</span> : null}
                     {branch.behind ? <span className="text-warning">↓{branch.behind}</span> : null}
@@ -110,7 +110,7 @@ export function GitBranchesPanel({
                   size="sm"
                   disabled={busy}
                   onClick={() => onCheckout(branch.name)}
-                  className="h-6 shrink-0 px-2 text-[11px]"
+                  className="h-6 shrink-0 px-2 text-meta"
                 >
                   切换
                 </Button>

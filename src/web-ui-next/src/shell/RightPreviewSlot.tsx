@@ -79,7 +79,7 @@ export function RightPreviewSlot({ renderContent, snapshot }: RightPreviewSlotPr
           )}
           <div className="min-w-0">
             <div className="truncate text-xs font-semibold text-text">{meta.title}</div>
-            <div className="truncate font-mono text-[10px] text-text-muted">{meta.subtitle}</div>
+            <div className="truncate font-mono text-meta text-text-muted">{meta.subtitle}</div>
           </div>
         </div>
 
@@ -99,7 +99,7 @@ export function RightPreviewSlot({ renderContent, snapshot }: RightPreviewSlotPr
       ) : (
         <ScrollArea className="min-h-0 flex-1" viewportClassName="p-3">
           {contentRef.kind === 'diff-preview' && contentRef.diffText ? (
-            <pre className="overflow-x-auto rounded-lg border border-code-border bg-code-bg p-3 font-mono text-xs leading-relaxed text-text">
+            <pre className="overflow-x-auto rounded-xl border-[length:var(--flint-hairline)] border-code-border bg-code-bg p-3 font-mono text-xs leading-relaxed text-text">
               {contentRef.diffText}
             </pre>
           ) : (

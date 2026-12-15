@@ -142,7 +142,7 @@ export function InfiniteDagViewport({ layout, scope, positions, selectedId, draf
       </div>
     </div>
     <div ref={viewport} data-testid="dag-viewport" tabIndex={0} role="region" aria-label="无限作战画布" aria-describedby={hint}
-      className="relative h-[clamp(280px,47vh,640px)] min-w-0 touch-none select-none rounded-lg border border-border bg-canvas cursor-grab active:cursor-grabbing focus-visible:outline-accent"
+      className="relative h-[clamp(280px,47vh,640px)] min-w-0 touch-none select-none rounded-xl border-[length:var(--flint-hairline)] border-border bg-field cursor-grab active:cursor-grabbing focus-visible:outline-accent"
       style={{ overflow: 'clip', backgroundImage: 'radial-gradient(circle at center, var(--flint-border-strong) 1px, transparent 1.25px)' }}
       onPointerDown={start} onPointerMove={e => update(e, false)} onPointerUp={e => update(e, true)}
       onPointerCancel={e => { if (gesture.current?.pointer === e.pointerId) cancel(); }}

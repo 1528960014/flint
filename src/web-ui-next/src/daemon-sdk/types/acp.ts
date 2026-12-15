@@ -10,6 +10,45 @@ export interface AcpClientSummary {
 
 type AgyAuthKind = 'google_oauth' | 'api_key' | 'vertex';
 
+export type AcpAccountUsageStatus =
+  | 'ok'
+  | 'unavailable'
+  | 'unsupported'
+  | 'update_required'
+  | 'signed_out'
+  | 'cli_missing';
+
+export interface AcpAccountUsageBucket {
+  id: string;
+  name: string;
+  window: string;
+  remainingPercent: number;
+  usedPercent: number;
+  resetsAt?: string;
+  windowDurationMins?: number;
+}
+
+export interface AcpAccountUsageGroup {
+  name: string;
+  description?: string;
+  buckets: AcpAccountUsageBucket[];
+}
+
+export interface AcpAccountUsageSnapshot {
+  status: AcpAccountUsageStatus | string;
+  accountId?: string;
+  accountEmail?: string;
+  groups: AcpAccountUsageGroup[];
+  checkedAt: string;
+  cached: boolean;
+  message?: string;
+}
+
+export interface AcpAccountUsageRequest {
+  accountId?: string;
+  force?: boolean;
+}
+
 export interface AcpAccountSummary {
   id: string;
   email: string | null;
@@ -18,22 +57,7 @@ export interface AcpAccountSummary {
   geminiDir: string | null;
   active: boolean;
   lastVerifiedAt: string | null;
-  usage?: {
-    status: string;
-    accountId?: string;
-    accountEmail?: string;
-    groups: Array<{
-      name: string;
-      description?: string;
-      buckets: Array<{
-        id: string; name: string; window: string; remainingPercent: number; usedPercent: number;
-        resetsAt?: string; windowDurationMins?: number;
-      }>;
-    }>;
-    checkedAt: string;
-    cached: boolean;
-    message?: string;
-  };
+  usage?: AcpAccountUsageSnapshot;
 }
 
 /** list, switch and remove all return the updated AccountList, not just rows. */

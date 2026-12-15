@@ -4,11 +4,12 @@ import { X } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { hasDesktopHostBridge } from '@/daemon-sdk';
 import { observeAssistantDirectory } from '@/domains/assistantDirectory';
-import { useWorkspaceStore } from '@/domains/stores/workspaceStore';
+import { selectActiveWorkspace, useWorkspaceStore } from '@/domains/stores/workspaceStore';
 import type { PaneSlot } from '@/domains/contracts/layout';
 import { useAppShellStore } from '@/domains/stores/appShellStore';
 import { useWorkbenchLayoutStore } from '@/domains/stores/workbenchLayoutStore';
-import { Button, Sheet, SheetClose, SheetContent, SheetTitle, ToastProvider, ToastViewport, ConnectionBanner, EmptyState, MotionProvider, SharedElement } from '@/ui';
+import { spaceThemeStyle } from '@/tokens';
+import { Button, Sheet, SheetClose, SheetContent, SheetTitle, ToastProvider, ToastViewport, ConnectionBanner, EmptyState, MotionProvider, SharedElement, cn } from '@/ui';
 import { DraftGuardDialog } from './DraftGuardDialog';
 import { ControlScope } from '@/ui/feedback/OverflowHint';
 import { DesktopRail, type Peek } from './DesktopRail';
@@ -98,7 +99,8 @@ function ShellContents({
 
   const panes = useShellPanes(sidebarWidth, secondaryWidth, secondaryVisible, secondarySlot, settingsOpen || searchOpen);
   const layoutId = useId();
-  const workspace = useWorkspaceStore(s => s.activeWorkspaceId);
+  const activeWorkspace = useWorkspaceStore(selectActiveWorkspace);
+  const workspace = activeWorkspace?.id ?? null;
   const [peek, setPeek] = useState<Peek>(null);
   const peekBlocked = settingsOpen || searchOpen || panes.previewSheet;
   useLayoutEffect(() => {
@@ -136,11 +138,13 @@ function ShellContents({
   const { setRailSheet, setPreviewSheet } = panes;
   const closeRailSheet = useCallback(() => setRailSheet(false), [setRailSheet]);
   const showPreview = useCallback(() => setPreviewSheet(true), [setPreviewSheet]);
+  const railPinned = !panes.compactRail && sidebarOpen;
 
   return (
     <div
       data-flint-shell="ready"
-      className="flex h-full w-full flex-col overflow-hidden bg-canvas text-text"
+      style={spaceThemeStyle(activeWorkspace?.id, activeWorkspace?.metadata?.spaceColor)}
+      className="flint-space flint-space-rail flex h-full w-full flex-col overflow-hidden text-text"
     >
       <ShellBar rightSlot={topBarRightSlot} sidebarExpanded={panes.compactRail ? panes.railSheet : sidebarOpen}
         sidebarPeeking={!sidebarOpen && !panes.compactRail && !peekBlocked && !!peek} sidebarToggleRef={panes.railToggle}
@@ -168,9 +172,19 @@ function ShellContents({
           </Sheet>
         ) : <DesktopRail fixed={sidebarOpen} width={sidebarWidth} blocked={!sidebarOpen && peekBlocked} peek={peek}
           setPeek={setPeek} toggle={panes.railToggle} onCreateSession={onCreateSession} />}
-        <SharedElement ref={panes.workArea} layout="position" layoutId={layoutId} className="flex min-h-0 min-w-0 flex-1">
-          <WorkbenchPanes key={workspace} scene={activeScene} primary={primaryContent} slot={secondarySlot}
-            renderPreview={renderPreview} visible={secondaryVisible} compact={panes.compactPreview} width={secondaryWidth} />
+        <SharedElement
+          ref={panes.workArea}
+          layout="position"
+          layoutId={layoutId}
+          className={cn(
+            'flex min-h-0 min-w-0 flex-1 pb-[var(--flint-frame-gap)] pe-[var(--flint-frame-gap)]',
+            !railPinned && 'ps-[var(--flint-frame-gap)]',
+          )}
+        >
+          <div data-slot="workbench-frame" className="flint-workbench-frame flex min-h-0 min-w-0 flex-1 overflow-hidden">
+            <WorkbenchPanes key={workspace} scene={activeScene} primary={primaryContent} slot={secondarySlot}
+              renderPreview={renderPreview} visible={secondaryVisible} compact={panes.compactPreview} width={secondaryWidth} />
+          </div>
         </SharedElement>
         {panes.compactPreview && <Sheet open={panes.previewSheet && secondaryVisible} onOpenChange={open => {
           panes.setPreviewSheet(open);

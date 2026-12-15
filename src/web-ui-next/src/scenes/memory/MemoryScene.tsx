@@ -220,7 +220,7 @@ function MemoryWorkbench({ context }: { context: MemoryContext }) {
             </ToggleGroupItem>;
           })}
         </ToggleGroup>
-        <form role="search" className="mt-3 flex flex-wrap items-center gap-2 border-t border-border pt-3"
+        <form role="search" className="mt-3 flex flex-wrap items-center gap-2 border-t-[length:var(--flint-hairline)] border-border pt-3"
           onSubmit={event => { event.preventDefault(); applyQuery(input); }}>
           <label className="relative min-w-36 flex-1">
             <Search size={14} aria-hidden="true" className="absolute left-2.5 top-2 text-text-muted" />
@@ -240,7 +240,7 @@ function MemoryWorkbench({ context }: { context: MemoryContext }) {
 
       {error && <ErrorCard title="未能读取记忆" detail={error} action={<Button size="sm" onClick={refresh}>重试</Button>} />}
       {actionError && !dialog && <ErrorCard title="记忆操作未完成" detail={actionError} />}
-      {search?.degraded && <p role="status" className="break-words rounded-lg border border-warning/30 p-2.5 text-xs text-warning">语义检索受限：{search.degraded}</p>}
+      {search?.degraded && <p role="status" className="break-words rounded-xl border-[length:var(--flint-hairline)] border-warning/35 bg-warning/10 p-2.5 text-xs text-warning">语义检索受限：{search.degraded}</p>}
       {!error && <div aria-busy={loading}>
         <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-text-muted">
           <ListFilter size={13} />

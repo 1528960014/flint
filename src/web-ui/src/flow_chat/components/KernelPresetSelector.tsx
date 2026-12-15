@@ -35,6 +35,8 @@ export interface KernelPresetSelectorProps {
   workspacePath?: string | null;
   /** Controlled active preset ID (defaults to `'standard'`). */
   currentPresetId?: string;
+  /** Active model ID or display name, used to show a gentle hint when pairing lightweight models with Freehand. */
+  currentModelName?: string | null;
   /** Optional externally provided preset list (skips IPC fetch when supplied, useful in tests). */
   presets?: readonly HarnessPresetInfo[];
   disabled?: boolean;
@@ -45,10 +47,43 @@ export interface KernelPresetSelectorProps {
   liveSwitch?: boolean;
 }
 
+const LIGHTWEIGHT_MODEL_PATTERN =
+  /(?:^|[-_/\s])(mini|flash|haiku|nano|lite|small|tiny|3b|7b|8b|1\.5b)(?:$|[-_/\s.])/i;
+
+export function isLightweightModelForFreehand(modelName?: string | null): boolean {
+  const trimmed = modelName?.trim();
+  if (!trimmed) return false;
+  return LIGHTWEIGHT_MODEL_PATTERN.test(trimmed);
+}
+
+const FREEHAND_LIGHTWEIGHT_HINT = '轻量模型推荐用 Standard，Freehand 更适合旗舰推理模型';
+
+type PresetGroupId = 'core' | 'advanced' | 'readonly' | 'custom';
+
+const PRESET_GROUP_ORDER: readonly { id: PresetGroupId; label: string }[] = [
+  { id: 'core', label: '日常开发' },
+  { id: 'advanced', label: '高阶编排' },
+  { id: 'readonly', label: '只读与定制' },
+  { id: 'custom', label: '自定义模式' },
+];
+
+const CORE_PRESET_IDS = new Set(['standard', 'plan', 'verify', 'debug']);
+const ADVANCED_PRESET_IDS = new Set(['swarm', 'autopilot', 'code', 'freehand']);
+const READONLY_OR_AUTHORING_PRESET_IDS = new Set(['research', 'review', 'creator']);
+
+function getPresetGroupId(presetId: string): PresetGroupId {
+  const lower = presetId.trim().toLowerCase();
+  if (CORE_PRESET_IDS.has(lower)) return 'core';
+  if (ADVANCED_PRESET_IDS.has(lower)) return 'advanced';
+  if (READONLY_OR_AUTHORING_PRESET_IDS.has(lower)) return 'readonly';
+  return 'custom';
+}
+
 export const KernelPresetSelector: React.FC<KernelPresetSelectorProps> = ({
   sessionId,
   workspacePath,
   currentPresetId = 'standard',
+  currentModelName,
   presets: externalPresets,
   disabled = false,
   dropdownPlacement = 'top',
@@ -170,6 +205,22 @@ export const KernelPresetSelector: React.FC<KernelPresetSelectorProps> = ({
     [loadedPresets, activePresetId],
   );
 
+  const groupedPresets = useMemo(() => {
+    const buckets: Record<PresetGroupId, HarnessPresetInfo[]> = {
+      core: [],
+      advanced: [],
+      readonly: [],
+      custom: [],
+    };
+    for (const preset of loadedPresets) {
+      buckets[getPresetGroupId(preset.id)].push(preset);
+    }
+    return PRESET_GROUP_ORDER.map((group) => ({
+      ...group,
+      items: buckets[group.id],
+    })).filter((group) => group.items.length > 0);
+  }, [loadedPresets]);
+
   const handleSelect = useCallback(
     async (presetId: string) => {
       if (menuRef.current?.contains(document.activeElement)) {
@@ -209,9 +260,17 @@ export const KernelPresetSelector: React.FC<KernelPresetSelectorProps> = ({
 
   if (loadedPresets.length === 0) return null;
 
+  const isLightweightModel = useMemo(
+    () => isLightweightModelForFreehand(currentModelName),
+    [currentModelName],
+  );
+  const showFreehandModelHint = isLightweightModel && activePresetId === 'freehand';
+
   const displayName = activePreset?.name ?? activePresetId;
   const triggerTooltip = activePreset
-    ? `${t('kernelPreset.title')}: ${activePreset.name} — ${activePreset.description}`
+    ? `${t('kernelPreset.title')}: ${activePreset.name} — ${activePreset.description}${
+        showFreehandModelHint ? `（${FREEHAND_LIGHTWEIGHT_HINT}）` : ''
+      }`
     : t('kernelPreset.title');
 
   return (
@@ -306,44 +365,73 @@ export const KernelPresetSelector: React.FC<KernelPresetSelectorProps> = ({
                 {t('kernelPreset.hotSwapHint')}
               </span>
             </div>
-            {loadedPresets.map((preset) => {
-              const isSelected = preset.id === activePresetId;
-              return (
-                <MenuItem
-                  type="button"
-                  role="menuitemradio"
-                  checked={isSelected}
-                  key={preset.id}
-                  data-testid="chat-kernel-preset-option"
-                  data-preset-id={preset.id}
-                  data-selected={isSelected ? 'true' : 'false'}
-                  disabled={switching}
-                  className="openbitfun-kernel-preset-selector__option-row"
-                  data-openbitfun-component="kernel-preset-selector"
-                  data-openbitfun-part="option"
-                  data-openbitfun-state={isSelected ? 'selected' : undefined}
-                  title={preset.description}
-                  onClick={() => void handleSelect(preset.id)}
-                  shortcut={
-                    isSelected ? <Icon name="check-line" size="sm" aria-hidden="true" /> : undefined
-                  }
+            {groupedPresets.map((group) => (
+              <div
+                key={group.id}
+                className="openbitfun-kernel-preset-selector__group"
+                data-openbitfun-component="kernel-preset-selector"
+                data-openbitfun-part="group"
+                data-group-id={group.id}
+              >
+                <div
+                  className="openbitfun-kernel-preset-selector__group-label"
+                  data-testid="chat-kernel-preset-group-label"
                 >
-                  <span className="openbitfun-kernel-preset-selector__option-content">
-                    <span className="openbitfun-kernel-preset-selector__option-title-row">
-                      <strong>{preset.name}</strong>
-                      {preset.readonly ? (
-                        <span className="openbitfun-kernel-preset-selector__tag">
-                          {t('kernelPreset.readonlyBadge')}
+                  {group.label}
+                </div>
+                {group.items.map((preset) => {
+                  const isSelected = preset.id === activePresetId;
+                  const showOptionModelHint = isLightweightModel && preset.id === 'freehand';
+                  return (
+                    <MenuItem
+                      type="button"
+                      role="menuitemradio"
+                      checked={isSelected}
+                      key={preset.id}
+                      data-testid="chat-kernel-preset-option"
+                      data-preset-id={preset.id}
+                      data-selected={isSelected ? 'true' : 'false'}
+                      disabled={switching}
+                      className="openbitfun-kernel-preset-selector__option-row"
+                      data-openbitfun-component="kernel-preset-selector"
+                      data-openbitfun-part="option"
+                      data-openbitfun-state={isSelected ? 'selected' : undefined}
+                      title={
+                        showOptionModelHint
+                          ? `${preset.description}（${FREEHAND_LIGHTWEIGHT_HINT}）`
+                          : preset.description
+                      }
+                      onClick={() => void handleSelect(preset.id)}
+                      shortcut={
+                        isSelected ? <Icon name="check-line" size="sm" aria-hidden="true" /> : undefined
+                      }
+                    >
+                      <span className="openbitfun-kernel-preset-selector__option-content">
+                        <span className="openbitfun-kernel-preset-selector__option-title-row">
+                          <strong>{preset.name}</strong>
+                          {preset.readonly ? (
+                            <span className="openbitfun-kernel-preset-selector__tag">
+                              {t('kernelPreset.readonlyBadge')}
+                            </span>
+                          ) : null}
                         </span>
-                      ) : null}
-                    </span>
-                    <span className="openbitfun-kernel-preset-selector__option-desc">
-                      {preset.description}
-                    </span>
-                  </span>
-                </MenuItem>
-              );
-            })}
+                        <span className="openbitfun-kernel-preset-selector__option-desc">
+                          {preset.description}
+                        </span>
+                        {showOptionModelHint ? (
+                          <span
+                            className="openbitfun-kernel-preset-selector__option-hint"
+                            data-testid="chat-kernel-preset-freehand-model-hint"
+                          >
+                            {FREEHAND_LIGHTWEIGHT_HINT}
+                          </span>
+                        ) : null}
+                      </span>
+                    </MenuItem>
+                  );
+                })}
+              </div>
+            ))}
           </Menu>,
           getAppearanceOverlayHost(),
           null,

@@ -41,6 +41,7 @@ export interface UseAgentIdentityDocumentResult {
   hasUnsavedChanges: boolean;
   hasExternalUpdate: boolean;
   updateField: <K extends keyof IdentityDocument>(field: K, value: IdentityDocument[K]) => void;
+  flushSave: () => void;
   reload: () => Promise<void>;
   openInEditor: () => Promise<void>;
   resetPersonaFiles: () => Promise<void>;
@@ -54,7 +55,7 @@ export interface AgentIdentityWorkspaceRef {
   rootPath: string;
 }
 
-type DocumentActions = Pick<UseAgentIdentityDocumentResult, 'updateField' | 'reload' | 'resetPersonaFiles'>;
+type DocumentActions = Pick<UseAgentIdentityDocumentResult, 'updateField' | 'flushSave' | 'reload' | 'resetPersonaFiles'>;
 type DocumentState = Pick<UseAgentIdentityDocumentResult,
   'document' | 'originalDocument' | 'loading' | 'error' | 'saveStatus' | 'hasExternalUpdate'
 >;
@@ -217,6 +218,7 @@ export function useAgentIdentityDocument(
 
     target.actions = {
       reload,
+      flushSave: flushPendingSave,
       updateField(field, value) {
         // The initial empty render is not proof that the file itself is empty.
         if (!hasBaseline || !surface.isCurrent()) return;
@@ -272,6 +274,7 @@ export function useAgentIdentityDocument(
   const updateField = useCallback<DocumentActions['updateField']>(
     (field, value) => target.actions?.updateField(field, value), [target],
   );
+  const flushSave = useCallback(() => target.actions?.flushSave(), [target]);
   const reload = useCallback(async () => target.actions?.reload(), [target]);
   const resetPersonaFiles = useCallback(async () => target.actions?.resetPersonaFiles(), [target]);
   const openInEditor = useCallback(async () => {
@@ -286,6 +289,7 @@ export function useAgentIdentityDocument(
     identityFilePath: target.identityFilePath,
     hasUnsavedChanges,
     updateField,
+    flushSave,
     reload,
     openInEditor,
     resetPersonaFiles,

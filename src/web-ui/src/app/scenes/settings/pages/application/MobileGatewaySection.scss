@@ -1,0 +1,256 @@
+.mobile-gateway {
+  &__header-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    flex-wrap: wrap;
+  }
+
+  &__row-controls {
+    display: flex;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    flex-wrap: wrap;
+  }
+
+  &__pill-icon {
+    margin-right: 4px;
+    flex-shrink: 0;
+  }
+
+  &__message-wrap {
+    padding: var(--openbitfun-space-2) var(--openbitfun-space-5);
+  }
+
+  &__endpoints {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-width: 100%;
+  }
+
+  &__endpoint-item {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    padding: 4px 8px;
+    border-radius: var(--openbitfun-radius-sm);
+    border: 1px solid var(--openbitfun-color-border-subtle);
+    background: var(--openbitfun-color-surface-subtle);
+    max-width: 100%;
+  }
+
+  &__mono {
+    font-family: var(--openbitfun-type-code-md-font-family);
+    font-size: var(--openbitfun-type-label-sm-font-size);
+    color: var(--openbitfun-color-content-primary);
+    overflow-wrap: anywhere;
+  }
+
+  &__muted {
+    font-size: var(--openbitfun-type-label-sm-font-size);
+    color: var(--openbitfun-color-content-muted);
+  }
+
+  &__config-panel {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-3);
+    padding: var(--openbitfun-space-3) var(--openbitfun-space-5);
+    border-top: 1px solid var(--openbitfun-color-border-subtle);
+  }
+
+  &__config-grid {
+    display: grid;
+    grid-template-columns: minmax(160px, 1fr) 128px;
+    gap: var(--openbitfun-space-3);
+    align-items: end;
+  }
+
+  &__field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  &__field-label {
+    font-size: var(--openbitfun-type-label-sm-font-size);
+    color: var(--openbitfun-color-content-secondary);
+  }
+
+  &__config-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--openbitfun-space-2);
+    flex-wrap: wrap;
+  }
+
+  &__devices-block {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-2);
+    padding: var(--openbitfun-space-3) var(--openbitfun-space-5) var(--openbitfun-space-4);
+    border-top: 1px solid var(--openbitfun-color-border-subtle);
+  }
+
+  &__devices-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--openbitfun-space-2);
+    flex-wrap: wrap;
+  }
+
+  &__devices-title {
+    font-size: var(--openbitfun-type-label-md-font-size);
+    font-weight: var(--openbitfun-type-label-md-font-weight);
+    color: var(--openbitfun-color-content-primary);
+  }
+
+  &__device-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-2);
+  }
+
+  &__device-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--openbitfun-space-3);
+    padding: 10px 12px;
+    border: 1px solid var(--openbitfun-color-border-subtle);
+    border-radius: var(--openbitfun-radius-base);
+    background: var(--openbitfun-color-surface-subtle);
+    flex-wrap: wrap;
+  }
+
+  &__device-main {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    flex: 1 1 220px;
+  }
+
+  &__device-name-row {
+    display: flex;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    flex-wrap: wrap;
+  }
+
+  &__device-name {
+    font-size: var(--openbitfun-type-label-md-font-size);
+    font-weight: var(--openbitfun-type-label-md-font-weight);
+    color: var(--openbitfun-color-content-primary);
+    overflow-wrap: anywhere;
+  }
+
+  &__device-meta {
+    display: flex;
+    align-items: center;
+    gap: var(--openbitfun-space-3);
+    flex-wrap: wrap;
+    font-size: var(--openbitfun-type-label-sm-font-size);
+    color: var(--openbitfun-color-content-muted);
+  }
+
+  &__qr-body {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--openbitfun-space-3);
+  }
+
+  &__qr-paired-banner {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    padding: 10px 12px;
+    border-radius: var(--openbitfun-radius-base);
+    border: 1px solid var(--openbitfun-color-status-success-border);
+    background: var(--openbitfun-color-status-success-surface);
+    color: var(--openbitfun-color-status-success-content);
+    font-size: var(--openbitfun-type-label-sm-font-size);
+  }
+
+  &__qr-frame {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    border-radius: var(--openbitfun-radius-md);
+    border: 1px solid var(--openbitfun-color-border-default);
+    background: var(--openbitfun-color-content-on-dark);
+    box-shadow: var(--flint-shadow-card);
+    min-width: 248px;
+    min-height: 248px;
+  }
+
+  &__qr-frame--expired {
+    opacity: 0.45;
+  }
+
+  &__qr-image {
+    display: block;
+    width: 224px;
+    height: 224px;
+    object-fit: contain;
+  }
+
+  &__qr-countdown {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: var(--openbitfun-type-label-sm-font-size);
+    color: var(--openbitfun-color-content-secondary);
+  }
+
+  &__qr-countdown--expired {
+    color: var(--openbitfun-color-status-danger-content);
+  }
+
+  &__qr-uri-box {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    padding: 8px 10px;
+    border-radius: var(--openbitfun-radius-base);
+    border: 1px solid var(--openbitfun-color-border-subtle);
+    background: var(--openbitfun-color-surface-subtle);
+  }
+
+  &__qr-uri-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-family: var(--openbitfun-type-code-md-font-family);
+    font-size: var(--openbitfun-type-label-sm-font-size);
+    color: var(--openbitfun-color-content-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__qr-endpoints {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: var(--openbitfun-type-label-sm-font-size);
+    color: var(--openbitfun-color-content-muted);
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (max-width: 640px) {
+  .mobile-gateway {
+    &__config-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+}

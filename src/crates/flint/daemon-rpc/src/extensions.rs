@@ -52,15 +52,24 @@ pub(crate) mod owned_process {
     }
 
     impl TreeGuard {
+        #[cfg(windows)]
+        pub(crate) fn has_live_processes(&self) -> io::Result<bool> {
+            Ok(windows_job::active_processes(self)? > 0)
+        }
+
         pub(crate) fn terminate(&mut self) -> io::Result<()> {
             #[cfg(unix)]
             if let Some(id) = self.pgid {
-                unsafe extern "C" { fn kill(pid: i32, sig: i32) -> i32; }
+                unsafe extern "C" {
+                    fn kill(pid: i32, sig: i32) -> i32;
+                }
                 // SAFETY: the positive ID is the group leader we spawned with
                 // process_group(0); a negative pid signals only that group.
                 if unsafe { kill(-id, 9) } == -1 {
                     let err = io::Error::last_os_error();
-                    if err.raw_os_error() != Some(3) { return Err(err); } // ESRCH
+                    if err.raw_os_error() != Some(3) {
+                        return Err(err);
+                    } // ESRCH
                 }
                 self.pgid = None;
             }
@@ -83,7 +92,9 @@ pub(crate) mod owned_process {
         {
             use std::os::unix::process::CommandExt;
             let child = cmd.process_group(0).spawn()?;
-            let tree = TreeGuard { pgid: Some(child.id() as i32) };
+            let tree = TreeGuard {
+                pgid: Some(child.id() as i32),
+            };
             Ok((child, tree))
         }
         #[cfg(windows)]
@@ -100,19 +111,30 @@ pub(crate) mod owned_process {
         }
     }
 
-    pub(crate) fn spawn_tokio(cmd: &mut tokio::process::Command) -> io::Result<(tokio::process::Child, TreeGuard)> {
+    pub(crate) fn spawn_tokio(
+        cmd: &mut tokio::process::Command,
+    ) -> io::Result<(tokio::process::Child, TreeGuard)> {
         cmd.kill_on_drop(true);
         #[cfg(unix)]
         {
             let child = cmd.process_group(0).spawn()?;
-            let id = child.id().ok_or_else(|| io::Error::other("missing managed child PID"))?;
-            Ok((child, TreeGuard { pgid: Some(id as i32) }))
+            let id = child
+                .id()
+                .ok_or_else(|| io::Error::other("missing managed child PID"))?;
+            Ok((
+                child,
+                TreeGuard {
+                    pgid: Some(id as i32),
+                },
+            ))
         }
         #[cfg(windows)]
         {
             let tree = windows_job::create()?;
             let mut child = cmd.creation_flags(windows_job::FLAGS).spawn()?;
-            if let Err(err) = child.raw_handle().ok_or_else(|| io::Error::other("missing managed child handle"))
+            if let Err(err) = child
+                .raw_handle()
+                .ok_or_else(|| io::Error::other("missing managed child handle"))
                 .and_then(|handle| windows_job::attach(&tree, handle))
             {
                 let _ = child.start_kill();
@@ -154,25 +176,57 @@ pub(crate) mod owned_process {
             memory_limits_and_peaks: [usize; 4],
         }
 
+        #[repr(C)]
+        #[derive(Default)]
+        struct BasicAccounting {
+            total_user_time: i64,
+            total_kernel_time: i64,
+            this_period_total_user_time: i64,
+            this_period_total_kernel_time: i64,
+            total_page_fault_count: u32,
+            total_processes: u32,
+            active_processes: u32,
+            total_terminated_processes: u32,
+        }
+
         #[link(name = "kernel32")]
         unsafe extern "system" {
             fn CreateJobObjectW(attrs: *const c_void, name: *const u16) -> RawHandle;
-            fn SetInformationJobObject(job: RawHandle, class: i32, info: *const ExtendedLimits, size: u32) -> i32;
+            fn SetInformationJobObject(
+                job: RawHandle,
+                class: i32,
+                info: *const ExtendedLimits,
+                size: u32,
+            ) -> i32;
+            fn QueryInformationJobObject(
+                job: RawHandle,
+                class: i32,
+                info: *mut c_void,
+                size: u32,
+                return_length: *mut u32,
+            ) -> i32;
             fn AssignProcessToJobObject(job: RawHandle, process: RawHandle) -> i32;
         }
         #[link(name = "ntdll")]
-        unsafe extern "system" { fn NtResumeProcess(process: RawHandle) -> i32; }
+        unsafe extern "system" {
+            fn NtResumeProcess(process: RawHandle) -> i32;
+        }
 
         pub(super) fn create() -> io::Result<TreeGuard> {
             // SAFETY: no name, no inherited/borrowed security attributes.
             let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-            if raw.is_null() { return Err(io::Error::last_os_error()); }
+            if raw.is_null() {
+                return Err(io::Error::last_os_error());
+            }
             // SAFETY: the new job handle is transferred exactly once.
             let job = unsafe { OwnedHandle::from_raw_handle(raw) };
             let mut limits = ExtendedLimits::default();
             limits.basic.flags = 0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-            // SAFETY: class 9 uses the repr(C) JOBOBJECT_EXTENDED_LIMIT_INFORMATION layout.
-            if unsafe { SetInformationJobObject(raw, 9, &limits, std::mem::size_of_val(&limits) as u32) } == 0 {
+                                         // SAFETY: class 9 uses the repr(C) JOBOBJECT_EXTENDED_LIMIT_INFORMATION layout.
+            if unsafe {
+                SetInformationJobObject(raw, 9, &limits, std::mem::size_of_val(&limits) as u32)
+            } == 0
+            {
                 return Err(io::Error::last_os_error());
             }
             Ok(TreeGuard { job: Some(job) })
@@ -181,11 +235,39 @@ pub(crate) mod owned_process {
         pub(super) fn attach(tree: &TreeGuard, process: RawHandle) -> io::Result<()> {
             let job = tree.job.as_ref().expect("new job").as_raw_handle();
             // SAFETY: process is borrowed from the newly created suspended child, job remains owned.
-            if unsafe { AssignProcessToJobObject(job, process) } == 0 { return Err(io::Error::last_os_error()); }
+            if unsafe { AssignProcessToJobObject(job, process) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
             // SAFETY: resume only our own child after successful assignment.
             let status = unsafe { NtResumeProcess(process) };
-            if status < 0 { return Err(io::Error::other(format!("Cannot resume managed child ({status:#x})"))); }
+            if status < 0 {
+                return Err(io::Error::other(format!(
+                    "Cannot resume managed child ({status:#x})"
+                )));
+            }
             Ok(())
+        }
+
+        pub(super) fn active_processes(tree: &TreeGuard) -> io::Result<u32> {
+            let Some(job) = tree.job.as_ref() else {
+                return Ok(0);
+            };
+            let mut accounting = BasicAccounting::default();
+            let mut written: u32 = 0;
+            // SAFETY: class 1 uses the repr(C) JOBOBJECT_BASIC_ACCOUNTING_INFORMATION layout.
+            let ok = unsafe {
+                QueryInformationJobObject(
+                    job.as_raw_handle(),
+                    1,
+                    (&mut accounting as *mut BasicAccounting).cast::<c_void>(),
+                    std::mem::size_of_val(&accounting) as u32,
+                    &mut written,
+                )
+            };
+            if ok == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(accounting.active_processes)
         }
     }
 }
@@ -396,11 +478,7 @@ impl ExtensionsStore {
                     catalog
                         .get("workspaces")
                         .and_then(|w| w.get(raw_id))
-                        .and_then(|entry| {
-                            entry
-                                .get("rootPath")
-                                .or_else(|| entry.get("root_path"))
-                        })
+                        .and_then(|entry| entry.get("rootPath").or_else(|| entry.get("root_path")))
                         .and_then(Value::as_str)
                         .filter(|s| !s.is_empty())
                         .map(PathBuf::from)
@@ -510,9 +588,11 @@ impl ExtensionsStore {
         workspace_root: Option<PathBuf>,
     ) -> Result<HashSet<String>, String> {
         let store = Arc::clone(self);
-        tokio::task::spawn_blocking(move || all_existing_agent_ids(&store, workspace_root.as_deref()))
-            .await
-            .map_err(|e| format!("Agent ID scan task failed: {e}"))
+        tokio::task::spawn_blocking(move || {
+            all_existing_agent_ids(&store, workspace_root.as_deref())
+        })
+        .await
+        .map_err(|e| format!("Agent ID scan task failed: {e}"))
     }
 
     async fn scan_instruction_sources_async(
@@ -1017,7 +1097,9 @@ struct SkillScanRoot {
     is_builtin: bool,
 }
 
-pub(crate) fn parse_skill_markdown(content: &str) -> Result<(String, String, bool, Option<String>), String> {
+pub(crate) fn parse_skill_markdown(
+    content: &str,
+) -> Result<(String, String, bool, Option<String>), String> {
     let fm = parse_front_matter(content)?;
     let name = fm
         .scalars
@@ -1662,16 +1744,26 @@ const STALE_SKILL_IMPORT: &str =
     "skill_import_stale: External Skill source changed; refresh before importing";
 
 fn stage_added_skill(
-    base: &Path, level: SkillLocation, dir_name: &str, source: &Path,
-    reviewed: Option<SkillInfo>, expected: Option<&str>,
+    base: &Path,
+    level: SkillLocation,
+    dir_name: &str,
+    source: &Path,
+    reviewed: Option<SkillInfo>,
+    expected: Option<&str>,
 ) -> Result<(String, PathBuf), String> {
-    if !base.is_absolute() || base.components().any(|c| c == std::path::Component::ParentDir) {
+    if !base.is_absolute()
+        || base
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+    {
         return Err("Invalid Skill installation base".into());
     }
     if level == SkillLocation::User {
         fs::create_dir_all(base).map_err(|e| e.to_string())?;
     }
-    if !plain_skill_dir(base) { return Err("Unsafe Skill installation base".into()); }
+    if !plain_skill_dir(base) {
+        return Err("Unsafe Skill installation base".into());
+    }
     let mut root = fs::canonicalize(base).map_err(|e| e.to_string())?;
     let parts: &[&str] = match level {
         SkillLocation::Project => &[".flint", "skills"],
@@ -1679,42 +1771,68 @@ fn stage_added_skill(
     };
     for part in parts {
         root.push(part);
-        if root.starts_with(source) { return Err("Skill source overlaps installation directory".into()); }
+        if root.starts_with(source) {
+            return Err("Skill source overlaps installation directory".into());
+        }
         match fs::create_dir(&root) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && plain_skill_dir(&root) => {}
-            Err(e) => return Err(format!("Cannot create Skill directory {}: {e}", root.display())),
+            Err(e) => {
+                return Err(format!(
+                    "Cannot create Skill directory {}: {e}",
+                    root.display()
+                ))
+            }
         }
     }
     let _guard = crate::skill_market_bridge::lock_skill_target(&root, level.as_str(), dir_name)?;
     let target = root.join(dir_name);
     if target.try_exists().map_err(|e| e.to_string())? {
-        return Err(format!("Skill '{dir_name}' already exists in {} level directory", level.as_str()));
+        return Err(format!(
+            "Skill '{dir_name}' already exists in {} level directory",
+            level.as_str()
+        ));
     }
     let stage = root.join(format!(".flint-add-{}", Uuid::new_v4()));
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(&stage).map_err(|e| format!("Cannot reserve Skill stage: {e}"))?;
+    builder
+        .create(&stage)
+        .map_err(|e| format!("Cannot reserve Skill stage: {e}"))?;
     let result = (|| {
         crate::skill_market_bridge::copy_skill_tree(source, &stage)?;
-        let manifest = crate::skill_market_bridge::read_regular_text(&stage.join("SKILL.md"), 1024 * 1024)?;
+        let manifest =
+            crate::skill_market_bridge::read_regular_text(&stage.join("SKILL.md"), 1024 * 1024)?;
         let (name, _, _, _) = parse_skill_markdown(&manifest)?;
         if let Some(info) = reviewed {
             let (_, fingerprint) = count_and_hash_dir(&stage)?;
-            if expected.is_some_and(|fp| fp != fingerprint) { return Err(STALE_SKILL_IMPORT.into()); }
+            if expected.is_some_and(|fp| fp != fingerprint) {
+                return Err(STALE_SKILL_IMPORT.into());
+            }
             let origin = SkillImportOrigin {
-                schema_version: 1, import_id: Uuid::new_v4().to_string(),
-                source_key: info.key, source_path: info.path, source_id: info.source_id,
-                source_label: info.source_label, source_slot: info.source_slot, fingerprint,
+                schema_version: 1,
+                import_id: Uuid::new_v4().to_string(),
+                source_key: info.key,
+                source_path: info.path,
+                source_id: info.source_id,
+                source_label: info.source_label,
+                source_slot: info.source_slot,
+                fingerprint,
             };
             let marker = serde_json::to_value(origin).map_err(|e| e.to_string())?;
             atomic_write_json(&stage.join(".flint-import.json"), &marker)?;
         } else {
-            crate::skill_market_bridge::write_install_receipt(&stage, dir_name, level.as_str(), None)?;
+            crate::skill_market_bridge::write_install_receipt(
+                &stage,
+                dir_name,
+                level.as_str(),
+                None,
+            )?;
         }
-        crate::skill_market_bridge::publish_new_skill(&stage, &target).map_err(|e| format!("Cannot publish Skill '{dir_name}': {e}"))?;
+        crate::skill_market_bridge::publish_new_skill(&stage, &target)
+            .map_err(|e| format!("Cannot publish Skill '{dir_name}': {e}"))?;
         Ok((name, target))
     })();
     if result.is_err() {
@@ -1736,7 +1854,8 @@ fn remove_recorded_skill(
         return Err("Skill directory changed; refresh before removing".into());
     }
     let root = dir.parent().ok_or("Invalid Skill root")?;
-    let _guard = crate::skill_market_bridge::lock_skill_target(root, skill.level.as_str(), &skill.dir_name)?;
+    let _guard =
+        crate::skill_market_bridge::lock_skill_target(root, skill.level.as_str(), &skill.dir_name)?;
     let changed = "Skill ownership changed; refresh before removing";
     let record = native_skill_record(dir, skill.level).ok_or(changed)?;
     match &record {
@@ -1954,7 +2073,11 @@ impl JsonRpcWireError {
 impl std::fmt::Display for JsonRpcWireError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if let Some(data) = &self.data {
-            write!(f, "JSON-RPC error {}: {} ({})", self.code, self.message, data)
+            write!(
+                f,
+                "JSON-RPC error {}: {} ({})",
+                self.code, self.message, data
+            )
         } else {
             write!(f, "JSON-RPC error {}: {}", self.code, self.message)
         }
@@ -2027,7 +2150,8 @@ fn format_stderr_tail(buf: &std::sync::Mutex<VecDeque<String>>) -> String {
     format!("; stderr:\n{tail}")
 }
 
-type PendingWaiterMap = std::sync::Mutex<HashMap<u64, oneshot::Sender<Result<Value, JsonRpcWireError>>>>;
+type PendingWaiterMap =
+    std::sync::Mutex<HashMap<u64, oneshot::Sender<Result<Value, JsonRpcWireError>>>>;
 
 /// Snapshot of a pending server-initiated MCP interaction request awaiting user decision.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2264,9 +2388,10 @@ impl McpInteractionBroker {
             })
         };
 
-        waiter.sender.send(decision).map_err(|_| {
-            format!("MCP interaction already expired or closed: {interaction_id}")
-        })
+        waiter
+            .sender
+            .send(decision)
+            .map_err(|_| format!("MCP interaction already expired or closed: {interaction_id}"))
     }
 
     pub fn cancel_interaction(&self, interaction_id: &str, reason: Option<&str>) -> bool {
@@ -2605,9 +2730,10 @@ impl StdioJsonRpcClient {
                         if let Some(tx) = tx {
                             let _ = tx.send(outcome);
                         }
-                    } else if let (Some(req_id), Some(method)) =
-                        (item.get("id").cloned(), item.get("method").and_then(Value::as_str))
-                    {
+                    } else if let (Some(req_id), Some(method)) = (
+                        item.get("id").cloned(),
+                        item.get("method").and_then(Value::as_str),
+                    ) {
                         if !req_id.is_null() {
                             let method_owned = method.to_string();
                             let params = item.get("params").cloned();
@@ -2853,7 +2979,9 @@ impl StdioJsonRpcClient {
         }
         if let Ok(mut map) = self.pending.lock() {
             for (_, tx) in map.drain() {
-                let _ = tx.send(Err(JsonRpcWireError::transport("MCP stdio connection stopped")));
+                let _ = tx.send(Err(JsonRpcWireError::transport(
+                    "MCP stdio connection stopped",
+                )));
             }
         }
     }
@@ -2879,7 +3007,9 @@ impl Drop for StdioJsonRpcClient {
         }
         if let Ok(mut map) = self.pending.lock() {
             for (_, tx) in map.drain() {
-                let _ = tx.send(Err(JsonRpcWireError::transport("MCP stdio connection dropped")));
+                let _ = tx.send(Err(JsonRpcWireError::transport(
+                    "MCP stdio connection dropped",
+                )));
             }
         }
     }
@@ -2892,7 +3022,9 @@ fn is_loopback_url(raw: &str) -> bool {
     let Some(host) = parsed.host_str() else {
         return false;
     };
-    let clean = host.trim_matches(|c| c == '[' || c == ']').to_ascii_lowercase();
+    let clean = host
+        .trim_matches(|c| c == '[' || c == ']')
+        .to_ascii_lowercase();
     clean == "localhost" || clean == "::1" || clean.starts_with("127.")
 }
 
@@ -2964,7 +3096,10 @@ impl HttpMcpClient {
         req.json(payload)
     }
 
-    fn find_matching_response(raw_json: &str, wanted_id: u64) -> Option<Result<Value, JsonRpcWireError>> {
+    fn find_matching_response(
+        raw_json: &str,
+        wanted_id: u64,
+    ) -> Option<Result<Value, JsonRpcWireError>> {
         let val = serde_json::from_str::<Value>(raw_json).ok()?;
         let items = match val {
             Value::Array(arr) => arr,
@@ -2980,7 +3115,10 @@ impl HttpMcpClient {
         None
     }
 
-    fn parse_sse_text_for_id(body: &str, wanted_id: u64) -> Option<Result<Value, JsonRpcWireError>> {
+    fn parse_sse_text_for_id(
+        body: &str,
+        wanted_id: u64,
+    ) -> Option<Result<Value, JsonRpcWireError>> {
         let mut data_buf: Vec<String> = Vec::new();
         for raw_line in body.lines() {
             let line = raw_line.trim_end_matches('\r');
@@ -3034,13 +3172,8 @@ impl HttpMcpClient {
             let session_id = self.session_id.lock().await.clone();
             let protocol_version = self.protocol_version.lock().await.clone();
             tokio::spawn(async move {
-                let reply = handle_mcp_server_request(
-                    ctx.as_ref(),
-                    req_id,
-                    method_owned,
-                    params,
-                )
-                .await;
+                let reply =
+                    handle_mcp_server_request(ctx.as_ref(), req_id, method_owned, params).await;
                 let mut req = client
                     .post(&url)
                     .header("Content-Type", "application/json")
@@ -3140,7 +3273,10 @@ impl HttpMcpClient {
         let req = self.build_post(&msg).await;
         let fut = async {
             let resp = req.send().await.map_err(|e| {
-                JsonRpcWireError::transport(format!("Could not reach MCP server '{}': {e}", self.url))
+                JsonRpcWireError::transport(format!(
+                    "Could not reach MCP server '{}': {e}",
+                    self.url
+                ))
             })?;
 
             if let Some(sid) = resp
@@ -3160,7 +3296,10 @@ impl HttpMcpClient {
                 let detail = if snippet.is_empty() {
                     format!("Remote MCP server returned HTTP {}", status.as_u16())
                 } else {
-                    format!("Remote MCP server returned HTTP {}: {snippet}", status.as_u16())
+                    format!(
+                        "Remote MCP server returned HTTP {}: {snippet}",
+                        status.as_u16()
+                    )
                 };
                 return Err(JsonRpcWireError::transport(detail));
             }
@@ -3202,17 +3341,20 @@ impl HttpMcpClient {
             }
         };
 
-        tokio::time::timeout(timeout, fut)
-            .await
-            .map_err(|_| {
-                JsonRpcWireError::transport(format!(
-                    "Remote MCP request '{method}' timed out after {}ms",
-                    timeout.as_millis()
-                ))
-            })?
+        tokio::time::timeout(timeout, fut).await.map_err(|_| {
+            JsonRpcWireError::transport(format!(
+                "Remote MCP request '{method}' timed out after {}ms",
+                timeout.as_millis()
+            ))
+        })?
     }
 
-    async fn notify(&self, method: &str, params: Option<Value>, timeout: Duration) -> Result<(), String> {
+    async fn notify(
+        &self,
+        method: &str,
+        params: Option<Value>,
+        timeout: Duration,
+    ) -> Result<(), String> {
         let mut msg = serde_json::json!({
             "jsonrpc": "2.0",
             "method": method
@@ -3239,7 +3381,10 @@ impl HttpMcpClient {
             let body = resp.text().await.unwrap_or_default();
             let snippet: String = body.trim().chars().take(400).collect();
             return Err(if snippet.is_empty() {
-                format!("Remote MCP server returned HTTP {} for '{method}'", status.as_u16())
+                format!(
+                    "Remote MCP server returned HTTP {} for '{method}'",
+                    status.as_u16()
+                )
             } else {
                 format!(
                     "Remote MCP server returned HTTP {} for '{method}': {snippet}",
@@ -3319,7 +3464,10 @@ impl McpClientConnection {
             .map(|s| s.trim().to_ascii_lowercase());
 
         let use_http = match type_hint.as_deref() {
-            Some("sse" | "http" | "streamable-http" | "streamable_http" | "streamablehttp" | "remote") => true,
+            Some(
+                "sse" | "http" | "streamable-http" | "streamable_http" | "streamablehttp"
+                | "remote",
+            ) => true,
             Some("stdio" | "local") => false,
             _ => url.is_some() && command.is_none(),
         };
@@ -3480,9 +3628,7 @@ impl McpClientConnection {
         let mut all = Vec::new();
         let mut cursor: Option<String> = None;
         for _ in 0..MCP_MAX_CATALOG_PAGES {
-            let params = cursor
-                .as_ref()
-                .map(|c| serde_json::json!({ "cursor": c }));
+            let params = cursor.as_ref().map(|c| serde_json::json!({ "cursor": c }));
             let page = match self
                 .request_raw("tools/list", params, self.catalog_timeout)
                 .await
@@ -3532,9 +3678,7 @@ impl McpClientConnection {
         let mut all = Vec::new();
         let mut cursor: Option<String> = None;
         for _ in 0..MCP_MAX_CATALOG_PAGES {
-            let params = cursor
-                .as_ref()
-                .map(|c| serde_json::json!({ "cursor": c }));
+            let params = cursor.as_ref().map(|c| serde_json::json!({ "cursor": c }));
             let page = match self
                 .request_raw("resources/list", params, self.catalog_timeout)
                 .await
@@ -3587,9 +3731,7 @@ impl McpClientConnection {
         let mut all = Vec::new();
         let mut cursor: Option<String> = None;
         for _ in 0..MCP_MAX_CATALOG_PAGES {
-            let params = cursor
-                .as_ref()
-                .map(|c| serde_json::json!({ "cursor": c }));
+            let params = cursor.as_ref().map(|c| serde_json::json!({ "cursor": c }));
             let page = match self
                 .request_raw("prompts/list", params, self.catalog_timeout)
                 .await
@@ -3829,10 +3971,8 @@ impl ExtensionsStore {
             (next_gen, runtime.connections.remove(server_id))
         };
         if let Some(old) = prev_conn {
-            self.interaction_broker.cancel_for_server(
-                server_id,
-                &format!("MCP server '{server_id}' reconnecting"),
-            );
+            self.interaction_broker
+                .cancel_for_server(server_id, &format!("MCP server '{server_id}' reconnecting"));
             old.close().await;
         }
         emit_mcp_status_changed(events, server_id, "Starting", None);
@@ -3954,10 +4094,7 @@ impl ExtensionsStore {
                         .statuses
                         .get(id)
                         .is_some_and(|(s, _)| s == "Connected" || s == "Healthy")
-                        && runtime
-                            .connections
-                            .get(id)
-                            .is_some_and(|c| c.is_alive());
+                        && runtime.connections.get(id).is_some_and(|c| c.is_alive());
                     if already_connected {
                         continue;
                     }
@@ -4024,7 +4161,9 @@ impl ExtensionsStore {
                     let Ok(_permit) = sem.acquire_owned().await else {
                         return;
                     };
-                    let _ = store.connect_mcp_server_internal(&id, &entry, &events).await;
+                    let _ = store
+                        .connect_mcp_server_internal(&id, &entry, &events)
+                        .await;
                 });
             }
             while join_set.join_next().await.is_some() {}
@@ -4039,7 +4178,10 @@ impl ExtensionsStore {
         Ok(())
     }
 
-    async fn get_active_mcp_connection(&self, server_id: &str) -> Result<Arc<McpClientConnection>, String> {
+    async fn get_active_mcp_connection(
+        &self,
+        server_id: &str,
+    ) -> Result<Arc<McpClientConnection>, String> {
         let runtime = self.mcp_runtime.lock().await;
         let Some(conn) = runtime.connections.get(server_id).cloned() else {
             return Err(format!("MCP server not connected: {server_id}"));
@@ -5080,8 +5222,8 @@ fn parse_custom_agent_file(path: &Path, level: &str) -> Option<CustomAgentDetail
             })
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| default_tools_for_kind(kind));
-        let review = kind == "subagent"
-            && obj.get("review").and_then(Value::as_bool).unwrap_or(false);
+        let review =
+            kind == "subagent" && obj.get("review").and_then(Value::as_bool).unwrap_or(false);
         let readonly = if review {
             true
         } else {
@@ -5165,13 +5307,7 @@ fn parse_custom_agent_file(path: &Path, level: &str) -> Option<CustomAgentDetail
         .get("id")
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| {
-            if !name.is_empty() {
-                name.clone()
-            } else {
-                stem
-            }
-        });
+        .unwrap_or_else(|| if !name.is_empty() { name.clone() } else { stem });
     let tools = fm
         .lists
         .get("tools")
@@ -5406,7 +5542,11 @@ async fn build_subagent_list(
             .and_then(extract_model_selection_label);
         let model_is_explicit = model_override.is_some();
         let model = model_override.unwrap_or_else(|| spec.default_model.to_string());
-        let tools: Vec<String> = spec.default_tools.iter().map(|s| (*s).to_string()).collect();
+        let tools: Vec<String> = spec
+            .default_tools
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
 
         list.push(SubagentInfo {
             key: format!("builtin::builtin::{}", spec.id),
@@ -5652,11 +5792,9 @@ fn scan_instruction_sources(
                     .map(|e| e.path())
                     .filter(|p| {
                         p.is_file()
-                            && p.extension()
-                                .and_then(|e| e.to_str())
-                                .is_some_and(|ext| {
-                                    allowed_exts.iter().any(|a| a.eq_ignore_ascii_case(ext))
-                                })
+                            && p.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
+                                allowed_exts.iter().any(|a| a.eq_ignore_ascii_case(ext))
+                            })
                     })
                     .collect();
                 paths.sort();
@@ -6227,7 +6365,10 @@ fn build_hook_import_plan(
         .unwrap_or_default();
     let behavior_version = source.content_version.clone();
 
-    let existing = state.imports.iter().find(|imp| &imp.source.key == source_key);
+    let existing = state
+        .imports
+        .iter()
+        .find(|imp| &imp.source.key == source_key);
     let disposition = if source.health == "unavailable" || handlers.is_empty() {
         "unavailable"
     } else if let Some(imp) = existing {
@@ -6246,7 +6387,10 @@ fn build_hook_import_plan(
         "handlers": handlers,
         "disposition": disposition,
     });
-    let plan_fingerprint = format!("plan-{}", fnv1a_64_hex(canonical_json_string(&fp_seed).as_bytes()));
+    let plan_fingerprint = format!(
+        "plan-{}",
+        fnv1a_64_hex(canonical_json_string(&fp_seed).as_bytes())
+    );
 
     Ok(ExternalHookImportPlan {
         schema_version: 1,
@@ -6263,12 +6407,8 @@ fn build_hook_import_snapshot(
     scan: DiscoveredHookScan,
     state: &ExternalHooksState,
 ) -> ExternalHookImportSnapshot {
-    let source_map: HashMap<&ExternalHookSourceKey, &ExternalHookSource> = scan
-        .catalog
-        .sources
-        .iter()
-        .map(|s| (&s.key, s))
-        .collect();
+    let source_map: HashMap<&ExternalHookSourceKey, &ExternalHookSource> =
+        scan.catalog.sources.iter().map(|s| (&s.key, s)).collect();
 
     let imports = state
         .imports
@@ -6398,9 +6538,11 @@ fn register_skill_commands(router: &mut DaemonRouter, store: Arc<ExtensionsStore
                 let workspace_root = store.resolve_workspace_root(ws_id, ws_path)?;
                 let user_keys = load_globally_disabled_user_skills(&store.config_store).await;
                 let project_keys = match workspace_root {
-                    Some(ws) => ExtensionsStore::load_project_skill_policy_async(ws)
-                        .await?
-                        .globally_disabled_skills,
+                    Some(ws) => {
+                        ExtensionsStore::load_project_skill_policy_async(ws)
+                            .await?
+                            .globally_disabled_skills
+                    }
                     None => Vec::new(),
                 };
                 serde_json::to_value(GlobalSkillSettingsResponse {
@@ -6474,9 +6616,11 @@ fn register_skill_commands(router: &mut DaemonRouter, store: Arc<ExtensionsStore
 
                 let user_keys = load_globally_disabled_user_skills(&store.config_store).await;
                 let project_keys = match workspace_root {
-                    Some(ws) => ExtensionsStore::load_project_skill_policy_async(ws)
-                        .await?
-                        .globally_disabled_skills,
+                    Some(ws) => {
+                        ExtensionsStore::load_project_skill_policy_async(ws)
+                            .await?
+                            .globally_disabled_skills
+                    }
                     None => Vec::new(),
                 };
                 serde_json::to_value(GlobalSkillSettingsResponse {
@@ -6543,10 +6687,7 @@ fn register_skill_commands(router: &mut DaemonRouter, store: Arc<ExtensionsStore
                     })?;
                     let mut doc =
                         ExtensionsStore::load_project_skill_policy_async(ws.clone()).await?;
-                    let list = doc
-                        .mode_disabled_skills
-                        .entry(mode_id.clone())
-                        .or_default();
+                    let list = doc.mode_disabled_skills.entry(mode_id.clone()).or_default();
                     if disabled {
                         list.push(skill_key.clone());
                         *list = normalize_unique_list(std::mem::take(list));
@@ -6761,8 +6902,10 @@ fn register_skill_commands(router: &mut DaemonRouter, store: Arc<ExtensionsStore
             async move {
                 let (name, target, level, imported) = tokio::task::spawn_blocking(move || {
                     let req = unwrap_request(&params);
-                    let source = Path::new(param_str(req, "sourcePath", "source_path")
-                        .ok_or("Missing 'sourcePath' parameter")?);
+                    let source = Path::new(
+                        param_str(req, "sourcePath", "source_path")
+                            .ok_or("Missing 'sourcePath' parameter")?,
+                    );
                     let level = match param_str(req, "level", "level").unwrap_or("user") {
                         "user" => SkillLocation::User,
                         "project" => SkillLocation::Project,
@@ -6770,47 +6913,75 @@ fn register_skill_commands(router: &mut DaemonRouter, store: Arc<ExtensionsStore
                     };
                     // Malformed review fields must never downgrade the request to a folder add.
                     let optional = |camel: &str, snake: &str| {
-                        req.get(camel).or_else(|| req.get(snake)).filter(|v| !v.is_null())
-                            .map(|v| v.as_str().filter(|s| !s.trim().is_empty())
-                                .ok_or_else(|| format!("Invalid {camel}")))
+                        req.get(camel)
+                            .or_else(|| req.get(snake))
+                            .filter(|v| !v.is_null())
+                            .map(|v| {
+                                v.as_str()
+                                    .filter(|s| !s.trim().is_empty())
+                                    .ok_or_else(|| format!("Invalid {camel}"))
+                            })
                             .transpose()
                     };
                     let source_key = optional("sourceKey", "source_key")?;
                     let alias = optional("targetName", "target_name")?;
-                    let expected = optional("expectedSourceFingerprint", "expected_source_fingerprint")?;
+                    let expected =
+                        optional("expectedSourceFingerprint", "expected_source_fingerprint")?;
                     if source_key.is_none() && (alias.is_some() || expected.is_some()) {
-                        return Err("Reviewed or renamed Skill imports require their source identity".into());
+                        return Err(
+                            "Reviewed or renamed Skill imports require their source identity"
+                                .into(),
+                        );
                     }
                     let (ws_id, ws_path) = workspace_params(req);
                     let ws = store.resolve_workspace_root(ws_id, ws_path)?;
-                    let dir_name = alias.or_else(|| source.file_name()?.to_str())
+                    let dir_name = alias
+                        .or_else(|| source.file_name()?.to_str())
                         .ok_or("Unable to get folder name")?;
                     crate::skill_market_bridge::validate_slug(dir_name)
                         .map_err(|_| format!("Invalid skill folder name '{dir_name}'"))?;
-                    let source = fs::canonicalize(source).map_err(|e| format!("Invalid Skill source: {e}"))?;
+                    let source = fs::canonicalize(source)
+                        .map_err(|e| format!("Invalid Skill source: {e}"))?;
                     let reviewed = if let Some(key) = source_key {
-                        let info = scan_skills(&store, ws.as_deref()).0.into_iter()
+                        let info = scan_skills(&store, ws.as_deref())
+                            .0
+                            .into_iter()
                             .find(|s| s.key == key && !s.is_builtin && s.source_id != "openbitfun")
                             .ok_or(STALE_SKILL_IMPORT)?;
                         if fs::canonicalize(&info.path).map_err(|_| STALE_SKILL_IMPORT)? != source {
-                            return Err("External Skill path does not match the selected source".into());
+                            return Err(
+                                "External Skill path does not match the selected source".into()
+                            );
                         }
                         Some(info)
-                    } else { None };
+                    } else {
+                        None
+                    };
                     let base = match level {
                         SkillLocation::User => store.base_dir(),
-                        SkillLocation::Project => ws.as_deref().ok_or("No workspace open, cannot add project-level Skill")?,
+                        SkillLocation::Project => ws
+                            .as_deref()
+                            .ok_or("No workspace open, cannot add project-level Skill")?,
                     };
-                    let (name, target) = stage_added_skill(base, level, dir_name, &source, reviewed, expected)?;
+                    let (name, target) =
+                        stage_added_skill(base, level, dir_name, &source, reviewed, expected)?;
                     Ok::<_, String>((name, target, level.as_str(), source_key.is_some()))
-                }).await.map_err(|e| format!("Skill add task failed: {e}"))??;
+                })
+                .await
+                .map_err(|e| format!("Skill add task failed: {e}"))??;
 
-                events.emit(EVENT_SKILLS_CHANGED, serde_json::json!({
-                    "action": if imported { "import" } else { "add" },
-                    "name": name, "level": level, "path": display_path(&target),
-                }));
-                Ok(Value::String(if imported { "External Skill imported successfully".into() }
-                    else { format!("Skill '{name}' added successfully") }))
+                events.emit(
+                    EVENT_SKILLS_CHANGED,
+                    serde_json::json!({
+                        "action": if imported { "import" } else { "add" },
+                        "name": name, "level": level, "path": display_path(&target),
+                    }),
+                );
+                Ok(Value::String(if imported {
+                    "External Skill imported successfully".into()
+                } else {
+                    format!("Skill '{name}' added successfully")
+                }))
             }
         });
     }
@@ -6824,11 +6995,16 @@ fn register_skill_commands(router: &mut DaemonRouter, store: Arc<ExtensionsStore
                 let req = unwrap_request(&params);
                 let skill_key = param_str(req, "skillKey", "skill_key")
                     .ok_or_else(|| "Missing 'skillKey' parameter".to_string())?;
-                let expected_import_id = req.get("expectedImportId")
+                let expected_import_id = req
+                    .get("expectedImportId")
                     .or_else(|| req.get("expected_import_id"))
                     .filter(|value| !value.is_null())
-                    .map(|value| value.as_str().filter(|s| !s.trim().is_empty())
-                        .ok_or("Invalid expectedImportId"))
+                    .map(|value| {
+                        value
+                            .as_str()
+                            .filter(|s| !s.trim().is_empty())
+                            .ok_or("Invalid expectedImportId")
+                    })
                     .transpose()?;
                 let (ws_id, ws_path) = workspace_params(req);
                 let workspace_root = store.resolve_workspace_root(ws_id, ws_path)?;
@@ -6994,7 +7170,9 @@ fn register_mcp_commands(router: &mut DaemonRouter, store: Arc<ExtensionsStore>)
         router.register("initialize_mcp_servers", move |_params, events| {
             let store = Arc::clone(&store);
             async move {
-                store.initialize_mcp_servers_internal(false, &events).await?;
+                store
+                    .initialize_mcp_servers_internal(false, &events)
+                    .await?;
                 Ok(Value::Null)
             }
         });
@@ -7304,9 +7482,10 @@ fn register_mcp_commands(router: &mut DaemonRouter, store: Arc<ExtensionsStore>)
                         .start_disabled_reason
                         .unwrap_or_else(|| "Server transport not supported".to_string());
                     let mut runtime = store.mcp_runtime.lock().await;
-                    runtime
-                        .statuses
-                        .insert(server_id.clone(), ("Failed".to_string(), Some(reason.clone())));
+                    runtime.statuses.insert(
+                        server_id.clone(),
+                        ("Failed".to_string(), Some(reason.clone())),
+                    );
                     drop(runtime);
                     emit_mcp_status_changed(&events, &server_id, "Failed", Some(&reason));
                     return Err(reason);
@@ -7369,9 +7548,10 @@ fn register_mcp_commands(router: &mut DaemonRouter, store: Arc<ExtensionsStore>)
                         .start_disabled_reason
                         .unwrap_or_else(|| "Server transport not supported".to_string());
                     let mut runtime = store.mcp_runtime.lock().await;
-                    runtime
-                        .statuses
-                        .insert(server_id.clone(), ("Failed".to_string(), Some(reason.clone())));
+                    runtime.statuses.insert(
+                        server_id.clone(),
+                        ("Failed".to_string(), Some(reason.clone())),
+                    );
                     drop(runtime);
                     emit_mcp_status_changed(&events, &server_id, "Failed", Some(&reason));
                     return Err(reason);
@@ -7440,15 +7620,12 @@ fn register_mcp_commands(router: &mut DaemonRouter, store: Arc<ExtensionsStore>)
                 if let Some(expected) = expected_fp {
                     let actual = mcp_config_fingerprint(&current);
                     if actual != expected {
-                        return Err(
-                            "MCP configuration changed; reload before saving".to_string()
-                        );
+                        return Err("MCP configuration changed; reload before saving".to_string());
                     }
                 }
 
-                let parsed: Value = serde_json::from_str(json_config).map_err(|e| {
-                    format!("JSON parsing failed: {e}. Please check JSON format")
-                })?;
+                let parsed: Value = serde_json::from_str(json_config)
+                    .map_err(|e| format!("JSON parsing failed: {e}. Please check JSON format"))?;
                 validate_mcp_document(&parsed)?;
                 store.save_mcp_config_async(parsed.clone()).await?;
 
@@ -7483,18 +7660,18 @@ fn register_mcp_commands(router: &mut DaemonRouter, store: Arc<ExtensionsStore>)
                     }
                     let ephemeral_ids: HashSet<String> =
                         runtime.ephemeral_servers.keys().cloned().collect();
-                    runtime.statuses.retain(|id, _| {
-                        new_servers.contains_key(id) || ephemeral_ids.contains(id)
-                    });
-                    runtime.tools.retain(|id, _| {
-                        new_servers.contains_key(id) || ephemeral_ids.contains(id)
-                    });
-                    runtime.resources.retain(|id, _| {
-                        new_servers.contains_key(id) || ephemeral_ids.contains(id)
-                    });
-                    runtime.prompts.retain(|id, _| {
-                        new_servers.contains_key(id) || ephemeral_ids.contains(id)
-                    });
+                    runtime
+                        .statuses
+                        .retain(|id, _| new_servers.contains_key(id) || ephemeral_ids.contains(id));
+                    runtime
+                        .tools
+                        .retain(|id, _| new_servers.contains_key(id) || ephemeral_ids.contains(id));
+                    runtime
+                        .resources
+                        .retain(|id, _| new_servers.contains_key(id) || ephemeral_ids.contains(id));
+                    runtime
+                        .prompts
+                        .retain(|id, _| new_servers.contains_key(id) || ephemeral_ids.contains(id));
                     conns
                 };
                 for conn in removed_conns {
@@ -7983,9 +8160,12 @@ fn register_mcp_commands(router: &mut DaemonRouter, store: Arc<ExtensionsStore>)
                         Some(Value::Object(map))
                     }
                 });
-                store
-                    .interaction_broker
-                    .submit_response(&interaction_id, approve, result, error)?;
+                store.interaction_broker.submit_response(
+                    &interaction_id,
+                    approve,
+                    result,
+                    error,
+                )?;
                 Ok(Value::Null)
             }
         });
@@ -8299,7 +8479,10 @@ fn register_agent_and_subagent_commands(router: &mut DaemonRouter, store: Arc<Ex
                     fs::create_dir_all(&agents_dir_for_task)
                         .map_err(|e| format!("Failed to create directory: {e}"))?;
                     if file_path_for_task.exists() {
-                        return Err(format!("File '{}' already exists", file_path_for_task.display()));
+                        return Err(format!(
+                            "File '{}' already exists",
+                            file_path_for_task.display()
+                        ));
                     }
                     fs::write(&file_path_for_task, markdown)
                         .map_err(|e| format!("Failed to write custom agent file: {e}"))
@@ -8447,10 +8630,7 @@ fn register_agent_and_subagent_commands(router: &mut DaemonRouter, store: Arc<Ex
                 let req = unwrap_request(&params);
                 let (ws_id, ws_path) = workspace_params(req);
                 let workspace_root = store.resolve_workspace_root(ws_id, ws_path)?;
-                let count = store
-                    .scan_custom_agents_async(workspace_root)
-                    .await?
-                    .len();
+                let count = store.scan_custom_agents_async(workspace_root).await?.len();
                 events.emit(
                     EVENT_AGENTS_CHANGED,
                     serde_json::json!({ "action": "reload", "count": count }),
@@ -8808,8 +8988,8 @@ fn register_agent_and_subagent_commands(router: &mut DaemonRouter, store: Arc<Ex
                 let subagent_id = param_str(req, "subagentId", "subagent_id")
                     .ok_or_else(|| "Missing 'subagentId' parameter".to_string())?
                     .to_string();
-                let parent_agent_type = param_str(req, "parentAgentType", "parent_agent_type")
-                    .map(str::to_string);
+                let parent_agent_type =
+                    param_str(req, "parentAgentType", "parent_agent_type").map(str::to_string);
                 let enabled = param_bool(req, "enabled", "enabled");
                 let model = param_str(req, "model", "model").map(str::to_string);
                 let clear_model_override =
@@ -8860,22 +9040,17 @@ fn register_agent_and_subagent_commands(router: &mut DaemonRouter, store: Arc<Ex
                         let file_path = PathBuf::from(&custom.path);
                         let serialized = serialize_custom_agent_markdown(&custom);
                         tokio::task::spawn_blocking(move || {
-                            fs::write(&file_path, serialized).map_err(|e| {
-                                format!("Failed to update custom subagent model: {e}")
-                            })
+                            fs::write(&file_path, serialized)
+                                .map_err(|e| format!("Failed to update custom subagent model: {e}"))
                         })
                         .await
                         .map_err(|e| format!("Subagent config write task failed: {e}"))??;
                         model_updated = true;
                     } else {
-                        let path = format!(
-                            "ai.agent_model_selections.subagents.builtin.{subagent_id}"
-                        );
+                        let path =
+                            format!("ai.agent_model_selections.subagents.builtin.{subagent_id}");
                         if clear_model_override {
-                            store
-                                .config_store
-                                .reset_path(Some(&path), &events)
-                                .await?;
+                            store.config_store.reset_path(Some(&path), &events).await?;
                         } else if let Some(ref next_model) = model {
                             let selection = if next_model == "inherit" {
                                 serde_json::json!({ "kind": "inherit" })
@@ -8914,7 +9089,10 @@ fn register_agent_and_subagent_commands(router: &mut DaemonRouter, store: Arc<Ex
     // 16. list_agent_tool_names & get_available_tools
     for cmd in ["list_agent_tool_names", "get_available_tools"] {
         router.register(cmd, |_params, _events| async move {
-            let tools: Vec<String> = BUILTIN_TOOL_NAMES.iter().map(|s| (*s).to_string()).collect();
+            let tools: Vec<String> = BUILTIN_TOOL_NAMES
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect();
             serde_json::to_value(tools).map_err(|e| format!("Failed to serialize tools: {e}"))
         });
     }
@@ -8966,7 +9144,10 @@ fn register_agent_and_subagent_commands(router: &mut DaemonRouter, store: Arc<Ex
                     model: Some("primary".to_string()),
                 }];
 
-                for custom in store.scan_custom_agents_async(workspace_root.clone()).await? {
+                for custom in store
+                    .scan_custom_agents_async(workspace_root.clone())
+                    .await?
+                {
                     if custom.kind != "mode" {
                         continue;
                     }
@@ -9187,234 +9368,248 @@ fn register_instruction_and_hook_commands(router: &mut DaemonRouter, store: Arc<
     // 3. get_external_hook_import_snapshot
     {
         let store = Arc::clone(&store);
-        router.register("get_external_hook_import_snapshot", move |params, _events| {
-            let store = Arc::clone(&store);
-            async move {
-                let req = unwrap_request(&params);
-                let (ws_id, ws_path) = workspace_params(req);
-                let workspace_root = store.resolve_workspace_root(ws_id, ws_path)?;
-                let scan = store
-                    .discover_external_hooks_async(workspace_root.clone())
-                    .await?;
-                let state = store.hooks_state.lock().await;
-                let snapshot = build_hook_import_snapshot(scan, &state);
-                serde_json::to_value(snapshot)
-                    .map_err(|e| format!("Failed to serialize external hook snapshot: {e}"))
-            }
-        });
+        router.register(
+            "get_external_hook_import_snapshot",
+            move |params, _events| {
+                let store = Arc::clone(&store);
+                async move {
+                    let req = unwrap_request(&params);
+                    let (ws_id, ws_path) = workspace_params(req);
+                    let workspace_root = store.resolve_workspace_root(ws_id, ws_path)?;
+                    let scan = store
+                        .discover_external_hooks_async(workspace_root.clone())
+                        .await?;
+                    let state = store.hooks_state.lock().await;
+                    let snapshot = build_hook_import_snapshot(scan, &state);
+                    serde_json::to_value(snapshot)
+                        .map_err(|e| format!("Failed to serialize external hook snapshot: {e}"))
+                }
+            },
+        );
     }
 
     // 4. plan_external_hook_import_command
     {
         let store = Arc::clone(&store);
-        router.register("plan_external_hook_import_command", move |params, _events| {
-            let store = Arc::clone(&store);
-            async move {
-                let req = unwrap_request(&params);
-                let (ws_id, ws_path) = workspace_params(req);
-                let workspace_root = store.resolve_workspace_root(ws_id, ws_path)?;
-                let source_val = req
-                    .get("source")
-                    .cloned()
-                    .ok_or_else(|| "Missing 'source' parameter".to_string())?;
-                let source_key: ExternalHookSourceKey = serde_json::from_value(source_val)
-                    .map_err(|e| format!("Invalid 'source' parameter: {e}"))?;
+        router.register(
+            "plan_external_hook_import_command",
+            move |params, _events| {
+                let store = Arc::clone(&store);
+                async move {
+                    let req = unwrap_request(&params);
+                    let (ws_id, ws_path) = workspace_params(req);
+                    let workspace_root = store.resolve_workspace_root(ws_id, ws_path)?;
+                    let source_val = req
+                        .get("source")
+                        .cloned()
+                        .ok_or_else(|| "Missing 'source' parameter".to_string())?;
+                    let source_key: ExternalHookSourceKey = serde_json::from_value(source_val)
+                        .map_err(|e| format!("Invalid 'source' parameter: {e}"))?;
 
-                let scan = store
-                    .discover_external_hooks_async(workspace_root.clone())
-                    .await?;
-                let state = store.hooks_state.lock().await;
-                let plan = build_hook_import_plan(&scan, &state, &source_key)?;
-                serde_json::to_value(plan)
-                    .map_err(|e| format!("Failed to serialize external hook plan: {e}"))
-            }
-        });
+                    let scan = store
+                        .discover_external_hooks_async(workspace_root.clone())
+                        .await?;
+                    let state = store.hooks_state.lock().await;
+                    let plan = build_hook_import_plan(&scan, &state, &source_key)?;
+                    serde_json::to_value(plan)
+                        .map_err(|e| format!("Failed to serialize external hook plan: {e}"))
+                }
+            },
+        );
     }
 
     // 5. apply_external_hook_import_command
     {
         let store = Arc::clone(&store);
-        router.register("apply_external_hook_import_command", move |params, events| {
-            let store = Arc::clone(&store);
-            async move {
-                let req = unwrap_request(&params);
-                let (ws_id, ws_path) = workspace_params(req);
-                let workspace_root = store.resolve_workspace_root(ws_id, ws_path)?;
-                let import_req = req
-                    .get("importRequest")
-                    .or_else(|| req.get("import_request"))
-                    .unwrap_or(req);
-                let source_val = import_req
-                    .get("source")
-                    .cloned()
-                    .ok_or_else(|| "Missing 'importRequest.source' parameter".to_string())?;
-                let source_key: ExternalHookSourceKey = serde_json::from_value(source_val)
-                    .map_err(|e| format!("Invalid 'source' parameter: {e}"))?;
-                let expected_fp = param_str(import_req, "planFingerprint", "plan_fingerprint")
-                    .ok_or_else(|| "Missing 'planFingerprint' parameter".to_string())?;
+        router.register(
+            "apply_external_hook_import_command",
+            move |params, events| {
+                let store = Arc::clone(&store);
+                async move {
+                    let req = unwrap_request(&params);
+                    let (ws_id, ws_path) = workspace_params(req);
+                    let workspace_root = store.resolve_workspace_root(ws_id, ws_path)?;
+                    let import_req = req
+                        .get("importRequest")
+                        .or_else(|| req.get("import_request"))
+                        .unwrap_or(req);
+                    let source_val = import_req
+                        .get("source")
+                        .cloned()
+                        .ok_or_else(|| "Missing 'importRequest.source' parameter".to_string())?;
+                    let source_key: ExternalHookSourceKey = serde_json::from_value(source_val)
+                        .map_err(|e| format!("Invalid 'source' parameter: {e}"))?;
+                    let expected_fp = param_str(import_req, "planFingerprint", "plan_fingerprint")
+                        .ok_or_else(|| "Missing 'planFingerprint' parameter".to_string())?;
 
-                let scan = store
-                    .discover_external_hooks_async(workspace_root.clone())
-                    .await?;
-                let mut state = store.hooks_state.lock().await;
-                let plan = build_hook_import_plan(&scan, &state, &source_key)?;
+                    let scan = store
+                        .discover_external_hooks_async(workspace_root.clone())
+                        .await?;
+                    let mut state = store.hooks_state.lock().await;
+                    let plan = build_hook_import_plan(&scan, &state, &source_key)?;
 
-                if plan.plan_fingerprint != expected_fp {
-                    return Ok(serde_json::json!({
+                    if plan.plan_fingerprint != expected_fp {
+                        return Ok(serde_json::json!({
+                            "schemaVersion": 1,
+                            "outcome": {
+                                "kind": "stale",
+                                "refreshedPlan": plan,
+                            }
+                        }));
+                    }
+
+                    let (outcome_kind, state_to_save) = if plan.disposition == "unchanged" {
+                        ("unchanged", None)
+                    } else {
+                        if let Some(existing) = state
+                            .imports
+                            .iter_mut()
+                            .find(|imp| imp.source.key == source_key)
+                        {
+                            existing.source = plan.source.clone();
+                            existing.behavior_version = plan.behavior_version.clone();
+                            existing.state = "current".to_string();
+                        } else {
+                            state.imports.push(ImportedHookSourceSnapshot {
+                                import_id: format!("imp-{}", Uuid::new_v4().simple()),
+                                source: plan.source.clone(),
+                                enabled: true,
+                                behavior_version: plan.behavior_version.clone(),
+                                state: "current".to_string(),
+                            });
+                        }
+                        state.bump_revision();
+                        ("applied", Some(state.clone()))
+                    };
+
+                    let snapshot = build_hook_import_snapshot(scan, &state);
+                    drop(state);
+                    if let Some(state_snapshot) = state_to_save {
+                        store
+                            .save_external_hooks_state_async(state_snapshot)
+                            .await?;
+                    }
+
+                    if outcome_kind == "applied" {
+                        events.emit(
+                            EVENT_HOOKS_CHANGED,
+                            serde_json::json!({
+                                "action": "apply_import",
+                                "source": source_key,
+                                "revision": snapshot.revision,
+                            }),
+                        );
+                    }
+
+                    Ok(serde_json::json!({
                         "schemaVersion": 1,
                         "outcome": {
-                            "kind": "stale",
-                            "refreshedPlan": plan,
+                            "kind": outcome_kind,
+                            "snapshot": snapshot,
                         }
-                    }));
+                    }))
                 }
-
-                let (outcome_kind, state_to_save) = if plan.disposition == "unchanged" {
-                    ("unchanged", None)
-                } else {
-                    if let Some(existing) = state
-                        .imports
-                        .iter_mut()
-                        .find(|imp| imp.source.key == source_key)
-                    {
-                        existing.source = plan.source.clone();
-                        existing.behavior_version = plan.behavior_version.clone();
-                        existing.state = "current".to_string();
-                    } else {
-                        state.imports.push(ImportedHookSourceSnapshot {
-                            import_id: format!("imp-{}", Uuid::new_v4().simple()),
-                            source: plan.source.clone(),
-                            enabled: true,
-                            behavior_version: plan.behavior_version.clone(),
-                            state: "current".to_string(),
-                        });
-                    }
-                    state.bump_revision();
-                    ("applied", Some(state.clone()))
-                };
-
-                let snapshot = build_hook_import_snapshot(scan, &state);
-                drop(state);
-                if let Some(state_snapshot) = state_to_save {
-                    store.save_external_hooks_state_async(state_snapshot).await?;
-                }
-
-                if outcome_kind == "applied" {
-                    events.emit(
-                        EVENT_HOOKS_CHANGED,
-                        serde_json::json!({
-                            "action": "apply_import",
-                            "source": source_key,
-                            "revision": snapshot.revision,
-                        }),
-                    );
-                }
-
-                Ok(serde_json::json!({
-                    "schemaVersion": 1,
-                    "outcome": {
-                        "kind": outcome_kind,
-                        "snapshot": snapshot,
-                    }
-                }))
-            }
-        });
+            },
+        );
     }
 
     // 6. mutate_external_hook_import_command
     {
         let store = Arc::clone(&store);
-        router.register("mutate_external_hook_import_command", move |params, events| {
-            let store = Arc::clone(&store);
-            async move {
-                let req = unwrap_request(&params);
-                let (ws_id, ws_path) = workspace_params(req);
-                let workspace_root = store.resolve_workspace_root(ws_id, ws_path)?;
-                let mutation = req.get("mutation").unwrap_or(req);
-                let expected_revision =
-                    param_str(mutation, "expectedRevision", "expected_revision")
-                        .ok_or_else(|| "Missing 'expectedRevision' parameter".to_string())?;
-                let action = mutation
-                    .get("action")
-                    .and_then(Value::as_object)
-                    .ok_or_else(|| "Missing 'action' object parameter".to_string())?;
-                let kind = action
-                    .get("kind")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "Missing 'action.kind' parameter".to_string())?;
+        router.register(
+            "mutate_external_hook_import_command",
+            move |params, events| {
+                let store = Arc::clone(&store);
+                async move {
+                    let req = unwrap_request(&params);
+                    let (ws_id, ws_path) = workspace_params(req);
+                    let workspace_root = store.resolve_workspace_root(ws_id, ws_path)?;
+                    let mutation = req.get("mutation").unwrap_or(req);
+                    let expected_revision =
+                        param_str(mutation, "expectedRevision", "expected_revision")
+                            .ok_or_else(|| "Missing 'expectedRevision' parameter".to_string())?;
+                    let action = mutation
+                        .get("action")
+                        .and_then(Value::as_object)
+                        .ok_or_else(|| "Missing 'action' object parameter".to_string())?;
+                    let kind = action
+                        .get("kind")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| "Missing 'action.kind' parameter".to_string())?;
 
-                let mut state = store.hooks_state.lock().await;
-                if state.revision_string() != expected_revision {
-                    return Err(format!(
-                        "stale_revision: expected '{}', current is '{}'",
-                        expected_revision,
-                        state.revision_string()
-                    ));
-                }
-
-                match kind {
-                    "set_enabled" => {
-                        let import_id = action
-                            .get("importId")
-                            .and_then(Value::as_str)
-                            .ok_or_else(|| "Missing 'importId'".to_string())?;
-                        let enabled = action
-                            .get("enabled")
-                            .and_then(Value::as_bool)
-                            .ok_or_else(|| "Missing 'enabled'".to_string())?;
-                        let target = state
-                            .imports
-                            .iter_mut()
-                            .find(|imp| imp.import_id == import_id)
-                            .ok_or_else(|| format!("Hook import '{import_id}' not found"))?;
-                        target.enabled = enabled;
+                    let mut state = store.hooks_state.lock().await;
+                    if state.revision_string() != expected_revision {
+                        return Err(format!(
+                            "stale_revision: expected '{}', current is '{}'",
+                            expected_revision,
+                            state.revision_string()
+                        ));
                     }
-                    "remove" => {
-                        let import_id = action
-                            .get("importId")
-                            .and_then(Value::as_str)
-                            .ok_or_else(|| "Missing 'importId'".to_string())?;
-                        let before = state.imports.len();
-                        state.imports.retain(|imp| imp.import_id != import_id);
-                        if state.imports.len() == before {
-                            return Err(format!("Hook import '{import_id}' not found"));
+
+                    match kind {
+                        "set_enabled" => {
+                            let import_id = action
+                                .get("importId")
+                                .and_then(Value::as_str)
+                                .ok_or_else(|| "Missing 'importId'".to_string())?;
+                            let enabled = action
+                                .get("enabled")
+                                .and_then(Value::as_bool)
+                                .ok_or_else(|| "Missing 'enabled'".to_string())?;
+                            let target = state
+                                .imports
+                                .iter_mut()
+                                .find(|imp| imp.import_id == import_id)
+                                .ok_or_else(|| format!("Hook import '{import_id}' not found"))?;
+                            target.enabled = enabled;
+                        }
+                        "remove" => {
+                            let import_id = action
+                                .get("importId")
+                                .and_then(Value::as_str)
+                                .ok_or_else(|| "Missing 'importId'".to_string())?;
+                            let before = state.imports.len();
+                            state.imports.retain(|imp| imp.import_id != import_id);
+                            if state.imports.len() == before {
+                                return Err(format!("Hook import '{import_id}' not found"));
+                            }
+                        }
+                        "reset_corrupt_store" => {
+                            if let Some(scope) = action.get("scope").and_then(Value::as_str) {
+                                state.imports.retain(|imp| imp.source.scope != scope);
+                            } else {
+                                state.imports.clear();
+                            }
+                        }
+                        other => {
+                            return Err(format!("Unsupported hook import mutation kind '{other}'"));
                         }
                     }
-                    "reset_corrupt_store" => {
-                        if let Some(scope) = action.get("scope").and_then(Value::as_str) {
-                            state.imports.retain(|imp| imp.source.scope != scope);
-                        } else {
-                            state.imports.clear();
-                        }
-                    }
-                    other => {
-                        return Err(format!("Unsupported hook import mutation kind '{other}'"));
-                    }
+
+                    state.bump_revision();
+                    let state_snapshot = state.clone();
+                    drop(state);
+                    store
+                        .save_external_hooks_state_async(state_snapshot.clone())
+                        .await?;
+                    let scan = store
+                        .discover_external_hooks_async(workspace_root.clone())
+                        .await?;
+                    let snapshot = build_hook_import_snapshot(scan, &state_snapshot);
+
+                    events.emit(
+                        EVENT_HOOKS_CHANGED,
+                        serde_json::json!({
+                            "action": kind,
+                            "revision": snapshot.revision,
+                        }),
+                    );
+
+                    serde_json::to_value(snapshot)
+                        .map_err(|e| format!("Failed to serialize external hook snapshot: {e}"))
                 }
-
-                state.bump_revision();
-                let state_snapshot = state.clone();
-                drop(state);
-                store
-                    .save_external_hooks_state_async(state_snapshot.clone())
-                    .await?;
-                let scan = store
-                    .discover_external_hooks_async(workspace_root.clone())
-                    .await?;
-                let snapshot = build_hook_import_snapshot(scan, &state_snapshot);
-
-                events.emit(
-                    EVENT_HOOKS_CHANGED,
-                    serde_json::json!({
-                        "action": kind,
-                        "revision": snapshot.revision,
-                    }),
-                );
-
-                serde_json::to_value(snapshot)
-                    .map_err(|e| format!("Failed to serialize external hook snapshot: {e}"))
-            }
-        });
+            },
+        );
     }
 
     // 7. update_external_hook_definitions (direct Flint hooks.json read/write convenience)
@@ -9472,7 +9667,11 @@ fn register_instruction_and_hook_commands(router: &mut DaemonRouter, store: Arc<
     router.register("initialize_acp_clients", |_params, _events| async move {
         Ok(Value::Null)
     });
-    for cmd in ["get_acp_clients", "list_acp_clients", "get_acp_client_models"] {
+    for cmd in [
+        "get_acp_clients",
+        "list_acp_clients",
+        "get_acp_client_models",
+    ] {
         router.register(cmd, |_params, _events| async move {
             Ok(Value::Array(Vec::new()))
         });
@@ -9488,7 +9687,9 @@ mod tests {
 
     static TEST_SEQ: AtomicUsize = AtomicUsize::new(0);
 
-    fn fresh_temp_env(label: &str) -> (PathBuf, Arc<ExtensionsStore>, DaemonRouter, DaemonEventBus) {
+    fn fresh_temp_env(
+        label: &str,
+    ) -> (PathBuf, Arc<ExtensionsStore>, DaemonRouter, DaemonEventBus) {
         let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!(
             "flint-daemon-rpc-ext-{label}-{}-{seq}",
@@ -9901,8 +10102,12 @@ description: Updated
         assert_eq!(report_val["importOperationsVersion"], 3);
         let skills = report_val["skills"].as_array().unwrap();
         assert_eq!(skills.len(), 2);
-        assert!(skills.iter().any(|s| s["key"] == "user::openbitfun::staged-skill"));
-        assert!(skills.iter().any(|s| s["key"] == "project::openbitfun::proj-linter"));
+        assert!(skills
+            .iter()
+            .any(|s| s["key"] == "user::openbitfun::staged-skill"));
+        assert!(skills
+            .iter()
+            .any(|s| s["key"] == "project::openbitfun::proj-linter"));
 
         // Read single skill detail including SKILL.md content.
         let detail = router
@@ -10005,9 +10210,9 @@ description: Updated
         assert!(denied.error.is_some());
         assert!(proj_skill_dir.join("SKILL.md").is_file());
         let installed = root.join("skills/staged-skill");
-        let receipt: Value = serde_json::from_slice(
-            &fs::read(installed.join(".flint-skill-install.json")).unwrap(),
-        ).unwrap();
+        let receipt: Value =
+            serde_json::from_slice(&fs::read(installed.join(".flint-skill-install.json")).unwrap())
+                .unwrap();
         assert_eq!(receipt["level"], "user");
         assert_eq!(receipt["dirName"], "staged-skill");
         assert!(receipt["installationId"].is_null());
@@ -10159,7 +10364,8 @@ description: Updated
                             }
                             "tools/call" => {
                                 let n = calls_ref.fetch_add(1, Ordering::Relaxed) + 1;
-                                let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");
+                                let tool_name =
+                                    params.get("name").and_then(Value::as_str).unwrap_or("");
                                 let query = params
                                     .get("arguments")
                                     .and_then(|a| a.get("query"))
@@ -10214,7 +10420,8 @@ description: Updated
                                 }
                             }),
                             "prompts/get" => {
-                                let pname = params.get("name").and_then(Value::as_str).unwrap_or("");
+                                let pname =
+                                    params.get("name").and_then(Value::as_str).unwrap_or("");
                                 let topic = params
                                     .get("arguments")
                                     .and_then(|a| a.get("topic"))
@@ -10301,7 +10508,11 @@ description: Updated
                 events.clone(),
             )
             .await;
-        assert!(added_stdio.error.is_none(), "add stdio failed: {:?}", added_stdio.error);
+        assert!(
+            added_stdio.error.is_none(),
+            "add stdio failed: {:?}",
+            added_stdio.error
+        );
         assert_eq!(added_stdio.result.as_ref().unwrap()["transport"], "stdio");
 
         let bad_start = router
@@ -10347,7 +10558,10 @@ description: Updated
             .await;
         assert!(added.error.is_none(), "add failed: {:?}", added.error);
         assert_eq!(added.result.as_ref().unwrap()["id"], "docs");
-        assert_eq!(added.result.as_ref().unwrap()["transport"], "streamable-http");
+        assert_eq!(
+            added.result.as_ref().unwrap()["transport"],
+            "streamable-http"
+        );
 
         // Verify mcp://servers-changed & mcp://status-changed events were emitted.
         let evt1 = rx.recv().await.unwrap();
@@ -10431,11 +10645,23 @@ description: Updated
                 events.clone(),
             )
             .await;
-        assert_eq!(tools_after_disable.result.unwrap().as_array().unwrap().len(), 0);
+        assert_eq!(
+            tools_after_disable
+                .result
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
 
         // Load & save MCP JSON config with optimistic fingerprint check.
         let loaded = router
-            .dispatch("load_mcp_json_config", serde_json::json!({}), events.clone())
+            .dispatch(
+                "load_mcp_json_config",
+                serde_json::json!({}),
+                events.clone(),
+            )
             .await
             .result
             .unwrap();
@@ -10605,7 +10831,9 @@ description: Updated
             .unwrap();
         let mode_arr = modes.as_array().unwrap();
         assert!(mode_arr.iter().any(|m| m["id"] == "Standard"));
-        assert!(mode_arr.iter().any(|m| m["id"] == "Architect" && m["source"] == "user"));
+        assert!(mode_arr
+            .iter()
+            .any(|m| m["id"] == "Architect" && m["source"] == "user"));
 
         // Get & update subagent detail.
         let sub_detail = router
@@ -10731,9 +10959,9 @@ description: Updated
         assert!(entries
             .iter()
             .any(|e| e["ecosystemId"] == "claude_code" && e["scope"] == "user"));
-        assert!(entries
-            .iter()
-            .any(|e| e["ecosystemId"] == "agents" && e["name"] == "AGENTS.md" && e["scope"] == "project"));
+        assert!(entries.iter().any(|e| e["ecosystemId"] == "agents"
+            && e["name"] == "AGENTS.md"
+            && e["scope"] == "project"));
         assert!(entries
             .iter()
             .any(|e| e["ecosystemId"] == "cursor" && e["name"] == ".cursorrules"));
@@ -10741,7 +10969,10 @@ description: Updated
             .iter()
             .find(|e| e["name"] == ".claude/rules/rust.md")
             .expect("expected conditional rule");
-        assert_eq!(rust_rule["pathPatterns"], serde_json::json!(["src/**/*.rs"]));
+        assert_eq!(
+            rust_rule["pathPatterns"],
+            serde_json::json!(["src/**/*.rs"])
+        );
 
         // Seed a Claude Code project hook file and exercise catalog -> plan -> apply -> mutate.
         fs::write(
@@ -10776,7 +11007,10 @@ description: Updated
         assert_eq!(hook_cat["schemaVersion"], 1);
         assert_eq!(hook_cat["sources"].as_array().unwrap().len(), 1);
         assert_eq!(hook_cat["entries"][0]["projectionStatus"], "mapped");
-        assert_eq!(hook_cat["entries"][0]["mapping"]["hookPoint"], "tool_before");
+        assert_eq!(
+            hook_cat["entries"][0]["mapping"]["hookPoint"],
+            "tool_before"
+        );
 
         let source_key = hook_cat["sources"][0]["key"].clone();
         let plan = router
@@ -10878,7 +11112,11 @@ description: Updated
         assert!(added.error.is_none());
 
         let init_res = router
-            .dispatch("initialize_mcp_servers", serde_json::json!({}), events.clone())
+            .dispatch(
+                "initialize_mcp_servers",
+                serde_json::json!({}),
+                events.clone(),
+            )
             .await;
         assert!(init_res.error.is_none());
 
@@ -10950,7 +11188,11 @@ description: Updated
 
         // 2. Agent profile configs: list, get, set, reset
         let profiles = router
-            .dispatch("get_agent_profile_configs", serde_json::json!({}), events.clone())
+            .dispatch(
+                "get_agent_profile_configs",
+                serde_json::json!({}),
+                events.clone(),
+            )
             .await
             .result
             .unwrap();
@@ -11003,48 +11245,44 @@ description: Updated
         assert_eq!(after_reset["enabled_tools"], after_reset["default_tools"]);
 
         // 3. update_custom_agent and update_subagent
-        assert!(
-            router
-                .dispatch(
-                    "create_custom_agent",
-                    serde_json::json!({
-                        "request": {
-                            "kind": "mode",
-                            "level": "user",
-                            "id": "Planner",
-                            "name": "Planner",
-                            "description": "Initial planner",
-                            "prompt": "Plan carefully.",
-                            "tools": ["Read"],
-                            "readonly": true
-                        }
-                    }),
-                    events.clone(),
-                )
-                .await
-                .error
-                .is_none()
-        );
-        assert!(
-            router
-                .dispatch(
-                    "update_custom_agent",
-                    serde_json::json!({
-                        "request": {
-                            "agentId": "Planner",
-                            "name": "Planner Pro",
-                            "description": "Updated planner",
-                            "prompt": "Plan thoroughly.",
-                            "tools": ["Read", "Grep"],
-                            "readonly": true
-                        }
-                    }),
-                    events.clone(),
-                )
-                .await
-                .error
-                .is_none()
-        );
+        assert!(router
+            .dispatch(
+                "create_custom_agent",
+                serde_json::json!({
+                    "request": {
+                        "kind": "mode",
+                        "level": "user",
+                        "id": "Planner",
+                        "name": "Planner",
+                        "description": "Initial planner",
+                        "prompt": "Plan carefully.",
+                        "tools": ["Read"],
+                        "readonly": true
+                    }
+                }),
+                events.clone(),
+            )
+            .await
+            .error
+            .is_none());
+        assert!(router
+            .dispatch(
+                "update_custom_agent",
+                serde_json::json!({
+                    "request": {
+                        "agentId": "Planner",
+                        "name": "Planner Pro",
+                        "description": "Updated planner",
+                        "prompt": "Plan thoroughly.",
+                        "tools": ["Read", "Grep"],
+                        "readonly": true
+                    }
+                }),
+                events.clone(),
+            )
+            .await
+            .error
+            .is_none());
         let agent_detail = router
             .dispatch(
                 "get_custom_agent_detail",
@@ -11060,47 +11298,43 @@ description: Updated
             .unwrap();
         assert_eq!(agent_detail["description"], "Updated planner");
 
-        assert!(
-            router
-                .dispatch(
-                    "create_subagent",
-                    serde_json::json!({
-                        "request": {
-                            "level": "project",
-                            "name": "Auditor",
-                            "description": "Initial audit",
-                            "prompt": "Audit code.",
-                            "tools": ["Read"],
-                            "review": true,
-                            "workspacePath": ws.to_string_lossy()
-                        }
-                    }),
-                    events.clone(),
-                )
-                .await
-                .error
-                .is_none()
-        );
-        assert!(
-            router
-                .dispatch(
-                    "update_subagent",
-                    serde_json::json!({
-                        "request": {
-                            "subagentId": "Auditor",
-                            "description": "Deep security audit",
-                            "prompt": "Check auth and bounds.",
-                            "tools": ["Read", "Grep"],
-                            "review": true,
-                            "workspacePath": ws.to_string_lossy()
-                        }
-                    }),
-                    events.clone(),
-                )
-                .await
-                .error
-                .is_none()
-        );
+        assert!(router
+            .dispatch(
+                "create_subagent",
+                serde_json::json!({
+                    "request": {
+                        "level": "project",
+                        "name": "Auditor",
+                        "description": "Initial audit",
+                        "prompt": "Audit code.",
+                        "tools": ["Read"],
+                        "review": true,
+                        "workspacePath": ws.to_string_lossy()
+                    }
+                }),
+                events.clone(),
+            )
+            .await
+            .error
+            .is_none());
+        assert!(router
+            .dispatch(
+                "update_subagent",
+                serde_json::json!({
+                    "request": {
+                        "subagentId": "Auditor",
+                        "description": "Deep security audit",
+                        "prompt": "Check auth and bounds.",
+                        "tools": ["Read", "Grep"],
+                        "review": true,
+                        "workspacePath": ws.to_string_lossy()
+                    }
+                }),
+                events.clone(),
+            )
+            .await
+            .error
+            .is_none());
         let sub_detail = router
             .dispatch(
                 "get_subagent_detail",
@@ -11190,7 +11424,11 @@ description: Updated
         assert_eq!(tools[0]["name"], "search_docs");
 
         let call_res = store
-            .call_mcp_tool("docs.api", "search_docs", serde_json::json!({ "query": "rust" }))
+            .call_mcp_tool(
+                "docs.api",
+                "search_docs",
+                serde_json::json!({ "query": "rust" }),
+            )
             .await
             .unwrap();
         assert_eq!(call_res["isError"], false);
@@ -11300,7 +11538,10 @@ description: Updated
             .await
             .result
             .unwrap();
-        assert_eq!(prompt_res["messages"][0]["content"]["text"], "Summarize MCP");
+        assert_eq!(
+            prompt_res["messages"][0]["content"]["text"],
+            "Summarize MCP"
+        );
 
         // Chat catalog + KernelTool bridge (ToolExposure::Deferred + execute)
         let chat_catalog = store.collect_chat_mcp_catalog().await;
@@ -11335,7 +11576,9 @@ description: Updated
             .any(|s| s.get("name").and_then(Value::as_str) == Some("mcp__docs_api__search_docs")));
         let get_spec = wire_specs
             .iter()
-            .find(|s| s.get("name").and_then(Value::as_str) == Some(flint_kernel::GET_TOOL_SPEC_NAME))
+            .find(|s| {
+                s.get("name").and_then(Value::as_str) == Some(flint_kernel::GET_TOOL_SPEC_NAME)
+            })
             .expect("GetToolSpec synthetic tool should be exposed");
         assert!(get_spec["description"]
             .as_str()
@@ -11360,7 +11603,9 @@ description: Updated
             .await
             .unwrap();
         assert!(!output.is_error);
-        assert!(output.content_for_llm.contains("executed search_docs(kernel) #2"));
+        assert!(output
+            .content_for_llm
+            .contains("executed search_docs(kernel) #2"));
         assert_eq!(mock_sse.tool_call_count.load(Ordering::Relaxed), 2);
 
         // stop_mcp_server clears cached tools/resources/prompts and disconnects.
@@ -11580,9 +11825,7 @@ description: Updated
                         }
                     }),
                     "tools/call" => {
-                        let text = req["params"]["arguments"]["text"]
-                            .as_str()
-                            .unwrap_or("");
+                        let text = req["params"]["arguments"]["text"].as_str().unwrap_or("");
                         serde_json::json!({
                             "jsonrpc": "2.0",
                             "id": id,
@@ -11606,13 +11849,7 @@ description: Updated
         });
 
         let stderr_tail = Arc::new(std::sync::Mutex::new(VecDeque::new()));
-        let stdio = StdioJsonRpcClient::from_io(
-            client_read,
-            client_write,
-            None,
-            None,
-            stderr_tail,
-        );
+        let stdio = StdioJsonRpcClient::from_io(client_read, client_write, None, None, stderr_tail);
         let conn = McpClientConnection {
             transport: McpTransportClient::Stdio(stdio),
             catalog_timeout: Duration::from_secs(5),
@@ -11673,7 +11910,10 @@ description: Updated
 
         let app_json_path = root.join("config").join("app.json");
         let config_store = Arc::new(ConfigStore::new(app_json_path.clone()));
-        let store = Arc::new(ExtensionsStore::new(root.clone(), Arc::clone(&config_store)));
+        let store = Arc::new(ExtensionsStore::new(
+            root.clone(),
+            Arc::clone(&config_store),
+        ));
         let mut router = DaemonRouter::new();
         register_extension_commands(&mut router, Arc::clone(&store));
         let events = DaemonEventBus::new(64);
@@ -11703,7 +11943,11 @@ description: Updated
         let listed = router
             .dispatch("get_mcp_servers", serde_json::json!({}), events.clone())
             .await;
-        assert!(listed.error.is_none(), "get_mcp_servers failed: {:?}", listed.error);
+        assert!(
+            listed.error.is_none(),
+            "get_mcp_servers failed: {:?}",
+            listed.error
+        );
         let servers = listed.result.unwrap();
         let arr = servers.as_array().unwrap();
         assert_eq!(arr.len(), 1);
@@ -11724,7 +11968,11 @@ description: Updated
                 events.clone(),
             )
             .await;
-        assert!(added.error.is_none(), "add_mcp_server failed: {:?}", added.error);
+        assert!(
+            added.error.is_none(),
+            "add_mcp_server failed: {:?}",
+            added.error
+        );
 
         let stored_in_config = config_store
             .get_path(Some("mcp_servers"))
@@ -11816,7 +12064,9 @@ description: Updated
         .unwrap();
 
         assert_eq!(
-            store.resolve_workspace_root(Some("shared-id"), None).unwrap(),
+            store
+                .resolve_workspace_root(Some("shared-id"), None)
+                .unwrap(),
             Some(ws_tauri)
         );
         assert_eq!(

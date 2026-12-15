@@ -1,5 +1,6 @@
-import { Cpu, ShieldCheck } from 'lucide-react';
+import { Cpu } from 'lucide-react';
 import { useState } from 'react';
+import { AntigravityAccountsCard } from './AntigravityAccountsCard';
 import { CatalogWorkbench } from './CatalogWorkbench';
 import { validateUrl } from './catalogMutations';
 import { useSectionDirty } from './useSectionDirty';
@@ -126,7 +127,7 @@ export function ModelsSettingsTab() {
         </div>
 
         {modelConfigs.length > 0 ? (
-          <Card variant="outlined" className="divide-y divide-border bg-canvas/50">
+          <Card variant="outlined" className="bg-canvas/50 shadow-none [&>*+*]:border-t-[length:var(--flint-hairline)] [&>*+*]:border-border">
             {modelConfigs.map(model => (
               <div key={model.id} className="flex items-center justify-between gap-3 px-3 py-2.5">
                 <div className="min-w-0">
@@ -168,8 +169,8 @@ export function ModelsSettingsTab() {
 
       <CatalogWorkbench />
       <Card render={<section />} variant="outlined" className="space-y-3 p-4">
-        <div className="flex items-center justify-between">
-          <div>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 flex-1">
             <h3 className="text-sm font-medium text-text">供应商接入配置</h3>
             <p className="text-xs text-text-muted">
               编辑未保存时会触发Kettu设置浮层的脏草稿离开守卫。
@@ -177,6 +178,7 @@ export function ModelsSettingsTab() {
           </div>
           <Select
             ariaLabel="AI供应商"
+            className="w-48 shrink-0"
             value={selectedProvider}
             options={providerOptions}
             disabled={busy || providerDirty}
@@ -184,7 +186,7 @@ export function ModelsSettingsTab() {
           />
         </div>
 
-        <div className="space-y-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="space-y-1">
             <label className="text-xs text-text-muted" htmlFor="flint-provider-base-url">
               API Base URL
@@ -218,7 +220,7 @@ export function ModelsSettingsTab() {
             />
           </div>
 
-          <p className="text-xs text-text-muted">供应商连接按模型启用；请使用上方的模型开关。</p>
+          <p className="text-xs text-text-muted sm:col-span-2">供应商连接按模型启用；请使用上方的模型开关。</p>
         </div>
 
         {error ? <ErrorCard title="配置保存失败" detail={error} /> : null}
@@ -249,22 +251,7 @@ export function ModelsSettingsTab() {
       {/* Proxy configuration has its own searchable page. */}
       <AcpModelCatalog />
 
-      <Card render={<section />} variant="outlined" className="flex items-center justify-between gap-3 px-4 py-3">
-        <div className="flex items-center gap-2.5">
-          <ShieldCheck className="h-4 w-4 text-info" />
-          <div>
-            <div className="text-sm font-medium text-text">ACP / Antigravity账号状态</div>
-            <div className="text-xs text-text-muted">
-              {acpAuthStatus?.authenticated
-                ? `已登录（${acpAuthStatus.accounts.length}个账号）`
-                : '未连接或未登录ACP账号'}
-            </div>
-          </div>
-        </div>
-        <Badge className="font-mono">
-          {!acpAuthStatus ? 'UNKNOWN' : acpAuthStatus.authenticated ? 'ACTIVE' : 'SIGNED OUT'}
-        </Badge>
-      </Card>
+      <AntigravityAccountsCard status={acpAuthStatus} />
     </div>
   );
 }

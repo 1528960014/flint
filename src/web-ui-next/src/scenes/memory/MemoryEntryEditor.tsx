@@ -41,7 +41,7 @@ export function MemoryEntryEditor({ entry, initialScope, scopes, busy, error, bl
   return (
     <Sheet open canClose={() => !busy && !dirty} onOpenChange={open => { if (!open) onClose(); }}>
       <SheetContent className="flex min-h-0 flex-col overflow-hidden">
-        <div className="shrink-0 border-b border-border p-5">
+        <div className="shrink-0 border-b-[length:var(--flint-hairline)] border-border p-5">
           <p className="mb-1 font-mono text-meta tracking-widest text-accent">MEMORY / {entry ? 'EDIT' : 'NEW'}</p>
           <SheetTitle>{entry ? '编辑记忆' : '新增记忆'}</SheetTitle>
           <SheetDescription className="mt-1">
@@ -106,7 +106,7 @@ export function MemoryEntryEditor({ entry, initialScope, scopes, busy, error, bl
               <Pin size={13} />置顶这条记忆
             </label>
           </fieldset>
-          <footer className="shrink-0 space-y-2 border-t border-border p-4">
+          <footer className="shrink-0 space-y-2 border-t-[length:var(--flint-hairline)] border-border p-4">
             {error && <p role="alert" className="break-words text-xs text-danger">{error}</p>}
             <div className="flex items-center gap-2">
               <span className="mr-auto text-xs text-warning">{dirty ? '有未保存的修改' : ''}</span>

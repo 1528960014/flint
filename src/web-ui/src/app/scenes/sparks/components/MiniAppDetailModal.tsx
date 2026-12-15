@@ -23,10 +23,14 @@ import { SparkRuntimePanel } from './SparkRuntimePanel';
 import { pickLocalizedString, pickLocalizedTags } from '../utils/pickLocalizedString';
 import {
   projectMiniAppDetailCapabilities,
+  projectSpark3Capabilities,
   resolveMiniAppDetailSource,
   type MiniAppDetailCapability,
   type MiniAppDetailSource,
+  type Spark3CapabilitiesSummary,
+  type SparkBusPermissionFlag,
 } from './miniAppDetailPresentation';
+import type { SparkSurfaceKind } from '@/infrastructure/api/service-api/SparkAPI';
 import './MiniAppDetailModal.scss';
 
 interface MiniAppDetailModalProps {
@@ -143,6 +147,127 @@ function sourceLabel(source: MiniAppDetailSource, t: Translate): string {
   }
 }
 
+function surfaceKindLabel(surface: SparkSurfaceKind, t: Translate): string {
+  switch (surface) {
+    case 'stage': return t('detail.spark3.surfaces.stage');
+    case 'tile': return t('detail.spark3.surfaces.tile');
+    case 'pip': return t('detail.spark3.surfaces.pip');
+    case 'island': return t('detail.spark3.surfaces.island');
+    case 'sidebar_widget': return t('detail.spark3.surfaces.sidebar_widget');
+    case 'command': return t('detail.spark3.surfaces.command');
+  }
+}
+
+function busPermissionLabel(flag: SparkBusPermissionFlag, t: Translate): string {
+  switch (flag) {
+    case 'flint.items': return t('detail.spark3.bus.items');
+    case 'flint.workspace': return t('detail.spark3.bus.workspace');
+    case 'schedule': return t('detail.spark3.bus.schedule');
+    case 'db': return t('detail.spark3.bus.db');
+  }
+}
+
+const Spark3CapabilitiesSection: React.FC<{
+  summary: Spark3CapabilitiesSummary;
+  variant: 'page' | 'dialog';
+  t: Translate;
+}> = ({ summary, variant, t }) => {
+  if (!summary.hasAny) return null;
+
+  const content = (
+    <div className="miniapp-detail-spark3" data-testid="miniapp-detail-spark3">
+      {summary.surfaces.length > 0 ? (
+        <div className="miniapp-detail-spark3__group">
+          <span className="miniapp-detail-spark3__label">{t('detail.spark3.surfacesLabel')}</span>
+          <div className="miniapp-detail-spark3__pills">
+            {summary.surfaces.map((surface) => (
+              <StatusPill key={surface} tone="neutral">
+                {surfaceKindLabel(surface, t)}
+              </StatusPill>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {summary.backgroundAudio || summary.mediaWebview || summary.busPermissions.length > 0 ? (
+        <div className="miniapp-detail-spark3__group">
+          <span className="miniapp-detail-spark3__label">{t('detail.spark3.runtimeFlagsLabel')}</span>
+          <div className="miniapp-detail-spark3__pills">
+            {summary.backgroundAudio ? (
+              <StatusPill tone="info">{t('detail.spark3.flags.backgroundAudio')}</StatusPill>
+            ) : null}
+            {summary.mediaWebview ? (
+              <StatusPill tone="info">
+                {summary.mediaDomains.length > 0
+                  ? t('detail.spark3.flags.mediaWebviewScoped', { domains: summary.mediaDomains.join(', ') })
+                  : t('detail.spark3.flags.mediaWebview')}
+              </StatusPill>
+            ) : null}
+            {summary.busPermissions.map((flag) => (
+              <StatusPill key={flag} tone="warning">
+                {busPermissionLabel(flag, t)}
+              </StatusPill>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {summary.agentTools.length > 0 ? (
+        <div className="miniapp-detail-spark3__group">
+          <span className="miniapp-detail-spark3__label">
+            {t('detail.spark3.agentToolsLabel', { count: summary.agentTools.length })}
+          </span>
+          <ul className="miniapp-detail-spark3__tools">
+            {summary.agentTools.map((tool) => (
+              <li key={tool.name} className="miniapp-detail-spark3__tool">
+                <code className="miniapp-detail-spark3__tool-name">{tool.name}</code>
+                {tool.description ? (
+                  <span className="miniapp-detail-spark3__tool-desc">{tool.description}</span>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      {summary.commands.length > 0 ? (
+        <div className="miniapp-detail-spark3__group">
+          <span className="miniapp-detail-spark3__label">
+            {t('detail.spark3.commandsLabel', { count: summary.commands.length })}
+          </span>
+          <div className="miniapp-detail-spark3__pills">
+            {summary.commands.map((cmd) => (
+              <StatusPill key={cmd.id} tone="neutral">
+                {cmd.title}
+              </StatusPill>
+            ))}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+
+  if (variant === 'page') {
+    return (
+      <section className="miniapp-detail-page__section">
+        <h2 className="miniapp-detail-page__section-title">{t('detail.spark3.title')}</h2>
+        {content}
+      </section>
+    );
+  }
+
+  return (
+    <section
+      className="miniapp-detail-modal__spark3"
+      data-openbitfun-component="mini-app-detail-modal"
+      data-openbitfun-part="spark3"
+    >
+      <h4 className="miniapp-detail-modal__section-title">{t('detail.spark3.title')}</h4>
+      {content}
+    </section>
+  );
+};
+
 const MiniAppDetailModal: React.FC<MiniAppDetailModalProps> = ({
   presentation = 'dialog',
   app,
@@ -191,6 +316,10 @@ const MiniAppDetailModal: React.FC<MiniAppDetailModalProps> = ({
   const displayedApp = snapshot?.app;
   const capabilities = useMemo(
     () => displayedApp ? projectMiniAppDetailCapabilities(displayedApp) : [],
+    [displayedApp],
+  );
+  const spark3Summary = useMemo(
+    () => displayedApp ? projectSpark3Capabilities(displayedApp) : null,
     [displayedApp],
   );
 
@@ -338,6 +467,9 @@ const MiniAppDetailModal: React.FC<MiniAppDetailModalProps> = ({
             })}
           </ul>
         </section>
+        {spark3Summary ? (
+          <Spark3CapabilitiesSection summary={spark3Summary} variant="page" t={t} />
+        ) : null}
         <section className="miniapp-detail-page__section">
           <h2 className="miniapp-detail-page__section-title">{t('detail.information')}</h2>
           <dl className="miniapp-detail-page__information">
@@ -444,6 +576,10 @@ const MiniAppDetailModal: React.FC<MiniAppDetailModalProps> = ({
             })}
           </div>
         </section>
+
+        {spark3Summary ? (
+          <Spark3CapabilitiesSection summary={spark3Summary} variant="dialog" t={t} />
+        ) : null}
 
         <SparkRuntimePanel app={displayedApp} className="miniapp-detail-modal__runtime" />
 

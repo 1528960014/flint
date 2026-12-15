@@ -104,7 +104,7 @@ impl HarnessPreset for StandardPreset {
         HarnessPresetInfo {
             id: "standard".to_string(),
             name: "Standard".to_string(),
-            description: "Full-featured software engineering & assistant preset with structured file tools, search, shell, checklist, subagents, Memory 2.0, Spark, Skills, and MCP.".to_string(),
+            description: "全能通用模式：默认推荐，自带文件读写、检索、终端命令、任务清单、子代理、长期记忆、星火与 MCP 工具，适合日常开发与各类任务。".to_string(),
             readonly: false,
             editable_transcript_projection: false,
         }

@@ -42,7 +42,7 @@ function CaptionButton({ label, onClick, children, close }: {
       aria-label={label}
       title={label}
       onClick={onClick}
-      className={cn('h-full w-11 rounded-none', close && 'hover:bg-danger/5 hover:text-danger')}
+      className={cn('h-full w-11 rounded-none', close && 'hover:bg-danger/10 hover:text-danger')}
     >
       {children}
     </Button>
@@ -87,7 +87,7 @@ export function TopBar({ rightSlot, sidebarExpanded, sidebarPeeking, sidebarTogg
   return (
     <header
       className={cn(
-        'flex h-11 shrink-0 items-center justify-between gap-3 border-b-[length:var(--flint-hairline)] border-border bg-sidebar px-3 select-none',
+        'flex h-11 shrink-0 items-center justify-between gap-3 border-b-[length:var(--flint-hairline)] border-[var(--flint-chrome-border)] bg-transparent px-3 select-none',
         platform && '[-webkit-app-region:drag]',
         // Electron hiddenInset draws the real traffic lights at (14, 14).
         platform === 'darwin' && !windowFullscreen && 'pl-20',
@@ -104,7 +104,7 @@ export function TopBar({ rightSlot, sidebarExpanded, sidebarPeeking, sidebarTogg
             aria-controls="flint-sidebar"
             aria-expanded={expanded || !!sidebarPeeking}
             onClick={onToggleSidebar ?? toggleSidebar}
-            className="size-8 shrink-0 rounded-md border-0 [-webkit-app-region:no-drag]"
+            className="size-7 shrink-0 rounded-md border-0 [-webkit-app-region:no-drag]"
           >
             {expanded ? (
               <PanelLeftClose className="h-4 w-4" />
@@ -114,14 +114,14 @@ export function TopBar({ rightSlot, sidebarExpanded, sidebarPeeking, sidebarTogg
           </Button>
         </Tooltip>
 
-        <div className="flex min-w-0 items-center gap-1.5 text-xs">
-          <span className="truncate font-medium text-text">
+        <div className="flex min-w-0 items-center gap-2 text-control">
+          <span className="truncate font-semibold tracking-[-0.01em] text-text">
             {activeWorkspace?.name ?? 'Flint'}
           </span>
           {activeScene === 'chat' && activeSession ? (
             <>
               <Separator orientation="vertical" className="h-3.5" />
-              <span className="truncate text-text-muted">{activeSession.title || '未命名会话'}</span>
+              <span className="truncate text-label text-text-muted">{activeSession.title || '未命名会话'}</span>
             </>
           ) : (
             <Badge
@@ -139,7 +139,8 @@ export function TopBar({ rightSlot, sidebarExpanded, sidebarPeeking, sidebarTogg
           aria-keyshortcuts="Control+k Meta+k"
           data-shell-entry="search" aria-label="打开全局搜索"
           onClick={() => setSearchOpen(true)}
-          className="gap-2 border-0"
+          faceClassName="border-[length:var(--flint-hairline)] border-border bg-surface-elevated/75 group-enabled/button:group-hover/button:border-control-hover group-enabled/button:group-hover/button:bg-surface-elevated"
+          className="h-7 gap-2 rounded-lg"
         >
           <Search className="h-3.5 w-3.5" />
           <span className="hidden sm:inline">快速搜索…</span>

@@ -76,8 +76,8 @@ export function useTranscriptScroll(
     if (!el) return;
     const y = el.scrollTop, gap = el.scrollHeight - el.clientHeight - y;
     if (!flight.current && !aligning.current && !restore.current) {
-      if (y < top.current && gap > END_PX) detach();
-      else if (!searching && y > top.current && gap <= END_PX) attach();
+      if (y < top.current - END_PX && gap > END_PX) detach();
+      else if (!searching && y >= top.current - END_PX && gap <= END_PX) attach();
     }
     top.current = y; save();
   }, [viewport, searching, attach, detach, save]);
@@ -161,8 +161,8 @@ export function useTranscriptScroll(
     if (reduced || distance <= END_PX) { paint(0); save(); return; }
     paint(distance);
     flight.current = animate(distance, 0, { ...springPresets.layout, onUpdate: paint,
-      onComplete: () => { flight.current = null; paint(0); save(); } });
-  }, [attach, reduced, save, stop, viewport]);
+      onComplete: () => { flight.current = null; settle(); save(); } });
+  }, [attach, reduced, save, settle, stop, viewport]);
 
   // The current live message also counts once if its body grew after we left.
   const lastSeen = !pinned && mark.current;
