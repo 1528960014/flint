@@ -23,6 +23,8 @@ use crate::types::{MemoryDurability, MemoryScope};
 const MAX_EPISODIC_PER_SCOPE: usize = 300;
 /// Two entries at or above this text similarity in the same topic are merged.
 const DUPLICATE_SIMILARITY: f32 = 0.92;
+/// Cross-topic near-exact duplicate merge threshold (strictly higher to avoid merging distinct topics).
+const CROSS_TOPIC_DUPLICATE_SIMILARITY: f32 = 0.96;
 
 #[derive(Debug, Clone, Default)]
 pub struct ConsolidationPlan {
@@ -100,6 +102,34 @@ pub fn consolidate(store: &MarkdownStore, scope: MemoryScope) -> MemoryResult<Co
             } else {
                 keepers.push((candidate.entry.id, tokens));
             }
+        }
+    }
+
+    // 2b. Second-stage cross-topic near-exact duplicate merge within the same scope.
+    // Only merges across *distinct* topics (so Stage 2's same-topic episodic vs evergreen
+    // tier separation is preserved), keeping the highest-priority record (pinned > evergreen > newest).
+    let scan = store.scan(&[scope])?;
+    let mut all_active: Vec<LocatedEntry> = scan
+        .active()
+        .filter(|located| located.entry.scope == scope)
+        .cloned()
+        .collect();
+    all_active.sort_by(|left, right| keeper_order(left, right));
+    let mut cross_keepers: Vec<(String, Option<String>, _)> = Vec::new();
+    for candidate in all_active {
+        let tokens = token_set(&candidate.entry.text);
+        if tokens.is_empty() {
+            continue;
+        }
+        let duplicate = cross_keepers.iter().find(|(_, prior_topic, prior)| {
+            prior_topic != &candidate.topic
+                && token_set_similarity(prior, &tokens) >= CROSS_TOPIC_DUPLICATE_SIMILARITY
+        });
+        if let Some((keeper_id, _, _)) = duplicate {
+            store.mark_superseded(&candidate.entry.id, keeper_id)?;
+            plan.merged += 1;
+        } else {
+            cross_keepers.push((candidate.entry.id, candidate.topic, tokens));
         }
     }
 

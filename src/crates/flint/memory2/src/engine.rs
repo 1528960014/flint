@@ -27,7 +27,7 @@ use crate::hybrid_search::{self, HybridOptions};
 use crate::markdown_store::{write_text_atomic, MarkdownSnapshot, MarkdownStore};
 use crate::snapshot::SnapshotRepo;
 use crate::sqlite_index::{QueryVector, Selection, SqliteIndex};
-use crate::text::{is_windows_reserved_name, mask_secret, scope_key, sha256_hex};
+use crate::text::{is_windows_reserved_name, mask_secret, scope_key, sha256_hex, token_set, token_set_similarity};
 use crate::types::{
     now_rfc3339, CloudEmbeddingConfigView, CloudEmbeddingConfigWrite, CloudEmbeddingSettings,
     CloudEmbeddingTestRequest, CloudEmbeddingTestResult, LastConsolidation, MemoryAccessPolicy,
@@ -196,6 +196,109 @@ type RootKeys = Vec<(MemoryScope, String)>;
 static READ_INDEXES: LazyLock<Mutex<VecDeque<(RootKeys, RamIndex)>>> =
     LazyLock::new(Mutex::default);
 
+/// Lightweight, bounded, version-keyed hot query cache for pure keyword searches on
+/// `MemoryReadSnapshot`. Invalidates automatically whenever any underlying scope's
+/// `Arc<ScopeFiles>` pointer changes (i.e. whenever Markdown on disk changes), and never
+/// touches `MEMORY_WRITE_LOCK` or SQLite writer locks.
+const MAX_HOT_QUERY_CACHE_ENTRIES: usize = 64;
+const HOT_QUERY_CACHE_TTL: Duration = Duration::from_secs(30);
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct HotQueryKey {
+    /// Content-versioned scope identity: `(scope, scope_key, arc_ptr, file_versions)`.
+    /// Including explicit `(relative_path, file.version)` pairs prevents ABA pointer reuse
+    /// if an evicted `Arc<ScopeFiles>` is freed and reallocated at the same address.
+    snapshot_version: Vec<(MemoryScope, String, usize, Vec<(String, String)>)>,
+    policy: MemoryAccessPolicy,
+    query: String,
+    scope: Option<MemoryScope>,
+    durability: Option<MemoryDurability>,
+    include_superseded: bool,
+    limit: usize,
+}
+
+struct HotQueryCache {
+    order: VecDeque<HotQueryKey>,
+    entries: HashMap<HotQueryKey, (Instant, MemorySearchResponse)>,
+}
+
+impl HotQueryCache {
+    fn new() -> Self {
+        Self {
+            order: VecDeque::new(),
+            entries: HashMap::new(),
+        }
+    }
+
+    fn get(&mut self, key: &HotQueryKey) -> Option<MemorySearchResponse> {
+        let now = Instant::now();
+        if let Some((stored_at, resp)) = self.entries.get(key) {
+            if now.duration_since(*stored_at) <= HOT_QUERY_CACHE_TTL {
+                return Some(resp.clone());
+            }
+        }
+        self.entries.remove(key);
+        None
+    }
+
+    fn insert(&mut self, key: HotQueryKey, value: MemorySearchResponse) {
+        let now = Instant::now();
+        if self.entries.contains_key(&key) {
+            self.entries.insert(key, (now, value));
+            return;
+        }
+        while self.entries.len() >= MAX_HOT_QUERY_CACHE_ENTRIES {
+            if let Some(oldest) = self.order.pop_front() {
+                self.entries.remove(&oldest);
+            } else {
+                self.entries.clear();
+                break;
+            }
+        }
+        self.order.push_back(key.clone());
+        self.entries.insert(key, (now, value));
+    }
+}
+
+static HOT_KEYWORD_QUERY_CACHE: LazyLock<Mutex<HotQueryCache>> =
+    LazyLock::new(|| Mutex::new(HotQueryCache::new()));
+
+/// Candidate existing memory that closely matches a newly submitted `memory_remember` text.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NearDuplicateHint {
+    pub existing_id: String,
+    pub existing_title: String,
+    pub existing_scope: MemoryScope,
+    pub similarity: f32,
+    pub suggestion: String,
+}
+
+/// Minimum token-set Jaccard similarity to emit a non-blocking near-duplicate merge hint on write.
+const WRITE_NEAR_DUPLICATE_THRESHOLD: f32 = 0.80;
+
+fn snapshot_version_tag(
+    source: &MarkdownSnapshot,
+) -> Vec<(MemoryScope, String, usize, Vec<(String, String)>)> {
+    source
+        .0
+        .iter()
+        .map(|arc| {
+            let file_versions = arc
+                .files
+                .iter()
+                .map(|(rel, sf)| (rel.clone(), sf.version.clone()))
+                .collect();
+            (
+                arc.scope,
+                arc.key.clone(),
+                Arc::as_ptr(arc) as usize,
+                file_versions,
+            )
+        })
+        .collect()
+}
+
 fn ram_index(keys: RootKeys) -> RamIndex {
     let mut cache = READ_INDEXES.lock().unwrap_or_else(|e| e.into_inner());
     let slot = cache
@@ -328,6 +431,26 @@ impl MemoryReadSnapshot {
         }
         let history = request.include_superseded.unwrap_or(false);
         let limit = request.limit.unwrap_or(DEFAULT_SEARCH_LIMIT).clamp(1, 50);
+        // Pure keyword searches against an unchanged Markdown snapshot revision can be served
+        // directly from the bounded hot query cache without touching SQLite or any write lock.
+        let hot_cache_key = embedding.is_none().then(|| HotQueryKey {
+            snapshot_version: snapshot_version_tag(&self.source),
+            policy: self.policy.clone(),
+            query: query.clone(),
+            scope: request.scope,
+            durability: request.durability,
+            include_superseded: history,
+            limit,
+        });
+        if let Some(cache_key) = &hot_cache_key {
+            if let Some(cached) = HOT_KEYWORD_QUERY_CACHE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(cache_key)
+            {
+                return Ok(cached);
+            }
+        }
         let pool = (limit * 4).max(20);
         // Under RoomIsolated policy, never read the shared global disk DB.
         let disk = if persistent && !self.policy.is_room_isolated() {
@@ -417,13 +540,20 @@ impl MemoryReadSnapshot {
                 ..Default::default()
             },
         );
-        Ok(MemorySearchResponse {
+        let response = MemorySearchResponse {
             query,
             hits,
             degraded,
             candidate_count,
             embedding_model: model,
-        })
+        };
+        if let Some(cache_key) = hot_cache_key {
+            HOT_KEYWORD_QUERY_CACHE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(cache_key, response.clone());
+        }
+        Ok(response)
     }
 }
 
@@ -783,6 +913,64 @@ impl MemoryEngine {
                 }
             }
             Ok(entry)
+        })
+        .await
+    }
+
+    /// Inspect readable scopes (honoring `MemoryAccessPolicy`) for an active entry that is
+    /// near-duplicate to `candidate_text` (excluding `exclude_id`). Read-only and lock-free
+    /// against `MEMORY_WRITE_LOCK`, designed for non-blocking write-time merge hints.
+    pub async fn find_near_duplicate_hint(
+        &self,
+        candidate_text: &str,
+        scope: Option<MemoryScope>,
+        exclude_id: Option<&str>,
+    ) -> MemoryResult<Option<NearDuplicateHint>> {
+        let candidate_tokens = token_set(candidate_text);
+        if candidate_tokens.is_empty() {
+            return Ok(None);
+        }
+        let inner = Arc::clone(&self.inner);
+        let exclude = exclude_id.map(ToString::to_string);
+        blocking(move || {
+            let scopes = match scope {
+                Some(s) if inner.policy.allows_read_scope(s) && inner.roots.root_for(s).is_some() => {
+                    vec![s]
+                }
+                Some(_) => return Ok(None),
+                None => inner
+                    .policy
+                    .filter_read_scopes(inner.roots.configured_scopes()),
+            };
+            let snap = inner.store.snapshot(&scopes)?;
+            let mut best: Option<(f32, &MemoryEntry)> = None;
+            for located in snap.entries() {
+                let entry = &located.entry;
+                if entry.is_superseded() || !inner.policy.allows_entry_read(entry) {
+                    continue;
+                }
+                if exclude.as_deref() == Some(entry.id.as_str()) {
+                    continue;
+                }
+                let sim = token_set_similarity(&candidate_tokens, &token_set(&entry.text));
+                if sim >= WRITE_NEAR_DUPLICATE_THRESHOLD
+                    && best.is_none_or(|(best_sim, _)| sim > best_sim)
+                {
+                    best = Some((sim, entry));
+                }
+            }
+            Ok(best.map(|(similarity, existing)| NearDuplicateHint {
+                existing_id: existing.id.clone(),
+                existing_title: existing.title.clone(),
+                existing_scope: existing.scope,
+                similarity,
+                suggestion: format!(
+                    "A very similar memory ({}, {:.0}% token overlap) already exists; prefer updating or passing `supersedes: \"{}\"` on future edits to avoid duplicate entries.",
+                    existing.id,
+                    similarity * 100.0,
+                    existing.id
+                ),
+            }))
         })
         .await
     }

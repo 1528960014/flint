@@ -217,4 +217,21 @@ describe('assistant latest session navigation', () => {
     }));
     expect(isEphemeralMainSessionActivation()).toBe(false);
   });
+
+  it('caps sequential metadata page scans when only orphan children are returned and prevents infinite loops', async () => {
+    let pageNum = 0;
+    mocks.loadPage.mockImplementation(async () => {
+      pageNum += 1;
+      const orphan = session(`orphan-${pageNum}`, 100 - pageNum, { sessionKind: 'review', parentSessionId: 'missing' });
+      mocks.sessions.set(orphan.sessionId, orphan);
+      return page([orphan], { hasMore: true, nextCursor: `cursor-${pageNum}` });
+    });
+
+    await openLatestAssistantSession(workspace, activateWorkspace);
+
+    // Bounded to MAX_ASSISTANT_LATEST_SCAN_PAGES (12) instead of crawling hundreds of pages.
+    expect(mocks.loadPage.mock.calls.length).toBeLessThanOrEqual(12);
+    expect(mocks.createDraft).toHaveBeenCalledTimes(1);
+    expect(mocks.open).toHaveBeenCalledWith('new-draft', expect.anything());
+  });
 });

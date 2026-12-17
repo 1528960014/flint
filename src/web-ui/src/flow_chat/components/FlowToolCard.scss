@@ -8,8 +8,8 @@
   display: flex;
   flex-direction: column;
   gap: var(--openbitfun-control-flow-chat-inline-gap);
+  contain: layout style;
 }
-
 .flow-tool-card-note {
   margin-inline-start: 0;
   color: var(--openbitfun-color-content-secondary);

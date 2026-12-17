@@ -379,7 +379,7 @@ class MockFlintHost {
       case 'mobile.assistants.list':
         return {
           assistants: [
-            { assistantId: 'asst_1', name: '哈基米', status: 'idle' },
+            { assistantId: 'asst_1', name: 'Assistant Alpha', status: 'idle' },
           ],
         };
       case 'mobile.chat.send':
@@ -611,7 +611,7 @@ describe('AdaptiveMobileTransport & FlintMobileClient', () => {
       ]);
 
     expect(status.hostName).toBe('Flint-Test-Desktop');
-    expect(assistants.assistants[0]?.name).toBe('哈基米');
+    expect(assistants.assistants[0]?.name).toBe('Assistant Alpha');
     expect(sendRes.turnId).toBe('turn_1');
     expect(approvalRes.ok).toBe(true);
     expect(overview.updatedAt).toBeGreaterThan(0);
@@ -994,5 +994,219 @@ describe('AdaptiveMobileTransport & FlintMobileClient', () => {
     ).rejects.toSatisfy(
       (err: unknown) => err instanceof MobileRelayError && err.code === 'auth_failed',
     );
+  });
+
+  it('rejects replayed encrypted frames, ignores malformed binary UTF-8 frames, and keeps connection healthy', async () => {
+    const hostIdentity = generateDeviceIdentity();
+    const clientIdentity = generateDeviceIdentity();
+    const pairToken = bytesToHex(new Uint8Array(nodeRandomBytes(32)));
+    const exp = nowUnixSecs() + 300;
+
+    const host = new MockFlintHost({
+      hostIdentity,
+      hostName: 'Replay-Host',
+      pairToken,
+      tokenExpiresAt: exp,
+    });
+    cleanups.push(() => host.close());
+    const lanUrl = await host.waitReady();
+
+    let capturedSocket: WebSocket | null = null;
+    const sentPayloads: string[] = [];
+    host.server.on('connection', (ws) => {
+      capturedSocket = ws;
+      const origSend = ws.send.bind(ws);
+      ws.send = ((data: unknown, ...rest: unknown[]) => {
+        if (typeof data === 'string') {
+          sentPayloads.push(data);
+        }
+        return (origSend as (...args: unknown[]) => unknown)(data, ...rest);
+      }) as WebSocket['send'];
+    });
+
+    const receivedEvents: AnyMobileEventEnvelope[] = [];
+    const errors: Error[] = [];
+    const client = new FlintMobileClient({
+      identity: clientIdentity,
+      webSocketFactory: createWsFactory(),
+      autoReconnect: false,
+      requestTimeoutMs: 5000,
+    });
+    cleanups.push(() => client.disconnect());
+    client.onEvent((env) => receivedEvents.push(env));
+    client.onError((err) => errors.push(err));
+
+    const qrUri = buildPairingUri({
+      v: 1,
+      hostId: hostIdentity.deviceId,
+      hostName: 'Replay-Host',
+      hostX25519: bytesToBase64Url(hostIdentity.x25519PublicKey),
+      pairToken,
+      exp,
+      endpoints: { lan: [lanUrl], relay: null },
+    });
+
+    await client.pair(qrUri, 'Test Phone');
+    expect(capturedSocket).not.toBeNull();
+    const serverWs = capturedSocket!;
+
+    // Inject invalid UTF-8 binary frame - must NOT throw uncaught exception or break connection
+    serverWs.send(Buffer.from([0xff, 0xfe, 0x80]));
+
+    const beforeCount = sentPayloads.length;
+    host.emitEvent('mobile.chat.delta', {
+      assistantId: 'a1',
+      sessionId: 's1',
+      turnId: 't1',
+      delta: 'hello-once',
+    });
+    await waitForCondition(() => receivedEvents.length === 1);
+    const replayedFrame = sentPayloads.slice(beforeCount).find((raw) => raw.includes('"t":"enc"'));
+    expect(replayedFrame).toBeDefined();
+
+    // Replay exact encrypted frame with duplicate AES-GCM nonce
+    serverWs.send(replayedFrame!);
+    await waitForCondition(() => errors.some((e) => e.message.includes('replayed AES-GCM nonce')));
+    expect(receivedEvents).toHaveLength(1);
+
+    // Connection still serves legitimate RPCs after malformed + replayed frames
+    const status = await client.getHostStatus();
+    expect(status.hostName).toBe('Replay-Host');
+  });
+
+  it('aborts in-flight LAN probe immediately on disconnect and closes silent sockets on heartbeat timeout', async () => {
+    const hostIdentity = generateDeviceIdentity();
+    const clientIdentity = generateDeviceIdentity();
+    const pairToken = bytesToHex(new Uint8Array(nodeRandomBytes(32)));
+    const exp = nowUnixSecs() + 300;
+
+    // 1. Stalled LAN probe cancelled immediately via disconnect()
+    let closedCount = 0;
+    let probeCreatedResolve: (() => void) | null = null;
+    const probeCreated = new Promise<void>((resolve) => {
+      probeCreatedResolve = resolve;
+    });
+    const hangingFactory: WebSocketFactory = () => {
+      let readyState = 0;
+      const sock: WebSocketLike = {
+        get readyState() {
+          return readyState;
+        },
+        send() {},
+        close() {
+          closedCount++;
+          readyState = 3;
+        },
+        onopen: null,
+        onmessage: null,
+        onerror: null,
+        onclose: null,
+      };
+      probeCreatedResolve?.();
+      return sock;
+    };
+
+    const cancellingClient = new FlintMobileClient({
+      identity: clientIdentity,
+      webSocketFactory: hangingFactory,
+      lanProbeTimeoutMs: 5000,
+      autoReconnect: false,
+    });
+
+    const startedAt = Date.now();
+    const connectPromise = cancellingClient.connect({
+      hostId: hostIdentity.deviceId,
+      hostName: 'Stalled-Host',
+      hostX25519: bytesToBase64Url(hostIdentity.x25519PublicKey),
+      endpoints: { lan: ['ws://192.0.2.99:18790/mobile/v1'], relay: null },
+    });
+
+    await probeCreated;
+    cancellingClient.disconnect();
+    await expect(connectPromise).rejects.toThrow();
+    expect(Date.now() - startedAt).toBeLessThan(1000);
+    expect(closedCount).toBeGreaterThanOrEqual(1);
+
+    // 2. Heartbeat timeout drops silent dead socket and transitions to disconnected
+    const host = new MockFlintHost({
+      hostIdentity,
+      hostName: 'Silent-Host',
+      pairToken,
+      tokenExpiresAt: exp,
+    });
+    cleanups.push(() => host.close());
+    const lanUrl = await host.waitReady();
+
+    const hbClient = new FlintMobileClient({
+      identity: clientIdentity,
+      webSocketFactory: createWsFactory(),
+      autoReconnect: false,
+      heartbeatIntervalMs: 60,
+      heartbeatTimeoutMs: 80,
+    });
+    cleanups.push(() => hbClient.disconnect());
+
+    const qrUri = buildPairingUri({
+      v: 1,
+      hostId: hostIdentity.deviceId,
+      hostName: 'Silent-Host',
+      hostX25519: bytesToBase64Url(hostIdentity.x25519PublicKey),
+      pairToken,
+      exp,
+      endpoints: { lan: [lanUrl], relay: null },
+    });
+
+    await hbClient.pair(qrUri, 'HB Phone');
+    expect(hbClient.getState()).toBe('connected_lan');
+
+    // MockFlintHost does not reply to ping -> heartbeat timeout should close connection
+    await waitForCondition(() => hbClient.getState() === 'disconnected', 1500);
+    expect(hbClient.getState()).toBe('disconnected');
+    expect(host.receivedWireFrames.some((f) => f['t'] === 'ping')).toBe(true);
+  });
+
+  it('rejects non-WebSocket endpoint schemes in QR URI and accepts trailing hash fragments', async () => {
+    const hostIdentity = generateDeviceIdentity();
+    const pairToken = bytesToHex(new Uint8Array(nodeRandomBytes(32)));
+    const exp = nowUnixSecs() + 300;
+
+    const badSchemeUri = buildPairingUri({
+      v: 1,
+      hostId: hostIdentity.deviceId,
+      hostName: 'Bad-Scheme-Host',
+      hostX25519: bytesToBase64Url(hostIdentity.x25519PublicKey),
+      pairToken,
+      exp,
+      endpoints: { lan: ['http://192.0.2.10:18790/mobile/v1'], relay: null },
+    });
+    const client = new FlintMobileClient({
+      identity: generateDeviceIdentity(),
+      webSocketFactory: createWsFactory(),
+      autoReconnect: false,
+    });
+    await expect(client.pair(badSchemeUri, 'Phone')).rejects.toThrow(/ws:\/\/ or wss:\/\//);
+
+    const host = new MockFlintHost({
+      hostIdentity,
+      hostName: 'Hash-Host',
+      pairToken,
+      tokenExpiresAt: exp,
+    });
+    cleanups.push(() => host.close());
+    const lanUrl = await host.waitReady();
+    const validUriWithFragment =
+      buildPairingUri({
+        v: 1,
+        hostId: hostIdentity.deviceId,
+        hostName: 'Hash-Host',
+        hostX25519: bytesToBase64Url(hostIdentity.x25519PublicKey),
+        pairToken,
+        exp,
+        endpoints: { lan: [lanUrl], relay: null },
+      }) + '#scanned-from-camera';
+
+    const paired = await client.pair(validUriWithFragment, 'Phone');
+    cleanups.push(() => client.disconnect());
+    expect(paired.hostName).toBe('Hash-Host');
   });
 });

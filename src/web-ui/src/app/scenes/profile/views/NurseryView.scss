@@ -669,7 +669,8 @@ $nursery-scene-gutter: clamp(var(--openbitfun-space-4), 3cqi, var(--openbitfun-s
     height: 100%;
     background: var(--openbitfun-color-accent-default);
     border-radius: 2px;
-    transition: width 0.4s var(--openbitfun-motion-easing-decelerate);
+    transform-origin: left center;
+    transition: transform 0.4s var(--openbitfun-motion-easing-decelerate);
   }
 
   &__label {
@@ -786,7 +787,8 @@ $nursery-scene-gutter: clamp(var(--openbitfun-space-4), 3cqi, var(--openbitfun-s
     height: 100%;
     background: var(--openbitfun-color-accent-default);
     border-radius: 2px;
-    transition: width 0.4s var(--openbitfun-motion-easing-decelerate);
+    transform-origin: left center;
+    transition: transform 0.4s var(--openbitfun-motion-easing-decelerate);
   }
 
   &__dim-val {

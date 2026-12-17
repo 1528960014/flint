@@ -17,6 +17,7 @@ import {
 } from '@tanstack/react-virtual';
 import type { FlowChatViewportOwner } from './flowChatViewportOwnership';
 import type { VirtualItemHeightEstimateContext } from './virtualMessageListLayout';
+import { recordFlowChatDiagnostic } from '../../services/flowChatDiagnosticsBridge';
 
 // Leave room for descendant refs and follow effects within React's nested
 // update limit. Ordinary opening settles synchronously; a long measurement
@@ -214,6 +215,61 @@ export const SUBPIXEL_OSCILLATION_EPSILON_PX = 0.5;
 const SUBPIXEL_OSCILLATION_WINDOW_MS = 1000;
 /** Hard circuit-breaker cap for repeated no-progress re-measures per row. */
 const MAX_NO_PROGRESS_REMEASURES = 6;
+/**
+ * Global per-virtualizer measurement storm circuit breaker.
+ *
+ * If a pathological layout/ResizeObserver loop triggers more than
+ * `MEASURE_STORM_THRESHOLD_PER_SEC` non-zero-delta row measurements within
+ * `MEASURE_STORM_WINDOW_MS`, freeze further live re-measures for
+ * `MEASURE_STORM_COOLDOWN_MS` and emit a `virtual_list_measure_storm` diagnostic.
+ */
+export const MEASURE_STORM_WINDOW_MS = 1_000;
+export const MEASURE_STORM_THRESHOLD_PER_SEC = 60;
+export const MEASURE_STORM_COOLDOWN_MS = 500;
+
+export interface MeasureStormGuardState {
+  windowStartMs: number;
+  deltaCountInWindow: number;
+  trippedUntilMs: number;
+  tripCount: number;
+}
+
+export function createMeasureStormGuardState(): MeasureStormGuardState {
+  return {
+    windowStartMs: 0,
+    deltaCountInWindow: 0,
+    trippedUntilMs: 0,
+    tripCount: 0,
+  };
+}
+
+/**
+ * Evaluates whether the global virtualizer measurement storm circuit breaker
+ * is active or should trip on this measurement delta.
+ */
+export function evaluateMeasureStormGuard(
+  state: MeasureStormGuardState,
+  nowMs: number,
+  hasMeaningfulDelta: boolean,
+): { tripped: boolean; newlyTripped: boolean; countInWindow: number } {
+  if (state.trippedUntilMs > nowMs) {
+    return { tripped: true, newlyTripped: false, countInWindow: state.deltaCountInWindow };
+  }
+  if (state.windowStartMs === 0 || nowMs - state.windowStartMs > MEASURE_STORM_WINDOW_MS) {
+    state.windowStartMs = nowMs;
+    state.deltaCountInWindow = 0;
+  }
+  if (!hasMeaningfulDelta) {
+    return { tripped: false, newlyTripped: false, countInWindow: state.deltaCountInWindow };
+  }
+  state.deltaCountInWindow += 1;
+  if (state.deltaCountInWindow > MEASURE_STORM_THRESHOLD_PER_SEC) {
+    state.trippedUntilMs = nowMs + MEASURE_STORM_COOLDOWN_MS;
+    state.tripCount += 1;
+    return { tripped: true, newlyTripped: true, countInWindow: state.deltaCountInWindow };
+  }
+  return { tripped: false, newlyTripped: false, countInWindow: state.deltaCountInWindow };
+}
 
 export interface RowOscillationRecord {
   /** Last committed height accepted into TanStack's size cache. */
@@ -790,6 +846,10 @@ export function useFlowChatVirtualizer<T>({
   const measurementSuspendedRef = useRef(measurementSuspended);
   measurementSuspendedRef.current = measurementSuspended;
   const rowOscillationRef = useRef(new Map<string, RowOscillationRecord>());
+  const measureStormGuardRef = useRef<MeasureStormGuardState>(createMeasureStormGuardState());
+  useEffect(() => () => {
+    measureStormGuardRef.current = createMeasureStormGuardState();
+  }, []);
   useEffect(() => () => {
     rowOscillationRef.current.clear();
   }, []);
@@ -1033,6 +1093,15 @@ export function useFlowChatVirtualizer<T>({
         }
         return 0;
       }
+      const nowMs = performance.now();
+      const stormState = measureStormGuardRef.current;
+      if (stormState.trippedUntilMs > nowMs) {
+        if (cached !== undefined) return cached;
+        if (normalizedKey !== null) {
+          const reserved = reservedEstimatesRef.current.get(normalizedKey);
+          if (reserved !== undefined) return reserved;
+        }
+      }
       const rawHeight = measurementBatchRef.current?.get(element)
         ?? measureRowHeight(element, entry);
       if (normalizedKey === null) return rawHeight;
@@ -1040,9 +1109,27 @@ export function useFlowChatVirtualizer<T>({
         rawHeight,
         cached,
         rowOscillationRef.current.get(normalizedKey),
-        performance.now(),
+        nowMs,
       );
       rowOscillationRef.current.set(normalizedKey, stabilized.record);
+      // Only count repeated re-measures on rows that already had a cached size
+      // (first-time mounts of an initial window are normal and expected).
+      const hasMeaningfulReMeasureDelta =
+        cached !== undefined && !stabilized.suppressed && Math.abs(stabilized.heightPx - cached) >= SUBPIXEL_OSCILLATION_EPSILON_PX;
+      const stormResult = evaluateMeasureStormGuard(stormState, nowMs, hasMeaningfulReMeasureDelta);
+      if (stormResult.tripped) {
+        if (stormResult.newlyTripped) {
+          recordFlowChatDiagnostic('virtual_list_measure_storm', {
+            itemCount: itemsRef.current.length,
+            deltaCountInWindow: stormResult.countInWindow,
+            tripCount: stormState.tripCount,
+            lastItemKey: normalizedKey,
+            cachedHeightPx: cached,
+            rawHeightPx: rawHeight,
+          }, { forceWarn: true });
+        }
+        return cached ?? stabilized.heightPx;
+      }
       return stabilized.heightPx;
     },
     getItemKey: resolveItemKey,

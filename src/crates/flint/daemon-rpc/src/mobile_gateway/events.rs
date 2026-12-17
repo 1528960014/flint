@@ -47,6 +47,8 @@ pub(crate) struct SequencedMobileEvent {
     pub assistant_id: Option<String>,
 }
 
+const MAX_LIVE_APPROVALS: usize = 256;
+
 /// In-memory sequenced ring buffer + live approval tracker.
 pub(crate) struct MobileEventHub {
     epoch: i64,
@@ -510,6 +512,15 @@ impl MobileEventHub {
                 .live_approvals
                 .write()
                 .unwrap_or_else(|p| p.into_inner());
+            if !map.contains_key(id) && map.len() >= MAX_LIVE_APPROVALS {
+                if let Some(oldest_key) = map
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.item.created_at)
+                    .map(|(k, _)| k.clone())
+                {
+                    map.remove(&oldest_key);
+                }
+            }
             map.insert(
                 id.to_string(),
                 LiveApprovalEntry {
@@ -588,6 +599,15 @@ impl MobileEventHub {
                 .live_approvals
                 .write()
                 .unwrap_or_else(|p| p.into_inner());
+            if !map.contains_key(id) && map.len() >= MAX_LIVE_APPROVALS {
+                if let Some(oldest_key) = map
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.item.created_at)
+                    .map(|(k, _)| k.clone())
+                {
+                    map.remove(&oldest_key);
+                }
+            }
             map.insert(
                 id.to_string(),
                 LiveApprovalEntry {
@@ -618,4 +638,28 @@ pub(crate) fn str_field<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> 
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn live_approvals_evicts_oldest_when_reaching_cap() {
+        let hub = MobileEventHub::new();
+        for idx in 0..(MAX_LIVE_APPROVALS + 20) {
+            let env = HostEventEnvelope {
+                event: "backend-event-toolcallconfirmation".to_string(),
+                payload: json!({
+                    "toolCallId": format!("call-{idx}"),
+                    "toolName": "Bash",
+                    "sessionId": "sess-1"
+                }),
+            };
+            hub.ingest_daemon_event(&env);
+        }
+        let pending = hub.pending_live_approvals();
+        assert_eq!(pending.len(), MAX_LIVE_APPROVALS);
+    }
 }

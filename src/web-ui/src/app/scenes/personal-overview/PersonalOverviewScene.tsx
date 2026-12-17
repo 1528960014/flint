@@ -690,7 +690,7 @@ const PersonalOverviewScene: React.FC<{ isActive?: boolean }> = ({ isActive = tr
                   </span>
                 </div>
                 <div className="vb-prov-track" aria-hidden="true">
-                  <div className="vb-prov-fill" style={{ width: '100%' }} />
+                  <div className="vb-prov-fill" style={{ transform: 'scaleX(1)' }} />
                 </div>
               </button>
 
@@ -728,7 +728,7 @@ const PersonalOverviewScene: React.FC<{ isActive?: boolean }> = ({ isActive = tr
                   <div className="vb-prov-track" aria-hidden="true">
                     <div
                       className={`vb-prov-fill${antigravitySidebarPct != null && antigravitySidebarPct < 20 ? ' is-low' : ''}`}
-                      style={{ width: `${antigravitySidebarPct ?? 0}%` }}
+                      style={{ transform: `scaleX(${Math.max(0, Math.min(100, antigravitySidebarPct ?? 0)) / 100})` }}
                     />
                   </div>
                 </button>
@@ -782,7 +782,7 @@ const PersonalOverviewScene: React.FC<{ isActive?: boolean }> = ({ isActive = tr
                     <div className="vb-prov-track" aria-hidden="true">
                       <div
                         className={`vb-prov-fill${isLow ? ' is-low' : ''}`}
-                        style={{ width: `${Math.max(0, Math.min(100, barPct))}%` }}
+                        style={{ transform: `scaleX(${Math.max(0, Math.min(100, barPct)) / 100})` }}
                       />
                     </div>
                   </button>
@@ -1250,7 +1250,7 @@ const PersonalOverviewScene: React.FC<{ isActive?: boolean }> = ({ isActive = tr
                             <div className="vb-hatched-track">
                               <div
                                 className={`vb-hatched-fill${isTopOne ? ' is-accent' : ''}`}
-                                style={{ width: `${widthPct}%` }}
+                                style={{ transform: `scaleX(${Math.max(0, Math.min(100, widthPct)) / 100})` }}
                               />
                             </div>
                             <div className="vb-hatched-bar-sub">

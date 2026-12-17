@@ -27,33 +27,35 @@
   --flint-radius-lg: 14px;
   --flint-radius-pill: 9999px;
 
-  /* Hardware-accelerated vibrancy recipes */
-  --flint-backdrop-chrome: blur(20px) saturate(175%);
-  --flint-backdrop-floating: blur(22px) saturate(180%);
+  /* Windows 165Hz calibrated vibrancy recipes:
+   * Permanent chrome uses crisp translucent fills + 1px specular hairlines (zero live blur),
+   * while transient overlays (menus/popovers/global search) use restrained blur(12px). */
+  --flint-backdrop-chrome: none;
+  --flint-backdrop-floating: blur(12px) saturate(145%);
 
   /* Default (dark-calibrated) materiality tokens */
   --flint-specular-top: inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-content-on-dark) 8%, transparent);
   --flint-specular-subtle: inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-content-on-dark) 5%, transparent);
   --flint-hairline: color-mix(in srgb, var(--openbitfun-color-border-subtle) 70%, transparent);
   --flint-hairline-elevated: color-mix(in srgb, var(--openbitfun-color-content-on-dark) 11%, var(--openbitfun-color-border-subtle));
-  --flint-glass-chrome: color-mix(in srgb, var(--openbitfun-color-surface-chrome) 84%, transparent);
-  --flint-glass-topbar: color-mix(in srgb, var(--openbitfun-color-surface-scene) 84%, transparent);
+  --flint-glass-chrome: color-mix(in srgb, var(--openbitfun-color-surface-chrome) 92%, transparent);
+  --flint-glass-topbar: color-mix(in srgb, var(--openbitfun-color-surface-scene) 92%, transparent);
   --flint-topbar-surface: color-mix(in srgb, var(--openbitfun-color-surface-scene) 76%, var(--openbitfun-color-surface-chrome));
 
-  /* Dual-layer shadows: calm Conductor elevation + subtle hairlines */
+  /* Dual-layer shadows: calm Conductor elevation + subtle hairlines (tight repaint bounds) */
   --flint-shadow-card:
     0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 18%, transparent),
     var(--flint-specular-subtle);
   --flint-shadow-composer:
     0 1px 3px color-mix(in srgb, var(--openbitfun-color-content-on-light) 22%, transparent),
-    0 6px 20px -8px color-mix(in srgb, var(--openbitfun-color-content-on-light) 34%, transparent);
+    0 6px 16px -8px color-mix(in srgb, var(--openbitfun-color-content-on-light) 34%, transparent);
   --flint-shadow-composer-focus:
     0 0 0 1px color-mix(in srgb, var(--openbitfun-color-content-primary) 16%, transparent),
     0 2px 6px color-mix(in srgb, var(--openbitfun-color-content-on-light) 24%, transparent),
-    0 8px 24px -8px color-mix(in srgb, var(--openbitfun-color-content-on-light) 36%, transparent);
+    0 8px 20px -8px color-mix(in srgb, var(--openbitfun-color-content-on-light) 36%, transparent);
   --flint-shadow-floating:
-    0 4px 12px color-mix(in srgb, var(--openbitfun-color-content-on-light) 32%, transparent),
-    0 18px 40px -12px color-mix(in srgb, var(--openbitfun-color-content-on-light) 48%, transparent),
+    0 4px 10px color-mix(in srgb, var(--openbitfun-color-content-on-light) 30%, transparent),
+    0 14px 28px -10px color-mix(in srgb, var(--openbitfun-color-content-on-light) 44%, transparent),
     var(--flint-specular-top);
   --flint-shadow-tab: none;
   --flint-shadow-switch-thumb:
@@ -76,22 +78,22 @@
   --flint-specular-subtle: inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-surface-raised) 74%, transparent);
   --flint-hairline: color-mix(in srgb, var(--openbitfun-color-border-subtle) 78%, transparent);
   --flint-hairline-elevated: color-mix(in srgb, var(--openbitfun-color-border-default) 84%, transparent);
-  --flint-glass-chrome: color-mix(in srgb, var(--openbitfun-color-surface-chrome) 88%, transparent);
-  --flint-glass-topbar: color-mix(in srgb, var(--openbitfun-color-surface-scene) 92%, transparent);
+  --flint-glass-chrome: color-mix(in srgb, var(--openbitfun-color-surface-chrome) 94%, transparent);
+  --flint-glass-topbar: color-mix(in srgb, var(--openbitfun-color-surface-scene) 94%, transparent);
   --flint-topbar-surface: color-mix(in srgb, var(--openbitfun-color-surface-scene) 70%, var(--openbitfun-color-surface-chrome));
 
   --flint-shadow-card:
     0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-primary) 4%, transparent);
   --flint-shadow-composer:
     0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-primary) 5%, transparent),
-    0 6px 18px -8px color-mix(in srgb, var(--openbitfun-color-content-primary) 8%, transparent);
+    0 6px 14px -8px color-mix(in srgb, var(--openbitfun-color-content-primary) 8%, transparent);
   --flint-shadow-composer-focus:
     0 0 0 1px color-mix(in srgb, var(--openbitfun-color-content-primary) 14%, transparent),
     0 2px 6px color-mix(in srgb, var(--openbitfun-color-content-primary) 6%, transparent),
-    0 8px 22px -8px color-mix(in srgb, var(--openbitfun-color-content-primary) 10%, transparent);
+    0 8px 18px -8px color-mix(in srgb, var(--openbitfun-color-content-primary) 10%, transparent);
   --flint-shadow-floating:
     0 2px 8px color-mix(in srgb, var(--openbitfun-color-content-primary) 6%, transparent),
-    0 16px 38px -10px color-mix(in srgb, var(--openbitfun-color-content-primary) 13%, transparent),
+    0 12px 26px -10px color-mix(in srgb, var(--openbitfun-color-content-primary) 13%, transparent),
     var(--flint-specular-top);
   --flint-shadow-tab: none;
   --flint-shadow-switch-thumb:
@@ -898,20 +900,32 @@
 /* ==================== Accessibility: Reduced Transparency, High Contrast, Reduced Motion ==================== */
 
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  :root {
+    --flint-backdrop-chrome: none;
+    --flint-backdrop-floating: none;
+  }
+
   [data-openbitfun-component='menu'][role='menu'],
   [data-openbitfun-component='popover'][data-openbitfun-part='surface'],
   [data-openbitfun-component='select-popup'][data-openbitfun-part='popover'],
-  [data-openbitfun-component='sheet'][data-openbitfun-part='surface'] {
+  [data-openbitfun-component='sheet'][data-openbitfun-part='surface'],
+  .openbitfun-chat-input__slash-command-picker {
     background: var(--openbitfun-color-surface-raised);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
 }
 
+:root[data-contrast='high'] {
+  --flint-backdrop-chrome: none;
+  --flint-backdrop-floating: none;
+}
+
 :root[data-contrast='high'] [data-openbitfun-component='menu'][role='menu'],
 :root[data-contrast='high'] [data-openbitfun-component='popover'][data-openbitfun-part='surface'],
 :root[data-contrast='high'] [data-openbitfun-component='select-popup'][data-openbitfun-part='popover'],
-:root[data-contrast='high'] [data-openbitfun-component='sheet'][data-openbitfun-part='surface'] {
+:root[data-contrast='high'] [data-openbitfun-component='sheet'][data-openbitfun-part='surface'],
+:root[data-contrast='high'] .openbitfun-chat-input__slash-command-picker {
   background: var(--openbitfun-color-surface-raised);
   -webkit-backdrop-filter: none;
   backdrop-filter: none;

@@ -95,13 +95,14 @@ const PATH_KEYS = ['file_path', 'path', 'notebook_path', 'filePath']
  * @returns one location when the arguments name a path, otherwise none.
  */
 export function toolLocations(input: unknown): ToolCallLocation[] {
-  if (typeof input !== 'object' || input === null) return []
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) return []
   const record = input as Record<string, unknown>
   for (const key of PATH_KEYS) {
     const value = record[key]
     if (typeof value !== 'string' || value.length === 0) continue
     const line = record['offset'] ?? record['line']
-    return [{ path: value, ...typeof line === 'number' ? { line } : {} }]
+    const validLine = typeof line === 'number' && Number.isInteger(line) && line >= 0
+    return [{ path: value, ...validLine ? { line } : {} }]
   }
   return []
 }

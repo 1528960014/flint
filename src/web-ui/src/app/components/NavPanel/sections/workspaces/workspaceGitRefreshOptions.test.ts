@@ -89,4 +89,16 @@ describe('getWorkspaceGitBasicInfoOptions', () => {
     expect(suppressWorkspaceGitRefreshOnMountDuringSessionTransition(options, false))
       .toBe(options);
   });
+
+  it('disables passive git auto refreshes for assistant workspaces', () => {
+    expect(getWorkspaceGitBasicInfoOptions(createWorkspace(WorkspaceKind.Assistant), true))
+      .toEqual({
+        isActive: false,
+        refreshOnMount: false,
+        refreshOnActive: false,
+        participateInWindowFocusRefresh: false,
+        debugSource: 'workspace_item_git_basic_info',
+        cancelPendingRefreshSources: ['workspace_git_initializer'],
+      });
+  });
 });

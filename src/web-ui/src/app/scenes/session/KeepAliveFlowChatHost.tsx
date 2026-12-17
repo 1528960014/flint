@@ -28,6 +28,7 @@ import {
 import { ModernFlowChatContainer as FlowChatContainer } from '@/flow_chat/components/modern/ModernFlowChatContainer';
 import { useFlowChatSync } from '@/flow_chat/components/modern/useFlowChatSync';
 import { claimScopedActiveSessionProjection } from '@/flow_chat/services/storeSync';
+import { recordFlowChatDiagnostic } from '@/flow_chat/services/flowChatDiagnosticsBridge';
 import { useSceneStore } from '@/app/stores/sceneStore';
 import { parseSessionSceneTabId } from '@/app/components/SceneBar/types';
 import type { LineRange } from '@/shared/editor/LineRange';
@@ -192,12 +193,27 @@ const HotSessionSlot = memo<HotSessionSlotProps>(({
   const slotRef = useRef<HTMLDivElement>(null);
   const slotActive = isActive && isSceneActive;
 
+  const prevSlotActiveRef = useRef<boolean>(slotActive);
   useLayoutEffect(() => {
     const element = slotRef.current;
     if (element) {
       element.inert = !slotActive;
+      if (slotActive) {
+        // Self-heal any stale inert attribute left behind across modal/scene flips.
+        element.removeAttribute('inert');
+      }
     }
-  }, [slotActive]);
+    if (prevSlotActiveRef.current !== slotActive) {
+      prevSlotActiveRef.current = slotActive;
+      recordFlowChatDiagnostic('keep_alive_slot_activation', {
+        sessionId,
+        surfaceId,
+        isActive,
+        isSceneActive,
+        slotActive,
+      });
+    }
+  }, [slotActive, isActive, isSceneActive, sessionId, surfaceId]);
   return (
     <div
       ref={slotRef}

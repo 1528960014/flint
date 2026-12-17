@@ -114,6 +114,7 @@ import { askUserQuestionDraftStore } from './askUserQuestionDraftStore';
 import { sessionComposerStore } from './sessionComposerStore';
 import { completeSessionMutationReconciliation } from './sessionMutationStore';
 import { recordHistorySessionDiagnosticEvent } from '../services/historySessionDiagnostics';
+import { recordFlowChatDiagnostic, readJsHeapUsedMb } from '../services/flowChatDiagnosticsBridge';
 import { liveSessionInteractionStore } from '../services/liveSessionInteractionStore';
 import {
   isDispatchJobTerminal,
@@ -6833,6 +6834,7 @@ export class FlowChatStore {
     const traceStartedAt = nowMs();
     const remote = isRemoteTraceContext(remoteConnectionId, remoteSshHost);
     const metadataListTraceId = `metadata-page-${Math.random().toString(36).slice(2, 8)}`;
+    const startHeapMb = readJsHeapUsedMb();
     startupTrace.markPhase('session_metadata_page_start', {
       remote,
       source: traceSource,
@@ -6939,6 +6941,20 @@ export class FlowChatStore {
         loadedTopLevelCount: page.loadedTopLevelCount,
         hasMore: page.hasMore,
         durationMs: elapsedMs(traceStartedAt),
+      });
+      const endHeapMb = readJsHeapUsedMb();
+      recordFlowChatDiagnostic('session_metadata_page_loaded', {
+        workspaceId,
+        source: traceSource,
+        remote,
+        limit,
+        cursor: cursor || null,
+        sessionCount: page.sessions.length,
+        totalTopLevelCount: page.totalTopLevelCount,
+        hasMore: page.hasMore,
+      }, {
+        durationMs: elapsedMs(traceStartedAt),
+        memoryDeltaMb: startHeapMb !== undefined && endHeapMb !== undefined ? endHeapMb - startHeapMb : undefined,
       });
       return page;
     } catch (error) {
@@ -7771,6 +7787,7 @@ export class FlowChatStore {
     const remoteSshHost = initialSession?.remoteSshHost;
     const remote = isRemoteTraceContext(remoteConnectionId, remoteSshHost);
     const sessionTraceId = `${sessionId.slice(0, 8)}-${Math.random().toString(36).slice(2, 8)}`;
+    const hydrateStartHeapMb = readJsHeapUsedMb();
     startupTrace.markPhase('historical_session_hydrate_start', {
       remote,
       sessionId,
@@ -8279,6 +8296,25 @@ export class FlowChatStore {
         totalTurnCount: restoredTotalTurnCount,
         isPartial: restoredHistoryPartial,
         durationMs: elapsedMs(traceStartedAt),
+      });
+      const hydrateEndHeapMb = readJsHeapUsedMb();
+      const retainedBytes = dialogTurns.reduce(
+        (sum, turn) => sum + this.estimateTurnBytesCached(turn, this.surfaceKey(sessionId)),
+        0,
+      );
+      recordFlowChatDiagnostic('session_history_hydrated', {
+        sessionId,
+        remote,
+        turnCount: dialogTurns.length,
+        totalTurnCount: restoredTotalTurnCount ?? dialogTurns.length,
+        isPartial: restoredHistoryPartial,
+        estimatedBytes: retainedBytes,
+      }, {
+        durationMs: elapsedMs(traceStartedAt),
+        memoryDeltaMb:
+          hydrateStartHeapMb !== undefined && hydrateEndHeapMb !== undefined
+            ? hydrateEndHeapMb - hydrateStartHeapMb
+            : undefined,
       });
       if (restoredHistoryPartial) {
         const supportsTurnCatalog = restoredTurnCatalog?.sessionId === sessionId;

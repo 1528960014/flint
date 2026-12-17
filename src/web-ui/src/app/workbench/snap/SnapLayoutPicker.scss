@@ -3,18 +3,16 @@
   z-index: var(--openbitfun-layer-popover, 1060);
   padding: 12px;
   border-radius: var(--openbitfun-overlay-menu-surface-radius, 12px);
-  background: var(--openbitfun-color-surface-raised, var(--openbitfun-color-surface-scene));
-  border: var(--openbitfun-border-width-default, 1px) solid var(--openbitfun-color-border-strong, var(--openbitfun-color-border-default));
-  box-shadow: var(--flint-shadow-floating, var(--openbitfun-shadow-lg));
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--openbitfun-color-surface-raised) 97%, var(--openbitfun-color-surface-scene)) 0%,
+    color-mix(in srgb, var(--openbitfun-color-surface-raised) 94%, var(--openbitfun-color-surface-chrome)) 100%
+  );
+  border: var(--openbitfun-border-width-default, 1px) solid var(--flint-hairline-elevated);
+  box-shadow: var(--flint-shadow-floating, var(--openbitfun-shadow-lg)), var(--flint-specular-subtle);
   user-select: none;
   transform-origin: top right;
   animation: flint-popover-in 165ms var(--flint-ease-arc) both;
-
-  @supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
-    background: var(--flint-glass-floating, var(--openbitfun-color-surface-raised));
-    -webkit-backdrop-filter: var(--flint-backdrop-floating);
-    backdrop-filter: var(--flint-backdrop-floating);
-  }
 
   &__header {
     display: flex;
@@ -98,15 +96,11 @@
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
   .openbitfun-snap-picker {
     background: var(--openbitfun-color-surface-raised, var(--openbitfun-color-surface-scene));
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
   }
 }
 
 :root[data-contrast='high'] .openbitfun-snap-picker {
   background: var(--openbitfun-color-surface-raised, var(--openbitfun-color-surface-scene));
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -11,7 +11,7 @@ import { VisualSkinSurfacePaint } from '@/infrastructure/visual-skin/VisualSkinS
  *     SceneViewport (flex:1 — active scene content)
  */
 
-import React, { useCallback, useId, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useCurrentWorkspace } from '../../infrastructure/contexts/WorkspaceContext';
 import { NavBar } from '../components/NavBar';
 import NavPanel from '../components/NavPanel/NavPanel';
@@ -102,6 +102,8 @@ const WorkspaceBody: React.FC<WorkspaceBodyProps> = ({
   const [navWidth, setNavWidth] = useState(NAV_DEFAULT_WIDTH);
   const [navResizing, setNavResizing] = useState(false);
   const workspaceRef = useRef<HTMLDivElement>(null);
+  const navAreaRef = useRef<HTMLDivElement>(null);
+  const sceneAreaRef = useRef<HTMLDivElement>(null);
   const navResize = useNavResize({
     workspaceRef,
     width: navWidth,
@@ -114,6 +116,82 @@ const WorkspaceBody: React.FC<WorkspaceBodyProps> = ({
     onCollapse: toggleLeftPanel,
     onResizeStateChange: setNavResizing,
   });
+  // Synchronize `inert` / `aria-hidden` ONLY in `useLayoutEffect` (after child
+  // `SettingsModalOverlay`'s `OverlayLayer` has already run its own
+  // `useLayoutEffect` to register/unregister in `OverlayLayerStack`).
+  //
+  // Why this order is critical:
+  // 1. On OPEN: JSX does NOT set `inert` for `isSettingsModalOpen`, so when
+  //    `OverlayLayer`'s child `useLayoutEffect` calls `reconcileInert()`, it
+  //    snapshots `previous.inert = false` on `navArea` (when expanded) and
+  //    `sceneArea`, and applies `inert=""` while the modal is open.
+  //    If `SettingsModalOverlay` is still loading through Suspense or mocked
+  //    in unit tests, our parent `useLayoutEffect` ensures `navArea`/`sceneArea`
+  //    still carry `inert=""` while `isSettingsModalOpen` is true.
+  // 2. On CLOSE: `OverlayLayer`'s cleanup runs first and restores
+  //    `previous.inert = false`; then our `useLayoutEffect` runs and guarantees
+  //    both `navArea` (when expanded) and `sceneArea` have `inert` and
+  //    `aria-hidden` completely cleared, eliminating any possibility of a
+  //    click-dead workspace after returning from Settings.
+  useLayoutEffect(() => {
+    const navEl = navAreaRef.current;
+    if (navEl) {
+      const navHidden = isNavCollapsed || isSettingsModalOpen;
+      navEl.toggleAttribute('inert', navHidden);
+      if (navHidden) {
+        navEl.setAttribute('aria-hidden', 'true');
+      } else {
+        navEl.removeAttribute('aria-hidden');
+      }
+    }
+    const sceneEl = sceneAreaRef.current;
+    if (sceneEl) {
+      sceneEl.toggleAttribute('inert', isSettingsModalOpen);
+      if (isSettingsModalOpen) {
+        sceneEl.setAttribute('aria-hidden', 'true');
+      } else {
+        sceneEl.removeAttribute('aria-hidden');
+      }
+    }
+  }, [isNavCollapsed, isSettingsModalOpen]);
+
+  // Defensive recovery: if a retained/suspense modal transition or nested
+  // overlay ever leaves `navArea` or `sceneArea` with stale `inert` after
+  // Settings closes, verify synchronously and on the next animation frame
+  // (and record a diagnostic warning if we had to self-heal).
+  useLayoutEffect(() => {
+    if (isSettingsModalOpen) return;
+    const healStaleInert = (phase: 'sync' | 'raf') => {
+      const navEl = navAreaRef.current;
+      const sceneEl = sceneAreaRef.current;
+      let healedNav = false;
+      let healedScene = false;
+      if (navEl && !isNavCollapsed && navEl.hasAttribute('inert')) {
+        navEl.removeAttribute('inert');
+        navEl.removeAttribute('aria-hidden');
+        healedNav = true;
+      }
+      if (sceneEl && sceneEl.hasAttribute('inert')) {
+        sceneEl.removeAttribute('inert');
+        sceneEl.removeAttribute('aria-hidden');
+        healedScene = true;
+      }
+      if (healedNav || healedScene) {
+        globalThis.__flintDiagnostics?.record?.('settings_modal', 'stale_inert_healed', {
+          phase,
+          activeSceneId,
+          healedNav,
+          healedScene,
+        });
+      }
+    };
+    healStaleInert('sync');
+    if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+      return;
+    }
+    const frame = window.requestAnimationFrame(() => healStaleInert('raf'));
+    return () => window.cancelAnimationFrame(frame);
+  }, [activeSceneId, isNavCollapsed, isSettingsModalOpen]);
 
   return (
     <div
@@ -141,6 +219,7 @@ const WorkspaceBody: React.FC<WorkspaceBodyProps> = ({
 
       {/* Left: nav history bar + navigation sidebar — always rendered for slide animation */}
       <div
+        ref={navAreaRef}
         id={navId}
         className={`openbitfun-workspace-body__nav-area${isNavCollapsed ? ' is-collapsed' : ''}`}
         data-openbitfun-scene="workbench"
@@ -149,8 +228,8 @@ const WorkspaceBody: React.FC<WorkspaceBodyProps> = ({
         data-openbitfun-part="navArea"
         data-openbitfun-theme-scope="chrome"
         data-openbitfun-state={isNavCollapsed ? 'collapsed' : undefined}
-        aria-hidden={isNavCollapsed || isSettingsModalOpen || undefined}
-        {...(isNavCollapsed || isSettingsModalOpen ? { inert: '' } : {})}
+        aria-hidden={isNavCollapsed || undefined}
+        {...(isNavCollapsed ? { inert: '' } : {})}
       >
         <VisualSkinSurfacePaint />
         {!isNavCollapsed && <NavBar navId={navId} onToggleNav={toggleLeftPanel} onMaximize={onMaximize} />}
@@ -182,11 +261,10 @@ const WorkspaceBody: React.FC<WorkspaceBodyProps> = ({
 
       {/* Right: visual scene surface + any shell-level overlay */}
       <div
+        ref={sceneAreaRef}
         className="openbitfun-workspace-body__scene-area"
         data-openbitfun-scene="workbench"
         data-openbitfun-part="sceneArea"
-        aria-hidden={isSettingsModalOpen || undefined}
-        {...(isSettingsModalOpen ? { inert: '' } : {})}
       >
         <div
           className="openbitfun-workspace-body__corner-underlay"
@@ -237,7 +315,7 @@ const WorkspaceBody: React.FC<WorkspaceBodyProps> = ({
 
       <React.Suspense fallback={null}>
         {isSettingsModalOpen && <PluginInstallerPrerequisite active />}
-        <RetainedMountBoundary present={isSettingsModalOpen}>
+        <RetainedMountBoundary present={isSettingsModalOpen} retainForMs={0} minimumRetainMs={0}>
           <SettingsModalOverlay
             isOpen={isSettingsModalOpen}
             onClose={handleCloseSettingsModal}

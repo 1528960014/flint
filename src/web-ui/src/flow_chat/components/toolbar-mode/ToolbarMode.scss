@@ -5,7 +5,7 @@
 @use '@/shared/styles/surface-recipes' as surfaces;
 
 $transition-duration: 0.25s;
-$transition-timing: cubic-bezier(0.4, 0, 0.2, 1);
+$transition-timing: var(--flint-ease-spring);
 
 // Full-window container; draggable.
 .openbitfun-toolbar-mode {
@@ -261,7 +261,7 @@ $transition-timing: cubic-bezier(0.4, 0, 0.2, 1);
   overflow: hidden;
   overflow-x: hidden;
   border-bottom: 1px solid var(--openbitfun-color-border-subtle);
-  animation: session-picker-expand 0.25s $transition-timing;
+  animation: toolbar-session-picker-expand 0.25s $transition-timing;
 
   .openbitfun-toolbar-mode__session-menu {
     flex: 1;
@@ -743,7 +743,7 @@ $transition-timing: cubic-bezier(0.4, 0, 0.2, 1);
   }
 
   .openbitfun-toolbar-mode__content-row {
-    animation: content-row-exit $transition-duration $transition-timing forwards;
+    animation: toolbar-content-row-exit $transition-duration var(--flint-ease-exit) forwards;
   }
 }
 
@@ -753,7 +753,7 @@ $transition-timing: cubic-bezier(0.4, 0, 0.2, 1);
   align-items: center;
   gap: 8px;
 
-  animation: input-slide-up $transition-duration $transition-timing;
+  animation: toolbar-input-slide-up $transition-duration $transition-timing;
   padding: 8px 12px;
   border-top: 1px solid var(--openbitfun-color-border-subtle);
   background: var(--openbitfun-color-surface-subtle);
@@ -823,6 +823,38 @@ $transition-timing: cubic-bezier(0.4, 0, 0.2, 1);
     transform: translateY(0);
   }
 }
+@keyframes toolbar-content-row-exit {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0);
+  }
+}
+
+@keyframes toolbar-input-slide-up {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes toolbar-session-picker-expand {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -6px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
 
 @keyframes title-fade-in {
   from {
@@ -837,8 +869,11 @@ $transition-timing: cubic-bezier(0.4, 0, 0.2, 1);
 
 @media (prefers-reduced-motion: reduce) {
   .openbitfun-toolbar-mode,
+  .openbitfun-toolbar-mode__session-picker,
+  .openbitfun-toolbar-mode__expanded-input,
   .openbitfun-toolbar-mode--processing::before,
   .openbitfun-toolbar-mode__text--streaming::after,
+  .openbitfun-toolbar-mode--expanded .openbitfun-toolbar-mode__content-row,
   .toolbar-btn--cancel,
   .animate-spin,
   .animate-pulse {

@@ -28,6 +28,7 @@
   min-height: 1px;
   padding: 0;
   position: relative;
+  contain: style;
 
   // Collected model rounds retain their virtual key without stacking blank pixels.
   &[data-collected-empty='true'] {

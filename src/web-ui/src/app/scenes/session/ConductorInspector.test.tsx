@@ -35,24 +35,28 @@ vi.mock('@/app/scenes/workspace-resources/workspaceResourceState', () => ({
 vi.mock('./sessionPanelLayout', () => ({
   expandSessionAuxPane: vi.fn(),
 }));
+const mockCurrentWorkspace = {
+  workspace: { id: 'ws-1', name: 'flint', rootPath: '/repo/flint', workspaceKind: 'local' as 'local' | 'assistant' },
+  workspaceName: 'flint',
+};
+const mockIsDesktopRuntime = vi.fn(() => false);
+const mockUseGitState = vi.fn((_opts?: unknown) => ({
+  currentBranch: 'feat/conductor-ui',
+  staged: [{ path: 'src/web-ui/src/Staged.tsx', status: 'modified', index_status: 'M' }],
+  unstaged: [{ path: 'src/web-ui/src/App.tsx', status: 'modified', workdir_status: 'M' }],
+  untracked: ['src/web-ui/src/Conductor.tsx'],
+  refresh: vi.fn(),
+}));
+
 vi.mock(import('@/infrastructure/runtime'), async original => ({
   ...await original(),
-  isDesktopRuntime: () => false,
+  isDesktopRuntime: () => mockIsDesktopRuntime(),
 }));
 vi.mock('@/infrastructure/contexts/WorkspaceContext', () => ({
-  useCurrentWorkspace: () => ({
-    workspace: { id: 'ws-1', name: 'flint', rootPath: '/repo/flint', workspaceKind: 'local' },
-    workspaceName: 'flint',
-  }),
+  useCurrentWorkspace: () => mockCurrentWorkspace,
 }));
 vi.mock('@/tools/git/hooks/useGitState', () => ({
-  useGitState: () => ({
-    currentBranch: 'feat/conductor-ui',
-    staged: [{ path: 'src/web-ui/src/Staged.tsx', status: 'modified', index_status: 'M' }],
-    unstaged: [{ path: 'src/web-ui/src/App.tsx', status: 'modified', workdir_status: 'M' }],
-    untracked: ['src/web-ui/src/Conductor.tsx'],
-    refresh: vi.fn(),
-  }),
+  useGitState: (opts: unknown) => mockUseGitState(opts),
 }));
 vi.mock('@/shared/services/workbenchContentService', () => ({
   openWorkbenchContent: vi.fn(),
@@ -60,12 +64,27 @@ vi.mock('@/shared/services/workbenchContentService', () => ({
 
 import { useOrchestrationStore } from '@/core/orchestration/useOrchestrationStore';
 import { ConductorInspector } from './ConductorInspector';
+import {
+  InspectorChangesTab,
+  INSPECTOR_CHANGES_INITIAL_LIMIT,
+  INSPECTOR_CHANGES_PAGE_SIZE,
+  type InspectorChangeRow,
+} from './inspector/InspectorChangesTab';
 
 describe('ConductorInspector', () => {
   let host: HTMLDivElement;
   let root: Root;
 
   beforeEach(() => {
+    mockCurrentWorkspace.workspace = {
+      id: 'ws-1',
+      name: 'flint',
+      rootPath: '/repo/flint',
+      workspaceKind: 'local',
+    };
+    mockCurrentWorkspace.workspaceName = 'flint';
+    mockIsDesktopRuntime.mockReturnValue(false);
+    mockUseGitState.mockClear();
     useOrchestrationStore.setState({
       items: [],
       bgJobs: [],
@@ -164,5 +183,61 @@ describe('ConductorInspector', () => {
     const runTab = host.querySelector<HTMLButtonElement>('[data-testid="inspector-tab-run"]')!;
     act(() => runTab.click());
     expect(host.querySelector('[data-testid="inspector-bg-job-card"]')?.textContent).toContain('Vitest suite');
+  });
+
+  it('disables passive git status tracking and repo change rows for assistant workspaces', () => {
+    mockCurrentWorkspace.workspace = {
+      id: 'ws-assistant',
+      name: 'assistant',
+      rootPath: '/assistant/workspace',
+      workspaceKind: 'assistant',
+    };
+    mockCurrentWorkspace.workspaceName = 'assistant';
+    mockIsDesktopRuntime.mockReturnValue(true);
+
+    act(() => {
+      root.render(<ConductorInspector workspacePath="/assistant/workspace" sessionId={null} />);
+    });
+
+    expect(mockUseGitState).toHaveBeenCalledWith(expect.objectContaining({
+      isActive: false,
+      refreshOnMount: false,
+    }));
+    expect(host.querySelector('[data-testid="inspector-changes-empty"]')).not.toBeNull();
+    expect(host.textContent).not.toContain('Conductor.tsx');
+  });
+
+  it('caps rendered DOM rows per group in InspectorChangesTab and supports incremental load-more + full search', () => {
+    const total = INSPECTOR_CHANGES_INITIAL_LIMIT + INSPECTOR_CHANGES_PAGE_SIZE + 50;
+    const rows: InspectorChangeRow[] = Array.from({ length: total }, (_, idx) => ({
+      path: `scratch/file-${idx}.txt`,
+      dir: 'scratch/',
+      name: `file-${idx}.txt`,
+      status: 'A',
+      group: 'untracked',
+    }));
+
+    act(() => {
+      root.render(<InspectorChangesTab rows={rows} onOpenFile={vi.fn()} />);
+    });
+
+    expect(host.querySelectorAll('.flint-conductor-inspector__file-row').length).toBe(INSPECTOR_CHANGES_INITIAL_LIMIT);
+    const loadMoreBtn = host.querySelector<HTMLButtonElement>('[data-testid="inspector-changes-more-untracked"]')!;
+    expect(loadMoreBtn).not.toBeNull();
+
+    act(() => loadMoreBtn.click());
+    expect(host.querySelectorAll('.flint-conductor-inspector__file-row').length).toBe(
+      INSPECTOR_CHANGES_INITIAL_LIMIT + INSPECTOR_CHANGES_PAGE_SIZE,
+    );
+
+    // Search filters the full rows list, not just the sliced page.
+    const searchInput = host.querySelector<HTMLInputElement>('[data-testid="inspector-changes-search"]')!;
+    act(() => {
+      const valueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      valueSetter.call(searchInput, `file-${total - 1}.txt`);
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(host.querySelectorAll('.flint-conductor-inspector__file-row').length).toBe(1);
+    expect(host.textContent).toContain(`file-${total - 1}.txt`);
   });
 });

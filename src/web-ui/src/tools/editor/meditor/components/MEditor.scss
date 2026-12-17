@@ -7,8 +7,7 @@
   &-toolbar {
     padding: var(--openbitfun-space-2);
     border-bottom: 1px solid var(--openbitfun-color-border-default);
-    background: var(--openbitfun-color-action-quiet-hover);
-    backdrop-filter: blur(8px);
+    background: var(--openbitfun-color-surface-panel);
   }
 
   &-notice {

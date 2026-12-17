@@ -7,8 +7,8 @@
   max-width: min(480px, calc(100vw - 260px));
   border-radius: 999px;
   overflow: hidden;
-  background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 88%, transparent);
-  backdrop-filter: blur(22px) saturate(160%);
+  background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 92%, transparent);
+  backdrop-filter: var(--flint-backdrop-floating);
   border: 1px solid color-mix(in srgb, var(--spark-island-accent, #e4a85d) 36%, rgba(255, 255, 255, 0.14));
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;
   color: var(--openbitfun-color-content-primary);
@@ -88,9 +88,11 @@
 
 .spark-island__eq-bar {
   width: 3px;
+  height: 100%;
   border-radius: 999px;
   background: var(--spark-island-accent, #e4a85d);
-  transition: height 80ms ease-out;
+  transform-origin: center bottom;
+  transition: transform 80ms var(--flint-ease-snappy);
 }
 
 .spark-island__controls {
@@ -180,8 +182,7 @@
   gap: 6px;
   padding: 5px 8px 5px 10px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 90%, transparent);
-  backdrop-filter: blur(18px);
+  background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 94%, transparent);
   border: 1px solid rgba(255, 255, 255, 0.14);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
   color: var(--openbitfun-color-content-primary);

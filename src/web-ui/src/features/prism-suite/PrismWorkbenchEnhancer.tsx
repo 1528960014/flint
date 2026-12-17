@@ -278,7 +278,8 @@ export const PrismWorkbenchEnhancer: React.FC<PrismWorkbenchEnhancerProps> = ({
     const target = list[clamped];
     if (!target) return;
     setActiveTurnIdx(clamped);
-    target.element.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const prefersReducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
+    target.element.scrollIntoView({ behavior: prefersReducedMotion ? 'auto' : 'smooth', block: 'start' });
     pulseSonar(target.element);
   }, [collectTurns]);
 

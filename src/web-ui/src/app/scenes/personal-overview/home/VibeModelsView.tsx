@@ -121,7 +121,7 @@ export const VibeModelsView: React.FC<VibeModelsViewProps> = ({
                     <div className="vb-hatched-track">
                       <div
                         className="vb-hatched-fill is-accent"
-                        style={{ width: `${Math.max(0, Math.min(100, pool.weekly.remainingPercent))}%` }}
+                        style={{ transform: `scaleX(${Math.max(0, Math.min(100, pool.weekly.remainingPercent)) / 100})` }}
                       />
                     </div>
                     <div className="vb-hatched-bar-sub">
@@ -144,7 +144,7 @@ export const VibeModelsView: React.FC<VibeModelsViewProps> = ({
                     <div className="vb-hatched-track">
                       <div
                         className="vb-hatched-fill"
-                        style={{ width: `${Math.max(0, Math.min(100, pool.fiveHour.remainingPercent))}%` }}
+                        style={{ transform: `scaleX(${Math.max(0, Math.min(100, pool.fiveHour.remainingPercent)) / 100})` }}
                       />
                     </div>
                     <div className="vb-hatched-bar-sub">
@@ -168,7 +168,7 @@ export const VibeModelsView: React.FC<VibeModelsViewProps> = ({
                     <div className="vb-hatched-track">
                       <div
                         className="vb-hatched-fill"
-                        style={{ width: `${Math.max(0, Math.min(100, win.remainingPercent))}%` }}
+                        style={{ transform: `scaleX(${Math.max(0, Math.min(100, win.remainingPercent)) / 100})` }}
                       />
                     </div>
                     <div className="vb-hatched-bar-sub">
@@ -212,7 +212,7 @@ export const VibeModelsView: React.FC<VibeModelsViewProps> = ({
                     <div className="vb-hatched-track">
                       <div
                         className="vb-hatched-fill"
-                        style={{ width: `${Math.max(0, Math.min(100, pct))}%` }}
+                        style={{ transform: `scaleX(${Math.max(0, Math.min(100, pct)) / 100})` }}
                       />
                     </div>
                     <div className="vb-hatched-bar-sub">
@@ -310,7 +310,7 @@ export const VibeModelsView: React.FC<VibeModelsViewProps> = ({
                   <div className="vb-hatched-track">
                     <div
                       className={`vb-hatched-fill${isTopOne ? ' is-accent' : ''}`}
-                      style={{ width: `${widthPct}%` }}
+                      style={{ transform: `scaleX(${Math.max(0, Math.min(100, widthPct)) / 100})` }}
                     />
                   </div>
 

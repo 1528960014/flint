@@ -1,5 +1,5 @@
 .spark-dock {
-  --spark-dock-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --spark-dock-ease: var(--flint-ease-spring);
   display: flex;
   flex-direction: column;
   gap: 10px;

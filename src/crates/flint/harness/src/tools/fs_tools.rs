@@ -198,6 +198,10 @@ impl KernelTool for ReadTool {
         true
     }
 
+    fn transient_retry_safe(&self, _input: &Value) -> bool {
+        true
+    }
+
     fn display_description(&self, input: &Value) -> String {
         let p = input
             .get("path")
@@ -1012,6 +1016,10 @@ impl KernelTool for LsTool {
         true
     }
 
+    fn transient_retry_safe(&self, _input: &Value) -> bool {
+        true
+    }
+
     fn display_description(&self, input: &Value) -> String {
         let p = input.get("path").and_then(Value::as_str).unwrap_or(".");
         format!("List {p}")
@@ -1081,6 +1089,10 @@ impl KernelTool for FileStatsTool {
     }
 
     fn concurrency_safe(&self, _input: &Value) -> bool {
+        true
+    }
+
+    fn transient_retry_safe(&self, _input: &Value) -> bool {
         true
     }
 

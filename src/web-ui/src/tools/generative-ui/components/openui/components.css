@@ -289,8 +289,8 @@
 .iui-carousel-item { flex: none; max-width: 85%; min-width: 0; scroll-snap-align: start; display: flex; flex-direction: column; }
 .iui-carousel-item > .iui-card, .iui-carousel-item > .iui-pressable { height: 100%; }
 .iui-carousel-nav { position: absolute; top: 50%; z-index: 2; display: grid; place-items: center; width: 34px; height: 34px; margin-top: -17px; border: 1px solid var(--iui-border); border-radius: 50%; background: var(--iui-canvas); color: var(--iui-ink); box-shadow: 0 1px 3px rgb(0 0 0 / 14%); cursor: pointer; }
-/* Same frosted glass as the map controls, since these sit over photos. */
-.iui-carousel-nav { border-color: transparent; background: var(--iui-glass); backdrop-filter: blur(12px) saturate(1.4); box-shadow: inset 0 0 0 1px var(--iui-glass-ring), 0 2px 12px rgb(0 0 0 / 8%); transition: background-color 120ms ease-out, box-shadow 120ms ease-out, opacity 120ms ease-out; }
+/* Solid high-contrast pill over photos avoids live backdrop-filter readback during scroll. */
+.iui-carousel-nav { border-color: transparent; background: color-mix(in srgb, var(--iui-canvas) 92%, transparent); box-shadow: inset 0 0 0 1px var(--iui-glass-ring), 0 2px 12px rgb(0 0 0 / 8%); transition: background-color 120ms ease-out, box-shadow 120ms ease-out, opacity 120ms ease-out; }
 .iui-carousel-nav:hover { background: var(--iui-glass-hover); }
 @media (prefers-reduced-motion: reduce) { .iui-carousel-nav { transition: none; } }
 .iui-carousel-nav.is-prev { left: 8px; }
@@ -320,7 +320,7 @@
 .iui-video > iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
 
 .iui-flashcard { display: block; width: 100%; min-height: 168px; padding: 0; border: 0; background: none; color: var(--iui-ink); font: inherit; text-align: center; cursor: pointer; perspective: 900px; }
-.iui-flashcard-inner { position: relative; display: grid; width: 100%; height: 100%; min-height: inherit; transition: transform .45s cubic-bezier(.3, .7, .3, 1); transform-style: preserve-3d; }
+.iui-flashcard-inner { position: relative; display: grid; width: 100%; height: 100%; min-height: inherit; transition: transform .45s var(--flint-ease-spring); transform-style: preserve-3d; }
 .iui-flashcard.is-flipped .iui-flashcard-inner { transform: rotateY(180deg); }
 .iui-flashcard-face { grid-area: 1 / 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 20px 18px 30px; border: 1px solid var(--iui-border); border-radius: var(--iui-radius-xl); background: var(--iui-canvas); backface-visibility: hidden; -webkit-backface-visibility: hidden; }
 .iui-flashcard-face.is-back { transform: rotateY(180deg); background: var(--iui-surface); }
@@ -331,7 +331,7 @@
 .iui-flashcard:focus-visible { outline: 2px solid var(--iui-focus); outline-offset: 3px; border-radius: var(--iui-radius-xl); }
 
 .iui-confetti { position: fixed; inset: 0; z-index: 3000; overflow: hidden; pointer-events: none; }
-.iui-confetti > i { position: absolute; top: -12px; width: 8px; height: 12px; border-radius: 2px; animation: iui-confetti 1.6s cubic-bezier(.2, .6, .4, 1) forwards; }
+.iui-confetti > i { position: absolute; top: -12px; width: 8px; height: 12px; border-radius: 2px; animation: iui-confetti 1.6s var(--flint-ease-snappy) forwards; }
 @keyframes iui-confetti { to { transform: translate(var(--x), 105vh) rotate(var(--r)); opacity: .7; } }
 
 /* Focus and motion */

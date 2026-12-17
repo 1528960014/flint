@@ -22,15 +22,24 @@
     border-color 180ms ease;
   
   &[data-status="analyzing"] {
+    position: relative;
+    overflow: hidden;
     border-color: var(--image-analysis-primary);
-    background: linear-gradient(
-      90deg,
-      var(--image-analysis-surface) 0%,
-      color-mix(in srgb, var(--image-analysis-primary) 5%, transparent) 50%,
-      var(--image-analysis-surface) 100%
-    );
-    background-size: 200% 100%;
-    animation: image-analysis-shimmer 2s linear infinite;
+
+    &::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(
+        90deg,
+        transparent 0%,
+        color-mix(in srgb, var(--image-analysis-primary) 10%, transparent) 50%,
+        transparent 100%
+      );
+      transform: translate3d(-100%, 0, 0);
+      animation: image-analysis-shimmer 2s linear infinite;
+      pointer-events: none;
+    }
   }
   
   &[data-status="completed"] {
@@ -44,10 +53,17 @@
 
 @keyframes image-analysis-shimmer {
   0% {
-    background-position: -200% 0;
+    transform: translate3d(-100%, 0, 0);
   }
   100% {
-    background-position: 200% 0;
+    transform: translate3d(100%, 0, 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .image-analysis-card[data-status="analyzing"]::after {
+    animation: none;
+    display: none;
   }
 }
 

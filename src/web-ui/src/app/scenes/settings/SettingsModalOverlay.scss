@@ -23,6 +23,8 @@ div[data-openbitfun-overlay-layer]:has(> .openbitfun-settings-modal) {
   justify-content: center;
   background: color-mix(in srgb, var(--openbitfun-color-overlay-scrim) 72%, transparent);
   animation: flint-fade-in 200ms var(--flint-ease-arc) both;
+  // Frameless Electron titlebar drag regions must never bleed into the settings modal.
+  -webkit-app-region: no-drag;
 
   &__surface {
     position: relative;

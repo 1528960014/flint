@@ -37,6 +37,7 @@ import { resolveSessionRelationship } from '../utils/sessionMetadata';
 import { createDefaultSessionTitleDescriptor } from '../utils/sessionTitle';
 import { i18nService } from '@/infrastructure/i18n';
 import { initializeSessionTitleMetadata } from './sessionTitleMetadata';
+import { recordFlowChatDiagnostic, startFlowChatDiagnosticSpan } from './flowChatDiagnosticsBridge';
 
 import type {
   FlowChatContext,
@@ -227,6 +228,11 @@ export class FlowChatManager {
     const scope = getActiveSurfaceScope();
     const explicitOpen = getDeviceOpenIntent();
     const hadPendingLocalActivation = hasPendingMainSessionActivation(scope.surfaceId);
+    const initSpan = startFlowChatDiagnosticSpan('workspace_initialize', {
+      workspaceId,
+      preferredMode: preferredMode ?? null,
+      hadPendingLocalActivation,
+    });
     try {
       await this.initializeEventListeners();
       if (this.disposed) {
@@ -267,15 +273,57 @@ export class FlowChatManager {
       let workspaceSessions = Array
         .from(state.sessions.values())
         .filter(session => sessionMatchesWorkspace(session) && isAutoSelectableWorkspaceSession(session));
+      const hasHistoricalSessions =
+        workspaceSessions.length > 0 ||
+        initialMetadataPage.totalTopLevelCount > 0 ||
+        initialMetadataPage.sessions.length > 0;
+      const isCurrentInitializationRequest = () =>
+        this.latestInitializationRequestKey === requestKey;
+      // An explicit device or local session open owns session selection.
+      // Auto-selecting a workspace's latest session here races its requested
+      // session (or superseded assistant click) and can leak phantom tabs.
+      // Check this BEFORE scanning older metadata pages for `preferredMode` so
+      // clicking an assistant with hundreds of non-`Claw` sessions does not
+      // crawl hundreds of 5-row IPC pages only to discard the result.
+      if (selectsDeviceSession(explicitOpen, scope.surfaceId)
+        || selectsDeviceSession(getDeviceOpenIntent(), scope.surfaceId)
+        || hadPendingLocalActivation
+        || hasPendingMainSessionActivation(scope.surfaceId)) {
+        if (isCurrentInitializationRequest()) {
+          this.context.currentWorkspaceId = workspaceId;
+          this.context.currentWorkspacePath = workspacePath;
+        }
+        initSpan.finish('end', {
+          hasHistoricalSessions,
+          skippedAutoSelect: true,
+          metadataSessionCount: initialMetadataPage.sessions.length,
+          totalTopLevelCount: initialMetadataPage.totalTopLevelCount,
+        });
+        return hasHistoricalSessions;
+      }
       if (
         preferredMode &&
         initialMetadataPage.hasMore &&
         !workspaceSessions.some(session => session.mode === preferredMode)
       ) {
+        // Hard cap on preferred-mode metadata scan: on workspaces with hundreds
+        // of Standard/delegation sessions, scanning unbounded 5-row pages stalls
+        // workspace activation and balloons session metadata memory.
+        const MAX_PREFERRED_MODE_SCAN_PAGES = 4;
+        let scannedPages = 0;
         let nextCursor = initialMetadataPage.nextCursor;
-        while (nextCursor) {
+        const visitedCursors = new Set<string>();
+        while (nextCursor && scannedPages < MAX_PREFERRED_MODE_SCAN_PAGES && !visitedCursors.has(nextCursor)) {
+          if (
+            selectsDeviceSession(getDeviceOpenIntent(), scope.surfaceId)
+            || hasPendingMainSessionActivation(scope.surfaceId)
+          ) {
+            break;
+          }
+          visitedCursors.add(nextCursor);
+          scannedPages += 1;
           const nextPage = await this.context.flowChatStore.loadSessionMetadataPage(
-            workspaceId, 5, nextCursor,
+            workspaceId, 10, nextCursor,
             'flow_chat_manager_preferred_mode'
           );
           if (this.disposed) {
@@ -291,25 +339,14 @@ export class FlowChatManager {
           }
           nextCursor = nextPage.nextCursor;
         }
-      }
-      const hasHistoricalSessions =
-        workspaceSessions.length > 0 ||
-        initialMetadataPage.totalTopLevelCount > 0 ||
-        initialMetadataPage.sessions.length > 0;
-      const isCurrentInitializationRequest = () =>
-        this.latestInitializationRequestKey === requestKey;
-      // An explicit device or local session open owns session selection.
-      // Auto-selecting a workspace's latest session here races its requested
-      // session (or superseded assistant click) and can leak phantom tabs.
-      if (selectsDeviceSession(explicitOpen, scope.surfaceId)
-        || selectsDeviceSession(getDeviceOpenIntent(), scope.surfaceId)
-        || hadPendingLocalActivation
-        || hasPendingMainSessionActivation(scope.surfaceId)) {
-        if (isCurrentInitializationRequest()) {
-          this.context.currentWorkspaceId = workspaceId;
-          this.context.currentWorkspacePath = workspacePath;
+        if (scannedPages >= MAX_PREFERRED_MODE_SCAN_PAGES && nextCursor) {
+          recordFlowChatDiagnostic('workspace_initialize_preferred_mode_scan_capped', {
+            workspaceId,
+            preferredMode,
+            scannedPages,
+            totalTopLevelCount: initialMetadataPage.totalTopLevelCount,
+          });
         }
-        return hasHistoricalSessions;
       }
       const activeSession = state.activeSessionId
         ? state.sessions.get(state.activeSessionId) ?? null
@@ -426,6 +463,12 @@ export class FlowChatManager {
         }
       }
 
+      initSpan.finish('end', {
+        hasHistoricalSessions,
+        skippedAutoSelect: false,
+        workspaceSessionCount: workspaceSessions.length,
+        totalTopLevelCount: initialMetadataPage.totalTopLevelCount,
+      });
       return hasHistoricalSessions;
     } catch (error) {
       // Must not return false: callers treat false as "no history → create

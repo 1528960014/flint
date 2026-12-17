@@ -59,7 +59,7 @@ export function useSubmittedMessageMotion(
       const animation = element.animate([part.from, part.to], {
         delay: part.delay,
         duration: part.duration,
-        easing: 'cubic-bezier(0.23, 1, 0.32, 1)',
+        easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
         fill: 'backwards',
       });
       animation.currentTime = elapsed;
@@ -107,7 +107,7 @@ export function useSubmittedMessageMotion(
       { transform: 'translateX(0) scale(1)' },
       { transform: 'translateX(1px) scale(0.995, 0.97)', offset: 0.5 },
       { transform: 'translateX(0) scale(1)' },
-    ], { duration: 190, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' })];
+    ], { duration: 190, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' })];
     const feedback = shell.querySelector<HTMLElement>('.user-message-item__submission-error');
     if (feedback?.animate) animations.push(feedback.animate([
       { opacity: 0, transform: 'translateY(-2px)' },

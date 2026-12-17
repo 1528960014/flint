@@ -12,34 +12,27 @@
 @mixin sidebar-glass {
   @include sidebar-background;
 
-  @supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
-    background: var(--flint-glass-chrome);
-    -webkit-backdrop-filter: var(--flint-backdrop-chrome);
-    backdrop-filter: var(--flint-backdrop-chrome);
-    box-shadow: var(--flint-specular-top);
-  }
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--openbitfun-color-surface-chrome) 96%, var(--openbitfun-color-surface-raised)) 0%,
+    var(--openbitfun-color-surface-chrome) 100%
+  );
+  box-shadow: var(--flint-specular-subtle);
 
   :root[data-openbitfun-native-material='sidebar'] & {
     background: color-mix(in srgb, var(--openbitfun-color-surface-chrome) 88%, transparent);
-    // The OS blurs desktop pixels; a CSS backdrop only sees the webview.
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
   }
 
   @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
     &,
     :root[data-openbitfun-native-material='sidebar'] & {
       @include sidebar-background;
-      -webkit-backdrop-filter: none;
-      backdrop-filter: none;
       box-shadow: none;
     }
   }
 
   :root[data-contrast='high'] & {
     @include sidebar-background;
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
     box-shadow: none;
   }
 }

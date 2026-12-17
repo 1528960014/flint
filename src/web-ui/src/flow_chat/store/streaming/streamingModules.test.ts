@@ -46,6 +46,8 @@ import {
 } from './modelRoundItems';
 import {
   convertPersistedTurnsToDialogTurns,
+  MAX_PERSISTED_TOOL_STRING_CHARS,
+  sanitizePersistedToolPayload,
   healDuplicateToolEntriesAcrossRounds,
 } from './dialogTurnConversion';
 import type { DialogTurn, FlowTextItem, FlowToolItem, ModelRound } from '../../types/flow-chat';
@@ -326,5 +328,66 @@ describe('dialogTurnConversion', () => {
     expect(converted).toHaveLength(1);
     expect(persisted).toHaveLength(1);
     expect(converted[0].modelRounds[0].items).toHaveLength(1);
+  });
+
+  it('truncates oversized persisted tool outputs and base64 payloads without touching live turns', () => {
+    const hugeStdout = `HEAD_MARKER\n${'line output text 0123456789\n'.repeat(6_000)}TAIL_MARKER`;
+    const hugeDataUri = `data:image/png;base64,${'B'.repeat(90_000)}`;
+    const base64Alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    const hugeRawBase64 = base64Alphabet.repeat(Math.ceil((MAX_PERSISTED_TOOL_STRING_CHARS + 50_000) / base64Alphabet.length));
+    const sanitized = sanitizePersistedToolPayload({
+      stdout: hugeStdout,
+      rawBase64: hugeRawBase64,
+      nested: [{ preview: hugeDataUri, ok: true }],
+    });
+    expect(sanitized.stdout.length).toBeLessThan(MAX_PERSISTED_TOOL_STRING_CHARS);
+    expect(sanitized.stdout).toContain('HEAD_MARKER');
+    expect(sanitized.stdout).toContain('TAIL_MARKER');
+    expect(sanitized.stdout).toContain('omitted from UI memory for performance');
+    expect(sanitized.rawBase64).toContain('Binary/Base64 payload omitted');
+    expect(sanitized.nested[0].preview).toContain('Binary/Base64 payload omitted');
+    expect(sanitized.nested[0].ok).toBe(true);
+
+    const makeTurn = (turnId: string, status: 'completed' | 'in_progress') => ({
+      turnId,
+      sessionId: 's-huge',
+      turnIndex: 0,
+      timestamp: 1000,
+      status,
+      userMessage: { id: `u-${turnId}`, content: 'run', timestamp: 1000 },
+      modelRounds: [
+        {
+          id: `r-${turnId}`,
+          roundIndex: 0,
+          status,
+          timestamp: 1001,
+          textItems: [],
+          toolItems: [
+            {
+              id: `t-${turnId}`,
+              toolName: 'view_image',
+              status,
+              startTime: 1001,
+              toolCall: { id: `t-${turnId}`, name: 'view_image', input: { raw: hugeDataUri } },
+              toolResult: { success: true, result: { output: hugeStdout } },
+            },
+          ],
+        },
+      ],
+    });
+
+    const converted = convertPersistedTurnsToDialogTurns(
+      [makeTurn('turn-settled', 'completed'), makeTurn('turn-live', 'in_progress')],
+      { activeTurnId: 'turn-live' },
+    );
+    const settledTool = converted[0].modelRounds[0].items[0] as FlowToolItem;
+    expect(String((settledTool.toolCall.input as Record<string, unknown>).raw)).toContain('Binary/Base64 payload omitted');
+    expect(String((settledTool.toolResult?.result as Record<string, unknown>).output)).toContain('HEAD_MARKER');
+    expect(String((settledTool.toolResult?.result as Record<string, unknown>).output)).toContain('TAIL_MARKER');
+    expect(String((settledTool.toolResult?.result as Record<string, unknown>).output)).toContain('omitted from UI memory for performance');
+
+    const liveTool = converted[1].modelRounds[0].items[0] as FlowToolItem;
+    expect((liveTool.toolCall.input as Record<string, unknown>).raw).toBe(hugeDataUri);
+    expect((liveTool.toolResult?.result as Record<string, unknown>).output).toBe(hugeStdout);
   });
 });

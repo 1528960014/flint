@@ -163,6 +163,7 @@
         padding-left: 0;
         padding-right: 0;
         opacity: 0;
+        transform: translate3d(4px, 0, 0);
         overflow: hidden;
         pointer-events: none;
       }
@@ -248,8 +249,6 @@
     min-width: 0;
     max-width: 100%;
     padding: 0 4px;
-    /** Row actions appear on hover and widen the reserved gutter — glide instead of snapping. */
-    transition: padding-right var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard);
   }
 
   &__workspace-item-name-row {
@@ -776,10 +775,10 @@
     background: color-mix(in srgb, var(--openbitfun-color-action-neutral-surface-hover) 75%, transparent);
     color: var(--openbitfun-color-content-primary);
     font-size: var(--openbitfun-type-micro-font-size);
-    transition: max-width var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
-                padding var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
-                opacity var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
-                margin-left var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard);
+    transform: translate3d(0, 0, 0);
+    transition:
+      opacity var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-snappy);
 
     span:not([data-overflow-content]) {
       overflow: hidden;

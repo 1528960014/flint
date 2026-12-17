@@ -106,24 +106,46 @@ function validateBase64UrlLength(value: unknown, expectedBytes: number, fieldNam
   return value;
 }
 
+function isValidWebSocketUrl(url: string): boolean {
+  const lower = url.toLowerCase();
+  if (!lower.startsWith('ws://') && !lower.startsWith('wss://')) {
+    return false;
+  }
+  if (/[\s\u0000-\u001f\u007f]/.test(url)) {
+    return false;
+  }
+  const schemeEnd = url.indexOf('://');
+  const afterScheme = url.slice(schemeEnd + 3);
+  if (afterScheme.length === 0 || afterScheme.startsWith('/') || afterScheme.startsWith('?')) {
+    return false;
+  }
+  return true;
+}
+
 function validateEndpoints(value: unknown): MobileEndpoints {
   if (!value || typeof value !== 'object') {
     throw new FlintMobileError('invalid_qr', 'Missing endpoints object in pairing payload');
   }
   const raw = value as Record<string, unknown>;
   const lanRaw = raw['lan'];
-  if (!Array.isArray(lanRaw) || !lanRaw.every((item) => typeof item === 'string' && item.length > 0)) {
-    throw new FlintMobileError('invalid_qr', 'endpoints.lan must be an array of WebSocket URLs');
+  if (
+    !Array.isArray(lanRaw) ||
+    !lanRaw.every((item) => typeof item === 'string' && item.length > 0 && isValidWebSocketUrl(item))
+  ) {
+    throw new FlintMobileError('invalid_qr', 'endpoints.lan must be an array of valid ws:// or wss:// URLs');
   }
 
   const relayRaw = raw['relay'];
   let relay: string | null | undefined;
   if (relayRaw === undefined || relayRaw === null) {
     relay = relayRaw;
-  } else if (typeof relayRaw === 'string' && relayRaw.length > 0) {
+  } else if (typeof relayRaw === 'string' && relayRaw.length > 0 && isValidWebSocketUrl(relayRaw)) {
     relay = relayRaw;
   } else {
-    throw new FlintMobileError('invalid_qr', 'endpoints.relay must be a non-empty string, null, or omitted');
+    throw new FlintMobileError(
+      'invalid_qr',
+      'endpoints.relay must be a valid ws:// or wss:// URL, null, or omitted',
+    );
   }
 
   if (lanRaw.length === 0 && !relay) {
@@ -161,7 +183,9 @@ export function parsePairingUri(
     );
   }
 
-  const queryString = trimmed.slice(qIndex + 1);
+  const hashIndex = trimmed.indexOf('#', qIndex + 1);
+  const queryString =
+    hashIndex === -1 ? trimmed.slice(qIndex + 1) : trimmed.slice(qIndex + 1, hashIndex);
   let encodedData: string | undefined;
   for (const part of queryString.split('&')) {
     if (!part) continue;
@@ -322,11 +346,21 @@ export function verifyPairInitFrame(
   frame: PairInitFrame,
   options: VerifyPairInitOptions,
 ): { clientX25519: Uint8Array } {
+  if (!frame || typeof frame !== 'object') {
+    throw new MobileAuthError('invalid_signature', 'Malformed pair_init frame');
+  }
   const now = options.nowSecs ?? nowUnixSecs();
   assertTimestampWithinWindow(frame.ts, now, options.maxSkewSecs);
 
-  if (frame.hostId !== options.expectedHostId) {
+  if (typeof frame.hostId !== 'string' || frame.hostId !== options.expectedHostId) {
     throw new MobileAuthError('invalid_signature', 'pair_init hostId does not match this host');
+  }
+  if (
+    typeof frame.clientId !== 'string' ||
+    typeof frame.clientX25519 !== 'string' ||
+    typeof frame.sig !== 'string'
+  ) {
+    throw new MobileAuthError('invalid_signature', 'Missing required fields in pair_init');
   }
   if (options.tokenExpiresAt !== undefined && now > options.tokenExpiresAt) {
     throw new MobileAuthError('expired_token', 'Pairing token has expired');
@@ -428,11 +462,21 @@ export function verifyPairOkFrame(
   frame: PairOkFrame,
   options: VerifyPairOkOptions,
 ): { hostX25519: Uint8Array; sessionSalt: Uint8Array } {
+  if (!frame || typeof frame !== 'object') {
+    throw new MobileAuthError('invalid_signature', 'Malformed pair_ok frame');
+  }
   const now = options.nowSecs ?? nowUnixSecs();
   assertTimestampWithinWindow(frame.ts, now, options.maxSkewSecs);
 
-  if (frame.hostId !== options.expectedHostId) {
+  if (typeof frame.hostId !== 'string' || frame.hostId !== options.expectedHostId) {
     throw new MobileAuthError('invalid_signature', 'pair_ok hostId does not match QR payload');
+  }
+  if (
+    typeof frame.hostX25519 !== 'string' ||
+    typeof frame.sessionSalt !== 'string' ||
+    typeof frame.sig !== 'string'
+  ) {
+    throw new MobileAuthError('invalid_signature', 'Missing required fields in pair_ok');
   }
   if (options.expectedHostX25519 && frame.hostX25519 !== options.expectedHostX25519) {
     throw new MobileAuthError('invalid_signature', 'pair_ok hostX25519 does not match QR payload');
@@ -540,11 +584,22 @@ export function verifyAuthHelloFrame(
   frame: AuthHelloFrame,
   options: VerifyAuthHelloOptions,
 ): { clientEphemeralX25519: Uint8Array; clientNonce: Uint8Array } {
+  if (!frame || typeof frame !== 'object') {
+    throw new MobileAuthError('invalid_signature', 'Malformed auth_hello frame');
+  }
   const now = options.nowSecs ?? nowUnixSecs();
   assertTimestampWithinWindow(frame.ts, now, options.maxSkewSecs);
 
-  if (frame.hostId !== options.expectedHostId) {
+  if (typeof frame.hostId !== 'string' || frame.hostId !== options.expectedHostId) {
     throw new MobileAuthError('invalid_signature', 'auth_hello hostId mismatch');
+  }
+  if (
+    typeof frame.clientId !== 'string' ||
+    typeof frame.clientEphemeralX25519 !== 'string' ||
+    typeof frame.clientNonce !== 'string' ||
+    typeof frame.sig !== 'string'
+  ) {
+    throw new MobileAuthError('invalid_signature', 'Missing required fields in auth_hello');
   }
   if (options.trustedClientIds && !options.trustedClientIds.has(frame.clientId)) {
     throw new MobileAuthError('untrusted_device', `Client device ${frame.clientId} is not paired`);
@@ -650,11 +705,22 @@ export function verifyAuthOkFrame(
   frame: AuthOkFrame,
   options: VerifyAuthOkOptions,
 ): { hostEphemeralX25519: Uint8Array; sessionSalt: Uint8Array } {
+  if (!frame || typeof frame !== 'object') {
+    throw new MobileAuthError('invalid_signature', 'Malformed auth_ok frame');
+  }
   const now = options.nowSecs ?? nowUnixSecs();
   assertTimestampWithinWindow(frame.ts, now, options.maxSkewSecs);
 
-  if (frame.hostId !== options.expectedHostId) {
+  if (typeof frame.hostId !== 'string' || frame.hostId !== options.expectedHostId) {
     throw new MobileAuthError('invalid_signature', 'auth_ok hostId mismatch');
+  }
+  if (
+    typeof frame.hostEphemeralX25519 !== 'string' ||
+    typeof frame.clientNonce !== 'string' ||
+    typeof frame.sessionSalt !== 'string' ||
+    typeof frame.sig !== 'string'
+  ) {
+    throw new MobileAuthError('invalid_signature', 'Missing required fields in auth_ok');
   }
   if (frame.clientNonce !== options.expectedClientNonce) {
     throw new MobileAuthError('invalid_signature', 'auth_ok clientNonce mismatch');

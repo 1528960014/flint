@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -32,7 +32,14 @@ export default function PairScreen() {
   const [deviceName, setDeviceName] = useState(savedDeviceName);
   const [scannerOpen, setScannerOpen] = useState(true);
   const [pairing, setPairing] = useState(false);
+  const [enteringDemo, setEnteringDemo] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const pairingInFlightRef = useRef(false);
+  const lastScannedRef = useRef<{ data: string; ts: number }>({ data: '', ts: 0 });
+
+  useEffect(() => {
+    setDeviceName(savedDeviceName);
+  }, [savedDeviceName]);
 
   const canDismiss = hosts.length > 0;
 
@@ -42,8 +49,13 @@ export default function PairScreen() {
       setErrorText('请先扫描二维码或粘贴 flint://pair/v1?d=... 配对链接');
       return;
     }
-    if (pairing) return;
+    if (!trimmed.startsWith('flint://pair/v1?')) {
+      setErrorText('配对链接格式无效，须以 flint://pair/v1?d=... 开头');
+      return;
+    }
+    if (pairingInFlightRef.current || pairing) return;
 
+    pairingInFlightRef.current = true;
     setPairing(true);
     setErrorText(null);
     try {
@@ -53,12 +65,22 @@ export default function PairScreen() {
     } catch (err) {
       void triggerHaptic('error');
       setErrorText(err instanceof Error ? err.message : String(err));
+      pairingInFlightRef.current = false;
       setPairing(false);
     }
   };
 
   const handleBarcodeScanned = (result: BarcodeScanningResult) => {
-    if (pairing || !result.data) return;
+    if (pairingInFlightRef.current || pairing || !result.data) return;
+    const now = Date.now();
+    if (
+      lastScannedRef.current.data === result.data &&
+      now - lastScannedRef.current.ts < 2000
+    ) {
+      return;
+    }
+    lastScannedRef.current = { data: result.data, ts: now };
+
     if (!result.data.startsWith('flint://pair/v1')) {
       setErrorText('未识别的二维码，请扫描 Flint 桌面端「连接手机」生成的配对二维码');
       return;
@@ -69,11 +91,16 @@ export default function PairScreen() {
   };
 
   const handleEnterDemo = async () => {
-    void triggerHaptic('light');
-    await enterDemoMode();
-    router.replace('/(tabs)/chat');
+    if (enteringDemo || pairingInFlightRef.current) return;
+    setEnteringDemo(true);
+    try {
+      void triggerHaptic('light');
+      await enterDemoMode();
+      router.replace('/(tabs)/chat');
+    } finally {
+      setEnteringDemo(false);
+    }
   };
-
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: colors.bg }]}>
       <KeyboardAvoidingView
@@ -96,8 +123,12 @@ export default function PairScreen() {
 
           {hosts.length === 0 && (
             <Pressable
+              disabled={enteringDemo || pairing}
               onPress={() => void handleEnterDemo()}
-              style={[styles.demoBtn, { backgroundColor: colors.cardAlt }]}
+              style={[
+                styles.demoBtn,
+                { backgroundColor: colors.cardAlt, opacity: enteringDemo || pairing ? 0.5 : 1 },
+              ]}
             >
               <Text style={[styles.demoBtnText, { color: colors.textMuted }]}>预览体验</Text>
             </Pressable>

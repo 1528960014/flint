@@ -627,16 +627,7 @@ impl DaemonSparkRuntimeBridge {
         cfg!(debug_assertions) || cfg!(test)
     }
 
-    fn resolve_worker_host_path(&self) -> Result<PathBuf, String> {
-        if let Some(custom) = self
-            .worker_host_override
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
-        {
-            return Ok(custom);
-        }
-
+    fn resolve_worker_host_path_sync(sparks_dir: &Path) -> Result<PathBuf, String> {
         if Self::allow_env_worker_host_override() {
             if let Ok(env_path) = std::env::var("FLINT_SPARK_WORKER_HOST") {
                 let trimmed = env_path.trim();
@@ -672,13 +663,13 @@ impl DaemonSparkRuntimeBridge {
             }
         }
 
-        self.materialize_embedded_worker_host()
+        Self::materialize_embedded_worker_host_in(sparks_dir)
     }
 
-    fn materialize_embedded_worker_host(&self) -> Result<PathBuf, String> {
+    fn materialize_embedded_worker_host_in(sparks_dir: &Path) -> Result<PathBuf, String> {
         // The host is CommonJS. A development checkout or app-data ancestor
         // may use "type":"module"; never run the source .js in that scope.
-        let runtime_dir = self.sparks_dir.join(".runtime");
+        let runtime_dir = sparks_dir.join(".runtime");
         fs::create_dir_all(&runtime_dir).map_err(|err| {
             log::warn!(
                 "Failed to create Spark worker runtime dir '{}': {err}",
@@ -703,36 +694,56 @@ impl DaemonSparkRuntimeBridge {
         Ok(materialized)
     }
 
+    #[cfg(test)]
+    fn materialize_embedded_worker_host(&self) -> Result<PathBuf, String> {
+        Self::materialize_embedded_worker_host_in(&self.sparks_dir)
+    }
+
     async fn ensure_worker_pool(&self) -> Result<Arc<SparkWorkerPool>, String> {
         let mut guard = self.worker_pool.lock().await;
         if let Some(pool) = guard.as_ref() {
             return Ok(Arc::clone(pool));
         }
 
-        let worker_host_path = self.resolve_worker_host_path()?;
         let event_sink: SharedSparkWorkerEventSink = Arc::new(DaemonSparkWorkerEventSink {
             events: Arc::clone(&self.events),
         });
-
         let override_runtime = self
             .runtime_override
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone();
+        let worker_host_override = self
+            .worker_host_override
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let sparks_dir = self.sparks_dir.clone();
 
-        let pool = match override_runtime {
-            Some(rt) => SparkWorkerPool::from_runtime(
-                self.sparks_dir.clone(),
-                worker_host_path,
-                rt,
-                Some(event_sink),
-            ),
-            None => {
-                SparkWorkerPool::new(self.sparks_dir.clone(), worker_host_path, Some(event_sink))
-                    .map_err(|err| err.to_string())?
-            }
-        };
+        // Resolve/materialize worker_host.cjs and probe Bun/Node off the async executor
+        // so first-time worker startup never stalls concurrent RPC handlers.
+        let (worker_host_path, runtime) = tokio::task::spawn_blocking(move || {
+            let host_path = match worker_host_override {
+                Some(custom) => custom,
+                None => Self::resolve_worker_host_path_sync(&sparks_dir)?,
+            };
+            let detected = match override_runtime {
+                Some(rt) => rt,
+                None => detect_runtime().ok_or_else(|| {
+                    "No JS runtime found (install Bun or Node.js)".to_string()
+                })?,
+            };
+            Ok::<_, String>((host_path, detected))
+        })
+        .await
+        .map_err(|err| format!("Spark worker runtime probe task failed: {err}"))??;
 
+        let pool = SparkWorkerPool::from_runtime(
+            self.sparks_dir.clone(),
+            worker_host_path,
+            runtime,
+            Some(event_sink),
+        );
         let pool = Arc::new(pool);
         *guard = Some(Arc::clone(&pool));
         Ok(pool)

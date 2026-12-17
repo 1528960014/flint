@@ -43,6 +43,10 @@ impl KernelTool for GlobTool {
         true
     }
 
+    fn transient_retry_safe(&self, _input: &Value) -> bool {
+        true
+    }
+
     fn display_description(&self, input: &Value) -> String {
         let pat = input.get("pattern").and_then(Value::as_str).unwrap_or("*");
         format!("Find files matching {pat}")
@@ -122,6 +126,10 @@ impl KernelTool for GrepTool {
     }
 
     fn concurrency_safe(&self, _input: &Value) -> bool {
+        true
+    }
+
+    fn transient_retry_safe(&self, _input: &Value) -> bool {
         true
     }
 

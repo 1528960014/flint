@@ -157,4 +157,24 @@ describe('session/load', () => {
       sessionId, cwd: tmpdir(), mcpServers: [],
     })).rejects.toThrow(RequestError)
   })
+
+  it('deduplicates concurrent session/load calls for the same cold session', async () => {
+    root = await mkdtemp(join(tmpdir(), 'dsh-acp-load-'))
+    harness = await makeBridgeHarness({
+      script: [textResponse('stored answer')],
+      presets: { default: 'alpha' },
+      persistenceRoot: root,
+    })
+    await harness.client.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} })
+    const cwd = process.cwd()
+    const sessionId = await seedColdSession(harness, cwd, 'stored question')
+
+    const [first, second] = await Promise.all([
+      harness.client.loadSession({ sessionId, cwd, mcpServers: [] }),
+      harness.client.loadSession({ sessionId, cwd, mcpServers: [] }),
+    ])
+    expect(modeOption(first.configOptions).currentValue).toBe('alpha')
+    expect(modeOption(second.configOptions).currentValue).toBe('alpha')
+    expect(harness.ctx.agents.get(SessionId(sessionId))).toBeDefined()
+  })
 })

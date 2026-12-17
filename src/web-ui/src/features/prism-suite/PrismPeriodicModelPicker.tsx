@@ -553,16 +553,26 @@ export const PrismPeriodicModelPicker: React.FC<PrismPeriodicModelPickerProps> =
     let hovLocalAux: number | null = null;
     let pressedZ: number | null = null;
     let pressedLocalAux: number | null = null;
+    let windowBlurred = typeof document !== 'undefined' && typeof document.hasFocus === 'function'
+      ? !document.hasFocus()
+      : false;
+
+    const pauseLoop = () => {
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
 
     const wakeLoop = () => {
-      if (disposed || rafId) return;
+      if (disposed || rafId || document.hidden || windowBlurred) return;
       lastTs = performance.now();
       rafId = window.requestAnimationFrame(tick);
     };
 
     const tick = (now: number) => {
       rafId = 0;
-      if (disposed || !renderer) return;
+      if (disposed || !renderer || document.hidden || windowBlurred) return;
       const dtMs = Math.min(50, Math.max(0, now - lastTs));
       lastTs = now;
       try {
@@ -574,6 +584,27 @@ export const PrismPeriodicModelPicker: React.FC<PrismPeriodicModelPickerProps> =
         rafId = window.requestAnimationFrame(tick);
       }
     };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        pauseLoop();
+      } else if (!disposed && !windowBlurred && renderer && !renderer.isIdle?.()) {
+        wakeLoop();
+      }
+    };
+    const onWindowBlur = () => {
+      windowBlurred = true;
+      pauseLoop();
+    };
+    const onWindowFocus = () => {
+      windowBlurred = false;
+      if (!disposed && !document.hidden && renderer && !renderer.isIdle?.()) {
+        wakeLoop();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('focus', onWindowFocus);
 
     const playClick = (kind: string) => {
       if (!soundOnRef.current || !audioEngine) return;
@@ -925,7 +956,10 @@ export const PrismPeriodicModelPicker: React.FC<PrismPeriodicModelPickerProps> =
     return () => {
       disposed = true;
       sync3dRef.current = null;
-      if (rafId) window.cancelAnimationFrame(rafId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('blur', onWindowBlur);
+      window.removeEventListener('focus', onWindowFocus);
+      pauseLoop();
       ro?.disconnect();
       detachPointerListeners?.();
       detachPointerListeners = null;

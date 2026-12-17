@@ -303,8 +303,7 @@ export const VibeTrendChartCard: React.FC<VibeTrendChartCardProps> = ({
                                 : ' is-hatched'
                           }`}
                           style={{
-                            height: bar.total > 0 ? `${heightPct}%` : '2px',
-                            minHeight: bar.total > 0 ? '4px' : '2px',
+                            transform: `scaleY(${bar.total > 0 ? Math.max(0.04, Math.min(1, heightPct / 100)) : 0.02})`,
                             maxWidth: `${barMaxWidth}px`,
                           }}
                         />

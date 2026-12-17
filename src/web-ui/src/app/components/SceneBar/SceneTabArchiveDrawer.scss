@@ -7,18 +7,16 @@
   flex-direction: column;
   overflow: hidden;
   border-radius: var(--openbitfun-overlay-menu-surface-radius, 12px);
-  border: 1px solid var(--openbitfun-color-border-strong, var(--openbitfun-color-border-default));
-  background: var(--openbitfun-color-surface-raised, var(--openbitfun-color-surface-scene));
-  box-shadow: var(--flint-shadow-floating, var(--openbitfun-shadow-lg));
+  border: 1px solid var(--flint-hairline-elevated);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--openbitfun-color-surface-raised) 97%, var(--openbitfun-color-surface-scene)) 0%,
+    color-mix(in srgb, var(--openbitfun-color-surface-raised) 94%, var(--openbitfun-color-surface-chrome)) 100%
+  );
+  box-shadow: var(--flint-shadow-floating, var(--openbitfun-shadow-lg)), var(--flint-specular-subtle);
   color: var(--openbitfun-color-content-primary);
   transform-origin: top right;
   animation: flint-popover-in 165ms var(--flint-ease-arc) both;
-
-  @supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
-    background: var(--flint-glass-floating, var(--openbitfun-color-surface-raised));
-    -webkit-backdrop-filter: var(--flint-backdrop-floating);
-    backdrop-filter: var(--flint-backdrop-floating);
-  }
 
   &__head {
     display: flex;
@@ -248,18 +246,16 @@
   gap: 8px;
   padding: 7px 10px 7px 14px;
   border-radius: var(--openbitfun-radius-pill, 999px);
-  border: 1px solid var(--openbitfun-color-border-strong, var(--openbitfun-color-border-default));
-  background: var(--openbitfun-color-surface-raised, var(--openbitfun-color-surface-scene));
+  border: 1px solid var(--flint-hairline-elevated);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--openbitfun-color-surface-raised) 96%, var(--openbitfun-color-surface-scene)) 0%,
+    color-mix(in srgb, var(--openbitfun-color-surface-raised) 92%, var(--openbitfun-color-surface-chrome)) 100%
+  );
   color: var(--openbitfun-color-content-primary);
-  box-shadow: var(--flint-shadow-floating, var(--openbitfun-shadow-lg));
+  box-shadow: var(--flint-shadow-floating, var(--openbitfun-shadow-lg)), var(--flint-specular-subtle);
   font-size: var(--openbitfun-type-label-md-font-size);
   animation: openbitfun-scene-archive-undo-in 190ms var(--flint-ease-arc) both;
-
-  @supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
-    background: var(--flint-glass-floating, var(--openbitfun-color-surface-raised));
-    -webkit-backdrop-filter: var(--flint-backdrop-floating);
-    backdrop-filter: var(--flint-backdrop-floating);
-  }
 
   &__btn {
     border: none;
@@ -316,16 +312,12 @@
   .openbitfun-scene-archive-drawer,
   .openbitfun-scene-archive-undo {
     background: var(--openbitfun-color-surface-raised, var(--openbitfun-color-surface-scene));
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
   }
 }
 
 :root[data-contrast='high'] .openbitfun-scene-archive-drawer,
 :root[data-contrast='high'] .openbitfun-scene-archive-undo {
   background: var(--openbitfun-color-surface-raised, var(--openbitfun-color-surface-scene));
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
 }
 
 @keyframes openbitfun-scene-archive-undo-in {

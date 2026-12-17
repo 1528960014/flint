@@ -63,9 +63,11 @@
 
 .sidebar-spark-widget__eq-bar {
   width: 2px;
+  height: 100%;
   border-radius: 999px;
   background: var(--sidebar-spark-accent, #e4a85d);
-  transition: height 80ms ease-out;
+  transform-origin: center bottom;
+  transition: transform 80ms var(--flint-ease-snappy);
 }
 
 .sidebar-spark-widget__btn {

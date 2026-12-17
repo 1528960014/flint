@@ -304,4 +304,25 @@ describe('history loading presentation handoff', () => {
     expect(phase()).toBe('idle');
     expect(presentationAnimate).not.toHaveBeenCalled();
   });
+
+  it('failsafe-releases the loading curtain after timeout if viewport settlement never fires', async () => {
+    vi.useFakeTimers();
+    const recorded: Array<{ category: string; event: string }> = [];
+    const prevDiag = (globalThis as { __flintDiagnostics?: unknown }).__flintDiagnostics;
+    (globalThis as { __flintDiagnostics?: unknown }).__flintDiagnostics = {
+      record: (category: string, event: string) => recorded.push({ category, event }),
+    };
+    try {
+      render({ loading: false, children: transcript(false) });
+      expect(phase()).toBe('loading');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4_000);
+      });
+      expect(phase()).toBe('idle');
+      expect(recorded.some((entry) => entry.event === 'history_loading_boundary_failsafe_release')).toBe(true);
+    } finally {
+      (globalThis as { __flintDiagnostics?: unknown }).__flintDiagnostics = prevDiag;
+      vi.useRealTimers();
+    }
+  });
 });

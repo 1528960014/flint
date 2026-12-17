@@ -58,11 +58,10 @@
     border-radius: var(--openbitfun-radius-pill);
     background: var(--openbitfun-color-content-primary);
     opacity: 0.28;
-    transform: translateY(-50%);
+    transform: translate3d(0, -50%, 0);
     transform-origin: right center;
     transition:
-      width var(--flint-dur-fast) var(--flint-ease-spring),
-      height var(--flint-dur-fast) var(--flint-ease-spring),
+      transform var(--flint-dur-fast) var(--flint-ease-spring),
       background-color var(--flint-dur-fast) var(--flint-ease-snappy),
       opacity var(--flint-dur-fast) var(--flint-ease-snappy),
       box-shadow var(--flint-dur-fast) var(--flint-ease-snappy);

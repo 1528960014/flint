@@ -44,8 +44,8 @@ export const DEMO_HOST_RECORD: PairedHostRecord = {
   hostName: 'Flint Demo PC (离线预览)',
   hostX25519: 'demo-x25519',
   endpoints: {
-    lan: ['ws://192.168.1.105:18790/mobile/v1'],
-    relay: 'wss://relay.flint.local/v1/tunnel',
+    lan: ['ws://192.0.2.105:18790/mobile/v1'],
+    relay: 'wss://relay.example.com/v1/tunnel',
   },
   pairedAt: Math.floor(Date.now() / 1000),
 };
@@ -81,12 +81,12 @@ export class DemoMobileClient implements MobileClientLike {
       updatedAt: Math.floor(Date.now() / 1000) - 30,
     },
     {
-      assistantId: 'asst_hakimi',
-      name: '哈基米',
+      assistantId: 'asst_ops',
+      name: 'Researcher',
       role: 'assistant',
-      emoji: '🐾',
+      emoji: '🔬',
       status: 'idle',
-      activeSessionId: 'sess_hakimi_1',
+      activeSessionId: 'sess_ops_1',
       unreadCount: 0,
       updatedAt: Math.floor(Date.now() / 1000) - 180,
     },
@@ -125,10 +125,10 @@ export class DemoMobileClient implements MobileClientLike {
         updatedAt: Math.floor(Date.now() / 1000) - 3600,
       },
     ],
-    asst_hakimi: [
+    asst_ops: [
       {
-        sessionId: 'sess_hakimi_1',
-        assistantId: 'asst_hakimi',
+        sessionId: 'sess_ops_1',
+        assistantId: 'asst_ops',
         title: 'Flint Mobile SDK 联调',
         status: 'idle',
         lastMessagePreview: '16 条 Golden Vector 与传输层单测已全绿。',
@@ -185,7 +185,7 @@ export class DemoMobileClient implements MobileClientLike {
         createdAt: Math.floor(Date.now() / 1000) - 60,
       },
     ],
-    sess_hakimi_1: [
+    sess_ops_1: [
       {
         turnId: 'turn_h1',
         role: 'user',
@@ -245,8 +245,8 @@ export class DemoMobileClient implements MobileClientLike {
   private recentResolvedApprovals: MobileApprovalItem[] = [
     {
       approvalId: 'apr_demo_old_1',
-      assistantId: 'asst_hakimi',
-      sessionId: 'sess_hakimi_1',
+      assistantId: 'asst_ops',
+      sessionId: 'sess_ops_1',
       kind: 'tool_confirmation',
       title: '运行 @flint/mobile-sdk Vitest 套件',
       command: 'pnpm --filter @flint/mobile-sdk test',
@@ -512,6 +512,12 @@ export class DemoMobileClient implements MobileClientLike {
         text: '配对桌面端 Flint 后，所有消息都会通过 X25519 + AES-256-GCM 端到端加密直连你的真实助理。',
       },
     ];
+
+    const existingTimer = this.activeStreamTimers.get(sessionId);
+    if (existingTimer) {
+      clearInterval(existingTimer);
+      this.activeStreamTimers.delete(sessionId);
+    }
 
     let idx = 0;
     const timer = setInterval(() => {

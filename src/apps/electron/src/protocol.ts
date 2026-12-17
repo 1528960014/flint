@@ -80,6 +80,8 @@ export const IPC_CHANNELS = {
 
   // Renderer -> Main structured log forwarding
   LOG_FORWARD: 'flint:log:forward',
+  // Renderer -> Main batched UI freeze / click-dead / memory diagnostics JSONL append
+  DIAGNOSTICS_APPEND_EVENTS: 'flint:diagnostics:append-events',
 } as const;
 
 export type WindowCoordinateUnit = 'physical' | 'logical';

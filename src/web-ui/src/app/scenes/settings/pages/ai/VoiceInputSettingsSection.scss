@@ -91,7 +91,8 @@
   height: 100%;
   border-radius: 999px;
   background: var(--openbitfun-color-accent-default);
-  transition: width 160ms linear;
+  transform-origin: left center;
+  transition: transform 160ms linear;
 }
 
 .flint-voice-progress-meta {

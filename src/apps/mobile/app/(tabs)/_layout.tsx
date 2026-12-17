@@ -2,15 +2,18 @@ import React from 'react';
 import { StyleSheet } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Tabs } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFlintMobileStore } from '../../src/store/useFlintMobileStore';
 import { useTheme } from '../../src/theme/useTheme';
 
 export default function TabsLayout() {
   const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
   const pendingApprovalsCount = useFlintMobileStore((s) => s.pendingApprovals.length);
   const activeAlertsCount = useFlintMobileStore(
     (s) => s.cockpit?.alerts.filter((a) => !a.dismissed).length ?? 0,
   );
+  const bottomInset = Math.max(insets.bottom, 6);
 
   return (
     <Tabs
@@ -22,8 +25,8 @@ export default function TabsLayout() {
           backgroundColor: colors.tabBarBg,
           borderTopColor: colors.border,
           borderTopWidth: StyleSheet.hairlineWidth,
-          height: 60,
-          paddingBottom: 6,
+          height: 54 + bottomInset,
+          paddingBottom: bottomInset,
           paddingTop: 6,
         },
         tabBarLabelStyle: {

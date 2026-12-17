@@ -133,7 +133,7 @@ class MockBrowserWindow extends EventEmitter {
 const registeredSchemes: unknown[] = [];
 const protocolHandlers = new Map<string, (req: Request) => Promise<Response>>();
 const openedExternalUrls: string[] = [];
-
+let mockDisplayFrequencyHz: number | undefined = 60;
 mock.module('electron', {
   namedExports: {
     BrowserWindow: MockBrowserWindow,
@@ -151,6 +151,7 @@ mock.module('electron', {
     screen: {
       getDisplayMatching: () => ({
         workArea: { x: 0, y: 0, width: 1920, height: 1080 },
+        displayFrequency: mockDisplayFrequencyHz,
       }),
     },
     shell: {
@@ -162,6 +163,8 @@ mock.module('electron', {
 });
 
 const {
+  DISPLAY_FRAME_INTERVAL_MAX_MS,
+  DISPLAY_FRAME_INTERVAL_MIN_MS,
   FlintWindowManager,
   createFlintAppProtocolHandler,
   handleFlintAppProtocolRequest,
@@ -171,8 +174,10 @@ const {
   registerFlintAppSchemePrivileges,
   resolveActiveWorkbenchIndexPath,
   resolveDevRendererUrl,
+  resolveDisplayFrameIntervalMs,
   resolveRendererDistIndexPath,
   resolveSafeChildPath,
+  resolveWindowFrameIntervalMs,
   resetWindowCachesForTests,
   resolveSparksRootDir,
   resolveUiTrack,
@@ -884,5 +889,69 @@ test('sameLocalFileIdentity tolerates Windows libuv lstat dev=0n while enforcing
   assert.equal(sameLocalFileIdentity(lstatWin, { ...openedWin, mtimeNs: 1n }, 'win32'), false);
   assert.equal(sameLocalFileIdentity({ ...lstatWin, ino: 0n }, { ...openedWin, ino: 0n }, 'win32'), false);
   assert.equal(sameLocalFileIdentity(lstatWin, openedWin, 'linux'), false);
+});
+
+test('resolveDisplayFrameIntervalMs and resize coalescing adapt to high-refresh displays', (t) => {
+  assert.equal(DISPLAY_FRAME_INTERVAL_MIN_MS, 4);
+  assert.equal(DISPLAY_FRAME_INTERVAL_MAX_MS, 16);
+  assert.equal(resolveDisplayFrameIntervalMs(undefined), 16);
+  assert.equal(resolveDisplayFrameIntervalMs(0), 16);
+  assert.equal(resolveDisplayFrameIntervalMs(-120), 16);
+  assert.equal(resolveDisplayFrameIntervalMs(Number.NaN), 16);
+  assert.equal(resolveDisplayFrameIntervalMs(60), 16);
+  assert.equal(resolveDisplayFrameIntervalMs(120), 8);
+  assert.equal(resolveDisplayFrameIntervalMs(144), 6);
+  assert.equal(resolveDisplayFrameIntervalMs(165), 6);
+  assert.equal(resolveDisplayFrameIntervalMs(240), 4);
+  assert.equal(resolveDisplayFrameIntervalMs(360), 4);
+
+  const scheduledDelays: number[] = [];
+  const scheduledCallbacks: Array<() => void> = [];
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  t.after(() => {
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+    mockDisplayFrequencyHz = 60;
+  });
+
+  globalThis.setTimeout = ((fn: () => void, delay?: number) => {
+    scheduledDelays.push(delay ?? 0);
+    scheduledCallbacks.push(fn);
+    return { id: scheduledDelays.length } as unknown as NodeJS.Timeout;
+  }) as unknown as typeof setTimeout;
+  globalThis.clearTimeout = (() => {}) as unknown as typeof clearTimeout;
+
+  const manager = new FlintWindowManager('/abs/preload.js');
+  const win = new MockBrowserWindow();
+  manager.registerMainWindow(win as unknown as Electron.BrowserWindow, false);
+
+  // 165Hz display -> 6ms resize coalescing interval
+  mockDisplayFrequencyHz = 165;
+  assert.equal(resolveWindowFrameIntervalMs(win as unknown as Electron.BrowserWindow), 6);
+  win.emit('resize');
+  win.emit('resize');
+  assert.deepEqual(scheduledDelays, [6]);
+  scheduledCallbacks[0]!();
+  assert.equal(
+    win.webContents.sent.filter(m => m.channel === IPC_CHANNELS.WINDOW_EVENT_RESIZED).length,
+    1,
+  );
+
+  // Moving to a 240Hz display drops coalescing interval to 4ms floor
+  mockDisplayFrequencyHz = 240;
+  win.emit('resize');
+  assert.deepEqual(scheduledDelays, [6, 4]);
+  scheduledCallbacks[1]!();
+  assert.equal(
+    win.webContents.sent.filter(m => m.channel === IPC_CHANNELS.WINDOW_EVENT_RESIZED).length,
+    2,
+  );
+
+  // Missing refresh rate falls back safely to 16ms
+  mockDisplayFrequencyHz = undefined;
+  win.emit('resize');
+  assert.deepEqual(scheduledDelays, [6, 4, 16]);
+  win.destroy();
 });
 

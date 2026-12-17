@@ -11,8 +11,8 @@
  */
 
 :root[data-openbitfun-appearance^='flint-prism-'] {
-  --prism-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
-  --prism-ease-spring: cubic-bezier(0.22, 1.08, 0.36, 1);
+  --prism-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --prism-ease-spring: cubic-bezier(0.2, 1.08, 0.32, 1);
   --prism-dur-fast: 140ms;
   --prism-dur-mid: 220ms;
 
@@ -43,8 +43,8 @@
   --prism-sidebar-active-shadow: 0 2px 8px -4px color-mix(in srgb, var(--prism-shadow-tint) 42%, transparent);
   --prism-topbar-well: color-mix(in srgb, var(--openbitfun-color-surface-chrome) 58%, var(--openbitfun-color-surface-scene));
 
-  --flint-backdrop-chrome: blur(18px) saturate(155%);
-  --flint-backdrop-floating: blur(22px) saturate(168%);
+  --flint-backdrop-chrome: none;
+  --flint-backdrop-floating: blur(12px) saturate(145%);
   --flint-specular-top: var(--prism-specular-hairline);
   --flint-specular-subtle: var(--prism-specular-soft);
   --flint-hairline: var(--prism-border-etched);
@@ -53,22 +53,19 @@
   --flint-shadow-card:
     var(--prism-specular-soft),
     0 1px 2px color-mix(in srgb, var(--prism-shadow-tint) 42%, transparent),
-    0 8px 22px -10px color-mix(in srgb, var(--prism-shadow-tint) 54%, transparent);
+    0 6px 16px -8px color-mix(in srgb, var(--prism-shadow-tint) 52%, transparent);
   --flint-shadow-composer:
     var(--prism-specular-hairline),
     0 0 0 1px color-mix(in srgb, var(--prism-shadow-tint) 44%, transparent),
-    0 2px 6px color-mix(in srgb, var(--prism-shadow-tint) 42%, transparent),
-    0 14px 34px -12px color-mix(in srgb, var(--prism-shadow-tint) 62%, transparent);
+    0 8px 20px -10px color-mix(in srgb, var(--prism-shadow-tint) 60%, transparent);
   --flint-shadow-composer-focus:
     var(--prism-specular-hairline),
-    0 0 0 3px color-mix(in srgb, var(--openbitfun-color-accent-default) 16%, transparent),
-    0 4px 12px color-mix(in srgb, var(--prism-shadow-tint) 48%, transparent),
-    0 18px 42px -12px color-mix(in srgb, var(--prism-shadow-tint) 68%, transparent);
+    0 0 0 2px color-mix(in srgb, var(--openbitfun-color-accent-default) 20%, transparent),
+    0 10px 24px -10px color-mix(in srgb, var(--prism-shadow-tint) 66%, transparent);
   --flint-shadow-floating:
     var(--prism-specular-hairline),
     0 0 0 1px color-mix(in srgb, var(--prism-shadow-tint) 48%, transparent),
-    0 4px 12px color-mix(in srgb, var(--prism-shadow-tint) 46%, transparent),
-    0 20px 48px -12px color-mix(in srgb, var(--prism-shadow-tint) 72%, transparent);
+    0 12px 26px -10px color-mix(in srgb, var(--prism-shadow-tint) 70%, transparent);
 }
 
 /* Warm Espresso calibration: low-blue-light terracotta-amber optical sheen */
@@ -92,22 +89,19 @@
   --flint-shadow-card:
     var(--prism-specular-soft),
     0 1px 2px color-mix(in srgb, var(--prism-shadow-tint) 44%, transparent),
-    0 8px 22px -10px color-mix(in srgb, var(--prism-shadow-tint) 56%, transparent);
+    0 6px 16px -8px color-mix(in srgb, var(--prism-shadow-tint) 54%, transparent);
   --flint-shadow-composer:
     var(--prism-specular-hairline),
     0 0 0 1px color-mix(in srgb, var(--prism-shadow-tint) 46%, transparent),
-    0 2px 6px color-mix(in srgb, var(--prism-shadow-tint) 44%, transparent),
-    0 14px 34px -12px color-mix(in srgb, var(--prism-shadow-tint) 64%, transparent);
+    0 8px 20px -10px color-mix(in srgb, var(--prism-shadow-tint) 62%, transparent);
   --flint-shadow-composer-focus:
     var(--prism-specular-hairline),
-    0 0 0 3px color-mix(in srgb, var(--openbitfun-color-accent-default) 17%, transparent),
-    0 4px 12px color-mix(in srgb, var(--prism-shadow-tint) 50%, transparent),
-    0 18px 42px -12px color-mix(in srgb, var(--prism-shadow-tint) 70%, transparent);
+    0 0 0 2px color-mix(in srgb, var(--openbitfun-color-accent-default) 21%, transparent),
+    0 10px 24px -10px color-mix(in srgb, var(--prism-shadow-tint) 68%, transparent);
   --flint-shadow-floating:
     var(--prism-specular-hairline),
     0 0 0 1px color-mix(in srgb, var(--prism-shadow-tint) 52%, transparent),
-    0 4px 12px color-mix(in srgb, var(--prism-shadow-tint) 48%, transparent),
-    0 20px 48px -12px color-mix(in srgb, var(--prism-shadow-tint) 74%, transparent);
+    0 12px 26px -10px color-mix(in srgb, var(--prism-shadow-tint) 72%, transparent);
 }
 
 /* Alpine Daylight Crystal calibration: crisp glacier glass & deep sapphire refraction */
@@ -137,20 +131,19 @@
   --flint-shadow-card:
     var(--prism-specular-soft),
     0 1px 2px color-mix(in srgb, var(--prism-shadow-tint) 4.5%, transparent),
-    0 8px 20px -10px color-mix(in srgb, var(--prism-shadow-tint) 9%, transparent);
+    0 6px 14px -8px color-mix(in srgb, var(--prism-shadow-tint) 8.5%, transparent);
   --flint-shadow-composer:
     var(--prism-specular-hairline),
     0 1px 3px color-mix(in srgb, var(--prism-shadow-tint) 5.5%, transparent),
-    0 12px 28px -12px color-mix(in srgb, var(--prism-shadow-tint) 11%, transparent);
+    0 8px 18px -10px color-mix(in srgb, var(--prism-shadow-tint) 11%, transparent);
   --flint-shadow-composer-focus:
     var(--prism-specular-hairline),
-    0 0 0 3px color-mix(in srgb, var(--openbitfun-color-accent-default) 13%, transparent),
-    0 2px 8px color-mix(in srgb, var(--prism-shadow-tint) 7.5%, transparent),
-    0 14px 32px -12px color-mix(in srgb, var(--openbitfun-color-accent-default) 18%, transparent);
+    0 0 0 2px color-mix(in srgb, var(--openbitfun-color-accent-default) 16%, transparent),
+    0 10px 22px -10px color-mix(in srgb, var(--openbitfun-color-accent-default) 18%, transparent);
   --flint-shadow-floating:
     var(--prism-specular-hairline),
     0 0 0 1px color-mix(in srgb, var(--prism-shadow-tint) 6%, transparent),
-    0 14px 36px -10px color-mix(in srgb, var(--prism-shadow-tint) 15%, transparent);
+    0 10px 24px -10px color-mix(in srgb, var(--prism-shadow-tint) 15%, transparent);
 }
 
 /* Archival Alabaster calibration: crisp gallery plaster paper & kiln-terracotta sheen */
@@ -180,20 +173,19 @@
   --flint-shadow-card:
     var(--prism-specular-soft),
     0 1px 2px color-mix(in srgb, var(--prism-shadow-tint) 4.2%, transparent),
-    0 8px 20px -10px color-mix(in srgb, var(--prism-shadow-tint) 8%, transparent);
+    0 6px 14px -8px color-mix(in srgb, var(--prism-shadow-tint) 7.5%, transparent);
   --flint-shadow-composer:
     var(--prism-specular-hairline),
     0 1px 3px color-mix(in srgb, var(--prism-shadow-tint) 5%, transparent),
-    0 12px 26px -12px color-mix(in srgb, var(--prism-shadow-tint) 9.5%, transparent);
+    0 8px 18px -10px color-mix(in srgb, var(--prism-shadow-tint) 9.5%, transparent);
   --flint-shadow-composer-focus:
     var(--prism-specular-hairline),
-    0 0 0 3px color-mix(in srgb, var(--openbitfun-color-accent-default) 13%, transparent),
-    0 2px 8px color-mix(in srgb, var(--prism-shadow-tint) 7%, transparent),
-    0 14px 30px -12px color-mix(in srgb, var(--openbitfun-color-accent-default) 16%, transparent);
+    0 0 0 2px color-mix(in srgb, var(--openbitfun-color-accent-default) 16%, transparent),
+    0 10px 22px -10px color-mix(in srgb, var(--openbitfun-color-accent-default) 16%, transparent);
   --flint-shadow-floating:
     var(--prism-specular-hairline),
     0 0 0 1px color-mix(in srgb, var(--prism-shadow-tint) 6%, transparent),
-    0 14px 34px -10px color-mix(in srgb, var(--prism-shadow-tint) 13.5%, transparent);
+    0 10px 24px -10px color-mix(in srgb, var(--prism-shadow-tint) 13.5%, transparent);
 }
 
 /* ==================== Sidebar Glass Active Pill & Optical Hairlines ==================== */
@@ -630,26 +622,15 @@
 /* ==================== Frosted Glass Mode (reducedBlur=off) ==================== */
 
 @supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
-  :root[data-openbitfun-appearance^='flint-prism-']:not([data-flint-prism-reduced-blur='on']) [data-openbitfun-component='chat-composer'] [data-openbitfun-part='surface'] {
-    -webkit-backdrop-filter: blur(18px) saturate(160%);
-    backdrop-filter: blur(18px) saturate(160%);
-  }
-
-  :root[data-openbitfun-appearance^='flint-prism-'][data-flint-prism-wallpaper='on']:not([data-flint-prism-reduced-blur='on']) [data-openbitfun-component='chat-composer'] [data-openbitfun-part='surface'] {
-    -webkit-backdrop-filter: blur(20px) saturate(168%);
-    backdrop-filter: blur(20px) saturate(168%);
+  /* Keep live blur on composer only when a live wallpaper sits behind it;
+   * without wallpaper, use crisp optical sheen + specular hairline for 165Hz typing. */
+  :root[data-openbitfun-appearance^='flint-prism-'][data-flint-prism-wallpaper='on']:not([data-flint-prism-reduced-blur='on']):not([data-contrast='high']) [data-openbitfun-component='chat-composer'] [data-openbitfun-part='surface'] {
+    -webkit-backdrop-filter: blur(12px) saturate(145%);
+    backdrop-filter: blur(12px) saturate(145%);
   }
 }
 
-/* Without an active wallpaper, full-shell/topbar backdrop-filter blurs a solid
- * canvas on every scroll & hover frame in WebView2 with zero visual gain. Keep
- * floating menus/popovers frosted while lifting shell chrome off offscreen blur. */
-:root[data-openbitfun-appearance^='flint-prism-']:not([data-flint-prism-wallpaper='on']) .openbitfun-workspace-body__material,
-:root[data-openbitfun-appearance^='flint-prism-']:not([data-flint-prism-wallpaper='on']) .openbitfun-scene-top-bar {
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-}
-
+/* Without an active wallpaper, full-shell/topbar uses solid chrome surface. */
 :root[data-openbitfun-appearance^='flint-prism-']:not([data-flint-prism-wallpaper='on']) .openbitfun-workspace-body__material {
   background: var(--openbitfun-color-surface-chrome);
 }
@@ -661,6 +642,14 @@
     --prism-glass-composer: var(--openbitfun-color-surface-raised);
     --prism-glass-popover: var(--openbitfun-color-surface-raised);
     --flint-glass-floating: var(--openbitfun-color-surface-raised);
+    --flint-backdrop-chrome: none;
+    --flint-backdrop-floating: none;
+    --openbitfun-overlay-dialog-backdrop-blur: none;
+    --openbitfun-overlay-dialog-footer-blur: none;
+    --openbitfun-effect-blur-subtle: none;
+    --openbitfun-effect-blur-base: none;
+    --openbitfun-effect-blur-medium: none;
+    --openbitfun-effect-blur-strong: none;
   }
 
   :root[data-openbitfun-appearance^='flint-prism-'] [data-openbitfun-component='chat-composer'] [data-openbitfun-part='surface'] {
@@ -672,6 +661,20 @@
   :root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-workspace-body__scene-surface::after {
     display: none;
   }
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'][data-contrast='high'] {
+  --prism-glass-composer: var(--openbitfun-color-surface-raised);
+  --prism-glass-popover: var(--openbitfun-color-surface-raised);
+  --flint-glass-floating: var(--openbitfun-color-surface-raised);
+  --flint-backdrop-chrome: none;
+  --flint-backdrop-floating: none;
+  --openbitfun-overlay-dialog-backdrop-blur: none;
+  --openbitfun-overlay-dialog-footer-blur: none;
+  --openbitfun-effect-blur-subtle: none;
+  --openbitfun-effect-blur-base: none;
+  --openbitfun-effect-blur-medium: none;
+  --openbitfun-effect-blur-strong: none;
 }
 
 :root[data-openbitfun-appearance^='flint-prism-'][data-contrast='high'] [data-openbitfun-component='chat-composer'] [data-openbitfun-part='surface'],
@@ -707,6 +710,14 @@
 }
 
 :root[data-openbitfun-appearance^='flint-prism-'][data-flint-prism-reduced-blur='on'] :is(
+  .openbitfun-effort-slider__chip,
+  .openbitfun-reasoning-preset-selector__sheet,
+  .acp-startup-pill,
+  .spark-island,
+  .spark-pip-strip,
+  .openbitfun-context-drop-zone__overlay
+),
+:root[data-openbitfun-appearance^='flint-prism-'][data-contrast='high'] :is(
   .openbitfun-effort-slider__chip,
   .openbitfun-reasoning-preset-selector__sheet,
   .acp-startup-pill,

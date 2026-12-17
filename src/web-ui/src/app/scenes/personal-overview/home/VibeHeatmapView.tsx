@@ -321,7 +321,7 @@ export const VibeHeatmapView: React.FC<VibeHeatmapViewProps> = ({
               >
                 <span
                   className={`vb-hourly-bar${pt.tokens <= 0 ? ' is-zero' : ''}${isPeak ? ' is-peak' : ''}${hoveredHour === idx ? ' is-hovered' : ''}`}
-                  style={{ height: pt.tokens > 0 ? `${Math.max(4, pct)}%` : '2px' }}
+                  style={{ transform: `scaleY(${pt.tokens > 0 ? Math.max(0.04, Math.min(1, pct / 100)) : 0.02})` }}
                 />
               </button>
             );

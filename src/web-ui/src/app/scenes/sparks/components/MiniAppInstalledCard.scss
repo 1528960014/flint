@@ -12,7 +12,7 @@
   --spark-card-shadow-hover:
     0 4px 12px -2px rgba(15, 23, 42, 0.06),
     0 14px 28px -16px rgba(15, 23, 42, 0.18);
-  --spark-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --spark-ease: var(--flint-ease-spring);
 
   &__surface {
     position: relative;
@@ -222,10 +222,9 @@
     gap: 1px;
     padding: 2px;
     border-radius: 8px;
-    background: color-mix(in srgb, var(--spark-card-bg) 92%, transparent);
-    backdrop-filter: blur(8px);
+    background: color-mix(in srgb, var(--spark-card-bg) 96%, transparent);
     border: 1px solid color-mix(in srgb, var(--openbitfun-color-border-subtle) 80%, transparent);
-    box-shadow: 0 2px 8px -2px rgba(15, 23, 42, 0.12);
+    box-shadow: var(--flint-specular-subtle), 0 2px 8px -2px rgba(15, 23, 42, 0.12);
     opacity: 0;
     transform: translateY(-2px);
     pointer-events: none;
@@ -379,7 +378,6 @@
       background: transparent;
       border-color: transparent;
       box-shadow: none;
-      backdrop-filter: none;
     }
 
     .miniapp-installed-card__icon-btn {

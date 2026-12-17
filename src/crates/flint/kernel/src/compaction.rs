@@ -571,27 +571,232 @@ pub fn extract_text(content: Option<&Value>) -> String {
     }
 }
 
-/// Rough token estimate (~4 UTF-8 bytes/token, dynamic dimension-aware tokens per image, skipping opaque signatures).
+/// Exact calibrated token estimate for a plain UTF-8 string (CJK, code-dense, repeated-whitespace aware).
+pub fn estimate_text_tokens(s: &str) -> u64 {
+    calibrated_text_units_16(s).div_ceil(16)
+}
+
+/// Weighted 1/16th-token units for a UTF-8 string (`16 units == 1 token`).
+///
+/// Calibration across text classes:
+/// - Plain ASCII prose (`a-z`, `A-Z`, `0-9`, `\n`, single space): `4` units/byte (`4 bytes/token`).
+/// - ASCII code punctuation (`{}[]():;,.=<>+-*/&|!?"'` etc.): `5` units/byte (`3.2 bytes/token`).
+/// - Repeated horizontal whitespace beyond 4 consecutive spaces/tabs: `1` unit/byte (`16 spaces/token`).
+/// - 2-byte UTF-8 (accented Latin/Greek/Cyrillic): `14` units/char (`~0.875 tokens/char`).
+/// - 3-byte UTF-8 (CJK ideographs/Kana/Hangul): `24` units/char (`~1.5 tokens/char`, ~2 bytes/token).
+/// - 4-byte UTF-8 (emoji / supplementary CJK): `32` units/char (`~2.0 tokens/char`).
+fn calibrated_text_units_16(s: &str) -> u64 {
+    let bytes = s.as_bytes();
+    if bytes.is_empty() {
+        return 0;
+    }
+    let mut units = 0u64;
+    let mut ws_run = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b' ' || b == b'\t' {
+            ws_run += 1;
+            units += if ws_run <= 4 { 4 } else { 1 };
+            i += 1;
+        } else {
+            ws_run = 0;
+            if b < 0x80 {
+                units += if b.is_ascii_punctuation() { 5 } else { 4 };
+                i += 1;
+            } else {
+                let seq_len = if b >= 0xF0 {
+                    4
+                } else if b >= 0xE0 {
+                    3
+                } else {
+                    2
+                };
+                units += match seq_len {
+                    4 => 32,
+                    3 => 24,
+                    _ => 14,
+                };
+                i = (i + seq_len).min(bytes.len());
+            }
+        }
+    }
+    units
+}
+
+/// Calibrated token estimate (CJK/code/whitespace-aware, dynamic dimension-aware tokens per image, skipping opaque signatures).
 pub fn estimate_tokens(value: &Value) -> u64 {
     estimate_for_provider(value, ProviderKind::OpenAiResponses)
 }
 
 fn estimate_for_provider(value: &Value, provider: ProviderKind) -> u64 {
-    // Estimate UTF-8 wire bytes, including schema keys, numeric arguments and
+    // Estimate weighted 1/16th-token units, including schema keys, numeric arguments and
     // framing. Vision blocks have a provider-specific price, not a base64 price.
-    fn bytes(v: &Value, provider: ProviderKind) -> u64 {
+    fn units_16(v: &Value, provider: ProviderKind) -> u64 {
         match v {
-            Value::String(s) => s.len() as u64 + 2,
-            Value::Array(arr) => 2 + arr.iter().map(|v| 1 + bytes(v, provider)).sum::<u64>(),
-            Value::Object(_) if crate::image_budget::is_image_part(v) =>
-                crate::image_budget::estimate_image_part_tokens(v, provider).saturating_mul(4),
-            Value::Object(map) => 2 + map.iter()
-                .filter(|(k, _)| !matches!(k.as_str(), "signature" | "encrypted_content" | "thought_signature" | "thoughtSignature"))
-                .map(|(k, v)| k.len() as u64 + 4 + bytes(v, provider)).sum::<u64>(),
-            _ => v.to_string().len() as u64,
+            Value::String(s) => calibrated_text_units_16(s).saturating_add(8),
+            Value::Array(arr) => 8u64.saturating_add(
+                arr.iter()
+                    .map(|v| 4u64.saturating_add(units_16(v, provider)))
+                    .sum::<u64>(),
+            ),
+            Value::Object(_) if crate::image_budget::is_image_part(v) => {
+                crate::image_budget::estimate_image_part_tokens(v, provider).saturating_mul(16)
+            }
+            Value::Object(map) => 8u64.saturating_add(
+                map.iter()
+                    .filter(|(k, _)| {
+                        !matches!(
+                            k.as_str(),
+                            "signature" | "encrypted_content" | "thought_signature" | "thoughtSignature"
+                        )
+                    })
+                    .map(|(k, v)| {
+                        (k.len() as u64)
+                            .saturating_mul(4)
+                            .saturating_add(16)
+                            .saturating_add(units_16(v, provider))
+                    })
+                    .sum::<u64>(),
+            ),
+            _ => (v.to_string().len() as u64).saturating_mul(4),
         }
     }
-    bytes(value, provider).div_ceil(4)
+    units_16(value, provider).div_ceil(16)
+}
+
+/// Policy for read-only epistemic decay folding of aged oversized tool outputs on the
+/// ephemeral outgoing wire projection (never mutates `SessionTree` JSONL history).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EpistemicDecayPolicy {
+    /// Number of most-recent trailing wire items kept completely verbatim.
+    pub protect_recent_items: usize,
+    /// Minimum character length for an aged tool output to be eligible for progressive folding.
+    pub min_fold_chars: usize,
+    /// Maximum characters retained per folded aged tool output (smart head/tail snippet).
+    pub folded_max_chars: usize,
+}
+
+impl Default for EpistemicDecayPolicy {
+    fn default() -> Self {
+        Self {
+            protect_recent_items: 8,
+            min_fold_chars: 4_000,
+            folded_max_chars: 1_200,
+        }
+    }
+}
+
+/// Summary of epistemic decay folding applied to an outgoing wire item list.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EpistemicDecayStats {
+    pub folded_outputs: usize,
+    pub chars_reclaimed: usize,
+}
+
+/// Progressively fold aged oversized tool results in an ephemeral outgoing `wire_items` copy
+/// without mutating `SessionTree` history or breaking tool_call/tool_result pairing.
+///
+/// Preserves the trailing `policy.protect_recent_items` verbatim, and for older tool result
+/// items exceeding `policy.min_fold_chars`, replaces the output text with a concise head/tail
+/// summary via `truncate_middle_smart` annotated with `[epistemic-decay]`.
+///
+/// Designed to be invoked only when context utilization is elevated (e.g. approaching threshold
+/// or overflow) so routine turns keep their prompt-cache prefix byte-identical.
+pub fn fold_aged_tool_outputs(
+    items: &mut [Value],
+    provider: ProviderKind,
+    policy: EpistemicDecayPolicy,
+) -> EpistemicDecayStats {
+    let mut stats = EpistemicDecayStats::default();
+    if items.len() <= policy.protect_recent_items || policy.folded_max_chars == 0 {
+        return stats;
+    }
+    let cutoff = items.len().saturating_sub(policy.protect_recent_items);
+    for item in &mut items[..cutoff] {
+        match provider {
+            ProviderKind::OpenAiResponses => {
+                if item.get("type").and_then(Value::as_str) == Some("function_call_output") {
+                    if let Some(output_str) = item.get("output").and_then(Value::as_str) {
+                        if let Some((folded, reclaimed)) = fold_tool_text(output_str, policy) {
+                            item["output"] = Value::String(folded);
+                            stats.folded_outputs += 1;
+                            stats.chars_reclaimed += reclaimed;
+                        }
+                    }
+                }
+            }
+            ProviderKind::OpenAiChat => {
+                if item.get("role").and_then(Value::as_str) == Some("tool") {
+                    if let Some(content_str) = item.get("content").and_then(Value::as_str) {
+                        if let Some((folded, reclaimed)) = fold_tool_text(content_str, policy) {
+                            item["content"] = Value::String(folded);
+                            stats.folded_outputs += 1;
+                            stats.chars_reclaimed += reclaimed;
+                        }
+                    }
+                }
+            }
+            ProviderKind::Anthropic => {
+                if item.get("role").and_then(Value::as_str) == Some("user") {
+                    if let Some(blocks) = item.get_mut("content").and_then(Value::as_array_mut) {
+                        for block in blocks.iter_mut() {
+                            if block.get("type").and_then(Value::as_str) == Some("tool_result") {
+                                if let Some(content_str) = block.get("content").and_then(Value::as_str) {
+                                    if let Some((folded, reclaimed)) = fold_tool_text(content_str, policy) {
+                                        block["content"] = Value::String(folded);
+                                        stats.folded_outputs += 1;
+                                        stats.chars_reclaimed += reclaimed;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            ProviderKind::GeminiNative => {
+                if item.get("role").and_then(Value::as_str) == Some("user") {
+                    if let Some(parts) = item.get_mut("parts").and_then(Value::as_array_mut) {
+                        for part in parts.iter_mut() {
+                            if let Some(resp) = part
+                                .get_mut("functionResponse")
+                                .and_then(|fr| fr.get_mut("response"))
+                                .and_then(Value::as_object_mut)
+                            {
+                                if let Some(output_str) = resp.get("output").and_then(Value::as_str) {
+                                    if let Some((folded, reclaimed)) = fold_tool_text(output_str, policy) {
+                                        resp.insert("output".to_string(), Value::String(folded));
+                                        stats.folded_outputs += 1;
+                                        stats.chars_reclaimed += reclaimed;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    stats
+}
+
+fn fold_tool_text(text: &str, policy: EpistemicDecayPolicy) -> Option<(String, usize)> {
+    if text.len() < policy.min_fold_chars || text.starts_with("[epistemic-decay:") {
+        return None;
+    }
+    let orig_chars = text.chars().count();
+    if orig_chars < policy.min_fold_chars {
+        return None;
+    }
+    let snippet = crate::transcript::truncate_middle_smart(text, policy.folded_max_chars, None);
+    let folded = format!(
+        "[epistemic-decay: aged tool output folded from {orig_chars} chars; full history preserved in session log]\n{snippet}"
+    );
+    let folded_chars = folded.chars().count();
+    if folded_chars >= orig_chars {
+        return None;
+    }
+    Some((folded, orig_chars.saturating_sub(folded_chars)))
 }
 
 pub fn fingerprint<T: serde::Serialize + ?Sized>(value: &T) -> String {
@@ -634,7 +839,7 @@ pub fn estimate_context_tokens(
             return cp.tokens.saturating_add(estimate(&wire_items[cp.count..]));
         }
     }
-    (prompt.len() as u64).div_ceil(4) + estimate(tools) + estimate(&wire_items)
+    estimate_text_tokens(prompt) + estimate(tools) + estimate(&wire_items)
 }
 
 fn calls_and_results(item: &Value) -> (Vec<String>, Vec<String>) {

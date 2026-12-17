@@ -291,6 +291,7 @@ export const useFlintMobileStore = create<FlintMobileStoreState>((set, get) => (
         client.getSessionHistory({ assistantId, sessionId, limit: 40 }),
         client.subscribeSession({ assistantId, sessionId }),
       ]);
+      if (activeClient !== client) return;
       const streamingTurn = history.turns.find(
         (t) => t.state === 'streaming' || t.state === 'queued',
       );
@@ -304,6 +305,7 @@ export const useFlintMobileStore = create<FlintMobileStoreState>((set, get) => (
         loadingHistory: false,
       }));
     } catch (err) {
+      if (activeClient !== client) return;
       set({
         loadingHistory: false,
         lastError: err instanceof Error ? err.message : String(err),
@@ -332,8 +334,8 @@ export const useFlintMobileStore = create<FlintMobileStoreState>((set, get) => (
   async loadMoreHistory(assistantId, sessionId) {
     const client = activeClient;
     if (!client || get().loadingHistory || !get().hasMoreBySession[sessionId]) return;
-    const currentTurns = get().turnsBySession[sessionId] ?? [];
-    const oldest = currentTurns[0];
+    const initialTurns = get().turnsBySession[sessionId] ?? [];
+    const oldest = initialTurns[0];
     if (!oldest) return;
 
     set({ loadingHistory: true });
@@ -344,17 +346,23 @@ export const useFlintMobileStore = create<FlintMobileStoreState>((set, get) => (
         beforeTurnId: oldest.turnId,
         limit: 40,
       });
-      const existingIds = new Set(currentTurns.map((t) => t.turnId));
-      const prepended = older.turns.filter((t) => !existingIds.has(t.turnId));
-      set((state) => ({
-        turnsBySession: {
-          ...state.turnsBySession,
-          [sessionId]: [...prepended, ...currentTurns],
-        },
-        hasMoreBySession: { ...state.hasMoreBySession, [sessionId]: older.hasMore },
-        loadingHistory: false,
-      }));
+      if (activeClient !== client) return;
+      set((state) => {
+        // Read latest turns inside functional set() so deltas streamed during pagination are preserved
+        const latestTurns = state.turnsBySession[sessionId] ?? [];
+        const existingIds = new Set(latestTurns.map((t) => t.turnId));
+        const prepended = older.turns.filter((t) => !existingIds.has(t.turnId));
+        return {
+          turnsBySession: {
+            ...state.turnsBySession,
+            [sessionId]: [...prepended, ...latestTurns],
+          },
+          hasMoreBySession: { ...state.hasMoreBySession, [sessionId]: older.hasMore },
+          loadingHistory: false,
+        };
+      });
     } catch (err) {
+      if (activeClient !== client) return;
       set({
         loadingHistory: false,
         lastError: err instanceof Error ? err.message : String(err),
@@ -366,7 +374,7 @@ export const useFlintMobileStore = create<FlintMobileStoreState>((set, get) => (
     const client = activeClient;
     const trimmed = content.trim();
     const assistantId = get().selectedAssistantId;
-    if (!client || !assistantId || !trimmed) return;
+    if (!client || !assistantId || !trimmed || get().sendingChat) return;
 
     const currentSessionId = get().selectedSessionIdByAssistant[assistantId] ?? undefined;
     const optimisticUserTurnId = `local_user_${Date.now()}`;
@@ -402,6 +410,7 @@ export const useFlintMobileStore = create<FlintMobileStoreState>((set, get) => (
         content: trimmed,
         mode,
       });
+      if (activeClient !== client) return;
 
       const resolvedSessionId = res.sessionId;
 
@@ -485,9 +494,19 @@ export const useFlintMobileStore = create<FlintMobileStoreState>((set, get) => (
         }
       }
     } catch (err) {
-      set({
-        sendingChat: false,
-        lastError: err instanceof Error ? err.message : String(err),
+      if (activeClient !== client) return;
+      set((state) => {
+        const nextTurnsBySession = { ...state.turnsBySession };
+        if (currentSessionId && nextTurnsBySession[currentSessionId]) {
+          nextTurnsBySession[currentSessionId] = nextTurnsBySession[currentSessionId].filter(
+            (t) => t.turnId !== optimisticUserTurnId,
+          );
+        }
+        return {
+          sendingChat: false,
+          turnsBySession: nextTurnsBySession,
+          lastError: err instanceof Error ? err.message : String(err),
+        };
       });
     }
   },

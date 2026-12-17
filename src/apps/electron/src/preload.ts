@@ -707,6 +707,13 @@ export function createDesktopHostBridge(deps: PreloadBridgeDeps) {
       warn: (message: string) => ipc.send(IPC_CHANNELS.LOG_FORWARD, 'warn', message),
       error: (message: string) => ipc.send(IPC_CHANNELS.LOG_FORWARD, 'error', message),
     },
+
+    diagnostics: {
+      appendEvents: (events: unknown[]) => {
+        if (!Array.isArray(events) || events.length === 0) return;
+        ipc.send(IPC_CHANNELS.DIAGNOSTICS_APPEND_EVENTS, events);
+      },
+    },
   };
 }
 
@@ -780,9 +787,9 @@ if (role && contextBridge && typeof contextBridge.exposeInMainWorld === 'functio
   const desktopHostBridge = createDesktopHostBridge({
     ipc: ipcRenderer as unknown as PreloadIpcLike,
   });
-  const { host, platform, protocolVersion, transport, opener, log, window: controls } = desktopHostBridge;
+  const { host, platform, protocolVersion, transport, opener, log, diagnostics, window: controls } = desktopHostBridge;
   contextBridge.exposeInMainWorld('__FLINT_DESKTOP_HOST__', role === 'main' ? desktopHostBridge : {
-    host, platform, protocolVersion, log,
+    host, platform, protocolVersion, log, diagnostics,
     transport: { invoke: transport.invoke, listen: transport.listen, emit: transport.emit },
     opener: { openUrl: opener.openUrl },
     window: {
@@ -790,7 +797,9 @@ if (role && contextBridge && typeof contextBridge.exposeInMainWorld === 'functio
       startDragging: controls.startDragging, startResizeDragging: controls.startResizeDragging,
     },
   });
-
+  contextBridge.exposeInMainWorld('flintDiagnostics', {
+    appendEvents: diagnostics.appendEvents,
+  });
   const bootstrap = decodeBootstrapArg(process.argv);
   if (bootstrap) {
     contextBridge.exposeInMainWorld('__OPENBITFUN_BOOTSTRAP_APPEARANCE_ID__', bootstrap.appearance.id);

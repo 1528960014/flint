@@ -150,7 +150,7 @@ export const SparkIsland: React.FC = () => {
                 <span
                   key={idx}
                   className="spark-island__eq-bar"
-                  style={{ height: `${Math.max(3, Math.round(v * 12))}px` }}
+                  style={{ transform: `scaleY(${Math.max(0.25, Math.min(1, v))})` }}
                 />
               ))}
             </span>
@@ -212,7 +212,7 @@ export const SparkIsland: React.FC = () => {
             <span
               key={idx}
               className="spark-island__eq-bar"
-              style={{ height: `${Math.max(3, Math.round(v * 16))}px` }}
+              style={{ transform: `scaleY(${Math.max(0.2, Math.min(1, v))})` }}
             />
           ))}
         </div>

@@ -201,17 +201,16 @@ $vb-shadow-card-hover-dark: var(--flint-shadow-card), 0 14px 30px -14px color-mi
   .vb-inline-kpis,
   .vb-account-popover,
   .vb-hover-card {
-    background-color: color-mix(in srgb, var(--vb-surface) 80%, transparent);
-    backdrop-filter: blur(14px) saturate(145%);
-    -webkit-backdrop-filter: blur(14px) saturate(145%);
+    background-color: color-mix(in srgb, var(--vb-surface) 90%, transparent);
+    background-image: linear-gradient(176deg, color-mix(in srgb, var(--openbitfun-color-content-on-dark) 3.5%, transparent) 0%, transparent 44%);
+    box-shadow: var(--flint-specular-subtle);
   }
 
   .vb-gauge-card {
     background:
       radial-gradient(circle at 50% 88%, color-mix(in srgb, var(--vb-accent) 7%, transparent), transparent 64%),
-      color-mix(in srgb, var(--vb-surface) 80%, transparent);
-    backdrop-filter: blur(14px) saturate(145%);
-    -webkit-backdrop-filter: blur(14px) saturate(145%);
+      color-mix(in srgb, var(--vb-surface) 90%, transparent);
+    box-shadow: var(--flint-specular-subtle);
   }
 
   .vb-source-item.is-active,
@@ -221,16 +220,13 @@ $vb-shadow-card-hover-dark: var(--flint-shadow-card), 0 14px 30px -14px color-mi
   .vb-mini-pill.is-featured {
     background:
       radial-gradient(circle at 12% 10%, var(--vb-accent-glow), transparent 62%),
-      color-mix(in srgb, var(--vb-accent) 10%, color-mix(in srgb, var(--vb-surface) 80%, transparent));
-    backdrop-filter: blur(14px) saturate(145%);
-    -webkit-backdrop-filter: blur(14px) saturate(145%);
+      color-mix(in srgb, var(--vb-accent) 10%, color-mix(in srgb, var(--vb-surface) 90%, transparent));
+    box-shadow: var(--flint-specular-subtle);
   }
 
   .vb-topbar,
   .vb-hero-ribbon {
-    background: color-mix(in srgb, var(--vb-surface) 76%, transparent);
-    backdrop-filter: blur(14px) saturate(145%);
-    -webkit-backdrop-filter: blur(14px) saturate(145%);
+    background: color-mix(in srgb, var(--vb-surface) 88%, transparent);
     border: 1px solid var(--vb-border);
     border-radius: var(--vb-radius-card);
     box-shadow: var(--flint-specular-subtle);
@@ -253,8 +249,6 @@ $vb-shadow-card-hover-dark: var(--flint-shadow-card), 0 14px 30px -14px color-mi
     .vb-hero-ribbon {
       background: var(--vb-surface);
       background-image: none;
-      backdrop-filter: none;
-      -webkit-backdrop-filter: none;
     }
 
     .vb-source-item.is-active,
@@ -264,8 +258,6 @@ $vb-shadow-card-hover-dark: var(--flint-shadow-card), 0 14px 30px -14px color-mi
     .vb-mini-pill.is-featured {
       background: var(--vb-accent-tint);
       background-image: none;
-      backdrop-filter: none;
-      -webkit-backdrop-filter: none;
     }
   }
 
@@ -279,13 +271,6 @@ $vb-shadow-card-hover-dark: var(--flint-shadow-card), 0 14px 30px -14px color-mi
   .vb-poster-card {
     background: var(--openbitfun-color-surface-raised);
     background-image: none;
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
-  }
-
-  .vb-poster-backdrop {
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
   }
 }
 
@@ -784,10 +769,12 @@ $vb-shadow-card-hover-dark: var(--flint-shadow-card), 0 14px 30px -14px color-mi
 }
 
 .vb-prov-fill {
+  width: 100%;
   height: 100%;
   border-radius: var(--vb-radius-pill);
   background: var(--vb-bar-fill);
-  transition: width var(--flint-dur-mid) var(--flint-ease-spring), background-color var(--flint-dur-fast) var(--vb-ease);
+  transform-origin: left center;
+  transition: transform var(--flint-dur-mid) var(--flint-ease-spring), background-color var(--flint-dur-fast) var(--vb-ease);
 }
 
 .vb-source-item.is-active .vb-prov-fill {
@@ -1017,8 +1004,7 @@ $vb-shadow-card-hover-dark: var(--flint-shadow-card), 0 14px 30px -14px color-mi
   border: 1px solid var(--vb-popover-border);
   background: var(--vb-popover-bg);
   box-shadow: var(--vb-popover-shadow);
-  backdrop-filter: var(--flint-backdrop-floating, blur(20px) saturate(160%));
-  -webkit-backdrop-filter: var(--flint-backdrop-floating, blur(20px) saturate(160%));
+  backdrop-filter: var(--flint-backdrop-floating);
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -1856,10 +1842,12 @@ $vb-shadow-card-hover-dark: var(--flint-shadow-card), 0 14px 30px -14px color-mi
 
 .vb-bar-capsule {
   width: 74%;
+  height: 100%;
   border-radius: var(--vb-radius-pill);
   display: block;
+  transform-origin: center bottom;
   transition:
-    height var(--flint-dur-mid) var(--flint-ease-spring),
+    transform var(--flint-dur-mid) var(--flint-ease-spring),
     filter var(--flint-dur-fast) var(--vb-ease),
     background-color var(--flint-dur-fast) var(--vb-ease),
     box-shadow var(--flint-dur-fast) var(--vb-ease);
@@ -1938,8 +1926,7 @@ $vb-shadow-card-hover-dark: var(--flint-shadow-card), 0 14px 30px -14px color-mi
     var(--vb-popover-bg);
   border: 1px solid var(--vb-popover-border);
   box-shadow: var(--vb-popover-shadow);
-  backdrop-filter: var(--flint-backdrop-floating, blur(20px) saturate(165%));
-  -webkit-backdrop-filter: var(--flint-backdrop-floating, blur(20px) saturate(165%));
+  backdrop-filter: var(--flint-backdrop-floating);
   color: var(--vb-ink);
   pointer-events: none;
   display: flex;
@@ -2413,10 +2400,12 @@ $vb-shadow-card-hover-dark: var(--flint-shadow-card), 0 14px 30px -14px color-mi
 }
 
 .vb-hatched-fill {
+  width: 100%;
   height: 100%;
   border-radius: var(--vb-radius-pill);
   background: var(--vb-bar-fill);
-  transition: width var(--flint-dur-mid) var(--flint-ease-spring);
+  transform-origin: left center;
+  transition: transform var(--flint-dur-mid) var(--flint-ease-spring);
 }
 .vb-hatched-fill.is-accent {
   background: linear-gradient(
@@ -2667,6 +2656,7 @@ $vb-shadow-card-hover-dark: var(--flint-shadow-card), 0 14px 30px -14px color-mi
 
 .vb-hourly-bar {
   width: 100%;
+  height: 100%;
   border-radius: var(--vb-radius-pill);
   background: repeating-linear-gradient(
     -45deg,
@@ -2675,7 +2665,8 @@ $vb-shadow-card-hover-dark: var(--flint-shadow-card), 0 14px 30px -14px color-mi
     var(--vb-hatch-base) 1.75px,
     var(--vb-hatch-base) 5.25px
   );
-  transition: height var(--flint-dur-mid) var(--flint-ease-spring), background-color var(--flint-dur-fast) var(--vb-ease);
+  transform-origin: center bottom;
+  transition: transform var(--flint-dur-mid) var(--flint-ease-spring), background-color var(--flint-dur-fast) var(--vb-ease);
 }
 
 .vb-hourly-bar.is-zero { background: var(--vb-chart-bar-zero); border-radius: 2px; }
@@ -2747,8 +2738,7 @@ $vb-shadow-card-hover-dark: var(--flint-shadow-card), 0 14px 30px -14px color-mi
   inset: 0;
   z-index: var(--openbitfun-layer-modal-active, 250);
   background: var(--openbitfun-color-overlay-scrim);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  /* Scrim uses pure translucent overlay without full-viewport backdrop-filter blur. */
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2763,13 +2753,12 @@ $vb-shadow-card-hover-dark: var(--flint-shadow-card), 0 14px 30px -14px color-mi
   width: min(868px, 100%);
   max-height: calc(100vh - 40px);
   overflow-y: auto;
-  background: var(--flint-glass-floating, var(--openbitfun-color-surface-raised));
+  background: var(--flint-glass-floating);
   color: var(--openbitfun-color-content-primary);
-  border: 1px solid var(--flint-hairline-elevated, var(--openbitfun-color-border-default));
+  border: 1px solid var(--flint-hairline-elevated);
   border-radius: var(--openbitfun-radius-lg);
   box-shadow: var(--flint-shadow-floating);
-  backdrop-filter: var(--flint-backdrop-floating, blur(22px) saturate(175%));
-  -webkit-backdrop-filter: var(--flint-backdrop-floating, blur(22px) saturate(175%));
+  backdrop-filter: var(--flint-backdrop-floating);
   padding: 18px 20px;
   display: flex;
   flex-direction: column;

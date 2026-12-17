@@ -511,8 +511,12 @@ body.openbitfun-snap-dragging .openbitfun-snap-pane-body::after {
   padding: 14px;
   border-radius: var(--openbitfun-radius-md, 9px);
   border: 1.5px dashed var(--openbitfun-color-border-strong, var(--openbitfun-color-border-default));
-  background: color-mix(in srgb, var(--openbitfun-color-surface-scene) 84%, transparent);
-  backdrop-filter: blur(8px);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--openbitfun-color-surface-raised) 92%, var(--openbitfun-color-surface-scene)) 0%,
+    color-mix(in srgb, var(--openbitfun-color-surface-scene) 94%, var(--openbitfun-color-surface-chrome)) 100%
+  );
+  box-shadow: var(--flint-specular-subtle);
   overflow: hidden;
 
   &__head {
@@ -592,13 +596,11 @@ body.openbitfun-snap-dragging .openbitfun-snap-pane-body::after {
   justify-content: center;
   border-radius: var(--openbitfun-radius-md, 9px);
   border: 2px solid var(--openbitfun-color-accent-default);
-  background: color-mix(in srgb, var(--openbitfun-color-accent-default) 14%, transparent);
-  backdrop-filter: blur(4px);
+  background: color-mix(in srgb, var(--openbitfun-color-accent-default) 14%, var(--openbitfun-color-surface-scene));
+  box-shadow: var(--flint-specular-subtle);
   transition:
-    left 150ms var(--flint-ease-spring),
-    top 150ms var(--flint-ease-spring),
-    width 150ms var(--flint-ease-spring),
-    height 150ms var(--flint-ease-spring);
+    opacity var(--flint-dur-fast) var(--flint-ease-snappy),
+    transform var(--flint-dur-fast) var(--flint-ease-spring);
 
   &__label {
     padding: 5px 12px;

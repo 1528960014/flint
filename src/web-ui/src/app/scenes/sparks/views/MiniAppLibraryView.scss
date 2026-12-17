@@ -1,5 +1,5 @@
 .spark-home {
-  --spark-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --spark-ease: var(--flint-ease-spring);
   --spark-accent: var(--openbitfun-color-accent-default, #2563eb);
   --spark-accent-soft: color-mix(in srgb, var(--spark-accent) 10%, transparent);
   --spark-accent-border: color-mix(in srgb, var(--spark-accent) 24%, transparent);

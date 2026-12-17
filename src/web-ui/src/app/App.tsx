@@ -43,11 +43,12 @@ import { attachCreationRuntime, recordCreationActivationError } from '@/infrastr
 import { createCreationUiApi } from './creation/creationUiApi';
 import { usePeerDeviceModeOptional } from '@/infrastructure/peer-device/peerDeviceContextState';
 import { useOrchestrationStore } from '@/core/orchestration/useOrchestrationStore';
-import { useSceneStore } from './stores/sceneStore';
+import { selectActiveSceneId, useSceneStore } from './stores/sceneStore';
 import { selectedSessionTab } from './workbench/scenePaneModel';
 import { isSessionSceneId } from './components/SceneBar/types';
 import { useGlobalSearchStore } from './global-search/globalSearchStore';
 import { GlobalSearchShortcutTrigger } from './global-search/GlobalSearchShortcutTrigger';
+import { initUiFreezeDiagnostics } from '@/shared/diagnostics/uiFreezeDiagnostics';
 
 const log = createLogger('App');
 
@@ -210,6 +211,23 @@ function App() {
     const disconnect = useOrchestrationStore.getState().connectEvents();
     void useOrchestrationStore.getState().loadBgJobs();
     return disconnect;
+  }, []);
+  // Persistent UI freeze / click-dead / memory-spike diagnostics collector.
+  // Exposes `globalThis.__flintDiagnostics` and streams throttled batches to
+  // Electron main for JSONL persistence.
+  useEffect(() => {
+    let previousScene = selectActiveSceneId(useSceneStore.getState());
+    return initUiFreezeDiagnostics({
+      getCurrentScene: () => selectActiveSceneId(useSceneStore.getState()),
+      subscribeSceneChange: (listener) => useSceneStore.subscribe((state) => {
+        const nextScene = selectActiveSceneId(state);
+        if (nextScene !== previousScene) {
+          const fromScene = previousScene;
+          previousScene = nextScene;
+          listener(nextScene, fromScene);
+        }
+      }),
+    });
   }, []);
 
   // A Creative frontend candidate is not confirmable merely because its HTML

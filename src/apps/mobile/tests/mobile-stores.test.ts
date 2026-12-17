@@ -340,7 +340,7 @@ describe('MobileSecurePersistence', () => {
       hostId: 'host_a',
       hostName: 'PC-A',
       hostX25519: 'x25519_a',
-      endpoints: { lan: ['ws://192.168.1.2:18790/mobile/v1'] },
+      endpoints: { lan: ['ws://192.0.2.2:18790/mobile/v1'] },
     });
     expect(hostsAfterUpsert).toHaveLength(1);
     await persistence.saveActiveHostId('host_a');
@@ -503,29 +503,95 @@ describe('useConnectionStore + useFlintMobileStore end-to-end with real @flint/m
     expect(reconnectSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('supports Demo offline preview mode cleanly and sorts Chief first', async () => {
+  it('recovers gracefully from corrupted identity and paired host payloads in secure storage', async () => {
+    const corruptedStorage = createMemoryStorage({
+      flint_mobile_identity_v1: '{broken-json',
+      flint_mobile_hosts_v1: JSON.stringify([
+        { hostId: '', hostName: 'Bad', hostX25519: 'x', endpoints: { lan: [] } },
+        {
+          hostId: 'valid_host',
+          hostName: 'Good-PC',
+          hostX25519: 'x25519_ok',
+          endpoints: { lan: ['ws://192.0.2.10:18790/mobile/v1'], relay: null },
+        },
+      ]),
+    });
+    const persistence = new MobileSecurePersistence(corruptedStorage);
+
+    const regenerated = await persistence.loadOrCreateIdentity();
+    expect(regenerated.deviceId.length).toBeGreaterThan(20);
+    const reloaded = await persistence.loadOrCreateIdentity();
+    expect(reloaded.deviceId).toBe(regenerated.deviceId);
+
+    const hosts = await persistence.loadPairedHosts();
+    expect(hosts).toHaveLength(1);
+    expect(hosts[0]?.hostId).toBe('valid_host');
+
+    const brokenHostsStorage = createMemoryStorage({
+      flint_mobile_hosts_v1: 'not-valid-json',
+    });
+    const brokenPersistence = new MobileSecurePersistence(brokenHostsStorage);
+    expect(await brokenPersistence.loadPairedHosts()).toEqual([]);
+  });
+
+  it('rolls back optimistic user turn when sendMessage fails and preserves live deltas during loadMoreHistory', async () => {
+    const persistence = new MobileSecurePersistence(createMemoryStorage());
+    configureConnectionStoreDeps({
+      persistence,
+      clientFactory: (identity) =>
+        new FlintMobileClient({
+          identity,
+          webSocketFactory: createNodeWsFactory(),
+          autoReconnect: false,
+        }),
+    });
+
+    const qrUri = await host.getQrUri();
+    await useConnectionStore.getState().pairByQrUri(qrUri, 'Rollback-Test-Phone');
+
+    // Simulate loadMoreHistory racing with a live incoming delta
+    useFlintMobileStore.setState((state) => ({
+      hasMoreBySession: { ...state.hasMoreBySession, sess_chief: true },
+    }));
+    const loadPromise = useFlintMobileStore.getState().loadMoreHistory('chief', 'sess_chief');
+    useFlintMobileStore.getState().handleMobileEvent({
+      seq: 99,
+      epoch: host.epoch,
+      event: 'mobile.chat.delta',
+      payload: {
+        assistantId: 'chief',
+        sessionId: 'sess_chief',
+        turnId: 't_live_during_load',
+        channel: 'text',
+        delta: 'live-chunk',
+      },
+    });
+    await loadPromise;
+    const turnsAfterLoad = useFlintMobileStore.getState().turnsBySession['sess_chief'] ?? [];
+    expect(turnsAfterLoad.some((t) => t.turnId === 't_live_during_load' && t.content === 'live-chunk')).toBe(
+      true,
+    );
+
+    // Close host to force sendMessage failure -> optimistic turn must be rolled back
+    const countBeforeFail = (useFlintMobileStore.getState().turnsBySession['sess_chief'] ?? []).length;
+    await host.close();
+    await vi.waitFor(() => {
+      expect(useConnectionStore.getState().connectionState).toBe('disconnected');
+    });
+
+    await useFlintMobileStore.getState().sendMessage('This will fail to deliver');
+    const turnsAfterFail = useFlintMobileStore.getState().turnsBySession['sess_chief'] ?? [];
+    expect(turnsAfterFail.length).toBe(countBeforeFail);
+    expect(useFlintMobileStore.getState().sendingChat).toBe(false);
+    expect(useFlintMobileStore.getState().lastError).toBeTruthy();
+  });
+
+  it('sorts Chief assistant first regardless of updatedAt order', () => {
     const sorted = sortAssistantsWithChiefFirst([
-      { assistantId: 'a2', name: 'Coder', role: 'coder', updatedAt: 500 },
+      { assistantId: 'a1', name: 'Worker A', updatedAt: 500 },
       { assistantId: 'chief', name: 'Chief', role: 'chief', updatedAt: 10 },
+      { assistantId: 'a2', name: 'Worker B', updatedAt: 300 },
     ]);
-    expect(sorted[0]?.assistantId).toBe('chief');
-
-    await useConnectionStore.getState().enterDemoMode();
-    expect(useConnectionStore.getState().isDemoMode).toBe(true);
-    expect(useFlintMobileStore.getState().assistants.length).toBeGreaterThan(0);
-    expect(useFlintMobileStore.getState().pendingApprovals.length).toBeGreaterThan(0);
-
-    const ok = await useFlintMobileStore
-      .getState()
-      .resolveApproval('apr_demo_1', 'allow_once');
-    expect(ok).toBe(true);
-    expect(
-      useFlintMobileStore
-        .getState()
-        .pendingApprovals.some((a) => a.approvalId === 'apr_demo_1'),
-    ).toBe(false);
-
-    await useConnectionStore.getState().exitDemoMode();
-    expect(useConnectionStore.getState().isDemoMode).toBe(false);
+    expect(sorted.map((a) => a.assistantId)).toEqual(['chief', 'a1', 'a2']);
   });
 });

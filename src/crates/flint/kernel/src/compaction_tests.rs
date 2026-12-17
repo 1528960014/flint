@@ -670,5 +670,118 @@ async fn transient_summary_failure_retries_in_same_turn_after_cooldown() {
     assert!(success > second, "no retry before cooldown");
 }
 
+#[test]
+fn calibrated_token_estimator_weights_cjk_code_and_whitespace_accurately() {
+    use crate::compaction::{estimate_text_tokens, estimate_tokens};
+    // 1. Plain ASCII prose (~4 bytes/token).
+    let prose = "The quick brown fox jumps over the lazy dog ".repeat(10); // 440 bytes
+    let prose_toks = estimate_text_tokens(&prose);
+    assert!((105..=120).contains(&prose_toks), "prose_toks={prose_toks}");
+
+    // 2. CJK text: 330 CJK chars (11 chars * 30 = 990 UTF-8 bytes) => ~495 tokens (~1.5 tokens/char),
+    // strictly higher than naive bytes/4 (=248).
+    let cjk = "系统上下文预算校准测试".repeat(30); // 330 chars, 990 bytes
+    let cjk_toks = estimate_text_tokens(&cjk);
+    assert_eq!(cjk_toks, 495, "cjk_toks={cjk_toks}");
+    assert!(cjk_toks > (cjk.len() as u64).div_ceil(4));
+
+    // 3. Punctuation/operator-dense code tokenizes denser than same-length alphanumeric prose.
+    let code = "fn(a,b)=>{x[i]+=y.z(k:v);}!?;:".repeat(10); // 300 bytes
+    let alpha = "abcdefghijabcdefghijabcdefghij".repeat(10); // 300 bytes
+    assert!(estimate_text_tokens(&code) > estimate_text_tokens(&alpha));
+
+    // 4. Long repeated horizontal whitespace runs compress dramatically vs raw bytes/4.
+    let padded = format!("{}end", " ".repeat(400));
+    let padded_toks = estimate_text_tokens(&padded);
+    assert!(padded_toks < 40, "repeated whitespace should compress: {padded_toks}");
+
+    // 5. Structured Value estimation respects CJK calibration inside message strings.
+    let val = json!({"role": "user", "content": cjk});
+    assert!(estimate_tokens(&val) >= 450);
+}
+
+#[test]
+fn fold_aged_tool_outputs_folds_old_oversized_results_and_preserves_recent_across_providers() {
+    use crate::compaction::{fold_aged_tool_outputs, EpistemicDecayPolicy};
+    let huge: String = (0..120)
+        .map(|i| format!("line-{i:03}: detailed build log output entry payload"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(huge.chars().count() > 4_000);
+
+    let policy = EpistemicDecayPolicy {
+        protect_recent_items: 2,
+        min_fold_chars: 1_000,
+        folded_max_chars: 300,
+    };
+
+    // OpenAI Chat
+    let mut chat_items = vec![
+        json!({"role": "user", "content": "start"}),
+        json!({"role": "tool", "tool_call_id": "old_1", "content": huge}),
+        json!({"role": "assistant", "content": "working"}),
+        json!({"role": "tool", "tool_call_id": "recent_1", "content": huge}),
+    ];
+    let stats = fold_aged_tool_outputs(&mut chat_items, ProviderKind::OpenAiChat, policy);
+    assert_eq!(stats.folded_outputs, 1);
+    assert!(stats.chars_reclaimed > 3_000);
+    let old_out = chat_items[1]["content"].as_str().unwrap();
+    assert!(old_out.starts_with("[epistemic-decay:"));
+    assert!(old_out.contains("line-000:"));
+    assert!(old_out.contains("line-119:"));
+    // Trailing protected items stay verbatim.
+    assert_eq!(chat_items[3]["content"].as_str().unwrap(), huge);
+    // Idempotent if called again.
+    let stats2 = fold_aged_tool_outputs(&mut chat_items, ProviderKind::OpenAiChat, policy);
+    assert_eq!(stats2.folded_outputs, 0);
+
+    // Anthropic
+    let mut anth_items = vec![
+        json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": huge}]}),
+        json!({"role": "assistant", "content": [{"type": "text", "text": "ok"}]}),
+        json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t2", "content": huge}]}),
+    ];
+    let anth_stats = fold_aged_tool_outputs(&mut anth_items, ProviderKind::Anthropic, policy);
+    assert_eq!(anth_stats.folded_outputs, 1);
+    assert!(anth_items[0]["content"][0]["content"]
+        .as_str()
+        .unwrap()
+        .starts_with("[epistemic-decay:"));
+    assert_eq!(anth_items[2]["content"][0]["content"].as_str().unwrap(), huge);
+
+    // OpenAI Responses
+    let mut resp_items = vec![
+        json!({"type": "function_call_output", "call_id": "c1", "output": huge}),
+        json!({"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "ok"}]}),
+        json!({"type": "function_call_output", "call_id": "c2", "output": huge}),
+    ];
+    let resp_stats = fold_aged_tool_outputs(&mut resp_items, ProviderKind::OpenAiResponses, policy);
+    assert_eq!(resp_stats.folded_outputs, 1);
+    assert!(resp_items[0]["output"]
+        .as_str()
+        .unwrap()
+        .starts_with("[epistemic-decay:"));
+    assert_eq!(resp_items[2]["output"].as_str().unwrap(), huge);
+
+    // Gemini Native
+    let mut gem_items = vec![
+        json!({"role": "user", "parts": [{"functionResponse": {"name": "Read", "response": {"output": huge}}}]}),
+        json!({"role": "model", "parts": [{"text": "ok"}]}),
+        json!({"role": "user", "parts": [{"functionResponse": {"name": "Read", "response": {"output": huge}}}]}),
+    ];
+    let gem_stats = fold_aged_tool_outputs(&mut gem_items, ProviderKind::GeminiNative, policy);
+    assert_eq!(gem_stats.folded_outputs, 1);
+    assert!(gem_items[0]["parts"][0]["functionResponse"]["response"]["output"]
+        .as_str()
+        .unwrap()
+        .starts_with("[epistemic-decay:"));
+    assert_eq!(
+        gem_items[2]["parts"][0]["functionResponse"]["response"]["output"]
+            .as_str()
+            .unwrap(),
+        huge
+    );
+}
+
 #[path = "compaction_manifest_tests.rs"]
 mod manifest;

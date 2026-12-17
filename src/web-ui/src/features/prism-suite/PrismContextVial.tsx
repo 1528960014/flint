@@ -33,7 +33,10 @@ export const PrismContextVialGlyph: React.FC<PrismContextVialGlyphProps> = ({
     >
       <span className="prism-context-vial__cap" />
       <span className="prism-context-vial__tube" data-openbitfun-component="prism-suite" data-openbitfun-part="vialTube">
-        <span className="prism-context-vial__liquid" style={{ height: `${fillPct}%` }}>
+        <span
+          className="prism-context-vial__liquid"
+          style={{ transform: `translate3d(0, ${100 - fillPct}%, 0)` }}
+        >
           <span className="prism-context-vial__wave prism-context-vial__wave--back" />
           <span className="prism-context-vial__wave prism-context-vial__wave--front" />
           {fillPct >= 18 && <span className="prism-context-vial__bubble prism-context-vial__bubble--1" />}
@@ -303,7 +306,7 @@ export const PrismDualWindowQuota: React.FC<PrismDualWindowQuotaProps> = ({
         <div className="prism-quota-panel__bar-track">
           <div
             className="prism-quota-panel__bar-fill prism-quota-panel__bar-fill--cobalt"
-            style={{ width: `${Math.max(safeCurrent > 0 ? 4 : 0, usedPct)}%` }}
+            style={{ transform: `scaleX(${Math.max(safeCurrent > 0 ? 4 : 0, usedPct) / 100})` }}
           />
         </div>
       </div>
@@ -318,7 +321,7 @@ export const PrismDualWindowQuota: React.FC<PrismDualWindowQuotaProps> = ({
         <div className="prism-quota-panel__bar-track">
           <div
             className="prism-quota-panel__bar-fill prism-quota-panel__bar-fill--iris"
-            style={{ width: `${Math.max(turnsCount > 0 ? 10 : 0, toolRatioPct)}%` }}
+            style={{ transform: `scaleX(${Math.max(turnsCount > 0 ? 10 : 0, toolRatioPct) / 100})` }}
           />
         </div>
       </div>
@@ -333,7 +336,7 @@ export const PrismDualWindowQuota: React.FC<PrismDualWindowQuotaProps> = ({
         <div className="prism-quota-panel__bar-track">
           <div
             className="prism-quota-panel__bar-fill prism-quota-panel__bar-fill--cyan"
-            style={{ width: `${remainingPct}%` }}
+            style={{ transform: `scaleX(${remainingPct / 100})` }}
           />
         </div>
       </div>
@@ -352,7 +355,7 @@ export const PrismDualWindowQuota: React.FC<PrismDualWindowQuotaProps> = ({
       <div className="prism-quota-panel__bar-track">
         <div
           className="prism-quota-panel__bar-fill prism-quota-panel__bar-fill--cobalt"
-          style={{ width: `${Math.max(safeCurrent > 0 ? 4 : 0, usedPct)}%` }}
+          style={{ transform: `scaleX(${Math.max(safeCurrent > 0 ? 4 : 0, usedPct) / 100})` }}
         />
       </div>
     </div>

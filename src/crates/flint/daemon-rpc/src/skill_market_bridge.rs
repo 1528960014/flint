@@ -12,6 +12,7 @@
 //!   agent directories. Receipts retain the provider-qualified install ID.
 //! - Always initializes the rustls crypto provider before building HTTP clients.
 
+use crate::chat_ai::BoundedLruMap;
 use crate::config::ConfigStore;
 use openbitfun_core::service::config::types::{SkillMarketConfig, SkillMarketSource};
 use openbitfun_core::service::remote_connect::ensure_rustls_crypto_provider;
@@ -25,7 +26,7 @@ use std::fs;
 use std::io::{self, Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 use tokio::io::AsyncRead;
 use tokio::sync::RwLock;
@@ -52,7 +53,10 @@ const INSTALL_TIMEOUT: Duration = Duration::from_secs(120);
 const INSTALL_OUTPUT_BYTES: usize = 64 * 1024; // per pipe
 const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
 
-static MARKET_DESCRIPTION_CACHE: OnceLock<RwLock<HashMap<String, String>>> = OnceLock::new();
+const MARKET_DESCRIPTION_CACHE_CAPACITY: usize = 512;
+
+static MARKET_DESCRIPTION_CACHE: LazyLock<RwLock<BoundedLruMap<String, String>>> =
+    LazyLock::new(|| RwLock::new(BoundedLruMap::new(MARKET_DESCRIPTION_CACHE_CAPACITY)));
 
 // ─── Wire Types ──────────────────────────────────────────────────────────────
 
@@ -908,8 +912,8 @@ async fn fetch_skills_sh_market(
     Ok(items)
 }
 
-fn market_description_cache() -> &'static RwLock<HashMap<String, String>> {
-    MARKET_DESCRIPTION_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+fn market_description_cache() -> &'static RwLock<BoundedLruMap<String, String>> {
+    &MARKET_DESCRIPTION_CACHE
 }
 
 async fn fill_market_descriptions(client: &Client, base_url: &str, items: &mut [SkillMarketItem]) {
@@ -2432,5 +2436,40 @@ mod tests {
 
         server.abort();
         server2.abort();
+    }
+
+    #[tokio::test]
+    async fn market_description_cache_enforces_lru_capacity_cap() {
+        let mut cache = BoundedLruMap::new(MARKET_DESCRIPTION_CACHE_CAPACITY);
+        for idx in 0..(MARKET_DESCRIPTION_CACHE_CAPACITY + 64) {
+            cache.insert(format!("https://skills.sh#skill-{idx}"), format!("desc-{idx}"));
+        }
+        assert_eq!(cache.len(), MARKET_DESCRIPTION_CACHE_CAPACITY);
+        assert!(
+            cache.get("https://skills.sh#skill-0").is_none(),
+            "oldest entries beyond cap must be evicted"
+        );
+        assert_eq!(
+            cache.get(&format!(
+                "https://skills.sh#skill-{}",
+                MARKET_DESCRIPTION_CACHE_CAPACITY + 63
+            )),
+            Some(&format!("desc-{}", MARKET_DESCRIPTION_CACHE_CAPACITY + 63))
+        );
+
+        // Verify global static cache is initialized with the bounded LRU map and round-trips.
+        let key = format!("test-cap-{}", Uuid::new_v4());
+        {
+            let mut writer = market_description_cache().write().await;
+            writer.insert(key.clone(), "cached-summary".to_string());
+        }
+        {
+            let reader = market_description_cache().read().await;
+            assert_eq!(reader.get(&key).map(String::as_str), Some("cached-summary"));
+        }
+        {
+            let mut writer = market_description_cache().write().await;
+            writer.remove(&key);
+        }
     }
 }

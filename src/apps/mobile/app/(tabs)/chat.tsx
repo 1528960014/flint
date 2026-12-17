@@ -27,12 +27,25 @@ import { formatRelativeTime, triggerHaptic } from '../../src/utils/format';
 export default function ChatTabScreen() {
   const { colors } = useTheme();
   const listRef = useRef<FlatList>(null);
+  const scrollTimerRef = useRef<number | undefined>(undefined);
   const [draft, setDraft] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   const connectionState = useConnectionStore((s) => s.connectionState);
   const isDemoMode = useConnectionStore((s) => s.isDemoMode);
+  const connectionError = useConnectionStore((s) => s.lastError);
+  const reconnectNow = useConnectionStore((s) => s.reconnectNow);
+  const clearConnectionError = useConnectionStore((s) => s.clearError);
 
+  const mobileError = useFlintMobileStore((s) => s.lastError);
+  const clearMobileError = useFlintMobileStore((s) => s.clearError);
+
+  React.useEffect(() => {
+    return () => {
+      clearTimeout(scrollTimerRef.current);
+      scrollTimerRef.current = undefined;
+    };
+  }, []);
   const assistants = useFlintMobileStore((s) => s.assistants);
   const selectedAssistantId = useFlintMobileStore((s) => s.selectedAssistantId);
   const sessionsByAssistant = useFlintMobileStore((s) => s.sessionsByAssistant);
@@ -91,13 +104,18 @@ export default function ChatTabScreen() {
 
   const handleSend = async () => {
     const trimmed = draft.trim();
-    if (!trimmed || !isConnected) return;
+    if (!trimmed || !isConnected || sendingChat) return;
     void triggerHaptic('light');
     setDraft('');
     await sendMessage(trimmed);
-    setTimeout(() => {
+    if (useFlintMobileStore.getState().lastError) {
+      setDraft((prev) => (prev.length === 0 ? trimmed : prev));
+    }
+    clearTimeout(scrollTimerRef.current);
+    scrollTimerRef.current = setTimeout(() => {
+      scrollTimerRef.current = undefined;
       listRef.current?.scrollToEnd({ animated: true });
-    }, 80);
+    }, 80) as unknown as number;
   };
 
   const handleAbort = async () => {
@@ -105,9 +123,39 @@ export default function ChatTabScreen() {
     await abortCurrentChat();
   };
 
+  const activeError = mobileError ?? connectionError;
+
   return (
     <View style={[styles.container, { backgroundColor: colors.bg }]}>
       <HostStatusHeader />
+
+      {activeError ? (
+        <View
+          style={[
+            styles.errorBanner,
+            { backgroundColor: colors.dangerSoft, borderBottomColor: colors.border },
+          ]}
+        >
+          <Ionicons name="alert-circle" size={15} color={colors.danger} />
+          <Text style={[styles.errorBannerText, { color: colors.danger }]} numberOfLines={2}>
+            {activeError}
+          </Text>
+          {!isConnected && !isDemoMode ? (
+            <Pressable onPress={() => void reconnectNow()} hitSlop={8}>
+              <Text style={[styles.errorBannerAction, { color: colors.danger }]}>重连</Text>
+            </Pressable>
+          ) : null}
+          <Pressable
+            onPress={() => {
+              clearMobileError();
+              clearConnectionError();
+            }}
+            hitSlop={8}
+          >
+            <Ionicons name="close" size={15} color={colors.danger} />
+          </Pressable>
+        </View>
+      ) : null}
 
       {/* Top Assistant Capsule Strip + Session Controls */}
       <View
@@ -399,6 +447,23 @@ export default function ChatTabScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
+  },
+  errorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  errorBannerText: {
+    flex: 1,
+    fontSize: 12,
+    lineHeight: 16,
+  },
+  errorBannerAction: {
+    fontSize: 12,
+    fontWeight: '700',
   },
   assistantStrip: {
     flexDirection: 'row',

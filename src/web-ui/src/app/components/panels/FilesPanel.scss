@@ -418,7 +418,8 @@
     height: 100%;
     border-radius: var(--openbitfun-radius-pill);
     background: var(--openbitfun-color-accent-default);
-    transition: width var(--openbitfun-motion-duration-base) var(--openbitfun-motion-easing-standard);
+    transform-origin: left center;
+    transition: transform var(--flint-dur-mid) var(--flint-ease-spring);
   }
 
   @keyframes openbitfun-files-panel-transfer-indeterminate {

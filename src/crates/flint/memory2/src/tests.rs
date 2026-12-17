@@ -635,3 +635,133 @@ async fn summary_stays_small() {
     assert!(summary.starts_with("# Memory"));
     assert!(summary.len() <= 2_000);
 }
+
+#[tokio::test]
+async fn remember_tool_emits_near_duplicate_warning_and_skips_when_superseding() {
+    let dir = TempDir::new().expect("temp dir");
+    let engine = open_engine(roots_in(&dir));
+
+    let first = super::mcp_tools::handle_tool_call(
+        &engine,
+        super::mcp_tools::TOOL_MEMORY_REMEMBER,
+        &json!({
+            "text": "Release pipeline deploys to staging before production validation.",
+            "scope": "global",
+            "durability": "evergreen"
+        }),
+    )
+    .await
+    .expect("first remember");
+    assert!(first.get("near_duplicate_warning").is_none());
+    let first_id = first["entry"]["id"].as_str().expect("first id").to_string();
+
+    // Writing a near-duplicate without `supersedes` still persists idempotently but attaches a merge hint.
+    let dup = super::mcp_tools::handle_tool_call(
+        &engine,
+        super::mcp_tools::TOOL_MEMORY_REMEMBER,
+        &json!({
+            "text": "Release pipeline deploys to staging before production validation always.",
+            "scope": "global",
+            "durability": "evergreen"
+        }),
+    )
+    .await
+    .expect("duplicate remember");
+    assert_eq!(dup["ok"], json!(true));
+    let warning = dup
+        .get("near_duplicate_warning")
+        .expect("near_duplicate_warning should be present");
+    assert_eq!(warning["existingId"], json!(first_id));
+    assert!(warning["similarity"].as_f64().unwrap() >= 0.80);
+    assert!(warning["suggestion"]
+        .as_str()
+        .unwrap()
+        .contains("supersedes"));
+
+    // Explicitly superseding does not emit a duplicate warning.
+    let replaced = super::mcp_tools::handle_tool_call(
+        &engine,
+        super::mcp_tools::TOOL_MEMORY_REMEMBER,
+        &json!({
+            "text": "Release pipeline deploys to staging before production validation.",
+            "scope": "global",
+            "supersedes": first_id
+        }),
+    )
+    .await
+    .expect("supersede remember");
+    assert!(replaced.get("near_duplicate_warning").is_none());
+}
+
+#[tokio::test]
+async fn consolidation_merges_cross_topic_near_exact_duplicates_keeping_evergreen() {
+    let dir = TempDir::new().expect("temp dir");
+    let roots = roots_in(&dir);
+    let store = MarkdownStore::new(roots.clone());
+
+    let mut req_evergreen = remember(
+        "Production database backups run nightly at 02:00 UTC.",
+        MemoryScope::Global,
+    );
+    req_evergreen.topic = Some("ops".to_string());
+    req_evergreen.durability = Some(MemoryDurability::Evergreen);
+    let keeper = store.remember(&req_evergreen).expect("evergreen");
+
+    let mut req_episodic = remember(
+        "Production database backups run nightly at 02:00 UTC.",
+        MemoryScope::Global,
+    );
+    req_episodic.topic = Some("notes".to_string());
+    req_episodic.durability = Some(MemoryDurability::Episodic);
+    let dup = store.remember(&req_episodic).expect("episodic");
+
+    let plan = consolidation::consolidate(&store, MemoryScope::Global).expect("consolidate");
+    assert_eq!(plan.merged, 1, "cross-topic exact duplicate must be merged");
+
+    let scan = store.scan(&[MemoryScope::Global]).expect("scan");
+    let active_ids: Vec<&str> = scan.active().map(|e| e.entry.id.as_str()).collect();
+    assert!(active_ids.contains(&keeper.id.as_str()));
+    assert!(!active_ids.contains(&dup.id.as_str()));
+}
+
+#[tokio::test]
+async fn read_snapshot_hot_query_cache_serves_repeated_queries_and_invalidates_on_write() {
+    use super::engine::MemoryReadSnapshot;
+
+    let dir = TempDir::new().expect("temp dir");
+    let roots = roots_in(&dir);
+    let engine = open_engine(roots.clone());
+    engine
+        .remember(remember(
+            "Telemetry uses Prometheus histograms for latency tracking.",
+            MemoryScope::Global,
+        ))
+        .await
+        .expect("seed");
+
+    let snap1 = MemoryReadSnapshot::load(&roots).expect("snap1");
+    let req = MemorySearchRequest {
+        query: "Prometheus histograms".to_string(),
+        limit: Some(5),
+        ..Default::default()
+    };
+    let first = snap1.search_keyword(req.clone()).expect("first search");
+    let second = snap1.search_keyword(req.clone()).expect("cached search");
+    assert_eq!(first.hits.len(), 1);
+    assert_eq!(second.hits.len(), 1);
+    assert_eq!(first.hits[0].entry.id, second.hits[0].entry.id);
+
+    // Write a new matching memory: a fresh snapshot has a new version tag and sees both entries.
+    engine
+        .remember(remember(
+            "Prometheus histograms bucket latency in milliseconds.",
+            MemoryScope::Global,
+        ))
+        .await
+        .expect("second seed");
+
+    let snap2 = MemoryReadSnapshot::load(&roots).expect("snap2");
+    assert!(!snap1.same_version(&snap2));
+    let refreshed = snap2.search_keyword(req).expect("refreshed search");
+    assert_eq!(refreshed.hits.len(), 2);
+}

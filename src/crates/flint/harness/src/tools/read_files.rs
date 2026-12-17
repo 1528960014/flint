@@ -42,6 +42,10 @@ impl KernelTool for ReadFilesTool {
         true
     }
 
+    fn transient_retry_safe(&self, _input: &Value) -> bool {
+        true
+    }
+
     async fn execute(
         &self,
         input: Value,

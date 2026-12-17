@@ -11,6 +11,7 @@ import { Button, IconButton, OverflowText, Tooltip } from '@openbitfun/ui';
 import { useI18n } from '@/infrastructure/i18n';
 import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { useCurrentWorkspace } from '@/infrastructure/contexts/WorkspaceContext';
+import { WorkspaceKind } from '@/shared/types';
 import { getActiveSurfaceScope, onSurfaceActivated } from '@/infrastructure/peer-device/deviceSurface';
 import { useNavSceneStore } from '@/app/stores/navSceneStore';
 import { useWorkspaceResourceState } from '@/app/scenes/workspace-resources/workspaceResourceState';
@@ -168,17 +169,19 @@ export const ConductorInspector: React.FC<ConductorInspectorProps> = ({
     && lastScope.workspaceId === target?.id,
   );
 
+  const isAssistantWorkspace = target?.workspaceKind === WorkspaceKind.Assistant;
+  const gitTrackingEnabled = Boolean(target?.id && isDesktopRuntime() && !isAssistantWorkspace);
   const gitScope = useMemo(
     () => ({
-      workspaceId: target?.id ?? '',
-      rootPath: target?.rootPath ?? '',
+      workspaceId: gitTrackingEnabled ? (target?.id ?? '') : '',
+      rootPath: gitTrackingEnabled ? (target?.rootPath ?? '') : '',
     }),
-    [target?.id, target?.rootPath],
+    [gitTrackingEnabled, target?.id, target?.rootPath],
   );
   const gitState = useGitState({
     repositoryPath: gitScope,
-    isActive: Boolean(target?.id && isDesktopRuntime()),
-    refreshOnMount: Boolean(target?.id && isDesktopRuntime()),
+    isActive: gitTrackingEnabled,
+    refreshOnMount: gitTrackingEnabled,
     refreshOnActive: false,
     layers: ['basic', 'status'],
   });
@@ -215,47 +218,49 @@ export const ConductorInspector: React.FC<ConductorInspectorProps> = ({
     const rows: InspectorChangeRow[] = [];
     const byPath = new Map<string, InspectorChangeRow>();
 
-    // 1. Staged entries
-    for (const entry of gitState.staged ?? []) {
-      const { dir, name } = splitDisplayPath(entry.path);
-      const row: InspectorChangeRow = {
-        path: entry.path,
-        dir,
-        name,
-        status: (entry.index_status || entry.status || 'M').slice(0, 1).toUpperCase(),
-        group: 'staged',
-      };
-      rows.push(row);
-      byPath.set(entry.path, row);
-    }
+    if (!isAssistantWorkspace) {
+      // 1. Staged entries
+      for (const entry of gitState.staged ?? []) {
+        const { dir, name } = splitDisplayPath(entry.path);
+        const row: InspectorChangeRow = {
+          path: entry.path,
+          dir,
+          name,
+          status: (entry.index_status || entry.status || 'M').slice(0, 1).toUpperCase(),
+          group: 'staged',
+        };
+        rows.push(row);
+        byPath.set(entry.path, row);
+      }
 
-    // 2. Unstaged working-tree entries
-    for (const entry of gitState.unstaged ?? []) {
-      const { dir, name } = splitDisplayPath(entry.path);
-      const row: InspectorChangeRow = {
-        path: entry.path,
-        dir,
-        name,
-        status: (entry.workdir_status || entry.status || 'M').slice(0, 1).toUpperCase(),
-        group: 'unstaged',
-      };
-      rows.push(row);
-      if (!byPath.has(entry.path)) byPath.set(entry.path, row);
-    }
+      // 2. Unstaged working-tree entries
+      for (const entry of gitState.unstaged ?? []) {
+        const { dir, name } = splitDisplayPath(entry.path);
+        const row: InspectorChangeRow = {
+          path: entry.path,
+          dir,
+          name,
+          status: (entry.workdir_status || entry.status || 'M').slice(0, 1).toUpperCase(),
+          group: 'unstaged',
+        };
+        rows.push(row);
+        if (!byPath.has(entry.path)) byPath.set(entry.path, row);
+      }
 
-    // 3. Untracked new files
-    for (const untrackedPath of gitState.untracked ?? []) {
-      if (byPath.has(untrackedPath)) continue;
-      const { dir, name } = splitDisplayPath(untrackedPath);
-      const row: InspectorChangeRow = {
-        path: untrackedPath,
-        dir,
-        name,
-        status: 'A',
-        group: 'untracked',
-      };
-      rows.push(row);
-      byPath.set(untrackedPath, row);
+      // 3. Untracked new files
+      for (const untrackedPath of gitState.untracked ?? []) {
+        if (byPath.has(untrackedPath)) continue;
+        const { dir, name } = splitDisplayPath(untrackedPath);
+        const row: InspectorChangeRow = {
+          path: untrackedPath,
+          dir,
+          name,
+          status: 'A',
+          group: 'untracked',
+        };
+        rows.push(row);
+        byPath.set(untrackedPath, row);
+      }
     }
 
     // 4. Session-modified files with line diff counts from assistant turns
@@ -281,12 +286,12 @@ export const ConductorInspector: React.FC<ConductorInspectorProps> = ({
     }
 
     return rows;
-  }, [sessionChangedFiles, gitState.staged, gitState.unstaged, gitState.untracked]);
+  }, [isAssistantWorkspace, sessionChangedFiles, gitState.staged, gitState.unstaged, gitState.untracked]);
 
-  const branchName = gitState.currentBranch || 'main';
+  const branchName = isAssistantWorkspace ? (workspaceName || 'workspace') : (gitState.currentBranch || 'main');
   const totalAdded = changeRows.reduce((sum, row) => sum + (row.added ?? 0), 0);
   const totalRemoved = changeRows.reduce((sum, row) => sum + (row.removed ?? 0), 0);
-  const canSwitchBranch = Boolean(canOpen && isDesktopRuntime() && target?.id);
+  const canSwitchBranch = Boolean(canOpen && gitTrackingEnabled);
 
   const browseFiles = useCallback(() => {
     if (!canOpen || !target || !scope.isCurrent()) return;
@@ -315,13 +320,13 @@ export const ConductorInspector: React.FC<ConductorInspectorProps> = ({
   const handleRefresh = useCallback(() => {
     setRefreshing(true);
     void Promise.allSettled([
-      gitState.refresh?.({ force: true }),
+      gitTrackingEnabled ? gitState.refresh?.({ force: true }) : Promise.resolve(),
       loadItems(),
       loadBgJobs(sessionId ?? undefined),
     ]).finally(() => {
       window.setTimeout(() => setRefreshing(false), 380);
     });
-  }, [gitState, loadItems, loadBgJobs, sessionId]);
+  }, [gitTrackingEnabled, gitState, loadItems, loadBgJobs, sessionId]);
 
   const handleOpenChangedFile = useCallback((row: InspectorChangeRow) => {
     if (!target) return;

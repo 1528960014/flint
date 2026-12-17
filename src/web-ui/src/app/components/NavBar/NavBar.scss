@@ -57,7 +57,6 @@
   &--macos {
     padding-left: 78px;
     padding-right: 2px;
-    transition: padding-left var(--openbitfun-motion-duration-content-swap) var(--openbitfun-motion-easing-standard);
 
     .openbitfun-nav-bar__brand {
       padding-inline-start: 2px;
@@ -248,10 +247,6 @@ html[data-openbitfun-desktop-host='electron'] .openbitfun-nav-bar {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .openbitfun-nav-bar--macos {
-    transition: none;
-  }
-
   .openbitfun-nav-bar__btn,
   .openbitfun-nav-bar__panel-toggle,
   .openbitfun-nav-bar__btn > [data-openbitfun-component='icon'],

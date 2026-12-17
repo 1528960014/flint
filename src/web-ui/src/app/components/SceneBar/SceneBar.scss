@@ -23,9 +23,8 @@
     min-width: 84px;
     min-block-size: 0;
     transition:
-      flex-basis 180ms var(--flint-ease-snappy),
-      max-width 180ms var(--flint-ease-snappy),
-      min-width 180ms var(--flint-ease-snappy);
+      opacity var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-snappy);
 
     // Pinned tabs stay compact yet legible and immune to auto-archiving.
     &[data-pinned='true'] {
@@ -370,12 +369,12 @@
   // 1. Running: smooth organic breathing light bar.
   &__session-badge.is-running {
     .openbitfun-scene-bar__underglow-bar {
-      animation: openbitfun-underglow-bar-breathe 2.4s cubic-bezier(0.45, 0.05, 0.55, 0.95)
+      animation: openbitfun-underglow-bar-breathe 2.4s var(--flint-ease-spring)
         var(--flint-underglow-delay, 0ms) infinite;
     }
 
     .openbitfun-scene-bar__underglow-wash {
-      animation: openbitfun-underglow-wash-breathe 2.4s cubic-bezier(0.45, 0.05, 0.55, 0.95)
+      animation: openbitfun-underglow-wash-breathe 2.4s var(--flint-ease-spring)
         var(--flint-underglow-delay, 0ms) infinite;
     }
   }

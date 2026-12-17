@@ -458,11 +458,13 @@ impl JsWorkerPool {
         _deps: &[NpmDep],
     ) -> SparkWorkerPoolResult<InstallResult> {
         let package_json = app_dir.join("package.json");
-        let command = match plan_install_deps(
-            package_json.exists(),
-            &self.runtime.kind,
-            which::which("pnpm").is_ok(),
-        ) {
+        let runtime_kind = self.runtime.kind.clone();
+        let (has_package_json, has_pnpm) = tokio::task::spawn_blocking(move || {
+            (package_json.exists(), which::which("pnpm").is_ok())
+        })
+        .await
+        .map_err(|e| SparkWorkerPoolError::io(format!("install_deps probe failed: {e}")))?;
+        let command = match plan_install_deps(has_package_json, &runtime_kind, has_pnpm) {
             InstallDepsPlan::SkipMissingPackageJson => {
                 return Ok(InstallResult {
                     success: true,

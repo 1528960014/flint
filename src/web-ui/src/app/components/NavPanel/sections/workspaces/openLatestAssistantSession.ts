@@ -17,6 +17,10 @@ import { flowChatSessionConfigForWorkspace } from '@/app/utils/projectSessionWor
 import type { Session } from '@/flow_chat/types/flow-chat';
 import type { WorkspaceInfo } from '@/shared/types';
 import * as assistantSessionPreferences from './assistantSessionPreferences';
+import { recordFlowChatDiagnostic, startFlowChatDiagnosticSpan } from '@/flow_chat/services/flowChatDiagnosticsBridge';
+
+/** Hard cap on sequential metadata pages while searching for an assistant entry session. */
+const MAX_ASSISTANT_LATEST_SCAN_PAGES = 12;
 
 function isAssistantMainSession(session: Session, workspaceId: string): boolean {
   return (
@@ -109,6 +113,10 @@ export async function openLatestAssistantSession(
   const isMainSession = (session: Session) => isAssistantMainSession(session, workspace.id);
   const ephemeral = Boolean(options?.ephemeral);
   const releaseActivationIntent = beginMainSessionActivationIntent(scope.surfaceId, { ephemeral });
+  const openSpan = startFlowChatDiagnosticSpan('assistant_open_latest', {
+    workspaceId: workspace.id,
+    ephemeral,
+  });
 
   try {
     // Use warm per-surface preference cache when available to eliminate a blocking
@@ -145,6 +153,11 @@ export async function openLatestAssistantSession(
           isCurrent,
           ...(ephemeral ? { ephemeral: true } : {}),
         });
+        openSpan.finish('end', {
+          sessionId: preferred.sessionId,
+          source: 'default_preference',
+          scannedPages: 0,
+        });
         return;
       }
       // Preserve the pointer; unavailable history is not permission to erase a preference.
@@ -152,12 +165,29 @@ export async function openLatestAssistantSession(
     }
     const persistedActivity = new Map<string, number>();
     let cursor: string | undefined;
+    let scannedPages = 0;
+    const visitedCursors = new Set<string>();
     do {
+      if (cursor) {
+        if (visitedCursors.has(cursor) || scannedPages >= MAX_ASSISTANT_LATEST_SCAN_PAGES) {
+          recordFlowChatDiagnostic('assistant_open_latest_scan_capped', {
+            workspaceId: workspace.id,
+            scannedPages,
+            reason: visitedCursors.has(cursor) ? 'repeated_cursor' : 'page_budget_exhausted',
+          }, { forceWarn: true });
+          break;
+        }
+        visitedCursors.add(cursor);
+      }
+      scannedPages += 1;
       const page = await flowChatStore.loadSessionMetadataPage(
         workspace.id, 1, cursor, 'assistant_nav_latest',
       );
       scope.assertCurrent('openLatestAssistantSession');
-      if (!isCurrent()) return;
+      if (!isCurrent()) {
+        openSpan.finish('cancelled', { scannedPages });
+        return;
+      }
       for (const metadata of page.sessions) {
         persistedActivity.set(metadata.sessionId, metadata.lastActiveAt);
       }
@@ -168,7 +198,6 @@ export async function openLatestAssistantSession(
       })) break;
       cursor = page.hasMore ? page.nextCursor : undefined;
     } while (cursor);
-
     const activity = (session: Session) => Math.max(
       session.lastActiveAt ?? session.createdAt,
       persistedActivity.get(session.sessionId) ?? 0,
@@ -188,6 +217,11 @@ export async function openLatestAssistantSession(
       activateWorkspace,
       isCurrent,
       ...(ephemeral ? { ephemeral: true } : {}),
+    });
+    openSpan.finish('end', {
+      sessionId,
+      source: latest ? 'latest_session' : 'new_draft',
+      scannedPages,
     });
   } finally {
     releaseActivationIntent();

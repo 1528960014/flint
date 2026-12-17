@@ -249,7 +249,7 @@
 
 /* Sonar highlight ring when jumping via outline or Alt+Up/Down */
 :root[data-openbitfun-appearance^='flint-prism-'] [data-prism-sonar='active'] {
-  animation: prism-ch15-sonar 760ms cubic-bezier(0.16, 1, 0.3, 1);
+  animation: prism-ch15-sonar 760ms var(--flint-ease-spring);
   border-radius: 10px;
 }
 
@@ -262,11 +262,10 @@
   }
 }
 
-@supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+@supports (backdrop-filter: blur(1px)) {
   /* Keep live blur strictly on the transient popover; avoid sticky/persistent blur over scrolling chat. */
   .prism-workbench-outline__popover {
-    -webkit-backdrop-filter: blur(18px) saturate(155%);
-    backdrop-filter: blur(18px) saturate(155%);
+    backdrop-filter: var(--flint-backdrop-floating);
   }
 }
 
@@ -275,8 +274,6 @@
   .prism-workbench-outline__popover,
   .prism-ch15-code-bar {
     background: var(--openbitfun-color-surface-raised);
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
   }
 }
 
@@ -285,7 +282,5 @@
   .prism-workbench-outline__popover,
   .prism-ch15-code-bar {
     background: var(--openbitfun-color-surface-raised);
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
   }
 }

@@ -169,11 +169,28 @@ pub async fn handle_tool_call(
         }
         TOOL_MEMORY_REMEMBER => {
             let request = parse_remember(&arguments)?;
+            let is_supersede = request
+                .supersedes
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty());
+            let duplicate_hint = if !is_supersede {
+                engine
+                    .find_near_duplicate_hint(&request.text, request.scope, None)
+                    .await
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
             let entry = engine.remember(request).await?;
-            Ok(json!({
+            let mut payload = json!({
                 "ok": true,
                 "entry": entry,
-            }))
+            });
+            if let Some(hint) = duplicate_hint {
+                payload["near_duplicate_warning"] = serde_json::to_value(hint)?;
+            }
+            Ok(payload)
         }
         TOOL_MEMORY_FORGET => {
             ensure_known_keys(&arguments, &["id"])?;

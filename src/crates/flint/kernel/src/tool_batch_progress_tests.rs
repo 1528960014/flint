@@ -287,3 +287,192 @@ fn guard_tool_output_truncates_oversized_payload_archives_to_disk_and_updates_ev
     assert_eq!(result_text, output.content_for_llm);
     assert_eq!(output_path.as_ref(), Some(archive));
 }
+
+#[test]
+fn runtime_telemetry_computes_cache_hit_ratio_percentiles_and_serde_backward_compat() {
+    // Deserializing legacy meta.json without new observability fields must succeed with defaults.
+    let legacy_json = json!({
+        "turn": 3,
+        "input_tokens": 10_000,
+        "cached_tokens": 7_500,
+        "output_tokens": 500,
+        "tool_calls": 4
+    });
+    let meta: SessionMeta = serde_json::from_value(legacy_json).unwrap();
+    assert!((meta.cache_hit_ratio() - 0.75).abs() < 1e-6);
+    assert_eq!(meta.tool_output_truncations, 0);
+    assert_eq!(meta.loop_interventions, 0);
+    assert_eq!(meta.epistemic_decay_folds, 0);
+    assert_eq!(meta.tool_latency_ms_total, 0);
+    assert_eq!(meta.tool_errors, 0);
+
+    let mut telemetry = RuntimeTelemetry::default();
+    for ms in [10u64, 20, 30, 40, 50, 60, 70, 80, 90, 200] {
+        telemetry.record_tool("Read", ms, false);
+    }
+    telemetry.record_tool("WebFetch", 350, true);
+
+    let mut full_meta = meta.clone();
+    full_meta.tool_calls = 11;
+    full_meta.tool_errors = 1;
+    full_meta.tool_output_truncations = 2;
+    full_meta.tool_output_chars_saved = 12_345;
+    full_meta.epistemic_decay_folds = 3;
+    full_meta.loop_interventions = 1;
+
+    let snap = telemetry.snapshot(&full_meta);
+    assert!((snap.cache_hit_ratio - 0.75).abs() < 1e-6);
+    assert_eq!(snap.tool_calls, 11);
+    assert_eq!(snap.tool_errors, 1);
+    assert_eq!(snap.tool_output_truncations, 2);
+    assert_eq!(snap.tool_output_chars_saved, 12_345);
+    assert_eq!(snap.epistemic_decay_folds, 3);
+    assert_eq!(snap.loop_interventions, 1);
+    assert_eq!(snap.tool_latency_max_ms, 350);
+    assert!(snap.tool_latency_p50_ms >= 50 && snap.tool_latency_p50_ms <= 70);
+    assert!(snap.tool_latency_p95_ms >= 200);
+    let read_stats = snap.per_tool.get("Read").expect("Read bucket");
+    assert_eq!(read_stats.calls, 10);
+    assert_eq!(read_stats.errors, 0);
+    assert_eq!(read_stats.max_ms, 200);
+    let wf_stats = snap.per_tool.get("WebFetch").expect("WebFetch bucket");
+    assert_eq!(wf_stats.calls, 1);
+    assert_eq!(wf_stats.errors, 1);
+    assert_eq!(wf_stats.p50_ms, 350);
+}
+
+#[tokio::test]
+async fn idempotent_readonly_tool_retries_transient_errors_and_never_retries_write_or_4xx() {
+    use crate::tool::{noop_update_sink, KernelTool, ToolError, ToolUpdateSink};
+    use async_trait::async_trait;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct FlakyReadTool {
+        attempts: Arc<AtomicUsize>,
+        fail_times: usize,
+        err_msg: &'static str,
+        retry_safe: bool,
+    }
+
+    #[async_trait]
+    impl KernelTool for FlakyReadTool {
+        fn name(&self) -> &str {
+            "FlakyRead"
+        }
+        fn description(&self) -> String {
+            "test tool".into()
+        }
+        fn input_schema(&self) -> Value {
+            json!({"type": "object"})
+        }
+        fn concurrency_safe(&self, _input: &Value) -> bool {
+            self.retry_safe
+        }
+        fn transient_retry_safe(&self, _input: &Value) -> bool {
+            self.retry_safe
+        }
+        async fn execute(
+            &self,
+            _input: Value,
+            _ctx: &ToolCtx,
+            _on_update: ToolUpdateSink,
+        ) -> Result<ToolOutput, ToolError> {
+            let n = self.attempts.fetch_add(1, Ordering::SeqCst);
+            if n < self.fail_times {
+                Err(ToolError::Execution(self.err_msg.into()))
+            } else {
+                Ok(ToolOutput::text("recovered"))
+            }
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let make_ctx = |cancel: tokio_util::sync::CancellationToken| ToolCtx {
+        session_id: "s1".into(),
+        session_dir: dir.path().to_path_buf(),
+        turn_id: "t1".into(),
+        call_id: "c1".into(),
+        config: Arc::new(KernelConfig::default()),
+        ports: HostPorts::local_default(dir.path()),
+        cancel,
+    };
+
+    // 1. Idempotent read tool recovers after 2 transient errors.
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let tool = FlakyReadTool {
+        attempts: Arc::clone(&attempts),
+        fail_times: 2,
+        err_msg: "HTTP 503 Service Unavailable: connection reset",
+        retry_safe: true,
+    };
+    let out = execute_tool_with_bounded_retry(
+        &tool,
+        &json!({}),
+        &make_ctx(tokio_util::sync::CancellationToken::new()),
+        noop_update_sink(),
+        true,
+    )
+    .await;
+    assert!(!out.is_error);
+    assert_eq!(out.content_for_llm, "recovered");
+    assert_eq!(attempts.load(Ordering::SeqCst), 3);
+
+    // 2. Non-transient 404 error fails immediately without retrying.
+    let attempts_404 = Arc::new(AtomicUsize::new(0));
+    let tool_404 = FlakyReadTool {
+        attempts: Arc::clone(&attempts_404),
+        fail_times: 5,
+        err_msg: "HTTP 404 Not Found",
+        retry_safe: true,
+    };
+    let out_404 = execute_tool_with_bounded_retry(
+        &tool_404,
+        &json!({}),
+        &make_ctx(tokio_util::sync::CancellationToken::new()),
+        noop_update_sink(),
+        true,
+    )
+    .await;
+    assert!(out_404.is_error);
+    assert_eq!(attempts_404.load(Ordering::SeqCst), 1);
+
+    // 3. Non-idempotent / write tool (allow_transient_retry = false) never retries even on 503.
+    let attempts_write = Arc::new(AtomicUsize::new(0));
+    let tool_write = FlakyReadTool {
+        attempts: Arc::clone(&attempts_write),
+        fail_times: 5,
+        err_msg: "HTTP 503 Service Unavailable",
+        retry_safe: false,
+    };
+    let out_write = execute_tool_with_bounded_retry(
+        &tool_write,
+        &json!({}),
+        &make_ctx(tokio_util::sync::CancellationToken::new()),
+        noop_update_sink(),
+        false,
+    )
+    .await;
+    assert!(out_write.is_error);
+    assert_eq!(attempts_write.load(Ordering::SeqCst), 1);
+
+    // 4. Cancelled token aborts immediately without running the tool.
+    let cancel = tokio_util::sync::CancellationToken::new();
+    cancel.cancel();
+    let attempts_cancel = Arc::new(AtomicUsize::new(0));
+    let tool_cancel = FlakyReadTool {
+        attempts: Arc::clone(&attempts_cancel),
+        fail_times: 2,
+        err_msg: "timed out",
+        retry_safe: true,
+    };
+    let out_cancel = execute_tool_with_bounded_retry(
+        &tool_cancel,
+        &json!({}),
+        &make_ctx(cancel),
+        noop_update_sink(),
+        true,
+    )
+    .await;
+    assert!(out_cancel.is_error);
+    assert_eq!(attempts_cancel.load(Ordering::SeqCst), 0);
+}

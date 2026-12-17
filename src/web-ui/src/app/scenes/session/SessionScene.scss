@@ -46,14 +46,16 @@
   position: relative;
   box-sizing: border-box;
   border-top: 1px solid var(--openbitfun-color-border-subtle);
-  transition: height var(--openbitfun-motion-duration-base) var(--openbitfun-motion-easing-standard),
-              opacity var(--openbitfun-motion-duration-base) var(--openbitfun-motion-easing-standard);
+  transition:
+    opacity var(--flint-dur-mid) var(--flint-ease-spring),
+    transform var(--flint-dur-mid) var(--flint-ease-spring);
 
   &--collapsed {
     min-height: 0;
     height: 0 !important;
     pointer-events: none;
     opacity: 0;
+    transform: translate3d(0, 8px, 0);
     border-top-color: transparent;
   }
 
@@ -73,9 +75,8 @@
   z-index: var(--openbitfun-layer-sticky);
   background: var(--openbitfun-color-border-subtle);
   transition:
-    background-color var(--openbitfun-motion-duration-base) var(--openbitfun-motion-easing-standard),
-    height var(--openbitfun-motion-duration-base) var(--openbitfun-motion-easing-standard),
-    opacity var(--openbitfun-motion-duration-base) var(--openbitfun-motion-easing-standard);
+    background-color var(--flint-dur-mid) var(--flint-ease-snappy),
+    opacity var(--flint-dur-mid) var(--flint-ease-snappy);
 
   &::before {
     content: '';

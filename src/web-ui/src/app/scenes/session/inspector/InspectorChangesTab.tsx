@@ -21,6 +21,14 @@ export interface InspectorChangesTabProps {
 
 const GROUP_ORDER: readonly ChangeGroupKind[] = ['staged', 'unstaged', 'untracked', 'session'];
 
+/**
+ * Cap synchronously rendered DOM rows per group to prevent massive untracked
+ * repositories (e.g. tens of thousands of files) from exploding the DOM tree
+ * and freezing the Electron renderer.
+ */
+export const INSPECTOR_CHANGES_INITIAL_LIMIT = 200;
+export const INSPECTOR_CHANGES_PAGE_SIZE = 200;
+
 export const InspectorChangesTab: React.FC<InspectorChangesTabProps> = ({
   rows,
   onOpenFile,
@@ -29,6 +37,7 @@ export const InspectorChangesTab: React.FC<InspectorChangesTabProps> = ({
   const [query, setQuery] = useState('');
   const [scope, setScope] = useState<'all' | 'staged'>('all');
   const [collapsed, setCollapsed] = useState<Partial<Record<ChangeGroupKind, boolean>>>({});
+  const [visibleLimits, setVisibleLimits] = useState<Partial<Record<ChangeGroupKind, number>>>({});
 
   const stagedCount = useMemo(() => rows.filter(r => r.group === 'staged').length, [rows]);
 
@@ -105,6 +114,11 @@ export const InspectorChangesTab: React.FC<InspectorChangesTabProps> = ({
           {grouped.map(group => {
             const isCollapsed = Boolean(collapsed[group.id]);
             const showGroupHeader = grouped.length > 1 || group.id !== 'unstaged';
+            const groupLimit = visibleLimits[group.id] ?? INSPECTOR_CHANGES_INITIAL_LIMIT;
+            const visibleItems = group.items.length > groupLimit
+              ? group.items.slice(0, groupLimit)
+              : group.items;
+            const hiddenCount = group.items.length - visibleItems.length;
             return (
               <section key={group.id} className="flint-conductor-inspector__change-group">
                 {showGroupHeader && (
@@ -123,7 +137,7 @@ export const InspectorChangesTab: React.FC<InspectorChangesTabProps> = ({
                 )}
                 {!isCollapsed && (
                   <ul className="flint-conductor-inspector__file-list">
-                    {group.items.map(row => (
+                    {visibleItems.map(row => (
                       <li key={`${group.id}:${row.path}`}>
                         <button
                           type="button"
@@ -153,6 +167,21 @@ export const InspectorChangesTab: React.FC<InspectorChangesTabProps> = ({
                         </button>
                       </li>
                     ))}
+                    {hiddenCount > 0 && (
+                      <li>
+                        <button
+                          type="button"
+                          className="flint-conductor-inspector__inline-filter"
+                          data-testid={`inspector-changes-more-${group.id}`}
+                          onClick={() => setVisibleLimits(prev => ({
+                            ...prev,
+                            [group.id]: (prev[group.id] ?? INSPECTOR_CHANGES_INITIAL_LIMIT) + INSPECTOR_CHANGES_PAGE_SIZE,
+                          }))}
+                        >
+                          +{Math.min(INSPECTOR_CHANGES_PAGE_SIZE, hiddenCount)} ({visibleItems.length}/{group.items.length})
+                        </button>
+                      </li>
+                    )}
                   </ul>
                 )}
               </section>

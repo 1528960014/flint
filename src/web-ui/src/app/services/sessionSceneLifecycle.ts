@@ -14,6 +14,7 @@ import { workspaceManager, type WorkspaceEvent } from '@/infrastructure/services
 import { getActiveSurfaceId, isSurfaceChangedError } from '@/infrastructure/peer-device/deviceSurface';
 import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { createLogger } from '@/shared/utils/logger';
+import { recordFlowChatDiagnostic } from '@/flow_chat/services/flowChatDiagnosticsBridge';
 import { useDeviceOpenIntent } from '@/infrastructure/peer-device/deviceOpenIntent';
 import {
   isRestoredPinnedTabAwaitingHydration,
@@ -96,14 +97,36 @@ export function startSessionSceneLifecycle(): () => void {
         if (!flowChatStore.getState().sessions.has(target.sessionId)) {
           const wsId = sessionSceneWorkspaceId(target);
           if (wsId) {
-            await flowChatStore.initializeFromDisk(wsId, 'pinned-tab-activate').catch(error => {
-              log.warn('Failed to pre-load workspace sessions for restored pinned tab', {
+            // Load only the single target session metadata instead of pulling the
+            // entire workspace catalog (`list_persisted_sessions`) into memory.
+            // On workspaces with 1,000+ historical sessions, full-catalog hydration
+            // stalls tab activation and bloats FlowChatStore state unnecessarily.
+            let ensured = false;
+            if (typeof flowChatStore.ensurePersistedSessionMetadata === 'function') {
+              ensured = await flowChatStore.ensurePersistedSessionMetadata(target.sessionId, wsId).catch(error => {
+                log.warn('Failed to pre-load target session metadata for restored pinned tab', {
+                  workspaceId: wsId,
+                  sessionId: target.sessionId,
+                  error,
+                });
+                return false;
+              });
+              if (!isCurrent()) return false;
+            }
+            if (!ensured && !flowChatStore.getState().sessions.has(target.sessionId)) {
+              recordFlowChatDiagnostic('pinned_tab_metadata_fallback_full_scan', {
                 workspaceId: wsId,
                 sessionId: target.sessionId,
-                error,
               });
-            });
-            if (!isCurrent()) return false;
+              await flowChatStore.initializeFromDisk(wsId, 'pinned-tab-activate').catch(error => {
+                log.warn('Failed to pre-load workspace sessions for restored pinned tab', {
+                  workspaceId: wsId,
+                  sessionId: target.sessionId,
+                  error,
+                });
+              });
+              if (!isCurrent()) return false;
+            }
           }
         }
         const targetSession = flowChatStore.getState().sessions.get(target.sessionId);

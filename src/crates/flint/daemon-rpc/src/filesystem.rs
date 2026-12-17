@@ -14,21 +14,29 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::UNIX_EPOCH;
 
 static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-static LOCAL_FILE_WRITE_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+static LOCAL_FILE_WRITE_LOCKS: LazyLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn local_write_guard(path: &Path) -> Arc<Mutex<()>> {
     let key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let locks = LOCAL_FILE_WRITE_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut guard = locks.lock().unwrap_or_else(|e| e.into_inner());
-    Arc::clone(
-        guard
-            .entry(key)
-            .or_insert_with(|| Arc::new(Mutex::new(()))),
-    )
+    let mut guard = LOCAL_FILE_WRITE_LOCKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(existing) = guard.get(&key).and_then(Weak::upgrade) {
+        return existing;
+    }
+    // Prune dead weak entries opportunistically so the lock table stays bounded
+    // to actively contending files over long daemon uptimes.
+    if guard.len() >= 128 {
+        guard.retain(|_, weak| weak.strong_count() > 0);
+    }
+    let fresh = Arc::new(Mutex::new(()));
+    guard.insert(key, Arc::downgrade(&fresh));
+    fresh
 }
 
 const DEFAULT_TREE_MAX_DEPTH: usize = 8;
@@ -4096,5 +4104,36 @@ mod tests {
         let err_removed =
             atomic_write_bytes_checked(&missing, b"v1", Some(&v1_hash)).unwrap_err();
         assert!(err_removed.contains("FILE_CONFLICT"));
+    }
+
+    #[test]
+    fn local_write_guard_prunes_dead_weak_entries_and_reuses_live_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let hot_path = dir.path().join("hot.txt");
+        fs::write(&hot_path, b"x").unwrap();
+        let live_a = local_write_guard(&hot_path);
+        let live_b = local_write_guard(&hot_path);
+        assert!(
+            Arc::ptr_eq(&live_a, &live_b),
+            "concurrent writers to the same file must share the exact same mutex"
+        );
+
+        // Insert >128 transient paths and drop their guards immediately so weak entries expire.
+        for idx in 0..160usize {
+            let transient = dir.path().join(format!("transient-{idx}.txt"));
+            let _guard = local_write_guard(&transient);
+        }
+
+        let table_len = LOCAL_FILE_WRITE_LOCKS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len();
+        assert!(
+            table_len < 160,
+            "dead weak entries must be pruned to prevent unbounded growth (got {table_len})"
+        );
+        // Live entry must remain intact and still share identity.
+        let live_c = local_write_guard(&hot_path);
+        assert!(Arc::ptr_eq(&live_a, &live_c));
     }
 }

@@ -2,6 +2,10 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Spinner } from '@openbitfun/ui';
 import { FlowChatOpeningBoundary } from './FlowChatOpeningBoundary';
 import { SESSION_LOADING_DELAY_MS } from '../../services/sessionOpenIntent';
+import { recordFlowChatDiagnostic } from '../../services/flowChatDiagnosticsBridge';
+
+/** Hard watchdog ceiling so a stuck opening curtain can never permanently block clicks. */
+export const HISTORY_LOADING_BOUNDARY_FAILSAFE_MS = 3_500;
 import './HistorySessionLoadingBoundary.scss';
 
 interface Props {
@@ -51,9 +55,14 @@ export function HistorySessionLoadingBoundary({
 
     let cancelled = false;
     const observer = new MutationObserver(checkReady);
+    let failsafeTimer: number | null = null;
     function cleanup() {
       cancelled = true;
       observer.disconnect();
+      if (failsafeTimer !== null) {
+        window.clearTimeout(failsafeTimer);
+        failsafeTimer = null;
+      }
       root!.ownerDocument.removeEventListener('visibilitychange', onVisibility);
     }
     function settle() {
@@ -79,9 +88,17 @@ export function HistorySessionLoadingBoundary({
 
     root.ownerDocument.addEventListener('visibilitychange', onVisibility);
     observer.observe(content, { childList: true, subtree: true });
+    failsafeTimer = window.setTimeout(() => {
+      if (cancelled) return;
+      recordFlowChatDiagnostic('history_loading_boundary_failsafe_release', {
+        identity,
+        hasTranscript,
+        failsafeMs: HISTORY_LOADING_BOUNDARY_FAILSAFE_MS,
+      }, { forceWarn: true });
+      settle();
+    }, HISTORY_LOADING_BOUNDARY_FAILSAFE_MS);
     checkReady();
     return cleanup;
-    // Phase changes belong to this request's readiness observer.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [identity, loading, hasTranscript, disabled]);
 

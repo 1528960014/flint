@@ -2,7 +2,7 @@
  * Session menu shared by the floating chat surfaces.
  * Moved here from ToolbarMode.scss so both surfaces render the same menu.
  */
-$session-menu-timing: cubic-bezier(0.4, 0, 0.2, 1);
+$session-menu-timing: var(--flint-ease-spring);
 
 .openbitfun-session-menu {
   position: relative;

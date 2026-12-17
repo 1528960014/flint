@@ -1,0 +1,427 @@
+name: Electron macOS Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag (e.g. v1.0.12). Leave empty to build from HEAD using package.json version."
+        required: false
+        type: string
+      arch:
+        description: "Target macOS architecture(s) to build."
+        required: false
+        default: both
+        type: choice
+        options:
+          - both
+          - arm64
+          - x64
+      upload_to_release:
+        description: "Upload DMG, ZIP and SHA256SUMS to the specified GitHub Release without overwriting other platforms' assets."
+        required: false
+        default: false
+        type: boolean
+      sign_and_notarize:
+        description: "Require Apple Developer ID signing and notarization (fails if secrets are absent). When false, auto-signs if secrets exist or falls back to ad-hoc preview packaging."
+        required: false
+        default: false
+        type: boolean
+  push:
+    tags:
+      - "flint-mac-v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: electron-macos-release-${{ inputs.release_tag || github.ref_name || github.sha }}-${{ inputs.arch || 'both' }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Prepare Build Metadata
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      checkout_ref: ${{ steps.meta.outputs.checkout_ref }}
+      upload_to_release: ${{ steps.meta.outputs.upload_to_release }}
+      sign_and_notarize: ${{ steps.meta.outputs.sign_and_notarize }}
+      matrix: ${{ steps.meta.outputs.matrix }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version, ref, and architecture matrix
+        id: meta
+        shell: bash
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_SHA: ${{ github.sha }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          INPUT_ARCH: ${{ inputs.arch }}
+          INPUT_UPLOAD_TO_RELEASE: ${{ inputs.upload_to_release }}
+          INPUT_SIGN_AND_NOTARIZE: ${{ inputs.sign_and_notarize }}
+        run: |
+          set -euo pipefail
+
+          ROOT_VERSION="$(jq -r '.version' package.json)"
+          ARCH_CHOICE="${INPUT_ARCH:-both}"
+
+          if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            VERSION="${TAG#flint-mac-v}"
+            VERSION="${VERSION#v}"
+            CHECKOUT_REF="${GITHUB_SHA}"
+            UPLOAD="true"
+            REQUIRE_SIGNING="false"
+          elif [[ -n "${INPUT_RELEASE_TAG}" ]]; then
+            TAG="${INPUT_RELEASE_TAG}"
+            VERSION="${TAG#flint-mac-v}"
+            VERSION="${VERSION#v}"
+            if git rev-parse --verify --quiet "${TAG}^{commit}" >/dev/null; then
+              CHECKOUT_REF="$(git rev-parse "${TAG}^{commit}")"
+            else
+              CHECKOUT_REF="${GITHUB_SHA}"
+            fi
+            UPLOAD="${INPUT_UPLOAD_TO_RELEASE:-false}"
+            REQUIRE_SIGNING="${INPUT_SIGN_AND_NOTARIZE:-false}"
+          else
+            VERSION="${ROOT_VERSION}"
+            TAG="v${VERSION}"
+            CHECKOUT_REF="${GITHUB_SHA}"
+            UPLOAD="${INPUT_UPLOAD_TO_RELEASE:-false}"
+            REQUIRE_SIGNING="${INPUT_SIGN_AND_NOTARIZE:-false}"
+          fi
+
+          if [[ ! "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid resolved semantic version: ${VERSION}" >&2
+            exit 1
+          fi
+
+          case "${ARCH_CHOICE}" in
+            both)
+              MATRIX='[{"name":"macos-arm64","os":"macos-15","arch":"arm64","lipo_arch":"arm64","target":"aarch64-apple-darwin"},{"name":"macos-x64","os":"macos-15-intel","arch":"x64","lipo_arch":"x86_64","target":"x86_64-apple-darwin"}]'
+              ;;
+            arm64)
+              MATRIX='[{"name":"macos-arm64","os":"macos-15","arch":"arm64","lipo_arch":"arm64","target":"aarch64-apple-darwin"}]'
+              ;;
+            x64)
+              MATRIX='[{"name":"macos-x64","os":"macos-15-intel","arch":"x64","lipo_arch":"x86_64","target":"x86_64-apple-darwin"}]'
+              ;;
+            *)
+              echo "Unsupported arch choice: ${ARCH_CHOICE}" >&2
+              exit 1
+              ;;
+          esac
+
+          {
+            echo "version=${VERSION}"
+            echo "release_tag=${TAG}"
+            echo "checkout_ref=${CHECKOUT_REF}"
+            echo "upload_to_release=${UPLOAD}"
+            echo "sign_and_notarize=${REQUIRE_SIGNING}"
+            echo "matrix=${MATRIX}"
+          } >> "${GITHUB_OUTPUT}"
+
+          echo "Resolved version=${VERSION}, tag=${TAG}, ref=${CHECKOUT_REF}, upload=${UPLOAD}, sign_and_notarize=${REQUIRE_SIGNING}"
+
+  build:
+    name: Build Electron (${{ matrix.platform.name }})
+    needs: prepare
+    runs-on: ${{ matrix.platform.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
+      OPENBITFUN_WEB_FONT_PROFILE: harmony-bundled
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: "22.12.0"
+          cache: pnpm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform.target }}
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          shared-key: "electron-macos-v1-${{ matrix.platform.name }}"
+          cache-bin: false
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Electron shell dependencies
+        run: pnpm --dir src/apps/electron install --frozen-lockfile
+
+      - name: Configure Apple Developer ID signing or ad-hoc preview fallback
+        id: apple-signing
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+          OPENBITFUN_REQUIRE_APPLE_SIGNING: ${{ needs.prepare.outputs.sign_and_notarize }}
+        run: |
+          set -euo pipefail
+          bash scripts/ci/setup-macos-signing.sh
+
+          if grep -q '^OPENBITFUN_APPLE_SIGNING_CONFIGURED=true$' "${GITHUB_ENV}" 2>/dev/null; then
+            echo "mode=signed" >> "${GITHUB_OUTPUT}"
+            echo "CSC_NAME=${APPLE_SIGNING_IDENTITY}" >> "${GITHUB_ENV}"
+            echo "Apple Developer ID signing enabled."
+          else
+            echo "mode=adhoc" >> "${GITHUB_OUTPUT}"
+            echo "CSC_IDENTITY_AUTO_DISCOVERY=false" >> "${GITHUB_ENV}"
+            echo "No Apple Developer ID secrets configured; building ad-hoc preview package (CSC_IDENTITY_AUTO_DISCOVERY=false)."
+          fi
+
+      - name: Download and verify target Flashgrep binary
+        run: node scripts/prepare-flashgrep-resource.mjs --target "${{ matrix.platform.target }}"
+
+      - name: Build Rust flint-daemon (${{ matrix.platform.target }}, flint-release)
+        shell: bash
+        run: |
+          set -euo pipefail
+          node src/apps/electron/build-daemon.mjs \
+            --target "${{ matrix.platform.target }}" \
+            --profile flint-release
+
+      - name: Verify built flint-daemon Mach-O architecture
+        shell: bash
+        run: |
+          set -euo pipefail
+          DAEMON_BIN="target/${{ matrix.platform.target }}/flint-release/flint-daemon"
+          test -x "${DAEMON_BIN}"
+          node src/apps/electron/verify-daemon.mjs "${DAEMON_BIN}" --arch "${{ matrix.platform.lipo_arch }}" --arch-only
+
+      - name: Build web-ui (harmony-bundled) and dsh-acp profile
+        shell: bash
+        env:
+          OPENBITFUN_WEB_FONT_PROFILE: harmony-bundled
+        run: |
+          set -euo pipefail
+          pnpm run prebuild:web
+          pnpm run build:web
+          pnpm run prepare:dsh-profile
+          pnpm --dir src/web-ui-next run build
+
+      - name: Build Electron main and preload bundles
+        run: pnpm --dir src/apps/electron run build
+
+      - name: Package macOS DMG and ZIP (${{ matrix.platform.arch }})
+        shell: bash
+        env:
+          FLINT_DAEMON_BIN: ${{ github.workspace }}/target/${{ matrix.platform.target }}/flint-release/flint-daemon
+          FLINT_DAEMON_ARCH: ${{ matrix.platform.arch }}
+          FLINT_DAEMON_TARGET: ${{ matrix.platform.target }}
+          FLINT_DAEMON_PROFILE: flint-release
+        run: |
+          set -euo pipefail
+          pnpm --dir src/apps/electron exec electron-builder \
+            --config electron-builder.yml \
+            --mac dmg zip \
+            "--${{ matrix.platform.arch }}" \
+            "-c.extraMetadata.version=${{ needs.prepare.outputs.version }}"
+
+      - name: Notarize and staple macOS artifacts (when signed)
+        if: steps.apple-signing.outputs.mode == 'signed'
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          dmgs=(src/apps/electron/release/*.dmg)
+          zips=(src/apps/electron/release/*.zip)
+          if [[ "${#dmgs[@]}" -eq 0 ]]; then
+            echo "Expected at least one DMG artifact to notarize." >&2
+            exit 1
+          fi
+
+          for dmg in "${dmgs[@]}"; do
+            echo "Submitting ${dmg} for Apple notarization..."
+            xcrun notarytool submit "${dmg}" \
+              --issuer "${APPLE_API_ISSUER}" \
+              --key-id "${APPLE_API_KEY}" \
+              --key "${APPLE_API_KEY_PATH}" \
+              --wait
+            xcrun stapler staple "${dmg}"
+            xcrun stapler validate "${dmg}"
+            spctl --assess --type open --context context:primary-signature --verbose=4 "${dmg}"
+          done
+
+          for zip in "${zips[@]}"; do
+            echo "Submitting ${zip} for Apple notarization..."
+            xcrun notarytool submit "${zip}" \
+              --issuer "${APPLE_API_ISSUER}" \
+              --key-id "${APPLE_API_KEY}" \
+              --key "${APPLE_API_KEY_PATH}" \
+              --wait
+          done
+
+      - name: Verify packaged .app bundle, daemon Mach-O arch, and web-ui/dist
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+
+          APP_CANDIDATES=(
+            "src/apps/electron/release/mac-${{ matrix.platform.arch }}/Flint.app"
+            "src/apps/electron/release/mac/Flint.app"
+          )
+          APP_BUNDLE=""
+          for candidate in "${APP_CANDIDATES[@]}"; do
+            if [[ -d "${candidate}" ]]; then
+              APP_BUNDLE="${candidate}"
+              break
+            fi
+          done
+          if [[ -z "${APP_BUNDLE}" ]]; then
+            echo "Packaged Flint.app not found under src/apps/electron/release." >&2
+            find src/apps/electron/release -maxdepth 3 >&2
+            exit 1
+          fi
+
+          BUNDLED_DAEMON="${APP_BUNDLE}/Contents/Resources/bin/flint-daemon"
+          WEB_UI_INDEX="${APP_BUNDLE}/Contents/Resources/web-ui/dist/index.html"
+          WEB_UI_NEXT_INDEX="${APP_BUNDLE}/Contents/Resources/web-ui-next/dist/index.html"
+          DSH_PROFILE_DIR="${APP_BUNDLE}/Contents/Resources/resources/dsh-profile"
+
+          echo "Inspecting packaged bundle: ${APP_BUNDLE}"
+          test -f "${BUNDLED_DAEMON}"
+          test -x "${BUNDLED_DAEMON}"
+          lipo "${BUNDLED_DAEMON}" -verify_arch "${{ matrix.platform.lipo_arch }}"
+          file "${BUNDLED_DAEMON}"
+          node src/apps/electron/verify-daemon.mjs "${BUNDLED_DAEMON}" --arch "${{ matrix.platform.lipo_arch }}" --arch-only
+
+          test -s "${WEB_UI_INDEX}"
+          test -s "${WEB_UI_NEXT_INDEX}"
+          test -d "${DSH_PROFILE_DIR}"
+
+          if [[ "${{ steps.apple-signing.outputs.mode }}" == "signed" ]]; then
+            codesign --verify --deep --strict --verbose=2 "${APP_BUNDLE}"
+            spctl --assess --type execute --verbose=4 "${APP_BUNDLE}"
+          else
+            codesign --display --verbose=2 "${APP_BUNDLE}" || true
+          fi
+
+          mkdir -p dist-artifacts
+          VERSION="${{ needs.prepare.outputs.version }}"
+          ARCH="${{ matrix.platform.arch }}"
+          DMG_PATH="src/apps/electron/release/Flint-${VERSION}-mac-${ARCH}.dmg"
+          ZIP_PATH="src/apps/electron/release/Flint-${VERSION}-mac-${ARCH}.zip"
+
+          test -s "${DMG_PATH}"
+          test -s "${ZIP_PATH}"
+          cp "${DMG_PATH}" "${ZIP_PATH}" dist-artifacts/
+          ls -lh dist-artifacts/
+
+      - name: Upload macOS architecture artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: flint-electron-macos-${{ needs.prepare.outputs.version }}-${{ matrix.platform.arch }}
+          path: |
+            dist-artifacts/*.dmg
+            dist-artifacts/*.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  finalize:
+    name: Checksums & Optional GitHub Release Upload
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download built macOS artifacts
+        uses: actions/download-artifact@v7
+        with:
+          pattern: flint-electron-macos-${{ needs.prepare.outputs.version }}-*
+          path: macos-release-assets
+          merge-multiple: true
+
+      - name: Generate Flint-macOS-SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd macos-release-assets
+          shopt -s nullglob
+          files=(Flint-*.dmg Flint-*.zip)
+          if [[ "${#files[@]}" -eq 0 ]]; then
+            echo "No macOS DMG or ZIP artifacts were downloaded." >&2
+            exit 1
+          fi
+          sha256sum "${files[@]}" > Flint-macOS-SHA256SUMS.txt
+          cat Flint-macOS-SHA256SUMS.txt
+          sha256sum --check Flint-macOS-SHA256SUMS.txt
+
+      - name: Upload combined macOS release bundle artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: flint-electron-macos-${{ needs.prepare.outputs.version }}-bundle
+          path: |
+            macos-release-assets/Flint-*.dmg
+            macos-release-assets/Flint-*.zip
+            macos-release-assets/Flint-macOS-SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish macOS assets to GitHub Release (append-only)
+        if: needs.prepare.outputs.upload_to_release == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          TARGET_COMMIT: ${{ needs.prepare.outputs.checkout_ref }}
+        run: |
+          set -euo pipefail
+          # Create the release only if it does not already exist; otherwise append
+          # macOS assets without touching Windows/Linux/Android release assets.
+          if ! gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release create "${RELEASE_TAG}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --target "${TARGET_COMMIT}" \
+              --title "Flint ${RELEASE_VERSION}" \
+              --notes "Flint macOS Electron packages (Apple Silicon arm64 & Intel x64)." \
+              --prerelease
+          fi
+
+          # Upload only the macOS assets produced by this run; --clobber replaces
+          # only identically named macOS files if re-running the same tag.
+          shopt -s nullglob
+          assets=(
+            macos-release-assets/Flint-*.dmg
+            macos-release-assets/Flint-*.zip
+            macos-release-assets/Flint-macOS-SHA256SUMS.txt
+          )
+          gh release upload "${RELEASE_TAG}" "${assets[@]}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --clobber
+
+          gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" --json url,tagName,assets

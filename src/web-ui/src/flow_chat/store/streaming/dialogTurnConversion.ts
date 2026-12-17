@@ -21,6 +21,115 @@ import {
   normalizeLiveRoundStatus,
   normalizeLiveTurnStatus,
 } from './streamReconciliation';
+import { recordFlowChatDiagnostic } from '../../services/flowChatDiagnosticsBridge';
+
+/**
+ * Hard UI-memory guardrails for persisted historical tool payloads.
+ *
+ * Real-world assistant sessions (e.g. `view_image`, `RunCode`, web scrapes) can
+ * persist single turns >90 MB filled with raw base64 images or multi-megabyte
+ * tool stdout. Hydrating those verbatim into React / Zustand state saturates V8
+ * heap and freezes the renderer on session switch. Truncating settled tool
+ * strings at hydration keeps UI memory bounded without touching disk storage.
+ */
+export const MAX_PERSISTED_TOOL_STRING_CHARS = 128 * 1024; // 128 KB per tool result/input string
+export const MAX_PERSISTED_DATA_URI_CHARS = 64 * 1024;     // 64 KB cap for inline base64 data URIs in tool payloads
+const PERSISTED_TOOL_STRING_HEAD_CHARS = 64 * 1024;
+const PERSISTED_TOOL_STRING_TAIL_CHARS = 16 * 1024;
+const MAX_SANITIZE_DEPTH = 6;
+
+interface SanitizeStats {
+  truncatedFields: number;
+  strippedBytes: number;
+}
+
+function isLargeBase64LikeString(value: string): boolean {
+  if (value.length <= MAX_PERSISTED_DATA_URI_CHARS) return false;
+  if (value.startsWith('data:image/') || value.startsWith('data:application/') || value.startsWith('data:audio/') || value.startsWith('data:video/')) {
+    return true;
+  }
+  // Pure raw base64 blobs (e.g. view_image image_base64 / data fields > 128KB without whitespace).
+  // Sample head, middle, and tail and require base64-like character diversity so repeated characters
+  // or long single-line logs/hex strings still preserve head + tail context instead of being dropped.
+  if (value.length > MAX_PERSISTED_TOOL_STRING_CHARS) {
+    const mid = Math.floor(value.length / 2);
+    const head = value.slice(0, 256);
+    const middle = value.slice(mid, mid + 256);
+    const tail = value.slice(-256);
+    const base64Alphabet = /^[A-Za-z0-9+/=_-]+$/;
+    if (base64Alphabet.test(head) && base64Alphabet.test(middle) && base64Alphabet.test(tail)) {
+      const hasUpper = /[A-Z]/.test(head);
+      const hasLower = /[a-z]/.test(head);
+      const hasDigit = /[0-9]/.test(head);
+      const distinctChars = new Set(head).size;
+      if (hasUpper && hasLower && hasDigit && distinctChars >= 24) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function truncateOversizedPersistedString(value: string, stats: SanitizeStats): string {
+  if (isLargeBase64LikeString(value)) {
+    const approxKb = Math.round(value.length / 1024);
+    stats.truncatedFields += 1;
+    stats.strippedBytes += value.length;
+    return `[Binary/Base64 payload omitted from UI memory (~${approxKb} KB) to prevent renderer freeze]`;
+  }
+  if (value.length <= MAX_PERSISTED_TOOL_STRING_CHARS) {
+    return value;
+  }
+  const omittedChars = value.length - PERSISTED_TOOL_STRING_HEAD_CHARS - PERSISTED_TOOL_STRING_TAIL_CHARS;
+  stats.truncatedFields += 1;
+  stats.strippedBytes += omittedChars;
+  return (
+    `${value.slice(0, PERSISTED_TOOL_STRING_HEAD_CHARS)}\n` +
+    `... [${Math.round(omittedChars / 1024)} KB omitted from UI memory for performance] ...\n` +
+    `${value.slice(value.length - PERSISTED_TOOL_STRING_TAIL_CHARS)}`
+  );
+}
+
+export function sanitizePersistedToolPayload<T>(
+  value: T,
+  stats: SanitizeStats = { truncatedFields: 0, strippedBytes: 0 },
+  depth = 0,
+): T {
+  if (value === null || value === undefined || depth > MAX_SANITIZE_DEPTH) {
+    return value;
+  }
+  if (typeof value === 'string') {
+    const next = truncateOversizedPersistedString(value, stats);
+    return next as unknown as T;
+  }
+  if (Array.isArray(value)) {
+    let changed = false;
+    const mapped = value.map(entry => {
+      const next = sanitizePersistedToolPayload(entry, stats, depth + 1);
+      if (next !== entry) changed = true;
+      return next;
+    });
+    return (changed ? mapped : value) as unknown as T;
+  }
+  if (typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    let changed = false;
+    let clone: Record<string, unknown> | null = null;
+    for (const key of Object.keys(record)) {
+      const orig = record[key];
+      const next = sanitizePersistedToolPayload(orig, stats, depth + 1);
+      if (next !== orig) {
+        if (!changed) {
+          clone = { ...record };
+          changed = true;
+        }
+        clone![key] = next;
+      }
+    }
+    return (changed && clone ? clone : value) as T;
+  }
+  return value;
+}
 
 /**
  * Heal legacy ACP transcripts where a long-running tool (e.g. `schedule`
@@ -111,7 +220,8 @@ export function convertPersistedTurnsToDialogTurns(
     onPersistedTurn?: (turn: DialogTurn) => void;
   },
 ): DialogTurn[] {
-  return turns.map((turn) => {
+  const sanitizeStats: SanitizeStats = { truncatedFields: 0, strippedBytes: 0 };
+  const convertedTurns = turns.map((turn) => {
     const isLiveTurn = options?.activeTurnId === turn.turnId;
     const metadata = turn.userMessage.metadata;
     const metaImages = metadata?.images;
@@ -171,23 +281,26 @@ export function convertPersistedTurnsToDialogTurns(
           attemptId: text.attemptId,
           attemptIndex: text.attemptIndex,
         })),
-        ...round.toolItems.map((tool: any) => ({
-          id: tool.id,
-          type: 'tool' as const,
-          toolName: tool.toolName,
-          importedSource: isExternalSessionEcosystem(metadata?.importedFrom)
-            ? metadata.importedFrom
-            : undefined,
-          toolCall: tool.toolCall,
-          interruptionReason: normalizePersistedToolInterruptionReason(
-            tool.interruptionReason,
-            tool.status,
-          ),
-          toolResult: tool.toolResult,
-          aiIntent: tool.aiIntent,
-          requiresConfirmation: tool.requiresConfirmation,
-          userConfirmed: tool.userConfirmed,
-          acpPermission: tool.acpPermission,
+        ...round.toolItems.map((tool: any) => {
+          const safeToolCall = isLiveTurn ? tool.toolCall : sanitizePersistedToolPayload(tool.toolCall, sanitizeStats);
+          const safeToolResult = isLiveTurn ? tool.toolResult : sanitizePersistedToolPayload(tool.toolResult, sanitizeStats);
+          return {
+            id: tool.id,
+            type: 'tool' as const,
+            toolName: tool.toolName,
+            importedSource: isExternalSessionEcosystem(metadata?.importedFrom)
+              ? metadata.importedFrom
+              : undefined,
+            toolCall: safeToolCall,
+            interruptionReason: normalizePersistedToolInterruptionReason(
+              tool.interruptionReason,
+              tool.status,
+            ),
+            toolResult: safeToolResult,
+            aiIntent: tool.aiIntent,
+            requiresConfirmation: tool.requiresConfirmation,
+            userConfirmed: tool.userConfirmed,
+            acpPermission: tool.acpPermission,
           startTime: tool.startTime,
           endTime: tool.endTime,
           durationMs: tool.durationMs,
@@ -213,8 +326,9 @@ export function convertPersistedTurnsToDialogTurns(
           subagentModelId: tool.subagentModelId,
           subagentModelDisplayName: tool.subagentModelDisplayName,
           attemptId: tool.attemptId,
-          attemptIndex: tool.attemptIndex,
-        })),
+            attemptIndex: tool.attemptIndex,
+          };
+        }),
         ...(round.thinkingItems || []).map((thinking: any) => ({
           id: thinking.id,
           type: 'thinking' as const,
@@ -333,4 +447,12 @@ export function convertPersistedTurnsToDialogTurns(
     }
     return converted;
   });
+  if (sanitizeStats.truncatedFields > 0) {
+    recordFlowChatDiagnostic('persisted_tool_payload_sanitized', {
+      turnCount: convertedTurns.length,
+      truncatedFields: sanitizeStats.truncatedFields,
+      strippedKB: Math.round(sanitizeStats.strippedBytes / 1024),
+    }, { forceWarn: sanitizeStats.strippedBytes >= 512 * 1024 });
+  }
+  return convertedTurns;
 }

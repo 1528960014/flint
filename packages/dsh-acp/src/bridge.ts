@@ -313,6 +313,7 @@ export function apply(ctx: Context, config: AcpConfig): void {
   const llm = ctx.get('llm')
   const logger = ctx.logger
   const sessions = new Map<SessionId, SessionRecord>()
+  const loadingSessions = new Map<SessionId, Promise<SessionRecord>>()
   const publishReasoning = config.reasoning ?? true
   let closed = false
   let conn: AgentSideConnection
@@ -760,6 +761,9 @@ export function apply(ctx: Context, config: AcpConfig): void {
       // `tool/result` settles it to completed or failed.
       update(record, { sessionUpdate: 'tool_call_update', toolCallId: callId, status: 'in_progress' })
       return 'allowed-once'
+    }, (error: unknown) => {
+      logger.warn(`acp: session/request_permission failed: ${String(error)}`)
+      return 'cancelled'
     })
   })
 
@@ -866,55 +870,80 @@ export function apply(ctx: Context, config: AcpConfig): void {
           return configOptions.length === 0 ? {} : { configOptions }
         }
 
+        // Deduplicate concurrent `session/load` calls for the same cold session
+        // so two overlapping calls never resume competing agents for one SessionId.
+        const inflightLoad = loadingSessions.get(sessionId)
+        if (inflightLoad !== undefined) {
+          const loaded = await inflightLoad
+          assertOpen()
+          replayHistory(loaded)
+          const configOptions = await sessionOptions(loaded)
+          return configOptions.length === 0 ? {} : { configOptions }
+        }
+
         const archive = ctx.get('sessionPersistence') as SessionArchive | undefined
         if (archive === undefined) throw invalidParams('this deployment persists no sessions')
-        // Absent, unreadable, and written-by-an-incompatible-format all mean the
-        // same thing to a client — this conversation cannot be reopened — and
-        // saying so as an invalid parameter is what lets it fall back to
-        // `session/new` knowing why.
-        const inspected = await archive.inspect(sessionId).catch((error: unknown) => {
-          throw invalidParams(`cannot load session ${sessionId}: ${errorChain(error)}`)
-        })
-        if (inspected.meta.cwd !== params.cwd) {
-          throw invalidParams(
-            `session ${sessionId} belongs to "${inspected.meta.cwd ?? '(none)'}", not "${params.cwd}"`,
-          )
+
+        const loadTask = (async (): Promise<SessionRecord> => {
+          // Absent, unreadable, and written-by-an-incompatible-format all mean the
+          // same thing to a client — this conversation cannot be reopened — and
+          // saying so as an invalid parameter is what lets it fall back to
+          // `session/new` knowing why.
+          const inspected = await archive.inspect(sessionId).catch((error: unknown) => {
+            throw invalidParams(`cannot load session ${sessionId}: ${errorChain(error)}`)
+          })
+          if (inspected.meta.cwd !== params.cwd) {
+            throw invalidParams(
+              `session ${sessionId} belongs to "${inspected.meta.cwd ?? '(none)'}", not "${params.cwd}"`,
+            )
+          }
+          const composed = presets === undefined
+            ? undefined
+            : resolveSessionPreset({ header: inspected.meta, events: inspected.events })
+          const modelSeed = agentOptions(ctx, config)
+          const modelSelection: ModelSelectionRef = { current: undefined, assembled: undefined }
+          const handle = await agents.resume({
+            resumeSessionId: sessionId,
+            agentOptions: modelSeed,
+            setup: async (agentCtx: Context) => {
+              installModelSelection(agentCtx, modelSelection)
+              if (presets !== undefined && composed !== undefined) await presets.mount(agentCtx, composed)
+            },
+          })
+          /* v8 ignore next 4 -- a real stdio close can race an in-flight resume. */
+          if (closed) {
+            await handle.dispose()
+            throw internalError('connection closed during session/load')
+          }
+          const record: SessionRecord = {
+            agent: handle.agent,
+            dispose: () => handle.dispose(),
+            streamedText: new Set(),
+            streamedReasoning: new Set(),
+            published: new Map(),
+            presetId: composed,
+            configSwitch: undefined,
+            // A session with turns is already locked, and the response below says
+            // so; only a session reopened before its first turn can still be
+            // told, by the `turn/start` that starts it.
+            presetLockPublished: !sessionBlank(handle.agent.session),
+            modelSelection,
+            modelSeed,
+            inflight: undefined,
+          }
+          sessions.set(sessionId, record)
+          return record
+        })()
+
+        loadingSessions.set(sessionId, loadTask)
+        let record: SessionRecord
+        try {
+          record = await loadTask
+        } finally {
+          if (loadingSessions.get(sessionId) === loadTask) {
+            loadingSessions.delete(sessionId)
+          }
         }
-        const composed = presets === undefined
-          ? undefined
-          : resolveSessionPreset({ header: inspected.meta, events: inspected.events })
-        const modelSeed = agentOptions(ctx, config)
-        const modelSelection: ModelSelectionRef = { current: undefined, assembled: undefined }
-        const handle = await agents.resume({
-          resumeSessionId: sessionId,
-          agentOptions: modelSeed,
-          setup: async (agentCtx: Context) => {
-            installModelSelection(agentCtx, modelSelection)
-            if (presets !== undefined && composed !== undefined) await presets.mount(agentCtx, composed)
-          },
-        })
-        /* v8 ignore next 4 -- a real stdio close can race an in-flight resume. */
-        if (closed) {
-          await handle.dispose()
-          throw internalError('connection closed during session/load')
-        }
-        const record: SessionRecord = {
-          agent: handle.agent,
-          dispose: () => handle.dispose(),
-          streamedText: new Set(),
-          streamedReasoning: new Set(),
-          published: new Map(),
-          presetId: composed,
-          configSwitch: undefined,
-          // A session with turns is already locked, and the response below says
-          // so; only a session reopened before its first turn can still be
-          // told, by the `turn/start` that starts it.
-          presetLockPublished: !sessionBlank(handle.agent.session),
-          modelSelection,
-          modelSeed,
-          inflight: undefined,
-        }
-        sessions.set(sessionId, record)
         replayHistory(record)
         const configOptions = await sessionOptions(record)
         return configOptions.length === 0 ? {} : { configOptions }
@@ -1057,6 +1086,10 @@ export function apply(ctx: Context, config: AcpConfig): void {
               // stop reasons; only normal quiescence reports end_turn.
               inflight.resolve(end.kind === 'max-tokens' ? 'end_turn' : turnEndToStopReason(end))
             }
+          }, (error: unknown) => {
+            if (record.inflight !== inflight) return
+            record.inflight = undefined
+            inflight.reject(internalError(`turn failed: ${errorChain(error)}`))
           })
         })
         return { stopReason }
@@ -1158,9 +1191,13 @@ function agentOptions(ctx: Context, config: AcpConfig): { provider?: string; mod
 
 /** Reject session features outside this bridge's contract. */
 function validateSessionParams(params: NewSessionRequest | LoadSessionRequest): void {
-  if (!isAbsolute(params.cwd)) throw invalidParams(`cwd must be an absolute path: ${params.cwd}`)
+  if (typeof params.cwd !== 'string' || !isAbsolute(params.cwd)) {
+    throw invalidParams(`cwd must be an absolute path: ${String(params.cwd)}`)
+  }
   if (params.additionalDirectories !== undefined && params.additionalDirectories.length > 0) {
     throw invalidParams('additionalDirectories is not supported')
   }
-  if (params.mcpServers.length > 0) throw invalidParams('mcpServers is not supported')
+  if (Array.isArray(params.mcpServers) && params.mcpServers.length > 0) {
+    throw invalidParams('mcpServers is not supported')
+  }
 }

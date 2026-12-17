@@ -1,4 +1,4 @@
-import type { WorkspaceInfo } from '@/shared/types';
+import { WorkspaceKind, type WorkspaceInfo } from '@/shared/types';
 import type { GitBasicInfoOptions } from '@/tools/git/hooks/useGitState';
 
 export const WORKSPACE_GIT_BASIC_INFO_SOURCE = 'workspace_item_git_basic_info';
@@ -10,9 +10,22 @@ export const WORKSPACE_GIT_PENDING_CANCEL_SOURCES = [
 export const WORKSPACE_GIT_PENDING_CANCEL_REASONS = ['mount', 'visibility'] as const;
 
 export function getWorkspaceGitBasicInfoOptions(
-  _workspace: WorkspaceInfo,
+  workspace: WorkspaceInfo,
   isActive: boolean
 ): GitBasicInfoOptions | undefined {
+  // Assistant workspaces never render a git branch badge and frequently contain
+  // massive untracked scratch folders (e.g. .tmp/, downloaded artifacts). Never
+  // trigger passive git status/branch scans when clicking an assistant row.
+  if (workspace.workspaceKind === WorkspaceKind.Assistant) {
+    return {
+      isActive: false,
+      refreshOnMount: false,
+      refreshOnActive: false,
+      participateInWindowFocusRefresh: false,
+      debugSource: WORKSPACE_GIT_BASIC_INFO_SOURCE,
+      cancelPendingRefreshSources: WORKSPACE_GIT_AUTO_REFRESH_SOURCES,
+    };
+  }
   return {
     isActive,
     refreshOnMount: isActive,

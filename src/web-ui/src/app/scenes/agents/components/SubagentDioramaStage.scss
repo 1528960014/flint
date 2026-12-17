@@ -38,7 +38,7 @@
     transform: translateX(-50%);
     z-index: 3;
     pointer-events: none;
-    transition: transform 0.28s cubic-bezier(0.22, 1.25, 0.36, 1);
+    transition: transform 0.28s var(--flint-ease-arc);
   }
 
   &.is-hovered &__actor-slot {
@@ -60,7 +60,7 @@
   }
 
   &__contact-shadow {
-    transition: transform 0.28s cubic-bezier(0.22, 1.25, 0.36, 1), opacity 0.28s ease;
+    transition: transform 0.28s var(--flint-ease-arc), opacity 0.28s ease;
     transform-origin: 100px 107px;
   }
 

@@ -360,15 +360,12 @@ async fn dispatch_shell(
     name: &str,
     params: &Value,
 ) -> SparkHostDispatchResult<Value> {
-    dispatch_shell_in(
-        policy,
-        app_data_dir,
-        workspace_dir,
-        name,
-        params,
-        &trusted_program_dirs(),
-    )
-    .await
+    let roots = tokio::task::spawn_blocking(trusted_program_dirs)
+        .await
+        .map_err(|e| {
+            SparkHostDispatchError::service(format!("shell.exec program dirs task failed: {e}"))
+        })?;
+    dispatch_shell_in(policy, app_data_dir, workspace_dir, name, params, &roots).await
 }
 
 async fn dispatch_shell_in(
@@ -392,12 +389,30 @@ async fn dispatch_shell_in(
                 .collect()
         })
         .unwrap_or_default();
-    let program = resolve_shell_program(&allow, &plan.first_token, roots)?;
     let argv = plan
         .argv
         .as_ref()
         .ok_or_else(|| deny("Missing program arguments"))?;
-    let safe_cwd = resolve_shell_cwd(&plan.cwd, policy, app_data_dir, workspace_dir)?;
+    let first_token = plan.first_token.clone();
+    let plan_cwd = plan.cwd.clone();
+    let policy_owned = policy.clone();
+    let app_data_owned = app_data_dir.to_path_buf();
+    let workspace_owned = workspace_dir.map(Path::to_path_buf);
+    let roots_owned = roots.to_vec();
+    let (program, safe_cwd) = tokio::task::spawn_blocking(move || {
+        let program = resolve_shell_program(&allow, &first_token, &roots_owned)?;
+        let safe_cwd = resolve_shell_cwd(
+            &plan_cwd,
+            &policy_owned,
+            &app_data_owned,
+            workspace_owned.as_deref(),
+        )?;
+        Ok::<_, SparkHostDispatchError>((program, safe_cwd))
+    })
+    .await
+    .map_err(|e| {
+        SparkHostDispatchError::service(format!("shell.exec path resolution task failed: {e}"))
+    })??;
     let mut cmd = crate::process::create_tokio_command(program.as_os_str());
     cmd.args(&argv[1..]);
     cmd.env(
@@ -410,11 +425,14 @@ async fn dispatch_shell_in(
     for (key, value) in shell_exec_default_env() {
         cmd.env(key, value);
     }
-
-    let output =
-        crate::process::output_with_timeout(&mut cmd, Duration::from_millis(plan.timeout_ms), None)
-            .await
-            .map_err(|e| {
+    const MAX_SHELL_OUTPUT_BYTES: u64 = 4 * 1024 * 1024;
+    let output = crate::process::output_with_timeout(
+        &mut cmd,
+        Duration::from_millis(plan.timeout_ms),
+        Some(MAX_SHELL_OUTPUT_BYTES),
+    )
+    .await
+    .map_err(|e| {
                 if e.kind() == std::io::ErrorKind::TimedOut {
                     SparkHostDispatchError::service(format!(
                         "shell.exec timed out after {}ms",
@@ -632,6 +650,8 @@ async fn dispatch_net(
         let pinned_address = resolve_public_address(&current_url).await?;
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(60))
             .resolve(host, pinned_address)
             .build()
             .map_err(|error| {

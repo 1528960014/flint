@@ -21,10 +21,14 @@ use tokio::sync::Semaphore;
 
 use crate::calltrace::{trace_dir_for_session, CallTrace};
 use crate::compaction::{
-    serialize_for_summary, summary_prompt_text, effective_threshold, estimate_context_tokens, is_context_overflow,
-    make_usage_checkpoint, prepare_at_boundary, resolve_settings, summary_item, SUMMARY_SYSTEM,
+    effective_threshold, estimate_context_tokens, fold_aged_tool_outputs, is_context_overflow,
+    make_usage_checkpoint, prepare_at_boundary, resolve_settings, serialize_for_summary,
+    summary_item, summary_prompt_text, EpistemicDecayPolicy, SUMMARY_SYSTEM,
 };
-use crate::config::{unix_now_secs, KernelConfig, ProviderKind, SessionMeta};
+use crate::config::{
+    unix_now_secs, KernelConfig, ProviderKind, SessionMeta, SessionRuntimeMetrics,
+    ToolLatencySummary,
+};
 use crate::extension::{
     AfterTurnContext, AfterTurnDecision, BeforeTurnInput, ExtensionRuntime, ScopeId,
     TransformContextInput,
@@ -497,6 +501,100 @@ impl CompactionBackoff {
     }
 }
 
+const MAX_LATENCY_SAMPLES: usize = 256;
+
+#[derive(Default)]
+struct ToolLatencyBucket {
+    calls: u64,
+    errors: u64,
+    total_ms: u64,
+    max_ms: u64,
+    samples: Vec<u64>,
+}
+
+impl ToolLatencyBucket {
+    fn record(&mut self, duration_ms: u64, is_error: bool) {
+        self.calls = self.calls.saturating_add(1);
+        if is_error {
+            self.errors = self.errors.saturating_add(1);
+        }
+        self.total_ms = self.total_ms.saturating_add(duration_ms);
+        self.max_ms = self.max_ms.max(duration_ms);
+        if self.samples.len() >= MAX_LATENCY_SAMPLES {
+            self.samples.remove(0);
+        }
+        self.samples.push(duration_ms);
+    }
+
+    fn summary(&self) -> ToolLatencySummary {
+        ToolLatencySummary {
+            calls: self.calls,
+            errors: self.errors,
+            total_ms: self.total_ms,
+            p50_ms: percentile_ms(&self.samples, 50),
+            p95_ms: percentile_ms(&self.samples, 95),
+            max_ms: self.max_ms,
+        }
+    }
+}
+
+fn percentile_ms(samples: &[u64], pct: usize) -> u64 {
+    if samples.is_empty() {
+        return 0;
+    }
+    let mut sorted = samples.to_vec();
+    sorted.sort_unstable();
+    let idx = ((sorted.len().saturating_sub(1)) * pct + 50) / 100;
+    sorted[idx.min(sorted.len() - 1)]
+}
+
+#[derive(Default)]
+struct RuntimeTelemetry {
+    all_tool_samples: Vec<u64>,
+    max_tool_ms: u64,
+    per_tool: HashMap<String, ToolLatencyBucket>,
+    last_request_tools_fingerprint: Option<String>,
+    last_request_prompt_fingerprint: Option<String>,
+}
+
+impl RuntimeTelemetry {
+    fn record_tool(&mut self, tool_name: &str, duration_ms: u64, is_error: bool) {
+        self.max_tool_ms = self.max_tool_ms.max(duration_ms);
+        if self.all_tool_samples.len() >= MAX_LATENCY_SAMPLES {
+            self.all_tool_samples.remove(0);
+        }
+        self.all_tool_samples.push(duration_ms);
+        self.per_tool
+            .entry(tool_name.to_string())
+            .or_default()
+            .record(duration_ms, is_error);
+    }
+
+    fn snapshot(&self, meta: &SessionMeta) -> SessionRuntimeMetrics {
+        SessionRuntimeMetrics {
+            cache_hit_ratio: meta.cache_hit_ratio(),
+            input_tokens: meta.input_tokens,
+            cached_tokens: meta.cached_tokens,
+            cache_write_tokens: meta.cache_write_tokens,
+            output_tokens: meta.output_tokens,
+            tool_calls: meta.tool_calls,
+            tool_errors: meta.tool_errors,
+            tool_output_truncations: meta.tool_output_truncations,
+            tool_output_chars_saved: meta.tool_output_chars_saved,
+            epistemic_decay_folds: meta.epistemic_decay_folds,
+            loop_interventions: meta.loop_interventions,
+            tool_latency_p50_ms: percentile_ms(&self.all_tool_samples, 50),
+            tool_latency_p95_ms: percentile_ms(&self.all_tool_samples, 95),
+            tool_latency_max_ms: self.max_tool_ms,
+            per_tool: self
+                .per_tool
+                .iter()
+                .map(|(k, v)| (k.clone(), v.summary()))
+                .collect(),
+        }
+    }
+}
+
 /// Core stateful session owned by `flint-kernel` (prompt-agnostic & tool-agnostic).
 pub struct KernelSession {
     session_id: String,
@@ -520,6 +618,7 @@ pub struct KernelSession {
     prev_cached_tokens: u64,
     active_preset_scope: Option<ScopeId>,
     compaction_backoff: CompactionBackoff,
+    telemetry: RuntimeTelemetry,
     preset_auto_compaction: bool,
     session_auto_compaction: bool,
     app_auto_compaction: bool,
@@ -596,6 +695,7 @@ impl KernelSession {
             request_ends: Vec::new(),
             rejected_fields: HashMap::new(),
             compaction_backoff: CompactionBackoff::default(),
+            telemetry: RuntimeTelemetry::default(),
             prev_cached_tokens: 0,
             active_preset_scope: None,
             preset_auto_compaction: true,
@@ -643,6 +743,7 @@ impl KernelSession {
             request_ends: Vec::new(),
             rejected_fields: HashMap::new(),
             compaction_backoff: CompactionBackoff::default(),
+            telemetry: RuntimeTelemetry::default(),
             prev_cached_tokens: 0,
             active_preset_scope: None,
             preset_auto_compaction: true,
@@ -717,6 +818,11 @@ impl KernelSession {
         Ok(())
     }
 
+    /// Snapshot of session runtime telemetry (cache hit rate, tool latency P50/P95, truncations, loop interventions).
+    pub fn runtime_metrics(&self) -> SessionRuntimeMetrics {
+        self.telemetry.snapshot(&self.meta)
+    }
+
     /// Canonical one-line resource meter (used by Freehand preset when `config.status_line == true`).
     pub fn format_status_line(&self) -> String {
         let m = &self.meta;
@@ -737,21 +843,26 @@ impl KernelSession {
             }
             _ => "",
         };
+        let cache_pct = if m.input_tokens > 0 {
+            format!(" / {:.0}%", m.cache_hit_ratio() * 100.0)
+        } else {
+            String::new()
+        };
         let mins = (unix_now_secs() - m.t0).max(0.0) / 60.0;
         format!(
-            "[harness] turn {} | context {}{} tokens | total in {} (cached {}) out {}{} | {:.1} min elapsed{}",
+            "[harness] turn {} | context {}{} tokens | total in {} (cached {}{}) out {}{} | {:.1} min elapsed{}",
             m.turn,
             format_commas_u64(m.last_context_tokens),
             window,
             format_commas_u64(m.input_tokens),
             format_commas_u64(m.cached_tokens),
+            cache_pct,
             format_commas_u64(m.output_tokens),
             cost,
             mins,
             high_hint
         )
     }
-
     pub fn tree(&self) -> &SessionTree {
         &self.tree
     }
@@ -1125,6 +1236,7 @@ impl KernelSession {
 
             // Auto-compaction check if enabled.
             let comp_settings = resolve_settings(&self.config);
+            let mut decay_eligible_est: Option<(u64, u64)> = None;
             if comp_settings.enabled && !overflow_retry && self.compaction_backoff.ready(Instant::now()) {
                 if let Some(threshold) = effective_threshold(&self.config, &comp_settings) {
                     let est = estimate_context_tokens(
@@ -1137,12 +1249,52 @@ impl KernelSession {
                     if est >= threshold {
                         match self.run_compaction(&turn_id, "threshold", &wire_items, est, cancel.clone()).await {
                             Ok(true) => wire_items = self.tree.active_wire_items(self.config.provider),
-                            Ok(false) => {},
-                            Err(_) if !cancel.is_cancelled() => self.compaction_backoff.failed(Instant::now()),
+                            Ok(false) => {
+                                decay_eligible_est = Some((est, threshold));
+                            }
+                            Err(_) if !cancel.is_cancelled() => {
+                                self.compaction_backoff.failed(Instant::now());
+                                decay_eligible_est = Some((est, threshold));
+                            }
                             Err(_) => {},
                         }
                         if cancel.is_cancelled() { break KernelTurnOutcome::Cancelled; }
+                    } else if est.saturating_mul(100) >= threshold.saturating_mul(85) {
+                        decay_eligible_est = Some((est, threshold));
                     }
+                }
+            } else if !comp_settings.enabled {
+                if let Some(threshold) = effective_threshold(&self.config, &comp_settings) {
+                    let est = estimate_context_tokens(
+                        &self.config,
+                        &system_prompt,
+                        &wire_tools,
+                        &wire_items,
+                        self.meta.compaction_usage.as_ref(),
+                    );
+                    if est.saturating_mul(100) >= threshold.saturating_mul(85) {
+                        decay_eligible_est = Some((est, threshold));
+                    }
+                }
+            }
+
+            // Ephemeral read-only epistemic decay folding for aged oversized tool outputs when
+            // context pressure is elevated (>=85% of threshold). Never mutates `SessionTree`.
+            if decay_eligible_est.is_some() {
+                let decay = fold_aged_tool_outputs(
+                    &mut wire_items,
+                    self.config.provider,
+                    EpistemicDecayPolicy::default(),
+                );
+                if decay.folded_outputs > 0 {
+                    self.meta.epistemic_decay_folds = self
+                        .meta
+                        .epistemic_decay_folds
+                        .saturating_add(decay.folded_outputs as u64);
+                    self.ports.events.emit(KernelEvent::Log(format!(
+                        "[harness] epistemic_decay_folded outputs={} chars_reclaimed={}",
+                        decay.folded_outputs, decay.chars_reclaimed
+                    )));
                 }
             }
 
@@ -1355,6 +1507,11 @@ impl KernelSession {
                 if let Some(feedback) =
                     batch_tracker.feedback(self.extensions.workspace_generation(), &batch)
                 {
+                    self.meta.loop_interventions = self.meta.loop_interventions.saturating_add(1);
+                    self.ports.events.emit(KernelEvent::Log(format!(
+                        "[harness] loop_intervention count={}",
+                        self.meta.loop_interventions
+                    )));
                     if let Err(error) =
                         self.append_turn_feedback(&turn_id, "[batch-feedback]", feedback)
                     {
@@ -1558,10 +1715,29 @@ impl KernelSession {
                     self.tree.path().is_some().then_some(self.session_dir.as_path()),
                 );
                 if let Some((orig_chars, kept_chars)) = truncated_info {
+                    self.meta.tool_output_truncations =
+                        self.meta.tool_output_truncations.saturating_add(1);
+                    self.meta.tool_output_chars_saved = self
+                        .meta
+                        .tool_output_chars_saved
+                        .saturating_add(orig_chars.saturating_sub(kept_chars) as u64);
                     self.ports.events.emit(KernelEvent::Log(format!(
                         "[harness] tool_output_truncated tool={tool_name} orig_chars={orig_chars} kept_chars={kept_chars}"
                     )));
                 }
+                let duration_ms = match completion.event.as_ref() {
+                    Some(KernelEvent::ToolCompleted { duration_ms, .. }) => *duration_ms,
+                    _ => 0,
+                };
+                self.meta.tool_latency_ms_total = self
+                    .meta
+                    .tool_latency_ms_total
+                    .saturating_add(duration_ms);
+                if output.is_error {
+                    self.meta.tool_errors = self.meta.tool_errors.saturating_add(1);
+                }
+                self.telemetry
+                    .record_tool(&tool_name, duration_ms, output.is_error);
                 checkpoint.commit_result(
                     &mut self.tree,
                     call_id,
@@ -1614,24 +1790,45 @@ impl KernelSession {
         }
 
         // CacheBreak diagnostic when cached tokens drop significantly on consecutive rounds.
+        let prompt_fp = crate::compaction::fingerprint(system_prompt);
+        let tools_fp = crate::compaction::fingerprint(wire_tools);
+        let prompt_changed = self
+            .telemetry
+            .last_request_prompt_fingerprint
+            .as_deref()
+            .is_some_and(|prev| prev != prompt_fp);
+        let tools_changed = self
+            .telemetry
+            .last_request_tools_fingerprint
+            .as_deref()
+            .is_some_and(|prev| prev != tools_fp);
         if self.prev_cached_tokens >= 2048
             && resp.usage.cached_tokens + 1024 < self.prev_cached_tokens
         {
             let drop_tokens = self
                 .prev_cached_tokens
                 .saturating_sub(resp.usage.cached_tokens);
+            let reason = match (prompt_changed, tools_changed) {
+                (true, true) => {
+                    "prompt cache read tokens dropped after system prompt and tool schema changed"
+                }
+                (true, false) => "prompt cache read tokens dropped after system prompt changed",
+                (false, true) => "prompt cache read tokens dropped after tool schema changed",
+                (false, false) => "prompt cache read tokens dropped unexpectedly",
+            };
             self.ports.events.emit(KernelEvent::CacheBreak {
                 round: round_index,
                 prev_cached_tokens: self.prev_cached_tokens,
                 curr_cached_tokens: resp.usage.cached_tokens,
                 drop_tokens,
-                reason: "prompt cache read tokens dropped unexpectedly".to_string(),
+                reason: reason.to_string(),
             });
         }
+        self.telemetry.last_request_prompt_fingerprint = Some(prompt_fp);
+        self.telemetry.last_request_tools_fingerprint = Some(tools_fp);
         if resp.usage.cached_tokens > 0 {
             self.prev_cached_tokens = resp.usage.cached_tokens;
         }
-
         self.ports.events.emit(KernelEvent::UsageUpdated {
             model_config_id: self.config.metadata.get("catalog_model_id").cloned(),
             reported_total_tokens: resp.usage.total_tokens,
@@ -2351,11 +2548,15 @@ async fn invoke_registered_tool_with_completion(
     }
 
     let update_sink = ctx.update_sink(effective_name.to_string());
-    let mut output = match tool.execute(input.clone(), &ctx, update_sink).await {
-        Ok(out) => out,
-        Err(err) => ToolOutput::error(err.to_string()),
-    };
-
+    let allow_transient_retry = !may_write_files && tool.transient_retry_safe(&input);
+    let mut output = execute_tool_with_bounded_retry(
+        tool.as_ref(),
+        &input,
+        &ctx,
+        update_sink,
+        allow_transient_retry,
+    )
+    .await;
     // Hook: after_tool_call.
     extensions
         .run_after_tool_execution(
@@ -2576,6 +2777,85 @@ fn guard_tool_output_for_context(
         }
     }
     Some((orig_chars, kept_chars))
+}
+
+const MAX_IDEMPOTENT_TOOL_RETRIES: u32 = 2;
+const IDEMPOTENT_TOOL_RETRY_BASE_MS: u64 = 150;
+
+/// Return `true` only when a `ToolError::Execution` message matches well-known transient
+/// transport, rate-limit, or temporary OS lock conditions (never 4xx/validation/permission errors).
+fn is_transient_tool_error(err: &crate::tool::ToolError) -> bool {
+    let crate::tool::ToolError::Execution(msg) = err else {
+        return false;
+    };
+    let low = msg.to_ascii_lowercase();
+    // Never retry client/auth/semantic errors.
+    if low.contains("http 400")
+        || low.contains("http 401")
+        || low.contains("http 403")
+        || low.contains("http 404")
+        || low.contains("http 422")
+        || low.contains("permission denied")
+        || low.contains("not found")
+        || low.contains("invalid argument")
+    {
+        return false;
+    }
+    low.contains("timed out")
+        || low.contains("timeout")
+        || low.contains("connection reset")
+        || low.contains("connection refused")
+        || low.contains("broken pipe")
+        || low.contains("unexpected eof")
+        || low.contains("temporarily unavailable")
+        || low.contains("resource busy")
+        || low.contains("sharing violation")
+        || low.contains("os error 32")
+        || low.contains("http 429")
+        || low.contains("http 502")
+        || low.contains("http 503")
+        || low.contains("http 504")
+        || low.contains("502 bad gateway")
+        || low.contains("503 service unavailable")
+        || low.contains("504 gateway timeout")
+        || low.contains("too many requests")
+}
+
+async fn execute_tool_with_bounded_retry(
+    tool: &dyn crate::tool::KernelTool,
+    input: &Value,
+    ctx: &ToolCtx,
+    update_sink: crate::tool::ToolUpdateSink,
+    allow_transient_retry: bool,
+) -> ToolOutput {
+    let mut attempt = 0u32;
+    loop {
+        if ctx.cancel.is_cancelled() {
+            return ToolOutput::error(crate::tool::ToolError::Cancelled.to_string());
+        }
+        match tool.execute(input.clone(), ctx, Arc::clone(&update_sink)).await {
+            Ok(out) => return out,
+            Err(err) => {
+                if allow_transient_retry
+                    && attempt < MAX_IDEMPOTENT_TOOL_RETRIES
+                    && is_transient_tool_error(&err)
+                {
+                    let delay_ms = IDEMPOTENT_TOOL_RETRY_BASE_MS.saturating_mul(1u64 << attempt);
+                    attempt += 1;
+                    let cancelled = tokio::select! {
+                        biased;
+                        _ = ctx.cancel.cancelled() => true,
+                        _ = tokio::time::sleep(Duration::from_millis(delay_ms)) => false,
+                    };
+                    if cancelled {
+                        return ToolOutput::error(crate::tool::ToolError::Cancelled.to_string());
+                    }
+                    continue;
+                }
+                return ToolOutput::error(err.to_string());
+            }
+        }
+    }
 }
 
 #[cfg(test)]

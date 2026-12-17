@@ -9,6 +9,7 @@ import { resolveSessionSceneWorkspace } from '@/app/services/sessionSceneTarget'
 import { sessionProjectWorkspacePath } from '../utils/sessionWorkspace';
 import { i18nService } from '@/infrastructure/i18n';
 import { beginMainSessionActivationIntent } from './mainSessionActivationIntent';
+import { startFlowChatDiagnosticSpan } from './flowChatDiagnosticsBridge';
 
 interface SessionActivationOptions {
   workspaceId?: string;
@@ -57,6 +58,12 @@ export async function activateMainSession(sessionId: string, options?: SessionAc
     sessionId,
     ephemeral: Boolean(options?.ephemeral),
   });
+  const activationSpan = startFlowChatDiagnosticSpan('session_activate', {
+    sessionId,
+    workspaceId: options?.workspaceId ?? null,
+    ephemeral: Boolean(options?.ephemeral),
+  });
+  let activationOutcome = 'cancelled';
   try {
     // A session first seen on a background device is promoted (model window,
     // state machine) before anything opens it, whichever entry point is used.
@@ -121,9 +128,17 @@ export async function activateMainSession(sessionId: string, options?: SessionAc
       }
       syncSessionToModernStore(sessionId);
     }
-
+    activationOutcome = 'activated';
     return true;
+  } catch (error) {
+    activationOutcome = 'failed';
+    throw error;
   } finally {
+    const sessionSnapshot = flowChatStore.getState().sessions.get(sessionId);
+    activationSpan.finish(activationOutcome, {
+      turnCount: sessionSnapshot?.dialogTurns?.length ?? 0,
+      historyState: sessionSnapshot?.historyState ?? 'missing',
+    });
     releaseIntent();
   }
 }

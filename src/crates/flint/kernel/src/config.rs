@@ -598,6 +598,67 @@ pub struct SessionMeta {
     pub compaction_usage: Option<CompactionUsageCheckpoint>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_model_usage: Option<ModelUsageSnapshot>,
+    /// Number of oversized tool outputs truncated by the kernel output guardrail.
+    #[serde(default)]
+    pub tool_output_truncations: u64,
+    /// Total characters trimmed by the kernel tool output guardrail.
+    #[serde(default)]
+    pub tool_output_chars_saved: u64,
+    /// Number of loop/stagnation/oscillation advisories or circuit-breaker nudges emitted.
+    #[serde(default)]
+    pub loop_interventions: u64,
+    /// Number of aged tool outputs folded via read-only epistemic decay on outgoing requests.
+    #[serde(default)]
+    pub epistemic_decay_folds: u64,
+    /// Cumulative wall-clock duration (ms) spent executing tools in this session.
+    #[serde(default)]
+    pub tool_latency_ms_total: u64,
+    /// Number of tool executions that returned an error.
+    #[serde(default)]
+    pub tool_errors: u64,
+}
+
+/// In-memory per-session runtime telemetry (latency samples, per-tool breakdown, cache hit ratio).
+///
+/// Complements the persisted counters in [`SessionMeta`] without inflating `.state/meta.json`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ToolLatencySummary {
+    pub calls: u64,
+    pub errors: u64,
+    pub total_ms: u64,
+    pub p50_ms: u64,
+    pub p95_ms: u64,
+    pub max_ms: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SessionRuntimeMetrics {
+    pub cache_hit_ratio: f64,
+    pub input_tokens: u64,
+    pub cached_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub output_tokens: u64,
+    pub tool_calls: u64,
+    pub tool_errors: u64,
+    pub tool_output_truncations: u64,
+    pub tool_output_chars_saved: u64,
+    pub epistemic_decay_folds: u64,
+    pub loop_interventions: u64,
+    pub tool_latency_p50_ms: u64,
+    pub tool_latency_p95_ms: u64,
+    pub tool_latency_max_ms: u64,
+    pub per_tool: HashMap<String, ToolLatencySummary>,
+}
+
+impl SessionMeta {
+    /// Prompt cache read hit ratio in `[0.0, 1.0]` (`cached_tokens / input_tokens`).
+    pub fn cache_hit_ratio(&self) -> f64 {
+        if self.input_tokens == 0 {
+            0.0
+        } else {
+            (self.cached_tokens as f64 / self.input_tokens as f64).clamp(0.0, 1.0)
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -652,6 +713,12 @@ impl Default for SessionMeta {
             session_id: uuid::Uuid::new_v4().simple().to_string(),
             compaction_usage: None,
             last_model_usage: None,
+            tool_output_truncations: 0,
+            tool_output_chars_saved: 0,
+            loop_interventions: 0,
+            epistemic_decay_folds: 0,
+            tool_latency_ms_total: 0,
+            tool_errors: 0,
         }
     }
 }

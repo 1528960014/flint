@@ -110,4 +110,13 @@ describe('ACP approval ordering', () => {
     expect(harness!.permissionRequests).toHaveLength(0)
     expect(harness!.updates).toHaveLength(0)
   })
+
+  it('settles as cancelled instead of hanging when client permission request rejects', async () => {
+    const agent = await openSession()
+    harness!.onPermission = () => Promise.reject(new Error('client disconnected mid-approval'))
+
+    await expect(
+      harness!.ctx.approval.request({ agent, toolName: 'bash', callId: CallId('call-perm-err') }),
+    ).resolves.toBe('cancelled')
+  })
 })

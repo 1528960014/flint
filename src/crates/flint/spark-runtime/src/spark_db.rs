@@ -17,9 +17,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-
 #[derive(Debug, Clone, Copy)]
 pub struct SparkDbLimits {
     pub max_rows: usize,
@@ -133,14 +133,23 @@ pub enum SparkDbError {
     InvalidPath(String),
 }
 
+const DEFAULT_MAX_OPEN_CONNECTIONS: usize = 32;
+
 // Both first-open/migration and use are serialized by this Spark's slot.
 // The registry mutex is never held while waiting on a slot or touching disk.
 type ConnectionSlot = Arc<Mutex<Option<Connection>>>;
 
+struct PooledSlot {
+    slot: ConnectionSlot,
+    last_used: u64,
+}
+
 pub struct SparkDbManager {
     root: PathBuf,
     limits: SparkDbLimits,
-    connections: Mutex<HashMap<String, ConnectionSlot>>,
+    max_open_connections: usize,
+    access_seq: AtomicU64,
+    connections: Mutex<HashMap<String, PooledSlot>>,
 }
 
 impl SparkDbManager {
@@ -152,8 +161,25 @@ impl SparkDbManager {
         Self {
             root: sparks_dir,
             limits,
+            max_open_connections: DEFAULT_MAX_OPEN_CONNECTIONS,
+            access_seq: AtomicU64::new(0),
             connections: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Configures the upper bound on simultaneously cached idle SQLite connections
+    /// (minimum 1). Least-recently-used idle connections are closed cleanly when
+    /// opening additional Sparks exceeds this cap.
+    pub fn with_max_open_connections(mut self, max_open_connections: usize) -> Self {
+        self.max_open_connections = max_open_connections.max(1);
+        self
+    }
+
+    pub fn open_connection_count(&self) -> usize {
+        self.connections
+            .lock()
+            .map(|slots| slots.len())
+            .unwrap_or(0)
     }
 
     pub fn root(&self) -> &Path {
@@ -231,7 +257,7 @@ impl SparkDbManager {
             .lock()
             .map_err(|_| SparkDbError::LockPoisoned)?
             .get(spark_id)
-            .cloned();
+            .map(|entry| Arc::clone(&entry.slot));
         if let Some(slot) = slot {
             // Closing can also recover a connection poisoned by a panicking transaction.
             let mut current = slot.lock().unwrap_or_else(|e| e.into_inner());
@@ -306,13 +332,50 @@ impl SparkDbManager {
         if !validate_spark_id(spark_id) {
             return Err(SparkDbError::InvalidSparkId(spark_id.to_string()));
         }
-        let slot = {
+        let seq = self.access_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let (slot, evict_candidates) = {
             let mut slots = self
                 .connections
                 .lock()
                 .map_err(|_| SparkDbError::LockPoisoned)?;
-            Arc::clone(slots.entry(spark_id.to_owned()).or_default())
+            let slot = if let Some(existing) = slots.get_mut(spark_id) {
+                existing.last_used = seq;
+                Arc::clone(&existing.slot)
+            } else {
+                let fresh = Arc::new(Mutex::new(None));
+                slots.insert(
+                    spark_id.to_owned(),
+                    PooledSlot {
+                        slot: Arc::clone(&fresh),
+                        last_used: seq,
+                    },
+                );
+                fresh
+            };
+            let evict_candidates = if slots.len() > self.max_open_connections {
+                let mut candidates: Vec<(u64, String, ConnectionSlot)> = slots
+                    .iter()
+                    .filter(|(id, entry)| {
+                        id.as_str() != spark_id && Arc::strong_count(&entry.slot) == 1
+                    })
+                    .map(|(id, entry)| (entry.last_used, id.clone(), Arc::clone(&entry.slot)))
+                    .collect();
+                candidates.sort_by_key(|(last_used, _, _)| *last_used);
+                let excess = slots.len().saturating_sub(self.max_open_connections);
+                candidates.truncate(excess);
+                candidates
+            } else {
+                Vec::new()
+            };
+            (slot, evict_candidates)
         };
+        for (_, victim_id, victim_slot) in evict_candidates {
+            // Never block the caller on a busy victim: only evict idle slots.
+            if let Ok(mut guard) = victim_slot.try_lock() {
+                *guard = None;
+                let _ = self.retire_empty_slot(&victim_id, &victim_slot);
+            }
+        }
         let mut current = slot.lock().map_err(|_| SparkDbError::LockPoisoned)?;
         let connection = match current.as_mut() {
             Some(connection) => connection,
@@ -334,7 +397,11 @@ impl SparkDbManager {
             .connections
             .lock()
             .map_err(|_| SparkDbError::LockPoisoned)?;
-        if Arc::strong_count(slot) == 2 {
+        if slots
+            .get(spark_id)
+            .is_some_and(|entry| Arc::ptr_eq(&entry.slot, slot))
+            && Arc::strong_count(slot) == 2
+        {
             slots.remove(spark_id);
         }
         Ok(())
@@ -1038,5 +1105,42 @@ mod legacy_tests {
             .unwrap(),
             0
         );
+    }
+
+    #[test]
+    fn lru_connection_pool_evicts_oldest_idle_spark_and_reopens_transparently() {
+        let root = tempdir().unwrap();
+        let db = SparkDbManager::new(root.path().into()).with_max_open_connections(2);
+        for spark_id in ["spark-a", "spark-b", "spark-c"] {
+            db.execute(
+                spark_id,
+                "CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT)",
+                &[],
+            )
+            .unwrap();
+            db.execute(
+                spark_id,
+                "INSERT INTO kv (k, v) VALUES (?, ?)",
+                &[
+                    SparkSqlValue::Text("owner".into()),
+                    SparkSqlValue::Text(spark_id.into()),
+                ],
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            db.open_connection_count(),
+            2,
+            "idle SQLite connection pool must stay within max_open_connections"
+        );
+
+        // Re-opening the evicted spark transparently restores its persisted state
+        // while keeping the pool bounded at 2.
+        let rows = db
+            .query("spark-a", "SELECT v FROM kv WHERE k = ?", &[SparkSqlValue::Text("owner".into())])
+            .unwrap()
+            .rows;
+        assert_eq!(rows, vec![vec![SparkSqlValue::Text("spark-a".into())]]);
+        assert_eq!(db.open_connection_count(), 2);
     }
 }

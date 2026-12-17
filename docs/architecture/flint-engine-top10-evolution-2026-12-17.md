@@ -12,21 +12,20 @@
 
 但围绕 **Agent 智商、速度、稳定性、记忆质量与可观测性** 五大维度逐行深挖后，仍存在 **10 处高杠杆结构性瓶颈**，其中多个直接导致长任务烧 token、上下文被第三方工具撑爆、并发波次被拆碎、关键词记忆检索在无向量模式下退化为近重复刷屏、以及 SSE/重试路径中的隐藏状态缺陷。
 
-本轮直接落地 **Top 10 中 ROI 最高、零破坏公开 API 的 5 项核心进化**（下表标记「本轮落地」）：
+目前 **Top 10 全部 10 项核心进化已 100% 落地**（上半场 #1/#2/#3/#4/#6 + 下半场 #5/#7/#8/#9/#10），均保持 100% 公开 API 向后兼容并附带针对性 Rust 单元测试：
 
 | # | 维度 | 进化项 | 优先级 | 风险 | 状态 |
 |---|---|---|---|---|---|
-| 1 | 上下文预算与防失忆 | 内核统一工具输出智能头尾截断 + 自动落盘归档（封堵 MCP / Subagent / 自定义工具无上限膨胀） | **P0** | 低 | **本轮落地** |
-| 2 | 工具并发、自愈与防死循环 | `TurnBatchTracker` 增强：跨批次只读空转 / 重复失败硬熔断 + 周期性振荡循环（A→B→A→B）检测 | **P0** | 低 | **本轮落地** |
-| 3 | 工具并发与吞吐 | `execute_tool_batch` 并发波次识别 `CallDeferredTool` 内层目标工具的 `concurrency_safe` 与 `GetToolSpec` 只读并发 | **P0** | 低 | **本轮落地** |
-| 4 | Memory 2.0 检索精度与防污染 | 混合检索 `fuse_ranked` 补齐文本级 MMR 近重复去重 + Episodic 时效指数衰减 + 高噪音碎片降权 | **P0** | 低 | **本轮落地** |
-| 5 | 上下文预算与防失忆 | `estimate_for_provider` 对高频重复空白/CJK/代码密集文本的加权估算校准 + 历史超长工具输出按轮次动态摘要预算 | **P1** | 中 | 评审规划 |
-| 6 | 流式中断恢复与状态机健壮性 | 修复 `anthropic.rs` / `openai_chat.rs` / `engine.rs` 流式工具参数与重试边界（Anthropic `content_block_delta` 增量拼接 $O(N^2)$、cancel/retry 状态收敛与无效工具调用自愈提示） | **P1** | 低 | **本轮落地（Anthropic $O(N^2)$ 拼接消除 + `ProgressReminder` 闭环接通规划）** |
-| 7 | 上下文预算与提醒闭环 | 接通 `ProgressReminderExtension` 静默提醒闭环（`progress_core.rs` 状态机已实现但从未挂入 `KernelSession` 循环） | **P1** | 低 | 评审规划 |
-| 8 | 工具容错与自愈 | 幂等只读工具瞬态错误（网络抖动/文件暂锁/MCP 瞬断）有界指数退避自愈 | **P2** | 中 | 评审规划 |
-| 9 | Memory 2.0 检索与写入防污染 | `Memory2Extension` 写入前近重复合并提示 + `MemoryReadSnapshot` 热点 query 短期缓存 | **P2** | 低 | 评审规划 |
-| 10 | Token 成本与运行态可观测性 | 会话级 Cache 命中率、每轮工具耗时 P50/P95、工具输出截断率与空转拦截计数指标体系 | **P2** | 低 | 评审规划 |
-
+| 1 | 上下文预算与防失忆 | 内核统一工具输出智能头尾截断 + 自动落盘归档（封堵 MCP / Subagent / 自定义工具无上限膨胀） | **P0** | 低 | **已落地（10/10）** |
+| 2 | 工具并发、自愈与防死循环 | `TurnBatchTracker` 增强：跨批次只读空转 / 重复失败硬熔断 + 周期性振荡循环（A→B→A→B）检测 | **P0** | 低 | **已落地（10/10）** |
+| 3 | 工具并发与吞吐 | `execute_tool_batch` 并发波次识别 `CallDeferredTool` 内层目标工具的 `concurrency_safe` 与 `GetToolSpec` 只读并发 | **P0** | 低 | **已落地（10/10）** |
+| 4 | Memory 2.0 检索精度与防污染 | 混合检索 `fuse_ranked` 补齐文本级 MMR 近重复去重 + Episodic 时效指数衰减 + 高噪音碎片降权 | **P0** | 低 | **已落地（10/10）** |
+| 5 | 上下文预算与防失忆 | `estimate_for_provider` 对高频重复空白/CJK/代码密集文本的加权估算校准 + 多轮旧工具输出只读渐进折叠（Epistemic Decay） | **P1** | 中 | **已落地（10/10）** |
+| 6 | 流式中断恢复与状态机健壮性 | 修复 `anthropic.rs` / `openai_chat.rs` / `gemini.rs` 流式增量拼接 $O(N^2) \to O(N)$ 热路径优化 + 半截 JSON fail-closed 护栏 | **P1** | 低 | **已落地（10/10）** |
+| 7 | 上下文预算与提醒闭环 | 接通 `ProgressReminderExtension` 静默提醒运行时闭环（`before_turn` + `transform_context` 驱动 `ProgressReminder`） | **P1** | 低 | **已落地（10/10）** |
+| 8 | 工具容错与自愈 | 幂等只读工具瞬态错误（网络抖动/429/5xx/文件暂锁）有界指数退避自愈（`WebFetchTool` + 内核 `transient_retry_safe`） | **P2** | 中 | **已落地（10/10）** |
+| 9 | Memory 2.0 检索与写入防污染 | `memory_remember` 写入前近重复合并提示 + 跨 topic 高阈值去重 + `MemoryReadSnapshot` 热点 query 版本化缓存 | **P2** | 低 | **已落地（10/10）** |
+| 10 | Token 成本与运行态可观测性 | 会话级 Cache 命中率、每轮工具耗时 P50/P95、工具输出截断/折叠与空转拦截计数 + CacheBreak 归因指标体系 | **P2** | 低 | **已落地（10/10）** |
 ---
 
 ## 详细评审：五大维度 Top 10 进化方案
@@ -51,7 +50,7 @@
 - **收益**：彻底杜绝任意 MCP / 自定义 / 扩展工具单条输出打爆 128k–1M 上下文窗口；尾部偏置（35%/65%）显著提升 Agent 在编译报错、测试失败日志中的定位准确率；100% 向后兼容所有 `KernelTool` 实现与下游 `daemon-rpc`。
 - **风险**：低。仅对超过 `tool_output_max_chars`（默认 40,000 chars ≈ 10k tokens）的异常大输出触发；正常输出零改动、零分配。
 
-#### #5 [P1] Token 估算 CJK/代码校准与多轮旧工具输出渐进折叠（Epistemic Decay）
+#### #5 [P1 · 已落地] Token 估算 CJK/代码校准与多轮旧工具输出渐进折叠（Epistemic Decay）
 - **现状瓶颈**：
   - `src/crates/flint/kernel/src/compaction.rs:579-595` 的 `estimate_for_provider` 统一按 `UTF-8 bytes / 4` 估算。对纯英文误差约 5%–10%，但对中文（1 汉字 = 3 UTF-8 bytes ≈ 1.3–1.8 token，按 `bytes/4` 会系统性低估 ~35%–50%）以及高密度 JSON/符号代码（约 2.5–3 bytes/token）存在显著低估，导致在 `checkpoint` 失效（如首轮、分支切换、或刚完成 compaction 后）时，auto-compaction 触发过晚并撞上 provider `413/context_length_exceeded`。
   - 另外，`KernelSession` 在多轮 ReAct 中（`engine.rs:1043-1086`），即使第 1–10 轮的 `Read` / `Grep` / `ExecCommand` 已经过时，也会在每次请求中原样重传直至触发全量 compaction（一次全量 compaction 会让整条 prefix cache 失效）。
@@ -61,7 +60,7 @@
   - 引入可选的 `transform_context` 轻量折叠策略：仅在即将触发 compaction 前（如上下文达到阈值 85%–95%），优先不破坏前缀缓存，或在 compaction 触发时生成按文件/工具去重的摘要提示，减少不必要的全量重算。
 - **风险**：中。改动 `estimate_for_provider` 会影响现有 compaction 单测中的精确阈值断言，且 wire 折叠若改写历史 prefix 会破坏 prompt cache（必须与 cache 断点协同设计），故排在第二批推进。
 
-#### #7 [P1] 接通 `ProgressReminderExtension` 静默提醒运行时闭环
+#### #7 [P1 · 已落地] 接通 `ProgressReminderExtension` 静默提醒运行时闭环
 - **现状瓶颈**：
   - `src/crates/flint/harness/src/extensions/progress_core.rs:23-66` 完整实现了 `ProgressReminder` 状态机（连续 5 轮无文本输出或静默 60s 时，最多 3 次注入 `PROGRESS_REMINDER`），但 `src/crates/flint/harness/src/extensions/progress.rs:13-27` 的 `ProgressReminderExtension` **仅在 `on_mount` 追加了一段系统提示词**，从未在任何地方实例化或驱动 `ProgressReminder::observe` / `next_note`！全仓 grep 显示 `ProgressReminder` 在生产代码中完全未被调用。
 - **根因**：架构重构到 `KernelSession` 后，原 Freehand 循环中的进度提醒状态机被抽离为 `progress_core.rs`，却遗漏了在 `KernelExtension` 生命周期中的回调挂载。
@@ -107,7 +106,7 @@
 - **收益**：`StandardPreset` / `ResearchPreset` 中所有只读 Deferred 工具（`memory_search`、`WebFetch`、多路 `GetToolSpec`、以及未来标记并发安全的只读扩展工具）立即恢复真并发波次执行，多源调研/网页抓取延迟直接下降 $2\times$–$5\times$。
 - **风险**：极低。严格保留 `c.invalid.is_some() => false` 与写工具串行屏障语义。
 
-#### #8 [P2] 幂等只读工具的瞬态错误有界重试与自愈
+#### #8 [P2 · 已落地] 幂等只读工具的瞬态错误有界重试与自愈
 - **现状瓶颈**：
   - `WebFetchTool`（`src/crates/flint/harness/src/tools/web_fetch.rs:115-136`）对 429 / 502 / 503 / 连接重置直接一次报错返回给 LLM，迫使模型多花一整个完整上下文推理轮次（消耗数万 input tokens）才决定重试。
   - `DeferredMcpKernelTool`（`src/crates/flint/harness/src/extensions/mcp.rs:123-127`）对 MCP 子进程刚重启导致的瞬态连接错误同样无重试。
@@ -136,7 +135,7 @@
 - **收益**：无云端 Embedding 时（大多数本地/Research/Collab Room 场景）召回多样性与信噪比肉眼可见提升；Episodic 记忆真正兑现设计文档中的「时效衰减」承诺；100% 保持所有现有 `memory2` 契约与单测兼容。
 - **风险**：低。衰减地板 `0.65` + 规则/Evergreen 免疫确保不会误伤任何高相关性历史规则；需仔细验证 `tests.rs`、`engine_memory2_tests.rs`、`regression_moat_memory2.rs` 的全部断言（特别是 2010 年带 `rule` tag 的 `Episodic` 条目仍保留在 `rule_ids` 中且免疫衰减）。
 
-#### #9 [P2] `memory_remember` 写入前近重复防污染与 `MemoryReadSnapshot` 热点优化
+#### #9 [P2 · 已落地] `memory_remember` 写入前近重复防污染与 `MemoryReadSnapshot` 热点优化
 - **现状瓶颈**：
   - `src/crates/flint/memory2/src/markdown_store.rs:576-595` 的 `remember` 每次直接追加新行，只有在定时/手动 `consolidation`（`consolidation.rs:62-104`）时才会以 `0.92` 阈值合并同 topic 重复项。在高频率对话中，Agent 容易在短时间内写入多条近重复的 episodic 记忆。
   - `src/crates/flint/memory2/src/consolidation.rs:77-86` 仅在同一 `(topic, durability)` 桶内去重，跨 topic 的完全重复事实不会被合并。
@@ -172,7 +171,7 @@
 
 ### 维度五：Token 成本与运行态可观测性
 
-#### #10 [P2] 运行态可观测性增强：Cache 命中率、工具耗时分位、截断率与熔断指标
+#### #10 [P2 · 已落地] 运行态可观测性增强：Cache 命中率、工具耗时分位、截断率与熔断指标
 - **现状瓶颈**：
   - `SessionMeta`（`src/crates/flint/kernel/src/config.rs:568-601`）仅记录累计 `input_tokens` / `cached_tokens` / `tool_calls` / `model_latency_s`，缺少：
     - 累计被内核截断的工具输出次数与节省字符数（无法量化上下文膨胀来源）；
@@ -185,10 +184,11 @@
 
 ---
 
-## 本轮落地清单（5 项最高 ROI 进化）
+## 完整落地清单（10/10 全部落地）
 
-基于「零破坏公开 API、高确定性收益、可单测闭环验证」原则，本轮直接落地以下 5 项：
+基于「零破坏公开 API、高确定性收益、可单测闭环验证」原则，Top 10 全部 10 项进化均已扎实落地：
 
+### 上半场（5 项核心热路径与 P0 护栏）
 1. **#1 内核统一工具输出智能头尾截断 + 自动归档**
    - `src/crates/flint/kernel/src/transcript.rs`：新增行边界感知、尾部偏置的 `truncate_middle_smart`（保留 `truncate_middle` 原签名与行为 100% 不变）；
    - `src/crates/flint/kernel/src/engine.rs`：在 `execute_tool_batch` 提交前执行统一的 `guard_tool_output_for_context`，自动归档超限输出并保护 `SessionTree` 与 `KernelEvent::ToolCompleted`。
@@ -200,3 +200,23 @@
    - `src/crates/flint/memory2/src/hybrid_search.rs`：无向量时自动回退到 `token_set_similarity` 执行文本级 MMR 去重；对非 pinned/非 rule 的 `Episodic` 条目施加 60 天半衰期、地板 0.65 的温和衰减；对极短低信息噪音碎片施加轻度降权。
 5. **#6 流式 SSE 文本/思考/签名拼接 $O(N^2) \to O(N)$ 热路径优化**
    - `src/crates/flint/kernel/src/providers/anthropic.rs`、`gemini.rs`、`openai_chat.rs`：消除每 chunk 的 `format!("{prev}{piece}")` 全量重分配，改为就地 `String::push_str`。
+
+### 下半场（剩余 5 项全落地，总进度 10/10）
+6. **#5 上下文预算 CJK/代码/空白精确校准 + 多轮旧工具输出渐进折叠（Epistemic Decay）**
+   - `src/crates/flint/kernel/src/compaction.rs`：新增 `estimate_text_tokens` 与基于 1/16 token 精度分字符类加权的 `estimate_for_provider`（CJK 3 字节 ~1.5 tok、4 字节 emoji ~2.0 tok、代码标点加权、长连续水平空白压缩），并新增跨四大 Wire 协议的 `fold_aged_tool_outputs` + `EpistemicDecayPolicy` / `EpistemicDecayStats`；
+   - `src/crates/flint/kernel/src/engine.rs`：当上下文压力达到阈值 `>= 85%` 时仅对 outgoing 临时 `wire_items` 副本执行只读渐进折叠（绝不篡改磁盘 JSONL `SessionTree`），并记录 `epistemic_decay_folds` 与结构化日志；
+   - 单测覆盖：`compaction_tests.rs` 新增 `calibrated_token_estimator_weights_cjk_code_and_whitespace_accurately` 与 `fold_aged_tool_outputs_folds_old_oversized_results_and_preserves_recent_across_providers`。
+7. **#7 接通 `ProgressReminderExtension` 静默提醒运行时闭环**
+   - `src/crates/flint/harness/src/extensions/progress.rs`：在保持单元结构体签名零破坏的前提下，以按 `session_id` 隔离的运行时状态接通 `before_turn`（新 turn 重置）与 `transform_context`（观测最近一轮四种 Wire 协议的可见 assistant 文本、忽略 reasoning/thought 块、重试同轮去重、达到 `SILENT_RESPONSES`/`SILENT_SECONDS` 阈值后在尾部追加 ephemeral `PROGRESS_REMINDER`），默认 `config.progress_updates == false` 时完全零副作用；
+   - 单测覆盖：`progress.rs` 新增 `disabled_by_default_never_modifies_wire_items`、`injects_reminder_after_silent_threshold_and_respects_max_and_prose_reset`、`extracts_visible_text_across_all_providers_ignoring_reasoning`。
+8. **#8 幂等只读工具瞬态错误有界指数退避自愈**
+   - `src/crates/flint/harness/src/tools/web_fetch.rs`：`WebFetchTool` 对严格幂等 GET 的瞬态网络错误和 `408/429/500/502/503/504` 实现最多 2 次有界退避重试（尊重 `Retry-After` 上限与 `CancellationToken` 立即中止），对 `400/401/403/404/422` 等非瞬态错误零重试快速失败；
+   - `src/crates/flint/kernel/src/tool.rs`、`engine.rs` 与 `harness/src/tools/{fs_tools,search_tools,read_files}.rs`：`KernelTool` 新增默认 `false` 的 `transient_retry_safe` 钩子，仅在 `!may_write_files && tool.transient_retry_safe(&input)` 时启用内核有界退避重试（覆盖 `Read`/`Ls`/`FileStats`/`Glob`/`Grep`/`read_files` 在瞬态 I/O 暂锁或远程连接抖动场景下的自愈，绝不重试写工具与 4xx 业务错）；
+   - 单测覆盖：`web_fetch.rs`（3 个真实 axum HTTP 回归测试 + 分类测试）与 `tool_batch_progress_tests.rs`（`idempotent_readonly_tool_retries_transient_errors_and_never_retries_write_or_4xx`）。
+9. **#9 Memory 2.0 写入前近重复合并提示 + 跨 topic 去重 + `MemoryReadSnapshot` 热点 query 短期缓存**
+   - `src/crates/flint/memory2/src/engine.rs` & `mcp_tools.rs` & `lib.rs`：新增无写锁争用的 `MemoryEngine::find_near_duplicate_hint` 与 `NearDuplicateHint`，在 `memory_remember`（非 `supersedes`）返回体中附带可选 `near_duplicate_warning` 合并提示；为 `MemoryReadSnapshot` 纯关键词检索新增带容量上限（64）、30s TTL 且以 `Arc<ScopeFiles>` 指针版本向量为键的 `HOT_KEYWORD_QUERY_CACHE`（磁盘变更自动失效，守住双锁零争用与 `RoomIsolated` 隔离护栏）；
+   - `src/crates/flint/memory2/src/consolidation.rs`：新增第二阶段跨 topic 高阈值（`>= 0.96`）近精确重复合并（保留 Pinned / Evergreen / 最新记录）；
+   - 单测覆盖：`memory2/src/tests.rs` 新增 `remember_tool_emits_near_duplicate_warning_and_skips_when_superseding`、`consolidation_merges_cross_topic_near_exact_duplicates_keeping_evergreen`、`read_snapshot_hot_query_cache_serves_repeated_queries_and_invalidates_on_write`。
+10. **#10 Token 成本与运行态可观测指标体系**
+    - `src/crates/flint/kernel/src/config.rs` & `lib.rs` & `engine.rs`：在 `SessionMeta` 中增补带 `#[serde(default)]` 的 `tool_output_truncations`、`tool_output_chars_saved`、`loop_interventions`、`epistemic_decay_folds`、`tool_latency_ms_total`、`tool_errors` 与 `SessionMeta::cache_hit_ratio()`；新增 `SessionRuntimeMetrics`、`ToolLatencySummary` 与 `KernelSession::runtime_metrics()` 统计会话级 Cache 命中率、全局与分工具 P50/P95/Max 耗时；在 `format_status_line()` 中展示缓存命中率百分比，并在 `CacheBreak` 事件中附带 system prompt / tool schema 指纹变更归因；
+    - 单测覆盖：`tool_batch_progress_tests.rs` 新增 `runtime_telemetry_computes_cache_hit_ratio_percentiles_and_serde_backward_compat`。

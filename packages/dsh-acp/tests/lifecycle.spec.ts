@@ -76,4 +76,21 @@ describe('ACP prompt lifecycle', () => {
     await expect(harness.client.prompt({ sessionId: 'nope', prompt: [{ type: 'text', text: 'go' }] }))
       .rejects.toThrow(/unknown session/)
   })
+
+  it('quiesces and disposes active sessions when client transport closes mid-turn', async () => {
+    harness = await makeBridgeHarness({ script: ['hang'] })
+    const sessionId = await newSession()
+    const promptPromise = harness.client.prompt({
+      sessionId, prompt: [{ type: 'text', text: 'will-disconnect' }],
+    })
+    await vi.waitFor(() => {
+      expect(harness!.ctx.agents.get(SessionId(sessionId))?.status).toBe('running')
+    })
+
+    await harness.closeClientTransport()
+    await vi.waitFor(() => {
+      expect(harness!.ctx.agents.get(SessionId(sessionId))).toBeUndefined()
+    })
+    await expect(promptPromise).rejects.toBeDefined()
+  })
 })

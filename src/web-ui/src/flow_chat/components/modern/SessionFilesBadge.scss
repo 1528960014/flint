@@ -95,9 +95,9 @@
       &::after {
         content: '';
         position: absolute;
-        inset: -55% auto -55% -75%;
+        inset: -55% auto -55% 0;
         width: 70%;
-        transform: skewX(-22deg);
+        transform: translate3d(-110%, 0, 0) skewX(-22deg);
         background: linear-gradient(
           90deg,
           transparent,
@@ -105,7 +105,7 @@
           color-mix(in srgb, var(--openbitfun-color-action-secondary-pressed) 56%, transparent),
           transparent
         );
-        animation: session-files-review-glint 1.35s cubic-bezier(0.16, 1, 0.3, 1) 3;
+        animation: session-files-review-glint 1.35s var(--flint-ease-spring) 3;
         pointer-events: none;
       }
     }
@@ -354,10 +354,10 @@
 
 @keyframes session-files-review-glint {
   from {
-    left: -75%;
+    transform: translate3d(-110%, 0, 0) skewX(-22deg);
   }
   to {
-    left: 135%;
+    transform: translate3d(200%, 0, 0) skewX(-22deg);
   }
 }
 

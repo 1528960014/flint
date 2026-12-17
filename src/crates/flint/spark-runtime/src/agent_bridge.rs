@@ -8,7 +8,7 @@ use crate::rate_limit::{MiniAppRateLimitState, MiniAppRateLimitSubject};
 use crate::model::AgentPermissions;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -71,9 +71,15 @@ pub struct MiniAppAgentRunRecord {
     pub turn_id: String,
 }
 
+#[derive(Debug, Default)]
+struct RunRegistryInner {
+    records: HashMap<String, MiniAppAgentRunRecord>,
+    order: VecDeque<String>,
+}
+
 #[derive(Debug)]
 pub struct MiniAppAgentRunRegistry {
-    records: Mutex<HashMap<String, MiniAppAgentRunRecord>>,
+    inner: Mutex<RunRegistryInner>,
     max_records: usize,
 }
 
@@ -86,22 +92,32 @@ impl Default for MiniAppAgentRunRegistry {
 impl MiniAppAgentRunRegistry {
     pub fn new(max_records: usize) -> Self {
         Self {
-            records: Mutex::new(HashMap::new()),
-            max_records,
+            inner: Mutex::new(RunRegistryInner::default()),
+            max_records: max_records.max(1),
         }
     }
 
     pub fn register(&self, record: MiniAppAgentRunRecord) {
-        let mut records = self
-            .records
+        let mut inner = self
+            .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if records.len() >= self.max_records {
-            if let Some(key) = records.keys().next().cloned() {
-                records.remove(&key);
+        let key = record.turn_id.clone();
+        if inner.records.contains_key(&key) {
+            if let Some(pos) = inner.order.iter().position(|id| id == &key) {
+                inner.order.remove(pos);
+            }
+        } else {
+            while inner.records.len() >= self.max_records {
+                if let Some(oldest) = inner.order.pop_front() {
+                    inner.records.remove(&oldest);
+                } else {
+                    break;
+                }
             }
         }
-        records.insert(record.turn_id.clone(), record);
+        inner.order.push_back(key.clone());
+        inner.records.insert(key, record);
     }
 
     pub fn lookup(
@@ -110,38 +126,49 @@ impl MiniAppAgentRunRegistry {
         session_id: &str,
         turn_id: &str,
     ) -> Option<MiniAppAgentRunRecord> {
-        let records = self
-            .records
+        let inner = self
+            .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        records
+        inner
+            .records
             .get(turn_id)
             .filter(|record| record.app_id == app_id && record.session_id == session_id)
             .cloned()
     }
 
     pub fn take_for_app(&self, app_id: &str) -> Vec<MiniAppAgentRunRecord> {
-        let mut records = self
-            .records
+        let mut inner = self
+            .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let turn_ids: Vec<String> = records
+        let turn_ids: Vec<String> = inner
+            .records
             .iter()
             .filter(|(_, record)| record.app_id == app_id)
             .map(|(turn_id, _)| turn_id.clone())
             .collect();
+        if !turn_ids.is_empty() {
+            inner
+                .order
+                .retain(|id| !turn_ids.iter().any(|removed| removed == id));
+        }
         turn_ids
             .into_iter()
-            .filter_map(|turn_id| records.remove(&turn_id))
+            .filter_map(|turn_id| inner.records.remove(&turn_id))
             .collect()
     }
 
     pub fn remove(&self, turn_id: &str) {
-        let mut records = self
-            .records
+        let mut inner = self
+            .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        records.remove(turn_id);
+        if inner.records.remove(turn_id).is_some() {
+            if let Some(pos) = inner.order.iter().position(|id| id == turn_id) {
+                inner.order.remove(pos);
+            }
+        }
     }
 }
 
@@ -602,5 +629,38 @@ mod tests {
         ];
 
         assert_eq!(extract_agent_turn_text(&messages, "turn-1"), "new");
+    }
+
+    #[test]
+    fn agent_run_registry_evicts_oldest_in_fifo_order_and_never_exceeds_cap() {
+        let registry = MiniAppAgentRunRegistry::new(3);
+        for idx in 1..=5 {
+            registry.register(MiniAppAgentRunRecord {
+                app_id: "app-1".to_string(),
+                session_id: "sess-1".to_string(),
+                turn_id: format!("turn-{idx}"),
+            });
+        }
+        assert!(registry.lookup("app-1", "sess-1", "turn-1").is_none());
+        assert!(registry.lookup("app-1", "sess-1", "turn-2").is_none());
+        assert!(registry.lookup("app-1", "sess-1", "turn-3").is_some());
+        assert!(registry.lookup("app-1", "sess-1", "turn-4").is_some());
+        assert!(registry.lookup("app-1", "sess-1", "turn-5").is_some());
+
+        // Re-registering an existing turn_id refreshes its recency rather than duplicating it.
+        registry.register(MiniAppAgentRunRecord {
+            app_id: "app-1".to_string(),
+            session_id: "sess-1".to_string(),
+            turn_id: "turn-3".to_string(),
+        });
+        registry.register(MiniAppAgentRunRecord {
+            app_id: "app-1".to_string(),
+            session_id: "sess-1".to_string(),
+            turn_id: "turn-6".to_string(),
+        });
+        assert!(registry.lookup("app-1", "sess-1", "turn-3").is_some());
+        assert!(registry.lookup("app-1", "sess-1", "turn-4").is_none());
+        assert!(registry.lookup("app-1", "sess-1", "turn-5").is_some());
+        assert!(registry.lookup("app-1", "sess-1", "turn-6").is_some());
     }
 }

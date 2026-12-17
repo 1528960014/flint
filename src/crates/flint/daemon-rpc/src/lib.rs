@@ -368,8 +368,12 @@ pub fn register_bootstrap_commands(router: &mut DaemonRouter, app_version: &'sta
             .and_then(|req| req.get("path"))
             .or_else(|| params.get("path"))
             .and_then(Value::as_str)
-            .ok_or_else(|| "Missing 'path' parameter".to_string())?;
-        Ok(Value::Bool(std::path::Path::new(path).exists()))
+            .ok_or_else(|| "Missing 'path' parameter".to_string())?
+            .to_string();
+        let exists = tokio::task::spawn_blocking(move || std::path::Path::new(&path).exists())
+            .await
+            .map_err(|err| format!("Path existence check task failed: {err}"))?;
+        Ok(Value::Bool(exists))
     });
 
     router.register("daemon_emit_test_event", |params, events| async move {
@@ -967,14 +971,43 @@ fn lagged_event(dropped: u64) -> HostEventEnvelope {
     }
 }
 
+const EVENT_BATCH_MAX_FRAMES: usize = 32;
+const EVENT_BATCH_MAX_BYTES: usize = 64 * 1024;
+
+fn append_event_frame(buf: &mut String, envelope: HostEventEnvelope) -> std::io::Result<()> {
+    let frame = RpcNotificationFrame {
+        jsonrpc: JSONRPC_VERSION,
+        method: "host/event",
+        params: envelope,
+    };
+    let line = serde_json::to_string(&frame)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    buf.push_str(&line);
+    buf.push('\n');
+    Ok(())
+}
+
+async fn write_encoded_chunk<W: AsyncWrite + Unpin>(
+    writer: &Arc<Mutex<W>>,
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    if bytes.is_empty() {
+        return Ok(());
+    }
+    let mut guard = writer.lock().await;
+    guard.write_all(bytes).await?;
+    guard.flush().await
+}
+
 async fn forward_events<W: AsyncWrite + Unpin>(
     writer: Arc<Mutex<W>>,
     mut rx: broadcast::Receiver<HostEventEnvelope>,
     mut stop: tokio::sync::oneshot::Receiver<()>,
 ) {
     let mut draining = false;
+    let mut batch = String::with_capacity(4096);
     loop {
-        let envelope = if draining {
+        let first = if draining {
             match rx.try_recv() {
                 Ok(event) => event,
                 Err(broadcast::error::TryRecvError::Lagged(skipped)) => lagged_event(skipped),
@@ -991,12 +1024,45 @@ async fn forward_events<W: AsyncWrite + Unpin>(
                 },
             }
         };
-        let frame = RpcNotificationFrame {
-            jsonrpc: JSONRPC_VERSION,
-            method: "host/event",
-            params: envelope,
-        };
-        if write_json_line(&writer, &frame).await.is_err() {
+
+        batch.clear();
+        if append_event_frame(&mut batch, first).is_err() {
+            break;
+        }
+        let mut count = 1usize;
+        let mut channel_closed = false;
+        // Coalesce immediately-ready burst events into a single stdout write/flush
+        // (still NDJSON line-by-line) so high-frequency streaming deltas contend
+        // far less with concurrent RPC response writes and yield promptly to RPC replies.
+        while count < EVENT_BATCH_MAX_FRAMES && batch.len() < EVENT_BATCH_MAX_BYTES {
+            match rx.try_recv() {
+                Ok(event) => {
+                    if append_event_frame(&mut batch, event).is_err() {
+                        return;
+                    }
+                    count += 1;
+                }
+                Err(broadcast::error::TryRecvError::Lagged(skipped)) => {
+                    if append_event_frame(&mut batch, lagged_event(skipped)).is_err() {
+                        return;
+                    }
+                    count += 1;
+                }
+                Err(broadcast::error::TryRecvError::Empty) => break,
+                Err(broadcast::error::TryRecvError::Closed) => {
+                    channel_closed = true;
+                    break;
+                }
+            }
+        }
+
+        if write_encoded_chunk(&writer, batch.as_bytes()).await.is_err() {
+            break;
+        }
+        if batch.capacity() > EVENT_BATCH_MAX_BYTES * 2 {
+            batch = String::with_capacity(4096);
+        }
+        if channel_closed {
             break;
         }
     }
@@ -1705,5 +1771,61 @@ mod tests {
         assert!(got_response);
         assert!(got_hook_event);
         assert_eq!(shutdown_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn forward_events_coalesces_burst_notifications_without_losing_order_or_rpc_replies() {
+        let mut router = DaemonRouter::new();
+        register_bootstrap_commands(&mut router, "1.0.12-batch");
+        let router = Arc::new(router);
+        let events = DaemonEventBus::new(256);
+
+        let (mut client_in, server_in) = tokio::io::duplex(65_536);
+        let (server_out, client_out) = tokio::io::duplex(65_536);
+
+        let server = tokio::spawn(run_ndjson_server(
+            BufReader::new(server_in),
+            server_out,
+            router,
+            events.clone(),
+        ));
+
+        let mut reader = BufReader::new(client_out).lines();
+        let ready = reader.next_line().await.unwrap().unwrap();
+        assert!(ready.contains("flint://daemon-ready"));
+
+        // Emit a burst larger than EVENT_BATCH_MAX_FRAMES while interleaving a ping RPC.
+        let burst_count = EVENT_BATCH_MAX_FRAMES * 2 + 7;
+        for idx in 0..burst_count {
+            events.emit("agentic://text-chunk", serde_json::json!({ "seq": idx }));
+        }
+        let ping = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": "ping-during-burst",
+            "method": "daemon_ping"
+        });
+        client_in
+            .write_all(format!("{ping}\n").as_bytes())
+            .await
+            .unwrap();
+        drop(client_in);
+
+        let mut seqs = Vec::new();
+        let mut saw_ping = false;
+        while let Some(line) = reader.next_line().await.unwrap() {
+            let v: Value = serde_json::from_str(&line).unwrap();
+            if v.get("method").and_then(Value::as_str) == Some("host/event")
+                && v["params"]["event"] == "agentic://text-chunk"
+            {
+                seqs.push(v["params"]["payload"]["seq"].as_u64().unwrap() as usize);
+            } else if v.get("id").and_then(Value::as_str) == Some("ping-during-burst") {
+                assert_eq!(v["result"]["pong"], true);
+                saw_ping = true;
+            }
+        }
+
+        server.await.unwrap().unwrap();
+        assert!(saw_ping);
+        assert_eq!(seqs, (0..burst_count).collect::<Vec<_>>());
     }
 }

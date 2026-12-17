@@ -17,6 +17,8 @@ let nextPowerSaveId = 0;
 const activePowerSaveIds = new Set<number>();
 const clipboardWrittenImages: Buffer[] = [];
 const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+let mockCursorScreenPoint = { x: 200, y: 200 };
+let mockDisplayFrequencyHz: number | undefined = 60;
 mock.module('electron', {
   namedExports: {
     app: {
@@ -62,8 +64,15 @@ mock.module('electron', {
       },
     },
     screen: {
-      getDisplayMatching: () => ({ scaleFactor: 1 }),
-      getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }),
+      getCursorScreenPoint: () => ({ ...mockCursorScreenPoint }),
+      getDisplayMatching: () => ({
+        scaleFactor: 1,
+        displayFrequency: mockDisplayFrequencyHz,
+      }),
+      getDisplayNearestPoint: () => ({
+        workArea: { x: 0, y: 0, width: 1920, height: 1080 },
+        displayFrequency: mockDisplayFrequencyHz,
+      }),
       getAllDisplays: () => [],
     },
     session: {
@@ -77,6 +86,8 @@ mock.module('electron', {
 });
 
 const {
+  DISPLAY_FRAME_INTERVAL_MAX_MS,
+  DISPLAY_FRAME_INTERVAL_MIN_MS,
   desktopDaemonArgs,
   applyStartupCloseBehavior,
   attachMainWindowReveal,
@@ -98,8 +109,12 @@ const {
   parseDesktopCardChangedPayload,
   planAppUpdateApplyAction,
   resolveDaemonBinaryPath,
+  resolveDisplayFrameIntervalMs,
   resolveSandboxUserDataDir,
   registerIpcHandlers,
+  startWindowMoveDragLoop,
+  startWindowResizeDragLoop,
+  stopWindowDragLoop,
   validatePathJoinParts,
 } = await import('./main.ts');
 
@@ -1120,7 +1135,7 @@ test('handleHostEventSideEffects handles daemon host:// and flint://spark-pip-ch
   const fakeWindows = {
     openAuxiliaryWindow: (opts: { label?: string; corner?: string }) => {
       pipOpened.push(opts);
-      return null;
+      return null as unknown as never;
     },
     snapWindowToCorner: () => false,
     closeWindowByLabel: (label: string) => {
@@ -1224,9 +1239,9 @@ test('set_prevent_sleep_enabled rolls back powerSaveBlocker and surfaces error w
   let shouldFail = false;
   const flakyDaemon = {
     isRunning: () => true,
-    invoke: async () => {
+    invoke: async <T,>() => {
       if (shouldFail) throw new Error('config write failed');
-      return null;
+      return null as T;
     },
   };
   registerIpcHandlers(mockWindows, flakyDaemon);
@@ -1288,4 +1303,118 @@ test('reveal_in_explorer falls through to daemon for workspace-scoped relative p
   )) as { ok: boolean; error?: string };
   assert.equal(absRes.ok, false);
   assert.match(absRes.error ?? '', /Path does not exist/);
+});
+
+test('resolveDisplayFrameIntervalMs maps display refresh rates and clamps to [4, 16] ms', () => {
+  assert.equal(DISPLAY_FRAME_INTERVAL_MIN_MS, 4);
+  assert.equal(DISPLAY_FRAME_INTERVAL_MAX_MS, 16);
+  assert.equal(resolveDisplayFrameIntervalMs(undefined), 16);
+  assert.equal(resolveDisplayFrameIntervalMs(0), 16);
+  assert.equal(resolveDisplayFrameIntervalMs(-60), 16);
+  assert.equal(resolveDisplayFrameIntervalMs(Number.NaN), 16);
+  assert.equal(resolveDisplayFrameIntervalMs(Number.POSITIVE_INFINITY), 16);
+  assert.equal(resolveDisplayFrameIntervalMs(30), 16);
+  assert.equal(resolveDisplayFrameIntervalMs(60), 16);
+  assert.equal(resolveDisplayFrameIntervalMs(75), 13);
+  assert.equal(resolveDisplayFrameIntervalMs(120), 8);
+  assert.equal(resolveDisplayFrameIntervalMs(144), 6);
+  assert.equal(resolveDisplayFrameIntervalMs(165), 6);
+  assert.equal(resolveDisplayFrameIntervalMs(240), 4);
+  assert.equal(resolveDisplayFrameIntervalMs(360), 4);
+});
+
+test('startWindowMoveDragLoop and startWindowResizeDragLoop adapt timer cadence to high-refresh displays and skip redundant setBounds', (t) => {
+  const scheduledDelays: number[] = [];
+  const scheduledCallbacks: Array<() => void> = [];
+  const clearedHandles = new Set<unknown>();
+  let nextHandleId = 1;
+
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  t.after(() => {
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+    mockDisplayFrequencyHz = 60;
+    mockCursorScreenPoint = { x: 200, y: 200 };
+  });
+
+  globalThis.setTimeout = ((fn: () => void, delay?: number) => {
+    const handle = { id: nextHandleId++ } as unknown as NodeJS.Timeout;
+    scheduledDelays.push(delay ?? 0);
+    scheduledCallbacks.push(() => {
+      if (!clearedHandles.has(handle)) {
+        fn();
+      }
+    });
+    return handle;
+  }) as unknown as typeof setTimeout;
+  globalThis.clearTimeout = ((handle: unknown) => {
+    clearedHandles.add(handle);
+  }) as unknown as typeof clearTimeout;
+
+  const createDragWindow = () => {
+    const emitter = new EventEmitter();
+    const boundsHistory: Array<{ x: number; y: number; width: number; height: number }> = [];
+    let currentBounds = { x: 100, y: 100, width: 1000, height: 700 };
+    return {
+      emitter,
+      boundsHistory,
+      once: (event: string, listener: () => void) => emitter.once(event, listener),
+      removeListener: (event: string, listener: () => void) => emitter.removeListener(event, listener),
+      isDestroyed: () => false,
+      isFullScreen: () => false,
+      isMaximized: () => false,
+      isResizable: () => true,
+      getBounds: () => ({ ...currentBounds }),
+      getNormalBounds: () => ({ ...currentBounds }),
+      getMinimumSize: () => [800, 600] as [number, number],
+      setBounds: (next: { x: number; y: number; width: number; height: number }) => {
+        currentBounds = { ...next };
+        boundsHistory.push({ ...next });
+      },
+    };
+  };
+
+  // Move drag starts on a 165Hz display (6ms cadence), then moves onto a 240Hz display (4ms cadence).
+  mockDisplayFrequencyHz = 165;
+  mockCursorScreenPoint = { x: 200, y: 200 };
+  const moveWin = createDragWindow();
+  startWindowMoveDragLoop(moveWin as unknown as BrowserWindow);
+  assert.equal(scheduledDelays[0], 6);
+
+  // Stationary cursor skips redundant setBounds while still re-arming timer.
+  scheduledCallbacks[0]!();
+  assert.equal(moveWin.boundsHistory.length, 0);
+  assert.equal(scheduledDelays[1], 6);
+
+  // Moving cursor onto a 240Hz display updates bounds and adapts next tick to 4ms.
+  mockDisplayFrequencyHz = 240;
+  mockCursorScreenPoint = { x: 240, y: 215 };
+  scheduledCallbacks[1]!();
+  assert.deepEqual(moveWin.boundsHistory, [{ x: 140, y: 115, width: 1000, height: 700 }]);
+  assert.equal(scheduledDelays[2], 4);
+
+  // Stopping the drag clears pending timer so no further work executes.
+  stopWindowDragLoop(moveWin as unknown as BrowserWindow);
+  scheduledCallbacks[2]!();
+  assert.equal(scheduledDelays.length, 3);
+
+  // Resize drag uses the active display's refresh cadence (144Hz -> 6ms) and enforces minimum size.
+  scheduledDelays.length = 0;
+  scheduledCallbacks.length = 0;
+  mockDisplayFrequencyHz = 144;
+  mockCursorScreenPoint = { x: 1100, y: 800 };
+  const resizeWin = createDragWindow();
+  startWindowResizeDragLoop(resizeWin as unknown as BrowserWindow, 'SouthEast');
+  assert.equal(scheduledDelays[0], 6);
+
+  mockCursorScreenPoint = { x: 1180, y: 850 };
+  scheduledCallbacks[0]!();
+  assert.deepEqual(resizeWin.boundsHistory, [{ x: 100, y: 100, width: 1080, height: 750 }]);
+  assert.equal(scheduledDelays[1], 6);
+
+  // Blur stops the active drag loop cleanly.
+  resizeWin.emitter.emit('blur');
+  scheduledCallbacks[1]!();
+  assert.equal(scheduledDelays.length, 2);
 });

@@ -156,11 +156,24 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   // the ROOT (not just this plugin) drains the whole tree in reverse, so ACP
   // sessions quiesce before persistence detaches.
   ctx.effect(() => {
+    let closing = false
     const close = (): void => {
-      void ctx.root.fiber.dispose().then(() => { process.exit(0) })
+      if (closing) return
+      closing = true
+      void ctx.root.fiber.dispose().then(
+        () => { process.exit(0) },
+        (error: unknown) => {
+          ctx.logger.warn(`acp-ide: shutdown disposal failed: ${String(error)}`)
+          process.exit(1)
+        },
+      )
     }
     process.stdin.on('end', close)
-    return () => void process.stdin.off('end', close)
+    process.stdin.on('close', close)
+    return () => {
+      process.stdin.off('end', close)
+      process.stdin.off('close', close)
+    }
   }, 'acp-ide.stdin-close')
   await ctx.effect(async function* () {
     const spine = ctx.plugin(agentCore, { ...agentCore.pickSpineConfig(config), goals })

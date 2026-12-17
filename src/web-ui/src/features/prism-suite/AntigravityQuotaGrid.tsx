@@ -221,7 +221,7 @@ export const AntigravityQuotaGrid: React.FC<AntigravityQuotaGridProps> = ({
                         <div className="prism-quota-panel__bar-track">
                           <div
                             className={`prism-quota-panel__bar-fill prism-quota-panel__bar-fill--${tone}`}
-                            style={{ width: `${fillWidth}%` }}
+                            style={{ transform: `scaleX(${fillWidth / 100})` }}
                           />
                         </div>
                       </div>

@@ -20,7 +20,8 @@ export const DEFAULT_LAN_PROBE_TIMEOUT_MS = 800;
 export const DEFAULT_RELAY_CONNECT_TIMEOUT_MS = 5000;
 export const DEFAULT_INITIAL_BACKOFF_MS = 500;
 export const DEFAULT_MAX_BACKOFF_MS = 5000;
-
+export const DEFAULT_HEARTBEAT_INTERVAL_MS = 25000;
+export const DEFAULT_HEARTBEAT_TIMEOUT_MS = 10000;
 export interface WebSocketMessageEventLike {
   data: unknown;
 }
@@ -87,6 +88,10 @@ export interface AdaptiveMobileTransportOptions {
   initialBackoffMs?: number;
   /** Maximum reconnect backoff delay in milliseconds (default: 5000ms) */
   maxBackoffMs?: number;
+  /** Optional client heartbeat ping interval in milliseconds (disabled by default; set >0 to enable) */
+  heartbeatIntervalMs?: number;
+  /** Time to wait for a pong or inbound frame after sending a ping (default: 10000ms) */
+  heartbeatTimeoutMs?: number;
   /** Optional protocol handshake run before transitioning to connected_lan / connected_relay */
   handshake?: TransportHandshakeHook;
 }
@@ -104,11 +109,15 @@ export function buildRelayClientUrl(
 }
 
 function decodeWsMessageData(data: unknown): string | null {
-  if (typeof data === 'string') return data;
-  if (data instanceof Uint8Array) return bytesToUtf8(data);
-  if (data instanceof ArrayBuffer) return bytesToUtf8(new Uint8Array(data));
-  if (ArrayBuffer.isView(data)) {
-    return bytesToUtf8(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+  try {
+    if (typeof data === 'string') return data;
+    if (data instanceof Uint8Array) return bytesToUtf8(data);
+    if (data instanceof ArrayBuffer) return bytesToUtf8(new Uint8Array(data));
+    if (ArrayBuffer.isView(data)) {
+      return bytesToUtf8(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+    }
+  } catch {
+    return null;
   }
   return null;
 }
@@ -168,6 +177,8 @@ export class AdaptiveMobileTransport {
   private autoReconnect: boolean;
   private readonly initialBackoffMs: number;
   private readonly maxBackoffMs: number;
+  private readonly heartbeatIntervalMs: number;
+  private readonly heartbeatTimeoutMs: number;
   private handshakeHook?: TransportHandshakeHook;
 
   private state: MobileConnectionState = 'disconnected';
@@ -178,10 +189,11 @@ export class AdaptiveMobileTransport {
   private manuallyDisconnected = false;
   private reconnectAttempt = 0;
   private reconnectTimer: TimerHandle | null = null;
+  private heartbeatTimer: TimerHandle | null = null;
+  private heartbeatTimeoutTimer: TimerHandle | null = null;
   private connectingPromise: Promise<TransportRoute> | null = null;
   private hasConnectedOnce = false;
   private connectionGeneration = 0;
-
   private readonly stateListeners = new Set<(state: MobileConnectionState) => void>();
   private readonly frameListeners = new Set<(frame: MobileWireFrame) => void>();
   private readonly peerStatusListeners = new Set<(status: RelayPeerStatusFrame) => void>();
@@ -189,10 +201,9 @@ export class AdaptiveMobileTransport {
   private readonly errorListeners = new Set<(error: Error) => void>();
   private readonly reconnectListeners = new Set<(route: TransportRoute) => void>();
   private readonly disconnectListeners = new Set<(reason?: string) => void>();
-
   private frameWaiters: PendingFrameWaiter[] = [];
   private peerOnlineWaiters: PendingPeerWaiter[] = [];
-
+  private activeProbeCleanup: (() => void) | null = null;
   constructor(options: AdaptiveMobileTransportOptions) {
     this.identity = options.identity;
     this.hostId = options.hostId;
@@ -207,6 +218,8 @@ export class AdaptiveMobileTransport {
     this.autoReconnect = options.autoReconnect ?? true;
     this.initialBackoffMs = options.initialBackoffMs ?? DEFAULT_INITIAL_BACKOFF_MS;
     this.maxBackoffMs = options.maxBackoffMs ?? DEFAULT_MAX_BACKOFF_MS;
+    this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 0;
+    this.heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS;
     this.handshakeHook = options.handshake;
   }
 
@@ -293,10 +306,13 @@ export class AdaptiveMobileTransport {
     this.clearReconnectTimer();
 
     const initialState = options.initialState ?? 'connecting';
-    this.connectingPromise = this.performConnectAttempt(initialState, false).finally(() => {
-      this.connectingPromise = null;
+    const attempt = this.performConnectAttempt(initialState, false).finally(() => {
+      if (this.connectingPromise === attempt) {
+        this.connectingPromise = null;
+      }
     });
-    return this.connectingPromise;
+    this.connectingPromise = attempt;
+    return attempt;
   }
 
   sendFrame(frame: unknown): void {
@@ -311,12 +327,23 @@ export class AdaptiveMobileTransport {
     this.manuallyDisconnected = true;
     this.disposed = true;
     this.connectionGeneration++;
+    this.connectingPromise = null;
     this.clearReconnectTimer();
+    this.clearHeartbeatTimers();
+    this.abortActiveProbe();
     this.rejectAllWaiters(new FlintMobileError('disconnected', 'Transport disconnected'));
     this.teardownActiveSocket(1000, 'Client disconnect');
     this.activeRoute = null;
     this.peerOnline = false;
     this.setState('disconnected');
+  }
+
+  private abortActiveProbe(): void {
+    const cleanup = this.activeProbeCleanup;
+    this.activeProbeCleanup = null;
+    if (cleanup) {
+      cleanup();
+    }
   }
 
   private setState(next: MobileConnectionState): void {
@@ -334,13 +361,86 @@ export class AdaptiveMobileTransport {
     }
   }
 
+  private clearHeartbeatTimers(): void {
+    if (this.heartbeatTimer !== null) {
+      cancelTimer(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+    if (this.heartbeatTimeoutTimer !== null) {
+      cancelTimer(this.heartbeatTimeoutTimer);
+      this.heartbeatTimeoutTimer = null;
+    }
+  }
+
+  private startHeartbeat(ws: WebSocketLike, generation: number): void {
+    this.clearHeartbeatTimers();
+    if (this.heartbeatIntervalMs <= 0) return;
+
+    const scheduleNext = () => {
+      this.heartbeatTimer = scheduleTimer(() => {
+        this.heartbeatTimer = null;
+        if (
+          this.manuallyDisconnected ||
+          this.disposed ||
+          generation !== this.connectionGeneration ||
+          this.activeSocket !== ws ||
+          ws.readyState !== WS_READY_STATE_OPEN
+        ) {
+          return;
+        }
+        try {
+          ws.send(JSON.stringify({ t: 'ping', ts: Date.now() }));
+        } catch {
+          this.forceHeartbeatClose(ws, generation);
+          return;
+        }
+        if (this.heartbeatTimeoutTimer === null) {
+          this.heartbeatTimeoutTimer = scheduleTimer(() => {
+            this.heartbeatTimeoutTimer = null;
+            this.forceHeartbeatClose(ws, generation);
+          }, this.heartbeatTimeoutMs);
+        }
+        scheduleNext();
+      }, this.heartbeatIntervalMs);
+    };
+    scheduleNext();
+  }
+
+  private forceHeartbeatClose(ws: WebSocketLike, generation: number): void {
+    if (generation !== this.connectionGeneration || this.activeSocket !== ws) return;
+    this.clearHeartbeatTimers();
+    this.activeSocket = null;
+    const prevRoute = this.activeRoute;
+    this.activeRoute = null;
+    this.peerOnline = false;
+    this.closeQuietly(ws);
+
+    const reason = `Heartbeat pong timed out after ${this.heartbeatTimeoutMs}ms`;
+    this.rejectAllWaiters(new FlintMobileError('heartbeat_timeout', reason));
+    if (this.manuallyDisconnected || this.disposed) {
+      this.setState('disconnected');
+      return;
+    }
+    const wasConnected =
+      this.state === 'connected_lan' || this.state === 'connected_relay';
+    this.setState('disconnected');
+    if (wasConnected || prevRoute !== null) {
+      for (const listener of this.disconnectListeners) {
+        listener(reason);
+      }
+    }
+    if (this.autoReconnect && this.hasConnectedOnce && !this.connectingPromise) {
+      this.scheduleReconnect();
+    }
+  }
+
   private teardownActiveSocket(code?: number, reason?: string): void {
     const ws = this.activeSocket;
     if (!ws) return;
     this.activeSocket = null;
     ws.onopen = null;
     ws.onmessage = null;
-    ws.onerror = null;
+    ws.onerror = () => {};
     ws.onclose = null;
     try {
       if (ws.readyState === WS_READY_STATE_CONNECTING || ws.readyState === WS_READY_STATE_OPEN) {
@@ -453,13 +553,15 @@ export class AdaptiveMobileTransport {
 
     if (this.manuallyDisconnected || generation !== this.connectionGeneration) {
       this.teardownActiveSocket(1000, 'Cancelled');
+      this.activeRoute = null;
+      this.peerOnline = false;
       throw new FlintMobileError('disconnected', 'Connection cancelled');
     }
-
     this.reconnectAttempt = 0;
     const connectedState: MobileConnectionState =
       route === 'lan' ? 'connected_lan' : 'connected_relay';
     this.setState(connectedState);
+    this.startHeartbeat(ws, generation);
 
     const wasAlreadyConnectedBefore = this.hasConnectedOnce;
     this.hasConnectedOnce = true;
@@ -476,6 +578,10 @@ export class AdaptiveMobileTransport {
   private bindSocketHandlers(ws: WebSocketLike, generation: number): void {
     ws.onmessage = (event) => {
       if (generation !== this.connectionGeneration || this.activeSocket !== ws) return;
+      if (this.heartbeatTimeoutTimer !== null) {
+        cancelTimer(this.heartbeatTimeoutTimer);
+        this.heartbeatTimeoutTimer = null;
+      }
       const text = decodeWsMessageData(event.data);
       if (text === null) return;
       const frame = parseWireJson(text);
@@ -486,14 +592,13 @@ export class AdaptiveMobileTransport {
     ws.onerror = () => {
       // Most WebSocket implementations fire onclose right after onerror; let onclose drive state transitions.
     };
-
     ws.onclose = (event) => {
       if (generation !== this.connectionGeneration || this.activeSocket !== ws) return;
+      this.clearHeartbeatTimers();
       this.activeSocket = null;
       const prevRoute = this.activeRoute;
       this.activeRoute = null;
       this.peerOnline = false;
-
       const reason = event?.reason || (event?.code ? `WebSocket closed (${event.code})` : 'WebSocket closed');
       this.rejectAllWaiters(new FlintMobileError('disconnected', reason));
 
@@ -511,7 +616,7 @@ export class AdaptiveMobileTransport {
         }
       }
 
-      if (this.autoReconnect && this.hasConnectedOnce) {
+      if (this.autoReconnect && this.hasConnectedOnce && !this.connectingPromise) {
         this.scheduleReconnect();
       }
     };
@@ -615,7 +720,12 @@ export class AdaptiveMobileTransport {
   }
 
   private scheduleReconnect(): void {
-    if (this.manuallyDisconnected || this.disposed || this.reconnectTimer !== null) {
+    if (
+      this.manuallyDisconnected ||
+      this.disposed ||
+      this.reconnectTimer !== null ||
+      this.connectingPromise !== null
+    ) {
       return;
     }
     const delay = Math.min(
@@ -626,9 +736,17 @@ export class AdaptiveMobileTransport {
 
     this.reconnectTimer = scheduleTimer(() => {
       this.reconnectTimer = null;
-      if (this.manuallyDisconnected || this.disposed) return;
+      if (this.manuallyDisconnected || this.disposed || this.connectingPromise !== null) return;
 
-      this.performConnectAttempt('connecting', true).catch((err) => {
+      const attempt = this.performConnectAttempt('connecting', true).finally(() => {
+        if (this.connectingPromise === attempt) {
+          this.connectingPromise = null;
+        }
+      });
+      this.connectingPromise = attempt;
+
+      attempt.catch((err) => {
+        if (this.manuallyDisconnected || this.disposed) return;
         const errorObj = err instanceof Error ? err : new Error(String(err));
         for (const listener of this.errorListeners) {
           listener(errorObj);
@@ -661,23 +779,43 @@ export class AdaptiveMobileTransport {
         }
       };
 
-      const timer = scheduleTimer(() => {
+      const finish = (fn: () => void) => {
         if (settled) return;
         settled = true;
-        cleanupOthers();
-        reject(new FlintMobileError('lan_timeout', `LAN probe timed out after ${timeoutMs}ms`));
+        cancelTimer(timer);
+        if (this.activeProbeCleanup === abortProbe) {
+          this.activeProbeCleanup = null;
+        }
+        fn();
+      };
+
+      const abortProbe = () => {
+        finish(() => {
+          cleanupOthers();
+          reject(new FlintMobileError('disconnected', 'LAN probe cancelled'));
+        });
+      };
+
+      const timer = scheduleTimer(() => {
+        finish(() => {
+          cleanupOthers();
+          reject(new FlintMobileError('lan_timeout', `LAN probe timed out after ${timeoutMs}ms`));
+        });
       }, timeoutMs);
 
+      this.activeProbeCleanup = abortProbe;
+
       for (const url of urls) {
+        if (settled) break;
         let ws: WebSocketLike;
         try {
           ws = this.wsFactory(url);
         } catch (err) {
           pending--;
           if (pending === 0 && !settled) {
-            settled = true;
-            cancelTimer(timer);
-            reject(err instanceof Error ? err : new Error(String(err)));
+            finish(() => {
+              reject(err instanceof Error ? err : new Error(String(err)));
+            });
           }
           continue;
         }
@@ -686,14 +824,14 @@ export class AdaptiveMobileTransport {
 
         const failOne = () => {
           ws.onopen = null;
-          ws.onerror = null;
+          ws.onerror = () => {};
           ws.onclose = null;
           pending--;
           if (pending === 0 && !settled) {
-            settled = true;
-            cancelTimer(timer);
-            cleanupOthers();
-            reject(new FlintMobileError('lan_unreachable', 'All LAN endpoints failed to connect'));
+            finish(() => {
+              cleanupOthers();
+              reject(new FlintMobileError('lan_unreachable', 'All LAN endpoints failed to connect'));
+            });
           }
         };
 
@@ -702,13 +840,13 @@ export class AdaptiveMobileTransport {
             this.closeQuietly(ws);
             return;
           }
-          settled = true;
-          cancelTimer(timer);
-          ws.onopen = null;
-          ws.onerror = null;
-          ws.onclose = null;
-          cleanupOthers(ws);
-          resolve(ws);
+          finish(() => {
+            ws.onopen = null;
+            ws.onerror = null;
+            ws.onclose = null;
+            cleanupOthers(ws);
+            resolve(ws);
+          });
         };
 
         ws.onerror = () => {
@@ -743,14 +881,22 @@ export class AdaptiveMobileTransport {
         if (settled) return;
         settled = true;
         cancelTimer(timer);
+        if (this.activeProbeCleanup === abortRelay) {
+          this.activeProbeCleanup = null;
+        }
         this.closeQuietly(ws);
         reject(err);
+      };
+
+      const abortRelay = () => {
+        fail(new FlintMobileError('disconnected', 'Relay connection cancelled'));
       };
 
       const timer = scheduleTimer(() => {
         fail(new FlintMobileError('relay_timeout', `Relay handshake timed out after ${timeoutMs}ms`));
       }, timeoutMs);
 
+      this.activeProbeCleanup = abortRelay;
       ws.onerror = () => {
         fail(new FlintMobileError('relay_error', 'Relay WebSocket connection error'));
       };
@@ -798,6 +944,9 @@ export class AdaptiveMobileTransport {
           const ready = frame as unknown as RelayReadyFrame;
           settled = true;
           cancelTimer(timer);
+          if (this.activeProbeCleanup === abortRelay) {
+            this.activeProbeCleanup = null;
+          }
           ws.onopen = null;
           ws.onmessage = null;
           ws.onerror = null;

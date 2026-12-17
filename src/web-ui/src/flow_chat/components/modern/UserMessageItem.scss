@@ -12,11 +12,11 @@
   display: flex;
   flex-direction: column;
   min-inline-size: 0;
-
   --_user-message-radius: var(--openbitfun-control-flow-chat-user-message-radius);
   --_user-message-padding-inline: var(--_user-message-radius);
 
   position: relative;
+  contain: layout style;
   margin: var(--openbitfun-control-flow-chat-user-message-margin-block-start) 0 var(--openbitfun-control-flow-chat-flow-item-gap);
 }
 

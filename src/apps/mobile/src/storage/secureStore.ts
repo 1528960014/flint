@@ -113,8 +113,13 @@ export class MobileSecurePersistence {
   async loadOrCreateIdentity(): Promise<DeviceIdentity> {
     const raw = await this.storage.getItem(STORAGE_KEYS.IDENTITY);
     if (raw) {
-      const parsed = JSON.parse(raw) as SerializedDeviceIdentity;
-      return importDeviceIdentity(parsed);
+      try {
+        const parsed = JSON.parse(raw) as SerializedDeviceIdentity;
+        return importDeviceIdentity(parsed);
+      } catch {
+        // Corrupted or truncated keystore payload — regenerate identity safely instead of permanently crashing startup
+        await this.storage.deleteItem(STORAGE_KEYS.IDENTITY);
+      }
     }
     const fresh = generateDeviceIdentity();
     await this.storage.setItem(
@@ -127,11 +132,15 @@ export class MobileSecurePersistence {
   async loadPairedHosts(): Promise<PairedHostRecord[]> {
     const raw = await this.storage.getItem(STORAGE_KEYS.PAIRED_HOSTS);
     if (!raw) return [];
-    const parsed = JSON.parse(raw) as unknown;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return [];
+    }
     if (!Array.isArray(parsed)) return [];
-    return parsed as PairedHostRecord[];
+    return parsed.filter(isValidPairedHostRecord);
   }
-
   async savePairedHosts(hosts: PairedHostRecord[]): Promise<void> {
     await this.storage.setItem(STORAGE_KEYS.PAIRED_HOSTS, JSON.stringify(hosts));
   }
@@ -173,6 +182,33 @@ export class MobileSecurePersistence {
     if (!trimmed) return;
     await this.storage.setItem(STORAGE_KEYS.DEVICE_NAME, trimmed);
   }
+}
+
+function isValidPairedHostRecord(value: unknown): value is PairedHostRecord {
+  if (!value || typeof value !== 'object') return false;
+  const rec = value as Record<string, unknown>;
+  if (
+    typeof rec['hostId'] !== 'string' ||
+    rec['hostId'].length === 0 ||
+    typeof rec['hostName'] !== 'string' ||
+    typeof rec['hostX25519'] !== 'string'
+  ) {
+    return false;
+  }
+  const ep = rec['endpoints'];
+  if (!ep || typeof ep !== 'object') return false;
+  const epRec = ep as Record<string, unknown>;
+  if (!Array.isArray(epRec['lan']) || !epRec['lan'].every((u) => typeof u === 'string')) {
+    return false;
+  }
+  if (
+    epRec['relay'] !== undefined &&
+    epRec['relay'] !== null &&
+    typeof epRec['relay'] !== 'string'
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export const defaultMobilePersistence = new MobileSecurePersistence(

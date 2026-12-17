@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Alert,
   Pressable,
@@ -20,6 +20,22 @@ export default function DevicesScreen() {
   const router = useRouter();
   const connection = useConnectionStore();
   const [nameDraft, setNameDraft] = useState(connection.deviceName);
+  const [savingName, setSavingName] = useState(false);
+
+  useEffect(() => {
+    setNameDraft(connection.deviceName);
+  }, [connection.deviceName]);
+
+  const handleSaveName = async () => {
+    const trimmed = nameDraft.trim();
+    if (!trimmed || savingName || trimmed === connection.deviceName) return;
+    setSavingName(true);
+    try {
+      await connection.setDeviceName(trimmed);
+    } finally {
+      setSavingName(false);
+    }
+  };
 
   const handleDeleteHost = (hostId: string, hostName: string) => {
     Alert.alert('移除本地绑定', `确定移除主机「${hostName}」吗？移除后需重新扫码配对。`, [
@@ -88,10 +104,24 @@ export default function DevicesScreen() {
               ]}
             />
             <Pressable
-              onPress={() => void connection.setDeviceName(nameDraft)}
-              style={[styles.saveBtn, { backgroundColor: colors.cardAlt }]}
+              disabled={savingName || nameDraft.trim().length === 0 || nameDraft.trim() === connection.deviceName}
+              onPress={() => void handleSaveName()}
+              style={[
+                styles.saveBtn,
+                {
+                  backgroundColor: colors.cardAlt,
+                  opacity:
+                    savingName ||
+                    nameDraft.trim().length === 0 ||
+                    nameDraft.trim() === connection.deviceName
+                      ? 0.5
+                      : 1,
+                },
+              ]}
             >
-              <Text style={[styles.saveBtnText, { color: colors.text }]}>保存名称</Text>
+              <Text style={[styles.saveBtnText, { color: colors.text }]}>
+                {savingName ? '保存中...' : '保存名称'}
+              </Text>
             </Pressable>
           </View>
         </View>
@@ -184,10 +214,18 @@ export default function DevicesScreen() {
 
                 <View style={styles.hostActions}>
                   <Pressable
+                    disabled={connection.connectionState === 'connecting' || connection.connectionState === 'pairing'}
                     onPress={() => void connection.connectToHost(host.hostId)}
                     style={[
                       styles.hostActionBtn,
-                      { backgroundColor: isActive ? colors.cardAlt : colors.accentSoft },
+                      {
+                        backgroundColor: isActive ? colors.cardAlt : colors.accentSoft,
+                        opacity:
+                          connection.connectionState === 'connecting' ||
+                          connection.connectionState === 'pairing'
+                            ? 0.5
+                            : 1,
+                      },
                     ]}
                   >
                     <Text

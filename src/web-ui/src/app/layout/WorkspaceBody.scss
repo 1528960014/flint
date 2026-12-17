@@ -140,7 +140,6 @@
 
 .openbitfun-workspace-body__nav-area {
   transition:
-    width var(--flint-dur-panel) var(--flint-ease-spring),
     opacity var(--flint-dur-mid) var(--flint-ease-spring),
     transform var(--flint-dur-panel) var(--flint-ease-spring);
 }
@@ -162,7 +161,6 @@
   translate: calc(-100% + 2px) 0;
   z-index: 10;
   width: 8px;
-  transition: inset-inline-start var(--flint-dur-panel) var(--flint-ease-spring);
 
   // Subtle optical resize rail that fades in only on hover/focus/drag without layout shift.
   &::after {

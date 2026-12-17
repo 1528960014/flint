@@ -61,7 +61,7 @@ export const SidebarSparkWidget: React.FC = () => {
               <span
                 key={idx}
                 className="sidebar-spark-widget__eq-bar"
-                style={{ height: `${Math.max(3, Math.round(v * 13))}px` }}
+                style={{ transform: `scaleY(${Math.max(0.23, Math.min(1, v))})` }}
               />
             ))}
           </span>

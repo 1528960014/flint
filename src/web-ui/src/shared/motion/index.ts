@@ -1,0 +1,30 @@
+export {
+  FLINT_SPRINGS,
+  SPRING_MAX_CUSTOM_DELTA_MS,
+  SPRING_MAX_DELTA_MS,
+  SPRING_MAX_SUBSTEPS_PER_TICK,
+  SPRING_MAX_SUBSTEP_MS,
+  SPRING_MIN_SUBSTEP_MS,
+  SpringDriver,
+  isSpringAtRest,
+  resolveSpringConfig,
+  stepSpring,
+  type SpringConfig,
+  type SpringConfigInput,
+  type SpringDriverOptions,
+  type SpringPresetName,
+  type SpringState,
+  type SpringStepOptions,
+} from './spring';
+
+export {
+  createVisibilityAwareRafLoop,
+  useSpringIndicator,
+  useSpringValue,
+  type SpringIndicatorHandle,
+  type SpringIndicatorRect,
+  type SpringRafController,
+  type SpringValueHandle,
+  type UseSpringIndicatorOptions,
+  type UseSpringValueOptions,
+} from './useSpring';

@@ -25,6 +25,7 @@ import {
 } from './pairing.js';
 import {
   AdaptiveMobileTransport,
+  DEFAULT_HEARTBEAT_TIMEOUT_MS,
   DEFAULT_INITIAL_BACKOFF_MS,
   DEFAULT_LAN_PROBE_TIMEOUT_MS,
   DEFAULT_MAX_BACKOFF_MS,
@@ -100,6 +101,8 @@ export interface FlintMobileClientOptions {
   autoReconnect?: boolean;
   initialBackoffMs?: number;
   maxBackoffMs?: number;
+  heartbeatIntervalMs?: number;
+  heartbeatTimeoutMs?: number;
   /** Automatically call mobile.events.sync after reconnect to catch up missed events (default: true) */
   autoSyncOnReconnect?: boolean;
   eventsSyncLimit?: number;
@@ -134,19 +137,22 @@ export class FlintMobileClient {
   private readonly autoReconnect: boolean;
   private readonly initialBackoffMs: number;
   private readonly maxBackoffMs: number;
+  private readonly heartbeatIntervalMs: number;
+  private readonly heartbeatTimeoutMs: number;
   private readonly autoSyncOnReconnect: boolean;
   private readonly eventsSyncLimit?: number;
-
   private transport: AdaptiveMobileTransport | null = null;
   private pairedHost: PairedHostRecord | null = null;
   private sessionKey: Uint8Array | null = null;
   private state: MobileConnectionState = 'disconnected';
   private reqCounter = 0;
+  private activeOpSeq = 0;
 
   private epoch: number | null = null;
   private lastSeq = 0;
   private syncingEvents = false;
   private pendingLiveEvents: AnyMobileEventEnvelope[] = [];
+  private seenInboundNonces = new Set<string>();
 
   private readonly pendingRpcs = new Map<string, PendingRpc>();
   private readonly stateListeners = new Set<(state: MobileConnectionState) => void>();
@@ -171,6 +177,8 @@ export class FlintMobileClient {
     this.autoReconnect = options.autoReconnect ?? true;
     this.initialBackoffMs = options.initialBackoffMs ?? DEFAULT_INITIAL_BACKOFF_MS;
     this.maxBackoffMs = options.maxBackoffMs ?? DEFAULT_MAX_BACKOFF_MS;
+    this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 0;
+    this.heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS;
     this.autoSyncOnReconnect = options.autoSyncOnReconnect ?? true;
     this.eventsSyncLimit = options.eventsSyncLimit;
   }
@@ -259,7 +267,9 @@ export class FlintMobileClient {
       nowSecs: this.nowSecs(),
     });
 
+    const opSeq = ++this.activeOpSeq;
     this.teardownTransport();
+    this.resetSyncState();
 
     let pairedRecord: PairedHostRecord | null = null;
     const transport = this.createTransport(qr.hostId, qr.endpoints, async (ctx) => {
@@ -271,8 +281,17 @@ export class FlintMobileClient {
     try {
       await transport.connect({ initialState: 'pairing' });
     } catch (err) {
-      this.teardownTransport();
+      if (this.transport === transport) {
+        this.teardownTransport();
+      } else {
+        transport.disconnect();
+      }
       throw err;
+    }
+
+    if (this.activeOpSeq !== opSeq || this.transport !== transport) {
+      transport.disconnect();
+      throw new FlintMobileError('disconnected', 'Pairing cancelled by a newer connection operation');
     }
 
     if (!pairedRecord) {
@@ -292,7 +311,12 @@ export class FlintMobileClient {
    * Connect (or resume) a previously paired Flint desktop host using `auth_hello` -> `auth_ok`.
    */
   async connect(pairedHost: PairedHostRecord): Promise<TransportRoute> {
+    const opSeq = ++this.activeOpSeq;
+    const prevHostId = this.pairedHost?.hostId ?? null;
     this.teardownTransport();
+    if (prevHostId !== pairedHost.hostId) {
+      this.resetSyncState();
+    }
     this.pairedHost = {
       ...pairedHost,
       endpoints: {
@@ -309,17 +333,26 @@ export class FlintMobileClient {
 
     try {
       const route = await transport.connect({ initialState: 'connecting' });
+      if (this.activeOpSeq !== opSeq || this.transport !== transport) {
+        transport.disconnect();
+        throw new FlintMobileError('disconnected', 'Connection cancelled by a newer operation');
+      }
       if (this.autoSyncOnReconnect && this.epoch !== null) {
         await this.catchUpEvents();
       }
       return route;
     } catch (err) {
-      this.teardownTransport();
+      if (this.transport === transport) {
+        this.teardownTransport();
+      } else {
+        transport.disconnect();
+      }
       throw err;
     }
   }
 
   disconnect(): void {
+    this.activeOpSeq++;
     this.teardownTransport();
     this.setState('disconnected');
   }
@@ -376,12 +409,14 @@ export class FlintMobileClient {
    */
   async catchUpEvents(options?: { limit?: number }): Promise<MobileEventsSyncResult> {
     this.syncingEvents = true;
+    let syncSucceeded = false;
     try {
       const result = await this.syncEvents({
         afterSeq: this.lastSeq,
         epoch: this.epoch ?? 0,
         limit: options?.limit ?? this.eventsSyncLimit,
       });
+      syncSucceeded = true;
 
       if (this.epoch === null || result.epoch !== this.epoch) {
         this.epoch = result.epoch;
@@ -412,7 +447,10 @@ export class FlintMobileClient {
       return result;
     } finally {
       this.syncingEvents = false;
-      if (this.pendingLiveEvents.length > 0) {
+      if (!syncSucceeded) {
+        // Drop buffered live events from a failed/aborted sync so they don't leak into a later session
+        this.pendingLiveEvents.length = 0;
+      } else if (this.pendingLiveEvents.length > 0) {
         const remaining = this.pendingLiveEvents.splice(0).sort((a, b) => a.seq - b.seq);
         for (const evt of remaining) {
           this.deliverEventNow(evt);
@@ -526,9 +564,10 @@ export class FlintMobileClient {
       autoReconnect: this.autoReconnect,
       initialBackoffMs: this.initialBackoffMs,
       maxBackoffMs: this.maxBackoffMs,
+      heartbeatIntervalMs: this.heartbeatIntervalMs,
+      heartbeatTimeoutMs: this.heartbeatTimeoutMs,
       handshake,
     });
-
     transport.onStateChange((state) => {
       if (this.transport !== transport) return;
       this.setState(state);
@@ -553,7 +592,8 @@ export class FlintMobileClient {
 
     transport.onDisconnected((reason) => {
       if (this.transport !== transport) return;
-      this.sessionKey = null;
+      this.clearSessionKey();
+      this.pendingLiveEvents.length = 0;
       this.rejectAllPendingRpcs(
         new FlintMobileError('disconnected', reason ?? 'Connection closed'),
       );
@@ -571,16 +611,32 @@ export class FlintMobileClient {
     return transport;
   }
 
+  private clearSessionKey(): void {
+    if (this.sessionKey) {
+      this.sessionKey.fill(0);
+      this.sessionKey = null;
+    }
+    this.seenInboundNonces.clear();
+  }
+
+  private resetSyncState(): void {
+    this.epoch = null;
+    this.lastSeq = 0;
+    this.syncingEvents = false;
+    this.pendingLiveEvents.length = 0;
+  }
+
   private teardownTransport(): void {
     const old = this.transport;
     this.transport = null;
-    this.sessionKey = null;
+    this.clearSessionKey();
+    this.pendingLiveEvents.length = 0;
+    this.syncingEvents = false;
     this.rejectAllPendingRpcs(new FlintMobileError('disconnected', 'Client disconnected'));
     if (old) {
       old.disconnect();
     }
   }
-
   private rejectAllPendingRpcs(err: Error): void {
     for (const [id, pending] of this.pendingRpcs.entries()) {
       cancelTimer(pending.timer);
@@ -630,6 +686,7 @@ export class FlintMobileClient {
       maxSkewSecs: this.maxSkewSecs,
     });
 
+    this.clearSessionKey();
     this.sessionKey = deriveInitialPairSessionKey(
       this.identity.x25519SecretKey,
       hostX25519,
@@ -683,11 +740,16 @@ export class FlintMobileClient {
       host.hostName = authOk.hostName;
     }
 
-    this.sessionKey = deriveResumeSessionKey(
-      hello.ephemeralSecretKey,
-      hostEphemeralX25519,
-      sessionSalt,
-    );
+    this.clearSessionKey();
+    try {
+      this.sessionKey = deriveResumeSessionKey(
+        hello.ephemeralSecretKey,
+        hostEphemeralX25519,
+        sessionSalt,
+      );
+    } finally {
+      hello.ephemeralSecretKey.fill(0);
+    }
   }
 
   private handleTransportFrame(frame: MobileWireFrame): void {
@@ -707,9 +769,21 @@ export class FlintMobileClient {
     const key = this.sessionKey;
     if (!key) return;
 
+    const envelope = frame as EncryptedEnvelope;
+    if (typeof envelope.n !== 'string' || typeof envelope.c !== 'string') {
+      this.emitError(new FlintMobileError('decrypt_failed', 'Malformed encrypted envelope'));
+      return;
+    }
+    if (this.seenInboundNonces.has(envelope.n)) {
+      this.emitError(
+        new FlintMobileError('replay_detected', 'Rejected replayed AES-GCM nonce in encrypted frame'),
+      );
+      return;
+    }
+
     let decoded: unknown;
     try {
-      decoded = openJsonEnvelope(key, frame as EncryptedEnvelope);
+      decoded = openJsonEnvelope(key, envelope);
     } catch (err) {
       this.emitError(
         new FlintMobileError(
@@ -720,6 +794,14 @@ export class FlintMobileClient {
       return;
     }
 
+    // Record nonce only after AEAD authentication succeeds to prevent memory DoS via forged frames.
+    if (this.seenInboundNonces.size >= 8192) {
+      const oldest = this.seenInboundNonces.values().next().value;
+      if (oldest !== undefined) {
+        this.seenInboundNonces.delete(oldest);
+      }
+    }
+    this.seenInboundNonces.add(envelope.n);
     if (!decoded || typeof decoded !== 'object') return;
     const msg = decoded as Record<string, unknown>;
 

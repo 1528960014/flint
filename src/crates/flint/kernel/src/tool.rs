@@ -143,6 +143,13 @@ pub trait KernelTool: Send + Sync {
     fn concurrency_safe(&self, _input: &Value) -> bool {
         false
     }
+    /// Whether a transient `ToolError::Execution` failure from this tool is safe to auto-retry
+    /// with bounded exponential backoff in the kernel execution pipeline.
+    ///
+    /// Must ONLY return `true` for strictly read-only, side-effect-free, idempotent tools.
+    fn transient_retry_safe(&self, _input: &Value) -> bool {
+        false
+    }
     fn permission_intents(&self, _input: &Value, _ctx: &ToolCtx) -> Vec<PermissionIntent> {
         Vec::new()
     }

@@ -45,6 +45,17 @@ describe('Flint macOS craft & interaction physics contract', () => {
     expect(craftCss).toContain('@supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px)))');
     expect(craftCss).toContain('@media (prefers-reduced-transparency: reduce), (prefers-contrast: more)');
     expect(craftCss).toContain('backdrop-filter: none;');
+    // Prism optics must also zero --flint-backdrop-floating under reduced-transparency,
+    // high-contrast, and reduced-blur so its later stylesheet cascade cannot re-enable blur.
+    expect(prismOpticsCss).toMatch(
+      /@media \(prefers-reduced-transparency: reduce\), \(prefers-contrast: more\)\s*\{[\s\S]*?:root\[data-openbitfun-appearance\^='flint-prism-'\]\s*\{[\s\S]*?--flint-backdrop-floating:\s*none;/,
+    );
+    expect(prismOpticsCss).toMatch(
+      /:root\[data-openbitfun-appearance\^='flint-prism-'\]\[data-contrast='high'\]\s*\{[\s\S]*?--flint-backdrop-floating:\s*none;/,
+    );
+    expect(prismOpticsCss).toMatch(
+      /:root\[data-openbitfun-appearance\^='flint-prism-'\]\[data-flint-prism-reduced-blur='on'\]\s*\{[\s\S]*?--flint-backdrop-floating:\s*none;/,
+    );
   });
 
   it('provides concentric radii and a GPU-composited Plan armed Ember breathing aura', () => {

@@ -151,7 +151,35 @@ const PIP_MAX_WIDTH = 960;
 const PIP_MIN_HEIGHT = 180;
 const PIP_MAX_HEIGHT = 640;
 const CORNER_MARGIN_PX = 24;
-const RESIZE_COALESCE_MS = 16;
+export const DISPLAY_FRAME_INTERVAL_MIN_MS = 4;
+export const DISPLAY_FRAME_INTERVAL_MAX_MS = 16;
+
+/**
+ * Converts a display refresh rate (Hz) into a frame interval in milliseconds,
+ * clamped to `[4, 16]` ms (240Hz+ -> 4ms, 165Hz -> 6ms, 144Hz -> 6ms,
+ * 120Hz -> 8ms, 60Hz or missing/invalid -> 16ms).
+ */
+export function resolveDisplayFrameIntervalMs(displayFrequencyHz?: number): number {
+  if (typeof displayFrequencyHz !== 'number' || !Number.isFinite(displayFrequencyHz) || displayFrequencyHz <= 0) {
+    return DISPLAY_FRAME_INTERVAL_MAX_MS;
+  }
+  const rawMs = Math.floor(1000 / displayFrequencyHz);
+  return clamp(rawMs, DISPLAY_FRAME_INTERVAL_MIN_MS, DISPLAY_FRAME_INTERVAL_MAX_MS);
+}
+
+export function resolveWindowFrameIntervalMs(
+  win: Pick<BrowserWindow, 'getBounds' | 'isDestroyed'>,
+): number {
+  try {
+    if (!win.isDestroyed()) {
+      const display = screen.getDisplayMatching(win.getBounds());
+      return resolveDisplayFrameIntervalMs(display?.displayFrequency);
+    }
+  } catch {
+    // Fall back to 60Hz cadence if display lookup fails.
+  }
+  return DISPLAY_FRAME_INTERVAL_MAX_MS;
+}
 
 type WindowRole = 'main' | 'desktop-card' | 'spark-pip' | 'preview' | 'external' | 'auxiliary';
 
@@ -169,7 +197,8 @@ const CARD_COMMANDS = new Set([
   'desktop_card_set_checklist_item', 'desktop_card_set_always_on_top',
 ]);
 const CARD_CHANNELS = new Set<string>([
-  IPC_CHANNELS.LOG_FORWARD, IPC_CHANNELS.OPENER_OPEN_URL, IPC_CHANNELS.WINDOW_START_DRAGGING,
+  IPC_CHANNELS.LOG_FORWARD, IPC_CHANNELS.DIAGNOSTICS_APPEND_EVENTS,
+  IPC_CHANNELS.OPENER_OPEN_URL, IPC_CHANNELS.WINDOW_START_DRAGGING,
   IPC_CHANNELS.WINDOW_START_RESIZE_DRAGGING, IPC_CHANNELS.WINDOW_STOP_DRAGGING,
 ]);
 
@@ -1732,12 +1761,13 @@ export class FlintWindowManager {
     let resizeTimer: NodeJS.Timeout | null = null;
     win.on('resize', () => {
       if (resizeTimer) return;
+      const coalesceMs = resolveWindowFrameIntervalMs(win);
       resizeTimer = setTimeout(() => {
         resizeTimer = null;
         if (bridgeWindow && !win.isDestroyed() && !win.webContents.isDestroyed()) {
           win.webContents.send(IPC_CHANNELS.WINDOW_EVENT_RESIZED);
         }
-      }, RESIZE_COALESCE_MS);
+      }, coalesceMs);
     });
 
     win.on('focus', () => {

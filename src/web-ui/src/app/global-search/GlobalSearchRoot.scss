@@ -12,8 +12,6 @@ $chevron-box-slack: 5px;
 
 .global-search-overlay {
   background: transparent;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
   // An opacity-animated ancestor would isolate the dialog's backdrop filter.
   animation: none;
 }
@@ -63,7 +61,7 @@ $chevron-box-slack: 5px;
   display: none;
 }
 
-@supports (backdrop-filter: none) or (-webkit-backdrop-filter: none) {
+@supports (backdrop-filter: none) {
   .global-search-dialog {
     // The outer surface owns elevation; only the glass layer is clipped.
     background: transparent;
@@ -79,7 +77,6 @@ $chevron-box-slack: 5px;
     // Use the same reading material as menus; a white wash over a dark
     // palette made secondary text depend on the window behind the dialog.
     background: var(--flint-glass-floating);
-    -webkit-backdrop-filter: var(--flint-backdrop-floating);
     backdrop-filter: var(--flint-backdrop-floating);
     // Retain the glass plane when hover marquees promote content to new layers.
     transform: translateZ(0);
@@ -89,8 +86,6 @@ $chevron-box-slack: 5px;
 
 :where([data-contrast='high']) .global-search-dialog {
   background: var(--openbitfun-color-surface-raised);
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
 
   .global-search-dialog__material { display: none; }
 }
@@ -98,8 +93,6 @@ $chevron-box-slack: 5px;
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
   .global-search-dialog {
     background: var(--openbitfun-color-surface-raised);
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
 
     .global-search-dialog__material { display: none; }
   }
@@ -114,8 +107,6 @@ $chevron-box-slack: 5px;
 @media (forced-colors: active) {
   .global-search-dialog {
     background: Canvas;
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
 
     .global-search-dialog__material { display: none; }
   }
@@ -1143,9 +1134,7 @@ $chevron-box-slack: 5px;
   overflow-y: auto;
   padding: 10px 14px;
   color: var(--openbitfun-color-content-primary);
-  background: var(--flint-glass-floating);
-  -webkit-backdrop-filter: var(--flint-backdrop-floating);
-  backdrop-filter: var(--flint-backdrop-floating);
+  background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 96%, transparent);
   border: var(--openbitfun-border-width-default) solid var(--flint-hairline-elevated);
   border-radius: var(--openbitfun-overlay-menu-surface-radius);
   box-shadow: var(--flint-shadow-floating);
@@ -1193,7 +1182,5 @@ $chevron-box-slack: 5px;
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
   .global-search__diagnostics-panel {
     background: var(--openbitfun-color-surface-raised);
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
   }
 }

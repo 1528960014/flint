@@ -149,12 +149,14 @@ impl SparkBusRuntime {
         if self.loop_started.swap(true, Ordering::SeqCst) {
             return;
         }
-        // Refresh missing next_run_at values on startup for persisted active jobs.
-        self.bootstrap_persisted_schedules();
 
         let runtime = Arc::clone(self);
         let scheduler_events = events.clone();
         tokio::spawn(async move {
+            // Refresh missing next_run_at values off the async executor before the first tick.
+            let store = runtime.schedule_store.clone();
+            let _ = tokio::task::spawn_blocking(move || bootstrap_persisted_schedules_sync(&store))
+                .await;
             runtime.run_scheduler_loop(scheduler_events).await;
         });
 
@@ -169,25 +171,13 @@ impl SparkBusRuntime {
         self.wake_notify.notify_waiters();
     }
 
-    fn bootstrap_persisted_schedules(&self) {
-        let now = now_ms();
-        for job in self.schedule_store.load_all_sparks() {
-            if job.status == SparkScheduleStatus::Active && job.next_run_at.is_none() {
-                if let Ok(next) = compute_next_run_ms(&job.trigger, now) {
-                    let _ = self.schedule_store.set_status(
-                        &job.spark_id,
-                        &job.id,
-                        SparkScheduleStatus::Active,
-                        Some(next),
-                    );
-                }
-            }
-        }
-    }
-
     /// Removes all persisted schedules and active subscriptions for a Spark (called on delete/uninstall).
     pub async fn cancel_all_for_spark(&self, spark_id: &str) -> Result<usize, String> {
-        let removed = self.schedule_store.clear_spark(spark_id)?;
+        let store = self.schedule_store.clone();
+        let sid = spark_id.to_string();
+        let removed = tokio::task::spawn_blocking(move || store.clear_spark(&sid))
+            .await
+            .map_err(|err| format!("Failed to clear spark schedules: {err}"))??;
         {
             let mut subs = self.workspace_subscribers.lock().await;
             subs.remove(spark_id);
@@ -481,71 +471,94 @@ impl SparkBusRuntime {
             // ── bus.schedule.* ─────────────────────────────────────────────────
             "bus.schedule.register" => {
                 let job = self.build_schedule_job_from_params(spark_id, &params)?;
-                let stored = self.schedule_store.upsert_job(spark_id, job)?;
+                let store = self.schedule_store.clone();
+                let sid = spark_id.to_string();
+                let stored = tokio::task::spawn_blocking(move || store.upsert_job(&sid, job))
+                    .await
+                    .map_err(|err| format!("Failed to persist schedule job: {err}"))??;
                 self.wake_notify.notify_one();
                 serde_json::to_value(stored)
                     .map_err(|err| format!("Failed to serialize schedule job: {err}"))
             }
             "bus.schedule.list" => {
-                let jobs = self.schedule_store.list_for_spark(spark_id)?;
+                let store = self.schedule_store.clone();
+                let sid = spark_id.to_string();
+                let jobs = tokio::task::spawn_blocking(move || store.list_for_spark(&sid))
+                    .await
+                    .map_err(|err| format!("Failed to list schedule jobs: {err}"))??;
                 serde_json::to_value(json!({ "jobs": jobs }))
                     .map_err(|err| format!("Failed to serialize schedule list: {err}"))
             }
             "bus.schedule.pause" => {
                 let job_id = require_job_id(&params)?;
-                let updated = self.schedule_store.set_status(
-                    spark_id,
-                    &job_id,
-                    SparkScheduleStatus::Paused,
-                    None,
-                )?;
+                let store = self.schedule_store.clone();
+                let sid = spark_id.to_string();
+                let updated = tokio::task::spawn_blocking(move || {
+                    store.set_status(&sid, &job_id, SparkScheduleStatus::Paused, None)
+                })
+                .await
+                .map_err(|err| format!("Failed to pause schedule job: {err}"))??;
                 self.wake_notify.notify_one();
                 serde_json::to_value(updated)
                     .map_err(|err| format!("Failed to serialize paused schedule: {err}"))
             }
             "bus.schedule.resume" => {
                 let job_id = require_job_id(&params)?;
-                let existing = self
-                    .schedule_store
-                    .list_for_spark(spark_id)?
-                    .into_iter()
-                    .find(|j| j.id == job_id)
-                    .ok_or_else(|| {
-                        format!("Schedule '{job_id}' not found for spark '{spark_id}'")
-                    })?;
-                let next_run = compute_next_run_ms(&existing.trigger, now_ms())?;
-                let updated = self.schedule_store.set_status(
-                    spark_id,
-                    &job_id,
-                    SparkScheduleStatus::Active,
-                    Some(next_run),
-                )?;
+                let store = self.schedule_store.clone();
+                let sid = spark_id.to_string();
+                let updated = tokio::task::spawn_blocking(move || {
+                    let existing = store
+                        .list_for_spark(&sid)?
+                        .into_iter()
+                        .find(|j| j.id == job_id)
+                        .ok_or_else(|| {
+                            format!("Schedule '{job_id}' not found for spark '{sid}'")
+                        })?;
+                    let next_run = compute_next_run_ms(&existing.trigger, now_ms())?;
+                    store.set_status(&sid, &job_id, SparkScheduleStatus::Active, Some(next_run))
+                })
+                .await
+                .map_err(|err| format!("Failed to resume schedule job: {err}"))??;
                 self.wake_notify.notify_one();
                 serde_json::to_value(updated)
                     .map_err(|err| format!("Failed to serialize resumed schedule: {err}"))
             }
             "bus.schedule.cancel" => {
                 let cancel_all = params.get("all").and_then(Value::as_bool).unwrap_or(false);
+                let store = self.schedule_store.clone();
+                let sid = spark_id.to_string();
                 if cancel_all {
-                    let removed = self.schedule_store.clear_spark(spark_id)?;
+                    let removed = tokio::task::spawn_blocking(move || store.clear_spark(&sid))
+                        .await
+                        .map_err(|err| format!("Failed to cancel spark schedules: {err}"))??;
                     self.wake_notify.notify_one();
                     return Ok(json!({ "cancelled": removed }));
                 }
                 let job_id = require_job_id(&params)?;
-                let removed = self.schedule_store.remove_job(spark_id, &job_id)?;
+                let job_id_for_task = job_id.clone();
+                let removed = tokio::task::spawn_blocking(move || {
+                    store.remove_job(&sid, &job_id_for_task)
+                })
+                .await
+                .map_err(|err| format!("Failed to cancel schedule job: {err}"))??;
                 self.wake_notify.notify_one();
                 Ok(json!({ "cancelled": removed, "jobId": job_id }))
             }
             "bus.schedule.trigger" => {
                 let job_id = require_job_id(&params)?;
-                let job = self
-                    .schedule_store
-                    .list_for_spark(spark_id)?
-                    .into_iter()
-                    .find(|j| j.id == job_id)
-                    .ok_or_else(|| {
-                        format!("Schedule '{job_id}' not found for spark '{spark_id}'")
-                    })?;
+                let store = self.schedule_store.clone();
+                let sid = spark_id.to_string();
+                let job = tokio::task::spawn_blocking(move || {
+                    store
+                        .list_for_spark(&sid)?
+                        .into_iter()
+                        .find(|j| j.id == job_id)
+                        .ok_or_else(|| {
+                            format!("Schedule '{job_id}' not found for spark '{sid}'")
+                        })
+                })
+                .await
+                .map_err(|err| format!("Failed to load schedule job: {err}"))??;
                 self.execute_scheduled_job(job, events).await
             }
             other => Err(format!("Unsupported Flint Bus method '{other}'")),
@@ -688,38 +701,43 @@ impl SparkBusRuntime {
                 break;
             }
             let now = now_ms();
-            let jobs = self.schedule_store.load_all_sparks();
-            let mut next_due_at: Option<u64> = None;
-            let mut due_jobs: Vec<SparkScheduleJob> = Vec::new();
-
-            for job in jobs {
-                if job.status != SparkScheduleStatus::Active {
-                    continue;
+            let store = self.schedule_store.clone();
+            let (due_jobs, next_due_at) = tokio::task::spawn_blocking(move || {
+                let jobs = store.load_all_sparks();
+                let mut next_due_at: Option<u64> = None;
+                let mut due_jobs: Vec<SparkScheduleJob> = Vec::new();
+                for job in jobs {
+                    if job.status != SparkScheduleStatus::Active {
+                        continue;
+                    }
+                    let due_at = match job.next_run_at {
+                        Some(ts) => ts,
+                        None => match compute_next_run_ms(&job.trigger, now) {
+                            Ok(ts) => {
+                                let _ = store.set_status(
+                                    &job.spark_id,
+                                    &job.id,
+                                    SparkScheduleStatus::Active,
+                                    Some(ts),
+                                );
+                                ts
+                            }
+                            Err(_) => continue,
+                        },
+                    };
+                    if due_at <= now {
+                        due_jobs.push(job);
+                    } else {
+                        next_due_at = Some(match next_due_at {
+                            Some(prev) => prev.min(due_at),
+                            None => due_at,
+                        });
+                    }
                 }
-                let due_at = match job.next_run_at {
-                    Some(ts) => ts,
-                    None => match compute_next_run_ms(&job.trigger, now) {
-                        Ok(ts) => {
-                            let _ = self.schedule_store.set_status(
-                                &job.spark_id,
-                                &job.id,
-                                SparkScheduleStatus::Active,
-                                Some(ts),
-                            );
-                            ts
-                        }
-                        Err(_) => continue,
-                    },
-                };
-                if due_at <= now {
-                    due_jobs.push(job);
-                } else {
-                    next_due_at = Some(match next_due_at {
-                        Some(prev) => prev.min(due_at),
-                        None => due_at,
-                    });
-                }
-            }
+                (due_jobs, next_due_at)
+            })
+            .await
+            .unwrap_or_else(|_| (Vec::new(), None));
 
             for job in due_jobs {
                 let runtime = Arc::clone(&self);
@@ -831,30 +849,38 @@ impl SparkBusRuntime {
         let ran_at = now_ms();
         let next_run = compute_next_run_ms(&job.trigger, ran_at).ok();
 
-        // Fail-closed re-check against disk before every scheduled tick.
+        // Fail-closed re-check against disk off the async executor before every scheduled tick.
         let spark_dir = self.sparks_dir.join(&job.spark_id);
-        if !spark_dir.is_dir() {
-            let _ = self.schedule_store.clear_spark(&job.spark_id);
-            return Err(format!(
-                "Spark '{}' no longer exists; cleared orphan schedules",
-                job.spark_id
-            ));
-        }
-        let disk_info = load_spark_disk_context(&spark_dir, &job.spark_id)?;
-        let authorizer = FlintBusAuthorizer::from_permissions(&disk_info.declared_permissions);
-        if let Err(err) = authorizer.authorize_method("bus.schedule.trigger") {
-            let msg = format!("Schedule run denied: {err}");
-            let _ = self.schedule_store.record_run(
-                &job.spark_id,
-                &job.id,
-                ran_at,
-                next_run,
-                false,
-                Some(msg.clone()),
-                None,
-            );
-            return Err(msg);
-        }
+        let store_for_check = self.schedule_store.clone();
+        let spark_id_for_check = job.spark_id.clone();
+        let job_id_for_check = job.id.clone();
+        let disk_info = tokio::task::spawn_blocking(move || {
+            if !spark_dir.is_dir() {
+                let _ = store_for_check.clear_spark(&spark_id_for_check);
+                return Err(format!(
+                    "Spark '{}' no longer exists; cleared orphan schedules",
+                    spark_id_for_check
+                ));
+            }
+            let disk_info = load_spark_disk_context(&spark_dir, &spark_id_for_check)?;
+            let authorizer = FlintBusAuthorizer::from_permissions(&disk_info.declared_permissions);
+            if let Err(err) = authorizer.authorize_method("bus.schedule.trigger") {
+                let msg = format!("Schedule run denied: {err}");
+                let _ = store_for_check.record_run(
+                    &spark_id_for_check,
+                    &job_id_for_check,
+                    ran_at,
+                    next_run,
+                    false,
+                    Some(msg.clone()),
+                    None,
+                );
+                return Err(msg);
+            }
+            Ok(disk_info)
+        })
+        .await
+        .map_err(|err| format!("Failed to inspect Spark schedule permissions: {err}"))??;
 
         let tick_payload = json!({
             "jobId": job.id,
@@ -884,15 +910,22 @@ impl SparkBusRuntime {
                 // `sidebarWidget` (or `sidebar_widget`), push them directly to the shell.
                 emit_surface_projections(&job.spark_id, &job.id, &value, events);
 
-                let _ = self.schedule_store.record_run(
-                    &job.spark_id,
-                    &job.id,
-                    ran_at,
-                    next_run,
-                    true,
-                    None,
-                    Some(value.clone()),
-                );
+                let store_for_record = self.schedule_store.clone();
+                let sid = job.spark_id.clone();
+                let jid = job.id.clone();
+                let summary = value.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = store_for_record.record_run(
+                        &sid,
+                        &jid,
+                        ran_at,
+                        next_run,
+                        true,
+                        None,
+                        Some(summary),
+                    );
+                })
+                .await;
                 events.emit(
                     format!("{SPARK_BUS_EVENT_PREFIX}{}", job.spark_id),
                     json!({
@@ -914,15 +947,22 @@ impl SparkBusRuntime {
                 }))
             }
             Err(err) => {
-                let _ = self.schedule_store.record_run(
-                    &job.spark_id,
-                    &job.id,
-                    ran_at,
-                    next_run,
-                    false,
-                    Some(err.clone()),
-                    None,
-                );
+                let store_for_record = self.schedule_store.clone();
+                let sid = job.spark_id.clone();
+                let jid = job.id.clone();
+                let err_for_record = err.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = store_for_record.record_run(
+                        &sid,
+                        &jid,
+                        ran_at,
+                        next_run,
+                        false,
+                        Some(err_for_record),
+                        None,
+                    );
+                })
+                .await;
                 events.emit(
                     format!("{SPARK_BUS_EVENT_PREFIX}{}", job.spark_id),
                     json!({
@@ -936,6 +976,22 @@ impl SparkBusRuntime {
                     }),
                 );
                 Err(err)
+            }
+        }
+    }
+}
+
+fn bootstrap_persisted_schedules_sync(schedule_store: &SparkScheduleStore) {
+    let now = now_ms();
+    for job in schedule_store.load_all_sparks() {
+        if job.status == SparkScheduleStatus::Active && job.next_run_at.is_none() {
+            if let Ok(next) = compute_next_run_ms(&job.trigger, now) {
+                let _ = schedule_store.set_status(
+                    &job.spark_id,
+                    &job.id,
+                    SparkScheduleStatus::Active,
+                    Some(next),
+                );
             }
         }
     }

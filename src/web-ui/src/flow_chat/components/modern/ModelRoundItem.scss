@@ -225,21 +225,15 @@
 @keyframes flow-tool-completed-exit {
   0% {
     opacity: 1;
-    transform: translateY(0);
-    max-height: 96px;
-    margin-bottom: var(--openbitfun-control-flow-chat-flow-item-gap);
+    transform: translate3d(0, 0, 0) scaleY(1);
   }
   55% {
     opacity: 0.72;
-    transform: translateY(-1px);
-    max-height: 96px;
-    margin-bottom: var(--openbitfun-control-flow-chat-flow-item-gap);
+    transform: translate3d(0, -1px, 0) scaleY(0.98);
   }
   100% {
     opacity: 0;
-    transform: translateY(-4px);
-    max-height: 0;
-    margin-bottom: 0;
+    transform: translate3d(0, -4px, 0) scaleY(0.92);
   }
 }
 

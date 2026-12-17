@@ -405,11 +405,46 @@ impl DaemonAcpBridge {
         }
     }
 
+    const MAX_IDLE_SESSION_POLICIES: usize = 256;
+
     fn session_policy(&self, sid: &str) -> Arc<AcpSessionPolicy> {
+        if let Some(existing) = self.session_permission_modes.get(sid) {
+            return existing.clone();
+        }
+        if self.session_permission_modes.len() >= Self::MAX_IDLE_SESSION_POLICIES {
+            self.prune_idle_session_policies();
+        }
         self.session_permission_modes
             .entry(sid.to_owned())
             .or_default()
             .clone()
+    }
+
+    fn prune_idle_session_policies(&self) {
+        let mut removable = Vec::new();
+        for entry in self.session_permission_modes.iter() {
+            let policy = entry.value();
+            if Arc::strong_count(policy) == 1 {
+                let idle = policy
+                    .state
+                    .lock()
+                    .map(|st| st.turn.is_none())
+                    .unwrap_or(false);
+                if idle {
+                    removable.push(entry.key().clone());
+                }
+            }
+        }
+        for sid in removable {
+            self.session_permission_modes.remove_if(&sid, |_, policy| {
+                Arc::strong_count(policy) == 1
+                    && policy
+                        .state
+                        .lock()
+                        .map(|st| st.turn.is_none())
+                        .unwrap_or(false)
+            });
+        }
     }
 
     /// Returns the user setting, not the temporary mandate bound.
@@ -900,12 +935,14 @@ impl DaemonAcpBridge {
     /// metadata, and clears the in-memory replay projection for `session_id`
     /// (matching Tauri's `delete_session_with_host_effects`).
     pub async fn release_session(&self, session_id: &str) {
+        let sid = session_id.trim();
         if let Some(service) = self.service.get() {
-            service.release_openbitfun_session(session_id).await;
-            service.forget_session_recovery(session_id);
+            service.release_openbitfun_session(sid).await;
+            service.forget_session_recovery(sid);
         }
+        self.session_permission_modes.remove(sid);
         self.event_journal.record(&AgenticEvent::SessionDeleted {
-            session_id: session_id.to_string(),
+            session_id: sid.to_string(),
         });
     }
 
@@ -4350,6 +4387,43 @@ mod turn_permissions_tests {
         publish(Some(Mode::ReadOnly));
         let _c = policy.admit(route("c", Some(Mode::AllowOnce)), publish);
         assert_eq!(*current.lock().unwrap(), Some(Mode::ReadOnly));
+    }
+
+    #[tokio::test]
+    async fn release_session_and_idle_pruning_bound_acp_permission_policies() {
+        let root = std::env::temp_dir().join(format!(
+            "flint-acp-policy-cap-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let bridge = DaemonAcpBridge::with_roots(FlintStorageRoots::from_test_root(root.clone()));
+
+        bridge.set_session_permission_mode("sess-a", Some(Mode::ReadOnly));
+        assert_eq!(
+            bridge.cached_session_permission_mode("sess-a"),
+            Some(Mode::ReadOnly)
+        );
+        bridge.release_session("sess-a").await;
+        assert_eq!(bridge.cached_session_permission_mode("sess-a"), None);
+
+        // Keep one session actively leased while populating past MAX_IDLE_SESSION_POLICIES.
+        bridge.set_session_permission_mode("active-session", Some(Mode::AllowOnce));
+        let active_policy = bridge.session_policy("active-session");
+        let _lease = active_policy.admit(route("turn-1", Some(Mode::ReadOnly)), Arc::new(|_| {}));
+
+        for idx in 0..(DaemonAcpBridge::MAX_IDLE_SESSION_POLICIES + 24) {
+            bridge.set_session_permission_mode(&format!("idle-{idx}"), Some(Mode::Ask));
+        }
+
+        assert!(
+            bridge.session_permission_modes.len() <= DaemonAcpBridge::MAX_IDLE_SESSION_POLICIES,
+            "idle policy cache should stay bounded (len={})",
+            bridge.session_permission_modes.len()
+        );
+        assert!(
+            bridge.session_permission_modes.contains_key("active-session"),
+            "actively leased session policy must never be pruned"
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 }
 

@@ -39,8 +39,8 @@ pub mod transcript;
 pub use config::{
     bash_tool_specs, unix_now_secs, BashPermissionPolicy, CompactionConfig, FreehandConfig,
     HookSpec, HooksConfig, KernelConfig, ModelPricing, ProviderKind, SendReasoningMode,
-    SessionMeta, ShellEnvPolicy, TokenRates, DEFAULT_SYSTEM_PROMPT, FREEHAND_VERSION,
-    KERNEL_VERSION,
+    SessionMeta, SessionRuntimeMetrics, ShellEnvPolicy, TokenRates, ToolLatencySummary,
+    DEFAULT_SYSTEM_PROMPT, FREEHAND_VERSION, KERNEL_VERSION,
 };
 pub use engine::{invoke_registered_tool, KernelError, KernelSession, KernelTurnOutcome};
 pub use legacy_import::{

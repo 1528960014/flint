@@ -752,9 +752,11 @@ export const useSceneStore = create<SceneState>((set, get) => ({
           }));
         }
       } }).then(activated => {
-        // Stopped apps retire even if fallback activation fails or is superseded.
-        if (!activated && applicationStopped && scope.isCurrent()) {
+        // Stopped apps — and Settings modal dismissal — must never stay stuck
+        // open if fallback session activation fails or is superseded.
+        if (!activated && (applicationStopped || id === 'settings') && scope.isCurrent()) {
           const current = get();
+          if (!current.openTabs.some(tab => tab.id === id)) return;
           const panes = reconcilePaneState({ ...current, openTabs: current.openTabs.filter(tab => tab.id !== id) });
           // A failed fallback must not present an unactivated session.
           for (const pane of workbenchPanes) {
@@ -762,7 +764,12 @@ export const useSceneStore = create<SceneState>((set, get) => ({
           }
           const navHistory = current.navHistory.filter(tabId => tabId !== id);
           const activeTabId = focusedScene(panes);
-          set({ ...projectPaneState(panes), navHistory, navCursor: activeTabId ? navHistory.lastIndexOf(activeTabId) : -1 });
+          set({
+            ...projectPaneState(panes),
+            pendingTabId: null,
+            navHistory,
+            navCursor: activeTabId ? navHistory.lastIndexOf(activeTabId) : -1,
+          });
         }
       });
     };
@@ -1254,7 +1261,11 @@ export function dismissSettingsModal(): void {
   const snap = useWorkbenchSnapStore.getState();
   if (snap.suspendedForGlobalPage) {
     requestAllSettingsDraftsExit(() => {
-      useSceneStore.getState().returnToWorkbench();
+      const scenes = useSceneStore.getState();
+      scenes.returnToWorkbench();
+      if (useSceneStore.getState().activeTabId === 'settings') {
+        void useSceneStore.getState().closeScene('settings');
+      }
     });
     return;
   }

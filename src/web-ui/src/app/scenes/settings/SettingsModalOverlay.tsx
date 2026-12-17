@@ -67,7 +67,11 @@ const SettingsModalOverlay: React.FC<SettingsModalOverlayProps> = ({ isOpen, onC
   // The Dialog paradigm from the design system: the settings surface becomes a
   // real modal layer, so the stack owns Escape/pointer-outside ordering (nested
   // popups always dismiss first), traps and restores focus, and global
-  // hasOverlayLayers() routers see it.
+  // hasOverlayLayers() routers see it. `OverlayLayer` stays inline so sibling
+  // workspace subtrees remain cleanly coordinated with WorkspaceBody's own
+  // `inert` lifecycle (WorkspaceBody intentionally does NOT put `inert` on
+  // navArea/sceneArea for settings in JSX, so `OverlayLayerStack.reconcileInert`
+  // snapshots `previous.inert = false` and restores interactivity cleanly on close).
   return (
     <OverlayLayer
       open

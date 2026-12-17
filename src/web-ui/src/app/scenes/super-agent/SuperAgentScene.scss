@@ -264,16 +264,19 @@
     top: 0;
     bottom: 0;
     left: 2px;
-    width: 1px;
+    width: 2px;
     background: var(--openbitfun-color-border-subtle);
-    transition: background 0.14s ease, width 0.14s ease;
+    transform: scaleX(0.5);
+    transform-origin: left center;
+    transition:
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-snappy);
   }
 
   &:hover::after,
   &.is-dragging::after {
     background: var(--openbitfun-color-accent-default);
-    width: 2px;
-    left: 2px;
+    transform: scaleX(1);
   }
 }
 
@@ -581,10 +584,12 @@
   max-width: calc(100vw - 48px);
   border-radius: var(--openbitfun-overlay-menu-surface-radius, 12px);
   border: 1px solid var(--flint-hairline-elevated);
-  background: var(--flint-glass-floating);
-  -webkit-backdrop-filter: var(--flint-backdrop-floating);
-  backdrop-filter: var(--flint-backdrop-floating);
-  box-shadow: var(--flint-shadow-floating);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--openbitfun-color-surface-raised) 97%, var(--openbitfun-color-surface-scene)) 0%,
+    color-mix(in srgb, var(--openbitfun-color-surface-raised) 94%, var(--openbitfun-color-surface-chrome)) 100%
+  );
+  box-shadow: var(--flint-shadow-floating), var(--flint-specular-subtle);
   overflow: hidden;
   animation: flint-popover-spring var(--flint-dur-fast) var(--flint-ease-arc) both;
 }
@@ -2646,10 +2651,12 @@
   padding: 5px;
   border-radius: var(--openbitfun-overlay-menu-surface-radius, 12px);
   border: 1px solid var(--flint-hairline-elevated);
-  background: var(--flint-glass-floating);
-  -webkit-backdrop-filter: var(--flint-backdrop-floating);
-  backdrop-filter: var(--flint-backdrop-floating);
-  box-shadow: var(--flint-shadow-floating);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--openbitfun-color-surface-raised) 97%, var(--openbitfun-color-surface-scene)) 0%,
+    color-mix(in srgb, var(--openbitfun-color-surface-raised) 94%, var(--openbitfun-color-surface-chrome)) 100%
+  );
+  box-shadow: var(--flint-shadow-floating), var(--flint-specular-subtle);
   animation: flint-popover-spring var(--flint-dur-fast) var(--flint-ease-arc) both;
   display: flex;
   flex-direction: column;
@@ -3487,10 +3494,12 @@
   padding: 5px 8px;
   border-radius: var(--openbitfun-radius-lg, 12px);
   border: 1px solid var(--flint-hairline-elevated);
-  background: var(--flint-glass-floating);
-  -webkit-backdrop-filter: var(--flint-backdrop-floating);
-  backdrop-filter: var(--flint-backdrop-floating);
-  box-shadow: var(--flint-shadow-floating);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--openbitfun-color-surface-raised) 95%, var(--openbitfun-color-surface-scene)) 0%,
+    color-mix(in srgb, var(--openbitfun-color-surface-raised) 91%, var(--openbitfun-color-surface-chrome)) 100%
+  );
+  box-shadow: var(--flint-shadow-floating), var(--flint-specular-subtle);
 
   &--camera {
     flex: 0 0 auto;
@@ -3725,10 +3734,12 @@
   padding: 14px;
   border-radius: var(--openbitfun-radius-xl, 14px);
   border: 1px solid var(--flint-hairline-elevated);
-  background: var(--flint-glass-floating);
-  -webkit-backdrop-filter: var(--flint-backdrop-floating);
-  backdrop-filter: var(--flint-backdrop-floating);
-  box-shadow: var(--flint-shadow-floating);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--openbitfun-color-surface-raised) 96%, var(--openbitfun-color-surface-scene)) 0%,
+    color-mix(in srgb, var(--openbitfun-color-surface-raised) 92%, var(--openbitfun-color-surface-chrome)) 100%
+  );
+  box-shadow: var(--flint-shadow-floating), var(--flint-specular-subtle);
   animation: flint-popover-spring var(--flint-dur-mid) var(--flint-ease-arc) both;
   display: flex;
   flex-direction: column;
@@ -3843,10 +3854,12 @@
   width: 218px;
   border-radius: var(--openbitfun-overlay-menu-surface-radius, 12px);
   border: 1px solid var(--flint-hairline-elevated);
-  background: var(--flint-glass-floating);
-  -webkit-backdrop-filter: var(--flint-backdrop-floating);
-  backdrop-filter: var(--flint-backdrop-floating);
-  box-shadow: var(--flint-shadow-floating);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--openbitfun-color-surface-raised) 97%, var(--openbitfun-color-surface-scene)) 0%,
+    color-mix(in srgb, var(--openbitfun-color-surface-raised) 94%, var(--openbitfun-color-surface-chrome)) 100%
+  );
+  box-shadow: var(--flint-shadow-floating), var(--flint-specular-subtle);
   animation: flint-popover-spring var(--flint-dur-fast) var(--flint-ease-arc) both;
   padding: 6px;
   display: flex;
@@ -3944,8 +3957,6 @@
   .sa2-scope-menu,
   .sa2-mc-template-menu {
     background: var(--openbitfun-color-surface-raised);
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
   }
 }
 

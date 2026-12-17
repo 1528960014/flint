@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 const RATE_LIMIT_WINDOW_MS: u64 = 60_000;
-
+const MAX_TRACKED_RATE_LIMIT_APPS: usize = 512;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MiniAppRateLimitSubject {
     Ai,
@@ -41,6 +41,20 @@ impl MiniAppRateLimitState {
     ) -> Result<(), String> {
         if rate_limit_per_minute == 0 {
             return Ok(());
+        }
+        if !self.entries.contains_key(app_id) && self.entries.len() >= MAX_TRACKED_RATE_LIMIT_APPS {
+            self.entries
+                .retain(|_, (_, window_start)| now_ms.saturating_sub(*window_start) < RATE_LIMIT_WINDOW_MS);
+            if self.entries.len() >= MAX_TRACKED_RATE_LIMIT_APPS {
+                if let Some(oldest_key) = self
+                    .entries
+                    .iter()
+                    .min_by_key(|(_, (_, window_start))| *window_start)
+                    .map(|(k, _)| k.clone())
+                {
+                    self.entries.remove(&oldest_key);
+                }
+            }
         }
         let entry = self
             .entries
@@ -104,5 +118,38 @@ mod tests {
         state
             .check("app", 1, 61_000, MiniAppRateLimitSubject::Ai)
             .unwrap();
+    }
+
+    #[test]
+    fn rate_limit_evicts_stale_and_bounds_tracked_apps() {
+        let mut state = MiniAppRateLimitState::default();
+        for idx in 0..(MAX_TRACKED_RATE_LIMIT_APPS + 40) {
+            state
+                .check(
+                    &format!("app-{idx}"),
+                    10,
+                    1_000 + (idx as u64),
+                    MiniAppRateLimitSubject::Ai,
+                )
+                .unwrap();
+        }
+        assert!(
+            state.entries.len() <= MAX_TRACKED_RATE_LIMIT_APPS,
+            "rate limit map exceeded cap: {}",
+            state.entries.len()
+        );
+
+        // Advancing beyond one window clears expired entries on next unseen app insertion.
+        let mut expiring = MiniAppRateLimitState::default();
+        for idx in 0..MAX_TRACKED_RATE_LIMIT_APPS {
+            expiring
+                .check(&format!("old-{idx}"), 10, 1_000, MiniAppRateLimitSubject::Agent)
+                .unwrap();
+        }
+        expiring
+            .check("fresh-app", 10, 1_000 + RATE_LIMIT_WINDOW_MS + 1, MiniAppRateLimitSubject::Agent)
+            .unwrap();
+        assert_eq!(expiring.entries.len(), 1);
+        assert!(expiring.entries.contains_key("fresh-app"));
     }
 }

@@ -105,17 +105,31 @@ mac:
   icon: ../desktop/icons/openbitfun-app-icon.icns
   category: public.app-category.developer-tools
   hardenedRuntime: true
+  gatekeeperAssess: false
   entitlements: ../desktop/Entitlements.plist
   entitlementsInherit: ../desktop/Entitlements.plist
-  artifactName: "${productName}-${version}-${arch}.${ext}"
+  # Preview builds without an Apple Developer ID certificate set
+  # CSC_IDENTITY_AUTO_DISCOVERY=false so electron-builder falls back cleanly
+  # to ad-hoc signing instead of failing on missing keychain identities.
+  # Release builds with Apple Developer secrets enable full hardened-runtime
+  # signing and notarization via the GitHub Actions macOS release workflow.
+  artifactName: "${productName}-${version}-mac-${arch}.${ext}"
+  extendInfo:
+    NSMicrophoneUsageDescription: "Flint uses the microphone for voice input and audio capture."
+    NSLocalNetworkUsageDescription: "Flint connects to local development servers and companion devices on your network."
   target:
     - target: dmg
+      arch:
+        - arm64
+        - x64
+    - target: zip
       arch:
         - arm64
         - x64
 
 dmg:
   title: "${productName} ${version}"
+  artifactName: "${productName}-${version}-mac-${arch}.${ext}"
   contents:
     - x: 180
       y: 170

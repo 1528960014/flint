@@ -227,6 +227,61 @@ describe('FlowChatManager initialization', () => {
     }
   });
 
+  it('skips preferredMode metadata pagination crawl while an explicit local assistant activation is in flight', async () => {
+    const nonClawSession = createHistoricalSession({ sessionId: 'standard-1', mode: 'Standard' });
+    const sessions = new Map([['standard-1', nonClawSession]]);
+    const loadSessionMetadataPage = vi.fn(async () => ({
+      sessions: [{ sessionId: 'standard-1' }],
+      totalTopLevelCount: 900,
+      hasMore: true,
+      nextCursor: 'page-2',
+    }));
+    storeMocks.store = {
+      registerPersistUnreadCompletionCallback: vi.fn(),
+      getSurfaceGeneration: vi.fn(() => 0),
+      loadSessionMetadataPage,
+      getState: vi.fn(() => ({ sessions, activeSessionId: null })),
+      loadSessionHistory: vi.fn(),
+      switchSession: vi.fn(),
+    };
+    const release = beginMainSessionActivationIntent('local');
+    try {
+      const manager = FlowChatManager.getInstance();
+      await expect(manager.initialize(workspaceFixture('D:/workspace/OpenBitFun', undefined, undefined), 'Claw')).resolves.toBe(true);
+      expect(loadSessionMetadataPage).toHaveBeenCalledTimes(1);
+      expect(storeMocks.store.loadSessionHistory).not.toHaveBeenCalled();
+    } finally {
+      release();
+    }
+  });
+
+  it('caps preferredMode metadata pagination scan when workspace has many non-matching sessions', async () => {
+    const sessions = new Map([['standard-1', createHistoricalSession({ sessionId: 'standard-1', mode: 'Standard' })]]);
+    let cursorIndex = 0;
+    const loadSessionMetadataPage = vi.fn(async () => {
+      cursorIndex += 1;
+      return {
+        sessions: [{ sessionId: 'standard-1' }],
+        totalTopLevelCount: 900,
+        hasMore: true,
+        nextCursor: `cursor-${cursorIndex}`,
+      };
+    });
+    storeMocks.store = {
+      registerPersistUnreadCompletionCallback: vi.fn(),
+      getSurfaceGeneration: vi.fn(() => 0),
+      loadSessionMetadataPage,
+      getState: vi.fn(() => ({ sessions, activeSessionId: null })),
+      loadSessionHistory: vi.fn(),
+      switchSession: vi.fn(),
+    };
+    const manager = FlowChatManager.getInstance();
+    await expect(manager.initialize(workspaceFixture('D:/workspace/OpenBitFun', undefined, undefined), 'Claw')).resolves.toBe(true);
+    // 1 initial page + at most 4 capped preferred-mode scan pages = 5 total (never unbounded 100+ crawl)
+    expect(loadSessionMetadataPage.mock.calls.length).toBeLessThanOrEqual(5);
+    manager.destroy();
+  });
+
   it('aborts auto-selection if a local session activation begins while metadata is loading', async () => {
     const sessions = new Map([['history-1', createHistoricalSession()]]);
     let release!: () => void;

@@ -98,15 +98,14 @@ $_section-header-height: 22px;
 
   &__content.has-pointer-motion &__layer--main {
     transition:
-      opacity 140ms cubic-bezier(0.23, 1, 0.32, 1),
-      transform 180ms cubic-bezier(0.23, 1, 0.32, 1);
+      opacity var(--flint-dur-fast) var(--flint-ease-spring),
+      transform 180ms var(--flint-ease-spring);
   }
 
   &__content.has-pointer-motion &__layer--scene {
     transition:
-      opacity 160ms cubic-bezier(0.23, 1, 0.32, 1),
-      transform 180ms cubic-bezier(0.23, 1, 0.32, 1);
-
+      opacity 160ms var(--flint-ease-spring),
+      transform 180ms var(--flint-ease-spring);
     &.is-active {
       @starting-style {
         opacity: 0;
@@ -241,7 +240,7 @@ $_section-header-height: 22px;
     transform-origin: 50% 50%;
     will-change: transform;
     transition:
-      transform 0.42s cubic-bezier(0.33, 1.18, 0.52, 1),
+      transform 0.42s var(--flint-ease-arc),
       background 0.38s ease,
       box-shadow 0.38s ease,
       border-radius 0.38s ease;
@@ -1171,25 +1170,25 @@ $_section-header-height: 22px;
     transform: translate3d(0, 0, 0) scale(1, 1);
     border-radius: 999px;
     background: var(--openbitfun-mode-pill-liquid-pro-bg);
-    animation-timing-function: cubic-bezier(0.42, 0, 0.64, 0.12);
+    animation-timing-function: var(--flint-ease-exit);
   }
   24% {
     transform: translate3d(19%, 0, 0) scale(1.11, 0.9);
     border-radius: 15px;
     background: var(--openbitfun-mode-pill-liquid-mid-bg);
-    animation-timing-function: cubic-bezier(0.36, 0.02, 0.22, 1);
+    animation-timing-function: var(--flint-ease-snappy);
   }
   48% {
     transform: translate3d(50%, 0, 0) scale(1.22, 0.82);
     border-radius: 10px;
     background: var(--openbitfun-mode-pill-liquid-mid-bg);
-    animation-timing-function: cubic-bezier(0.24, 0.72, 0.32, 1);
+    animation-timing-function: var(--flint-ease-snappy);
   }
   72% {
     transform: translate3d(84%, 0, 0) scale(1.05, 0.96);
     border-radius: 17px;
     background: color-mix(in srgb, var(--openbitfun-color-accent-default) 24%, var(--openbitfun-color-action-neutral-surface-hover));
-    animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+    animation-timing-function: var(--flint-ease-spring);
   }
   100% {
     transform: translate3d(100%, 0, 0) scale(1, 1);
@@ -1203,25 +1202,25 @@ $_section-header-height: 22px;
     transform: translate3d(100%, 0, 0) scale(1, 1);
     border-radius: 999px;
     background: var(--openbitfun-mode-pill-liquid-assistant-bg);
-    animation-timing-function: cubic-bezier(0.42, 0, 0.64, 0.12);
+    animation-timing-function: var(--flint-ease-exit);
   }
   24% {
     transform: translate3d(81%, 0, 0) scale(1.11, 0.9);
     border-radius: 15px;
     background: var(--openbitfun-mode-pill-liquid-mid-bg);
-    animation-timing-function: cubic-bezier(0.36, 0.02, 0.22, 1);
+    animation-timing-function: var(--flint-ease-snappy);
   }
   48% {
     transform: translate3d(50%, 0, 0) scale(1.22, 0.82);
     border-radius: 10px;
     background: var(--openbitfun-mode-pill-liquid-mid-bg);
-    animation-timing-function: cubic-bezier(0.24, 0.72, 0.32, 1);
+    animation-timing-function: var(--flint-ease-snappy);
   }
   72% {
     transform: translate3d(16%, 0, 0) scale(1.05, 0.96);
     border-radius: 17px;
     background: color-mix(in srgb, var(--openbitfun-color-accent-default) 20%, var(--openbitfun-color-action-neutral-surface-hover));
-    animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+    animation-timing-function: var(--flint-ease-spring);
   }
   100% {
     transform: translate3d(0, 0, 0) scale(1, 1);
@@ -1239,7 +1238,7 @@ $_section-header-height: 22px;
   0% {
     opacity: 1;
     transform: translateY(0);
-    animation-timing-function: cubic-bezier(0.55, 0, 0.75, 0.2);
+    animation-timing-function: var(--flint-ease-exit);
   }
   36% {
     opacity: 0;
@@ -1249,7 +1248,7 @@ $_section-header-height: 22px;
   62% {
     opacity: 0;
     transform: translateY(-6px);
-    animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+    animation-timing-function: var(--flint-ease-spring);
   }
   100% {
     opacity: 1;
@@ -1681,7 +1680,7 @@ $_section-header-height: 22px;
   // style recalculation throughout the card on every animation frame.
   // Release the opening transform instead of retaining a transformed clipping
   // ancestor around the independently moving device artwork.
-  animation: openbitfun-nav-popover-in 150ms cubic-bezier(0.23, 1, 0.32, 1) backwards;
+  animation: openbitfun-nav-popover-in 150ms var(--flint-ease-arc) backwards;
 
   &[data-control-state='active'] {
     --_device-overview-light: var(--openbitfun-color-status-success-content);
@@ -2422,7 +2421,7 @@ $_section-header-height: 22px;
     &__content.has-pointer-motion &__layer--main,
     &__content.has-pointer-motion &__layer--scene {
       transform: none;
-      transition: opacity 100ms cubic-bezier(0.23, 1, 0.32, 1);
+      transition: opacity 100ms var(--flint-ease-snappy);
     }
 
     &__content.has-pointer-motion &__layer--scene.is-active {
@@ -2878,7 +2877,7 @@ $_section-header-height: 22px;
 
   &__top-action-icon-circle {
     border-radius: var(--openbitfun-radius-sm);
-    transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+    transition: transform 120ms var(--flint-ease-snappy);
 
     .openbitfun-nav-panel__top-action-btn:hover & {
       transform: none;
@@ -2916,7 +2915,7 @@ $_section-header-height: 22px;
     border-radius: var(--openbitfun-radius-sm);
     opacity: 1;
     transition:
-      transform 120ms cubic-bezier(0.23, 1, 0.32, 1),
+      transform 120ms var(--flint-ease-snappy),
       background 120ms ease;
   }
 
@@ -2930,7 +2929,7 @@ $_section-header-height: 22px;
   &__item-action {
     border-radius: var(--openbitfun-radius-sm);
     transition:
-      transform 120ms cubic-bezier(0.23, 1, 0.32, 1),
+      transform 120ms var(--flint-ease-snappy),
       color 120ms ease,
       background 120ms ease;
   }
@@ -2946,7 +2945,7 @@ $_section-header-height: 22px;
     border-radius: var(--openbitfun-radius-base);
     @include nav-font.nav-panel-text-row;
     transition:
-      transform 120ms cubic-bezier(0.23, 1, 0.32, 1),
+      transform 120ms var(--flint-ease-snappy),
       background 120ms ease,
       color 120ms ease,
       opacity 120ms ease;
@@ -2989,7 +2988,7 @@ $_section-header-height: 22px;
     @include nav-font.nav-panel-text-row;
     box-shadow: none;
     transition:
-      transform 120ms cubic-bezier(0.23, 1, 0.32, 1),
+      transform 120ms var(--flint-ease-snappy),
       background 120ms ease,
       border-color 120ms ease,
       color 120ms ease;
@@ -3012,7 +3011,7 @@ $_section-header-height: 22px;
     width: 24px;
     height: 24px;
     transition:
-      transform 120ms cubic-bezier(0.23, 1, 0.32, 1),
+      transform 120ms var(--flint-ease-snappy),
       opacity 120ms ease,
       filter 120ms ease;
 
@@ -3025,7 +3024,7 @@ $_section-header-height: 22px;
     border-radius: var(--openbitfun-radius-lg);
     box-shadow: none;
     transition:
-      transform 120ms cubic-bezier(0.23, 1, 0.32, 1),
+      transform 120ms var(--flint-ease-snappy),
       border-color 120ms ease,
       background 120ms ease;
 
@@ -3045,7 +3044,7 @@ $_section-header-height: 22px;
   &__mode-pill-liquid.is-morph-to-pro {
     animation: none;
     transition:
-      transform 180ms cubic-bezier(0.23, 1, 0.32, 1),
+      transform 180ms var(--flint-ease-spring),
       background 180ms ease;
   }
 }
@@ -3081,7 +3080,7 @@ $_section-header-height: 22px;
 .openbitfun-nav-panel__remote-disclaimer-btn {
   border-radius: var(--openbitfun-radius-sm);
   transition:
-    transform 120ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 120ms var(--flint-ease-snappy),
     border-color 120ms ease,
     background 120ms ease,
     color 120ms ease;

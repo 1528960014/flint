@@ -13,6 +13,7 @@ import { AGENT_CARD_BATCH_SIZE, isAgentCardRun, isAgentLaunchCard } from './agen
 import { markdownSections } from '@/infrastructure/markdown/markdownSections';
 import { parseDeepResearchContent } from '../deep-research/deepResearchProtocol';
 import { TimelineItemIdentity } from './timelineItemIdentity';
+import { recordFlowChatDiagnostic, readJsHeapUsedMb } from '../services/flowChatDiagnosticsBridge';
 
 export interface TimelineProjectionOptions {
   reader: FlowChatReaderState;
@@ -157,7 +158,8 @@ export class ConversationDocumentProjection {
   }
 
   project(sources: readonly VirtualItem[], options: TimelineProjectionOptions): VirtualItem[] {
-    const started = isStartupRenderTraceEnabled() ? performance.now() : undefined;
+    const started = performance.now();
+    const startHeapMb = readJsHeapUsedMb();
     if (this.itemIdentity.reconcile(sources)) this.sourceCache = new WeakMap();
     if (this.labels !== options.toolLabels) {
       this.labels = options.toolLabels;
@@ -328,9 +330,25 @@ export class ConversationDocumentProjection {
       result.push(...rows);
     });
     this.previous = this.next;
-    if (started !== undefined) startupTrace.markPhase('flowchat_document_projection', {
-      durationMs: performance.now() - started, sourceCount: sources.length, rows: result.length,
-    });
+    const durationMs = performance.now() - started;
+    if (isStartupRenderTraceEnabled()) {
+      startupTrace.markPhase('flowchat_document_projection', {
+        durationMs, sourceCount: sources.length, rows: result.length,
+      });
+    }
+    const endHeapMb = readJsHeapUsedMb();
+    const memoryDeltaMb =
+      startHeapMb !== undefined && endHeapMb !== undefined ? endHeapMb - startHeapMb : undefined;
+    if (durationMs >= 20 || (memoryDeltaMb !== undefined && memoryDeltaMb >= 10) || result.length >= 200) {
+      recordFlowChatDiagnostic('timeline_projection_built', {
+        sessionId: options.sessionId ?? null,
+        sourceCount: sources.length,
+        rowCount: result.length,
+      }, {
+        durationMs,
+        memoryDeltaMb,
+      });
+    }
     return result;
   }
 }

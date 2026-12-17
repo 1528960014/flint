@@ -523,7 +523,7 @@ export const PrismHomeStudio: React.FC<PrismHomeStudioProps> = ({
               <div className="prism-home-studio__meter-track">
                 <span
                   className="prism-home-studio__meter-fill is-cobalt"
-                  style={{ width: `${todayPct}%` }}
+                  style={{ transform: `scaleX(${Math.max(0, Math.min(100, todayPct)) / 100})` }}
                 />
               </div>
             </div>
@@ -546,7 +546,7 @@ export const PrismHomeStudio: React.FC<PrismHomeStudioProps> = ({
               <div className="prism-home-studio__meter-track">
                 <span
                   className="prism-home-studio__meter-fill is-iris"
-                  style={{ width: `${totalPct}%` }}
+                  style={{ transform: `scaleX(${Math.max(0, Math.min(100, totalPct)) / 100})` }}
                 />
               </div>
             </div>
@@ -565,7 +565,7 @@ export const PrismHomeStudio: React.FC<PrismHomeStudioProps> = ({
               <div className="prism-home-studio__meter-track">
                 <span
                   className="prism-home-studio__meter-fill is-cyan"
-                  style={{ width: `${thirdMeter.pct}%` }}
+                  style={{ transform: `scaleX(${Math.max(0, Math.min(100, thirdMeter.pct)) / 100})` }}
                 />
               </div>
             </div>

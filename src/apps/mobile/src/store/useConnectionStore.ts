@@ -69,6 +69,7 @@ export interface ConnectionStoreState {
 
 let currentClient: MobileClientLike | null = null;
 let clientCleanups: Array<() => void> = [];
+let connectionOpSeq = 0;
 
 function teardownCurrentClient(): void {
   for (const fn of clientCleanups) fn();
@@ -88,20 +89,22 @@ export const useConnectionStore = create<ConnectionStoreState>((set, get) => {
 
     clientCleanups.push(
       client.onStateChange((connectionState) => {
+        if (currentClient !== client) return;
         set({
           connectionState,
           activeRoute: client.getActiveRoute(),
         });
       }),
       client.onPeerStatus((status) => {
+        if (currentClient !== client) return;
         set({ peerOnline: status.online });
       }),
       client.onError((err) => {
+        if (currentClient !== client) return;
         set({ lastError: err.message });
       }),
     );
   }
-
   return {
     initialized: false,
     identity: null,
@@ -156,15 +159,22 @@ export const useConnectionStore = create<ConnectionStoreState>((set, get) => {
     },
 
     async pairByQrUri(qrUri, customDeviceName) {
+      const opSeq = ++connectionOpSeq;
       let identity = get().identity;
       if (!identity) {
         identity = await deps.persistence.loadOrCreateIdentity();
+        if (opSeq !== connectionOpSeq) {
+          throw new Error('配对操作已被新的连接请求取消');
+        }
         set({ identity });
       }
 
       const deviceName = customDeviceName?.trim() || get().deviceName || 'Flint Android';
       if (customDeviceName && customDeviceName.trim().length > 0) {
         await deps.persistence.saveDeviceName(deviceName);
+        if (opSeq !== connectionOpSeq) {
+          throw new Error('配对操作已被新的连接请求取消');
+        }
         set({ deviceName });
       }
 
@@ -175,8 +185,15 @@ export const useConnectionStore = create<ConnectionStoreState>((set, get) => {
 
       try {
         const paired = await client.pair(qrUri, deviceName);
+        if (opSeq !== connectionOpSeq || currentClient !== client) {
+          client.disconnect();
+          throw new Error('配对操作已被新的连接请求取消');
+        }
         const hosts = await deps.persistence.upsertPairedHost(paired);
         await deps.persistence.saveActiveHostId(paired.hostId);
+        if (opSeq !== connectionOpSeq || currentClient !== client) {
+          throw new Error('配对操作已被新的连接请求取消');
+        }
 
         set({
           hosts,
@@ -191,18 +208,23 @@ export const useConnectionStore = create<ConnectionStoreState>((set, get) => {
         await useFlintMobileStore.getState().hydrateAll();
         return paired;
       } catch (err) {
-        teardownCurrentClient();
-        const message = err instanceof Error ? err.message : String(err);
-        set({
-          connectionState: 'disconnected',
-          activeRoute: null,
-          lastError: message,
-        });
+        if (currentClient === client) {
+          teardownCurrentClient();
+          const message = err instanceof Error ? err.message : String(err);
+          set({
+            connectionState: 'disconnected',
+            activeRoute: null,
+            lastError: message,
+          });
+        } else {
+          client.disconnect();
+        }
         throw err;
       }
     },
 
     async connectToHost(hostId) {
+      const opSeq = ++connectionOpSeq;
       const host = get().hosts.find((h) => h.hostId === hostId);
       if (!host) {
         set({ lastError: '找不到目标主机记录' });
@@ -212,10 +234,12 @@ export const useConnectionStore = create<ConnectionStoreState>((set, get) => {
       let identity = get().identity;
       if (!identity) {
         identity = await deps.persistence.loadOrCreateIdentity();
+        if (opSeq !== connectionOpSeq) return;
         set({ identity });
       }
 
       await deps.persistence.saveActiveHostId(host.hostId);
+      if (opSeq !== connectionOpSeq) return;
       useFlintMobileStore.getState().resetAll();
       set({
         activeHostId: host.hostId,
@@ -230,6 +254,10 @@ export const useConnectionStore = create<ConnectionStoreState>((set, get) => {
 
       try {
         const route = await client.connect(host);
+        if (opSeq !== connectionOpSeq || currentClient !== client) {
+          client.disconnect();
+          return;
+        }
         set({
           connectionState: client.getState(),
           activeRoute: route,
@@ -238,12 +266,17 @@ export const useConnectionStore = create<ConnectionStoreState>((set, get) => {
         });
         await useFlintMobileStore.getState().hydrateAll();
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        set({
-          connectionState: 'disconnected',
-          activeRoute: null,
-          lastError: message,
-        });
+        if (currentClient === client) {
+          teardownCurrentClient();
+          const message = err instanceof Error ? err.message : String(err);
+          set({
+            connectionState: 'disconnected',
+            activeRoute: null,
+            lastError: message,
+          });
+        } else {
+          client.disconnect();
+        }
       }
     },
 
@@ -257,6 +290,7 @@ export const useConnectionStore = create<ConnectionStoreState>((set, get) => {
     async removeHost(hostId) {
       const wasActive = get().activeHostId === hostId;
       if (wasActive) {
+        connectionOpSeq++;
         teardownCurrentClient();
         useFlintMobileStore.getState().resetAll();
       }
@@ -285,6 +319,7 @@ export const useConnectionStore = create<ConnectionStoreState>((set, get) => {
     },
 
     disconnect() {
+      connectionOpSeq++;
       teardownCurrentClient();
       set({
         connectionState: 'disconnected',
@@ -295,11 +330,16 @@ export const useConnectionStore = create<ConnectionStoreState>((set, get) => {
     },
 
     async enterDemoMode() {
+      const opSeq = ++connectionOpSeq;
       teardownCurrentClient();
       useFlintMobileStore.getState().resetAll();
       const demoClient = new DemoMobileClient();
       bindClient(demoClient);
       await demoClient.connect();
+      if (opSeq !== connectionOpSeq || currentClient !== demoClient) {
+        demoClient.disconnect();
+        return;
+      }
       set({
         isDemoMode: true,
         connectionState: 'connected_lan',
@@ -312,6 +352,7 @@ export const useConnectionStore = create<ConnectionStoreState>((set, get) => {
 
     async exitDemoMode() {
       if (!get().isDemoMode) return;
+      connectionOpSeq++;
       teardownCurrentClient();
       useFlintMobileStore.getState().resetAll();
       set({

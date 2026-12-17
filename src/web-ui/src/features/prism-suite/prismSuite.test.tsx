@@ -120,7 +120,8 @@ describe('Prism Optical Suite gating & widgets', () => {
 
     const vialHtml = renderToStaticMarkup(<PrismContextVialGlyph percentage={64} />);
     expect(vialHtml).toContain('data-testid="prism-context-vial"');
-
+    expect(vialHtml).toContain('translate3d(0, 36%, 0)');
+    expect(vialHtml).not.toContain('scaleY(');
     const quotaHtml = renderToStaticMarkup(<PrismDualWindowQuota currentTokens={42000} maxTokens={200000} turnsCount={3} toolCallCount={5} />);
     expect(quotaHtml).toContain('data-testid="prism-dual-window-quota"');
     expect(quotaHtml).not.toContain('5 小时窗口');

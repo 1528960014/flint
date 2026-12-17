@@ -15,6 +15,10 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   stabilizeMeasuredRowHeight,
+  createMeasureStormGuardState,
+  evaluateMeasureStormGuard,
+  MEASURE_STORM_COOLDOWN_MS,
+  MEASURE_STORM_THRESHOLD_PER_SEC,
   useFlowChatVirtualizer,
   type FlowChatVirtualizer,
 } from './useFlowChatVirtualizer';
@@ -391,5 +395,29 @@ describe('useFlowChatVirtualizer measurement', () => {
     const realResize = stabilizeMeasuredRowHeight(184.75, drift.heightPx, bounce2.record, 1064);
     expect(realResize.heightPx).toBe(184.75);
     expect(realResize.suppressed).toBe(false);
+  });
+
+  it('trips the measure storm circuit breaker when >60 meaningful re-measures fire within 1 second and recovers after cooldown', () => {
+    const state = createMeasureStormGuardState();
+    for (let i = 0; i < MEASURE_STORM_THRESHOLD_PER_SEC; i += 1) {
+      const res = evaluateMeasureStormGuard(state, 1000 + i * 5, true);
+      expect(res.tripped).toBe(false);
+      expect(res.newlyTripped).toBe(false);
+    }
+    // 61st meaningful delta within 1s trips the circuit breaker.
+    const tripped = evaluateMeasureStormGuard(state, 1350, true);
+    expect(tripped.tripped).toBe(true);
+    expect(tripped.newlyTripped).toBe(true);
+    expect(state.tripCount).toBe(1);
+
+    // Subsequent measures during cooldown remain suppressed without re-emitting.
+    const duringCooldown = evaluateMeasureStormGuard(state, 1350 + 100, true);
+    expect(duringCooldown.tripped).toBe(true);
+    expect(duringCooldown.newlyTripped).toBe(false);
+
+    // After cooldown + window expiry, normal measurements resume cleanly.
+    const recovered = evaluateMeasureStormGuard(state, 1350 + MEASURE_STORM_COOLDOWN_MS + 1100, true);
+    expect(recovered.tripped).toBe(false);
+    expect(recovered.countInWindow).toBe(1);
   });
 });

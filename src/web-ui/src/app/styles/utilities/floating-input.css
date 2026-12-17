@@ -8,26 +8,26 @@
   transform: translateX(-50%);
   width: 400px; /* Width when unfocused */
   max-width: calc(100vw - calc(var(--openbitfun-space-5) * 2));
-  background: color-mix(in srgb, var(--openbitfun-color-surface-canvas) 70%, transparent);
-  backdrop-filter: blur(20px) saturate(1.2);
-  -webkit-backdrop-filter: blur(20px) saturate(1.2);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--openbitfun-color-surface-raised) 96%, var(--openbitfun-color-surface-canvas)) 0%,
+    color-mix(in srgb, var(--openbitfun-color-surface-canvas) 94%, var(--openbitfun-color-surface-chrome)) 100%
+  );
   border-radius: calc(var(--openbitfun-radius-lg) * 2); /* Pill shape */
-  border: 1px solid color-mix(in srgb, var(--openbitfun-color-accent-hover) 15%, transparent);
-  box-shadow: 
+  border: 1px solid var(--flint-hairline-elevated);
+  box-shadow:
     var(--openbitfun-shadow-xl),
     0 4px 15px color-mix(in srgb, var(--openbitfun-color-accent-hover) 10%, transparent),
-    inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-content-on-dark) 8%, transparent);
+    var(--flint-specular-subtle);
   padding: var(--openbitfun-space-3) var(--openbitfun-space-4);
   z-index: 100;
   transition:
-    background-color var(--openbitfun-motion-duration-base) var(--openbitfun-motion-easing-standard),
-    border-color var(--openbitfun-motion-duration-base) var(--openbitfun-motion-easing-standard),
-    border-radius var(--openbitfun-motion-duration-base) var(--openbitfun-motion-easing-standard),
-    box-shadow var(--openbitfun-motion-duration-base) var(--openbitfun-motion-easing-standard),
-    opacity var(--openbitfun-motion-duration-base) var(--openbitfun-motion-easing-standard),
-    padding var(--openbitfun-motion-duration-base) var(--openbitfun-motion-easing-standard),
-    transform var(--openbitfun-motion-duration-base) var(--openbitfun-motion-easing-standard),
-    width var(--openbitfun-motion-duration-base) var(--openbitfun-motion-easing-standard);
+    background-color var(--flint-dur-mid) var(--flint-ease-snappy),
+    border-color var(--flint-dur-mid) var(--flint-ease-snappy),
+    border-radius var(--flint-dur-mid) var(--flint-ease-spring),
+    box-shadow var(--flint-dur-mid) var(--flint-ease-snappy),
+    opacity var(--flint-dur-mid) var(--flint-ease-snappy),
+    transform var(--flint-dur-mid) var(--flint-ease-spring);
   opacity: 0.6; /* Overall opacity when inactive */
   display: flex;
   align-items: center;

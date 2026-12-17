@@ -50,6 +50,8 @@ import {
 } from './startupBootstrap.ts';
 import {
   DESKTOP_CARD_WINDOW_PREFIX,
+  DISPLAY_FRAME_INTERVAL_MAX_MS,
+  DISPLAY_FRAME_INTERVAL_MIN_MS,
   FlintWindowManager,
   handleFlintPreviewProtocolRequest,
   type DaemonInvokeFn,
@@ -57,6 +59,7 @@ import {
   registerFlintAppProtocolHandler,
   registerFlintAppSchemePrivileges,
   resolveAppIconPath,
+  resolveDisplayFrameIntervalMs,
   resolveFlintDataDir,
   resolveSparksRootDir,
   resolveUiTrack,
@@ -69,13 +72,23 @@ import {
   type SparkLocalStorageMigrationReport,
 } from './sparkIdbMigration.ts';
 import { attachWindowBoundsPersistence, loadPersistedWindowBounds } from './windowState.ts';
+import {
+  attachMainWindowDiagnosticsWatchdog,
+  createUiFreezeLogWriter,
+  type MainWindowWatchdogHandle,
+  type UiFreezeLogWriter,
+} from './diagnosticsWatchdog.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const ALLOWED_EXTERNAL_PROTOCOLS = new Set(['http:', 'https:', 'mailto:', 'tel:']);
 const SMOKE_TEST_TIMEOUT_MS = 20_000;
 const FS_READ_DIR_STAT_BATCH_SIZE = 64;
-const DRAG_TICK_MS = 16;
+export {
+  DISPLAY_FRAME_INTERVAL_MIN_MS,
+  DISPLAY_FRAME_INTERVAL_MAX_MS,
+  resolveDisplayFrameIntervalMs,
+};
 export const MAIN_WINDOW_SHOW_FALLBACK_MS = 1_500;
 const TRAY_STARTUP_FALLBACK_MS = 5_000;
 const electronProcessStartMs = Date.now();
@@ -272,6 +285,15 @@ const notificationOverlay = new NotificationOverlay({
     target.focus();
   },
 });
+let uiFreezeDiagnosticsWriter: UiFreezeLogWriter | null = null;
+let mainWindowDiagnosticsWatchdog: MainWindowWatchdogHandle | null = null;
+
+function getUiFreezeDiagnosticsWriter(): UiFreezeLogWriter {
+  if (!uiFreezeDiagnosticsWriter) {
+    uiFreezeDiagnosticsWriter = createUiFreezeLogWriter();
+  }
+  return uiFreezeDiagnosticsWriter;
+}
 
 // ─── Exported Pure Helpers (also covered by unit tests) ───────────────────────
 
@@ -1399,11 +1421,29 @@ function extractImageBuffer(args: unknown): Buffer | null {
   return null;
 }
 
-function stopWindowDragLoop(win: BrowserWindow | null): void {
+function resolveDragTickIntervalMs(cursorPoint?: Electron.Point, win?: BrowserWindow): number {
+  try {
+    if (cursorPoint) {
+      const display = screen.getDisplayNearestPoint(cursorPoint);
+      if (typeof display?.displayFrequency === 'number' && display.displayFrequency > 0) {
+        return resolveDisplayFrameIntervalMs(display.displayFrequency);
+      }
+    }
+    if (win && !win.isDestroyed()) {
+      const display = screen.getDisplayMatching(win.getBounds());
+      return resolveDisplayFrameIntervalMs(display?.displayFrequency);
+    }
+  } catch {
+    // Fall back to 60Hz cadence if display lookup fails.
+  }
+  return DISPLAY_FRAME_INTERVAL_MAX_MS;
+}
+
+export function stopWindowDragLoop(win: BrowserWindow | null): void {
   if (!win) return;
   const active = activeWindowDrags.get(win);
   if (active) {
-    clearInterval(active.timer);
+    clearTimeout(active.timer);
     active.cleanup();
     activeWindowDrags.delete(win);
   }
@@ -1424,7 +1464,31 @@ function registerWindowDragTimer(win: BrowserWindow, timer: NodeJS.Timeout): voi
   });
 }
 
-function startWindowMoveDragLoop(win: BrowserWindow): void {
+function scheduleWindowDragStep(
+  win: BrowserWindow,
+  step: () => { continueLoop: boolean; nextIntervalMs: number },
+  initialIntervalMs: number,
+): void {
+  const onTick = (): void => {
+    if (win.isDestroyed() || !activeWindowDrags.has(win)) {
+      stopWindowDragLoop(win);
+      return;
+    }
+    const { continueLoop, nextIntervalMs } = step();
+    if (!continueLoop || win.isDestroyed() || !activeWindowDrags.has(win)) {
+      stopWindowDragLoop(win);
+      return;
+    }
+    const active = activeWindowDrags.get(win);
+    if (active) {
+      active.timer = setTimeout(onTick, nextIntervalMs);
+    }
+  };
+  const timer = setTimeout(onTick, initialIntervalMs);
+  registerWindowDragTimer(win, timer);
+}
+
+export function startWindowMoveDragLoop(win: BrowserWindow): void {
   stopWindowDragLoop(win);
   if (win.isDestroyed() || win.isFullScreen()) return;
   if (win.isMaximized() && process.platform !== 'win32') return;
@@ -1455,25 +1519,35 @@ function startWindowMoveDragLoop(win: BrowserWindow): void {
     win.setBounds(startBounds);
   }
 
-  const timer = setInterval(() => {
-    if (win.isDestroyed()) {
-      stopWindowDragLoop(win);
-      return;
-    }
-    const cursor = screen.getCursorScreenPoint();
-    const dx = cursor.x - startCursor.x;
-    const dy = cursor.y - startCursor.y;
-    if (dx !== 0 || dy !== 0) {
-      // Preserve width/height explicitly via setBounds so Windows frameless
-      // windows do not drift in size at fractional DPI (125%/150%/175%).
-      win.setBounds(computeMoveBounds(startBounds, dx, dy));
-    }
-  }, DRAG_TICK_MS);
-
-  registerWindowDragTimer(win, timer);
+  let lastDx = 0;
+  let lastDy = 0;
+  const initialTickMs = resolveDragTickIntervalMs(startCursor, win);
+  scheduleWindowDragStep(
+    win,
+    () => {
+      if (win.isDestroyed()) {
+        return { continueLoop: false, nextIntervalMs: initialTickMs };
+      }
+      const cursor = screen.getCursorScreenPoint();
+      const dx = cursor.x - startCursor.x;
+      const dy = cursor.y - startCursor.y;
+      if (dx !== lastDx || dy !== lastDy) {
+        lastDx = dx;
+        lastDy = dy;
+        // Preserve width/height explicitly via setBounds so Windows frameless
+        // windows do not drift in size at fractional DPI (125%/150%/175%).
+        win.setBounds(computeMoveBounds(startBounds, dx, dy));
+      }
+      return {
+        continueLoop: true,
+        nextIntervalMs: resolveDragTickIntervalMs(cursor, win),
+      };
+    },
+    initialTickMs,
+  );
 }
 
-function startWindowResizeDragLoop(win: BrowserWindow, direction: WindowResizeDirection): void {
+export function startWindowResizeDragLoop(win: BrowserWindow, direction: WindowResizeDirection): void {
   stopWindowDragLoop(win);
   if (win.isDestroyed() || win.isFullScreen() || win.isMaximized() || !win.isResizable()) {
     return;
@@ -1482,21 +1556,31 @@ function startWindowResizeDragLoop(win: BrowserWindow, direction: WindowResizeDi
   const startCursor = screen.getCursorScreenPoint();
   const startBounds = win.getBounds();
   const [minW, minH] = win.getMinimumSize();
+  let lastDx = 0;
+  let lastDy = 0;
+  const initialTickMs = resolveDragTickIntervalMs(startCursor, win);
 
-  const timer = setInterval(() => {
-    if (win.isDestroyed()) {
-      stopWindowDragLoop(win);
-      return;
-    }
-    const cursor = screen.getCursorScreenPoint();
-    const dx = cursor.x - startCursor.x;
-    const dy = cursor.y - startCursor.y;
-    if (dx !== 0 || dy !== 0) {
-      win.setBounds(computeResizeBounds(direction, startBounds, dx, dy, minW, minH));
-    }
-  }, DRAG_TICK_MS);
-
-  registerWindowDragTimer(win, timer);
+  scheduleWindowDragStep(
+    win,
+    () => {
+      if (win.isDestroyed()) {
+        return { continueLoop: false, nextIntervalMs: initialTickMs };
+      }
+      const cursor = screen.getCursorScreenPoint();
+      const dx = cursor.x - startCursor.x;
+      const dy = cursor.y - startCursor.y;
+      if (dx !== lastDx || dy !== lastDy) {
+        lastDx = dx;
+        lastDy = dy;
+        win.setBounds(computeResizeBounds(direction, startBounds, dx, dy, minW, minH));
+      }
+      return {
+        continueLoop: true,
+        nextIntervalMs: resolveDragTickIntervalMs(cursor, win),
+      };
+    },
+    initialTickMs,
+  );
 }
 
 type NativeHostCommandResult = { handled: true; value: unknown } | { handled: false };
@@ -2322,6 +2406,16 @@ export function registerIpcHandlers(
       console.log(`[renderer:${level}] ${message}`);
     }
   });
+
+  ipcMain.on(IPC_CHANNELS.DIAGNOSTICS_APPEND_EVENTS, (event, events: unknown) => {
+    if (!windows.allowsIpc(event, IPC_CHANNELS.DIAGNOSTICS_APPEND_EVENTS, [])) return;
+    if (!Array.isArray(events) || events.length === 0) return;
+    try {
+      void getUiFreezeDiagnosticsWriter().appendEvents(events);
+    } catch {
+      // Best-effort diagnostics persistence; never throw into Electron main.
+    }
+  });
 }
 
 export interface ElectronSessionLogPaths {
@@ -2512,16 +2606,23 @@ function createMainWindow(options?: {
         });
       },
     });
+    mainWindowDiagnosticsWatchdog?.dispose();
+    mainWindowDiagnosticsWatchdog = attachMainWindowDiagnosticsWatchdog(win, {
+      writer: getUiFreezeDiagnosticsWriter(),
+      getAppMetrics: () => app.getAppMetrics(),
+      onLog: (level, message) => appendElectronMainLogLine(level, message),
+    });
   }
 
   win.on('closed', () => {
     stopWindowDragLoop(win);
     if (mainWindow === win) {
+      mainWindowDiagnosticsWatchdog?.dispose();
+      mainWindowDiagnosticsWatchdog = null;
       mainWindow = null;
       quitLifecycle.mainClosed();
     }
   });
-
   if (!smokeMode) {
     windowManager.loadRenderer(win);
   }
@@ -2932,6 +3033,8 @@ async function syncStartupConfigSideEffects(
 }
 
 function cleanupNonDaemonProcessResources(): void {
+  mainWindowDiagnosticsWatchdog?.dispose();
+  mainWindowDiagnosticsWatchdog = null;
   notificationOverlay.dispose();
   setPreventSleepActive(false);
   trayController?.destroy();

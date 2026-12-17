@@ -53,8 +53,8 @@ pub use embedding::{
 };
 pub use engine::{
     build_memory2_prompt_context, build_memory2_prompt_context_with_policy, open_for_view,
-    InMemorySecretStore, MemoryEngine, MemoryReadSnapshot, MemorySecretStore, VaultSecretStore,
-    CLOUD_EMBEDDING_SECRET_NAME,
+    InMemorySecretStore, MemoryEngine, MemoryReadSnapshot, MemorySecretStore, NearDuplicateHint,
+    VaultSecretStore, CLOUD_EMBEDDING_SECRET_NAME,
 };
 pub use error::{MemoryError, MemoryResult};
 pub use hybrid_search::{fuse, HybridOptions, SemanticCandidate};

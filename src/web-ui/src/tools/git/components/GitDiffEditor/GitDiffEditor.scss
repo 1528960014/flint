@@ -221,7 +221,6 @@ $_diff-padding-desktop: 32px;
     font-family: var(--openbitfun-type-code-md-font-family);
     z-index: var(--openbitfun-layer-overlay);
     animation: flint-fade-in 0.2s ease-out;
-    backdrop-filter: blur(4px);
     box-shadow: 0 2px 8px color-mix(in srgb, var(--openbitfun-color-content-on-light) 30%, transparent);
   }
 
@@ -231,8 +230,7 @@ $_diff-padding-desktop: 32px;
     left: 0;
     right: 0;
     bottom: 0;
-    background: color-mix(in srgb, var(--openbitfun-color-content-on-light) 80%, transparent);
-    backdrop-filter: blur(8px);
+    background: color-mix(in srgb, var(--openbitfun-color-content-on-light) 86%, transparent);
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -317,14 +315,14 @@ $_diff-padding-desktop: 32px;
     font-family: var(--openbitfun-type-code-md-font-family);
     color: var(--openbitfun-color-content-primary);
     margin-bottom: var(--openbitfun-space-4);
-    animation: git-diff-editor-slide-up 220ms cubic-bezier(0.23, 1, 0.32, 1) 40ms both;
+    animation: git-diff-editor-slide-up 220ms var(--flint-ease-spring) 40ms both;
   }
 
   &__completed-details {
     display: flex;
     flex-direction: column;
     gap: var(--openbitfun-space-2);
-    animation: git-diff-editor-slide-up 220ms cubic-bezier(0.23, 1, 0.32, 1) 70ms both;
+    animation: git-diff-editor-slide-up 220ms var(--flint-ease-spring) 70ms both;
 
     .git-diff-editor__file-path {
       font-size: var(--openbitfun-type-body-md-font-size);

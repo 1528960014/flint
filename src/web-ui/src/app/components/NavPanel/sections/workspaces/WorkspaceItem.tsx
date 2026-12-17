@@ -177,7 +177,10 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
     getWorkspaceGitBasicInfoOptions(workspace, isActive),
     historySessionOpenTransition !== null
   );
-  useGitBasicInfo({ workspaceId: workspace.id }, gitBasicInfoOptions);
+  useGitBasicInfo(
+    workspace.workspaceKind === WorkspaceKind.Assistant ? { workspaceId: '' } : { workspaceId: workspace.id },
+    gitBasicInfoOptions,
+  );
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuContextPoint, setMenuContextPoint] = useState<{ x: number; y: number } | null>(null);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
