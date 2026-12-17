@@ -1,7 +1,7 @@
 # Flint Desktop Architecture
 
-> **Scope:** Modern Flint Desktop runtime (`Electron + flint-daemon (Rust) + web-ui-next + Multi-Engine + Super-Agent + Memory 2.0`).  
-> **Companion guides:** [Desktop Runtime Map](desktop-runtime.md) · [Documentation Index](../README.md) · [Contributing](../../CONTRIBUTING.md)
+> **Scope:** Modern Flint Desktop runtime (`Electron + flint-daemon (Rust) + Dual Frontend + Prism Flagship Themes + Multi-Engine + Super-Agent + Collab Room Dual Dot + Memory 2.0`).
+> **Companion guides:** [Desktop Runtime Map](desktop-runtime.md) · [Collab Room RFC](collab-room.md) · [Dual Dot Bridge Guide](../guides/collab-room-dot-setup.md) · [Developer Quickstart](../guides/developer-quickstart.md) · [Documentation Index](../README.md)
 
 Flint Desktop is a local-first AI coding and multi-agent workbench built on a strict process-isolated split between a lightweight **Electron desktop host** (`src/apps/electron`), a **host-agnostic Rust sidecar daemon** (`flint-daemon` in `src/crates/flint/daemon-rpc`), and a **dual-track React renderer** (`src/web-ui` and the next-generation `src/web-ui-next`).
 
@@ -21,8 +21,8 @@ Flint Desktop is a local-first AI coding and multi-agent workbench built on a st
 ```mermaid
 flowchart TB
     subgraph UI["Presentation Layer (Sandboxed Chromium Renderers)"]
-        WebNext["web-ui-next (--ui-next)<br/>React 19 · Tailwind v4 · Base UI · Zustand v5"]
-        WebLegacy["web-ui (default)<br/>Production Workbench"]
+        WebNext["web-ui-next (--ui-next)<br/>React 19 · Tailwind v4 · Base UI · Zustand v5 · flint.skin v1"]
+        WebLegacy["web-ui (default)<br/>Production Workbench · 4 Prism Flagship Themes"]
         Cards["Passive Desktop Cards &amp; Spark Windows<br/>Isolated Preload &amp; CSP"]
     end
 
@@ -40,8 +40,9 @@ flowchart TB
             ACP["ACP Bridge (openbitfun-acp)<br/>Antigravity · Codex · Claude Code · OMP · OpenCode · Cursor"]
         end
 
-        subgraph Orchestration["Orchestration &amp; Persistent Knowledge"]
+        subgraph Orchestration["Orchestration, Collaboration &amp; Persistent Knowledge"]
             SuperAgent["Super-Agent (flint-super-agent)<br/>L2 Chief → L1 Assistants → L0 Workers"]
+            Collab["Collab Room &amp; Dual Dot Bridge (flint-collab-room)<br/>E2EE Journal · MemoryFirewall · MCP 2.0 Webhook"]
             Memory2["Memory 2.0 (flint-memory2)<br/>Markdown Truth + SQLite FTS5 / Optional Vector"]
             Items["Durable Ledger &amp; MCP<br/>flint-items · flint-mcp-orchestration · flint-channel-sync"]
         end
@@ -49,9 +50,14 @@ flowchart TB
         subgraph Capabilities["Desktop &amp; Remote Subsystems"]
             Spark["Spark Runtime<br/>Manifest · Host Dispatch · Permission Policy"]
             Voice["Voice Input Runtime<br/>sherpa-onnx Offline + Cloud STT"]
-            Remote["SSH Remote Workspaces &amp; Port Forwarding<br/>Direct-TCPIP (-W) · Remote Git &amp; FS"]
+            Remote["SSH Remote Workspaces &amp; Mobile Gateway<br/>Direct-TCPIP (-W) · E2EE Pairing (flint-mobile-protocol)"]
             Tools["Workspace Services<br/>Git · Worktrees · PTY Terminal · Checkpoint · Slipwing"]
         end
+    end
+
+    subgraph External["Zero-Knowledge Blind Relay &amp; Cloud Connectors"]
+        Relay["flint-relay-server (/v1/tunnel &amp; /v2/room)<br/>Stateless · Zero-DB · Bounded Ciphertext Ring Buffer"]
+        Dots["Cloud ChatGPT Dots (Dot-1 Builder / Dot-2 Reviewer)<br/>HTTPS Tunnel → Local Collab-Dot MCP Bridge"]
     end
 
     WebNext <--> Preload
@@ -64,12 +70,17 @@ flowchart TB
     RPC --> Kernel
     RPC --> ACP
     RPC --> SuperAgent
+    RPC --> Collab
     RPC --> Memory2
     RPC --> Items
     RPC --> Spark
     RPC --> Voice
     RPC --> Remote
     RPC --> Tools
+
+    Collab <==|"AES-256-GCM Ciphertext"|==> Relay
+    Remote <==|"E2EE Mobile Tunnel"|==> Relay
+    Collab <-->|"HMAC-SHA256 + Bearer MCP"| Dots
 ```
 
 ---
@@ -107,7 +118,7 @@ sequenceDiagram
 
 ---
 
-## 4. Dual Frontend Tracks (`web-ui` & `web-ui-next`)
+## 4. Dual Frontend Tracks & Prism Flagship Themes
 
 Electron supports two completely decoupled renderer tracks served over the exact same `window.__FLINT_DESKTOP_HOST__` contract and `flint-daemon` backend:
 
@@ -117,14 +128,22 @@ Electron supports two completely decoupled renderer tracks served over the exact
    3. Saved user preference: `config/ui-track.json`
    4. Default fallback: `src/web-ui`
 
-2. **`src/web-ui-next` Architecture (`@flint/web-ui-next`)**:
+2. **Production Workbench (`src/web-ui`) & Four Prism Flagship Themes**:
+   - Built on a unified semantic token architecture audited by `scripts/audit-appearance-contracts.mjs` and `scripts/validate-theme-visual-contract.mjs`, supporting dual-state optical surfaces (`reducedBlur` crisp solid default with optional frosted optical glass).
+   - Ships four flagship Prism palettes defined in `src/web-ui/src/infrastructure/appearance/builtins/prismPalettes.ts` (and registered in `src/web-ui/src/infrastructure/appearance/builtins/palettes.ts`):
+     - **`flint-prism-obsidian`** (Dark) — cool graphite obsidian with five-tier optical elevation and ice-cobalt accents.
+     - **`flint-prism-warm`** (Dark) — deep espresso charcoal tuned for low-blue-light reading with terracotta-amber highlights.
+     - **`flint-prism-crystal`** (Light) — crisp alpine daylight canvas with glacier-mist sidebar and sapphire accents.
+     - **`flint-prism-alabaster`** (Light) — archival gallery plaster paper with linen sidebar and kiln-terracotta accents.
+
+3. **`src/web-ui-next` Architecture (`@flint/web-ui-next`)**:
    - **Modern Chromium-only stack:** React 19, Vite 7, TypeScript 5.8 (`strict`), Tailwind CSS v4 (`@tailwindcss/vite`), Base UI (`@base-ui/react`), Zustand v5, `motion`, `i18next`, `@tanstack/react-virtual`.
    - **Zero legacy coupling:** Zero `@tauri-apps/*` dependencies, zero `.scss` files, and no design-system prebuild bottleneck.
    - **20-Role `flint.skin` v1 Theme Engine:** Maps semantic skin roles (`canvas`, `sidebar`, `surface`, `surfaceElevated`, `text`, `textMuted`, `border`, `accent`, code/terminal colors, and status tones) onto `--flint-*` CSS custom properties consumed by Tailwind v4, supporting both airy layered Light themes and focused Dark themes alongside custom JSON skin imports.
    - **Lazy-Loaded Heavy Capabilities:** Heavy workbench tools (`monaco-editor`, `@xterm/xterm`, `mermaid`, `pdfjs-dist`, `echarts`, `katex`) are isolated into on-demand chunks so cold startup remains fast.
    - **Focused Scene Organization:** `src/web-ui-next/src/scenes/` separates `chat`, `assistants`, `super-agent`, `memory`, `sparks`, `editor`, `git`, `terminal`, `search`, `remote-workspaces`, `desktop-surfaces`, `document-tools`, `visual-tools`, and `settings`.
 
-3. **Legacy Tauri Host Coexistence:** The existing Tauri host (`src/apps/desktop`) continues to pair with `src/web-ui` during transition, while `web-ui-next` is exclusively built for Electron + `flint-daemon`.
+4. **Legacy Tauri Host Coexistence:** The existing Tauri host (`src/apps/desktop`) continues to pair with `src/web-ui` during transition, while `web-ui-next` is exclusively built for Electron + `flint-daemon`.
 
 ---
 
@@ -167,17 +186,53 @@ flowchart TD
 
 ---
 
-## 7. Memory 2.0 Architecture
+## 7. Collab Room & Native Dual Dot MCP 2.0 Bridge
 
-`flint-memory2` provides durable, transparent, local-first memory across four scopes:
+`flint-collab-protocol`, `flint-collab-room`, and `flint-relay-server` (`/v2/room`) enable cross-user, multi-host human + AI collaboration without a central plaintext database:
 
 ```mermaid
 flowchart LR
-    subgraph Scopes["Four Visibility Scopes (Markdown Source of Truth)"]
+    subgraph HostA["Host A (flint-daemon)"]
+        RoomA["CollabRoomEngine<br/>SQLite E2EE Journal"]
+        GuardA["PolicyGuard &amp; MemoryFirewall<br/>(MemoryScope::Room Only)"]
+        DotBridge["Collab-Dot MCP HTTP Bridge<br/>127.0.0.1:18793 · dot_bridge.sqlite3"]
+        RoomA <--> GuardA
+        RoomA <--> DotBridge
+    end
+
+    Relay["flint-relay-server (/v2/room)<br/>Stateless Zero-DB Blind Relay<br/>Bounded Ciphertext Ring Buffer"]
+
+    subgraph HostB["Host B (flint-daemon)"]
+        RoomB["CollabRoomEngine<br/>SQLite E2EE Journal"]
+        GuardB["PolicyGuard &amp; MemoryFirewall"]
+        RoomB <--> GuardB
+    end
+
+    Dots["Cloud ChatGPT Dots<br/>Dot-1 (Builder) · Dot-2 (Reviewer)"]
+
+    RoomA <==|"Ed25519 / X25519 / HKDF-SHA256 / AES-256-GCM"|==> Relay
+    Relay <==|"AES-256-GCM Ciphertext Frames"|==> RoomB
+    DotBridge <-->|"HTTPS Tunnel · Bearer MCP + HMAC-SHA256 Webhook"| Dots
+```
+
+- **Zero-Knowledge Blind Relay:** `flint-relay-server` fans out ciphertext frames with an in-memory bounded ring buffer and owner-signed `auth_tag` rotation; room plaintext and source code never leave participating hosts unencrypted.
+- **Hard Memory Firewall:** Room-mounted assistants run under `MemoryAccessPolicy::RoomIsolated` (`MemoryScope::Room`), preventing room prompts from reading or mutating `global` or personal `assistant` memory.
+- **Native Dual Dot Bridge:** Built-in local MCP HTTP bridge exposes `events/list`, `events/subscribe`, `events/unsubscribe`, `collab_read_thread`, `collab_report_progress`, `collab_post_reply`, and `collab_yield_human`. All Dot credentials (`bearer_token`, `signing_secret`, `callback_url`) stay isolated in local `.flint/collab/dot_bridge.sqlite3` and never enter room E2EE events. Ping-pong relay loops between Dots are protected by per-thread hop breakers (`max_hops`, default 6). See [Collab Room RFC](collab-room.md) and [Dual Dot Setup Guide](../guides/collab-room-dot-setup.md).
+
+---
+
+## 8. Memory 2.0 Architecture
+
+`flint-memory2` provides durable, transparent, local-first memory across isolated scopes:
+
+```mermaid
+flowchart LR
+    subgraph Scopes["Scoped Visibility (Markdown Source of Truth)"]
         G["global<br/>&lt;product_home&gt;/memory/"]
         P["project<br/>&lt;workspace&gt;/&lt;hidden_dir&gt;/memory/"]
         A["assistant<br/>Assistant Workspace (SOUL.md sibling)"]
         S["session<br/>&lt;product_home&gt;/memory/sessions/&lt;id&gt;/"]
+        R["room (RoomIsolated)<br/>.flint/collab/rooms/&lt;room_id&gt;/memory/"]
     end
 
     Scopes -->|"Atomic Whole-File Writes<br/>Soft supersededBy History"| Engine["MemoryEngine<br/>(flint-memory2)"]
@@ -192,7 +247,7 @@ flowchart LR
 
 ---
 
-## 8. Extended Desktop & Remote Subsystems
+## 9. Extended Desktop & Remote Subsystems
 
 | Subsystem | Key Modules | Architectural Responsibility |
 |---|---|---|
@@ -204,13 +259,13 @@ flowchart LR
 
 ---
 
-## 9. Security, Privacy & Verification Boundaries
+## 10. Security, Privacy & Verification Boundaries
 
 - **Renderer Isolation:** Every workbench window enforces Chromium sandboxing, `contextIsolation: true`, and `nodeIntegration: false`. Preload exposes only vetted IPC channels.
-- **Honest Network Disclosure:** Local-first storage keeps workspace files and memory on disk, but configured model providers, ACP agents, MCP servers, and optional cloud STT/embedding endpoints receive the inputs sent to them.
+- **Honest Network Disclosure:** Local-first storage keeps workspace files and memory on disk, but configured model providers, ACP agents, MCP servers, blind relays (ciphertext only), and optional cloud STT/embedding endpoints receive the inputs sent to them.
 - **Automated Guardrails in CI:**
   - `scripts/check-repo-hygiene.mjs` — blocks private keys, tokens, and personal absolute paths.
   - `scripts/qa/outbound-allowlist-check.mjs` & `scripts/qa/outbound-hosts-check.mjs` — prevents accidental references to retired upstream endpoints.
-  - `scripts/qa/brand-scan.mjs` — enforces Flint brand consistency across user-visible surfaces.
+  - `scripts/qa/brand-scan.mjs` — enforces zero user-visible legacy brand leaks (`EXIT 0`).
   - `.github/workflows/checks/public_examples.py` — blocks machine aliases, private IPs, and personal home paths in public documentation and CI files.
   - `scripts/check-git-object-sizes.mjs` — rejects oversized (> 5 MiB) Git objects across commit history.

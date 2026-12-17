@@ -2,6 +2,7 @@
 
 pub mod autopilot;
 pub mod code;
+pub mod collab_readonly;
 pub mod creator;
 pub mod custom;
 pub mod debug;
@@ -20,6 +21,10 @@ pub use autopilot::{
     UPDATE_AUTOPILOT_MILESTONE_TOOL,
 };
 pub use code::{CodePreset, CODE_PTC_SYSTEM_PROMPT};
+pub use collab_readonly::{
+    CollabReadOnlyGuardExtension, CollabReadOnlyPreset, DenyAllMutationsPermissionPort,
+    RoomExecutionContext, COLLAB_READONLY_PRESET_ID, COLLAB_READONLY_SYSTEM_PROMPT,
+};
 pub use creator::{
     CreatorPreset, CREATOR_SYSTEM_PROMPT, LIST_CUSTOM_PRESETS_TOOL, SAVE_CUSTOM_PRESET_TOOL,
 };

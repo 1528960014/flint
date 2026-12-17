@@ -138,7 +138,6 @@
   min-height: 0;
 }
 
-
 .openbitfun-flexible-panel__markdown-editor {
   flex: 1;
   display: flex;
@@ -168,22 +167,13 @@
     border: 2px solid var(--openbitfun-color-border-default);
     border-top-color: var(--openbitfun-color-accent-default);
     border-radius: var(--openbitfun-radius-pill);
-    animation: openbitfun-flexible-panel-spin 0.8s linear infinite;
+    animation: flint-spin 0.8s linear infinite;
   }
 
   p {
     margin: 0;
     font-size: var(--openbitfun-type-label-md-font-size);
     color: var(--openbitfun-color-content-secondary);
-  }
-}
-
-@keyframes openbitfun-flexible-panel-spin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
   }
 }
 
@@ -296,7 +286,6 @@
     color: var(--openbitfun-color-content-muted);
   }
 }
-
 
 .openbitfun-flexible-panel__text-content {
   flex: 1;
@@ -528,7 +517,6 @@
         inset 0 0 30px color-mix(in srgb, var(--openbitfun-color-status-warning-content) 8%, transparent),
         inset 0 0 40px color-mix(in srgb, var(--openbitfun-color-status-warning-content) 3%, transparent);
       border: 1px solid color-mix(in srgb, var(--openbitfun-color-status-warning-content) 40%, transparent);
-      animation: openbitfun-flexible-panel-yellow-glow-pulse 3s ease-in-out infinite alternate;
     }
   }
 }
@@ -629,7 +617,6 @@
       inset 0 0 30px color-mix(in srgb, var(--openbitfun-color-status-warning-content) 8%, transparent),
       inset 0 0 40px color-mix(in srgb, var(--openbitfun-color-status-warning-content) 3%, transparent);
     border: 1px solid color-mix(in srgb, var(--openbitfun-color-status-warning-content) 40%, transparent);
-    animation: openbitfun-flexible-panel-yellow-glow-pulse 3s ease-in-out infinite alternate;
     transition: box-shadow var(--openbitfun-motion-duration-base) var(--openbitfun-motion-easing-standard);
   }
 }

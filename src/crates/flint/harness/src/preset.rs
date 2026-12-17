@@ -169,7 +169,15 @@ impl HarnessRegistry {
         let preset = self
             .resolve_for_workspace(preset_id, &workdir)
             .ok_or_else(|| format!("unknown harness preset: {preset_id}"))?;
+        Self::apply_preset_instance(session, preset.as_ref()).await
+    }
 
+    /// Mount an explicit host-constructed `HarnessPreset` instance (such as `CollabReadOnlyPreset`
+    /// carrying a validated `RoomExecutionContext`) onto `session` inside a fresh reversible `ScopeId`.
+    pub async fn apply_preset_instance(
+        session: &mut KernelSession,
+        preset: &dyn HarnessPreset,
+    ) -> Result<ScopeId, String> {
         let new_scope = ScopeId::new();
         let prompt = preset.base_system_prompt(session);
         let tools_to_register = preset.build_tools(session);

@@ -672,7 +672,7 @@ const PlanEditor: React.FC<PlanViewerProps & {
         <div className="error-content">
           <AlertCircle className="error-icon" />
           <p>{error}</p>
-          <Button variant="outline" size="sm" onClick={loadFileContent}>
+          <Button variant="outline" size="sm" onClick={() => void loadFileContent()}>
             {t('editor.common.retry')}
           </Button>
         </div>

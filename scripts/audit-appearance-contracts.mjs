@@ -698,7 +698,7 @@ for (const sceneFile of walk(sceneRoot).filter(file => file.endsWith('Scene.tsx'
   }
 }
 
-const visualEntryPoints = new Set(['main.tsx', '__qa_round3_entry__.tsx']);
+const visualEntryPoints = new Set(['main.tsx']);
 const styledProductionTsx = productionCodeSources.filter(([file, source]) => {
   if (!file.endsWith('.tsx')) return false;
   const sourceRelative = path.relative(sourceRoot, file).replaceAll(path.sep, '/');

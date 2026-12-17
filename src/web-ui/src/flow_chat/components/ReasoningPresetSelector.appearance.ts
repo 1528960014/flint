@@ -10,6 +10,10 @@ export const reasoningPresetSelectorAppearanceDescriptor: AppearanceSurfaceDescr
     { id: 'auto' },
     { id: 'options' },
     { id: 'option' },
+    { id: 'glyph' },
+    { id: 'glyphTrack' },
+    { id: 'glyphArc' },
+    { id: 'glyphFlame' },
   ],
   facets: [
     {

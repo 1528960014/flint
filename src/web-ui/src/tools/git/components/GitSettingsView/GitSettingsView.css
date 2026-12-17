@@ -321,13 +321,8 @@
 }
 
 .loading-spinner {
-  animation: openbitfun-git-settings-legacy-spin 1s linear infinite;
+  animation: flint-spin 1s linear infinite;
   margin-bottom: 12px;
-}
-
-@keyframes openbitfun-git-settings-legacy-spin {
-  0% { transform: rotate(0deg); }
-  100% { transform: rotate(360deg); }
 }
 
 .error-state svg {

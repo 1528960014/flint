@@ -204,13 +204,7 @@
 }
 
 .flint-voice-spin {
-  animation: flint-voice-spin 800ms linear infinite;
-}
-
-@keyframes flint-voice-spin {
-  to {
-    transform: rotate(360deg);
-  }
+  animation: flint-spin 800ms linear infinite;
 }
 
 /* Floating notice stack anchored above composer */
@@ -434,4 +428,11 @@
   justify-content: space-between;
   padding-top: 8px;
   border-top: 1px solid var(--openbitfun-color-border-subtle);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flint-voice-bar__pulse,
+  .flint-voice-spin {
+    animation: none;
+  }
 }

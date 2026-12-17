@@ -141,6 +141,9 @@ describe('Mission Canvas world and camera', () => {
     expect(commits.mock.calls.length).toBe(before);
     expect(wheel(percent, { deltaY: 60 }).defaultPrevented).toBe(false);
     act(() => node('a').click());
+    // Mounting the inspector's DS <Select> schedules one mount-time rAF; flush it
+    // so the assertion below only counts wheel-driven camera frames.
+    tick();
     expect(wheel(el('.sa2-mc-inspector textarea'), { deltaY: 64, ctrlKey: true }).defaultPrevented).toBe(false);
     expect(frames.size).toBe(0);
   });

@@ -26,17 +26,30 @@ function defaultSparkPipUrl(appId: string): string {
 let pipGeneration = 0;
 let snapSequence = 0;
 let lastConfirmedSnap: { generation: number; sequence: number; corner: SparkPipCorner } | undefined;
+const SPARK_PIP_APP_ID_RE = /^[a-zA-Z0-9](?:[a-zA-Z0-9._-]{0,62}[a-zA-Z0-9_-])?$/;
+
+function isValidSparkPipAppId(appId: string): boolean {
+  if (!appId || appId.length > 64) return false;
+  if (appId.includes('..') || appId.startsWith('.') || appId.endsWith('.')) return false;
+  return SPARK_PIP_APP_ID_RE.test(appId);
+}
 
 export async function openSparkPipWindow(options: OpenSparkPipOptions): Promise<void> {
   if (!isDesktopRuntime()) throw new Error('Spark PiP requires a desktop window');
-  if (!/^[A-Za-z0-9_-]{1,64}$/.test(options.appId) && isElectronRuntime()) {
+  if (!isValidSparkPipAppId(options.appId)) {
     throw new Error('Invalid Spark PiP app id');
   }
   const corner = options.corner ?? useSparkSurfaceStore.getState().pip?.corner ?? 'br';
   const title = options.title?.trim() || options.appId;
   const targetUrl = options.url?.trim() || defaultSparkPipUrl(options.appId);
 
-  if (isElectronRuntime() && !['spark:', 'http:', 'https:'].includes(new URL(targetUrl).protocol)) {
+  let parsedTarget: URL;
+  try {
+    parsedTarget = new URL(targetUrl);
+  } catch {
+    throw new Error('Invalid Spark PiP URL');
+  }
+  if (!['spark:', 'http:', 'https:'].includes(parsedTarget.protocol)) {
     throw new Error('Invalid Spark PiP URL');
   }
   const generation = ++pipGeneration;

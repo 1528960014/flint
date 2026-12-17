@@ -187,23 +187,19 @@ fn fnv1a_64_hex(input: &str) -> String {
     format!("{hash:016x}")
 }
 
-/// Validates that a session ID is a single safe path component (mirrors `core-types`).
+/// Legacy room transcripts may still be present in ordinary storage after an upgrade.
+/// Reserve their namespace even on a cold start, including on case-insensitive filesystems.
+pub(crate) fn is_collab_session_id(id: &str) -> bool {
+    id.trim()
+        .get(.."collab_".len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("collab_"))
+}
+
+/// Only ordinary sessions may enter the persistence and RPC paths.
 pub fn validate_session_id(session_id: &str) -> Result<(), String> {
-    if session_id.is_empty() {
-        return Err("session_id cannot be empty".to_string());
-    }
-    if session_id == "." || session_id == ".." {
-        return Err("session_id cannot be '.' or '..'".to_string());
-    }
-    if session_id.contains('/') || session_id.contains('\\') {
-        return Err("session_id cannot contain path separators".to_string());
-    }
-    if session_id.chars().any(char::is_control) {
-        return Err("session_id cannot contain control characters".to_string());
-    }
-    let bytes = session_id.as_bytes();
-    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-        return Err("session_id cannot use a drive-relative path prefix".to_string());
+    openbitfun_core_types::validate_session_id(session_id)?;
+    if is_collab_session_id(session_id) {
+        return Err("Reserved collab session ID".into());
     }
     Ok(())
 }
@@ -543,7 +539,9 @@ pub struct SessionMetadata {
 /// Kernel tool children and automatically allocated L0 workers have their own
 /// namespaces. L1 delegations (including reused user sessions) do not.
 pub(crate) fn is_internal_runtime_session_id(id: &str) -> bool {
-    flint_harness::extensions::SubagentLinkInfo::is_kernel_child_id(id)
+    is_collab_session_id(id)
+        || id == "_collab_isolated"
+        || flint_harness::extensions::SubagentLinkInfo::is_kernel_child_id(id)
         || id.strip_prefix("flint-worker-wrk_").is_some_and(|s|
             s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
         // WorkerStart may accept a caller-assigned worker id. Only its
@@ -634,7 +632,8 @@ impl SessionMetadata {
     }
 
     fn is_hidden_from_user_lists(&self) -> bool {
-        self.is_subagent() || self.session_kind == SessionKind::EphemeralChild
+        is_collab_session_id(&self.session_id)
+            || self.is_subagent() || self.session_kind == SessionKind::EphemeralChild
             || self.extra.get("hidden").and_then(Value::as_bool) == Some(true)
             || self.custom_metadata.as_ref().and_then(|c| c.get("hidden"))
                 .and_then(Value::as_bool) == Some(true)
@@ -4239,6 +4238,7 @@ fn read_session_metadata_file(
     bucket_dir: &Path,
     session_id: &str,
 ) -> Result<Option<Arc<SessionMetadata>>, String> {
+    validate_session_id(session_id)?;
     let path = session_metadata_path(bucket_dir, session_id);
     let file_meta = match fs::metadata(&path) {
         Ok(meta) if meta.is_file() => meta,
@@ -4275,6 +4275,7 @@ fn read_session_metadata_file(
         Ok(content) => {
             let mut stored: StoredSessionMetadataFile = serde_json::from_str(&content)
                 .map_err(|err| format!("Failed to parse session metadata '{}': {err}", path.display()))?;
+            validate_session_id(&stored.metadata.session_id)?;
             stored.metadata.normalize_read_compatibility();
             if stored.metadata.session_id == session_id {
                 recover_catalog_turn_count(bucket_dir, &mut stored.metadata);
@@ -6223,6 +6224,9 @@ fn parse_create_session_input(req: &Value) -> Result<(SessionScope, CreateSessio
     }
 
     let session_id = str_field(req, &["sessionId", "session_id"]);
+    if let Some(id) = &session_id {
+        validate_session_id(id)?;
+    }
     let session_name = str_field(req, &["sessionName", "session_name"])
         .unwrap_or_else(|| "New Session".to_string());
     let agent_type =

@@ -78,4 +78,16 @@ export const sidebarRegistry = createSidebarRegistry([
   skillsPage('installed'),
   productPage(tasksModule.id, 'common:nav.items.todos', tasksModule.icon, 'todos', 'surface.todos.open'),
   skillsPage('discover'),
+  {
+    id: 'builtin.collab-room',
+    labelKey: 'common:collabRoom.title',
+    icon: 'users',
+    isActive: context => context.activeSceneId === 'collab-room',
+    open: async scope => {
+      const { useSceneStore } = await import('@/app/stores/sceneStore');
+      if (scope.isCurrent()) {
+        useSceneStore.getState().openScene('collab-room');
+      }
+    },
+  },
 ]);

@@ -498,6 +498,19 @@ impl MarkdownStore {
         Ok(entry.map(|entry| (locked, entry)))
     }
 
+    fn find_for_write_in_scope(
+        &self,
+        scope: MemoryScope,
+        id: &str,
+    ) -> MemoryResult<Option<(Self, LocatedEntry)>> {
+        if self.roots.root_for(scope).is_none() {
+            return Ok(None);
+        }
+        let locked = self.lock_scope(scope)?;
+        let entry = locked.scan(&[scope])?.find(id).cloned();
+        Ok(entry.map(|entry| (locked, entry)))
+    }
+
     pub fn roots(&self) -> &MemoryRoots {
         &self.roots
     }
@@ -527,9 +540,9 @@ impl MarkdownStore {
 
     pub fn ensure_all_layouts(&self) -> MemoryResult<()> {
         for scope in self.roots.configured_scopes() {
-            // Session memory directories are created lazily on first `remember`
+            // Session and room memory directories are created lazily on first `remember`
             // so read-only prompt injection does not accumulate empty dirs.
-            if scope == MemoryScope::Session {
+            if matches!(scope, MemoryScope::Session | MemoryScope::Room) {
                 continue;
             }
             self.ensure_layout(scope)?;
@@ -579,6 +592,144 @@ impl MarkdownStore {
             file.display()
         );
         Ok(entry)
+    }
+
+    /// Scope-bound supersede: locates and updates `old_id` strictly inside `scope`
+    /// under that scope's lock so same-ID entries in other scopes can never be touched.
+    pub fn supersede_in_scope(
+        &self,
+        scope: MemoryScope,
+        old_id: &str,
+        request: &MemoryRememberRequest,
+    ) -> MemoryResult<MemoryEntry> {
+        let Some((locked, old)) = self.find_for_write_in_scope(scope, old_id)? else {
+            return Err(MemoryError::PolicyDenied(format!(
+                "cannot supersede memory entry {old_id} outside {} scope",
+                scope.as_str()
+            )));
+        };
+        if old.entry.is_superseded() {
+            return Err(MemoryError::Superseded {
+                id: old.entry.id.clone(),
+                superseded_by: old
+                    .entry
+                    .superseded_by
+                    .clone()
+                    .unwrap_or_else(|| "another entry".to_string()),
+            });
+        }
+        let mut replacement_request = request.clone();
+        replacement_request.scope = Some(scope);
+        if replacement_request.topic.is_none() {
+            replacement_request.topic = old.topic.clone();
+        }
+        let new_entry = build_entry(scope, &replacement_request)?;
+        locked.ensure_layout(scope)?;
+        let (new_file, new_topic) = self.target_file(
+            scope,
+            topic_for_entry(&replacement_request, &new_entry).as_deref(),
+        )?;
+        locked.append_entries(
+            &new_file,
+            scope,
+            new_topic.as_deref(),
+            std::slice::from_ref(&new_entry),
+            Some(old_id),
+        )?;
+        let mut superseded = old.entry.clone();
+        superseded.superseded_by = Some(new_entry.id.clone());
+        superseded.superseded_at = Some(now_rfc3339());
+        superseded.updated_at = now_rfc3339();
+        locked.rewrite_entry(&old.file, &superseded)?;
+        Ok(new_entry)
+    }
+
+    /// Scope-bound update: atomically verifies and updates `id` strictly inside `scope`.
+    pub fn update_in_scope(
+        &self,
+        scope: MemoryScope,
+        id: &str,
+        patch: &MemoryEntryPatch,
+    ) -> MemoryResult<MemoryEntry> {
+        let Some((locked, located)) = self.find_for_write_in_scope(scope, id)? else {
+            return Err(MemoryError::PolicyDenied(format!(
+                "updating memory entry {id} outside {} scope is blocked",
+                scope.as_str()
+            )));
+        };
+        if patch.is_empty() {
+            return Ok(located.entry);
+        }
+        if located.entry.is_superseded() {
+            return Err(MemoryError::Superseded {
+                id: located.entry.id.clone(),
+                superseded_by: located
+                    .entry
+                    .superseded_by
+                    .clone()
+                    .unwrap_or_else(|| "another entry".to_string()),
+            });
+        }
+        if let Some(origin) = located.imported_from.clone() {
+            return Err(MemoryError::ReadOnlySource {
+                id: located.entry.id.clone(),
+                origin,
+            });
+        }
+        let mut updated = located.entry.clone();
+        if let Some(text) = patch.text.as_deref() {
+            let normalized = normalize_entry_text(text)?;
+            updated.text = normalized;
+        }
+        if let Some(title) = patch.title.as_deref() {
+            let trimmed = normalize_whitespace(title);
+            updated.title = if trimmed.is_empty() {
+                derive_title(&updated.text)
+            } else {
+                truncate_chars(&trimmed, MEMORY_ENTRY_TITLE_MAX_CHARS, "…")
+            };
+        } else if patch.text.is_some() {
+            updated.title = derive_title(&updated.text);
+        }
+        if let Some(durability) = patch.durability {
+            updated.durability = durability;
+        }
+        if let Some(pinned) = patch.pinned {
+            updated.pinned = pinned;
+        }
+        updated.updated_at = now_rfc3339();
+        locked.rewrite_entry(&located.file, &updated)?;
+        Ok(updated)
+    }
+
+    /// Scope-bound forget: atomically locates and removes `id` strictly inside `scope`.
+    pub fn forget_in_scope(&self, scope: MemoryScope, id: &str) -> MemoryResult<bool> {
+        let Some((_locked, located)) = self.find_for_write_in_scope(scope, id)? else {
+            return Err(MemoryError::PolicyDenied(format!(
+                "forgetting memory entry {id} outside {} scope is blocked",
+                scope.as_str()
+            )));
+        };
+        let Some(root) = self.roots.root_for(scope) else {
+            return Ok(false);
+        };
+        let mut parsed = match parse_file(&located.file, scope, root)? {
+            Some(parsed) => parsed,
+            None => return Ok(false),
+        };
+        let Some(line_index) = find_fact_line(&parsed.lines, &located.entry.id) else {
+            return Ok(false);
+        };
+        parsed.lines.remove(line_index);
+        let content = join_lines(&parsed.lines);
+        write_text_atomic(&located.file, &content)?;
+        debug!(
+            "memory: forgot scoped id={} scope={} file={}",
+            id,
+            scope.as_str(),
+            located.file.display()
+        );
+        Ok(true)
     }
 
     /// Write the new fact first and then mark the old one superseded. A crash
@@ -756,10 +907,24 @@ impl MarkdownStore {
         snapshot: &MarkdownSnapshot,
         budget: usize,
     ) -> MemoryResult<(String, Vec<String>)> {
+        Self::render_summary_with_policy(
+            snapshot,
+            budget,
+            &crate::types::MemoryAccessPolicy::Unrestricted,
+        )
+    }
+
+    pub(crate) fn render_summary_with_policy(
+        snapshot: &MarkdownSnapshot,
+        budget: usize,
+        policy: &crate::types::MemoryAccessPolicy,
+    ) -> MemoryResult<(String, Vec<String>)> {
         let mut active: Vec<&LocatedEntry> = snapshot
             .entries()
             .filter(|located| {
-                located.entry.scope.is_workbench_visible() && !located.entry.is_superseded()
+                located.entry.scope.is_summary_visible()
+                    && !located.entry.is_superseded()
+                    && policy.allows_entry_read(&located.entry)
             })
             .collect();
         active.sort_by(|left, right| {

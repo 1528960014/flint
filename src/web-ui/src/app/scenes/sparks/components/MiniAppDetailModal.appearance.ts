@@ -11,6 +11,7 @@ export const miniAppDetailModalAppearanceDescriptor: AppearanceSurfaceDescriptor
     { id: 'tags' },
     { id: 'highlights' },
     { id: 'highlight' },
+    { id: 'spark3' },
     { id: 'footer' },
     { id: 'status' },
     { id: 'actions' },

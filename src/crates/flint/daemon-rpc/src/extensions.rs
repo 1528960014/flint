@@ -221,8 +221,16 @@ pub(crate) mod owned_process {
             // SAFETY: the new job handle is transferred exactly once.
             let job = unsafe { OwnedHandle::from_raw_handle(raw) };
             let mut limits = ExtendedLimits::default();
-            limits.basic.flags = 0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-                                         // SAFETY: class 9 uses the repr(C) JOBOBJECT_EXTENDED_LIMIT_INFORMATION layout.
+            // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE (0x2000) reaps all in-tree
+            // descendants when the Job closes. JOB_OBJECT_LIMIT_BREAKAWAY_OK
+            // (0x0800, NOT SILENT_BREAKAWAY_OK) permits descendants that
+            // explicitly pass CREATE_BREAKAWAY_FROM_JOB to opt out, while
+            // ordinary inherited children/grandchildren remain bound to the Job.
+            const JOB_OBJECT_LIMIT_BREAKAWAY_OK: u32 = 0x0800;
+            const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
+            limits.basic.flags =
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+            // SAFETY: class 9 uses the repr(C) JOBOBJECT_EXTENDED_LIMIT_INFORMATION layout.
             if unsafe {
                 SetInformationJobObject(raw, 9, &limits, std::mem::size_of_val(&limits) as u32)
             } == 0

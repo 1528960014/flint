@@ -56,5 +56,9 @@
     "resetSettings": "確定要重設所有設置嗎？",
     "closeUnsaved": "有未儲存的更改，確定要關閉嗎？",
     "exitApp": "確定要退出應用嗎？"
+  },
+  "actions": {
+    "copy": "複製通知",
+    "copied": "已複製"
   }
 }

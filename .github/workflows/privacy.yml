@@ -26,7 +26,7 @@ jobs:
 
       - uses: actions/setup-node@v5
         with:
-          node-version: 24
+          node-version-file: package.json
           package-manager-cache: false
 
       - name: Check repository paths, key material and sensitive filenames before generating assets
@@ -34,8 +34,10 @@ jobs:
           node --test scripts/check-repo-hygiene.test.mjs
           node scripts/check-repo-hygiene.mjs
 
-      - name: Check first-party runtime references against the outbound allowlist
-        run: node scripts/qa/outbound-hosts-check.mjs
+      - name: Check first-party runtime references against the outbound allowlists
+        run: |
+          node scripts/qa/outbound-hosts-check.mjs
+          node scripts/qa/outbound-allowlist-check.mjs
 
       - name: Check added public examples without printing their contents
         env:

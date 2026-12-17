@@ -9,7 +9,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowDown, ArrowUp } from 'lucide-react';
-import { Tooltip } from '@openbitfun/ui';
+import { hasOverlayLayers, Tooltip } from '@openbitfun/ui';
 import { useI18n } from '@/infrastructure/i18n';
 import { useOrchestrationStore } from '@/core/orchestration/useOrchestrationStore';
 import { setPendingCommentHooks } from '@/core/orchestration/flint-item-pending-comments';
@@ -86,7 +86,7 @@ export function ItemDetailPane({ item, positionLabel, onStep, canStep, onBack, o
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing) return;
-      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      if (hasOverlayLayers()) return;
       if (event.key === 'Escape') {
         if (document.querySelector('[data-testid="item-link-chip-popover"], [data-testid="item-comment-lightbox"]')) {
           return;

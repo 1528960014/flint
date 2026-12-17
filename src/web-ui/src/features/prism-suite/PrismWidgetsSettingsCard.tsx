@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { Select, type SelectOption } from '@openbitfun/ui';
 import { useI18n } from '@/infrastructure/i18n';
 import { Image as ImageIcon, Trash2, Upload } from 'lucide-react';
 import {
@@ -26,6 +27,11 @@ const PERIODIC_LABELS: Record<PrismPeriodicPickerMode, string> = {
   '3d': '3D 键盘',
   off: '关闭',
 };
+
+const HABITAT_OPTIONS: SelectOption[] = PRISM_HABITAT_MODES.map(mode => ({
+  value: mode,
+  label: mode === 'auto' ? '自动（按时段轮换）' : PRISM_HABITAT_LABELS[mode],
+}));
 
 export const PrismWidgetsSettingsCard: React.FC<PrismWidgetsSettingsCardProps> = ({
   prismActive,
@@ -115,18 +121,20 @@ export const PrismWidgetsSettingsCard: React.FC<PrismWidgetsSettingsCardProps> =
   return (
     <div
       className={`prism-widgets-card${prismActive ? '' : ' is-inactive'}`}
+      data-openbitfun-component="prism-suite"
+      data-openbitfun-part="widgetsCard"
       data-testid="prism-widgets-settings-card"
     >
-      <div className="prism-widgets-card__header">
+      <div className="prism-widgets-card__header" data-openbitfun-component="prism-suite" data-openbitfun-part="widgetsHeader">
         <span className="prism-widgets-card__title">棱镜专属挂件（仅 Prism 主题生效）</span>
         {!prismActive && (
           <span className="prism-widgets-card__note">切回默认主题时自动卸载</span>
         )}
       </div>
 
-      <div className="prism-widgets-card__list">
+      <div className="prism-widgets-card__list" data-openbitfun-component="prism-suite" data-openbitfun-part="widgetsList">
         {/* Periodic model picker mode */}
-        <div className="prism-widgets-card__row">
+        <div className="prism-widgets-card__row" data-openbitfun-component="prism-suite" data-openbitfun-part="widgetsRow">
           <div className="prism-widgets-card__copy">
             <span className="prism-widgets-card__label">元素周期表模型选择器</span>
             <span className="prism-widgets-card__desc">默认 2D 扁平零负担，可切 3D 机械键帽与 OLED 信息屏</span>
@@ -175,19 +183,16 @@ export const PrismWidgetsSettingsCard: React.FC<PrismWidgetsSettingsCardProps> =
                     也可直接点击输入框右上角的摆件切换，右键恢复自动轮换
                   </span>
                 </div>
-                <select
-                  className="prism-widgets-card__select"
+                <Select
+                  size="sm"
                   aria-label="角落像素摆件"
                   data-testid="prism-widget-habitat-select"
                   value={prefs.habitatMode}
-                  onChange={e => prefs.updatePreferences({ habitatMode: e.target.value as PrismHabitatMode })}
-                >
-                  {PRISM_HABITAT_MODES.map(mode => (
-                    <option key={mode} value={mode}>
-                      {mode === 'auto' ? '自动（按时段轮换）' : PRISM_HABITAT_LABELS[mode]}
-                    </option>
-                  ))}
-                </select>
+                  options={HABITAT_OPTIONS}
+                  onValueChange={value =>
+                    prefs.updatePreferences({ habitatMode: value as PrismHabitatMode })
+                  }
+                />
               </div>
             )}
           </React.Fragment>

@@ -15,13 +15,14 @@
 import React, { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { getActiveSurfaceId, onSurfaceActivated } from '@/infrastructure/peer-device/deviceSurface';
 import { flowChatStore } from '@/flow_chat/store/FlowChatStore';
-import type { Session } from '@/flow_chat/types/flow-chat';
 import {
   createModernFlowChatStore,
   ModernFlowChatStoreContext,
 } from '@/flow_chat/store/modernFlowChatStore';
 import {
+  ConversationViewActiveContext,
   ConversationViewScopeContext,
+  isSameProjectedSession,
   type ConversationViewScope,
 } from '@/flow_chat/contexts/conversationViewScope';
 import { ModernFlowChatContainer as FlowChatContainer } from '@/flow_chat/components/modern/ModernFlowChatContainer';
@@ -51,39 +52,17 @@ export interface KeepAliveFlowChatHostProps {
 interface HotSessionViewProviderProps {
   surfaceId: string;
   sessionId: string;
+  /** Whether this slot is the currently selected main session (independent of scene visibility). */
+  isSelectedSlot: boolean;
+  /** Whether this slot is both selected and in a visible/active scene. */
   isActive: boolean;
   children: React.ReactNode;
-}
-
-function isSameRenderedSession(a: Session | null, b: Session | null): boolean {
-  if (a === b) return true;
-  if (!a || !b || a.sessionId !== b.sessionId) return false;
-  // `flowChatStore.switchSession` clones the Session object solely to bump
-  // `lastActiveAt`. Skip redundant projection updates when nothing renderable
-  // changed, keeping hot-slot reactivation a pure visibility flip.
-  return (
-    a.dialogTurns === b.dialogTurns
-    && a.title === b.title
-    && a.titleSource === b.titleSource
-    && a.status === b.status
-    && a.error === b.error
-    && a.mode === b.mode
-    && a.historyState === b.historyState
-    && a.isHistorical === b.isHistorical
-    && a.isPartial === b.isPartial
-    && a.totalTurnCount === b.totalTurnCount
-    && a.turnCatalog === b.turnCatalog
-    && a.needsUserAttention === b.needsUserAttention
-    && a.contextRestoreState === b.contextRestoreState
-    && a.config === b.config
-    && a.externalHistory === b.externalHistory
-    && a.draft === b.draft
-  );
 }
 
 const HotSessionViewProvider: React.FC<HotSessionViewProviderProps> = ({
   surfaceId,
   sessionId,
+  isSelectedSlot,
   isActive,
   children,
 }) => {
@@ -108,41 +87,54 @@ const HotSessionViewProvider: React.FC<HotSessionViewProviderProps> = ({
 
   const [projection] = useState(() => createModernFlowChatStore(selectSession()));
 
+  // Keep ownership of the scoped projection claim tied to slot selection
+  // rather than scene visibility. Leaving the session scene pauses our own
+  // projection updates below (`isActive=false`) without releasing the claim
+  // back to the always-on global `defaultModernFlowChatStore`, which would
+  // otherwise rebuild `virtualItems` on every background streaming chunk.
+  useLayoutEffect(() => {
+    if (!isSelectedSlot) return;
+    return claimScopedActiveSessionProjection(sessionId);
+  }, [isSelectedSlot, sessionId]);
+
   useLayoutEffect(() => {
     if (!isActive) {
-      // While hidden, stay paused on normal streaming updates, but release
-      // retained projections immediately if FlowChatStore evicts this session
-      // (either full stage-2 eviction to metadata-only OR stage-1 tail trim
-      // that drops older turns while keeping `historyState === 'ready'`).
-      if (typeof flowChatStore.subscribeSelector !== 'function') return;
-      return flowChatStore.subscribeSelector(
-        state => {
-          const s = getActiveSurfaceId() === surfaceId ? state.sessions.get(sessionId) : undefined;
-          if (!s) return 'missing';
-          return `${s.historyState}:${s.dialogTurns.length}:${s.isPartial ? 1 : 0}`;
-        },
-        () => {
-          const current = selectSession();
-          const projected = projection.getState().activeSession;
-          if (!projected) return;
-          if (!current || (current.historyState === 'metadata-only' && current.dialogTurns.length === 0)) {
-            projection.getState().clear();
-            return;
-          }
-          if (current.dialogTurns.length < projected.dialogTurns.length) {
-            // Stage-1 eviction trimmed older turns; drop the pre-eviction
-            // Session/VirtualItems snapshot so evicted turns can be GC'd.
-            projection.getState().setActiveSession(current);
-          }
-        },
-      );
+      // While hidden (either inactive slot OR inactive scene), stay paused on
+      // normal streaming updates, but release retained projections immediately
+      // if FlowChatStore evicts this session or switches surfaces.
+      const syncEvictionOrRemoval = () => {
+        const current = selectSession();
+        const projected = projection.getState().activeSession;
+        if (!projected) return;
+        if (!current || (current.historyState === 'metadata-only' && current.dialogTurns.length === 0)) {
+          projection.getState().clear();
+          return;
+        }
+        if (current.dialogTurns.length < projected.dialogTurns.length) {
+          // Stage-1 eviction trimmed older turns; drop the pre-eviction
+          // Session/VirtualItems snapshot so evicted turns can be GC'd.
+          projection.getState().setActiveSession(current);
+        }
+      };
+      syncEvictionOrRemoval();
+      const unsubscribe = typeof flowChatStore.subscribeSelector === 'function'
+        ? flowChatStore.subscribeSelector(
+            state => {
+              if (getActiveSurfaceId() !== surfaceId) return 'surface-inactive';
+              const s = state.sessions.get(sessionId);
+              if (!s) return 'missing';
+              return `${s.historyState}:${s.dialogTurns.length}:${s.isPartial ? 1 : 0}`;
+            },
+            syncEvictionOrRemoval,
+          )
+        : flowChatStore.subscribe(syncEvictionOrRemoval);
+      const stopSurface = onSurfaceActivated(syncEvictionOrRemoval);
+      return () => { unsubscribe(); stopSurface(); };
     }
-
-    const releaseScopedProjection = claimScopedActiveSessionProjection(sessionId);
 
     const sync = () => {
       const session = selectSession();
-      if (!isSameRenderedSession(projection.getState().activeSession, session)) {
+      if (!isSameProjectedSession(projection.getState().activeSession, session)) {
         projection.getState().setActiveSession(session);
       }
     };
@@ -162,15 +154,16 @@ const HotSessionViewProvider: React.FC<HotSessionViewProviderProps> = ({
     return () => {
       unsubscribe();
       stopSurface();
-      releaseScopedProjection();
     };
   }, [isActive, projection, selectSession, surfaceId, sessionId]);
 
   return (
     <ConversationViewScopeContext.Provider value={scope}>
-      <ModernFlowChatStoreContext.Provider value={projection}>
-        {children}
-      </ModernFlowChatStoreContext.Provider>
+      <ConversationViewActiveContext.Provider value={isActive}>
+        <ModernFlowChatStoreContext.Provider value={projection}>
+          {children}
+        </ModernFlowChatStoreContext.Provider>
+      </ConversationViewActiveContext.Provider>
     </ConversationViewScopeContext.Provider>
   );
 };
@@ -202,10 +195,9 @@ const HotSessionSlot = memo<HotSessionSlotProps>(({
   useLayoutEffect(() => {
     const element = slotRef.current;
     if (element) {
-      element.inert = !isActive;
+      element.inert = !slotActive;
     }
-  }, [isActive]);
-
+  }, [slotActive]);
   return (
     <div
       ref={slotRef}
@@ -218,7 +210,12 @@ const HotSessionSlot = memo<HotSessionSlotProps>(({
       data-session-slot-active={isActive ? 'true' : 'false'}
       aria-hidden={!isActive}
     >
-      <HotSessionViewProvider surfaceId={surfaceId} sessionId={sessionId} isActive={isActive}>
+      <HotSessionViewProvider
+        surfaceId={surfaceId}
+        sessionId={sessionId}
+        isSelectedSlot={isActive}
+        isActive={slotActive}
+      >
         <FlowChatContainer
           className={className}
           isViewportActive={slotActive}

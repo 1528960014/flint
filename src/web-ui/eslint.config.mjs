@@ -361,4 +361,70 @@ export default tseslint.config(
       ],
     },
   },
+  {
+    // ---- Product Chrome Interaction Ratchet (Arc Lane C) ----
+    // Executable form of "product chrome does not hand-roll primitive
+    // interactions": no native <select>, no private toast event channel, no
+    // handwritten overlay sniffing. Existing offenders are frozen in
+    // eslint.layer-ratchet.json (product-no-native-select) and may only shrink.
+    //
+    // NOTE: this block re-states the adapter-fence no-restricted-syntax
+    // selectors because flat config REPLACES (not merges) rule options across
+    // matching blocks — dropping them would silently un-ban dynamic
+    // `import('@tauri-apps/api/core')` everywhere.
+    files: ['src/**/*.{ts,tsx}'],
+    ignores: [
+      'src/tools/generative-ui/**',
+      'src/tools/visualize/**',
+      // Keep the adapter-fence exemptions intact: the re-stated selectors above
+      // would otherwise fire on the adapter layer's own sanctioned dynamic invoke.
+      'src/infrastructure/api/adapters/**',
+      'src/infrastructure/peer-device/PeerHostInvokeBridge.tsx',
+      ...(layerRatchet['product-no-native-select'] ?? []),
+    ],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: "ImportExpression[source.value='@tauri-apps/api/core']",
+          message:
+            '业务命令必须经 api.invoke(ApiClient) 统一适配层,不可动态 import invoke。' +
+            '如需直连平台 invoke,放到 adapters/ 内并经 api 暴露。',
+        },
+        {
+          selector:
+            "CallExpression[callee.property.name='invoke'] > * AwaitExpression, CallExpression[callee.property.name='invoke'] > AwaitExpression",
+          message:
+            'Do not await inside api.invoke(...) arguments: the device surface is captured after ' +
+            'they resolve. Use invokePrepared(command, async scope => args) instead.',
+        },
+        {
+          selector: "JSXElement[openingElement.name.name='select']",
+          message:
+            '产品 chrome 禁止原生 <select>：改用设计系统组件 ' +
+            'import { Select } from "@openbitfun/ui"（src/tools/generative-ui/** 与 src/tools/visualize/** 已豁免）。' +
+            '存量文件冻结在 src/web-ui/eslint.layer-ratchet.json 的 product-no-native-select 列表，只减不增。',
+        },
+        {
+          selector: "CallExpression[callee.property.name='emit'][arguments.0.value=/^toast:/]",
+          message:
+            "禁止私有 globalEventBus.emit('toast:…') 通知通道：改用 " +
+            "import { notificationService } from '@/shared/notification-system' 并调用 notificationService.success/info/warning/error()。",
+        },
+        {
+          selector: "CallExpression[callee.name='emit'][arguments.0.value=/^toast:/]",
+          message:
+            "禁止私有 emit('toast:…') 通知通道：改用 " +
+            "import { notificationService } from '@/shared/notification-system' 并调用 notificationService.success/info/warning/error()。",
+        },
+        {
+          selector:
+            "CallExpression[callee.property.name=/^(querySelector|querySelectorAll)$/][arguments.0.value=/role=.?dialog/]",
+          message:
+            '禁止手写 querySelector(All) 嗅探 role="dialog"：改用 ' +
+            'import { hasOverlayLayers } from "@openbitfun/ui" 判断覆盖层状态。',
+        },
+      ],
+    },
+  },
 );

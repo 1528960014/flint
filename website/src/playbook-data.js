@@ -1,15 +1,98 @@
 const DEFAULT_HERO = {
-  kickerZh: 'OpenBitFun 使用指南',
-  kickerEn: 'OpenBitFun User Guide',
-  titleZh: '顺手用好每一项能力，让 OpenBitFun 真正配合你的节奏',
-  titleEn: 'Get comfortable with OpenBitFun—and shape it around how you work',
+  kickerZh: '燧石 · Flint Desktop · 开源本地优先 AI 工作台',
+  kickerEn: 'Flint Desktop · Local-First Open-Source AI Workbench',
+  titleZh: '基于 Electron + Rust 守护进程的新一代多智能体编程与协作工作台',
+  titleEn: 'Local-first AI coding, multi-agent orchestration & encrypted collaboration',
   subtitleZh:
-    '这里不是冷冰冰的参数字典，而是一本随手可查的实用手册。无论是第一次连接模型、在本地或远程服务器上改代码、出门用手机跟进进度，还是搭一套专属 Skills 与定时任务，搜一下就能照着做，也可以复制一句话直接交给智能体。',
+    '零强制云账号、硬进程隔离。内置原生 Rust 引擎与 ACP 外部智能体桥接、Super-Agent L2/L1/L0 编排画布、端到端加密 Collab Room + 原生双 Dot MCP 2.0 桥接、四大 Prism 光学旗舰主题与 Markdown-First Memory 2.0——搜一下即刻上手，也能一句话交给智能体代劳。',
   subtitleEn:
-    'A practical, human handbook for everyday work in OpenBitFun. Whether you are connecting your first model, coding on a remote SSH server, checking in from your phone, or setting up Skills and scheduled jobs—follow clear steps or copy one sentence for your agent.',
+    'Zero mandatory cloud account, hard process isolation. Powered by Electron + Rust flint-daemon with Native & ACP engines, Super-Agent L2/L1/L0 orchestration canvas, end-to-end encrypted Collab Rooms + Dual Dot MCP 2.0 bridge, four Prism optical flagship themes, and Markdown-first Memory 2.0.',
   quickQueriesZh: ['配置模型', '远程工作区', '手机遥控', 'MCP', 'Skills', '定时任务', '深色模式', '快捷键'],
   quickQueriesEn: ['Models', 'Remote SSH', 'Mobile control', 'MCP', 'Skills', 'Scheduled jobs', 'Dark mode', 'Shortcuts'],
 };
+
+export const FLAGSHIP_PILLARS = [
+  {
+    id: 'electron-daemon',
+    badgeZh: '双进程架构',
+    badgeEn: 'Dual-Process Core',
+    titleZh: 'Electron + Rust flint-daemon',
+    titleEn: 'Electron + Rust flint-daemon',
+    descriptionZh:
+      '沙箱化 Chromium 桌面宿主通过 stdio NDJSON JSON-RPC 2.0 与独立 Rust 守护进程通信，冷启动轻快、安全边界清晰，原生承载 web-ui 与 web-ui-next 双前端轨道。',
+    descriptionEn:
+      'Sandboxed Chromium desktop shell paired with a host-agnostic Rust daemon over stdio NDJSON JSON-RPC 2.0—fast startup, strict isolation, and dual frontend tracks.',
+    tagsZh: ['Zero Cloud Lock-In', 'Native Kernel + ACP', 'Dual UI Tracks'],
+    tagsEn: ['Zero Cloud Lock-In', 'Native Kernel + ACP', 'Dual UI Tracks'],
+    docUrl: 'https://github.com/YunMengXue42/flint/blob/main/docs/architecture/FLINT_ARCHITECTURE.md',
+    docLabelZh: '查看系统架构',
+    docLabelEn: 'Architecture doc',
+  },
+  {
+    id: 'super-agent',
+    badgeZh: '三层编排画布',
+    badgeEn: 'L2 / L1 / L0 Canvas',
+    titleZh: 'Super-Agent 多助理协同',
+    titleEn: 'Super-Agent Orchestration',
+    descriptionZh:
+      'L2 首席总管全局巡检与串行合流，L1 专属助理沉淀领域记忆，L0 无状态子代理在隔离 Git Worktree 中并行编码、验收与回归，全程由持久化 Items 台账追踪。',
+    descriptionEn:
+      'L2 Chief-of-Staff patrols and serial merge queues, persistent L1 assistants, and stateless L0 workers running in isolated Git worktrees backed by the durable Items ledger.',
+    tagsZh: ['Isolated Worktrees', 'Unified Approval', 'Items Ledger'],
+    tagsEn: ['Isolated Worktrees', 'Unified Approval', 'Items Ledger'],
+    capabilityId: 'feature.agents',
+    docLabelZh: '查看智能体指南',
+    docLabelEn: 'Explore agents',
+  },
+  {
+    id: 'collab-room',
+    badgeZh: 'E2EE · MCP 2.0',
+    badgeEn: 'E2EE · MCP 2.0',
+    titleZh: 'Collab Room + 原生双 Dot 桥接',
+    titleEn: 'Collab Room & Dual Dot Bridge',
+    descriptionZh:
+      '基于 Ed25519 / X25519 / AES-256-GCM 与无数据库盲中继实现跨主机人机同群，内置本地 MCP HTTP 桥接与防乒乓跳数熔断，开箱联动 Dot-1 Builder 与 Dot-2 Reviewer。',
+    descriptionEn:
+      'Cross-host human + AI rooms over a zero-DB blind relay with Ed25519 / X25519 / AES-256-GCM encryption, MemoryFirewall isolation, and native Dual Dot HMAC-signed MCP webhooks.',
+    tagsZh: ['Zero-DB Blind Relay', 'MemoryFirewall', 'Builder + Reviewer'],
+    tagsEn: ['Zero-DB Blind Relay', 'MemoryFirewall', 'Builder + Reviewer'],
+    docUrl: 'https://github.com/YunMengXue42/flint/blob/main/docs/guides/collab-room-dot-setup.md',
+    docLabelZh: '双 Dot 部署指南',
+    docLabelEn: 'Dual Dot guide',
+  },
+  {
+    id: 'prism-themes',
+    badgeZh: '四大光学主题',
+    badgeEn: '4 Prism Palettes',
+    titleZh: 'Prism 光学旗舰主题体系',
+    titleEn: 'Prism Optical Flagship Themes',
+    descriptionZh:
+      '内置 Obsidian、Warm、Crystal、Alabaster 四套光学调校主题，支持干爽实体（reducedBlur）与光学磨砂双态切换，并兼容 web-ui-next 20-Role flint.skin v1 自定义皮肤。',
+    descriptionEn:
+      'Four optically calibrated themes—Obsidian, Warm, Crystal, and Alabaster—with crisp solid (reducedBlur) and frosted optical glass modes, plus 20-Role flint.skin v1 support.',
+    tagsZh: ['Obsidian / Warm', 'Crystal / Alabaster', 'Dual-State Optics'],
+    tagsEn: ['Obsidian / Warm', 'Crystal / Alabaster', 'Dual-State Optics'],
+    capabilityId: 'setting.application.appearance',
+    docLabelZh: '探索外观主题',
+    docLabelEn: 'Explore themes',
+  },
+  {
+    id: 'memory-2',
+    badgeZh: '本地优先记忆',
+    badgeEn: 'Markdown-First',
+    titleZh: 'Memory 2.0 持久记忆引擎',
+    titleEn: 'Memory 2.0 Persistent Engine',
+    descriptionZh:
+      '以人类可读、原子写入的 Markdown 为唯一事实源，横跨 global / project / assistant / session / room 五大隔离域，搭配可随时重建的 SQLite FTS5 全文索引与可选混合向量检索。',
+    descriptionEn:
+      'Human-readable, crash-safe Markdown truth across global, project, assistant, session, and room-isolated scopes—indexed by local SQLite FTS5 with opt-in hybrid vector search.',
+    tagsZh: ['Markdown Truth', 'SQLite FTS5', 'Opt-In Vector RRF'],
+    tagsEn: ['Markdown Truth', 'SQLite FTS5', 'Opt-In Vector RRF'],
+    capabilityId: 'setting.ai.memory',
+    docLabelZh: '配置持久记忆',
+    docLabelEn: 'Configure memory',
+  },
+];
 
 const DEFAULT_GETTING_STARTED = [
   {

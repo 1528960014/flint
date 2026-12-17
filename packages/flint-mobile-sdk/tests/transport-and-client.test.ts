@@ -565,7 +565,7 @@ describe('AdaptiveMobileTransport & FlintMobileClient', () => {
 
     const host = new MockFlintHost({
       hostIdentity,
-      hostName: 'Xiaoyu-Desktop',
+      hostName: 'Flint-Test-Desktop',
       pairToken,
       tokenExpiresAt: exp,
     });
@@ -575,7 +575,7 @@ describe('AdaptiveMobileTransport & FlintMobileClient', () => {
     const qrPayload: PairingQrPayload = {
       v: 1,
       hostId: hostIdentity.deviceId,
-      hostName: 'Xiaoyu-Desktop',
+      hostName: 'Flint-Test-Desktop',
       hostX25519: bytesToBase64Url(hostIdentity.x25519PublicKey),
       pairToken,
       exp,
@@ -593,7 +593,7 @@ describe('AdaptiveMobileTransport & FlintMobileClient', () => {
 
     const paired = await client.pair(buildPairingUri(qrPayload), 'Pixel 9 Pro');
     expect(paired.hostId).toBe(hostIdentity.deviceId);
-    expect(paired.hostName).toBe('Xiaoyu-Desktop');
+    expect(paired.hostName).toBe('Flint-Test-Desktop');
     expect(client.getState()).toBe('connected_lan');
     expect(client.getActiveRoute()).toBe('lan');
     expect(states).toEqual(['pairing', 'connected_lan']);
@@ -610,7 +610,7 @@ describe('AdaptiveMobileTransport & FlintMobileClient', () => {
         client.dismissAlert({ alertId: 'alert_1' }),
       ]);
 
-    expect(status.hostName).toBe('Xiaoyu-Desktop');
+    expect(status.hostName).toBe('Flint-Test-Desktop');
     expect(assistants.assistants[0]?.name).toBe('哈基米');
     expect(sendRes.turnId).toBe('turn_1');
     expect(approvalRes.ok).toBe(true);

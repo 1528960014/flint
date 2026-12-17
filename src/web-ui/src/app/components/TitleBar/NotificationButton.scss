@@ -56,7 +56,7 @@
   }
 
   &__spinner {
-    animation: notif-btn-spin 1s linear infinite;
+    animation: flint-spin 1s linear infinite;
   }
 
   &__menu-status,
@@ -100,11 +100,6 @@
     white-space: normal;
     overflow-wrap: anywhere;
   }
-}
-
-@keyframes notif-btn-spin {
-  from { transform: rotate(0deg); }
-  to   { transform: rotate(360deg); }
 }
 
 @media (prefers-reduced-motion: reduce) {

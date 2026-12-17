@@ -16,6 +16,7 @@ export const acpAgentsConfigAppearanceDescriptor: AppearanceSurfaceDescriptor = 
     { id: 'registryMain' },
     { id: 'capabilities' },
     { id: 'status' },
+    { id: 'defaultModel' },
     { id: 'confirmation' },
     { id: 'remoteList' },
     { id: 'hiddenRemoteList' },

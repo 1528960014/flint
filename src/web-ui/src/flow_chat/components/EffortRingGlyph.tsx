@@ -58,6 +58,8 @@ export function EffortRingGlyph({
   return (
     <span
       aria-hidden="true"
+      data-openbitfun-component="reasoning-preset-selector"
+      data-openbitfun-part="glyph"
       className={[
         'flint-effort-ring',
         isUnknown ? 'is-unknown' : '',
@@ -75,9 +77,18 @@ export function EffortRingGlyph({
             <stop offset="100%" className="hi" />
           </linearGradient>
         </defs>
-        <circle className="track" cx="8" cy="8" r={RADIUS} />
+        <circle
+          className="track"
+          data-openbitfun-component="reasoning-preset-selector"
+          data-openbitfun-part="glyphTrack"
+          cx="8"
+          cy="8"
+          r={RADIUS}
+        />
         <circle
           className="arc"
+          data-openbitfun-component="reasoning-preset-selector"
+          data-openbitfun-part="glyphArc"
           cx="8"
           cy="8"
           r={RADIUS}
@@ -89,7 +100,12 @@ export function EffortRingGlyph({
         />
         {/* Re-center and fit the rising flame crown cleanly inside 0..16 so it never
             clips or rides high against pill borders or adjacent label text. */}
-        <g className="fire-group" transform="translate(8 9.25) scale(0.84) translate(-8 -8)">
+        <g
+          className="fire-group"
+          data-openbitfun-component="reasoning-preset-selector"
+          data-openbitfun-part="glyphFlame"
+          transform="translate(8 9.25) scale(0.84) translate(-8 -8)"
+        >
           <path className="crown" d={CROWN_PATH} fill={`url(#${gradId})`} />
           <circle className="blaze" cx="8" cy="8" r={RADIUS} stroke={`url(#${gradId})`} />
           <path className="ember" d={EMBER_PATH} />

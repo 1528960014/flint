@@ -264,7 +264,7 @@ fn pairing_and_resume_handshakes_derive_matching_session_ciphers() {
     let pair_ok = PairOkFrame::new_signed(
         &host,
         &host_rx_init.client_id,
-        "Xiaoyu-PC",
+        "Flint-Host-Example",
         &pair_salt,
         now + 2,
     );
@@ -308,7 +308,7 @@ fn pairing_and_resume_handshakes_derive_matching_session_ciphers() {
     let auth_ok = AuthOkFrame::new_signed(
         &host,
         &auth_hello.client_id,
-        "Xiaoyu-PC",
+        "Flint-Host-Example",
         host_eph.public_b64u(),
         &auth_hello.client_nonce,
         &resume_salt,
@@ -412,7 +412,7 @@ fn qr_uri_lan_only_and_validation() {
         pair_token: random_pair_token_hex(),
         exp: 1_797_254_100,
         endpoints: PairingEndpoints {
-            lan: vec!["ws://192.168.1.50:18790/mobile/v1".to_string()],
+            lan: vec!["ws://192.0.2.50:18790/mobile/v1".to_string()],
             relay: None,
         },
     };

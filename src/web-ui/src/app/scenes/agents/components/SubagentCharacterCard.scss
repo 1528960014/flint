@@ -140,8 +140,8 @@
     background: color-mix(in srgb, var(--openbitfun-color-surface-canvas) 78%, transparent);
     border: 1px solid var(--openbitfun-color-border-subtle);
     color: var(--openbitfun-color-content-secondary);
-    font-size: 10.5px;
-    line-height: 1.45;
+    font-size: var(--openbitfun-type-meta-font-size);
+    line-height: var(--openbitfun-type-modifier-leading-support-line-height);
     white-space: nowrap;
     backdrop-filter: blur(8px);
 
@@ -152,8 +152,8 @@
 
   &__stage-spark {
     color: var(--subagent-accent, var(--openbitfun-color-accent-default));
-    font-size: 10px;
-    line-height: 1;
+    font-size: var(--openbitfun-type-micro-font-size);
+    line-height: var(--openbitfun-type-modifier-leading-none-line-height);
   }
 
   &__plaque {
@@ -178,16 +178,16 @@
     min-width: 0;
     flex: 1 1 auto;
     color: var(--openbitfun-color-content-primary);
-    font-size: 14.5px;
-    font-weight: var(--openbitfun-font-weight-semibold);
-    line-height: 1.32;
+    font-size: var(--openbitfun-type-body-md-font-size);
+    font-weight: var(--openbitfun-type-heading-card-font-weight);
+    line-height: var(--openbitfun-type-meta-line-height);
   }
 
   &__description {
     margin: 0;
     color: var(--openbitfun-color-content-secondary);
-    font-size: var(--openbitfun-font-size-xs);
-    line-height: 1.5;
+    font-size: var(--openbitfun-type-body-xs-font-size);
+    line-height: var(--openbitfun-type-body-xs-line-height);
     display: -webkit-box;
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
@@ -220,10 +220,9 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 11px;
-    line-height: 1.4;
+    font-size: var(--openbitfun-type-meta-font-size);
+    line-height: var(--openbitfun-type-modifier-leading-ui-line-height);
     color: var(--openbitfun-color-content-muted);
-
     &.is-custom {
       padding: 1px 7px;
       border-radius: var(--openbitfun-radius-pill);

@@ -58,6 +58,10 @@ export interface UsageStatisticsEntry {
   cachedTokens?: number;
   cacheWriteTokens?: number;
   cacheReportedInputTokens?: number;
+  cacheComparableReadTokens?: number;
+  cacheComparableInputTokens?: number;
+  cacheComparableRawInputTokens?: number;
+  cacheUncomparableRequests?: number;
   sessions?: number;
   unknownUsageRequests?: number;
   authentication?: string;
@@ -85,6 +89,16 @@ export interface UsageTrendPoint {
   cacheReadTokens: number;
   /** Tokens written into the provider cache for this bucket. */
   cacheWriteTokens: number;
+  /** Prompt input tokens from requests in this bucket that reported cache telemetry. */
+  cacheReportedInputTokens?: number;
+  /** Valid comparable cached read numerator for this bucket. */
+  cacheComparableReadTokens?: number;
+  /** Valid comparable prompt input denominator for this bucket. */
+  cacheComparableInputTokens?: number;
+  /** Raw input tokens from requests in this bucket included in comparable cache telemetry. */
+  cacheComparableRawInputTokens?: number;
+  /** Requests in this bucket excluded from comparable cache telemetry (unreported or inconsistent). */
+  cacheUncomparableRequests?: number;
   /** 0.0..=1.0 when the bucket has cache telemetry. */
   cacheHitRate: number | null;
 }
@@ -99,6 +113,16 @@ export interface UsageStatistics {
   totalCacheWriteTokens: number;
   /** Prompt input tokens from requests that reported cache telemetry. */
   totalCacheReportedInputTokens: number;
+  /** Valid comparable cached read numerator across the selected range. */
+  totalCacheComparableReadTokens?: number;
+  /** Valid comparable prompt input denominator across the selected range. */
+  totalCacheComparableInputTokens?: number;
+  /** Raw input tokens from requests included in comparable cache telemetry across the selected range. */
+  totalCacheComparableRawInputTokens?: number;
+  /** Requests excluded from comparable cache telemetry across the selected range. */
+  totalCacheUncomparableRequests?: number;
+  /** Top-level cache hit ratio (0.0..=1.0) when comparable telemetry is available. */
+  cacheHitRate?: number | null;
   byModel: UsageStatisticsEntry[];
   byGroup: UsageStatisticsEntry[];
   byChannel?: UsageChannel[];

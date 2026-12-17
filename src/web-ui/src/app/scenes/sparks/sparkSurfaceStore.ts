@@ -77,11 +77,18 @@ function sanitizeSpectrum(values?: number[]): number[] | undefined {
     });
 }
 
+const SAFE_ACCENT_HEX_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+
+function sanitizeAccentHex(value?: string): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return SAFE_ACCENT_HEX_RE.test(trimmed) ? trimmed : undefined;
+}
+
 function sanitizeProgress(value?: number): number | undefined {
   if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
   return Math.max(0, Math.min(1, value));
 }
-
 // Keep non-serializable live frame dispatchers outside reactive state.
 const liveDispatchers = new Map<string, Set<SparkSurfaceDispatcher>>();
 
@@ -129,16 +136,18 @@ export const useSparkSurfaceStore = create<SparkSurfaceState>((set, get) => ({
   updateIsland: (appId, patch) =>
     set((state) => {
       if (state.dismissedIslandApps[appId]) return state;
+      const prev = state.island?.appId === appId ? state.island : undefined;
       return {
         island: {
-          ...(state.island?.appId === appId ? state.island : {}),
+          ...(prev ?? {}),
           ...patch,
           appId,
-          title: String(patch.title || state.island?.title || appId).slice(0, 80),
-          subtitle: patch.subtitle !== undefined ? String(patch.subtitle).slice(0, 120) : state.island?.subtitle,
-          progress: patch.progress !== undefined ? sanitizeProgress(patch.progress) : state.island?.progress,
-          spectrum: patch.spectrum !== undefined ? sanitizeSpectrum(patch.spectrum) : state.island?.spectrum,
-          collapsed: patch.collapsed ?? (state.island?.appId === appId ? state.island.collapsed : false),
+          title: String(patch.title || prev?.title || appId).slice(0, 80),
+          subtitle: patch.subtitle !== undefined ? String(patch.subtitle).slice(0, 120) : prev?.subtitle,
+          accentHex: patch.accentHex !== undefined ? sanitizeAccentHex(patch.accentHex) : prev?.accentHex,
+          progress: patch.progress !== undefined ? sanitizeProgress(patch.progress) : prev?.progress,
+          spectrum: patch.spectrum !== undefined ? sanitizeSpectrum(patch.spectrum) : prev?.spectrum,
+          collapsed: patch.collapsed ?? (prev ? prev.collapsed : false),
           updatedAt: Date.now(),
         },
       };
@@ -183,15 +192,17 @@ export const useSparkSurfaceStore = create<SparkSurfaceState>((set, get) => ({
   updateSidebarWidget: (appId, patch) =>
     set((state) => {
       if (state.dismissedSidebarApps[appId]) return state;
+      const prev = state.sidebarWidget?.appId === appId ? state.sidebarWidget : undefined;
       return {
         sidebarWidget: {
-          ...(state.sidebarWidget?.appId === appId ? state.sidebarWidget : {}),
+          ...(prev ?? {}),
           ...patch,
           appId,
-          title: String(patch.title || state.sidebarWidget?.title || appId).slice(0, 80),
-          subtitle: patch.subtitle !== undefined ? String(patch.subtitle).slice(0, 100) : state.sidebarWidget?.subtitle,
-          progress: patch.progress !== undefined ? sanitizeProgress(patch.progress) : state.sidebarWidget?.progress,
-          spectrum: patch.spectrum !== undefined ? sanitizeSpectrum(patch.spectrum) : state.sidebarWidget?.spectrum,
+          title: String(patch.title || prev?.title || appId).slice(0, 80),
+          subtitle: patch.subtitle !== undefined ? String(patch.subtitle).slice(0, 100) : prev?.subtitle,
+          accentHex: patch.accentHex !== undefined ? sanitizeAccentHex(patch.accentHex) : prev?.accentHex,
+          progress: patch.progress !== undefined ? sanitizeProgress(patch.progress) : prev?.progress,
+          spectrum: patch.spectrum !== undefined ? sanitizeSpectrum(patch.spectrum) : prev?.spectrum,
           updatedAt: Date.now(),
         },
       };

@@ -184,6 +184,7 @@ jobs:
     needs: build-impact
     if: ${{ !cancelled() && needs.build-impact.outputs.rust_required != 'false' }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     env:
       # Keep the workspace check plus desktop test profiles within hosted-runner disk limits.
       CARGO_INCREMENTAL: "0"
@@ -279,7 +280,7 @@ jobs:
         run: cargo check --manifest-path OpenBitFun-Installer/src-tauri/Cargo.toml
 
       - name: Run Flint core crate tests
-        run: cargo test --locked -p flint-kernel -p flint-super-agent -p flint-mcp-orchestration -p flint-freehand -p flint-memory2 -p flint-items
+        run: cargo test --locked -p flint-kernel -p flint-super-agent -p flint-mcp-orchestration -p flint-freehand -p flint-memory2 -p flint-items -p flint-relay-server -p flint-collab-protocol -p flint-collab-room
 
       - name: Run core library tests
         id: core-library-tests
@@ -553,6 +554,7 @@ jobs:
   frontend-build:
     name: Frontend Build
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     env:
       NODE_OPTIONS: --max-old-space-size=6144
     needs: build-impact
@@ -566,7 +568,7 @@ jobs:
 
       - uses: actions/setup-node@v5
         with:
-          node-version: 22
+          node-version-file: package.json
           package-manager-cache: false
 
       - name: Check repository hygiene
@@ -574,6 +576,9 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Validate GitHub Actions and YAML config
+        run: pnpm run check:github-config
 
       - name: Resolve Bun executable cache
         id: bun-cache-target

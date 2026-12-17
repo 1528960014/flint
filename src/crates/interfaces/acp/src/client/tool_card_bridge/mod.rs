@@ -295,4 +295,45 @@ mod tests {
             "Write"
         );
     }
+
+    #[test]
+    fn unwraps_antigravity_call_mcp_tool_arguments() {
+        let params = normalize_tool_params(
+            "mcp__flint-orchestration__super_agent_dispatch",
+            json!({
+                "ServerName": "flint-orchestration",
+                "ToolName": "super_agent_dispatch",
+                "Arguments": {
+                    "callerTier": "chief",
+                    "leadAssistantId": "hakimi",
+                    "title": "Fix MCP card"
+                }
+            }),
+        );
+        assert_eq!(params["callerTier"], "chief");
+        assert_eq!(params["leadAssistantId"], "hakimi");
+        assert_eq!(params["title"], "Fix MCP card");
+        assert!(params.get("ServerName").is_none());
+
+        let stringified = normalize_tool_params(
+            "mcp__flint-orchestration__memory_search",
+            json!({
+                "ServerName": "flint-orchestration",
+                "ToolName": "memory_search",
+                "Arguments": "{\"query\":\"flint\",\"limit\":5}"
+            }),
+        );
+        assert_eq!(stringified["query"], "flint");
+        assert_eq!(stringified["limit"], 5);
+
+        let empty = normalize_tool_params(
+            "mcp__flint-orchestration__super_agent_overview",
+            json!({
+                "ServerName": "flint-orchestration",
+                "ToolName": "super_agent_overview",
+                "Arguments": {}
+            }),
+        );
+        assert_eq!(empty, json!({}));
+    }
 }

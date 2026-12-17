@@ -197,10 +197,15 @@ const SettingsNav: React.FC = () => {
       if (event.key.toLowerCase() !== 'f') return;
       const input = searchInputRef.current;
       if (!input || !input.isConnected) return;
-      // Only intercept when Settings scene is actively visible and no nested/external dialog overlay owns focus.
+      // Only intercept when Settings scene is actively visible and no nested/external
+      // modal layer owns focus. The settings modal itself is a stack layer now, so
+      // exclude the layer wrapper that contains this surface instead of asking
+      // hasOverlayLayers() (which would self-block on our own registration).
       const scene = document.querySelector<HTMLElement>('.openbitfun-settings-scene[data-settings-active="true"]');
       if (!scene) return;
-      if (document.querySelector('[role="dialog"]:not([data-testid="settings-modal-dialog"]), [role="alertdialog"]')) return;
+      const nestedModalLayer = Array.from(document.querySelectorAll('[data-openbitfun-overlay-modal="true"]'))
+        .some(layer => !layer.contains(input));
+      if (nestedModalLayer) return;
       event.preventDefault();
       input.focus();
       input.select();

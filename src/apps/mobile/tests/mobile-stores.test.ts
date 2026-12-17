@@ -395,7 +395,7 @@ describe('useConnectionStore + useFlintMobileStore end-to-end with real @flint/m
     const qrUri = await host.getQrUri();
     const paired = await useConnectionStore
       .getState()
-      .pairByQrUri(qrUri, 'Xiaoyu Pixel');
+      .pairByQrUri(qrUri, 'Flint-Test-Pixel');
 
     expect(paired.hostName).toBe('Test-PC');
     expect(useConnectionStore.getState().connectionState).toBe('connected_lan');

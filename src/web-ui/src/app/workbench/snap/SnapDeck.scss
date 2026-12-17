@@ -40,11 +40,11 @@
     flex-shrink: 0;
     transform: translate3d(0, 0, 0) scale(1);
     transition:
-      color var(--flint-dur-fast, 140ms) var(--flint-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),
-      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),
-      border-color var(--flint-dur-fast, 140ms) var(--flint-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),
-      transform var(--flint-dur-fast, 140ms) var(--flint-ease-arc, cubic-bezier(0.2, 1.08, 0.32, 1)),
-      opacity var(--flint-dur-fast, 140ms) var(--flint-ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+      color var(--flint-dur-fast) var(--flint-ease-spring),
+      background-color var(--flint-dur-fast) var(--flint-ease-spring),
+      border-color var(--flint-dur-fast) var(--flint-ease-spring),
+      transform var(--flint-dur-fast) var(--flint-ease-arc),
+      opacity var(--flint-dur-fast) var(--flint-ease-spring);
 
     &:hover {
       background: var(--openbitfun-color-action-quiet-hover);
@@ -78,7 +78,7 @@
 
       .openbitfun-global-page-header__back-icon {
         color: var(--openbitfun-color-accent-default);
-        animation: openbitfun-global-return-nudge 640ms cubic-bezier(0.22, 1, 0.36, 1) infinite alternate;
+        animation: openbitfun-global-return-nudge 640ms var(--flint-ease-spring) infinite alternate;
       }
     }
 
@@ -92,8 +92,8 @@
     flex-shrink: 0;
     color: var(--openbitfun-color-content-muted);
     transition:
-      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      transform var(--flint-dur-fast, 140ms) var(--flint-ease-arc, cubic-bezier(0.2, 1.08, 0.32, 1));
+      color var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-arc);
   }
 
   &__back-label {
@@ -113,7 +113,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    transition: color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
+    transition: color var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &::before {
       content: '';
@@ -244,10 +244,10 @@
     cursor: pointer;
     flex: 0 0 auto;
     transition:
-      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
-      border-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
-      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
-      transform var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease);
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      color var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &:hover {
       background: var(--openbitfun-color-action-neutral-surface-hover);
@@ -486,7 +486,7 @@ body.openbitfun-snap-dragging .openbitfun-snap-pane-body::after {
     content: '';
     border-radius: 999px;
     background: transparent;
-    transition: background-color 130ms ease, transform 130ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition: background-color 130ms ease, transform 130ms var(--flint-ease-spring);
   }
 
   &--column::after { width: 3px; height: 32px; }
@@ -595,10 +595,10 @@ body.openbitfun-snap-dragging .openbitfun-snap-pane-body::after {
   background: color-mix(in srgb, var(--openbitfun-color-accent-default) 14%, transparent);
   backdrop-filter: blur(4px);
   transition:
-    left 150ms cubic-bezier(0.22, 1, 0.36, 1),
-    top 150ms cubic-bezier(0.22, 1, 0.36, 1),
-    width 150ms cubic-bezier(0.22, 1, 0.36, 1),
-    height 150ms cubic-bezier(0.22, 1, 0.36, 1);
+    left 150ms var(--flint-ease-spring),
+    top 150ms var(--flint-ease-spring),
+    width 150ms var(--flint-ease-spring),
+    height 150ms var(--flint-ease-spring);
 
   &__label {
     padding: 5px 12px;

@@ -33,17 +33,10 @@
     align-items: center;
     font-size: var(--openbitfun-type-micro-font-size);
     opacity: 0.6;
-    animation: subtle-spin 2s linear infinite;
+    animation: flint-spin 2s linear infinite;
   }
 
-  @keyframes subtle-spin {
-    from {
-      transform: rotate(0deg);
-    }
-    to {
-      transform: rotate(360deg);
-    }
-  }
+
 
   &__view-toggle {
     display: flex;
@@ -204,7 +197,7 @@
   }
 
   &__search-spinner {
-    animation: openbitfun-files-panel-spin 0.8s linear infinite;
+    animation: flint-spin 0.8s linear infinite;
     flex-shrink: 0;
   }
 
@@ -511,7 +504,7 @@
     border: 2px solid var(--openbitfun-color-action-neutral-surface);
     border-top: 2px solid var(--openbitfun-color-accent-hover);
     border-radius: var(--openbitfun-radius-pill);
-    animation: openbitfun-files-panel-spin 1s linear infinite;
+    animation: flint-spin 1s linear infinite;
     margin-bottom: var(--openbitfun-space-3);
   }
 
@@ -561,14 +554,6 @@
 }
 
 // ==================== Animation Definitions ====================
-@keyframes openbitfun-files-panel-spin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
-}
 
 // ==================== Container Query Responsive (Three Modes) ====================
 

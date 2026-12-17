@@ -4,6 +4,15 @@ use super::*;
 use crate::config::FlintStorageRoots;
 use std::io::ErrorKind;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CacheInputSemantics {
+    /// `input_tokens` (and `cache_reported_input_tokens`) already includes `cached_tokens`.
+    Inclusive,
+    /// `input_tokens` (and `cache_reported_input_tokens`) excludes `cached_tokens` / `cache_write_tokens`.
+    Exclusive,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredTokenUsageRecord {
@@ -56,6 +65,8 @@ pub struct StoredTokenUsageRecord {
     pub cached_tokens_available: bool,
     #[serde(default, alias = "cache_reported_input_tokens")]
     pub cache_reported_input_tokens: Option<u64>,
+    #[serde(default, alias = "cache_input_semantics")]
+    pub cache_input_semantics: Option<CacheInputSemantics>,
     #[serde(default, alias = "cache_write_tokens")]
     pub cache_write_tokens: u64,
     #[serde(default, alias = "total_tokens")]
@@ -69,6 +80,10 @@ pub struct StoredTokenUsageRecord {
 }
 
 impl StoredTokenUsageRecord {
+    pub(super) fn has_cache_telemetry(&self) -> bool {
+        self.cached_tokens_available || self.cache_reported_input_tokens.is_some()
+    }
+
     pub(super) fn reported_input(&self) -> u64 {
         self.cache_reported_input_tokens
             .unwrap_or(if self.cached_tokens_available {
@@ -76,6 +91,68 @@ impl StoredTokenUsageRecord {
             } else {
                 0
             })
+    }
+
+    fn resolved_cache_semantics(&self) -> Option<CacheInputSemantics> {
+        if let Some(semantics) = self.cache_input_semantics {
+            return Some(semantics);
+        }
+        // For legacy records without an explicit tag, detect exclusive input strictly via
+        // the exact token accounting identity (never via a `cached > input` cliff!).
+        if self.cache_reported_input_tokens.is_none()
+            && (self.cached_tokens > 0 || self.cache_write_tokens > 0)
+            && self.total_tokens > 0
+            && self
+                .input_tokens
+                .saturating_add(self.cached_tokens)
+                .saturating_add(self.cache_write_tokens)
+                .saturating_add(self.output_tokens)
+                == self.total_tokens
+        {
+            return Some(CacheInputSemantics::Exclusive);
+        }
+        None
+    }
+
+    /// Returns `(comparable_cache_read, comparable_prompt_input)` only when the record
+    /// carries valid, self-consistent cache telemetry (`read <= prompt_input` and `prompt_input > 0`).
+    /// Distinguishes "no cache telemetry" from "Exclusive record whose fresh input is legitimately 0"
+    /// (P0-10), while still rejecting explicit-zero or inconsistent Inclusive records.
+    pub(super) fn comparable_cache_io(&self) -> Option<(u64, u64)> {
+        if !self.has_cache_telemetry() {
+            return None;
+        }
+        let raw_reported = self.reported_input();
+        match self.resolved_cache_semantics() {
+            Some(CacheInputSemantics::Exclusive) => {
+                // In Exclusive semantics, `raw_reported` is fresh/uncached input only and may be 0
+                // when 100% of the prompt came from cache.
+                let denom = raw_reported
+                    .saturating_add(self.cached_tokens)
+                    .saturating_add(self.cache_write_tokens);
+                (denom > 0).then_some((self.cached_tokens, denom))
+            }
+            Some(CacheInputSemantics::Inclusive) | None => {
+                if raw_reported == 0 {
+                    return None;
+                }
+                if self.cached_tokens <= raw_reported {
+                    Some((self.cached_tokens, raw_reported))
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    pub(super) fn fresh_input(&self) -> u64 {
+        let raw_reported = self.reported_input();
+        match self.resolved_cache_semantics() {
+            Some(CacheInputSemantics::Exclusive) => raw_reported,
+            Some(CacheInputSemantics::Inclusive) | None => raw_reported
+                .saturating_sub(self.cached_tokens)
+                .saturating_sub(self.cache_write_tokens),
+        }
     }
 
     fn parse(mut row: Value) -> Option<Self> {
@@ -138,6 +215,7 @@ impl StoredTokenUsageRecord {
             self.cached_tokens = 0;
             self.cache_write_tokens = 0;
             self.cache_reported_input_tokens = None;
+            self.cache_input_semantics = None;
             self.cached_tokens_available = false;
         }
     }
@@ -221,7 +299,8 @@ impl IndexedRecords {
                 protocol,
                 authentication,
                 engine_kind,
-                cache_reported_input_tokens
+                cache_reported_input_tokens,
+                cache_input_semantics
             );
         } else {
             self.rows.push(r);

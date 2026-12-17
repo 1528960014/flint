@@ -308,7 +308,7 @@ const ChiefConfigPage: React.FC = () => {
       data-openbitfun-part="root"
       data-testid="chief-config-page"
     >
-      <header className="acp-settings-toolbar">
+      <header className="acp-settings-toolbar" data-openbitfun-component="chief-config-page" data-openbitfun-part="toolbar">
         <nav className="acp-settings-breadcrumb" aria-label={t('chief.title')}>
           <button
             type="button"
@@ -325,9 +325,9 @@ const ChiefConfigPage: React.FC = () => {
       </header>
 
       <ScrollArea className="acp-page__scroll">
-        <div className="acp-settings-layout">
+        <div className="acp-settings-layout" data-openbitfun-component="chief-config-page" data-openbitfun-part="layout">
           {/* L2 Chief Hero Card */}
-          <section className="acp-settings-hero">
+          <section className="acp-settings-hero" data-openbitfun-component="chief-config-page" data-openbitfun-part="hero">
             <span className="chief-spotlight__avatar" aria-hidden="true">
               <Radar size={22} />
             </span>
@@ -357,7 +357,7 @@ const ChiefConfigPage: React.FC = () => {
           </section>
 
           {/* Group 1: Chief Engine & Guardrails */}
-          <section className="acp-settings-group" aria-label={t('chief.groups.engineAndGuardrails')}>
+          <section className="acp-settings-group" data-openbitfun-component="chief-config-page" data-openbitfun-part="section" aria-label={t('chief.groups.engineAndGuardrails')}>
             <h3 className="acp-settings-group__title">{t('chief.groups.engineAndGuardrails')}</h3>
             <div className="acp-settings-card">
               <div className="acp-settings-row" data-testid="chief-row-engine">

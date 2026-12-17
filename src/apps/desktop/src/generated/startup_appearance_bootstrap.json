@@ -25,43 +25,43 @@
     },
     {
       "id": "flint-prism-obsidian",
-      "bgPrimary": "#09090b",
-      "bgSecondary": "#151519",
-      "bgScene": "#0e0e11",
+      "bgPrimary": "#0b0d12",
+      "bgSecondary": "#171c26",
+      "bgScene": "#11151d",
       "isLight": false,
-      "textPrimary": "#f2f2f5",
-      "textMuted": "#9898a6",
-      "accentColor": "#5b89d6"
+      "textPrimary": "#e9ecf2",
+      "textMuted": "#9ea9be",
+      "accentColor": "#5e92f3"
     },
     {
       "id": "flint-prism-warm",
-      "bgPrimary": "#10100f",
-      "bgSecondary": "#1b1b19",
-      "bgScene": "#141413",
+      "bgPrimary": "#120f0c",
+      "bgSecondary": "#221c17",
+      "bgScene": "#1a1511",
       "isLight": false,
-      "textPrimary": "#f3f1ec",
-      "textMuted": "#a6a196",
-      "accentColor": "#d99252"
+      "textPrimary": "#efeae1",
+      "textMuted": "#b3a594",
+      "accentColor": "#e08e45"
     },
     {
       "id": "flint-prism-crystal",
-      "bgPrimary": "#e8eef6",
-      "bgSecondary": "#ffffff",
-      "bgScene": "#f4f7fb",
+      "bgPrimary": "#e5ecf5",
+      "bgSecondary": "#f8fafe",
+      "bgScene": "#f1f5fb",
       "isLight": true,
-      "textPrimary": "#0f172a",
-      "textMuted": "#52627a",
-      "accentColor": "#2563eb"
+      "textPrimary": "#101828",
+      "textMuted": "#4c5b73",
+      "accentColor": "#1e50c6"
     },
     {
       "id": "flint-prism-alabaster",
-      "bgPrimary": "#ebe6dc",
-      "bgSecondary": "#fcfbf7",
-      "bgScene": "#f6f4ee",
+      "bgPrimary": "#eeece6",
+      "bgSecondary": "#fdfcf9",
+      "bgScene": "#faf8f4",
       "isLight": true,
-      "textPrimary": "#1d1b18",
-      "textMuted": "#5e584e",
-      "accentColor": "#9e5422"
+      "textPrimary": "#1c1917",
+      "textMuted": "#574f47",
+      "accentColor": "#ab4616"
     },
     {
       "id": "openbitfun-light",

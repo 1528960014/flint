@@ -211,7 +211,8 @@
       "macos": "目前版本仍需在系統設定中授予輔助功能權限。",
       "windows": "部分受保護的視窗或遠端桌面環境可能無法控制。",
       "linux": "目前桌面環境可能不支援完整的滑鼠、鍵盤或螢幕控制。",
-      "generic": "目前系統無法使用完整的桌面控制功能。"
+      "generic": "目前系統無法使用完整的桌面控制功能。",
+      "windowsSlipwing": "Slipwing 在背景操作桌面軟體與瀏覽器且不搶占前景焦點，傳送、付款與刪除類操作預設需要確認；資料獨立儲存在 Flint 目錄內。"
     },
     "slipwing": {
       "browserSectionTitle": "瀏覽器連線",
@@ -247,6 +248,43 @@
         "clean": "獨立瀏覽器（指紋核心 / 無痕）",
         "chrome": "本機 Chrome（複用登入狀態）",
         "space": "Agent 登入空間（獨立持久工作階段）"
+      },
+      "groupTitle": "Slipwing 引擎設定",
+      "status": "執行狀態",
+      "statusRunning": "執行中",
+      "statusStarting": "啟動中",
+      "statusStopped": "未啟動",
+      "statusMissingNode": "缺少 Node 22+",
+      "statusMissingBundle": "資源缺失",
+      "statusError": "啟動異常",
+      "statusSummary": "v{{version}} · {{tools}} 個工具 · Node {{node}}",
+      "statusMissingNodeDesc": "需要 Node.js 22 或更新版本才能執行內建 Slipwing（目前：{{node}}）",
+      "statusMissingNodeNotFound": "未偵測到 Node.js，請安裝 Node.js 22 或更新版本後重新整理",
+      "statusMissingBundleDesc": "找不到內建 Slipwing 資源目錄，請重新建置桌面端",
+      "start": "啟動",
+      "restart": "重新啟動",
+      "defaultMode": "預設工作模式",
+      "defaultModeDesc": "控制 Slipwing 執行任務時的鍵鼠與畫面互動方式",
+      "modes": {
+        "background": "背景執行（不搶鍵鼠）",
+        "watch": "真人示範（琥珀指標）",
+        "record": "錄影模式（原生指標）",
+        "direct": "直接操作"
+      },
+      "shareWithAcp": "同步到外部智能體（ACP）",
+      "shareWithAcpDesc": "新建 Antigravity、Oh My Pi 等 ACP 工作階段時自動掛載內建 Slipwing MCP",
+      "dataDir": "資料目錄",
+      "openDataDir": "開啟資料夾",
+      "syncSuccess": "Slipwing 狀態已更新",
+      "syncFailed": "Slipwing 同步失敗"
+    },
+    "engine": {
+      "label": "控制引擎",
+      "slipwingDesc": "內建 Slipwing：背景執行不搶焦點，支援單一腳本跨桌面與瀏覽器協同、Routine 複用與 Watch 監聽。",
+      "nativeDesc": "Flint 原生引擎：純本機 UI Automation / WGC 逐拍控制，無需 Node.js 執行環境。",
+      "options": {
+        "slipwing": "Slipwing（推薦）",
+        "native": "Flint 原生"
       }
     }
   },
@@ -397,5 +435,8 @@
     "hostShell": "宿主外殼",
     "designRules": "設計規則",
     "acceptance": "驗收檢查"
+  },
+  "executionAdvanced": {
+    "summary": "進階引擎、工具協定與審核容量"
   }
 }

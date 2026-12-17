@@ -117,7 +117,7 @@
     backdrop-filter: var(--flint-backdrop-floating);
     box-shadow: var(--flint-shadow-floating);
     transform-origin: bottom left;
-    animation: openbitfun-worker-popover-in 165ms var(--flint-ease-arc, cubic-bezier(0.2, 1.06, 0.32, 1)) both;
+    animation: openbitfun-worker-popover-in 165ms var(--flint-ease-arc) both;
   }
 
   &__popover-head {

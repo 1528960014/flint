@@ -12,7 +12,7 @@
   --flint-ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
   --flint-ease-arc: cubic-bezier(0.2, 1.08, 0.32, 1);
   --flint-ease-snappy: cubic-bezier(0.2, 0.8, 0.2, 1);
-  --flint-ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --flint-ease-exit: cubic-bezier(0.3, 0, 1, 1);
   --flint-dur-fast: 140ms;
   --flint-dur-mid: 220ms;
   --flint-dur-panel: 280ms;

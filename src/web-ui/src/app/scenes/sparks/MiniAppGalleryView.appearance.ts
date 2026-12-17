@@ -16,6 +16,7 @@ export const miniAppGalleryViewAppearanceDescriptor: AppearanceSurfaceDescriptor
     { id: 'content' },
     { id: 'tools' },
     { id: 'categoryFilters' },
+    { id: 'actions' },
   ],
   states: [],
 };

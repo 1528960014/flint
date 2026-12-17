@@ -149,7 +149,10 @@
       "confirm": "刪除",
       "confirmDiscard": "刪除並捨棄",
       "cancel": "取消",
-      "deleteFailed": "無法刪除工作樹。"
+      "deleteFailed": "無法刪除工作樹。",
+      "confirmTitle": "移除工作樹？",
+      "confirmMessage": "這將移除已檢出的工作樹：",
+      "confirmRemove": "移除"
     },
     "switch": {
       "action": "切換到此工作樹",

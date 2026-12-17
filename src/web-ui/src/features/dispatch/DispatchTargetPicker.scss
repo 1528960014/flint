@@ -182,19 +182,13 @@
   }
 
   &__spin {
-    animation: dispatch-picker-spin 1s linear infinite;
+    animation: flint-spin 1s linear infinite;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .dispatch-target-picker__trigger {
     transition-duration: 0.01ms;
-  }
-}
-
-@keyframes dispatch-picker-spin {
-  to {
-    transform: rotate(360deg);
   }
 }
 

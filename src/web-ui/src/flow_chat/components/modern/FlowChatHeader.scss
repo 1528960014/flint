@@ -12,8 +12,10 @@
   // independent of the header.
   background: var(--openbitfun-color-surface-scene);
 
-  height: 36px;
-  min-height: 36px;
+  // Shared page-header geometry: the global toolbar token resolves to 40px
+  // (flint appearances) / 45px (miniapp chrome). No local inline backdoor.
+  height: var(--openbitfun-layout-toolbar-md-height);
+  min-height: var(--openbitfun-layout-toolbar-md-height);
   flex-shrink: 0;
   transition: background-color var(--openbitfun-motion-duration-base) var(--openbitfun-motion-easing-standard);
   position: relative;
@@ -112,16 +114,6 @@
     background: var(--openbitfun-color-status-success-emphasis);
     box-shadow: 0 0 0 1px var(--openbitfun-color-surface-raised);
     animation: flowchat-header-session-overview-pulse 1.45s ease-out infinite;
-
-    &::after {
-      content: '';
-      position: absolute;
-      inset: 0;
-      border-radius: inherit;
-      background: inherit;
-      pointer-events: none;
-      animation: flowchat-header-session-overview-halo 1.45s ease-out infinite;
-    }
   }
 
   @keyframes flowchat-header-session-overview-pulse {
@@ -137,22 +129,8 @@
     }
   }
 
-  @keyframes flowchat-header-session-overview-halo {
-    0% {
-      transform: scale(1);
-      opacity: 0.42;
-    }
-
-    50%,
-    100% {
-      transform: scale(3.5);
-      opacity: 0;
-    }
-  }
-
   @media (prefers-reduced-motion: reduce) {
-    &__session-overview-status-dot,
-    &__session-overview-status-dot::after {
+    &__session-overview-status-dot {
       animation: none;
     }
   }
@@ -286,7 +264,7 @@
       &:hover:not(:disabled),
       &:focus-visible {
         outline: none;
-        background: color-mix(in srgb, var(--openbitfun-color-action-quiet-hover) 88%, transparent);
+        background: var(--openbitfun-color-action-quiet-hover);
       }
 
       &:focus-visible {
@@ -357,7 +335,7 @@
       &:hover,
       &:focus-visible {
         outline: none;
-        background: color-mix(in srgb, var(--openbitfun-color-action-quiet-hover) 88%, transparent);
+        background: var(--openbitfun-color-action-quiet-hover);
       }
     }
 
@@ -405,7 +383,7 @@
     &:hover,
     &:focus-visible {
       outline: none;
-      background: color-mix(in srgb, var(--openbitfun-color-action-quiet-hover) 88%, transparent);
+      background: var(--openbitfun-color-action-quiet-hover);
     }
 
     &:focus-visible {
@@ -433,7 +411,7 @@
     transition: background var(--openbitfun-motion-duration-base) var(--openbitfun-motion-easing-standard);
 
     &:hover {
-      background: color-mix(in srgb, var(--openbitfun-color-action-quiet-hover) 88%, transparent);
+      background: var(--openbitfun-color-action-quiet-hover);
     }
   }
 
@@ -446,7 +424,7 @@
     transition: background var(--openbitfun-motion-duration-base) var(--openbitfun-motion-easing-standard);
 
     &:hover {
-      background: color-mix(in srgb, var(--openbitfun-color-action-quiet-hover) 88%, transparent);
+      background: var(--openbitfun-color-action-quiet-hover);
     }
   }
 
@@ -484,7 +462,7 @@
 
     &:not(:disabled):hover {
       color: var(--openbitfun-color-content-primary);
-      background: color-mix(in srgb, var(--openbitfun-color-action-quiet-hover) 88%, transparent);
+      background: var(--openbitfun-color-action-quiet-hover);
     }
   }
 

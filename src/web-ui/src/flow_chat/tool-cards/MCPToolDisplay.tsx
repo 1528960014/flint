@@ -104,31 +104,62 @@ const formatMcpToolInput = (input: unknown): string => {
   }
 };
 
-/** Clean and escape domains for CSP injection (prevent HTML injection). */
-const cleanDomains = (domains: string[] | undefined): string => {
-  return (domains?.join(' ') || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+/** Clean and filter CSP source tokens to prevent CSP directive injection, malformed hosts, or HTML breakout. */
+const SAFE_CSP_DOMAIN_RE = /^(?:(?:https?|wss?):\/\/)?(?:\*\.)?(?:localhost|(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)(?::(?:\*|[1-9]\d{0,4}))?(?:\/[^\s;,'"<>&?*#\\]*)?$/;
+
+const isValidCspSourceToken = (token: string): boolean => {
+  if (!token || token.length > 256) return false;
+  if (/[\s;,'"<>&?#\\\u0000-\u001f\u007f]/.test(token)) return false;
+  if (!SAFE_CSP_DOMAIN_RE.test(token)) return false;
+  // Validate numeric port upper bound (<= 65535) if a port is specified.
+  const withoutScheme = token.replace(/^(?:https?|wss?):\/\//i, '');
+  const hostPort = withoutScheme.split('/')[0];
+  const colonIdx = hostPort.lastIndexOf(':');
+  if (colonIdx >= 0) {
+    const port = hostPort.slice(colonIdx + 1);
+    if (port !== '*') {
+      const portNum = Number(port);
+      if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return false;
+    }
+  }
+  return true;
 };
 
-/** Inject CSP meta tag and scroll boundary handling script into HTML (aligned with VSCode). */
-const injectPreamble = (html: string, csp?: McpUiResourceCsp): string => {
-  const cspContent = `
-    default-src 'none';
-    script-src 'self' 'unsafe-inline' 'unsafe-eval' ${cleanDomains(csp?.resourceDomains)};
-    style-src 'self' 'unsafe-inline' ${cleanDomains(csp?.resourceDomains)};
-    connect-src 'self' ${cleanDomains(csp?.connectDomains)};
-    img-src 'self' data: ${cleanDomains(csp?.resourceDomains)};
-    font-src 'self' ${cleanDomains(csp?.resourceDomains)};
-    media-src 'self' data: ${cleanDomains(csp?.resourceDomains)};
-    frame-src ${cleanDomains(csp?.frameDomains) || `'none'`};
-    object-src 'none';
-    base-uri ${cleanDomains(csp?.baseUriDomains) || `'self'`};
-  `;
-  const cspTag = `<meta http-equiv="Content-Security-Policy" content="${cspContent}">`;
+export const cleanDomains = (domains: string[] | undefined): string => {
+  if (!Array.isArray(domains) || domains.length === 0) return '';
+  return domains
+    .map((entry) => String(entry ?? '').trim())
+    .filter(isValidCspSourceToken)
+    .join(' ');
+};
 
+/** Build a least-privilege CSP for sandboxed MCP App srcDoc iframes. */
+export const buildMcpAppCsp = (csp?: McpUiResourceCsp): string => {
+  const resourceDomains = cleanDomains(csp?.resourceDomains);
+  const connectDomains = cleanDomains(csp?.connectDomains);
+  const frameDomains = cleanDomains(csp?.frameDomains);
+  const baseUriDomains = cleanDomains(csp?.baseUriDomains);
+  const join = (base: string, extra: string) => (extra ? `${base} ${extra}` : base);
+
+  return [
+    `default-src 'none'`,
+    `script-src ${join(`'unsafe-inline'`, resourceDomains)}`,
+    `style-src ${join(`'unsafe-inline'`, resourceDomains)}`,
+    `connect-src ${connectDomains || `'none'`}`,
+    `img-src ${join(`data: blob:`, resourceDomains)}`,
+    `font-src ${join(`data:`, resourceDomains)}`,
+    `media-src ${join(`data: blob:`, resourceDomains)}`,
+    `frame-src ${frameDomains || `'none'`}`,
+    `object-src 'none'`,
+    `base-uri ${baseUriDomains || `'none'`}`,
+    `form-action 'none'`,
+  ].join('; ');
+};
+
+/** Inject least-privilege CSP meta tag and scroll boundary handling script into HTML. */
+export const injectPreamble = (html: string, csp?: McpUiResourceCsp): string => {
+  const cspContent = buildMcpAppCsp(csp);
+  const cspTag = `<meta http-equiv="Content-Security-Policy" content="${cspContent}">`;
   // Scroll boundary detection: bubble wheel events to parent when at scroll boundaries
   const scrollBoundaryScript = `
     <script>(() => {
@@ -772,6 +803,7 @@ export const MCPToolDisplay: React.FC<ToolCardProps> = ({
                 data-openbitfun-component="mcp-tool-display"
                 data-openbitfun-part="iframe"
                 sandbox="allow-scripts allow-forms"
+                referrerPolicy="no-referrer"
                 title="MCP App"
                 srcDoc={mcpAppState.html}
                 style={mcpAppHeight !== undefined ? { minHeight: mcpAppHeight } : undefined}

@@ -94,6 +94,7 @@ fn scoped_roots(global: &MemoryRoots, source: &MemoryRoots, scope: MemoryScope) 
             .clone()
             .filter(|_| scope == MemoryScope::Assistant),
         session_root: None,
+        room_root: None,
         ..global.clone()
     }
 }

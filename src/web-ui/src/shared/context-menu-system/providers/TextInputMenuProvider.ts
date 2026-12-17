@@ -2,8 +2,8 @@ import { IMenuProvider } from '../types/provider.types';
 import { MenuItem } from '../types/menu.types';
 import { MenuContext, ContextType, TextInputContext } from '../types/context.types';
 import { commandExecutor } from '../commands/CommandExecutor';
-import { globalEventBus } from '@/infrastructure/event-bus';
 import { i18nService } from '@/infrastructure/i18n';
+import { notificationService } from '@/shared/notification-system';
 import { textEditShortcut } from '../utils/textInputActions';
 
 /**
@@ -77,7 +77,7 @@ export class TextInputMenuProvider implements IMenuProvider {
   private runCommand(commandId: string, context: MenuContext): void {
     void commandExecutor.execute(commandId, context).then((result) => {
       if (!result.success && result.message) {
-        globalEventBus.emit('toast:error', { message: result.message });
+        notificationService.error(result.message);
       }
     });
   }

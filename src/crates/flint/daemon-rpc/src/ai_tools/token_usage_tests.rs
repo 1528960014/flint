@@ -341,6 +341,200 @@ async fn token_usage_unrouted_receipts_keep_cost_without_inventing_a_channel_or_
     }
 }
 
+#[tokio::test]
+async fn token_usage_trend_exposes_reported_denominators_and_handles_exclusive_and_anomalous_cache_semantics() {
+    let dir = TempTestDir::new("usage-cache-semantics");
+    let cfg = Arc::new(ConfigStore::new(dir.path.join("cfg")));
+    let store = AiToolsStore::new(dir.path.clone(), cfg);
+
+    // Day 1: 100/100 inclusive exact hit
+    store
+        .record_token_usage_entry(
+            StoredTokenUsageRecord {
+                id: "day1-hit".into(),
+                timestamp: "2026-12-10T04:00:00Z".parse().unwrap(),
+                input_tokens: 100,
+                output_tokens: 10,
+                total_tokens: 110,
+                cached_tokens: 100,
+                cached_tokens_available: true,
+                cache_reported_input_tokens: Some(100),
+                cache_input_semantics: Some(CacheInputSemantics::Inclusive),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+    // Day 2: partial reporting (1000 total input, only 100 reported with 0 hit)
+    store
+        .record_token_usage_entry(
+            StoredTokenUsageRecord {
+                id: "day2-zero-hit".into(),
+                timestamp: "2026-12-11T04:00:00Z".parse().unwrap(),
+                input_tokens: 100,
+                output_tokens: 10,
+                total_tokens: 110,
+                cached_tokens: 0,
+                cached_tokens_available: true,
+                cache_reported_input_tokens: Some(100),
+                cache_input_semantics: Some(CacheInputSemantics::Inclusive),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    store
+        .record_token_usage_entry(
+            StoredTokenUsageRecord {
+                id: "day2-unreported".into(),
+                timestamp: "2026-12-11T05:00:00Z".parse().unwrap(),
+                input_tokens: 900,
+                output_tokens: 10,
+                total_tokens: 910,
+                cached_tokens: 0,
+                cached_tokens_available: false,
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+    let stats = store
+        .get_token_usage_statistics(
+            &json!({"timeRange":"all","granularity":"day","timeZone":"UTC"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stats.trend.len(), 2);
+    assert_eq!(stats.trend[0].cache_reported_input_tokens, 100);
+    assert_eq!(stats.trend[0].cache_comparable_read_tokens, 100);
+    assert_eq!(stats.trend[0].cache_comparable_input_tokens, 100);
+    assert_eq!(stats.trend[1].input_tokens, 1000);
+    assert_eq!(stats.trend[1].cache_reported_input_tokens, 100);
+    assert_eq!(stats.trend[1].cache_comparable_read_tokens, 0);
+    assert_eq!(stats.trend[1].cache_comparable_input_tokens, 100);
+    assert_eq!(stats.total_cache_comparable_read_tokens, 100);
+    assert_eq!(stats.total_cache_comparable_input_tokens, 200);
+    assert_eq!(stats.cache_hit_rate, Some(0.5));
+
+    // Separate store: verify smooth exclusive semantics (no 100% -> 50.2% cliff) AND anomalous exclusion
+    let dir2 = TempTestDir::new("usage-cache-exclusive");
+    let cfg2 = Arc::new(ConfigStore::new(dir2.path.join("cfg")));
+    let store2 = AiToolsStore::new(dir2.path.clone(), cfg2);
+    store2
+        .record_token_usage_entry(
+            StoredTokenUsageRecord {
+                id: "excl-100".into(),
+                timestamp: "2026-12-10T04:00:00Z".parse().unwrap(),
+                input_tokens: 100,
+                output_tokens: 50,
+                cached_tokens: 100,
+                cached_tokens_available: true,
+                total_tokens: 250, // exact accounting identity: 100 + 100 + 50
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let s1 = store2
+        .get_token_usage_statistics(&json!({"timeRange":"all","granularity":"day","timeZone":"UTC"}))
+        .await
+        .unwrap();
+    assert_eq!(s1.total_cache_comparable_read_tokens, 100);
+    assert_eq!(s1.total_cache_comparable_input_tokens, 200);
+    assert_eq!(s1.cache_hit_rate, Some(0.5));
+
+    // Inconsistent record (cached=101 > input=100, total=150 does NOT match exclusive) must NOT distort rate!
+    store2
+        .record_token_usage_entry(
+            StoredTokenUsageRecord {
+                id: "anomalous".into(),
+                timestamp: "2026-12-10T05:00:00Z".parse().unwrap(),
+                input_tokens: 100,
+                output_tokens: 50,
+                cached_tokens: 101,
+                cached_tokens_available: true,
+                total_tokens: 150,
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let s2 = store2
+        .get_token_usage_statistics(&json!({"timeRange":"all","granularity":"day","timeZone":"UTC"}))
+        .await
+        .unwrap();
+    // Anomalous record excluded from comparable counters -> rate remains cleanly 0.5 (never > 1.0!)
+    // and raw coverage counter reflects ONLY the 1 valid record (100 out of 200 raw input, 1 uncomparable request)
+    assert_eq!(s2.total_cache_comparable_read_tokens, 100);
+    assert_eq!(s2.total_cache_comparable_input_tokens, 200);
+    assert_eq!(s2.total_cache_comparable_raw_input_tokens, 100);
+    assert_eq!(s2.total_cache_uncomparable_requests, 1);
+    assert_eq!(s2.cache_hit_rate, Some(0.5));
+
+    // P0-10: Exclusive full-cache record (input_tokens=0, cached_tokens=100, output=10, total=110)
+    // combined with a 0%-hit record (input=100, cached=0, output=10, total=110) must yield exactly 50%!
+    let dir3 = TempTestDir::new("usage-cache-exclusive-zero-fresh");
+    let cfg3 = Arc::new(ConfigStore::new(dir3.path.join("cfg")));
+    let store3 = AiToolsStore::new(dir3.path.clone(), cfg3);
+    store3
+        .record_token_usage_entry(
+            StoredTokenUsageRecord {
+                id: "excl-full-cache".into(),
+                timestamp: "2026-12-10T04:00:00Z".parse().unwrap(),
+                input_tokens: 0,
+                output_tokens: 10,
+                cached_tokens: 100,
+                cached_tokens_available: true,
+                total_tokens: 110,
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let s3_only = store3
+        .get_token_usage_statistics(&json!({"timeRange":"all","granularity":"day","timeZone":"UTC"}))
+        .await
+        .unwrap();
+    assert_eq!(s3_only.total_cache_comparable_read_tokens, 100);
+    assert_eq!(s3_only.total_cache_comparable_input_tokens, 100);
+    assert_eq!(s3_only.total_cache_uncomparable_requests, 0);
+    assert_eq!(s3_only.cache_hit_rate, Some(1.0));
+
+    store3
+        .record_token_usage_entry(
+            StoredTokenUsageRecord {
+                id: "normal-zero-hit".into(),
+                timestamp: "2026-12-10T05:00:00Z".parse().unwrap(),
+                input_tokens: 100,
+                output_tokens: 10,
+                cached_tokens: 0,
+                cached_tokens_available: true,
+                total_tokens: 110,
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let s3_merged = store3
+        .get_token_usage_statistics(&json!({"timeRange":"all","granularity":"day","timeZone":"UTC"}))
+        .await
+        .unwrap();
+    assert_eq!(s3_merged.total_cache_comparable_read_tokens, 100);
+    assert_eq!(s3_merged.total_cache_comparable_input_tokens, 200);
+    assert_eq!(s3_merged.total_cache_comparable_raw_input_tokens, 100);
+    assert_eq!(s3_merged.total_cache_uncomparable_requests, 0);
+    assert_eq!(s3_merged.cache_hit_rate, Some(0.5));
+}
+
 /// Opt-in field diagnostic. Does not start a daemon, create a ledger, reset
 /// records, or print session/model/channel identities.
 #[tokio::test]

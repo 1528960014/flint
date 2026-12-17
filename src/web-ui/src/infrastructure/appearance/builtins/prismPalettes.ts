@@ -1,5 +1,6 @@
-import type { AppearancePalette } from './AppearancePalette';
-import { createFlintPalette } from './flintPalette';
+import type { AppearancePalette, SecondaryAccentColors } from './AppearancePalette';
+import { blendColor, createFlintPalette } from './flintPalette';
+import { createSecondaryAccentScale } from './paletteHelpers';
 import type { SkinColors } from '../flint/skinTypes';
 import type { AppearanceMode } from '../types';
 
@@ -27,6 +28,20 @@ interface PrismPaletteDefinition {
   mode: AppearanceMode;
   description: string;
   colors: SkinColors;
+  /** Dedicated hover/pressed accent stops tuned in hue/chroma so primary actions never wash out or turn muddy. */
+  accentStops: {
+    hover: string;
+    active: string;
+  };
+  /** Secondary purple/iris family harmonized with the theme temperature. */
+  purple: {
+    base: string;
+    hover: string;
+  };
+  /** Temperature-calibrated shadow RGB channels (`r, g, b`) for multi-layer ambient occlusion. */
+  shadowRgb: string;
+  /** Specular hairline RGB channels (`r, g, b`) for top 1px optical rim lighting. */
+  specularRgb: string;
 }
 
 const PRISM_PALETTE_DEFINITIONS: readonly PrismPaletteDefinition[] = [
@@ -34,129 +49,253 @@ const PRISM_PALETTE_DEFINITIONS: readonly PrismPaletteDefinition[] = [
     id: FLINT_PRISM_OBSIDIAN_ID,
     name: 'Prism Obsidian',
     mode: 'dark',
-    description: 'Smoked neutral obsidian surfaces with crisp specular edges and cobalt prism accents',
+    description: 'Cool graphite obsidian with five-tier optical elevation, soft glare-free ink, and luminous ice-cobalt accents',
     colors: {
-      canvas: '#0e0e11',
-      sidebar: '#09090b',
-      surface: '#151519',
-      surfaceElevated: '#1c1c22',
-      text: '#f2f2f5',
-      textMuted: '#9898a6',
-      border: '#26262f',
-      borderStrong: '#444454',
-      accent: '#5b89d6',
-      accentForeground: '#ffffff',
-      messageSurface: '#0e0e11',
-      userMessageSurface: '#1b1b22',
-      codeBackground: '#09090b',
-      codeBorder: '#25262f',
-      terminalBackground: '#09090b',
-      terminalForeground: '#f2f2f5',
-      selection: '#223250',
-      success: '#63d297',
-      warning: '#f2be5c',
-      danger: '#f27c76',
-      info: '#7eb1ff',
+      canvas: '#11151d',
+      sidebar: '#0b0d12',
+      surface: '#171c26',
+      surfaceElevated: '#1f2532',
+      text: '#e9ecf2',
+      textMuted: '#9ea9be',
+      border: '#262d3d',
+      borderStrong: '#5a6784',
+      accent: '#5e92f3',
+      accentForeground: '#070b14',
+      messageSurface: '#11151d',
+      userMessageSurface: '#1c2436',
+      codeBackground: '#0e1117',
+      codeBorder: '#262d3d',
+      terminalBackground: '#080a0e',
+      terminalForeground: '#e9ecf2',
+      selection: '#213558',
+      success: '#5cd69a',
+      warning: '#f0be5e',
+      danger: '#f27979',
+      info: '#79b2fa',
     },
+    accentStops: {
+      hover: '#7ba9f8',
+      active: '#92b9fb',
+    },
+    purple: {
+      base: '#a282f7',
+      hover: '#b69bfa',
+    },
+    shadowRgb: '4, 7, 14',
+    specularRgb: '226, 236, 255',
   },
   {
     id: FLINT_PRISM_WARM_ID,
     name: 'Prism Warm',
     mode: 'dark',
-    description: 'Warm basalt charcoal palette tuned for low-blue-light night reading with amber sheen',
+    description: 'Deep roasted espresso charcoal tuned for low-blue-light reading with warm terracotta-amber optics',
     colors: {
-      canvas: '#141413',
-      sidebar: '#10100f',
-      surface: '#1b1b19',
-      surfaceElevated: '#242320',
-      text: '#f3f1ec',
-      textMuted: '#a6a196',
-      border: '#2c2a26',
-      borderStrong: '#4c4840',
-      accent: '#d99252',
-      accentForeground: '#19120a',
-      messageSurface: '#141413',
-      userMessageSurface: '#22211e',
-      codeBackground: '#0f0f0e',
-      codeBorder: '#2e2c28',
-      terminalBackground: '#10100f',
-      terminalForeground: '#f3f1ec',
-      selection: '#382e22',
-      success: '#74d498',
-      warning: '#f2c063',
-      danger: '#f28379',
-      info: '#8ab6fa',
+      canvas: '#1a1511',
+      sidebar: '#120f0c',
+      surface: '#221c17',
+      surfaceElevated: '#2d251e',
+      text: '#efeae1',
+      textMuted: '#b3a594',
+      border: '#382f27',
+      borderStrong: '#766556',
+      accent: '#e08e45',
+      accentForeground: '#1a1007',
+      messageSurface: '#1a1511',
+      userMessageSurface: '#32261c',
+      codeBackground: '#16120e',
+      codeBorder: '#382f27',
+      terminalBackground: '#0e0c09',
+      terminalForeground: '#efeae1',
+      selection: '#47321f',
+      success: '#6fd194',
+      warning: '#f2c15a',
+      danger: '#f07c6b',
+      info: '#7fb0e8',
     },
+    accentStops: {
+      hover: '#ec9f55',
+      active: '#f4b06b',
+    },
+    purple: {
+      base: '#c08ce0',
+      hover: '#cfa2eb',
+    },
+    shadowRgb: '12, 8, 5',
+    specularRgb: '255, 241, 222',
   },
   {
     id: FLINT_PRISM_CRYSTAL_ID,
     name: 'Prism Crystal',
     mode: 'light',
-    description: 'Cool daylight crystal workspace with airy slate-blue sidebar and cobalt clarity',
+    description: 'Crisp alpine daylight glass with cool glacier-mist sidebar, layered snow surfaces, and deep sapphire accents',
     colors: {
-      canvas: '#f4f7fb',
-      sidebar: '#e8eef6',
-      surface: '#ffffff',
+      canvas: '#f1f5fb',
+      sidebar: '#e5ecf5',
+      surface: '#f8fafe',
       surfaceElevated: '#ffffff',
-      text: '#0f172a',
-      textMuted: '#52627a',
-      border: '#d4deeb',
-      borderStrong: '#8c9db4',
-      accent: '#2563eb',
+      text: '#101828',
+      textMuted: '#4c5b73',
+      border: '#d3dde9',
+      borderStrong: '#607089',
+      accent: '#1e50c6',
       accentForeground: '#ffffff',
-      messageSurface: '#f4f7fb',
-      userMessageSurface: '#e7eff9',
-      codeBackground: '#ecf1f8',
-      codeBorder: '#d0dbe8',
-      terminalBackground: '#f4f7fb',
-      terminalForeground: '#0f172a',
-      selection: '#dbeafe',
-      success: '#166534',
-      warning: '#854d0e',
-      danger: '#b91c1c',
-      info: '#1d4ed8',
+      messageSurface: '#f1f5fb',
+      userMessageSurface: '#dfe9f8',
+      codeBackground: '#eaf0f8',
+      codeBorder: '#d3dde9',
+      terminalBackground: '#edf2f9',
+      terminalForeground: '#101828',
+      selection: '#d2e3fc',
+      success: '#136b43',
+      warning: '#8c4f0a',
+      danger: '#b8252a',
+      info: '#1a56b8',
     },
+    accentStops: {
+      hover: '#1740a8',
+      active: '#12338c',
+    },
+    purple: {
+      base: '#6442c8',
+      hover: '#5333b0',
+    },
+    shadowRgb: '16, 24, 40',
+    specularRgb: '255, 255, 255',
   },
   {
     id: FLINT_PRISM_ALABASTER_ID,
     name: 'Prism Alabaster',
     mode: 'light',
-    description: 'Soft warm alabaster paper surfaces with gentle editorial contrast',
+    description: 'Clean archival gallery plaster paper with linen sidebar, warm espresso ink, and kiln-terracotta accents',
     colors: {
-      canvas: '#f6f4ee',
-      sidebar: '#ebe6dc',
-      surface: '#fcfbf7',
+      canvas: '#faf8f4',
+      sidebar: '#eeece6',
+      surface: '#fdfcf9',
       surfaceElevated: '#ffffff',
-      text: '#1d1b18',
-      textMuted: '#5e584e',
-      border: '#dad3c6',
-      borderStrong: '#918879',
-      accent: '#9e5422',
+      text: '#1c1917',
+      textMuted: '#574f47',
+      border: '#dfd9d0',
+      borderStrong: '#756c62',
+      accent: '#ab4616',
       accentForeground: '#ffffff',
-      messageSurface: '#f6f4ee',
-      userMessageSurface: '#eae4d9',
-      codeBackground: '#eeeae0',
-      codeBorder: '#d8d1c4',
-      terminalBackground: '#f6f4ee',
-      terminalForeground: '#1d1b18',
-      selection: '#e7dccb',
-      success: '#1c6438',
-      warning: '#7c4a0d',
-      danger: '#a92a25',
-      info: '#1f4f8f',
+      messageSurface: '#faf8f4',
+      userMessageSurface: '#f1e7dc',
+      codeBackground: '#f3f0ea',
+      codeBorder: '#dfd9d0',
+      terminalBackground: '#f6f3ed',
+      terminalForeground: '#1c1917',
+      selection: '#f2dfd0',
+      success: '#1c6844',
+      warning: '#8a4c0b',
+      danger: '#ab2a26',
+      info: '#1f548c',
     },
+    accentStops: {
+      hover: '#913910',
+      active: '#782d0b',
+    },
+    purple: {
+      base: '#76499e',
+      hover: '#623a85',
+    },
+    shadowRgb: '28, 25, 23',
+    specularRgb: '255, 253, 249',
   },
 ];
 
 function createPrismPalette(definition: PrismPaletteDefinition): AppearancePalette {
-  const base = createFlintPalette(definition.id, definition.name, definition.mode, definition.colors);
+  const skin = definition.colors;
+  const base = createFlintPalette(definition.id, definition.name, definition.mode, skin);
   const isDark = definition.mode === 'dark';
+  const neutral = (amount: number) => blendColor(skin.text, skin.surface, amount);
+  const tertiary = isDark
+    ? blendColor(skin.surfaceElevated, skin.surface, 0.50)
+    : blendColor(skin.canvas, skin.sidebar, 0.60);
+  const primaryButton = (background: string) => ({
+    background,
+    color: skin.accentForeground,
+    border: 'transparent',
+    shadow: 'none',
+  });
+  const purple: SecondaryAccentColors = createSecondaryAccentScale({
+    base: definition.purple.base,
+    hover: definition.purple.hover,
+    alpha: isDark ? { 100: 0.10, 200: 0.18 } : { 100: 0.08, 200: 0.15 },
+  });
+  const { shadowRgb, specularRgb } = definition;
 
   return {
     ...base,
     description: definition.description,
     author: 'Flint',
     version: '1.0.0',
+    colors: {
+      ...base.colors,
+      background: {
+        ...base.colors.background,
+        tertiary,
+      },
+      text: {
+        ...base.colors.text,
+        secondary: blendColor(skin.text, skin.textMuted, 0.48),
+        disabled: neutral(0.40),
+      },
+      accent: {
+        ...base.colors.accent,
+        500: skin.accent,
+        600: definition.accentStops.hover,
+        700: definition.accentStops.active,
+      },
+      purple,
+      border: {
+        ...base.colors.border,
+        subtle: blendColor(skin.border, skin.surface, 0.78),
+        base: skin.border,
+        medium: blendColor(skin.borderStrong, skin.border, 0.45),
+        strong: skin.borderStrong,
+        prominent: skin.borderStrong,
+      },
+      element: {
+        subtle: neutral(0.035),
+        soft: neutral(0.06),
+        base: neutral(0.085),
+        medium: neutral(0.12),
+        strong: neutral(0.155),
+      },
+      git: {
+        ...base.colors.git,
+        branch: skin.textMuted,
+        branchBg: neutral(0.08),
+      },
+      scrollbar: {
+        thumb: blendColor(skin.borderStrong, skin.border, 0.55),
+        thumbHover: skin.textMuted,
+      },
+    },
+    components: {
+      ...base.components,
+      button: {
+        primary: {
+          default: primaryButton(skin.accent),
+          hover: primaryButton(definition.accentStops.hover),
+          active: primaryButton(definition.accentStops.active),
+        },
+        ghost: {
+          default: { color: skin.textMuted },
+          hover: { ...primaryButton(neutral(0.065)), color: skin.text },
+        },
+      },
+      configPage: {
+        section: {
+          background: skin.surface,
+          border: skin.border,
+          borderWidth: '1px',
+          shadow: 'none',
+        },
+        divider: blendColor(skin.border, skin.surface, 0.78),
+        rowHover: neutral(0.065),
+      },
+    },
     effects: {
       ...base.effects,
       radius: {
@@ -172,18 +311,18 @@ function createPrismPalette(definition: PrismPaletteDefinition): AppearancePalet
       },
       shadow: isDark
         ? {
-            xs: 'inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 1px 2px rgba(0, 0, 0, 0.44)',
-            sm: 'inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 4px 12px -4px rgba(0, 0, 0, 0.48)',
-            base: 'inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 12px 28px -8px rgba(0, 0, 0, 0.56)',
-            lg: 'inset 0 1px 0 rgba(255, 255, 255, 0.11), 0 18px 40px -12px rgba(0, 0, 0, 0.64)',
-            xl: 'inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 28px 56px -14px rgba(0, 0, 0, 0.74)',
+            xs: `inset 0 1px 0 rgba(${specularRgb}, 0.07), 0 1px 2px rgba(${shadowRgb}, 0.42)`,
+            sm: `inset 0 1px 0 rgba(${specularRgb}, 0.08), 0 4px 12px -4px rgba(${shadowRgb}, 0.48)`,
+            base: `inset 0 1px 0 rgba(${specularRgb}, 0.09), 0 12px 28px -8px rgba(${shadowRgb}, 0.56)`,
+            lg: `inset 0 1px 0 rgba(${specularRgb}, 0.1), 0 18px 40px -12px rgba(${shadowRgb}, 0.64)`,
+            xl: `inset 0 1px 0 rgba(${specularRgb}, 0.11), 0 28px 56px -14px rgba(${shadowRgb}, 0.72)`,
           }
         : {
-            xs: 'inset 0 1px 0 rgba(255, 255, 255, 0.88), 0 1px 2px rgba(15, 23, 42, 0.05)',
-            sm: 'inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 4px 12px -4px rgba(15, 23, 42, 0.08)',
-            base: 'inset 0 1px 0 rgba(255, 255, 255, 0.94), 0 10px 26px -8px rgba(15, 23, 42, 0.12)',
-            lg: 'inset 0 1px 0 rgba(255, 255, 255, 0.96), 0 16px 36px -10px rgba(15, 23, 42, 0.15)',
-            xl: 'inset 0 1px 0 rgba(255, 255, 255, 0.98), 0 24px 48px -12px rgba(15, 23, 42, 0.18)',
+            xs: `inset 0 1px 0 rgba(${specularRgb}, 0.9), 0 1px 2px rgba(${shadowRgb}, 0.045)`,
+            sm: `inset 0 1px 0 rgba(${specularRgb}, 0.92), 0 4px 12px -4px rgba(${shadowRgb}, 0.075)`,
+            base: `inset 0 1px 0 rgba(${specularRgb}, 0.95), 0 10px 26px -8px rgba(${shadowRgb}, 0.11)`,
+            lg: `inset 0 1px 0 rgba(${specularRgb}, 0.96), 0 16px 36px -10px rgba(${shadowRgb}, 0.14)`,
+            xl: `inset 0 1px 0 rgba(${specularRgb}, 0.98), 0 24px 48px -12px rgba(${shadowRgb}, 0.17)`,
           },
     },
     motion: {

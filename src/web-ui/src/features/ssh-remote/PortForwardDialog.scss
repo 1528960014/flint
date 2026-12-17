@@ -103,7 +103,7 @@
   }
 
   &__spin {
-    animation: port-forward-dialog-spin 1s linear infinite;
+    animation: flint-spin 1s linear infinite;
   }
 
   &__chips {
@@ -275,8 +275,8 @@
   }
 }
 
-@keyframes port-forward-dialog-spin {
-  to {
-    transform: rotate(360deg);
+@media (prefers-reduced-motion: reduce) {
+  .port-forward-dialog__spin {
+    animation: none;
   }
 }

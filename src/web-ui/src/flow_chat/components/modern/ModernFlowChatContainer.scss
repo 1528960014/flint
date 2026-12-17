@@ -68,7 +68,7 @@
   color: var(--openbitfun-color-accent-default);
 
   svg {
-    animation: history-placeholder-spin 1.1s linear infinite;
+    animation: flint-spin 1.1s linear infinite;
   }
 }
 
@@ -98,12 +98,6 @@
   margin: 0;
   font-size: var(--openbitfun-type-flow-control-font-size);
   line-height: var(--openbitfun-type-flow-support-line-height);
-}
-
-@keyframes history-placeholder-spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {

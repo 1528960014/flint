@@ -3,6 +3,7 @@
 //! Strictly aligned with `docs/mobile/protocol-v1.md` and `docs/mobile/crypto-v1-vectors.json`.
 
 pub mod crypto;
+pub mod desktop_control;
 pub mod encoding;
 pub mod error;
 pub mod frames;
@@ -31,6 +32,13 @@ pub use crypto::{
     verify_ed25519_b64u, verify_pair_init_signature, verify_pair_ok_signature, verify_relay_auth,
     verify_timestamp_window, EphemeralX25519KeyPair, IdentityKeyPair, IdentityKeySeeds,
     SessionCipher, SESSION_KEY_INFO, TIMESTAMP_WINDOW_SECS,
+};
+pub use desktop_control::{
+    desktop_control_commands, MobileGatewayConfigureParams, MobileGatewayCreatePairingQrParams,
+    MobileGatewayDisconnectAllResult, MobileGatewayListDevicesResult,
+    MobileGatewayRevokeDeviceParams, MobileGatewayRevokeDeviceResult, MobileGatewayStatus,
+    MobileGatewayTransport, MobilePairingQrResult, TrustedMobileDevice,
+    MOBILE_GATEWAY_STATUS_CHANGED_EVENT,
 };
 pub use encoding::{
     b64u_decode, b64u_decode_array, b64u_encode, hex_decode, hex_decode_array, hex_encode,

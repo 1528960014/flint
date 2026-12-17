@@ -891,4 +891,78 @@ describe('startup performance contract', () => {
     const codexFrameSource = readSource('../../tools/visualize/codexFrameDocument.ts');
     expect(dynamicImportSpecifiers(codexFrameSource)).toContain('echarts/dist/echarts.min.js?raw');
   });
+
+  it('keeps Markdown raw-HTML parser, MermaidService, and broad API barrel off plain MarkdownRenderer', () => {
+    const markdownSource = readSource('../../infrastructure/markdown/MarkdownRenderer.tsx');
+    const rawHtmlSource = readSource('../../infrastructure/markdown/MarkdownRawHtmlRenderer.tsx');
+    const mermaidBlockSource = readSource('../../infrastructure/markdown/MermaidBlock.tsx');
+    const markdownStaticImports = staticImportSpecifiers(markdownSource);
+    const markdownDynamicImports = dynamicImportSpecifiers(markdownSource);
+
+    expect(markdownStaticImports).not.toContain('@/infrastructure/api');
+    expect(markdownStaticImports).toContain('@/infrastructure/api/service-api/GlobalAPI');
+    expect(markdownStaticImports).toContain('@/infrastructure/api/service-api/SystemAPI');
+    expect(markdownStaticImports).toContain('@/infrastructure/api/service-api/WorkspaceAPI');
+
+    expect(markdownStaticImports).not.toContain('./rehypeRawIfNeeded');
+    expect(markdownStaticImports).not.toContain('rehype-raw');
+    expect(markdownDynamicImports).toContain('./MarkdownRawHtmlRenderer');
+    expect(staticImportSpecifiers(rawHtmlSource)).toContain('./rehypeRawIfNeeded');
+    expect(markdownSource).not.toMatch(/MarkdownRawHtmlRenderer\s*=\s*lazyWithRecovery/);
+
+    expect(mermaidBlockSource).not.toMatch(/import\s+\{\s*MermaidService\s*\}\s+from\s+['"]@\/tools\/mermaid-editor\/services\/MermaidService['"]/);
+    expect(dynamicImportSpecifiers(mermaidBlockSource)).toContain('@/tools/mermaid-editor/services/MermaidService');
+    expect(mermaidBlockSource).toContain('createModuleLoader');
+  });
+
+  it('defers Spark background hosts, heavy idle renderers, and heavy scene warmups off cold startup', () => {
+    const mainRootSource = readSource('./MainApplicationRoot.tsx');
+    const deferredSystemsSource = readSource('./deferredStartupSystems.ts');
+    const sceneViewportSource = readSource('../scenes/SceneViewport.tsx');
+    const sceneRegistrySource = readSource('../scenes/registry.ts');
+
+    expect(staticImportSpecifiers(mainRootSource)).not.toContain('@/app/scenes/sparks/MiniAppPresence');
+    expect(staticImportSpecifiers(mainRootSource)).not.toContain('@/app/scenes/sparks/agent/MiniAppAgentSurface');
+    expect(dynamicImportSpecifiers(mainRootSource)).toContain('@/app/scenes/sparks/MiniAppPresence');
+    expect(dynamicImportSpecifiers(mainRootSource)).toContain('@/app/scenes/sparks/agent/MiniAppAgentSurface');
+    expect(mainRootSource).not.toContain('lazyWithRecovery');
+    expect(mainRootSource).toContain('scheduleAfterStartupSignal');
+    expect(mainRootSource).toContain('STARTUP_OVERLAY_HIDDEN_EVENT');
+
+    expect(dynamicImportSpecifiers(deferredSystemsSource)).not.toContain(
+      '@/infrastructure/markdown/MarkdownMathRenderer.preload',
+    );
+    expect(dynamicImportSpecifiers(deferredSystemsSource)).not.toContain(
+      '@/tools/terminal/components/TerminalOutputRenderer.preload',
+    );
+
+    expect(sceneRegistrySource).not.toMatch(/import\s+['"]\.\/extensions\/localPlugins['"]/);
+    expect(staticImportSpecifiers(sceneRegistrySource)).not.toContain('./extensions/localPlugins');
+    expect(staticImportSpecifiers(sceneViewportSource)).not.toContain('./extensions/localPlugins');
+    expect(dynamicImportSpecifiers(sceneViewportSource)).toContain('./extensions/localPlugins');
+    expect(sceneViewportSource).toContain('scheduleAfterStartupSignal');
+    expect(sceneViewportSource).toContain('STARTUP_OVERLAY_HIDDEN_EVENT');
+    const warmStart = sceneViewportSource.indexOf('const WARM_SCENES');
+    const warmEnd = sceneViewportSource.indexOf('const SCENE_WARMUP_DELAY_MS', warmStart);
+    const warmBlock = sceneViewportSource.slice(warmStart, warmEnd);
+    expect(warmBlock).not.toContain('SuperAgentScene.preload()');
+    expect(warmBlock).not.toContain('TerminalScene.preload()');
+    expect(warmBlock).not.toContain('GitScene.preload()');
+  });
+  it('keeps heavy lazy ecosystems out of vite HTML modulepreload and separates raw HTML from sanitize', () => {
+    const viteConfigSource = readSource('../../../vite.config.ts');
+
+    expect(viteConfigSource).toContain('export function resolveModulePreloadDependencies(');
+    expect(viteConfigSource).toContain('resolveDependencies: resolveModulePreloadDependencies');
+    expect(viteConfigSource).toContain("return 'vendor-design-tokens'");
+    expect(viteConfigSource).toContain("return 'vendor-design-ui'");
+    expect(viteConfigSource).toContain("return 'vendor-katex'");
+    expect(viteConfigSource).toContain("return 'vendor-pdfjs'");
+    expect(viteConfigSource).toContain("return 'vendor-tiptap'");
+    const htmlChunkStart = viteConfigSource.indexOf("pkg === 'parse5'");
+    const htmlChunkEnd = viteConfigSource.indexOf("return 'vendor-markdown-html'", htmlChunkStart);
+    expect(htmlChunkStart).toBeGreaterThan(-1);
+    expect(htmlChunkEnd).toBeGreaterThan(htmlChunkStart);
+    expect(viteConfigSource.slice(htmlChunkStart, htmlChunkEnd)).not.toContain('hast-util-sanitize');
+  });
 });

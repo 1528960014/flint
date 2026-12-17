@@ -46,10 +46,12 @@ export const SparkPinnedDock: React.FC<SparkPinnedDockProps> = ({
   return (
     <section
       className="spark-dock"
+      data-openbitfun-component="spark-surfaces"
+      data-openbitfun-part="pinnedDock"
       aria-label={t('navigation.pinned')}
       data-testid="spark-pinned-section"
     >
-      <div className="spark-dock__head">
+      <div className="spark-dock__head" data-openbitfun-component="spark-surfaces" data-openbitfun-part="pinnedHead">
         <h2 className="spark-dock__title">
           <Pin size={13} strokeWidth={2} className="spark-dock__title-icon" aria-hidden="true" />
           <span>{t('navigation.pinned')}</span>
@@ -57,7 +59,7 @@ export const SparkPinnedDock: React.FC<SparkPinnedDockProps> = ({
         <span className="spark-dock__hint">{t('library.pinnedHint')}</span>
       </div>
 
-      <div className="spark-dock__tray" role="list">
+      <div className="spark-dock__tray" data-openbitfun-component="spark-surfaces" data-openbitfun-part="pinnedTray" role="list">
         {apps.map((app) => {
           const name = pickLocalizedString(app, currentLanguage, 'name');
           const isRunning = activeIdSet.has(app.id);
@@ -72,6 +74,8 @@ export const SparkPinnedDock: React.FC<SparkPinnedDockProps> = ({
               key={app.id}
               role="listitem"
               draggable
+              data-openbitfun-component="spark-surfaces"
+              data-openbitfun-part="pinnedItem"
               className={[
                 'spark-dock__item',
                 isRunning && 'is-running',

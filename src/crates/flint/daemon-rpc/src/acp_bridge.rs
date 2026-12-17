@@ -2574,7 +2574,11 @@ fn acp_usage_record(
     failed: bool,
 ) -> Option<StoredTokenUsageRecord> {
     let u = report.usage;
-    if u.input_tokens == 0 && u.output_tokens == 0 && u.total_tokens == 0 {
+    if u.input_tokens == 0
+        && u.output_tokens == 0
+        && u.total_tokens == 0
+        && u.cached_read_tokens.unwrap_or(0) == 0
+    {
         return None;
     }
     let channel = match client {
@@ -2584,6 +2588,29 @@ fn acp_usage_record(
         "claude-code" => "Claude Code",
         "codex" => "Codex",
         other => other,
+    };
+    let cached_tokens = u.cached_read_tokens.unwrap_or(0);
+    let cache_write_tokens = u.cached_write_tokens.unwrap_or(0);
+    let cache_input_semantics = if u.cached_read_tokens.is_some() {
+        if (cached_tokens > 0 || cache_write_tokens > 0)
+            && u.total_tokens > 0
+            && u.input_tokens
+                .saturating_add(cached_tokens)
+                .saturating_add(cache_write_tokens)
+                .saturating_add(u.output_tokens)
+                == u.total_tokens
+        {
+            Some(crate::ai_tools::CacheInputSemantics::Exclusive)
+        } else if u.total_tokens > 0
+            && u.input_tokens.saturating_add(u.output_tokens) == u.total_tokens
+            && cached_tokens <= u.input_tokens
+        {
+            Some(crate::ai_tools::CacheInputSemantics::Inclusive)
+        } else {
+            None
+        }
+    } else {
+        None
     };
     let key = format!("acp:{}", json!([client, sid, tid]));
     Some(StoredTokenUsageRecord {
@@ -2600,9 +2627,10 @@ fn acp_usage_record(
         input_tokens: u.input_tokens,
         output_tokens: u.output_tokens,
         total_tokens: u.total_tokens,
-        cached_tokens: u.cached_read_tokens.unwrap_or(0),
+        cached_tokens,
         cached_tokens_available: u.cached_read_tokens.is_some(),
-        cache_write_tokens: u.cached_write_tokens.unwrap_or(0),
+        cache_input_semantics,
+        cache_write_tokens,
         failed,
         ..Default::default()
     })

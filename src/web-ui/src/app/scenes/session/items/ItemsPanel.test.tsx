@@ -60,6 +60,7 @@ vi.mock('@openbitfun/ui', () => ({
   Tooltip: ({ children }: React.PropsWithChildren) => <>{children}</>,
   Icon: () => <svg aria-hidden="true" />,
   createOverlayPortal: (node: React.ReactNode) => node,
+  hasOverlayLayers: () => false,
 }));
 
 vi.mock('@/infrastructure/appearance/runtime/AppearanceOverlayHost', () => ({

@@ -109,7 +109,7 @@ export const ComposerEffortSurface = forwardRef<HTMLDivElement, React.HTMLAttrib
         window.clearTimeout(s.timer);
       };
     }, []);
-    return <Context.Provider value={feedback}><div {...props} ref={root}>
+    return <Context.Provider value={feedback}><div data-openbitfun-component="chat-input" data-openbitfun-part="effortSurface" {...props} ref={root}>
       {children}
       {enabled && <span aria-hidden="true" className="openbitfun-effort-surface__light" />}
     </div></Context.Provider>;

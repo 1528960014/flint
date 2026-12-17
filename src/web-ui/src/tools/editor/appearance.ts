@@ -8,7 +8,6 @@ export const editorToolAppearanceDescriptor: AppearanceSurfaceDescriptor = {
     { id: 'loading' },
     { id: 'error' },
     { id: 'saving' },
-    { id: 'readOnlyCodeBlock' },
     { id: 'meditorEditArea' },
   ],
   states: [

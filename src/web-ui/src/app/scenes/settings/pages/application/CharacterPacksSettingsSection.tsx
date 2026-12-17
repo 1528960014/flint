@@ -104,10 +104,10 @@ export const CharacterPacksSettingsSection: React.FC = () => {
         />
       </ConfigPageRow>
 
-      <div className="character-packs-settings__list" data-testid="character-packs-list">
+      <div className="character-packs-settings__list" data-openbitfun-component="character-packs-settings" data-openbitfun-part="list" data-testid="character-packs-list">
         {packs.map((pack) => (
-          <div key={pack.id} className="character-packs-settings__card">
-            <div className="character-packs-settings__previews" aria-hidden="true">
+          <div key={pack.id} className="character-packs-settings__card" data-openbitfun-component="character-packs-settings" data-openbitfun-part="card">
+            <div className="character-packs-settings__previews" data-openbitfun-component="character-packs-settings" data-openbitfun-part="previews" aria-hidden="true">
               {PREVIEW_INDICES.slice(0, Math.min(4, pack.characterCount)).map((idx) => (
                 <span key={idx} className="character-packs-settings__preview-tile">
                   <SceneGraphCharacter
@@ -121,7 +121,7 @@ export const CharacterPacksSettingsSection: React.FC = () => {
                 </span>
               ))}
             </div>
-            <div className="character-packs-settings__meta">
+            <div className="character-packs-settings__meta" data-openbitfun-component="character-packs-settings" data-openbitfun-part="meta">
               <div className="character-packs-settings__title-row">
                 <strong className="character-packs-settings__name">{pack.displayName}</strong>
                 <span className="character-packs-settings__badge">

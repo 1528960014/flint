@@ -1,0 +1,33 @@
+import type { AppearanceSurfaceDescriptor } from '@/infrastructure/appearance';
+
+export const prismSuiteAppearanceDescriptor: AppearanceSurfaceDescriptor = {
+  id: 'prism-suite',
+  parts: [
+    { id: 'contextVial' },
+    { id: 'vialTube' },
+    { id: 'vialStage' },
+    { id: 'quotaPanel' },
+    { id: 'homeStudio' },
+    { id: 'homeHeader' },
+    { id: 'homeGrid' },
+    { id: 'homeFooter' },
+    { id: 'mascotRig' },
+    { id: 'mascotStage' },
+    { id: 'mascotTrigger' },
+    { id: 'mascotToast' },
+    { id: 'periodicPicker' },
+    { id: 'periodicToolbar' },
+    { id: 'periodicStage' },
+    { id: 'periodicOled' },
+    { id: 'wallpaperLayer' },
+    { id: 'wallpaperScrim' },
+    { id: 'widgetsCard' },
+    { id: 'widgetsHeader' },
+    { id: 'widgetsList' },
+    { id: 'widgetsRow' },
+    { id: 'workbenchOutline' },
+    { id: 'workbenchRail' },
+    { id: 'workbenchPopover' },
+    { id: 'workbenchList' },
+  ],
+};

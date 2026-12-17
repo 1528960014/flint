@@ -6,10 +6,14 @@
  * semantic tokens via `color-mix()` and typography consumes `--openbitfun-type-*`.
  */
 
+// The design-system inline layer wrapper must not demote the modal into a low
+// stacking context: the modal keeps its own --openbitfun-layer-modal z-index.
+div[data-openbitfun-overlay-layer]:has(> .openbitfun-settings-modal) {
+  z-index: auto !important;
+}
+
 .openbitfun-settings-modal {
   --settings-modal-hairline: 1px;
-  --settings-modal-ease-spring: var(--flint-ease-arc, cubic-bezier(0.22, 1, 0.36, 1));
-  --settings-modal-ease-snappy: var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
 
   position: fixed;
   inset: 0;
@@ -18,7 +22,7 @@
   align-items: center;
   justify-content: center;
   background: color-mix(in srgb, var(--openbitfun-color-overlay-scrim) 72%, transparent);
-  animation: openbitfun-settings-modal-scrim-enter 200ms var(--settings-modal-ease-spring) both;
+  animation: flint-fade-in 200ms var(--flint-ease-arc) both;
 
   &__surface {
     position: relative;
@@ -39,7 +43,7 @@
     contain: layout style;
     isolation: isolate;
     will-change: opacity, transform;
-    animation: openbitfun-settings-modal-enter 260ms var(--settings-modal-ease-spring) both;
+    animation: openbitfun-settings-modal-enter 260ms var(--flint-ease-arc) both;
   }
 
   &__sidebar {
@@ -89,33 +93,33 @@
     height: 28px;
     padding: 0 8px;
     border-radius: var(--openbitfun-radius-base, var(--openbitfun-radius-sm));
-    border: var(--settings-modal-hairline) solid var(--flint-hairline, color-mix(in srgb, var(--openbitfun-color-border-subtle) 86%, transparent));
+    border: var(--settings-modal-hairline) solid var(--flint-hairline);
     background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 88%, transparent);
-    box-shadow: var(--flint-shadow-card, none);
+    box-shadow: var(--flint-shadow-card);
     color: var(--openbitfun-color-content-secondary);
     cursor: pointer;
     transform-origin: center;
     transition:
-      background-color var(--flint-dur-fast, 140ms) var(--settings-modal-ease-snappy),
-      border-color var(--flint-dur-fast, 140ms) var(--settings-modal-ease-snappy),
-      color var(--flint-dur-fast, 140ms) var(--settings-modal-ease-snappy),
-      box-shadow var(--flint-dur-fast, 140ms) var(--settings-modal-ease-snappy),
-      transform var(--flint-dur-fast, 140ms) var(--settings-modal-ease-spring);
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      color var(--flint-dur-fast) var(--flint-ease-snappy),
+      box-shadow var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-arc);
 
     &:hover {
       background: var(--openbitfun-color-action-neutral-surface-hover);
-      border-color: var(--flint-hairline-elevated, color-mix(in srgb, var(--openbitfun-color-border-default) 88%, transparent));
+      border-color: var(--flint-hairline-elevated);
       color: var(--openbitfun-color-content-primary);
     }
 
     &:active {
-      transform: scale(var(--flint-press-scale, 0.96));
+      transform: scale(var(--flint-press-scale));
     }
 
     &:focus-visible {
-      outline: none;
-      border-color: var(--openbitfun-color-accent-default);
-      box-shadow: 0 0 0 2px color-mix(in srgb, var(--openbitfun-color-accent-default) 24%, transparent);
+      outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
+      outline-offset: var(--openbitfun-focus-offset);
+      border-color: var(--openbitfun-color-focus-ring);
     }
   }
 
@@ -128,7 +132,7 @@
     color: var(--openbitfun-color-content-muted);
     padding: 0 4px;
     border-radius: var(--openbitfun-radius-xs);
-    border: var(--settings-modal-hairline) solid var(--flint-hairline, color-mix(in srgb, var(--openbitfun-color-border-subtle) 72%, transparent));
+    border: var(--settings-modal-hairline) solid var(--flint-hairline);
     background: color-mix(in srgb, var(--openbitfun-color-content-primary) 5%, transparent);
     pointer-events: none;
   }
@@ -173,15 +177,6 @@
       width: 200px;
       min-width: 200px;
     }
-  }
-}
-
-@keyframes openbitfun-settings-modal-scrim-enter {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
   }
 }
 

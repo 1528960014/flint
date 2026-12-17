@@ -12,6 +12,12 @@ pub struct UsageCounters {
     pub cached_tokens: u64,
     pub cache_write_tokens: u64,
     pub cache_reported_input_tokens: u64,
+    pub cache_comparable_read_tokens: u64,
+    pub cache_comparable_input_tokens: u64,
+    /// Raw `input_tokens` contributed ONLY by records that entered comparable cache telemetry (same unit as `input_tokens`).
+    pub cache_comparable_raw_input_tokens: u64,
+    /// Number of requests excluded from comparable cache telemetry (unreported or inconsistent semantics).
+    pub cache_uncomparable_requests: u32,
     pub tokens: u64,
     pub requests: u32,
 }
@@ -25,13 +31,34 @@ impl UsageCounters {
         self.cache_reported_input_tokens = self
             .cache_reported_input_tokens
             .saturating_add(r.reported_input());
+        if let Some((comp_read, comp_input)) = r.comparable_cache_io() {
+            self.cache_comparable_read_tokens = self
+                .cache_comparable_read_tokens
+                .saturating_add(comp_read);
+            self.cache_comparable_input_tokens = self
+                .cache_comparable_input_tokens
+                .saturating_add(comp_input);
+            // Count raw input coverage capped by reported_input if explicit partial reported_input was set (< input_tokens)
+            let covered_raw = if let Some(explicit_reported) = r.cache_reported_input_tokens {
+                explicit_reported.min(r.input_tokens)
+            } else {
+                r.input_tokens
+            };
+            self.cache_comparable_raw_input_tokens = self
+                .cache_comparable_raw_input_tokens
+                .saturating_add(covered_raw);
+        } else {
+            self.cache_uncomparable_requests = self.cache_uncomparable_requests.saturating_add(1);
+        }
         self.tokens = self.tokens.saturating_add(r.total_tokens);
         self.requests = self.requests.saturating_add(1);
     }
 
     fn rate(&self) -> Option<f64> {
-        (self.cache_reported_input_tokens > 0)
-            .then(|| self.cached_tokens as f64 / self.cache_reported_input_tokens as f64)
+        (self.cache_comparable_input_tokens > 0).then(|| {
+            (self.cache_comparable_read_tokens as f64 / self.cache_comparable_input_tokens as f64)
+                .clamp(0.0, 1.0)
+        })
     }
 }
 
@@ -322,11 +349,7 @@ pub(super) fn aggregate(
             }
         }
         total.add(r);
-        fresh_input_tokens = fresh_input_tokens.saturating_add(
-            r.reported_input()
-                .saturating_sub(r.cached_tokens)
-                .saturating_sub(r.cache_write_tokens),
-        );
+        fresh_input_tokens = fresh_input_tokens.saturating_add(r.fresh_input());
         if r.unknown_usage {
             unknown_usage_requests = unknown_usage_requests.saturating_add(1);
         }
@@ -433,6 +456,11 @@ pub(super) fn aggregate(
             total_tokens: c.tokens,
             cache_read_tokens: c.cached_tokens,
             cache_write_tokens: c.cache_write_tokens,
+            cache_reported_input_tokens: c.cache_reported_input_tokens,
+            cache_comparable_read_tokens: c.cache_comparable_read_tokens,
+            cache_comparable_input_tokens: c.cache_comparable_input_tokens,
+            cache_comparable_raw_input_tokens: c.cache_comparable_raw_input_tokens,
+            cache_uncomparable_requests: c.cache_uncomparable_requests,
             cache_hit_rate: c.rate(),
         })
         .collect::<Vec<_>>()
@@ -450,6 +478,10 @@ pub(super) fn aggregate(
         total_cached_tokens: total.cached_tokens,
         total_cache_write_tokens: total.cache_write_tokens,
         total_cache_reported_input_tokens: total.cache_reported_input_tokens,
+        total_cache_comparable_read_tokens: total.cache_comparable_read_tokens,
+        total_cache_comparable_input_tokens: total.cache_comparable_input_tokens,
+        total_cache_comparable_raw_input_tokens: total.cache_comparable_raw_input_tokens,
+        total_cache_uncomparable_requests: total.cache_uncomparable_requests,
         unrouted_models: ranked(unrouted_models),
         main_tokens: main,
         fresh_input_tokens,

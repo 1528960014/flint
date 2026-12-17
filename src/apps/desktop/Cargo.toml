@@ -74,6 +74,8 @@ openbitfun-agent-tools = { path = "../../crates/execution/tool-contracts", featu
 openbitfun-transport = { path = "../../crates/adapters/transport", features = ["tauri-adapter"] }
 openbitfun-events = { path = "../../crates/contracts/events" }
 openbitfun-acp = { path = "../../crates/interfaces/acp", default-features = false, features = ["client"] }
+flint-collab-protocol = { path = "../../crates/flint/collab-protocol" }
+flint-collab-room = { path = "../../crates/flint/collab-room", features = ["runtime"] }
 flint-kernel = { path = "../../crates/flint/kernel" }
 flint-harness = { path = "../../crates/flint/harness" }
 dashmap = { workspace = true }
@@ -133,6 +135,7 @@ resvg = { workspace = true }
 tempfile = { workspace = true }
 
 [dev-dependencies]
+flint-relay-server = { path = "../../crates/flint/relay-server" }
 openbitfun-core = { path = "../../crates/assembly/core", features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 

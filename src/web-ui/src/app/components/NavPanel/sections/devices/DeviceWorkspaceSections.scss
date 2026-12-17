@@ -94,7 +94,7 @@
     flex: 0 0 auto;
     color: var(--openbitfun-color-content-secondary);
     opacity: var(--openbitfun-opacity-muted);
-    animation: openbitfun-nav-session-spin 1s linear infinite;
+    animation: flint-spin 1s linear infinite;
   }
 
   &__device-body {
@@ -108,5 +108,11 @@
     padding: var(--openbitfun-space-1) var(--openbitfun-space-2);
     color: var(--openbitfun-color-content-muted);
     font-size: var(--openbitfun-type-meta-font-size);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .openbitfun-nav-panel__device-spinner {
+    animation: none;
   }
 }

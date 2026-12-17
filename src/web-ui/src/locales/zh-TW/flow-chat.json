@@ -3737,7 +3737,8 @@
       "members": "{{strategy}} · {{total}} 個模型",
       "orderedDescription": "分配時選擇首個可用模型，目前模型可用時保持綁定。",
       "balancedDescription": "將不同對話分配給各個模型，目前模型可用時保持綁定。"
-    }
+    },
+    "back": "返回"
   },
   "reasoningEffort": {
     "title": "推理深度",
@@ -4079,7 +4080,32 @@
   "antigravityChip": {
     "accountFallback": "Antigravity 帳號",
     "switchAccount": "切換 Antigravity 帳號",
-    "activeAccount": "目前 Antigravity 帳號：{{account}}"
+    "activeAccount": "目前 Antigravity 帳號：{{account}}",
+    "accountsHeading": "Antigravity 帳號",
+    "addAccount": "新增 Google 帳號",
+    "addAccountTitle": "新增 Antigravity 帳號",
+    "cancel": "取消",
+    "codePlaceholder": "貼上授權碼（Authorization code）",
+    "copied": "已複製連結",
+    "copyFailed": "複製連結失敗，請手動開啟瀏覽器",
+    "copyLink": "複製授權連結",
+    "loginDescription": "完全獨立於本機 Antigravity 用戶端，每個帳號單獨隔離儲存；若要新增其他 Google 帳號，建議複製連結在無痕視窗或切換帳號後授權。",
+    "loginSuccess": "Antigravity 帳號已登入並切換生效",
+    "manageAccounts": "管理帳號與憑證",
+    "openBrowser": "開啟瀏覽器",
+    "openBrowserHint": "未能自動啟動瀏覽器，請點選「複製授權連結」後手動貼上至瀏覽器開啟。",
+    "removeAccount": "移除此帳號",
+    "removedAccount": "已移除帳號 {{account}}",
+    "retry": "重新開始",
+    "signInTitle": "登入 Antigravity 帳號",
+    "signInTrigger": "登入 Antigravity",
+    "startingLogin": "正在產生 Google 授權連結…",
+    "step1Title": "1. 在瀏覽器完成 Google 授權",
+    "step2Title": "2. 貼上回呼頁面顯示的授權碼",
+    "switchedTo": "已切換至 {{account}}",
+    "switchFailed": "切換帳號失敗，請重試或重新登入該帳號",
+    "verifyAndSignIn": "驗證並登入",
+    "verifyingCode": "正在驗證授權碼並儲存帳號…"
   },
   "turnCheckpoint": {
     "dealStrip": {
@@ -4104,7 +4130,13 @@
       "stateMerged": "已合併",
       "stateInterrupted": "已中斷",
       "stateStopped": "已停止",
-      "openWorkerSession": "檢視子代理工作階段"
+      "openWorkerSession": "檢視子代理工作階段",
+      "delegationLatest": "最新進展",
+      "delegationError": "異常說明",
+      "delegationGoal": "任務目標",
+      "delegationDoneMeans": "驗收標準",
+      "openAssistantSession": "開啟{{name}}工作階段",
+      "openAssistantSessionTooltip": "前往{{name}}工作階段"
     },
     "badgePending": "檢查點尚未載入",
     "badgeExact": "工作區檢查點可用",

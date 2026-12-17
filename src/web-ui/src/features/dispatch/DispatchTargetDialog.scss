@@ -161,13 +161,7 @@
   }
 
   &__spin {
-    animation: dispatch-install-spin 1s linear infinite;
-  }
-}
-
-@keyframes dispatch-install-spin {
-  to {
-    transform: rotate(360deg);
+    animation: flint-spin 1s linear infinite;
   }
 }
 

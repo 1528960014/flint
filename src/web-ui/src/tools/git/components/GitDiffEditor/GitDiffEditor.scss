@@ -220,7 +220,7 @@ $_diff-padding-desktop: 32px;
     font-size: var(--openbitfun-type-label-md-font-size);
     font-family: var(--openbitfun-type-code-md-font-family);
     z-index: var(--openbitfun-layer-overlay);
-    animation: git-diff-editor-fade-in 0.2s ease-out;
+    animation: flint-fade-in 0.2s ease-out;
     backdrop-filter: blur(4px);
     box-shadow: 0 2px 8px color-mix(in srgb, var(--openbitfun-color-content-on-light) 30%, transparent);
   }
@@ -239,7 +239,7 @@ $_diff-padding-desktop: 32px;
     justify-content: center;
     gap: var(--openbitfun-space-4);
     z-index: var(--openbitfun-layer-overlay);
-    animation: git-diff-editor-fade-in 0.2s ease-out;
+    animation: flint-fade-in 0.2s ease-out;
 
     p {
       font-size: var(--openbitfun-type-body-md-font-size);
@@ -256,7 +256,7 @@ $_diff-padding-desktop: 32px;
     border: $_diff-spinner-border solid var(--openbitfun-color-action-secondary-hover);
     border-top-color: var(--openbitfun-color-accent-default);
     border-radius: var(--openbitfun-radius-pill);
-    animation: git-diff-editor-spin var(--openbitfun-motion-duration-lazy) var(--openbitfun-motion-easing-standard) infinite;
+    animation: flint-spin var(--openbitfun-motion-duration-lazy) var(--openbitfun-motion-easing-standard) infinite;
     box-shadow: 
       0 0 20px color-mix(in srgb, var(--openbitfun-color-accent-default) 30%, transparent),
       0 0 40px var(--openbitfun-color-action-secondary-hover);
@@ -270,7 +270,7 @@ $_diff-padding-desktop: 32px;
     padding: $_diff-padding-desktop;
     text-align: center;
     flex: 1;
-    animation: git-diff-editor-fade-in 200ms ease-out;
+    animation: flint-fade-in 200ms ease-out;
   }
 
   &__completed-icon {
@@ -349,30 +349,12 @@ $_diff-padding-desktop: 32px;
   }
 }
 
-@keyframes git-diff-editor-spin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 @keyframes git-diff-editor-pulse {
   0%, 100% {
     opacity: 1;
   }
   50% {
     opacity: 0.6;
-  }
-}
-
-@keyframes git-diff-editor-fade-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
   }
 }
 

@@ -1,0 +1,2310 @@
+.collab-room {
+  display: grid;
+  // Lane B: the right inspector drawer is conditional. Two tracks by default
+  // so the 768px reading rail stays centered; opening the drawer adds the
+  // third track (no width animation - the drawer swaps in instantly).
+  grid-template-columns: 17.5rem minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  block-size: 100%;
+  min-block-size: 0;
+  background: var(--openbitfun-color-surface-canvas);
+  color: var(--openbitfun-color-content-primary);
+  font-size: var(--openbitfun-type-body-sm-font-size);
+
+  &--inspector-open {
+    grid-template-columns: 17.5rem minmax(0, 1fr) 19.5rem;
+  }
+
+  // Standalone fallback topbar (hosted mode hoists this into SceneTopBar via
+  // SceneChromeContribution, so this header only renders outside the shell).
+  &__topbar {
+    display: flex;
+    grid-row: 1;
+    grid-column: 1 / -1;
+    align-items: center;
+    min-inline-size: 0;
+    min-block-size: var(--openbitfun-layout-toolbar-md-height);
+    block-size: var(--openbitfun-layout-toolbar-md-height);
+    padding-inline: var(--openbitfun-space-3);
+    border-block-end: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+    background: var(--flint-topbar-surface);
+  }
+
+  &__pane {
+    display: flex;
+    flex-direction: column;
+    grid-row: 2;
+    min-inline-size: 0;
+    min-block-size: 0;
+    overflow: hidden;
+
+    &--left {
+      grid-column: 1;
+      border-inline-end: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+      background: color-mix(in srgb, var(--openbitfun-color-surface-subtle) 92%, var(--openbitfun-color-surface-canvas));
+    }
+
+    &--center {
+      position: relative;
+      grid-column: 2;
+      background: var(--openbitfun-color-surface-canvas);
+
+      // 768px reading rail, aligned with the flow-chat transcript benchmark:
+      // on wide panes the topic filter, timeline, and composer share one
+      // centered column instead of letting single chat lines stretch edge to edge.
+      > .collab-room__mentions-bar,
+      > .collab-room__hop-banner,
+      > .collab-room__scroll,
+      > .collab-room__composer {
+        inline-size: 100%;
+        max-inline-size: 48rem;
+        margin-inline: auto;
+      }
+
+      > .collab-room__composer {
+        inline-size: calc(100% - var(--openbitfun-space-6));
+        margin-block-end: var(--openbitfun-space-4);
+      }
+    }
+
+    &--right {
+      grid-column: 3;
+      border-inline-start: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+      background: color-mix(in srgb, var(--openbitfun-color-surface-subtle) 92%, var(--openbitfun-color-surface-canvas));
+      box-shadow: var(--flint-shadow-scene-edge);
+    }
+  }
+
+  &__section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--openbitfun-space-2);
+    padding: var(--openbitfun-space-3) var(--openbitfun-space-4);
+    border-block-end: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+  }
+
+  &__heading {
+    margin: 0;
+    color: var(--openbitfun-color-content-primary);
+    font-family: var(--openbitfun-type-heading-section-font-family);
+    font-size: var(--openbitfun-type-heading-section-font-size);
+    font-weight: var(--openbitfun-type-heading-section-font-weight);
+    line-height: var(--openbitfun-type-heading-section-line-height);
+    letter-spacing: var(--openbitfun-type-heading-section-letter-spacing);
+  }
+
+  &__card-title {
+    margin: 0;
+    color: var(--openbitfun-color-content-primary);
+    font-family: var(--openbitfun-type-heading-card-font-family);
+    font-size: var(--openbitfun-type-heading-card-font-size);
+    font-weight: var(--openbitfun-type-heading-card-font-weight);
+    line-height: var(--openbitfun-type-heading-card-line-height);
+    letter-spacing: var(--openbitfun-type-heading-card-letter-spacing);
+  }
+
+  &__subhead {
+    margin: 0;
+    color: var(--openbitfun-color-content-secondary);
+    font-size: var(--openbitfun-type-support-font-size);
+    line-height: var(--openbitfun-type-modifier-leading-support-line-height);
+  }
+
+  &__actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--openbitfun-space-2);
+    padding: var(--openbitfun-space-3);
+    border-block-end: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+  }
+
+  &__action-fill {
+    inline-size: 100%;
+    justify-content: center;
+  }
+
+  &__form {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-2);
+    padding: var(--openbitfun-space-3) var(--openbitfun-space-4);
+    border-block-end: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+    background: var(--openbitfun-color-surface-raised);
+
+    &--modal {
+      gap: var(--openbitfun-space-3);
+      padding: 0;
+      border-block-end: none;
+      background: transparent;
+    }
+  }
+
+  &__form-footer {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--openbitfun-space-2);
+    padding-block-start: var(--openbitfun-space-1);
+  }
+
+  &__scroll {
+    flex: 1 1 auto;
+    min-block-size: 0;
+    overflow-y: auto;
+    padding: var(--openbitfun-space-3) var(--openbitfun-space-4);
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-3);
+
+    &--rail {
+      padding: var(--openbitfun-space-2) var(--openbitfun-space-3) var(--openbitfun-space-4);
+      gap: var(--openbitfun-space-4);
+    }
+
+    &--inspector {
+      padding: var(--openbitfun-space-3);
+      gap: var(--openbitfun-space-3);
+    }
+  }
+
+  &__rail-empty {
+    margin: var(--openbitfun-space-2) 0 0;
+    padding: var(--openbitfun-space-4) var(--openbitfun-space-3);
+    border: var(--openbitfun-border-width-default) dashed var(--flint-hairline-elevated);
+    border-radius: var(--openbitfun-radius-md);
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-support-font-size);
+    text-align: center;
+  }
+
+  // ---- Timeline: flagship conversation-grade message flow ----
+
+  &__timeline {
+    position: relative;
+    gap: var(--openbitfun-space-1);
+    padding: var(--openbitfun-space-5) var(--openbitfun-space-3) var(--openbitfun-space-5);
+  }
+
+  &__topic-bar {
+    padding: var(--openbitfun-space-2) var(--openbitfun-space-3);
+    border-block-end: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+  }
+
+  &__day-divider {
+    display: flex;
+    align-items: center;
+    gap: var(--openbitfun-space-3);
+    margin-block: var(--openbitfun-space-4) var(--openbitfun-space-2);
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-code-meta-font-size);
+    line-height: var(--openbitfun-type-code-meta-line-height);
+
+    &::before,
+    &::after {
+      content: '';
+      flex: 1 1 auto;
+      block-size: var(--openbitfun-border-width-default);
+      background: linear-gradient(
+        90deg,
+        transparent,
+        var(--flint-hairline) 24%,
+        var(--flint-hairline) 76%,
+        transparent
+      );
+    }
+  }
+
+  &__day-divider-pill {
+    flex-shrink: 0;
+    padding: 0 var(--openbitfun-space-3);
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+    border-radius: var(--openbitfun-radius-pill);
+    background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 84%, transparent);
+    box-shadow: var(--flint-specular-subtle);
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-micro-font-size);
+    font-weight: var(--openbitfun-type-label-sm-font-weight);
+    line-height: var(--openbitfun-type-modifier-leading-support-line-height);
+    letter-spacing: var(--openbitfun-type-meta-letter-spacing);
+  }
+
+  &__message-row {
+    position: relative;
+    display: flex;
+    align-items: flex-start;
+    gap: var(--openbitfun-space-3);
+    padding: var(--openbitfun-space-2) var(--openbitfun-space-3);
+    border: var(--openbitfun-border-width-default) solid transparent;
+    border-radius: var(--openbitfun-radius-md);
+    transition:
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      box-shadow var(--flint-dur-fast) var(--flint-ease-snappy);
+
+    &:hover,
+    &:focus-within {
+      background: color-mix(in srgb, var(--openbitfun-color-action-quiet-hover) 72%, transparent);
+      border-color: color-mix(in srgb, var(--flint-hairline) 80%, transparent);
+    }
+
+    // Four-tier subtle identity hierarchy: self / peer / local AI / cloud Dot.
+    &--self {
+      background: color-mix(in srgb, var(--openbitfun-color-accent-default) 4%, transparent);
+
+      &:hover,
+      &:focus-within {
+        background: color-mix(in srgb, var(--openbitfun-color-accent-default) 7%, var(--openbitfun-color-action-quiet-hover));
+        border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 16%, var(--flint-hairline));
+      }
+    }
+
+    &--peer {
+      background: transparent;
+    }
+
+    // Verified local AI assistant reply: subtly elevated card surface + left semantic edge.
+    &--agent {
+      margin-block: var(--openbitfun-space-1);
+      padding: var(--openbitfun-space-3);
+      border-color: color-mix(in srgb, var(--openbitfun-color-status-info-border) 38%, var(--flint-hairline));
+      background: color-mix(in srgb, var(--openbitfun-color-status-info-surface) 30%, var(--openbitfun-color-surface-raised));
+      box-shadow:
+        inset 3px 0 0 var(--openbitfun-color-status-info-content),
+        var(--flint-specular-subtle);
+
+      &:hover,
+      &:focus-within {
+        border-color: color-mix(in srgb, var(--openbitfun-color-status-info-border) 58%, var(--flint-hairline-elevated));
+        background: color-mix(in srgb, var(--openbitfun-color-status-info-surface) 40%, var(--openbitfun-color-surface-raised));
+      }
+    }
+
+    // External cloud Dot reply: distinct accent-tinted elevation + crisp left rail.
+    &--dot {
+      border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 28%, var(--flint-hairline));
+      background: color-mix(in srgb, var(--openbitfun-color-accent-default) 6%, var(--openbitfun-color-surface-raised));
+      box-shadow:
+        inset 3px 0 0 var(--openbitfun-color-accent-default),
+        var(--flint-specular-subtle);
+
+      &:hover,
+      &:focus-within {
+        border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 44%, var(--flint-hairline-elevated));
+        background: color-mix(in srgb, var(--openbitfun-color-accent-default) 9%, var(--openbitfun-color-surface-raised));
+      }
+    }
+
+    &--merged {
+      margin-block-start: 0;
+      padding-block-start: var(--openbitfun-space-1);
+    }
+
+    &--highlighted {
+      background: var(--openbitfun-color-selection-surface);
+      border-color: var(--openbitfun-color-status-info-border);
+      box-shadow: inset 0 0 0 var(--openbitfun-border-width-default) var(--openbitfun-color-status-info-border);
+    }
+
+    &--degraded {
+      justify-content: center;
+      background: color-mix(in srgb, var(--openbitfun-color-surface-subtle) 70%, transparent);
+      border-color: var(--flint-hairline);
+    }
+  }
+
+  &__avatar {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    inline-size: 1.875rem;
+    block-size: 1.875rem;
+    margin-block-start: 1px;
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+    border-radius: var(--openbitfun-radius-md);
+    background: var(--openbitfun-color-surface-tertiary);
+    box-shadow: var(--flint-specular-subtle);
+    color: var(--openbitfun-color-content-secondary);
+    font-size: var(--openbitfun-type-label-xs-font-size);
+    font-weight: var(--openbitfun-type-label-selected-font-weight);
+
+    &--agent {
+      border-color: color-mix(in srgb, var(--openbitfun-color-status-info-border) 55%, transparent);
+      background: var(--openbitfun-color-status-info-surface);
+      color: var(--openbitfun-color-status-info-content);
+    }
+
+    &--dot {
+      border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 42%, transparent);
+      background: color-mix(in srgb, var(--openbitfun-color-accent-default) 14%, var(--openbitfun-color-surface-raised));
+      color: var(--openbitfun-color-accent-default);
+    }
+
+    &--self {
+      border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 60%, transparent);
+      background: var(--openbitfun-color-accent-default);
+      color: var(--openbitfun-color-content-on-dark);
+    }
+
+    // Invisible placeholder keeps merged rows aligned with their thread head.
+    &--ghost {
+      visibility: hidden;
+      border-color: transparent;
+      background: transparent;
+      box-shadow: none;
+    }
+  }
+
+  &__message-main {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--openbitfun-space-1);
+    min-inline-size: 0;
+  }
+
+  &__message-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    min-inline-size: 0;
+    inline-size: 100%;
+    padding-inline-end: 4.5rem;
+  }
+
+  &__message-author {
+    overflow: hidden;
+    color: var(--openbitfun-color-content-primary);
+    font-size: var(--openbitfun-type-label-sm-font-size);
+    font-weight: var(--openbitfun-type-label-selected-font-weight);
+    line-height: var(--openbitfun-type-modifier-leading-ui-line-height);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__message-self-badge {
+    padding: 0 var(--openbitfun-space-1);
+    border: var(--openbitfun-border-width-default) solid color-mix(in srgb, var(--openbitfun-color-accent-default) 24%, transparent);
+    border-radius: var(--openbitfun-radius-pill);
+    background: color-mix(in srgb, var(--openbitfun-color-accent-default) 10%, transparent);
+    color: var(--openbitfun-color-accent-default);
+    font-size: var(--openbitfun-type-micro-font-size);
+    font-weight: var(--openbitfun-type-label-sm-font-weight);
+    line-height: var(--openbitfun-type-modifier-leading-support-line-height);
+  }
+
+  &__message-agentmeta {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--openbitfun-space-1);
+    min-inline-size: 0;
+    color: var(--openbitfun-color-content-muted);
+    font-family: var(--openbitfun-type-code-meta-font-family);
+    font-size: var(--openbitfun-type-code-meta-font-size);
+    line-height: var(--openbitfun-type-code-meta-line-height);
+    opacity: 0.84;
+  }
+
+  &__message-time {
+    flex-shrink: 0;
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-code-meta-font-size);
+    line-height: var(--openbitfun-type-code-meta-line-height);
+    font-variant-numeric: tabular-nums;
+  }
+
+  &__message-body {
+    inline-size: 100%;
+    max-inline-size: 100%;
+    color: var(--openbitfun-color-content-primary);
+    overflow-wrap: anywhere;
+  }
+
+  // Flagship Markdown typography polish scoped to collab room messages.
+  // Table & code-block surfaces are owned by Markdown.scss (.table-wrapper /
+  // .code-block-wrapper) so we only tune spacing tokens here.
+  &__message-markdown {
+    --markdown-block-gap: var(--openbitfun-space-2);
+    --markdown-code-block-gap: var(--openbitfun-space-2);
+    --markdown-table-cell-pad-y: var(--openbitfun-space-1);
+
+    p {
+      line-height: var(--openbitfun-type-flow-body-line-height);
+    }
+
+    :not(pre) > code {
+      padding: 0.1em 0.38em;
+      border: var(--openbitfun-border-width-default) solid var(--flint-hairline-elevated);
+      border-radius: var(--openbitfun-radius-sm);
+      background: color-mix(in srgb, var(--openbitfun-component-markdown-code-background) 86%, transparent);
+      font-family: var(--openbitfun-type-code-sm-font-family);
+      font-size: var(--openbitfun-type-code-sm-font-size);
+    }
+
+    blockquote {
+      margin-inline: 0;
+      padding: var(--openbitfun-space-1) var(--openbitfun-space-3);
+      border-inline-start: 2px solid color-mix(in srgb, var(--openbitfun-color-accent-default) 56%, var(--flint-hairline-elevated));
+      border-radius: 0 var(--openbitfun-radius-sm) var(--openbitfun-radius-sm) 0;
+      background: color-mix(in srgb, var(--openbitfun-color-surface-tertiary) 42%, transparent);
+      color: var(--openbitfun-color-content-secondary);
+    }
+
+    ul,
+    ol {
+      padding-inline-start: var(--openbitfun-space-5);
+    }
+  }
+
+  // Floating glass hover action capsule riding above the top-right border so it
+  // never occludes message-head timestamps or merged-row first lines.
+  &__message-actions {
+    position: absolute;
+    inset-block-start: -0.75rem;
+    inset-inline-end: var(--openbitfun-space-3);
+    z-index: 2;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline-elevated);
+    border-radius: var(--openbitfun-radius-pill);
+    background: var(--flint-glass-floating);
+    box-shadow: var(--flint-shadow-floating);
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transform: translate3d(0, -2px, 0);
+    transition:
+      opacity var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-snappy);
+  }
+
+  &__message-row:hover .collab-room__message-actions,
+  &__message-row:focus-within .collab-room__message-actions {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transform: translate3d(0, 0, 0);
+  }
+
+  &__action-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 1.5rem;
+    block-size: 1.5rem;
+    padding: 0;
+    border: none;
+    border-radius: var(--openbitfun-radius-pill);
+    background: transparent;
+    color: var(--openbitfun-color-content-muted);
+    cursor: pointer;
+    transition:
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      color var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-snappy);
+
+    &:hover {
+      background: var(--openbitfun-color-action-quiet-hover);
+      color: var(--openbitfun-color-content-primary);
+    }
+
+    &:active {
+      transform: scale(var(--flint-press-scale-icon));
+    }
+
+    &:focus-visible {
+      outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
+      outline-offset: var(--openbitfun-focus-offset);
+    }
+  }
+
+  // Interactive quote-reply card with semantic left vertical bar.
+  &__reply-quote {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    max-inline-size: min(100%, 34rem);
+    padding: var(--openbitfun-space-1) var(--openbitfun-space-3);
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+    border-inline-start: 2px solid var(--openbitfun-color-status-info-content);
+    border-radius: var(--openbitfun-radius-sm);
+    background: color-mix(in srgb, var(--openbitfun-color-surface-tertiary) 68%, transparent);
+    box-shadow: var(--flint-specular-subtle);
+    color: var(--openbitfun-color-content-secondary);
+    font-size: var(--openbitfun-type-support-font-size);
+    line-height: var(--openbitfun-type-modifier-leading-support-line-height);
+    text-align: start;
+    cursor: pointer;
+    transition:
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-snappy);
+
+    &:hover:not(:disabled) {
+      background: color-mix(in srgb, var(--openbitfun-color-status-info-surface) 45%, var(--openbitfun-color-surface-tertiary));
+      border-color: var(--openbitfun-color-status-info-border);
+      border-inline-start-color: var(--openbitfun-color-status-info-content);
+    }
+
+    &:active:not(:disabled) {
+      transform: scale(var(--flint-press-scale-row));
+    }
+
+    &:disabled {
+      cursor: default;
+      opacity: 0.7;
+    }
+
+    &:focus-visible {
+      outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
+      outline-offset: var(--openbitfun-focus-offset);
+    }
+  }
+
+  &__reply-quote-label {
+    flex-shrink: 0;
+    color: var(--openbitfun-color-status-info-content);
+    font-size: var(--openbitfun-type-label-xs-font-size);
+    font-weight: var(--openbitfun-type-label-selected-font-weight);
+  }
+
+  &__reply-quote-excerpt {
+    overflow: hidden;
+    color: var(--openbitfun-color-content-secondary);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__thinking-indicator {
+    display: inline-flex;
+    align-items: center;
+    align-self: flex-start;
+    gap: var(--openbitfun-space-2);
+    margin-block-start: var(--openbitfun-space-1);
+    padding: var(--openbitfun-space-1) var(--openbitfun-space-3);
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+    border-radius: var(--openbitfun-radius-pill);
+    background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 84%, transparent);
+    box-shadow: var(--flint-specular-subtle);
+    color: var(--openbitfun-color-content-secondary);
+    font-size: var(--openbitfun-type-support-font-size);
+    line-height: var(--openbitfun-type-modifier-leading-support-line-height);
+  }
+
+  &__thinking-dots {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--openbitfun-space-1);
+
+    > span {
+      inline-size: 0.25rem;
+      block-size: 0.25rem;
+      border-radius: var(--openbitfun-radius-pill);
+      background: var(--openbitfun-color-status-info-content);
+      animation: collab-room-thinking-pulse calc(var(--flint-dur-panel) * 4) var(--flint-ease-arc) infinite;
+
+      &:nth-child(2) {
+        animation-delay: calc(var(--flint-dur-panel) * 0.65);
+      }
+
+      &:nth-child(3) {
+        animation-delay: calc(var(--flint-dur-panel) * 1.3);
+      }
+    }
+  }
+
+  // Frosted floating scroll-to-bottom capsule.
+  &__scroll-bottom {
+    position: sticky;
+    inset-inline: 0;
+    inset-block-end: var(--openbitfun-space-3);
+    z-index: 2;
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: var(--openbitfun-space-1);
+    inline-size: fit-content;
+    margin-inline: auto;
+    padding: var(--openbitfun-space-1) var(--openbitfun-space-3);
+    border-radius: var(--openbitfun-radius-pill);
+    background: var(--flint-glass-floating);
+    color: var(--openbitfun-color-content-primary);
+    cursor: pointer;
+    font-size: var(--openbitfun-type-code-meta-font-size);
+    font-weight: var(--openbitfun-type-label-sm-font-weight);
+    box-shadow: var(--flint-shadow-floating);
+    transition:
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-snappy);
+
+    &:hover {
+      border-color: var(--openbitfun-color-border-strong);
+      transform: translate3d(0, -1px, 0);
+    }
+
+    &:active {
+      transform: scale(var(--flint-press-scale));
+    }
+
+    &:focus-visible {
+      outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
+      outline-offset: var(--openbitfun-focus-offset);
+    }
+  }
+
+  // ---- Left pane: space navigation rail & presence roster ----
+
+  &__room-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-1);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  &__room-item {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    inline-size: 100%;
+    padding: var(--openbitfun-space-2) var(--openbitfun-space-3);
+    border: var(--openbitfun-border-width-default) solid transparent;
+    border-radius: var(--openbitfun-radius-md);
+    background: transparent;
+    color: var(--openbitfun-color-content-primary);
+    text-align: start;
+    cursor: pointer;
+    transition:
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      box-shadow var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-snappy);
+
+    &::before {
+      content: '';
+      position: absolute;
+      inset-inline-start: 0;
+      inset-block: 0.45rem;
+      inline-size: 3px;
+      border-radius: 0 var(--openbitfun-radius-pill) var(--openbitfun-radius-pill) 0;
+      background: var(--openbitfun-color-accent-default);
+      opacity: 0;
+      transform: scaleY(0.4);
+      transform-origin: center;
+      transition:
+        opacity var(--flint-dur-fast) var(--flint-ease-snappy),
+        transform var(--flint-dur-mid) var(--flint-ease-arc);
+    }
+
+    &:hover {
+      background: color-mix(in srgb, var(--openbitfun-color-action-quiet-hover) 82%, transparent);
+    }
+
+    &:active {
+      transform: scale(var(--flint-press-scale-row));
+    }
+
+    &:focus-visible {
+      outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
+      outline-offset: var(--openbitfun-focus-offset);
+    }
+
+    &--active {
+      border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 24%, var(--flint-hairline-elevated));
+      background: color-mix(in srgb, var(--openbitfun-color-accent-default) 7%, var(--openbitfun-color-surface-raised));
+      box-shadow: var(--flint-shadow-card);
+
+      &::before {
+        opacity: 1;
+        transform: scaleY(1);
+      }
+
+      &:hover {
+        background: color-mix(in srgb, var(--openbitfun-color-accent-default) 10%, var(--openbitfun-color-surface-raised));
+      }
+    }
+  }
+
+  &__room-badge {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    inline-size: 1.875rem;
+    block-size: 1.875rem;
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+    border-radius: var(--openbitfun-radius-md);
+    background: var(--openbitfun-color-surface-tertiary);
+    box-shadow: var(--flint-specular-subtle);
+    color: var(--openbitfun-color-content-secondary);
+    font-size: var(--openbitfun-type-label-xs-font-size);
+    font-weight: var(--openbitfun-type-label-selected-font-weight);
+    transition:
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      color var(--flint-dur-fast) var(--flint-ease-snappy);
+
+    &--active {
+      border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 38%, transparent);
+      background: color-mix(in srgb, var(--openbitfun-color-accent-default) 16%, var(--openbitfun-color-surface-raised));
+      color: var(--openbitfun-color-accent-default);
+    }
+  }
+
+  &__room-body {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 2px;
+    min-inline-size: 0;
+  }
+
+  &__room-name {
+    color: var(--openbitfun-color-content-primary);
+    font-size: var(--openbitfun-type-label-selected-font-size);
+    font-weight: var(--openbitfun-type-label-selected-font-weight);
+    line-height: var(--openbitfun-type-modifier-leading-ui-line-height);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__room-meta {
+    display: flex;
+    align-items: center;
+    gap: var(--openbitfun-space-1);
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-code-meta-font-size);
+    line-height: var(--openbitfun-type-code-meta-line-height);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__roster {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-2);
+    padding-block-start: var(--openbitfun-space-3);
+    border-block-start: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+  }
+
+  &__roster-head {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--openbitfun-space-1);
+    padding-inline: var(--openbitfun-space-1);
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-meta-font-size);
+    font-weight: var(--openbitfun-type-label-selected-font-weight);
+    line-height: var(--openbitfun-type-meta-line-height);
+    letter-spacing: var(--openbitfun-type-meta-letter-spacing);
+    text-transform: uppercase;
+  }
+
+  &__roster-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-2);
+  }
+
+  &__member-card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-2);
+    min-inline-size: 0;
+    padding: var(--openbitfun-space-2) var(--openbitfun-space-3);
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+    border-radius: var(--openbitfun-radius-md);
+    background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 72%, transparent);
+    box-shadow: var(--flint-specular-subtle);
+  }
+
+  &__member-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--openbitfun-space-1) var(--openbitfun-space-2);
+    min-inline-size: 0;
+  }
+
+  &__member-identity {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    min-inline-size: 0;
+    flex: 1 1 auto;
+  }
+
+  &__member-name {
+    overflow: hidden;
+    color: var(--openbitfun-color-content-primary);
+    font-size: var(--openbitfun-type-label-sm-font-size);
+    font-weight: var(--openbitfun-type-label-selected-font-weight);
+    line-height: var(--openbitfun-type-modifier-leading-ui-line-height);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__member-agents {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-1);
+    min-inline-size: 0;
+    padding-inline-start: var(--openbitfun-space-2);
+    border-inline-start: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+  }
+
+  &__avatar-dot {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    inline-size: 1.625rem;
+    block-size: 1.625rem;
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+    border-radius: var(--openbitfun-radius-pill);
+    background: var(--openbitfun-color-surface-tertiary);
+    color: var(--openbitfun-color-content-secondary);
+    font-size: var(--openbitfun-type-label-xs-font-size);
+    font-weight: var(--openbitfun-type-label-selected-font-weight);
+
+    // Static presence dot (no infinite ambient animation).
+    &::after {
+      content: '';
+      position: absolute;
+      inset-block-end: -1px;
+      inset-inline-end: -1px;
+      inline-size: 0.4375rem;
+      block-size: 0.4375rem;
+      border: var(--openbitfun-border-width-default) solid var(--openbitfun-color-surface-raised);
+      border-radius: var(--openbitfun-radius-pill);
+      background: var(--openbitfun-color-content-muted);
+      opacity: 0;
+    }
+
+    &--online::after {
+      background: var(--openbitfun-color-status-success-content);
+      opacity: 1;
+    }
+
+    &--offline::after {
+      background: var(--openbitfun-color-border-strong);
+      opacity: 0.72;
+    }
+  }
+
+  &__self-chip {
+    flex-shrink: 0;
+    padding: 0 var(--openbitfun-space-1);
+    border-radius: var(--openbitfun-radius-pill);
+    background: color-mix(in srgb, var(--openbitfun-color-accent-default) 12%, transparent);
+    color: var(--openbitfun-color-accent-default);
+    font-size: var(--openbitfun-type-micro-font-size);
+    line-height: var(--openbitfun-type-modifier-leading-support-line-height);
+  }
+
+  &__agent-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--openbitfun-space-1) var(--openbitfun-space-2);
+    min-inline-size: 0;
+    padding: var(--openbitfun-space-1) var(--openbitfun-space-2);
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+    border-radius: var(--openbitfun-radius-sm);
+    background: color-mix(in srgb, var(--openbitfun-color-surface-subtle) 86%, transparent);
+
+    &--local {
+      border-color: color-mix(in srgb, var(--openbitfun-color-status-info-border) 32%, var(--flint-hairline));
+      background: color-mix(in srgb, var(--openbitfun-color-status-info-surface) 22%, var(--openbitfun-color-surface-subtle));
+    }
+
+    &--dot {
+      border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 24%, var(--flint-hairline));
+      background: color-mix(in srgb, var(--openbitfun-color-accent-default) 6%, var(--openbitfun-color-surface-subtle));
+    }
+  }
+
+  &__agent-glyph {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    inline-size: 1.125rem;
+    block-size: 1.125rem;
+    border-radius: var(--openbitfun-radius-xs);
+    background: var(--openbitfun-color-status-info-surface);
+    color: var(--openbitfun-color-status-info-content);
+
+    &--dot {
+      background: color-mix(in srgb, var(--openbitfun-color-accent-default) 14%, transparent);
+      color: var(--openbitfun-color-accent-default);
+    }
+  }
+
+  &__agent-info {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-1);
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    flex: 1 1 8rem;
+  }
+
+  &__agent-name {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--openbitfun-space-1);
+    color: var(--openbitfun-color-content-primary);
+    font-size: var(--openbitfun-type-label-sm-font-size);
+    font-weight: var(--openbitfun-type-label-sm-font-weight);
+    line-height: var(--openbitfun-type-modifier-leading-ui-line-height);
+    min-inline-size: 0;
+    max-inline-size: 100%;
+  }
+
+  &__agent-label {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  // De-emphasized raw identifier (preserved in DOM & tests, visually quiet).
+  &__agent-id {
+    max-inline-size: 100%;
+    overflow: hidden;
+    color: var(--openbitfun-color-content-muted);
+    font-family: var(--openbitfun-type-code-meta-font-family);
+    font-size: var(--openbitfun-type-micro-font-size);
+    line-height: var(--openbitfun-type-code-meta-line-height);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    opacity: 0.68;
+  }
+
+  // Read-only AI tier badge shown on member cards & remote agent rows.
+  &__agent-tier {
+    flex: 0 1 auto;
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    overflow: hidden;
+    padding: 0 var(--openbitfun-space-2);
+    border: var(--openbitfun-border-width-default) solid color-mix(in srgb, var(--openbitfun-color-status-info-border) 42%, transparent);
+    border-radius: var(--openbitfun-radius-pill);
+    background: var(--openbitfun-color-status-info-surface);
+    color: var(--openbitfun-color-status-info-content);
+    font-size: var(--openbitfun-type-micro-font-size);
+    line-height: var(--openbitfun-type-modifier-leading-support-line-height);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__local-tag {
+    flex: 0 1 auto;
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    overflow: hidden;
+    padding: 0 var(--openbitfun-space-1);
+    border-radius: var(--openbitfun-radius-xs);
+    background: color-mix(in srgb, var(--openbitfun-color-status-info-surface) 75%, transparent);
+    color: var(--openbitfun-color-status-info-content);
+    font-size: var(--openbitfun-type-micro-font-size);
+    line-height: var(--openbitfun-type-modifier-leading-support-line-height);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__notice {
+    padding: var(--openbitfun-space-2) var(--openbitfun-space-4);
+    border-block-end: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+    background: var(--openbitfun-color-status-danger-surface);
+    color: var(--openbitfun-color-status-danger-content);
+    font-size: var(--openbitfun-type-support-font-size);
+  }
+
+  // Ping-pong hop circuit-breaker banner (centered in reading rail).
+  &__hop-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--openbitfun-space-2);
+    margin-block-start: var(--openbitfun-space-2);
+    padding: var(--openbitfun-space-2) var(--openbitfun-space-3);
+    border: var(--openbitfun-border-width-default) solid var(--openbitfun-color-status-warning-border);
+    border-radius: var(--openbitfun-radius-md);
+    background: var(--openbitfun-color-status-warning-surface);
+    box-shadow: var(--flint-specular-subtle);
+    color: var(--openbitfun-color-status-warning-content);
+    font-size: var(--openbitfun-type-support-font-size);
+    line-height: var(--openbitfun-type-modifier-leading-support-line-height);
+  }
+
+  &__hop-banner-text {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    min-inline-size: 0;
+  }
+
+  // External Dot & switchable role badges (shared by members, composer, messages).
+  &__dot-tag {
+    flex: 0 1 auto;
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    overflow: hidden;
+    padding: 0 var(--openbitfun-space-1);
+    border: var(--openbitfun-border-width-default) solid color-mix(in srgb, var(--openbitfun-color-accent-default) 24%, transparent);
+    border-radius: var(--openbitfun-radius-xs);
+    background: color-mix(in srgb, var(--openbitfun-color-accent-default) 12%, transparent);
+    color: var(--openbitfun-color-accent-default);
+    font-size: var(--openbitfun-type-micro-font-size);
+    line-height: var(--openbitfun-type-modifier-leading-support-line-height);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__dot-role-chip {
+    flex: 0 1 auto;
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    overflow: hidden;
+    padding: 0 var(--openbitfun-space-1);
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+    border-radius: var(--openbitfun-radius-xs);
+    background: var(--openbitfun-color-surface-tertiary);
+    color: var(--openbitfun-color-content-secondary);
+    font-size: var(--openbitfun-type-micro-font-size);
+    line-height: var(--openbitfun-type-modifier-leading-support-line-height);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  // ---- Composer: floating island aligned with flagship chat composer craft ----
+
+  &__composer {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-2);
+    padding: var(--openbitfun-space-3);
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline-elevated);
+    border-radius: var(--openbitfun-radius-xl);
+    background: var(--openbitfun-color-surface-raised);
+    box-shadow: var(--flint-specular-subtle), var(--flint-shadow-composer);
+    transition:
+      border-color var(--flint-dur-mid) var(--flint-ease-snappy),
+      box-shadow var(--flint-dur-mid) var(--flint-ease-snappy),
+      background-color var(--flint-dur-mid) var(--flint-ease-snappy);
+
+    &:focus-within {
+      border-color: color-mix(in srgb, var(--openbitfun-color-content-primary) 28%, var(--flint-hairline-elevated));
+      box-shadow: var(--flint-specular-subtle), var(--flint-shadow-composer-focus);
+    }
+  }
+
+  &__composer-island {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-2);
+  }
+
+  &__composer-textarea {
+    min-inline-size: 0;
+  }
+
+  &__composer-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--openbitfun-space-2);
+    padding-block-start: var(--openbitfun-space-1);
+    border-block-start: var(--openbitfun-border-width-default) solid color-mix(in srgb, var(--flint-hairline) 70%, transparent);
+  }
+
+  &__composer-hint {
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-micro-font-size);
+    opacity: 0.85;
+  }
+
+  &__reply-banner {
+    display: flex;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    min-inline-size: 0;
+    padding: var(--openbitfun-space-1) var(--openbitfun-space-3);
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+    border-inline-start: 2px solid var(--openbitfun-color-status-info-content);
+    border-radius: var(--openbitfun-radius-md);
+    background: color-mix(in srgb, var(--openbitfun-color-status-info-surface) 38%, var(--openbitfun-color-surface-subtle));
+    color: var(--openbitfun-color-content-secondary);
+    font-size: var(--openbitfun-type-support-font-size);
+    line-height: var(--openbitfun-type-modifier-leading-support-line-height);
+  }
+
+  &__reply-banner-label {
+    flex-shrink: 0;
+    color: var(--openbitfun-color-content-muted);
+  }
+
+  &__reply-banner-target {
+    flex-shrink: 0;
+    color: var(--openbitfun-color-status-info-content);
+    font-size: var(--openbitfun-type-label-xs-font-size);
+    font-weight: var(--openbitfun-type-label-selected-font-weight);
+  }
+
+  &__reply-banner-excerpt {
+    flex: 1 1 auto;
+    overflow: hidden;
+    min-inline-size: 0;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  // Command-palette grade @ mention floating popover.
+  &__mention-popup {
+    position: absolute;
+    inset-inline-start: 0;
+    inset-block-end: calc(100% + var(--openbitfun-space-2));
+    z-index: var(--openbitfun-layer-popover);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-inline-size: min(20rem, 100%);
+    max-inline-size: min(28rem, 100%);
+    max-block-size: 15rem;
+    overflow-y: auto;
+    padding: var(--openbitfun-space-1);
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline-elevated);
+    border-radius: var(--openbitfun-radius-lg);
+    background: var(--flint-glass-floating);
+    box-shadow: var(--flint-shadow-floating);
+    animation: flint-popover-spring var(--flint-dur-fast) var(--flint-ease-spring) both;
+
+    &--empty {
+      padding: var(--openbitfun-space-3);
+      color: var(--openbitfun-color-content-muted);
+      font-size: var(--openbitfun-type-support-font-size);
+      text-align: center;
+    }
+  }
+
+  &__mention-popup-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--openbitfun-space-2);
+    padding: var(--openbitfun-space-1) var(--openbitfun-space-2);
+    border-block-end: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+    margin-block-end: 2px;
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-micro-font-size);
+    font-weight: var(--openbitfun-type-label-sm-font-weight);
+  }
+
+  &__mention-popup-hint {
+    font-family: var(--openbitfun-type-code-meta-font-family);
+    opacity: 0.78;
+  }
+
+  &__mention-option {
+    display: flex;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    padding: var(--openbitfun-space-2);
+    border: var(--openbitfun-border-width-default) solid transparent;
+    border-radius: var(--openbitfun-radius-md);
+    background: transparent;
+    color: var(--openbitfun-color-content-primary);
+    text-align: start;
+    cursor: pointer;
+    transition:
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      border-color var(--flint-dur-fast) var(--flint-ease-snappy);
+
+    &:hover {
+      background: color-mix(in srgb, var(--openbitfun-color-action-quiet-hover) 80%, transparent);
+    }
+
+    &--selected {
+      border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 24%, var(--flint-hairline));
+      background: var(--openbitfun-color-selection-surface);
+      box-shadow: var(--flint-specular-subtle);
+    }
+
+    &:focus-visible {
+      outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
+      outline-offset: var(--openbitfun-focus-offset);
+    }
+  }
+
+  &__mention-option-icon {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    inline-size: 1.375rem;
+    block-size: 1.375rem;
+    border-radius: var(--openbitfun-radius-sm);
+    background: var(--openbitfun-color-status-info-surface);
+    color: var(--openbitfun-color-status-info-content);
+
+    &--dot {
+      background: color-mix(in srgb, var(--openbitfun-color-accent-default) 14%, transparent);
+      color: var(--openbitfun-color-accent-default);
+    }
+  }
+
+  &__mention-option-name {
+    font-size: var(--openbitfun-type-label-sm-font-size);
+    font-weight: var(--openbitfun-type-label-selected-font-weight);
+  }
+
+  &__mention-option-id {
+    margin-inline-start: auto;
+    overflow: hidden;
+    color: var(--openbitfun-color-content-muted);
+    font-family: var(--openbitfun-type-code-meta-font-family);
+    font-size: var(--openbitfun-type-micro-font-size);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    opacity: 0.7;
+  }
+
+  &__mentions-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--openbitfun-space-1);
+  }
+
+  &__mention-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--openbitfun-space-1);
+    padding: 2px var(--openbitfun-space-2);
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline-elevated);
+    border-radius: var(--openbitfun-radius-pill);
+    background: color-mix(in srgb, var(--openbitfun-color-surface-subtle) 86%, transparent);
+    color: var(--openbitfun-color-content-secondary);
+    font-size: var(--openbitfun-type-code-meta-font-size);
+    font-weight: var(--openbitfun-type-label-sm-font-weight);
+    line-height: var(--openbitfun-type-modifier-leading-support-line-height);
+    cursor: pointer;
+    transition:
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      color var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-snappy);
+
+    &:hover {
+      background: var(--openbitfun-color-action-quiet-hover);
+      color: var(--openbitfun-color-content-primary);
+    }
+
+    &:active {
+      transform: scale(var(--flint-press-scale));
+    }
+
+    &:focus-visible {
+      outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
+      outline-offset: var(--openbitfun-focus-offset);
+    }
+
+    &--selected {
+      border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 42%, var(--flint-hairline-elevated));
+      background: color-mix(in srgb, var(--openbitfun-color-accent-default) 12%, var(--openbitfun-color-surface-raised));
+      color: var(--openbitfun-color-content-primary);
+      box-shadow: var(--flint-specular-subtle);
+    }
+
+    &--local.collab-room__mention-chip--selected {
+      border-color: color-mix(in srgb, var(--openbitfun-color-status-info-border) 72%, transparent);
+      background: var(--openbitfun-color-status-info-surface);
+      color: var(--openbitfun-color-status-info-content);
+    }
+  }
+
+  // ---- Right pane inspector cards ----
+
+  &__card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-2);
+    padding: var(--openbitfun-space-3);
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+    border-radius: var(--openbitfun-radius-lg);
+    background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 82%, transparent);
+    box-shadow: var(--flint-shadow-card);
+  }
+
+  &__invite-box {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-2);
+    padding: var(--openbitfun-space-2);
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+    border-radius: var(--openbitfun-radius-md);
+    background: color-mix(in srgb, var(--openbitfun-color-surface-canvas) 76%, transparent);
+  }
+
+  &__invite-code {
+    display: block;
+    word-break: break-all;
+    user-select: all;
+  }
+
+  &__status-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--openbitfun-space-2);
+  }
+
+  &__badge-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--openbitfun-space-1);
+  }
+
+  &__badge {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--openbitfun-space-1);
+    padding: 1px var(--openbitfun-space-2);
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+    border-radius: var(--openbitfun-radius-pill);
+    background: color-mix(in srgb, var(--openbitfun-color-surface-tertiary) 76%, transparent);
+    color: var(--openbitfun-color-content-secondary);
+    font-size: var(--openbitfun-type-code-meta-font-size);
+    line-height: var(--openbitfun-type-modifier-leading-support-line-height);
+
+    &--accent {
+      border-color: color-mix(in srgb, var(--openbitfun-color-status-info-border) 48%, transparent);
+      background: color-mix(in srgb, var(--openbitfun-color-status-info-surface) 72%, transparent);
+      color: var(--openbitfun-color-status-info-content);
+    }
+
+    &--dot {
+      border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 28%, transparent);
+      background: color-mix(in srgb, var(--openbitfun-color-accent-default) 10%, transparent);
+      color: var(--openbitfun-color-accent-default);
+    }
+  }
+
+  // Raw identifiers (roomId / relay / epoch / git prefix) live in a collapsed
+  // details block so the drawer opens quiet, not form-like.
+  &__meta-details {
+    min-inline-size: 0;
+    padding-block-start: var(--openbitfun-space-1);
+    border-block-start: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+
+    > summary {
+      padding: var(--openbitfun-space-1) 0;
+      color: var(--openbitfun-color-content-muted);
+      cursor: pointer;
+      font-size: var(--openbitfun-type-code-meta-font-size);
+      font-weight: var(--openbitfun-type-label-sm-font-weight);
+      list-style: none;
+      transition: color var(--flint-dur-fast) var(--flint-ease-snappy);
+
+      &::-webkit-details-marker {
+        display: none;
+      }
+
+      &::before {
+        content: '›';
+        display: inline-block;
+        margin-inline-end: var(--openbitfun-space-1);
+        transition: transform var(--flint-dur-fast) var(--flint-ease-snappy);
+      }
+
+      &:hover {
+        color: var(--openbitfun-color-content-secondary);
+      }
+
+      &:focus-visible {
+        outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
+        outline-offset: var(--openbitfun-focus-offset);
+      }
+    }
+
+    &[open] > summary::before {
+      transform: rotate(90deg);
+    }
+  }
+
+  &__meta-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-2);
+    padding-block-start: var(--openbitfun-space-2);
+  }
+
+  &__copy-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--openbitfun-space-1);
+    margin-inline-start: var(--openbitfun-space-2);
+    padding: 0 var(--openbitfun-space-1);
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+    border-radius: var(--openbitfun-radius-xs);
+    background: transparent;
+    color: var(--openbitfun-color-content-muted);
+    cursor: pointer;
+    font-size: var(--openbitfun-type-code-meta-font-size);
+    transition:
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      color var(--flint-dur-fast) var(--flint-ease-snappy);
+
+    &:hover {
+      background: var(--openbitfun-color-action-quiet-hover);
+      color: var(--openbitfun-color-content-primary);
+    }
+
+    &:focus-visible {
+      outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
+      outline-offset: var(--openbitfun-focus-offset);
+    }
+  }
+
+  &__mounted-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-1);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  &__mount-form {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-2);
+    padding: var(--openbitfun-space-2);
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+    border-radius: var(--openbitfun-radius-md);
+    background: color-mix(in srgb, var(--openbitfun-color-surface-canvas) 62%, transparent);
+  }
+
+  // ---- Native Dot Webhook Bridge inspector card ----
+
+  &__dot-heading {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--openbitfun-space-1);
+  }
+
+  &__dot-bridge-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--openbitfun-space-2);
+    padding: var(--openbitfun-space-1) var(--openbitfun-space-2);
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+    border-radius: var(--openbitfun-radius-sm);
+    background: color-mix(in srgb, var(--openbitfun-color-surface-subtle) 82%, transparent);
+  }
+
+  &__dot-sub-summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--openbitfun-space-1);
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-code-meta-font-size);
+    line-height: var(--openbitfun-type-code-meta-line-height);
+  }
+
+  &__dot-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-2);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  &__dot-item {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-2);
+    padding: var(--openbitfun-space-2) var(--openbitfun-space-3);
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+    border-radius: var(--openbitfun-radius-md);
+    background: color-mix(in srgb, var(--openbitfun-color-surface-canvas) 54%, var(--openbitfun-color-surface-subtle));
+    box-shadow: var(--flint-specular-subtle);
+  }
+
+  &__dot-item-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--openbitfun-space-2);
+  }
+
+  &__dot-role-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--openbitfun-space-2);
+  }
+
+  &__dot-item-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--openbitfun-space-1);
+    padding-block-start: var(--openbitfun-space-1);
+    border-block-start: var(--openbitfun-border-width-default) solid color-mix(in srgb, var(--flint-hairline) 64%, transparent);
+  }
+
+  &__dot-footer-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+  }
+
+  &__kv {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  &__kv-label {
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-code-meta-font-size);
+  }
+
+  &__kv-value {
+    color: var(--openbitfun-color-content-primary);
+    font-family: var(--openbitfun-type-code-meta-font-family);
+    font-size: var(--openbitfun-type-code-meta-font-size);
+    overflow-wrap: anywhere;
+  }
+
+  // ---- Centered welcome stage & empty timeline card ----
+
+  &__empty {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    justify-content: center;
+    padding: var(--openbitfun-space-6);
+    color: var(--openbitfun-color-content-muted);
+    text-align: center;
+  }
+
+  &__loading-label {
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-support-font-size);
+  }
+
+  &__welcome-card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-5);
+    inline-size: min(36rem, 100%);
+    padding: var(--openbitfun-space-6);
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline-elevated);
+    border-radius: var(--openbitfun-radius-xl);
+    background:
+      radial-gradient(
+        circle at 50% 0%,
+        color-mix(in srgb, var(--openbitfun-color-accent-default) 9%, transparent),
+        transparent 58%
+      ),
+      var(--openbitfun-color-surface-raised);
+    box-shadow: var(--flint-shadow-floating);
+    text-align: center;
+  }
+
+  &__welcome-hero {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+  }
+
+  &__welcome-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 2.75rem;
+    block-size: 2.75rem;
+    margin-block-end: var(--openbitfun-space-1);
+    border: var(--openbitfun-border-width-default) solid color-mix(in srgb, var(--openbitfun-color-accent-default) 32%, transparent);
+    border-radius: var(--openbitfun-radius-lg);
+    background: color-mix(in srgb, var(--openbitfun-color-accent-default) 12%, var(--openbitfun-color-surface-raised));
+    box-shadow: var(--flint-shadow-card);
+    color: var(--openbitfun-color-accent-default);
+  }
+
+  &__welcome-title {
+    margin: 0;
+    color: var(--openbitfun-color-content-primary);
+    font-family: var(--openbitfun-type-heading-page-font-family);
+    font-size: var(--openbitfun-type-heading-page-font-size);
+    font-weight: var(--openbitfun-type-heading-page-font-weight);
+    line-height: var(--openbitfun-type-heading-page-line-height);
+    letter-spacing: var(--openbitfun-type-heading-page-letter-spacing);
+  }
+
+  &__welcome-subtitle {
+    margin: 0;
+    max-inline-size: 30rem;
+    color: var(--openbitfun-color-content-secondary);
+    font-size: var(--openbitfun-type-body-sm-font-size);
+    line-height: var(--openbitfun-type-modifier-leading-support-line-height);
+  }
+
+  &__welcome-caption {
+    margin: 0;
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-support-font-size);
+  }
+
+  &__welcome-features {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--openbitfun-space-2);
+    text-align: start;
+  }
+
+  &__welcome-feature {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-2);
+    padding: var(--openbitfun-space-3);
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+    border-radius: var(--openbitfun-radius-md);
+    background: color-mix(in srgb, var(--openbitfun-color-surface-subtle) 82%, transparent);
+    box-shadow: var(--flint-specular-subtle);
+  }
+
+  &__welcome-feature-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 1.75rem;
+    block-size: 1.75rem;
+    border-radius: var(--openbitfun-radius-sm);
+    background: var(--openbitfun-color-status-info-surface);
+    color: var(--openbitfun-color-status-info-content);
+
+    &--dot {
+      background: color-mix(in srgb, var(--openbitfun-color-accent-default) 12%, transparent);
+      color: var(--openbitfun-color-accent-default);
+    }
+  }
+
+  &__welcome-feature-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  &__welcome-feature-title {
+    color: var(--openbitfun-color-content-primary);
+    font-size: var(--openbitfun-type-label-sm-font-size);
+    font-weight: var(--openbitfun-type-label-selected-font-weight);
+    line-height: var(--openbitfun-type-modifier-leading-ui-line-height);
+  }
+
+  &__welcome-feature-desc {
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-meta-font-size);
+    line-height: var(--openbitfun-type-modifier-leading-support-line-height);
+  }
+
+  &__welcome-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: var(--openbitfun-space-2);
+  }
+
+  &__empty-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    inline-size: min(28rem, 100%);
+    padding: var(--openbitfun-space-6);
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+    border-radius: var(--openbitfun-radius-xl);
+    background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 72%, transparent);
+    box-shadow: var(--flint-shadow-card);
+  }
+
+  &__empty-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 2.25rem;
+    block-size: 2.25rem;
+    margin-block-end: var(--openbitfun-space-1);
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline-elevated);
+    border-radius: var(--openbitfun-radius-md);
+    background: var(--openbitfun-color-surface-raised);
+    box-shadow: var(--flint-specular-subtle);
+    color: var(--openbitfun-color-accent-default);
+  }
+
+  &__empty-title {
+    margin: 0;
+    color: var(--openbitfun-color-content-primary);
+    font-family: var(--openbitfun-type-heading-section-font-family);
+    font-size: var(--openbitfun-type-heading-section-font-size);
+    font-weight: var(--openbitfun-type-heading-section-font-weight);
+    line-height: var(--openbitfun-type-heading-section-line-height);
+  }
+
+  &__empty-desc {
+    margin: 0;
+    color: var(--openbitfun-color-content-secondary);
+    font-size: var(--openbitfun-type-support-font-size);
+    line-height: var(--openbitfun-type-modifier-leading-support-line-height);
+  }
+
+  &__empty-hint {
+    margin: 0;
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-meta-font-size);
+    line-height: var(--openbitfun-type-modifier-leading-support-line-height);
+  }
+
+  &__empty-badges {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: var(--openbitfun-space-1);
+    margin-block-start: var(--openbitfun-space-2);
+  }
+
+  @keyframes collab-room-thinking-pulse {
+    0%,
+    100% {
+      opacity: 0.35;
+      transform: translate3d(0, 0, 0);
+    }
+
+    50% {
+      opacity: 1;
+      transform: translate3d(0, -1px, 0);
+    }
+  }
+
+  @supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+    &__message-actions,
+    &__scroll-bottom,
+    &__mention-popup {
+      -webkit-backdrop-filter: var(--flint-backdrop-floating);
+      backdrop-filter: var(--flint-backdrop-floating);
+    }
+  }
+
+  // Narrow windows (e.g. thirds of a 1080p/1440p display) must not crush the
+  // middle timeline: below ~1080px the fixed side lanes shed width first,
+  // with floors that keep their own controls usable.
+  @media (max-width: 1080px) {
+    grid-template-columns: clamp(10.5rem, 20vw, 17.5rem) minmax(0, 1fr);
+
+    &--inspector-open {
+      grid-template-columns: clamp(10.5rem, 20vw, 17.5rem) minmax(0, 1fr) clamp(12rem, 22vw, 19.5rem);
+    }
+
+    &__welcome-features {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    &__room-item,
+    &__room-item::before,
+    &__room-badge,
+    &__mention-chip,
+    &__mention-option,
+    &__message-row,
+    &__message-actions,
+    &__reply-quote,
+    &__action-btn,
+    &__scroll-bottom,
+    &__composer,
+    &__meta-details > summary,
+    &__meta-details > summary::before,
+    &__copy-chip {
+      transition: none;
+    }
+
+    &__mention-popup,
+    &__thinking-dots > span {
+      animation: none;
+    }
+  }
+
+  @media (forced-colors: active) {
+    &__room-item--active,
+    &__mention-chip--selected,
+    &__mention-option--selected {
+      outline: 1px solid CanvasText;
+      outline-offset: calc(-1 * var(--openbitfun-focus-width));
+    }
+  }
+}
+
+// ---- Background skin artwork adaptation ----
+[data-openbitfun-skin-artwork='true'] .collab-room {
+  background: transparent;
+
+  &__topbar,
+  &__pane--left,
+  &__pane--right {
+    background: var(--flint-glass-chrome);
+    -webkit-backdrop-filter: var(--flint-backdrop-chrome);
+    backdrop-filter: var(--flint-backdrop-chrome);
+  }
+
+  &__pane--center {
+    background: color-mix(in srgb, var(--openbitfun-color-surface-canvas) 62%, transparent);
+  }
+
+  &__composer,
+  &__card,
+  &__welcome-card,
+  &__empty-card {
+    background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 82%, transparent);
+    -webkit-backdrop-filter: var(--flint-backdrop-floating);
+    backdrop-filter: var(--flint-backdrop-floating);
+  }
+
+  // Keep per-item cards & message rows free of backdrop-filter so long rooms
+  // scroll smoothly without spawning per-row GPU blur layers, while preserving
+  // the semantic tint distinction between local AI and external cloud Dot.
+  &__member-card {
+    background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 84%, transparent);
+  }
+
+  &__message-row--agent {
+    background: color-mix(
+      in srgb,
+      var(--openbitfun-color-status-info-surface) 36%,
+      color-mix(in srgb, var(--openbitfun-color-surface-raised) 84%, transparent)
+    );
+
+    &:hover,
+    &:focus-within {
+      background: color-mix(
+        in srgb,
+        var(--openbitfun-color-status-info-surface) 46%,
+        color-mix(in srgb, var(--openbitfun-color-surface-raised) 88%, transparent)
+      );
+    }
+  }
+
+  &__message-row--dot {
+    background: color-mix(
+      in srgb,
+      var(--openbitfun-color-accent-default) 10%,
+      color-mix(in srgb, var(--openbitfun-color-surface-raised) 84%, transparent)
+    );
+
+    &:hover,
+    &:focus-within {
+      background: color-mix(
+        in srgb,
+        var(--openbitfun-color-accent-default) 14%,
+        color-mix(in srgb, var(--openbitfun-color-surface-raised) 88%, transparent)
+      );
+    }
+  }
+
+  &__room-item--active {
+    background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 86%, transparent);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  [data-openbitfun-skin-artwork='true'] .collab-room {
+    background: var(--openbitfun-color-surface-canvas);
+
+    &__topbar,
+    &__pane--left,
+    &__pane--right {
+      background: var(--openbitfun-color-surface-subtle);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+
+    &__pane--center {
+      background: var(--openbitfun-color-surface-canvas);
+    }
+
+    &__composer,
+    &__card,
+    &__member-card,
+    &__welcome-card,
+    &__empty-card,
+    &__room-item--active {
+      background: var(--openbitfun-color-surface-raised);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+
+    &__message-row--agent {
+      background: color-mix(in srgb, var(--openbitfun-color-status-info-surface) 30%, var(--openbitfun-color-surface-raised));
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+
+    &__message-row--dot {
+      background: color-mix(in srgb, var(--openbitfun-color-accent-default) 8%, var(--openbitfun-color-surface-raised));
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+  }
+}
+
+// ---- Single-track topbar chrome ----
+// The cluster renders either inside the shared SceneTopBar (SceneChromeHost
+// hoists it outside .collab-room) or in the standalone local topbar, so these
+// styles stay top-level and depend only on global --openbitfun-*/--flint-*
+// tokens, never on the .collab-room scope.
+.collab-room-chrome {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: var(--openbitfun-space-2);
+  min-inline-size: 0;
+  block-size: 100%;
+
+  &__identity {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    min-inline-size: 0;
+    color: var(--openbitfun-color-content-secondary);
+  }
+
+  &__lock {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    inline-size: 1.375rem;
+    block-size: 1.375rem;
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+    border-radius: var(--openbitfun-radius-sm);
+    background: color-mix(in srgb, var(--openbitfun-color-status-success-surface) 76%, transparent);
+    color: var(--openbitfun-color-status-success-content);
+  }
+
+  &__room-name {
+    overflow: hidden;
+    color: var(--openbitfun-color-content-primary);
+    font-size: var(--openbitfun-type-label-sm-font-size);
+    font-weight: var(--openbitfun-type-label-selected-font-weight);
+    line-height: var(--openbitfun-type-modifier-leading-ui-line-height);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__meta {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: var(--openbitfun-space-1);
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-code-meta-font-size);
+    line-height: var(--openbitfun-type-code-meta-line-height);
+    white-space: nowrap;
+  }
+
+  &__spacer {
+    flex: 1 1 auto;
+  }
+}
+
+// ---- Create / join room & Dot modals (Portal surface mounted in overlay-host) ----
+// Because Portal renders outside `.collab-room`, every class referenced inside
+// any modal dialog is explicitly styled at top level or under `.collab-room__modal-surface`.
+.collab-room__modal {
+  position: fixed;
+  inset: 0;
+  z-index: var(--openbitfun-layer-modal);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--openbitfun-space-6);
+  background: color-mix(in srgb, var(--openbitfun-color-overlay-scrim) 72%, transparent);
+}
+
+.collab-room__modal-surface {
+  display: flex;
+  flex-direction: column;
+  gap: var(--openbitfun-space-4);
+  inline-size: min(27rem, 100%);
+  max-block-size: 100%;
+  overflow-y: auto;
+  padding: var(--openbitfun-space-5);
+  border: var(--openbitfun-border-width-default) solid var(--flint-hairline-elevated);
+  border-radius: var(--openbitfun-radius-xl);
+  background: var(--openbitfun-color-surface-raised);
+  box-shadow: var(--flint-shadow-floating);
+  color: var(--openbitfun-color-content-primary);
+  font-size: var(--openbitfun-type-body-sm-font-size);
+  contain: layout style;
+  isolation: isolate;
+
+  &--wide {
+    inline-size: min(37rem, 100%);
+  }
+
+  .collab-room__heading {
+    margin: 0;
+    color: var(--openbitfun-color-content-primary);
+    font-family: var(--openbitfun-type-heading-section-font-family);
+    font-size: var(--openbitfun-type-heading-section-font-size);
+    font-weight: var(--openbitfun-type-heading-section-font-weight);
+    line-height: var(--openbitfun-type-heading-section-line-height);
+    letter-spacing: var(--openbitfun-type-heading-section-letter-spacing);
+  }
+
+  .collab-room__card-title {
+    margin: 0;
+    color: var(--openbitfun-color-content-primary);
+    font-family: var(--openbitfun-type-heading-card-font-family);
+    font-size: var(--openbitfun-type-heading-card-font-size);
+    font-weight: var(--openbitfun-type-heading-card-font-weight);
+    line-height: var(--openbitfun-type-heading-card-line-height);
+    letter-spacing: var(--openbitfun-type-heading-card-letter-spacing);
+  }
+
+  .collab-room__subhead {
+    margin: 0;
+    color: var(--openbitfun-color-content-secondary);
+    font-size: var(--openbitfun-type-support-font-size);
+    line-height: var(--openbitfun-type-modifier-leading-support-line-height);
+  }
+
+  .collab-room__form {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-2);
+    padding: var(--openbitfun-space-3) var(--openbitfun-space-4);
+    border-block-end: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+    background: var(--openbitfun-color-surface-raised);
+
+    &--modal,
+    &.collab-room__dot-modal-form {
+      gap: var(--openbitfun-space-3);
+      padding: 0;
+      border-block-end: none;
+      background: transparent;
+    }
+  }
+
+  .collab-room__form-footer {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--openbitfun-space-2);
+    padding-block-start: var(--openbitfun-space-1);
+  }
+
+  .collab-room__status-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--openbitfun-space-2);
+  }
+
+  .collab-room__kv-value {
+    color: var(--openbitfun-color-content-primary);
+    font-family: var(--openbitfun-type-code-meta-font-family);
+    font-size: var(--openbitfun-type-code-meta-font-size);
+    overflow-wrap: anywhere;
+  }
+
+  .collab-room__badge-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--openbitfun-space-1);
+  }
+
+  .collab-room__badge {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--openbitfun-space-1);
+    padding: 1px var(--openbitfun-space-2);
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+    border-radius: var(--openbitfun-radius-pill);
+    background: color-mix(in srgb, var(--openbitfun-color-surface-tertiary) 76%, transparent);
+    color: var(--openbitfun-color-content-secondary);
+    font-size: var(--openbitfun-type-code-meta-font-size);
+    line-height: var(--openbitfun-type-modifier-leading-support-line-height);
+  }
+}
+
+.collab-room__dot-modal-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--openbitfun-space-3);
+  padding: 0;
+  border-block-end: none;
+  background: transparent;
+}
+
+.collab-room__dot-bundle-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--openbitfun-space-3);
+}
+
+.collab-room__dot-bundle-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--openbitfun-space-2);
+  padding: var(--openbitfun-space-3);
+  border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+  border-radius: var(--openbitfun-radius-md);
+  background: var(--openbitfun-color-surface-subtle);
+  box-shadow: var(--flint-specular-subtle);
+}
+
+.collab-room__dot-template-preview {
+  margin: 0;
+  max-block-size: 12rem;
+  overflow: auto;
+  padding: var(--openbitfun-space-2) var(--openbitfun-space-3);
+  border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+  border-radius: var(--openbitfun-radius-sm);
+  background: var(--openbitfun-color-surface-canvas);
+  color: var(--openbitfun-color-content-secondary);
+  font-family: var(--openbitfun-type-code-meta-font-family);
+  font-size: var(--openbitfun-type-code-meta-font-size);
+  line-height: var(--openbitfun-type-code-meta-line-height);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.collab-room__modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--openbitfun-space-3);
+  padding-block-end: var(--openbitfun-space-3);
+  border-block-end: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+}
+
+.collab-room__modal-title-group {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--openbitfun-space-3);
+  min-inline-size: 0;
+}
+
+.collab-room__modal-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  inline-size: 2.125rem;
+  block-size: 2.125rem;
+  border: var(--openbitfun-border-width-default) solid color-mix(in srgb, var(--openbitfun-color-accent-default) 28%, transparent);
+  border-radius: var(--openbitfun-radius-md);
+  background: color-mix(in srgb, var(--openbitfun-color-accent-default) 12%, var(--openbitfun-color-surface-subtle));
+  box-shadow: var(--flint-specular-subtle);
+  color: var(--openbitfun-color-accent-default);
+
+  &--dot {
+    border-color: color-mix(in srgb, var(--openbitfun-color-status-info-border) 52%, transparent);
+    background: var(--openbitfun-color-status-info-surface);
+    color: var(--openbitfun-color-status-info-content);
+  }
+}
+
+.collab-room__modal-titles {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-inline-size: 0;
+}
+
+.collab-room__modal-subtitle {
+  margin: 0;
+  color: var(--openbitfun-color-content-muted);
+  font-size: var(--openbitfun-type-support-font-size);
+  line-height: var(--openbitfun-type-modifier-leading-support-line-height);
+}
+
+.collab-room__modal-close {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: var(--openbitfun-space-1);
+  padding: var(--openbitfun-space-1) var(--openbitfun-space-2);
+  border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+  border-radius: var(--openbitfun-radius-sm);
+  background: transparent;
+  color: var(--openbitfun-color-content-muted);
+  cursor: pointer;
+  transition:
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    color var(--flint-dur-fast) var(--flint-ease-snappy);
+
+  &:hover {
+    background: var(--openbitfun-color-action-quiet-hover);
+    color: var(--openbitfun-color-content-primary);
+  }
+
+  &:focus-visible {
+    outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
+    outline-offset: var(--openbitfun-focus-offset);
+  }
+}
+
+.collab-room__modal-esc {
+  color: var(--openbitfun-color-content-muted);
+  font-family: var(--openbitfun-type-code-meta-font-family);
+  font-size: var(--openbitfun-type-micro-font-size);
+}
+
+.collab-room__modal-error {
+  padding: var(--openbitfun-space-2) var(--openbitfun-space-3);
+  border: var(--openbitfun-border-width-default) solid color-mix(in srgb, var(--openbitfun-color-status-danger-content) 28%, transparent);
+  border-radius: var(--openbitfun-radius-sm);
+  background: var(--openbitfun-color-status-danger-surface);
+  color: var(--openbitfun-color-status-danger-content);
+  font-size: var(--openbitfun-type-support-font-size);
+  line-height: var(--openbitfun-type-modifier-leading-support-line-height);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .collab-room__modal-close {
+    transition: none;
+  }
+}

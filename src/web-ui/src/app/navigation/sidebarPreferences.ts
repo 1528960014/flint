@@ -7,6 +7,7 @@ export const DEFAULT_SIDEBAR_PINS = [
   'builtin.miniapps',
   'builtin.skills.installed',
   'builtin.todos',
+  'builtin.collab-room',
 ];
 // The old standalone import page moved into Settings, and Items Inbox was retired.
 // Keep saved IDs excluded from the current sidebar and visible ordering so stale
@@ -26,6 +27,7 @@ export function createSidebarPreferences(storage = browserStorage()) {
   let record: Record<string, unknown> = {
     version: 1,
     assistantsPromoted: true,
+    collabRoomPromoted: true,
     pinnedIds: DEFAULT_SIDEBAR_PINS,
   };
   let storageIssue: StorageIssue = null;
@@ -43,14 +45,19 @@ export function createSidebarPreferences(storage = browserStorage()) {
           id => id !== 'builtin.items-inbox' && !id.startsWith('spark:'),
         );
         const needsAssistantsMigration = candidate.assistantsPromoted !== true && !cleaned.includes('builtin.assistants');
-        const migratedPins = needsAssistantsMigration ? ['builtin.assistants', ...cleaned] : cleaned;
+        const needsCollabRoomMigration = candidate.collabRoomPromoted !== true && !cleaned.includes('builtin.collab-room');
+        let migratedPins = needsAssistantsMigration ? ['builtin.assistants', ...cleaned] : cleaned;
+        if (needsCollabRoomMigration) {
+          migratedPins = [...migratedPins, 'builtin.collab-room'];
+        }
         record = {
           ...candidate,
           version: 1,
           assistantsPromoted: true,
+          collabRoomPromoted: true,
           pinnedIds: migratedPins,
         };
-        if (needsAssistantsMigration) {
+        if (needsAssistantsMigration || needsCollabRoomMigration) {
           try {
             storage?.setItem(SIDEBAR_PREFERENCES_KEY, JSON.stringify(record));
           } catch {

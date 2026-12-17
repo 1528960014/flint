@@ -159,9 +159,9 @@
     --_icon-button-background-active: var(--openbitfun-color-action-quiet-hover);
     border-radius: var(--openbitfun-scene-top-bar-action-radius);
     transition:
-      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
-      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
-      transform var(--flint-dur-fast, 140ms) var(--flint-ease-arc, var(--flint-ease-snappy, ease));
+      color var(--flint-dur-fast) var(--flint-ease-snappy),
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-arc);
 
     &:is(:hover, :focus-visible, [aria-pressed='true'], [aria-expanded='true']):not(:disabled) {
       --_icon-button-content: var(--openbitfun-color-content-primary);

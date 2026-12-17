@@ -10,9 +10,10 @@ import type { FlowChatReaderState } from './readerState';
  * on unmount, so the memory only ever holds views nobody is showing, and only
  * the few most recently left.
  *
- * Keys are the view's reader store, which is already scoped by surface epoch,
- * viewport and session. Only derived, rebuildable data belongs here: never
- * follow, anchor or viewport ownership, which every mount must start fresh.
+ * Keys are the view's reader store (or an explicit scope key), which is
+ * scoped by surfaceId, surface epoch, viewport, sessionId, and viewId.
+ * Only derived, rebuildable data belongs here: never follow, anchor or
+ * viewport ownership, which every mount must start fresh.
  */
 export class RetainedViewMemory<K, V> {
   private readonly entries = new Map<K, V>();

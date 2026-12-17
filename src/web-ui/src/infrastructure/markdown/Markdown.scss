@@ -248,8 +248,8 @@
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
   transition:
-    background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-    box-shadow var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    box-shadow var(--flint-dur-fast) var(--flint-ease-snappy);
 }
 
 .markdown-renderer pre {
@@ -329,10 +329,10 @@
 
 .markdown-renderer .code-block-lang {
   color: var(--openbitfun-color-content-muted);
-  font-family: var(--openbitfun-type-flow-code-font-family);
+  font-family: inherit;
   font-size: var(--openbitfun-type-flow-meta-font-size);
-  font-weight: var(--openbitfun-type-label-sm-font-weight);
-  letter-spacing: var(--openbitfun-type-modifier-tracking-subtle-letter-spacing);
+  font-weight: var(--openbitfun-type-flow-meta-font-weight);
+  letter-spacing: var(--openbitfun-type-flow-meta-letter-spacing);
   line-height: var(--openbitfun-type-flow-meta-line-height);
   user-select: none;
 }
@@ -370,9 +370,9 @@
 // IconButton owns the control; the copy outcome adds a semantic status tone.
 .markdown-renderer .copy-button {
   transition:
-    color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-    background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-    transform var(--flint-dur-fast, 140ms) var(--flint-ease-arc, cubic-bezier(0.2, 1.08, 0.32, 1));
+    color var(--flint-dur-fast) var(--flint-ease-snappy),
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    transform var(--flint-dur-fast) var(--flint-ease-arc);
 
   &:active:not(:disabled) {
     transform: scale(var(--flint-press-scale-icon, 0.92));
@@ -705,7 +705,7 @@
 
 @media (hover: hover) {
   .markdown-renderer .table-wrapper tbody > tr {
-    transition: background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
+    transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy);
   }
 
   .markdown-renderer .table-wrapper tbody > tr:hover {

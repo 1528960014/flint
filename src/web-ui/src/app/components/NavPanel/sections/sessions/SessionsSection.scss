@@ -74,7 +74,7 @@
   }
 
   &__inline-loading {
-    animation: openbitfun-nav-inline-loading-reveal 160ms ease-out 200ms both;
+    animation: flint-fade-in 160ms ease-out 200ms both;
     display: flex;
     align-items: center;
     gap: 5px;
@@ -90,7 +90,7 @@
       color: var(--openbitfun-color-content-secondary);
       opacity: var(--openbitfun-opacity-muted);
       flex: 0 0 auto;
-      animation: openbitfun-nav-session-spin 1s linear infinite;
+      animation: flint-spin 1s linear infinite;
     }
 
     span:not([data-overflow-content]) {
@@ -396,7 +396,7 @@
       block-size: var(--openbitfun-control-icon-size2xs);
       color: var(--openbitfun-color-content-secondary);
       opacity: var(--openbitfun-opacity-muted);
-      animation: openbitfun-nav-session-spin 1s linear infinite;
+      animation: flint-spin 1s linear infinite;
     }
   }
 
@@ -461,7 +461,7 @@
       opacity: 0;
       animation:
         openbitfun-nav-background-subagent-loader-cycle 3.6s ease-in-out infinite,
-        openbitfun-nav-session-spin 1s linear infinite;
+        flint-spin 1s linear infinite;
     }
   }
 
@@ -618,7 +618,7 @@
     block-size: var(--openbitfun-control-icon-size-xs);
     color: var(--openbitfun-color-content-secondary);
     opacity: var(--openbitfun-opacity-muted);
-    animation: openbitfun-nav-session-spin 1s linear infinite;
+    animation: flint-spin 1s linear infinite;
   }
 
   // Trailing, not leading: a leading icon would push the label off the rail by
@@ -763,14 +763,6 @@
 }
 
 // Session running spin animation
-@keyframes openbitfun-nav-session-spin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
-}
 
 @keyframes openbitfun-nav-background-subagent-agent-cycle {
   0%,
@@ -839,8 +831,8 @@
     padding: 0 6px 0 var(--openbitfun-nav-session-rail);
     border-radius: var(--openbitfun-radius-sm);
     transition:
-      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      color var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &:active:not(.is-disabled) {
       background: var(--openbitfun-color-action-neutral-surface-hover);
@@ -856,8 +848,8 @@
   &__inline-item-edit-btn {
     border-radius: var(--openbitfun-radius-sm);
     transition:
-      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      color var(--flint-dur-fast) var(--flint-ease-snappy);
   }
 
   // Press feedback matches a full-width row, not the 20px icon buttons: the
@@ -865,8 +857,8 @@
   &__inline-toggle {
     border-radius: var(--openbitfun-radius-sm);
     transition:
-      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      color var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &:active:not(:disabled) {
       background: var(--openbitfun-color-action-neutral-surface-hover);
@@ -880,7 +872,6 @@
     background: var(--openbitfun-color-action-quiet-hover);
   }
 }
-
 
 // Match the primary navigation's readable text scale and 30px row rhythm while
 // retaining the existing nested/flat session geometry.
@@ -967,7 +958,3 @@
 
 // A wait that ends quickly shows nothing: the indicator fades in only once
 // the wait has lasted long enough to be noticed.
-@keyframes openbitfun-nav-inline-loading-reveal {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}

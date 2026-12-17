@@ -98,10 +98,10 @@
   line-height: var(--openbitfun-type-modifier-leading-none-line-height);
   cursor: pointer;
   transition:
-    border-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
-    background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
-    color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
-    transform var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease);
+    border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    color var(--flint-dur-fast) var(--flint-ease-snappy),
+    transform var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover {
     border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 52%, transparent);

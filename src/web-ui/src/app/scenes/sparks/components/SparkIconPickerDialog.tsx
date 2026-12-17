@@ -118,8 +118,8 @@ export const SparkIconPickerDialog: React.FC<SparkIconPickerDialogProps> = ({
       <DialogBody className="spark-icon-picker">
         {app ? (
           <>
-            <div className="spark-icon-picker__top">
-              <div className="spark-icon-picker__preview">
+            <div className="spark-icon-picker__top" data-openbitfun-component="spark-surfaces" data-openbitfun-part="iconPicker">
+              <div className="spark-icon-picker__preview" data-openbitfun-component="spark-surfaces" data-openbitfun-part="iconPickerPreview">
                 <span
                   className="spark-icon-picker__preview-tile"
                   data-icon-kind={previewKind}
@@ -134,7 +134,7 @@ export const SparkIconPickerDialog: React.FC<SparkIconPickerDialogProps> = ({
                 </div>
               </div>
 
-              <div className="spark-icon-picker__search-wrap">
+              <div className="spark-icon-picker__search-wrap" data-openbitfun-component="spark-surfaces" data-openbitfun-part="iconPickerSearch">
                 <Icon glyph={Search} size="sm" className="spark-icon-picker__search-icon" aria-hidden="true" />
                 <input
                   ref={searchInputRef}
@@ -222,7 +222,7 @@ export const SparkIconPickerDialog: React.FC<SparkIconPickerDialogProps> = ({
                 </div>
               </div>
             ) : (
-              <div className="spark-icon-picker__scroll">
+              <div className="spark-icon-picker__scroll" data-openbitfun-component="spark-surfaces" data-openbitfun-part="iconPickerGrid">
                 {!query.trim() && tab === 'all' && recommended.length > 0 ? (
                   <section className="spark-icon-picker__section">
                     <div className="spark-icon-picker__section-head">

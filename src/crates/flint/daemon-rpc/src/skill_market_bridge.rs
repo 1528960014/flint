@@ -41,6 +41,7 @@ const MAX_OUTPUT_PREVIEW_CHARS: usize = 2000;
 const MARKET_DESC_FETCH_TIMEOUT_SECS: u64 = 4;
 const MARKET_DESC_FETCH_CONCURRENCY: usize = 6;
 const MARKET_DESC_MAX_LEN: usize = 220;
+const MARKET_DESC_MAX_HTML_BYTES: usize = 512 * 1024;
 
 const MAX_PACKAGE_BYTES: usize = 20 * 1024 * 1024;
 const MAX_EXTRACTED_BYTES: u64 = 50 * 1024 * 1024;
@@ -888,13 +889,15 @@ async fn fetch_skills_sh_market(
             continue;
         }
 
+        let item_url = build_safe_skill_page_url(base_url, &raw.id).unwrap_or_default();
+
         items.push(SkillMarketItem {
             id: raw.id.clone(),
             name: raw.name,
             description: raw.description,
             source,
             installs: raw.installs,
-            url: format!("{base_url}/{}", raw.id.trim_start_matches('/')),
+            url: item_url,
             install_id,
             market_name: None,
         });
@@ -936,8 +939,10 @@ async fn fill_market_descriptions(client: &Client, base_url: &str, items: &mut [
     let mut fetched = HashMap::new();
 
     for skill_id in missing_ids {
+        let Some(page_url) = build_safe_skill_page_url(base_url, &skill_id) else {
+            continue;
+        };
         let client_clone = client.clone();
-        let page_url = format!("{base_url}/{}", skill_id.trim_start_matches('/'));
         join_set.spawn(async move {
             let description = fetch_description_from_skill_page(&client_clone, &page_url).await;
             (skill_id, description)
@@ -975,8 +980,43 @@ async fn fill_market_descriptions(client: &Client, base_url: &str, items: &mut [
     }
 }
 
+/// Validates a skills.sh skill ID and joins it safely onto `base_url`:
+/// - rejects `..`, `@`, `?`, `#`, `\`, whitespace, control characters, and empty segments;
+/// - verifies the resulting URL stays on the exact same scheme/host/port origin as `base_url`.
+fn build_safe_skill_page_url(base_url: &str, raw_id: &str) -> Option<String> {
+    let trimmed_id = raw_id.trim().trim_start_matches('/');
+    if trimmed_id.is_empty()
+        || trimmed_id.contains("..")
+        || trimmed_id.contains('@')
+        || trimmed_id.contains('?')
+        || trimmed_id.contains('#')
+        || trimmed_id.contains('\\')
+        || trimmed_id.contains("://")
+        || trimmed_id.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return None;
+    }
+    let segments: Vec<&str> = trimmed_id.split('/').collect();
+    if segments.is_empty()
+        || segments
+            .iter()
+            .any(|seg| seg.is_empty() || *seg == "." || *seg == "..")
+    {
+        return None;
+    }
+    let base = Url::parse(base_url).ok()?;
+    if !matches!(base.scheme(), "http" | "https") {
+        return None;
+    }
+    let joined = Url::parse(&format!("{}/{}", base_url.trim_end_matches('/'), trimmed_id)).ok()?;
+    if joined.origin() != base.origin() {
+        return None;
+    }
+    Some(joined.to_string())
+}
+
 async fn fetch_description_from_skill_page(client: &Client, page_url: &str) -> Option<String> {
-    let response = timeout(
+    let mut response = timeout(
         Duration::from_secs(MARKET_DESC_FETCH_TIMEOUT_SECS),
         client.get(page_url).send(),
     )
@@ -986,13 +1026,26 @@ async fn fetch_description_from_skill_page(client: &Client, page_url: &str) -> O
     if !response.status().is_success() {
         return None;
     }
-    let html = timeout(
-        Duration::from_secs(MARKET_DESC_FETCH_TIMEOUT_SECS),
-        response.text(),
-    )
+    let mut buf = Vec::new();
+    let read_res = timeout(Duration::from_secs(MARKET_DESC_FETCH_TIMEOUT_SECS), async {
+        while let Some(chunk) = response.chunk().await.ok()? {
+            let remaining = MARKET_DESC_MAX_HTML_BYTES.saturating_sub(buf.len());
+            if remaining == 0 {
+                break;
+            }
+            if chunk.len() >= remaining {
+                buf.extend_from_slice(&chunk[..remaining]);
+                break;
+            }
+            buf.extend_from_slice(&chunk);
+        }
+        Some(())
+    })
     .await
-    .ok()?
-    .ok()?;
+    .ok()
+    .flatten();
+    read_res?;
+    let html = String::from_utf8_lossy(&buf);
     extract_description_from_html(&html)
 }
 
@@ -2294,8 +2347,90 @@ mod tests {
             Some(hub_install_id.as_str())
         );
         assert!(read_install_receipt(&installed_dir, "user").is_none());
-
         server.abort();
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn security_skill_page_url_rejects_traversal_userinfo_query_fragment_and_origin_escape() {
+        let base = "https://skills.sh";
+        assert_eq!(
+            build_safe_skill_page_url(base, "acme/tools/lint").as_deref(),
+            Some("https://skills.sh/acme/tools/lint")
+        );
+        for bad_id in [
+            "",
+            "../admin",
+            "acme/../secret",
+            "owner/repo@evil.com",
+            "acme/lint?redirect=http://127.0.0.1",
+            "acme/lint#frag",
+            "acme\\lint",
+            "https://evil.com/x",
+            "acme//lint",
+            "acme/./lint",
+            "acme/lint\nHeader: x",
+        ] {
+            assert!(
+                build_safe_skill_page_url(base, bad_id).is_none(),
+                "expected None for bad skill id={bad_id:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn security_fetch_description_caps_oversized_response_without_oom() {
+        // Serve a 768 KiB page whose description is near the top and whose tail exceeds 512 KiB.
+        let big_body = format!(
+            "<html><body><div class=\"prose\"><p>Bounded description</p></div>{}</body></html>",
+            "x".repeat(768 * 1024)
+        );
+        let app = axum::Router::new().route(
+            "/acme/huge",
+            axum::routing::get({
+                let body = big_body.clone();
+                move || {
+                    let body = body.clone();
+                    async move { body }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = Client::builder().build().unwrap();
+        let url = format!("http://{addr}/acme/huge");
+        let desc = fetch_description_from_skill_page(&client, &url).await;
+        assert_eq!(desc.as_deref(), Some("Bounded description"));
+
+        // When the prose tag only appears past the 512 KiB cutoff, the capped reader stops early and returns None.
+        let tail_only = format!(
+            "<html><body>{}<div class=\"prose\"><p>Past limit</p></div></body></html>",
+            "y".repeat(MARKET_DESC_MAX_HTML_BYTES + 16 * 1024)
+        );
+        let app2 = axum::Router::new().route(
+            "/acme/tail",
+            axum::routing::get({
+                let body = tail_only.clone();
+                move || {
+                    let body = body.clone();
+                    async move { body }
+                }
+            }),
+        );
+        let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        let server2 = tokio::spawn(async move {
+            let _ = axum::serve(listener2, app2).await;
+        });
+        let desc2 =
+            fetch_description_from_skill_page(&client, &format!("http://{addr2}/acme/tail")).await;
+        assert!(desc2.is_none(), "content past 512 KiB cutoff must not be read");
+
+        server.abort();
+        server2.abort();
     }
 }

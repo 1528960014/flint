@@ -69,7 +69,7 @@ export const SparkIsland: React.FC = () => {
   ];
 
   const pipControlStrip = pip?.visible ? (
-    <div className="spark-pip-strip" data-testid="spark-pip-strip" role="region" aria-label={`PiP: ${pip.title}`}>
+    <div className="spark-pip-strip" data-openbitfun-component="spark-surfaces" data-openbitfun-part="pipStrip" data-testid="spark-pip-strip" role="region" aria-label={`PiP: ${pip.title}`}>
       <PictureInPicture2 size={12} className="spark-pip-strip__icon" />
       <span className="spark-pip-strip__title">{pip.title}</span>
       <div className="spark-pip-strip__corners">
@@ -112,7 +112,7 @@ export const SparkIsland: React.FC = () => {
 
   if (!island) return pipControlStrip;
 
-  const accent = island.accentHex || 'var(--color-accent-500, #e4a85d)';
+  const accent = island.accentHex || 'var(--openbitfun-color-accent-default)';
   const bars = island.spectrum && island.spectrum.length > 0
     ? island.spectrum.slice(0, 8)
     : island.playing
@@ -177,13 +177,15 @@ export const SparkIsland: React.FC = () => {
     <>
     <div
       className="spark-island"
+      data-openbitfun-component="spark-surfaces"
+      data-openbitfun-part="island"
       data-testid="spark-island"
       data-spark-id={island.appId}
       style={{ ['--spark-island-accent' as string]: accent }}
       role="region"
       aria-label={`Spark Island: ${island.title}`}
     >
-      <div className="spark-island__body">
+      <div className="spark-island__body" data-openbitfun-component="spark-surfaces" data-openbitfun-part="islandBody">
         <button
           type="button"
           className="spark-island__identity"
@@ -215,7 +217,7 @@ export const SparkIsland: React.FC = () => {
           ))}
         </div>
 
-        <div className="spark-island__controls">
+        <div className="spark-island__controls" data-openbitfun-component="spark-surfaces" data-openbitfun-part="islandControls">
           {actions.map((btn) => (
             <button
               key={btn.id}
@@ -253,7 +255,7 @@ export const SparkIsland: React.FC = () => {
         <div className="spark-island__progress" aria-hidden="true">
           <div
             className="spark-island__progress-fill"
-            style={{ width: `${Math.round(island.progress * 100)}%` }}
+            style={{ transform: `scaleX(${Math.round(island.progress * 100) / 100})` }}
           />
         </div>
       )}

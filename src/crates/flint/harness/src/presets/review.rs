@@ -115,7 +115,7 @@ pub fn build_readonly_git_command(subcommand: &str, args: &[String]) -> Result<S
     Ok(parts.join(" "))
 }
 
-struct GitInspectTool;
+pub(crate) struct GitInspectTool;
 
 #[async_trait]
 impl KernelTool for GitInspectTool {

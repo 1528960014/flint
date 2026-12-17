@@ -339,10 +339,12 @@ export const SharedJsonConfigModal: React.FC<SharedJsonConfigModalProps> = ({
       <DialogBody inset="none">
         <div
           className="shared-json-config-modal"
+          data-openbitfun-component="shared-json-config-modal"
+          data-openbitfun-part="root"
           data-testid={`${testIdPrefix}-modal`}
         >
           {description && (
-            <p className="shared-json-config-modal__hint">{description}</p>
+            <p className="shared-json-config-modal__hint" data-openbitfun-component="shared-json-config-modal" data-openbitfun-part="hint">{description}</p>
           )}
           {secretWarning && (
             <p className="shared-json-config-modal__warning" role="note">
@@ -353,6 +355,8 @@ export const SharedJsonConfigModal: React.FC<SharedJsonConfigModalProps> = ({
           {loading ? (
             <div
               className="shared-json-config-modal__state"
+              data-openbitfun-component="shared-json-config-modal"
+              data-openbitfun-part="state"
               data-testid={`${testIdPrefix}-loading`}
               role="status"
             >
@@ -361,6 +365,8 @@ export const SharedJsonConfigModal: React.FC<SharedJsonConfigModalProps> = ({
           ) : loadError ? (
             <div
               className="shared-json-config-modal__state shared-json-config-modal__state--error"
+              data-openbitfun-component="shared-json-config-modal"
+              data-openbitfun-part="state"
               data-testid={`${testIdPrefix}-load-error`}
               role="alert"
             >
@@ -373,7 +379,7 @@ export const SharedJsonConfigModal: React.FC<SharedJsonConfigModalProps> = ({
             </div>
           ) : (
             <>
-              <div className="shared-json-config-modal__toolbar">
+              <div className="shared-json-config-modal__toolbar" data-openbitfun-component="shared-json-config-modal" data-openbitfun-part="editor">
                 <Button
                   size="sm"
                   variant="quiet"

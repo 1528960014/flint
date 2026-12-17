@@ -887,8 +887,8 @@
     overflow: clip;
     opacity: 1;
     transition:
-      grid-template-rows var(--flint-dur-mid, 220ms) var(--flint-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),
-      opacity var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
+      grid-template-rows var(--flint-dur-mid) var(--flint-ease-spring),
+      opacity var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &.is-collapsed {
       grid-template-rows: 0fr;
@@ -907,8 +907,8 @@
     overflow: clip;
     opacity: 1;
     transition:
-      grid-template-rows var(--flint-dur-mid, 220ms) var(--flint-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),
-      opacity var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
+      grid-template-rows var(--flint-dur-mid) var(--flint-ease-spring),
+      opacity var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &.is-collapsed {
       grid-template-rows: 0fr;
@@ -1259,7 +1259,7 @@
 
   &__workspace-item-menu-popover {
     transform-origin: top left;
-    animation: openbitfun-workspace-popover-in 165ms var(--flint-ease-arc, cubic-bezier(0.2, 1.06, 0.32, 1)) both;
+    animation: openbitfun-workspace-popover-in 165ms var(--flint-ease-arc) both;
   }
 }
 

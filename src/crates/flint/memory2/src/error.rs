@@ -70,6 +70,9 @@ pub enum MemoryError {
     #[error("Memory storage is unavailable: {0}")]
     Unavailable(String),
 
+    #[error("Memory access denied by policy: {0}")]
+    PolicyDenied(String),
+
     #[error("Memory operation failed: {0}")]
     Other(String),
 }

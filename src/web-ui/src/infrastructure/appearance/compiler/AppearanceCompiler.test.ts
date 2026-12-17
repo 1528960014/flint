@@ -294,7 +294,7 @@ describe('AppearanceCompiler', () => {
         'appearance-settings': { parts: { root: { base: { borderColor: accent } } } },
         'runtime-settings': {
           parts: {
-            modalFooter: { base: { borderColor: accent } },
+            platformNote: { base: { borderColor: accent } },
             control: { facets: { view: { execution: { borderColor: accent } } } },
           },
         },
@@ -306,7 +306,7 @@ describe('AppearanceCompiler', () => {
     expect(snapshot.cssText).toContain('[data-openbitfun-component="application-settings"][data-openbitfun-part="notifications"]');
     expect(snapshot.cssText).toContain('[data-openbitfun-component="model-settings"][data-openbitfun-part="root"][data-openbitfun-view="selection"]');
     expect(snapshot.cssText).toContain('[data-openbitfun-component="appearance-settings"][data-openbitfun-part="root"]');
-    expect(snapshot.cssText).toContain('[data-openbitfun-component="runtime-settings"][data-openbitfun-part="modalFooter"]');
+    expect(snapshot.cssText).toContain('[data-openbitfun-component="runtime-settings"][data-openbitfun-part="platformNote"]');
     expect(snapshot.cssText).toContain('[data-openbitfun-component="runtime-settings"][data-openbitfun-part="control"][data-openbitfun-view="execution"]');
     expect(snapshot.cssText).toContain('[data-openbitfun-component="worktree-settings"][data-openbitfun-part="results"]');
   });
@@ -752,7 +752,7 @@ describe('AppearanceCompiler', () => {
         },
         'runtime-settings': {
           parts: {
-            modalFooter: { base: { borderColor: accent } },
+            platformNote: { base: { borderColor: accent } },
             control: { facets: { view: { execution: { borderColor: accent } } } },
           },
         },
@@ -981,7 +981,7 @@ describe('AppearanceCompiler', () => {
     expect(snapshot.cssText).toContain('[data-openbitfun-component="virtual-message-list"][data-openbitfun-part="boundaryStatus"][data-openbitfun-state~="unavailable"]');
     expect(snapshot.cssText).toContain('[data-openbitfun-component="model-settings"][data-openbitfun-part="root"][data-openbitfun-view="selection"]');
     expect(snapshot.cssText).toContain('[data-openbitfun-component="modern-flow-chat"][data-openbitfun-part="historyOpenIntent"]');
-    expect(snapshot.cssText).toContain('[data-openbitfun-component="runtime-settings"][data-openbitfun-part="modalFooter"]');
+    expect(snapshot.cssText).toContain('[data-openbitfun-component="runtime-settings"][data-openbitfun-part="platformNote"]');
     expect(snapshot.cssText).toContain('[data-openbitfun-component="runtime-settings"][data-openbitfun-part="control"][data-openbitfun-view="execution"]');
     expect(snapshot.cssText).toContain('[data-openbitfun-component="mcp-tools-config"][data-openbitfun-part="root"][data-openbitfun-view="json"]');
     expect(snapshot.cssText).toContain('[data-openbitfun-component="mcp-tools-config"][data-openbitfun-part="authEditor"]');

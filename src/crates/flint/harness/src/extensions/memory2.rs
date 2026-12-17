@@ -19,8 +19,8 @@ use flint_memory2::{
     engine::MemoryReadSnapshot,
     handle_tool_call,
     text::{normalize_whitespace, truncate_bytes, truncate_chars},
-    tool_specs, MemoryDurability, MemoryEngine, MemoryResult, MemoryRoots, MemoryScope,
-    MemorySearchRequest, MemorySearchResponse, MemoryToolSpec,
+    tool_specs, MemoryAccessPolicy, MemoryDurability, MemoryEngine, MemoryError, MemoryResult,
+    MemoryRoots, MemoryScope, MemorySearchRequest, MemorySearchResponse, MemoryToolSpec,
 };
 use serde_json::Value;
 use tokio::sync::Mutex;
@@ -33,6 +33,10 @@ pub struct Memory2ExtensionConfig {
     pub assistant_root: Option<PathBuf>,
     pub is_assistant_workspace: bool,
     pub prompt_budget_chars: usize,
+    /// Access policy enforced at the `flint-memory2` engine and snapshot layer.
+    pub access_policy: MemoryAccessPolicy,
+    /// Host-supplied explicit memory roots (mandatory when `access_policy` is `RoomIsolated`).
+    pub explicit_roots: Option<MemoryRoots>,
     #[cfg(test)]
     sandbox: Option<MemoryRoots>,
 }
@@ -42,6 +46,14 @@ impl Memory2ExtensionConfig {
         #[cfg(test)]
         if let Some(roots) = &self.sandbox {
             return Ok(roots.clone());
+        }
+        if let Some(roots) = &self.explicit_roots {
+            return Ok(roots.clone());
+        }
+        if self.access_policy.is_room_isolated() {
+            return Err(MemoryError::PolicyDenied(
+                "room-isolated memory extension requires explicit room memory roots".into(),
+            ));
         }
         // Preserve legacy host-path auto-detection only in the absence of explicit context.
         if !self.is_assistant_workspace && self.assistant_root.is_none() {
@@ -84,6 +96,35 @@ impl Memory2ExtensionConfig {
             assistant_root: None,
             is_assistant_workspace: false,
             prompt_budget_chars: 3200,
+            access_policy: MemoryAccessPolicy::Unrestricted,
+            explicit_roots: None,
+            #[cfg(test)]
+            sandbox: None,
+        }
+    }
+
+    /// Host-constructed room-isolated memory configuration for Collab Room turns.
+    /// Hard-blocks Global and Assistant memory scopes and never falls back to default roots.
+    pub fn for_collab_room(
+        room_id: impl Into<String>,
+        room_memory_dir: PathBuf,
+        project_workspace_root: Option<PathBuf>,
+        allow_project_memory_read: bool,
+    ) -> Self {
+        let mut explicit_roots = MemoryRoots::for_room(room_memory_dir);
+        if allow_project_memory_read {
+            if let Some(ws) = project_workspace_root.as_deref() {
+                explicit_roots = explicit_roots.with_project(ws.join(".flint").join("memory"), ws);
+            }
+        }
+        Self {
+            workspace_root: project_workspace_root,
+            assistant_id: None,
+            assistant_root: None,
+            is_assistant_workspace: false,
+            prompt_budget_chars: 2400,
+            access_policy: MemoryAccessPolicy::room_isolated(room_id, allow_project_memory_read),
+            explicit_roots: Some(explicit_roots),
             #[cfg(test)]
             sandbox: None,
         }
@@ -101,12 +142,27 @@ struct ReadOnlyQuery {
 }
 
 impl ReadOnlyQuery {
-    fn search(self, roots: MemoryRoots) -> Result<MemorySearchResponse, String> {
+    fn search(
+        self,
+        roots: MemoryRoots,
+        policy: MemoryAccessPolicy,
+    ) -> Result<MemorySearchResponse, String> {
         if self.query.trim().is_empty() {
             return Err("memory_search requires a non-empty query".into());
         }
-        let snapshot =
-            MemoryReadSnapshot::load_for_scope(&roots, self.scope).map_err(|e| e.to_string())?;
+        if let Some(scope) = self.scope {
+            if !policy.allows_read_scope(scope) {
+                return Ok(MemorySearchResponse {
+                    query: self.query,
+                    hits: Vec::new(),
+                    degraded: Some("Requested memory scope is blocked by room isolation policy".into()),
+                    candidate_count: 0,
+                    embedding_model: None,
+                });
+            }
+        }
+        let snapshot = MemoryReadSnapshot::load_with_policy(&roots, self.scope, policy)
+            .map_err(|e| e.to_string())?;
         let mut result = snapshot
             .search_keyword(MemorySearchRequest {
                 query: self.query,
@@ -166,6 +222,7 @@ impl KernelTool for Memory2KernelTool {
             .cfg
             .roots(&ctx.session_id)
             .map_err(|e| ToolError::Execution(e.to_string()))?;
+        let policy = self.cfg.access_policy.clone();
         if self.search_only {
             if self.spec.name != flint_memory2::TOOL_MEMORY_SEARCH {
                 return Err(ToolError::PermissionDenied("Read-only memory view".into()));
@@ -173,7 +230,7 @@ impl KernelTool for Memory2KernelTool {
             flint_memory2::mcp_tools::normalize_tool_arguments(self.spec.name, &mut input);
             let query: ReadOnlyQuery = serde_json::from_value(input)
                 .map_err(|e| ToolError::InvalidInput(e.to_string()))?;
-            let result = tokio::task::spawn_blocking(move || query.search(roots))
+            let result = tokio::task::spawn_blocking(move || query.search(roots, policy))
                 .await
                 .map_err(|e| ToolError::Execution(e.to_string()))?
                 .map_err(ToolError::Execution)?;
@@ -185,10 +242,11 @@ impl KernelTool for Memory2KernelTool {
                 ..Default::default()
             });
         }
-        let engine = tokio::task::spawn_blocking(move || MemoryEngine::open(roots))
-            .await
-            .map_err(|e| ToolError::Execution(e.to_string()))?
-            .map_err(|e| ToolError::Execution(format!("memory2 open failed: {e}")))?;
+        let engine =
+            tokio::task::spawn_blocking(move || MemoryEngine::open_with_policy(roots, policy))
+                .await
+                .map_err(|e| ToolError::Execution(e.to_string()))?
+                .map_err(|e| ToolError::Execution(format!("memory2 open failed: {e}")))?;
 
         let result = handle_tool_call(&engine, self.spec.name, &input)
             .await
@@ -227,7 +285,8 @@ impl SessionRecall {
         let (engine, (summary, ids), snapshot, mut hits) =
             tokio::task::spawn_blocking(move || -> MemoryResult<_> {
                 let roots = cfg.roots(&session_id)?;
-                let snapshot = MemoryReadSnapshot::load(&roots)?;
+                let policy = cfg.access_policy.clone();
+                let snapshot = MemoryReadSnapshot::load_with_policy(&roots, None, policy.clone())?;
                 let budget = if search_only {
                     cfg.prompt_budget_chars.max(800)
                 } else {
@@ -237,7 +296,7 @@ impl SessionRecall {
                 let engine = if search_only {
                     None
                 } else {
-                    Some(MemoryEngine::open(roots)?)
+                    Some(MemoryEngine::open_with_policy(roots, policy)?)
                 };
                 let hits = if search_only && !keyword_query.is_empty() {
                     snapshot
@@ -333,7 +392,9 @@ impl SessionRecall {
         let previous = self.last_snapshot.clone();
         let (snapshot, hits) = tokio::task::spawn_blocking(move || {
             let roots = cfg.roots(&session_id).ok()?;
-            let snapshot = MemoryReadSnapshot::load(&roots).ok()?;
+            let snapshot =
+                MemoryReadSnapshot::load_with_policy(&roots, None, cfg.access_policy.clone())
+                    .ok()?;
             if same_terms
                 && previous
                     .as_ref()
@@ -500,6 +561,14 @@ impl KernelExtension for Memory2Extension {
     }
 
     async fn before_turn(&self, input: &mut BeforeTurnInput) {
+        if self.cfg.access_policy.is_room_isolated() {
+            if let Err(err) = self.cfg.roots(&input.session_id) {
+                input.abort_reason = Some(format!(
+                    "fail-closed: room-isolated memory context unavailable: {err}"
+                ));
+                return;
+            }
+        }
         let session = self
             .sessions
             .entry(input.session_id.clone())

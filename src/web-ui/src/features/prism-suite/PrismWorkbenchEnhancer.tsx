@@ -436,11 +436,13 @@ export const PrismWorkbenchEnhancer: React.FC<PrismWorkbenchEnhancerProps> = ({
   return (
     <div
       className="prism-workbench-outline"
+      data-openbitfun-component="prism-suite"
+      data-openbitfun-part="workbenchOutline"
       data-testid="prism-workbench-enhancer"
       onMouseEnter={openOutline}
       onMouseLeave={scheduleCloseOutline}
     >
-      <div className="prism-workbench-outline__rail">
+      <div className="prism-workbench-outline__rail" data-openbitfun-component="prism-suite" data-openbitfun-part="workbenchRail">
         <button
           type="button"
           className="prism-workbench-outline__rail-btn"
@@ -473,7 +475,7 @@ export const PrismWorkbenchEnhancer: React.FC<PrismWorkbenchEnhancerProps> = ({
       </div>
 
       {outlineOpen && (
-        <div className="prism-workbench-outline__popover" role="region" aria-label="提问导航大纲">
+        <div className="prism-workbench-outline__popover" data-openbitfun-component="prism-suite" data-openbitfun-part="workbenchPopover" role="region" aria-label="提问导航大纲">
           <div className="prism-workbench-outline__header">
             <span className="prism-workbench-outline__title">
               提问导航 · {turns.length} 轮
@@ -499,7 +501,7 @@ export const PrismWorkbenchEnhancer: React.FC<PrismWorkbenchEnhancerProps> = ({
             />
           </div>
 
-          <div className="prism-workbench-outline__list">
+          <div className="prism-workbench-outline__list" data-openbitfun-component="prism-suite" data-openbitfun-part="workbenchList">
             {filteredTurns.length === 0 ? (
               <div className="prism-workbench-outline__empty">无匹配提问</div>
             ) : (

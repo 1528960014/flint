@@ -237,7 +237,7 @@
     }
 
     &.is-loading svg {
-      animation: prism-agy-spin 0.9s linear infinite;
+      animation: flint-spin 0.9s linear infinite;
     }
   }
 
@@ -541,7 +541,7 @@
 
 :root[data-openbitfun-appearance='flint-prism-obsidian'],
 :root[data-openbitfun-appearance='flint-prism-warm'],
-:root[data-theme='dark'] {
+:root[data-openbitfun-appearance-mode='dark'] {
   .prism-quota-panel__badge {
     color: #34d399;
     border-color: rgba(52, 211, 153, 0.34);
@@ -571,11 +571,6 @@
   .prism-agy-bucket__pct--danger {
     color: #fb7185;
   }
-}
-
-@keyframes prism-agy-spin {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
 }
 
 @keyframes prism-agy-shimmer {

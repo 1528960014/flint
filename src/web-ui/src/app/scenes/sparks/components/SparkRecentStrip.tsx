@@ -35,8 +35,8 @@ export const SparkRecentStrip: React.FC<SparkRecentStripProps> = ({
   if (apps.length === 0) return null;
 
   return (
-    <section className="spark-recent" aria-label={t('library.continueSection')}>
-      <div className="spark-recent__head">
+    <section className="spark-recent" data-openbitfun-component="spark-surfaces" data-openbitfun-part="recentStrip" aria-label={t('library.continueSection')}>
+      <div className="spark-recent__head" data-openbitfun-component="spark-surfaces" data-openbitfun-part="recentHead">
         <button
           type="button"
           className="spark-recent__toggle"
@@ -54,7 +54,7 @@ export const SparkRecentStrip: React.FC<SparkRecentStripProps> = ({
       </div>
 
       {!collapsed ? (
-        <div className="spark-recent__grid" role="list">
+        <div className="spark-recent__grid" data-openbitfun-component="spark-surfaces" data-openbitfun-part="recentGrid" role="list">
           {apps.map((app) => {
             const name = pickLocalizedString(app, currentLanguage, 'name');
             const isRunning = activeIdSet.has(app.id);
@@ -66,6 +66,8 @@ export const SparkRecentStrip: React.FC<SparkRecentStripProps> = ({
               <div
                 key={app.id}
                 role="listitem"
+                data-openbitfun-component="spark-surfaces"
+                data-openbitfun-part="recentItem"
                 className={`spark-recent__item${isRunning ? ' is-running' : ''}`}
               >
                 <button

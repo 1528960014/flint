@@ -19,6 +19,7 @@ const contentTypes = new Map([
   ['.js', 'text/javascript; charset=utf-8'],
   ['.json', 'application/json; charset=utf-8'],
   ['.png', 'image/png'],
+  ['.svg', 'image/svg+xml; charset=utf-8'],
   ['.txt', 'text/plain; charset=utf-8'],
   ['.xml', 'application/xml; charset=utf-8'],
 ]);
@@ -66,5 +67,5 @@ createServer((request, response) => {
   });
   createReadStream(file).pipe(response);
 }).listen(port, '127.0.0.1', () => {
-  process.stdout.write(`OpenBitFun Playbook: http://127.0.0.1:${port}/\n`);
+  process.stdout.write(`Flint Playbook: http://127.0.0.1:${port}/\n`);
 });

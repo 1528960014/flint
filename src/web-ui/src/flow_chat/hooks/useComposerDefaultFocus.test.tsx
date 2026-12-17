@@ -3,6 +3,14 @@ import React, { act, useRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const overlayMocks = vi.hoisted(() => ({
+  hasOverlayLayers: vi.fn((): boolean => false),
+}));
+
+vi.mock('@openbitfun/ui', () => ({
+  hasOverlayLayers: overlayMocks.hasOverlayLayers,
+}));
+
 import { useComposerDefaultFocus } from './useComposerDefaultFocus';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -145,13 +153,10 @@ describe('useComposerDefaultFocus', () => {
     expect(focusSpy).not.toHaveBeenCalled();
   });
 
-  it('does not move focus behind a modal dialog', () => {
-    const dialog = document.createElement('div');
-    dialog.setAttribute('role', 'dialog');
-    dialog.setAttribute('aria-modal', 'true');
+  it('does not move focus behind a modal overlay', () => {
+    overlayMocks.hasOverlayLayers.mockReturnValue(true);
     const button = document.createElement('button');
-    dialog.appendChild(button);
-    document.body.appendChild(dialog);
+    document.body.appendChild(button);
     button.focus();
 
     const composer = renderProbe({ sessionId: 'session-a', isSceneActive: true });
@@ -159,6 +164,10 @@ describe('useComposerDefaultFocus', () => {
 
     expect(document.activeElement).toBe(button);
     expect(document.activeElement).not.toBe(composer);
+
+    overlayMocks.hasOverlayLayers.mockReturnValue(false);
+    pressKey('b');
+    expect(document.activeElement).toBe(composer);
   });
 
   it('moves focus to the composer for a printable character without consuming it', () => {

@@ -452,7 +452,7 @@ export const AppUpdateSettingsSection: React.FC = () => {
             <div className="flint-app-update__progress-bar">
               <div
                 className="flint-app-update__progress-fill"
-                style={{ width: `${status.download.percent ?? 0}%` }}
+                style={{ transform: `scaleX(${(status.download.percent ?? 0) / 100})` }}
               />
             </div>
           </div>

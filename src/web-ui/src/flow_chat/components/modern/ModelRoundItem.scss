@@ -56,7 +56,7 @@
   &[data-footer-reveal='hover'] {
     opacity: 0;
     pointer-events: none;
-    transition: opacity var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
+    transition: opacity var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &:focus-within, &:has([aria-describedby], [aria-expanded='true']) {
       opacity: 1;
@@ -159,10 +159,10 @@
   color: var(--openbitfun-color-content-muted);
   cursor: pointer;
   transition:
-    background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-    color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-    transform var(--flint-dur-fast, 140ms) var(--flint-ease-arc, cubic-bezier(0.2, 1.08, 0.32, 1)),
-    opacity var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    color var(--flint-dur-fast) var(--flint-ease-snappy),
+    transform var(--flint-dur-fast) var(--flint-ease-arc),
+    opacity var(--flint-dur-fast) var(--flint-ease-snappy);
   opacity: 1;
 
   &:hover:not(:disabled) {
@@ -171,11 +171,11 @@
   }
 
   &:active:not(:disabled) {
-    transform: scale(var(--flint-press-scale-icon, 0.92));
+    transform: scale(var(--flint-press-scale-icon));
   }
 
   &:focus-visible {
-    outline: 2px solid color-mix(in srgb, var(--openbitfun-color-accent-hover) 40%, transparent);
+    outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
     outline-offset: 1px;
   }
 
@@ -206,28 +206,19 @@
 
 .model-round-item__fork-btn {
   .spinning {
-    animation: model-round-item-spin 1s linear infinite;
+    animation: flint-spin 1s linear infinite;
   }
 }
 
 // Export image button
 .model-round-item__export-btn {
   .spinning {
-    animation: model-round-item-spin 1s linear infinite;
+    animation: flint-spin 1s linear infinite;
   }
 
   &:disabled {
     opacity: 0.6;
     cursor: not-allowed;
-  }
-}
-
-@keyframes model-round-item-spin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
   }
 }
 
@@ -254,12 +245,12 @@
 
 @media (prefers-reduced-motion: reduce) {
   .flowchat-flow-item--tool-active,
-  .flowchat-flow-item--tool-completed {
+  .flowchat-flow-item--tool-completed,
+  .model-round-item__fork-btn .spinning,
+  .model-round-item__export-btn .spinning {
     animation: none;
   }
-}
 
-@media (prefers-reduced-motion: reduce) {
   .model-round-item__footer[data-footer-reveal='hover'],
   .model-round-item__action-btn {
     transition-duration: 0ms;

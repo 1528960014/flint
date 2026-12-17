@@ -124,12 +124,12 @@ Payload JSON:
 {
   "v": 1,
   "hostId": "<b64u_32B_ed25519_pub>",
-  "hostName": "Xiaoyu-PC",
+  "hostName": "Flint-Host-Example",
   "hostX25519": "<b64u_32B_x25519_pub>",
   "pairToken": "<64_hex_chars>",
   "exp": 1797254000,
   "endpoints": {
-    "lan": ["ws://192.168.1.105:18790/mobile/v1"],
+    "lan": ["ws://192.0.2.10:18790/mobile/v1"],
     "relay": "wss://relay.example.com/v1/tunnel"
   }
 }
@@ -188,7 +188,7 @@ Payload JSON:
    {
      "t": "pair_ok",
      "hostId": "<hostId>",
-     "hostName": "Xiaoyu-PC",
+     "hostName": "Flint-Host-Example",
      "hostX25519": "<b64u_32B>",
      "sessionSalt": "<b64u_32B>",
      "ts": 1797253801,
@@ -212,7 +212,7 @@ Payload JSON:
    {
      "t": "auth_ok",
      "hostId": "<hostId>",
-     "hostName": "Xiaoyu-PC",
+     "hostName": "Flint-Host-Example",
      "hostEphemeralX25519": "<b64u_32B>",
      "clientNonce": "<b64u_32B>",
      "sessionSalt": "<b64u_32B>",

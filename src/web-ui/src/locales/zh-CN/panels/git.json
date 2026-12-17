@@ -193,7 +193,7 @@
     "inputPlaceholderNoStaged": "暂存文件后输入提交信息...",
     "changedFiles": "变更文件 ({{count}})",
     "author": "作者",
-    "unknown": "Unknown"
+    "unknown": "未知"
   },
   "branch": {
     "current": "当前"
@@ -327,7 +327,7 @@
   "settingsView": {
     "title": "Git 设置",
     "loading": "加载 Git 设置...",
-    "loadFailedTitle": "Failed to load settings",
+    "loadFailedTitle": "加载设置失败",
     "retry": "重试",
     "refresh": "刷新设置",
     "dismissError": "关闭错误提示",
@@ -338,8 +338,8 @@
       "saveConfig": "设置已成功保存"
     },
     "errors": {
-      "loadConfigFailed": "Failed to load configuration",
-      "saveConfigFailed": "Failed to save configuration"
+      "loadConfigFailed": "加载配置失败",
+      "saveConfigFailed": "保存配置失败"
     },
     "tabs": {
       "user": "用户设置",
@@ -387,30 +387,30 @@
     }
   },
   "errors": {
-    "addFailed": "Failed to add files",
-    "commitFailed": "Failed to commit",
-    "pushFailed": "Push failed",
-    "pushFailedWithCheck": "Push failed. Please check your network connection and permissions.",
-    "pullFailed": "Pull failed",
-    "pullFailedWithCheck": "Pull failed. Please check your network connection and permissions.",
-    "checkoutFailed": "Failed to switch branch",
-    "createBranchFailed": "Failed to create branch",
-    "deleteBranchFailed": "Failed to delete branch",
-    "resetFilesFailed": "Failed to reset files",
-    "resetCommitFailed": "Failed to reset to commit",
-    "cherryPickFailed": "Cherry-pick failed",
-    "cherryPickAbortFailed": "Failed to abort cherry-pick",
-    "cherryPickContinueFailed": "Failed to continue cherry-pick",
-    "refreshFailed": "Refresh failed",
-    "checkoutFailedTitle": "Failed to switch branch",
-    "createBranchFailedTitle": "Failed to create branch",
-    "deleteBranchFailedTitle": "Failed to delete branch",
-    "checkoutLocalChanges": "Please commit or stash local changes first",
-    "checkoutIndexConflict": "Please resolve the current index conflicts first (unfinished merge or rebase may exist)",
-    "branchNotFound": "Branch {{branch}} not found",
-    "branchAlreadyExists": "Branch {{branch}} already exists",
-    "branchNotMerged": "Branch {{branch}} is not fully merged. Use force delete if needed.",
-    "cannotDeleteCurrentBranch": "Cannot delete the currently checked out branch {{branch}}",
+    "addFailed": "添加文件失败",
+    "commitFailed": "提交失败",
+    "pushFailed": "推送失败",
+    "pushFailedWithCheck": "推送失败，请检查网络连接与权限。",
+    "pullFailed": "拉取失败",
+    "pullFailedWithCheck": "拉取失败，请检查网络连接与权限。",
+    "checkoutFailed": "切换分支失败",
+    "createBranchFailed": "创建分支失败",
+    "deleteBranchFailed": "删除分支失败",
+    "resetFilesFailed": "重置文件失败",
+    "resetCommitFailed": "重置到指定提交失败",
+    "cherryPickFailed": "Cherry-pick 失败",
+    "cherryPickAbortFailed": "中止 Cherry-pick 失败",
+    "cherryPickContinueFailed": "继续 Cherry-pick 失败",
+    "refreshFailed": "刷新失败",
+    "checkoutFailedTitle": "切换分支失败",
+    "createBranchFailedTitle": "创建分支失败",
+    "deleteBranchFailedTitle": "删除分支失败",
+    "checkoutLocalChanges": "请先提交或储藏本地更改",
+    "checkoutIndexConflict": "请先解决当前索引冲突（可能存在未完成的合并或变基）",
+    "branchNotFound": "未找到分支 {{branch}}",
+    "branchAlreadyExists": "分支 {{branch}} 已存在",
+    "branchNotMerged": "分支 {{branch}} 尚未完全合并，如需强制删除请勾选强制选项。",
+    "cannotDeleteCurrentBranch": "无法删除当前检出的分支 {{branch}}",
     "checkoutChanged": "当前检出的分支或最新提交已变更，未执行重置。",
     "historyRefMismatch": "返回的历史与所选分支顶端不符。请刷新分支；若仍不匹配，请更新所连接的主机。"
   },

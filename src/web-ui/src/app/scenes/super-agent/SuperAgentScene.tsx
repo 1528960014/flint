@@ -305,7 +305,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
 
     const profilesById = new Map((profiles ?? []).map((p) => [p.assistantId, p]));
     // Use opened/active assistant workspaces for the live team roster so closed/inactive
-    // recent workspaces (e.g. a previously closed "助理 8") do not reappear in Super Agent.
+    // recent workspaces (e.g. a previously closed "Assistant 8") do not reappear in Super Agent.
     // Falls back to allAssistantWorkspacesList only when a test mock omits assistantWorkspacesList.
     const liveAssistantWorkspaces = assistantWorkspacesList ?? allAssistantWorkspacesList ?? [];
 
@@ -386,7 +386,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
           item.profile?.specialties?.length
             ? item.profile.specialties.join(' · ')
             : item.profile?.activeFocus?.length
-              ? `近期聚焦：${item.profile.activeFocus.slice(0, 3).join(' · ')}`
+              ? t('superAgent.scene.recentFocus', { focus: item.profile.activeFocus.slice(0, 3).join(' · ') })
               : item.profile?.personaSummary?.trim()
                 || item.profile?.notes?.trim()
                 || '';
@@ -676,8 +676,8 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
     handleChiefSessionChange(null);
     setNewChatNonce((n) => n + 1);
     setQuoteDraft(null);
-    notificationService.success('已开启新的 Super Agent 对话');
-  }, [handleChiefSessionChange]);
+    notificationService.success(t('superAgent.scene.newChatStarted'));
+  }, [handleChiefSessionChange, t]);
 
   const handleHideMission = useCallback((missionId: string) => {
     setHiddenMissionIds((prev) => {
@@ -695,8 +695,8 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
       saveHiddenMissionIds(surfaceId, next);
       return next;
     });
-    notificationService.success(`已清理 ${missionIds.length} 条历史失败/中断记录`);
-  }, [surfaceId]);
+    notificationService.success(t('superAgent.scene.clearedHistory', { count: missionIds.length }));
+  }, [surfaceId, t]);
 
   const handleRestoreHiddenMissions = useCallback(() => {
     setHiddenMissionIds([]);
@@ -706,13 +706,13 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
   const handleCancelMission = useCallback(async (missionId: string) => {
     try {
       await cancelMission(missionId);
-      notificationService.success('已中止该任务');
+      notificationService.success(t('superAgent.scene.missionCancelled'));
     } catch (error) {
       if (!isSurfaceChangedError(error)) {
-        notificationService.error(actionErrorMessage(error, '中止任务失败'));
+        notificationService.error(actionErrorMessage(error, t('superAgent.scene.cancelFailed')));
       }
     }
-  }, [cancelMission]);
+  }, [cancelMission, t]);
 
   const handleConfigureDispatch = useCallback((seed: DispatchSettingsSeed) => {
     const owner = assistants.find((a) => matchesAssistantId(seed.leadAssistantId, a));
@@ -734,9 +734,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
       if (!mission) return;
       const targetAssistant = assistants.find((a) => matchesAssistantId(mission.leadAssistantId, a));
       if (!targetAssistant) {
-        notificationService.warning(t('superAgent.execution.ownerUnavailable', {
-          defaultValue: '原承接助理当前不可用，请手动重新派发',
-        }));
+        notificationService.warning(t('superAgent.execution.ownerUnavailable'));
         return;
       }
       const prior = source?.delegations?.find((d) => d.missionId === mission.id)
@@ -751,13 +749,13 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
         kind: 'solo',
         templateIds: [],
       });
-      notificationService.success(`已重新派发给 ${targetAssistant.displayLabel}：${mission.title}`);
+      notificationService.success(t('superAgent.scene.redispatchTo', { assistant: targetAssistant.displayLabel, title: mission.title }));
       if (result?.mission?.id) {
         setLiveTarget({ type: 'mission', missionId: result.mission.id });
       }
     } catch (error) {
       if (!isSurfaceChangedError(error)) {
-        notificationService.error(actionErrorMessage(error, '重新派发失败'));
+        notificationService.error(actionErrorMessage(error, t('superAgent.scene.redispatchFailed')));
       }
     }
   }, [assistants, dispatchMission, overview, t]);
@@ -797,7 +795,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
   const handleDispatchFollowUp = useCallback(async (request: DispatchMissionRequest) => {
     try {
       await dispatchMission(request);
-      notificationService.success(`已挂载下游接力：${request.title}`);
+      notificationService.success(t('superAgent.scene.followUpMounted', { title: request.title }));
     } catch (error) {
       if (!isSurfaceChangedError(error)) {
         notificationService.error(actionErrorMessage(error, t('superAgent.dispatch.failedToast')));
@@ -811,37 +809,37 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
       return await upsertWorkflowDraft(request);
     } catch (error) {
       if (!isSurfaceChangedError(error)) {
-        notificationService.error(actionErrorMessage(error, '保存规划草案失败'));
+        notificationService.error(actionErrorMessage(error, t('superAgent.scene.draftSaveFailed')));
       }
       throw error;
     }
-  }, [upsertWorkflowDraft]);
+  }, [t, upsertWorkflowDraft]);
 
   const handleDiscardWorkflowDraft = useCallback(async (draftId: string) => {
     try {
       const ok = await discardWorkflowDraft(draftId);
-      if (ok) notificationService.success('已丢弃该规划草案');
+      if (ok) notificationService.success(t('superAgent.scene.draftDiscarded'));
       return ok;
     } catch (error) {
       if (!isSurfaceChangedError(error)) {
-        notificationService.error(actionErrorMessage(error, '丢弃规划草案失败'));
+        notificationService.error(actionErrorMessage(error, t('superAgent.scene.draftDiscardFailed')));
       }
       throw error;
     }
-  }, [discardWorkflowDraft]);
+  }, [discardWorkflowDraft, t]);
 
   const handleLaunchWorkflowDraft = useCallback(async (draftId: string) => {
     try {
       const result = await launchWorkflowDraft(draftId);
-      notificationService.success(`已启动规划（共 ${result.missions.length} 步，自动接力推进）`);
+      notificationService.success(t('superAgent.scene.draftLaunched', { count: result.missions.length }));
       return { workflowId: result.workflowId };
     } catch (error) {
       if (!isSurfaceChangedError(error)) {
-        notificationService.error(actionErrorMessage(error, '启动规划失败'));
+        notificationService.error(actionErrorMessage(error, t('superAgent.scene.draftLaunchFailed')));
       }
       throw error;
     }
-  }, [launchWorkflowDraft]);
+  }, [launchWorkflowDraft, t]);
 
   const handleDispatchSubmit = useCallback(async (request: DispatchMissionRequest) => {
     try {
@@ -882,7 +880,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
         });
         createdMissionIds.push(res.mission.id);
       }
-      notificationService.success(`已发起「${plan.label}」（共 ${createdMissionIds.length} 步，自动推进）`);
+      notificationService.success(t('superAgent.scene.playbookLaunched', { label: plan.label, count: createdMissionIds.length }));
       setLiveTarget(null);
       setRightTab('board');
     } catch (error) {
@@ -1018,15 +1016,15 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
     async (request: UpdateAssistantProfileRequest) => {
       try {
         await updateProfile(request);
-        notificationService.success('助理画像已更新');
+        notificationService.success(t('superAgent.scene.profileUpdated'));
       } catch (error) {
         if (!isSurfaceChangedError(error)) {
-          notificationService.error(actionErrorMessage(error, '保存助理画像失败'));
+          notificationService.error(actionErrorMessage(error, t('superAgent.scene.profileSaveFailed')));
         }
         throw error;
       }
     },
-    [updateProfile],
+    [t, updateProfile],
   );
 
   const sceneChrome = useSceneChromeContext();
@@ -1035,7 +1033,10 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
 
   const templates = overview?.templates.length ? overview.templates : BUILTIN_SUBAGENT_TEMPLATES;
   const poolHint = overview
-    ? `${overview.poolStats.activeWriteWorkers}/${overview.poolStats.maxConcurrentWriteWorkers} 写槽位`
+    ? t('superAgent.pool.writeSlots', {
+        active: overview.poolStats.activeWriteWorkers,
+        max: overview.poolStats.maxConcurrentWriteWorkers,
+      })
     : undefined;
 
   const topbarActions = (
@@ -1050,7 +1051,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
               setLiveTarget(null);
               setRightTab('board');
             }}
-            title={`${chiefDisplayName} · 返回指挥面板`}
+            title={t('superAgent.scene.identityBackTitle', { name: chiefDisplayName })}
           >
             {chiefWorkspace ? (
               <span className="sa2-brand__avatar" aria-hidden="true">
@@ -1076,10 +1077,10 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
         className="sa2-top-btn"
         data-testid="sa-new-chat-btn"
         onClick={handleNewChiefChat}
-        title="开启新的 Super Agent 对话"
+        title={t('superAgent.scene.newChatTitle')}
       >
         <Plus size={14} />
-        <span>新对话</span>
+        <span>{t('superAgent.scene.newChatLabel')}</span>
       </button>
 
       <button
@@ -1088,10 +1089,10 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
         data-testid="sa-patrol-btn"
         disabled={busyAction === 'patrol'}
         onClick={() => void handleRunPatrol()}
-        title="立即执行全局巡检"
+        title={t('superAgent.scene.patrolTitle')}
       >
         <RefreshCw size={14} />
-        <span>巡检</span>
+        <span>{t('superAgent.scene.patrolLabel')}</span>
       </button>
 
       <button
@@ -1099,10 +1100,10 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
         className="sa2-top-btn sa2-top-btn--dispatch"
         data-testid="sa-open-dispatch-btn"
         onClick={() => { setDispatchSeed(undefined); setDispatchOpen(true); }}
-        title="向助理派发新任务"
+        title={t('superAgent.scene.dispatchTitle')}
       >
         <Send size={13} />
-        <span>派发</span>
+        <span>{t('superAgent.scene.dispatchLabel')}</span>
       </button>
 
       <button
@@ -1110,8 +1111,8 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
         className="sa2-top-btn sa2-top-btn--icon"
         data-testid="sa-chief-settings-btn"
         onClick={handleOpenChiefSettings}
-        title="Super Agent 配置"
-        aria-label="Super Agent 配置"
+        title={t('superAgent.scene.chiefSettingsTitle')}
+        aria-label={t('superAgent.scene.chiefSettingsTitle')}
       >
         <SlidersHorizontal size={14} />
       </button>
@@ -1121,6 +1122,8 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
   return (
     <div
       className={`super-agent-scene ${hostedInShellTopBar ? 'super-agent-scene--shell-hosted' : ''} ${isDraggingSplit ? 'super-agent-scene--dragging' : ''}`}
+      data-openbitfun-scene="super-agent"
+      data-openbitfun-part="root"
       data-testid="super-agent-scene"
     >
       {hostedInShellTopBar ? (
@@ -1129,7 +1132,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
         </SceneChromeContribution>
       ) : (
         /* Fallback local topbar when rendered outside the main shell (Snap multi-pane / standalone tests) */
-        <header className="sa2-topbar">
+        <header className="sa2-topbar" data-openbitfun-scene="super-agent" data-openbitfun-part="topbar">
           <div className="sa2-topbar__left">
             <button
               type="button"
@@ -1139,7 +1142,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
                 setLiveTarget(null);
                 setRightTab('board');
               }}
-              title="返回指挥面板"
+              title={t('superAgent.scene.backToOverviewTitle')}
             >
               {chiefWorkspace ? (
                 <span className="sa2-brand__avatar" aria-hidden="true">
@@ -1179,9 +1182,11 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
       )}
 
       {/* ── Main Resizable 2-Pane Split (A + C) ────────────────────────── */}
-      <div className="sa2-workspace" ref={workspaceRef}>
+      <div className="sa2-workspace" ref={workspaceRef} data-openbitfun-scene="super-agent" data-openbitfun-part="workspace">
         <section
           className="sa2-left-pane"
+          data-openbitfun-scene="super-agent"
+          data-openbitfun-part="leftPane"
           style={{
             width: `${!liveTarget && (rightTab === 'preview' || rightTab === 'board') && rightExpanded ? 30 : splitRatio}%`,
           }}
@@ -1205,8 +1210,8 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
           className={`sa2-resizer ${isDraggingSplit ? 'is-dragging' : ''}`}
           role="separator"
           aria-orientation="vertical"
-          aria-label="拖动调整左右比例"
-          title="拖动调整左右比例（双击重置）"
+          aria-label={t('superAgent.scene.resizerAriaLabel')}
+          title={t('superAgent.scene.resizerTitle')}
           onMouseDown={(e) => {
             if (rightExpanded) setRightExpanded(false);
             handleResizerMouseDown(e);
@@ -1217,7 +1222,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
           }}
         />
 
-        <aside className="sa2-right-pane">
+        <aside className="sa2-right-pane" data-openbitfun-scene="super-agent" data-openbitfun-part="rightPane">
           {liveTarget ? (
             <SuperAgentLivePane
               target={liveTarget}

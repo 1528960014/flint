@@ -13,7 +13,7 @@ import { sanitizeStaticHtml } from '@/shared/ui/static-document/sanitizeStaticHt
 import MapView from './map/MapView';
 
 import { Layout, ImageView, ChartView } from './oiComponentRenderers';
-import { str, node, safeUrl, inlineText, render, define, options, controlOptions, color, length, radius, space, paint, normalizedIconName, isNumericTableCell, chartColor } from './oiComponentHelpers';
+import { str, node, safeUrl, safeMarkdownUrl, inlineText, render, define, options, controlOptions, color, length, radius, space, paint, normalizedIconName, isNumericTableCell, chartColor } from './oiComponentHelpers';
 
 
 export const oiComponents: GenUIImplementations['components'] = {
@@ -52,7 +52,38 @@ export const oiComponents: GenUIImplementations['components'] = {
   Link: define(({ view }) => { const href = safeUrl(view.props.url); return href ? <a href={href} target="_blank" rel="noopener noreferrer" className="gen-ui-oi-link">{str(view.props.text) || href}</a> : <span>{str(view.props.text)}</span>; }),
   List: define(({ view, renderNode }) => { const marker = view.props.marker === 'number' ? 'number' : view.props.marker === 'none' ? 'none' : 'bullet'; const Tag = marker === 'number' ? 'ol' : 'ul'; const items = Array.isArray(view.props.items) ? view.props.items.flat() : []; const textMarkers = items.some(item => node(item) && typeof (item as { props?: Record<string, unknown> }).props?.marker === 'string' && String((item as { props: Record<string, unknown> }).props.marker).length > 2); return <Tag className={`gen-ui-oi-list gen-ui-oi-list-${marker} ${view.props.timeline ? 'is-timeline' : ''} ${textMarkers ? 'is-wide' : ''}`}>{items.map((item, index) => { const props = node(item) ? (item as { props: Record<string, unknown> }).props : undefined; const custom = typeof props?.marker === 'string' && props.marker ? props.marker : ''; const step = Boolean(custom && /^[0-9A-Za-z]{1,2}$/.test(custom)); const rich = Boolean(props?.description || props?.children); return <li key={index} className={rich ? 'is-rich' : undefined}><span className={`gen-ui-oi-list-marker ${step ? 'is-chip' : custom ? 'is-text' : ''}`} aria-hidden={custom ? undefined : true}>{step ? <span>{custom}</span> : custom || (marker === 'number' ? index + 1 : marker === 'bullet' ? '' : '')}</span>{node(item) ? renderNode(item) : <div className="gen-ui-oi-list-body">{inlineText(str(item))}</div>}</li>; })}</Tag>; }),
   ListItem: define(({ view, renderNode }) => <div className="gen-ui-oi-list-item"><div className="gen-ui-oi-list-title">{inlineText(str(view.props.title))}</div>{view.props.description ? <div className="gen-ui-oi-list-description">{inlineText(str(view.props.description))}</div> : null}{view.props.children ? <div className="gen-ui-oi-list-children">{render(view.props.children, renderNode)}</div> : null}</div>),
-  Markdown: define(({ view }) => <div className="gen-ui-oi-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{str(view.props.text)}</ReactMarkdown></div>),
+  Markdown: define(({ view }) => (
+    <div className="gen-ui-oi-markdown">
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        urlTransform={(url) => safeMarkdownUrl(url)}
+        components={{
+          a: ({ href, children }) => {
+            const safe = safeMarkdownUrl(href);
+            if (!safe) return <span>{children}</span>;
+            const external = !safe.startsWith('#') && !safe.toLowerCase().startsWith('mailto:');
+            return (
+              <a
+                href={safe}
+                target={external ? '_blank' : undefined}
+                rel={external ? 'noopener noreferrer' : undefined}
+              >
+                {children}
+              </a>
+            );
+          },
+          img: ({ src, alt }) => {
+            const safe = safeUrl(src);
+            return safe
+              ? <img src={safe} alt={alt ?? ''} loading="lazy" referrerPolicy="no-referrer" />
+              : null;
+          },
+        }}
+      >
+        {str(view.props.text)}
+      </ReactMarkdown>
+    </div>
+  )),
   Quote: define(({ view }) => <blockquote className="gen-ui-oi-quote"><p>{str(view.props.text)}</p>{view.props.cite ? <cite>{str(view.props.cite)}</cite> : null}</blockquote>),
   Code: define(({ view }) => (
     <div className="gen-ui-oi-code-block">

@@ -54,7 +54,7 @@
       border: 3px solid var(--openbitfun-color-surface-subtle);
       border-top-color: var(--openbitfun-color-accent-default);
       border-radius: 50%;
-      animation: terminal-spin 1s linear infinite;
+      animation: flint-spin 1s linear infinite;
     }
 
     &-text {
@@ -203,15 +203,6 @@
       align-items: center;
       gap: 4px;
     }
-  }
-}
-
-@keyframes terminal-spin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
   }
 }
 

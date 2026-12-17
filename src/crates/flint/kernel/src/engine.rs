@@ -40,7 +40,7 @@ use crate::session_tree::{CheckpointBoundary, CompactionReceipt, DisplayHint, En
 use crate::tool::{
     ToolCtx, ToolOutput, ToolRegistry, CALL_DEFERRED_TOOL_NAME, GET_TOOL_SPEC_NAME,
 };
-use crate::transcript::write_json_atomic;
+use crate::transcript::{truncate_middle_smart, write_bytes_atomic, write_json_atomic};
 
 const DEFAULT_MAX_ROUNDS_PER_TURN: u64 = 128;
 
@@ -231,12 +231,29 @@ enum BatchObservation {
     Failure(u64),
 }
 
+/// Number of consecutive rounds repeating identical failures after the first advisory
+/// before escalating to a stronger circuit-breaker nudge.
+const HARD_FAILURE_LOOP_ROUNDS: u32 = 3;
+/// Number of consecutive read-only rounds producing zero new evidence before nudging.
+const STAGNANT_EVIDENCE_ROUNDS: u32 = 2;
+
 #[derive(Default)]
 struct TurnBatchTracker {
     generation: u64,
     seen: HashSet<BatchObservation>,
     failures_since_evidence: HashSet<u64>,
     advised: HashSet<u64>,
+    /// Consecutive stalled failure rounds on already-advised failures without new evidence.
+    escalated_failure_rounds: u32,
+    /// Whether the stronger escalation warning has already been emitted in this streak.
+    hard_failure_advised: bool,
+    /// Consecutive evidence-only rounds that introduced zero new observations.
+    stagnant_evidence_rounds: u32,
+    /// Whether the read-only spinning nudge has already been emitted in this streak.
+    stagnant_evidence_advised: bool,
+    /// Recent normalized batch fingerprints for catching periodic A -> B -> A -> B oscillation.
+    recent_batches: Vec<u64>,
+    oscillation_advised: bool,
 }
 
 impl TurnBatchTracker {
@@ -258,6 +275,9 @@ impl TurnBatchTracker {
             };
             return None;
         }
+        if batch.is_empty() {
+            return None;
+        }
 
         let mut fresh = false;
         let mut failures = Vec::new();
@@ -269,17 +289,78 @@ impl TurnBatchTracker {
         }
         if fresh {
             self.failures_since_evidence.clear();
+            self.escalated_failure_rounds = 0;
+            self.hard_failure_advised = false;
+            self.stagnant_evidence_rounds = 0;
+            self.stagnant_evidence_advised = false;
+            self.oscillation_advised = false;
         }
-        // Compare with earlier completed batches, never with a sibling in this one.
-        let stalled = failures
-            .iter()
-            .all(|k| self.failures_since_evidence.contains(k))
-            && failures.iter().any(|k| !self.advised.contains(k));
-        if stalled {
-            self.advised.extend(failures.iter().copied());
+
+        // Track recent batch fingerprints to detect periodic A -> B -> A -> B oscillation.
+        let batch_sig = batch_digest(&batch);
+        let oscillated = !fresh
+            && self.recent_batches.len() >= 3
+            && {
+                let n = self.recent_batches.len();
+                self.recent_batches[n - 1] != batch_sig
+                    && self.recent_batches[n - 2] == batch_sig
+                    && self.recent_batches[n - 3] == self.recent_batches[n - 1]
+            };
+        self.recent_batches.push(batch_sig);
+        if self.recent_batches.len() > 8 {
+            self.recent_batches.remove(0);
         }
-        self.failures_since_evidence.extend(failures);
-        stalled.then_some("The same tool input produced the same failure without an observed file change or new evidence. Try a different diagnostic, revise the input, or explain what is blocking progress. Tools remain available.")
+
+        if !failures.is_empty() {
+            self.stagnant_evidence_rounds = 0;
+            self.stagnant_evidence_advised = false;
+            // Compare with earlier completed batches, never with a sibling in this one.
+            let all_known_failures = failures
+                .iter()
+                .all(|k| self.failures_since_evidence.contains(k));
+            let first_advisory =
+                all_known_failures && failures.iter().any(|k| !self.advised.contains(k));
+            if first_advisory {
+                self.advised.extend(failures.iter().copied());
+                self.escalated_failure_rounds = 0;
+                self.failures_since_evidence.extend(failures);
+                return Some("The same tool input produced the same failure without an observed file change or new evidence. Try a different diagnostic, revise the input, or explain what is blocking progress. Tools remain available.");
+            }
+            self.failures_since_evidence.extend(failures);
+            if all_known_failures && !fresh {
+                self.escalated_failure_rounds = self.escalated_failure_rounds.saturating_add(1);
+                if self.escalated_failure_rounds >= HARD_FAILURE_LOOP_ROUNDS
+                    && !self.hard_failure_advised
+                {
+                    self.hard_failure_advised = true;
+                    return Some("Repeated identical tool failures detected across multiple rounds with no workspace change or new evidence. Stop retrying this failing command, change your strategy fundamentally, or summarize the exact blocker for the user.");
+                }
+            } else {
+                self.escalated_failure_rounds = 0;
+            }
+            if oscillated && !self.oscillation_advised {
+                self.oscillation_advised = true;
+                return Some("Detected a repeating alternating tool cycle with no new evidence or workspace changes. Break out of the cycle by trying a different approach or reporting the blocker.");
+            }
+            return None;
+        }
+
+        // Evidence-only batch (no failures, no file changes): catch read-only spinning loops.
+        self.escalated_failure_rounds = 0;
+        if oscillated && !self.oscillation_advised {
+            self.oscillation_advised = true;
+            return Some("Detected a repeating alternating tool cycle with no new evidence or workspace changes. Break out of the cycle by trying a different approach or reporting the blocker.");
+        }
+        if !fresh {
+            self.stagnant_evidence_rounds = self.stagnant_evidence_rounds.saturating_add(1);
+            if self.stagnant_evidence_rounds >= STAGNANT_EVIDENCE_ROUNDS
+                && !self.stagnant_evidence_advised
+            {
+                self.stagnant_evidence_advised = true;
+                return Some("Recent read-only tool calls returned the exact same evidence already in context with no new information. Avoid repeating identical reads/searches; proceed with your next edit, try a different query, or provide your final answer.");
+            }
+        }
+        None
     }
 }
 
@@ -1408,14 +1489,7 @@ impl KernelSession {
             }
 
             let is_safe = |c: &ExtractedToolCall| -> bool {
-                if c.invalid.is_some() {
-                    return false;
-                }
-                let parsed =
-                    serde_json::from_str::<Value>(&c.arguments).unwrap_or_else(|_| json!({}));
-                self.tools
-                    .get(&c.name)
-                    .is_some_and(|t| t.concurrency_safe(&parsed))
+                is_call_concurrency_safe(&self.tools, c)
             };
 
             let results = if is_safe(&calls[idx]) {
@@ -1476,7 +1550,18 @@ impl KernelSession {
                     .await,
                 ]
             };
-            for (call_id, tool_name, output, mut completion) in results {
+            for (call_id, tool_name, mut output, mut completion) in results {
+                let truncated_info = guard_tool_output_for_context(
+                    &mut output,
+                    &mut completion,
+                    self.config.tool_output_max_chars,
+                    self.tree.path().is_some().then_some(self.session_dir.as_path()),
+                );
+                if let Some((orig_chars, kept_chars)) = truncated_info {
+                    self.ports.events.emit(KernelEvent::Log(format!(
+                        "[harness] tool_output_truncated tool={tool_name} orig_chars={orig_chars} kept_chars={kept_chars}"
+                    )));
+                }
                 checkpoint.commit_result(
                     &mut self.tree,
                     call_id,
@@ -2396,6 +2481,101 @@ async fn run_one_tool_call(
 
     completion.fact_receipt = capture.finish(&effective_name, &output);
     (call.call_id, effective_name, output, completion)
+}
+/// Decide whether a single extracted tool call may join a concurrent read-only wave.
+///
+/// Unwraps synthetic `GetToolSpec` (always read-only) and `CallDeferredTool` (delegates
+/// to the target tool's `concurrency_safe` with its unwrapped `arguments` object) while
+/// preserving the fail-closed invariant that invalid/malformed calls never run concurrently.
+fn is_call_concurrency_safe(tools: &ToolRegistry, call: &ExtractedToolCall) -> bool {
+    if call.invalid.is_some() {
+        return false;
+    }
+    if call.name == GET_TOOL_SPEC_NAME {
+        return true;
+    }
+    let parsed = match serde_json::from_str::<Value>(&call.arguments) {
+        Ok(v) if v.is_object() => v,
+        _ => return false,
+    };
+    if call.name == CALL_DEFERRED_TOOL_NAME {
+        let Some(target_name) = parsed
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            return false;
+        };
+        let target_args = parsed
+            .get("arguments")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        return tools
+            .get(target_name)
+            .is_some_and(|t| t.concurrency_safe(&target_args));
+    }
+    tools
+        .get(&call.name)
+        .is_some_and(|t| t.concurrency_safe(&parsed))
+}
+
+/// Enforce the kernel-wide `tool_output_max_chars` budget before persisting any tool output
+/// into `SessionTree` or emitting `KernelEvent::ToolCompleted`.
+///
+/// If a tool returned an oversized `content_for_llm` (for example an unbounded MCP JSON blob)
+/// without already archiving it, persist the raw payload under `<session_dir>/outputs/` for
+/// disk-backed sessions and replace `content_for_llm` with a line-aware, tail-biased middle
+/// truncation pointing to the archive.
+fn guard_tool_output_for_context(
+    output: &mut ToolOutput,
+    completion: &mut BatchCompletion,
+    max_chars: usize,
+    session_dir: Option<&Path>,
+) -> Option<(usize, usize)> {
+    if max_chars == 0 {
+        return None;
+    }
+    // Fast byte-length short-circuit: UTF-8 char count is always <= byte length.
+    if output.content_for_llm.len() <= max_chars {
+        return None;
+    }
+    let orig_chars = output.content_for_llm.chars().count();
+    if orig_chars <= max_chars {
+        return None;
+    }
+    if output.output_path.is_none() {
+        if let Some(dir) = session_dir {
+            let archive = dir
+                .join("outputs")
+                .join(format!("tool_{}.txt", uuid::Uuid::new_v4().simple()));
+            if write_bytes_atomic(&archive, output.content_for_llm.as_bytes()).is_ok() {
+                output.output_path = Some(archive);
+            }
+        }
+    }
+    let archive_display = output
+        .output_path
+        .as_deref()
+        .map(|p| p.to_string_lossy().into_owned());
+    let truncated = truncate_middle_smart(
+        &output.content_for_llm,
+        max_chars,
+        archive_display.as_deref(),
+    );
+    let kept_chars = truncated.chars().count();
+    output.content_for_llm = truncated;
+    if let Some(KernelEvent::ToolCompleted {
+        result_text,
+        output_path,
+        ..
+    }) = completion.event.as_mut()
+    {
+        *result_text = output.content_for_llm.clone();
+        if output_path.is_none() {
+            *output_path = output.output_path.clone();
+        }
+    }
+    Some((orig_chars, kept_chars))
 }
 
 #[cfg(test)]

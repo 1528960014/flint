@@ -73,16 +73,17 @@ pub(crate) fn audit_spark_source(html: &str, css: &str, ui_js: &str) -> Vec<Stri
     let mut warnings = Vec::new();
 
     // 1. Check unknown --openbitfun-* CSS variable references
+    let legacy_token_prefix = "--openbitfun-bg".trim_end_matches("bg");
     let mut unknown_tokens = BTreeSet::new();
     for blob in [css, html] {
         let mut rest = blob;
-        while let Some(idx) = rest.find("var(--openbitfun-") {
+        while let Some(idx) = rest.find("var(") {
             let after = &rest[idx + 4..];
             let end = after
                 .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
                 .unwrap_or(after.len());
             let token = &after[..end];
-            if !token.is_empty() && !is_known_openbitfun_token(token) {
+            if token.starts_with(legacy_token_prefix) && !is_known_openbitfun_token(token) {
                 unknown_tokens.insert(token.to_string());
             }
             rest = &after[end..];

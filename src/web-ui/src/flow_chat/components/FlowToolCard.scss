@@ -46,6 +46,13 @@ $tool-card-root: '[data-openbitfun-component="flow-chat-tool-card"][data-openbit
   border-radius: var(--openbitfun-radius-lg);
 }
 
+// Keyboard focus visibility on shared tool card triggers and headers.
+.flow-tool-card-wrapper #{$tool-card-root} [data-openbitfun-part='trigger']:focus-visible,
+.flow-tool-card-wrapper #{$tool-card-root} [data-openbitfun-part='header']:focus-visible {
+  outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
+  outline-offset: 1px;
+}
+
 @media (forced-colors: active) {
   .flow-tool-card-wrapper--permission-pending #{$tool-card-root} {
     &[data-openbitfun-attention="prominent"] {

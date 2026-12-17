@@ -116,11 +116,18 @@ function asOptionalString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value : undefined;
 }
 
+const SAFE_ACCENT_HEX_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+
+export function sanitizeAccentHex(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return SAFE_ACCENT_HEX_RE.test(trimmed) ? trimmed : undefined;
+}
+
 function asNumberArray(value: unknown): number[] | undefined {
   if (!Array.isArray(value)) return undefined;
   return value.filter((item): item is number => typeof item === 'number' && Number.isFinite(item));
 }
-
 function parseActionButtons(value: unknown): SparkSurfaceActionButton[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const result: SparkSurfaceActionButton[] = [];
@@ -151,6 +158,7 @@ export interface SparkSurfaceRpcContext {
   app: Spark;
   method: string;
   params: Record<string, unknown>;
+  strictRuntime?: boolean;
   reply: (result: unknown) => void;
   replyError: (message: string) => void;
 }
@@ -159,7 +167,7 @@ export interface SparkSurfaceRpcContext {
  * Returns `true` if the method belongs to Spark 3.0 surface / host联动 RPC and was handled.
  */
 export async function handleSparkSurfaceRpc(ctx: SparkSurfaceRpcContext): Promise<boolean> {
-  const { app, method, params, reply, replyError } = ctx;
+  const { app, method, params, strictRuntime = false, reply, replyError } = ctx;
   const appId = app.id;
   const fallbackTitle = app.display_name?.trim() || app.name || appId;
 
@@ -287,7 +295,7 @@ export async function handleSparkSurfaceRpc(ctx: SparkSurfaceRpcContext): Promis
       useSparkSurfaceStore.getState().updateIsland(appId, {
         title: asString(params.title, fallbackTitle),
         subtitle: asOptionalString(params.subtitle),
-        accentHex: asOptionalString(params.accentHex),
+        accentHex: sanitizeAccentHex(params.accentHex),
         playing: typeof params.playing === 'boolean' ? params.playing : undefined,
         progress: typeof params.progress === 'number' ? params.progress : undefined,
         timeText: asOptionalString(params.timeText),
@@ -314,7 +322,7 @@ export async function handleSparkSurfaceRpc(ctx: SparkSurfaceRpcContext): Promis
       useSparkSurfaceStore.getState().updateSidebarWidget(appId, {
         title: asString(params.title, fallbackTitle),
         subtitle: asOptionalString(params.subtitle),
-        accentHex: asOptionalString(params.accentHex),
+        accentHex: sanitizeAccentHex(params.accentHex),
         playing: typeof params.playing === 'boolean' ? params.playing : undefined,
         progress: typeof params.progress === 'number' ? params.progress : undefined,
         spectrum: asNumberArray(params.spectrum),
@@ -354,6 +362,10 @@ export async function handleSparkSurfaceRpc(ctx: SparkSurfaceRpcContext): Promis
     }
 
     case 'host.sendToActiveChat': {
+      if (app.permissions?.agent?.enabled !== true) {
+        replyError(`Spark '${appId}' does not have agent permission to send messages to active chat`);
+        return true;
+      }
       const text = asString(params.text).trim();
       if (!text) {
         replyError('host.sendToActiveChat requires non-empty text');
@@ -363,12 +375,17 @@ export async function handleSparkSurfaceRpc(ctx: SparkSurfaceRpcContext): Promis
         import('@/flow_chat/services/FlowChatManager'),
         import('@/flow_chat/store/FlowChatStore'),
       ]);
-      const sessionId =
-        asOptionalString(params.sessionId) ?? flowChatStore.getState().activeSessionId ?? undefined;
-      if (!sessionId) {
+      const activeSessionId = flowChatStore.getState().activeSessionId ?? undefined;
+      if (!activeSessionId) {
         replyError('No active chat session available');
         return true;
       }
+      const requestedSessionId = asOptionalString(params.sessionId)?.trim();
+      if (requestedSessionId && requestedSessionId !== activeSessionId) {
+        replyError('host.sendToActiveChat cannot target a different chat session');
+        return true;
+      }
+      const sessionId = activeSessionId;
       const displayText = asOptionalString(params.displayText) ?? `【来自 ${fallbackTitle}】\n${text}`;
       await FlowChatManager.getInstance().sendMessage(
         `【来自 Spark「${fallbackTitle}」】\n${text}`,
@@ -380,6 +397,10 @@ export async function handleSparkSurfaceRpc(ctx: SparkSurfaceRpcContext): Promis
     }
 
     case 'host.saveMemory': {
+      if (strictRuntime && app.permissions?.agent?.enabled !== true) {
+        replyError(`Spark '${appId}' does not have agent permission to write host memory`);
+        return true;
+      }
       const text = asString(params.text).trim();
       if (!text) {
         replyError('host.saveMemory requires non-empty text');

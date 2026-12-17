@@ -30,7 +30,7 @@
   }
 
   .ag-v2-habitat-prop {
-    transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), filter 0.16s ease;
+    transition: transform 0.16s var(--flint-ease-spring), filter 0.16s ease;
     transform-origin: center bottom;
   }
 
@@ -79,7 +79,7 @@
     pointer-events: none;
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
     backdrop-filter: blur(8px);
-    animation: prism-habitat-toast-in 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+    animation: prism-habitat-toast-in 0.18s var(--flint-ease-spring);
   }
 
   .ag-v2-mascot-actor {
@@ -90,7 +90,7 @@
     pointer-events: auto;
     cursor: grab;
     touch-action: none;
-    transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+    transition: transform 0.22s var(--flint-ease-spring);
     outline: 0;
 
     &:is(:focus, :focus-visible) {

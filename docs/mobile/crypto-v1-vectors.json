@@ -45,17 +45,17 @@
     "payload": {
       "v": 1,
       "hostId": "ebVWLo_mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ",
-      "hostName": "Xiaoyu-PC",
+      "hostName": "Flint-Host-Example",
       "hostX25519": "rUOL-uMfbAk9YdQzklXqeYCSyfrdB7l4J_Swrp3ufBw",
       "pairToken": "deadbeefcafebabe0123456789abcdefdeadbeefcafebabe0123456789abcdef",
       "exp": 1797254100,
       "endpoints": {
         "lan": [
-          "ws://192.168.1.105:18790/mobile/v1"
+          "ws://192.0.2.10:18790/mobile/v1"
         ],
         "relay": "wss://relay.example.com/v1/tunnel"
       }
     },
-    "uri": "flint://pair/v1?d=eyJ2IjoxLCJob3N0SWQiOiJlYlZXTG9fbVZQbEFlTEVTNkttTHA1QWZoVHJtbGI3WDRPT1JDNjBFbG1RIiwiaG9zdE5hbWUiOiJYaWFveXUtUEMiLCJob3N0WDI1NTE5IjoiclVPTC11TWZiQWs5WWRRemtsWHFlWUNTeWZyZEI3bDRKX1N3cnAzdWZCdyIsInBhaXJUb2tlbiI6ImRlYWRiZWVmY2FmZWJhYmUwMTIzNDU2Nzg5YWJjZGVmZGVhZGJlZWZjYWZlYmFiZTAxMjM0NTY3ODlhYmNkZWYiLCJleHAiOjE3OTcyNTQxMDAsImVuZHBvaW50cyI6eyJsYW4iOlsid3M6Ly8xOTIuMTY4LjEuMTA1OjE4NzkwL21vYmlsZS92MSJdLCJyZWxheSI6IndzczovL3JlbGF5LmV4YW1wbGUuY29tL3YxL3R1bm5lbCJ9fQ"
+    "uri": "flint://pair/v1?d=eyJ2IjoxLCJob3N0SWQiOiJlYlZXTG9fbVZQbEFlTEVTNkttTHA1QWZoVHJtbGI3WDRPT1JDNjBFbG1RIiwiaG9zdE5hbWUiOiJGbGludC1Ib3N0LUV4YW1wbGUiLCJob3N0WDI1NTE5IjoiclVPTC11TWZiQWs5WWRRemtsWHFlWUNTeWZyZEI3bDRKX1N3cnAzdWZCdyIsInBhaXJUb2tlbiI6ImRlYWRiZWVmY2FmZWJhYmUwMTIzNDU2Nzg5YWJjZGVmZGVhZGJlZWZjYWZlYmFiZTAxMjM0NTY3ODlhYmNkZWYiLCJleHAiOjE3OTcyNTQxMDAsImVuZHBvaW50cyI6eyJsYW4iOlsid3M6Ly8xOTIuMC4yLjEwOjE4NzkwL21vYmlsZS92MSJdLCJyZWxheSI6IndzczovL3JlbGF5LmV4YW1wbGUuY29tL3YxL3R1bm5lbCJ9fQ"
   }
 }

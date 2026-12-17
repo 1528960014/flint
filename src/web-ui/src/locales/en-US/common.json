@@ -1957,7 +1957,265 @@
     "itemsInbox": "Items Inbox",
     "shell": "Shell",
     "panelView": "Panel View",
-    "superAgent": "Super Agent"
+    "superAgent": "Super Agent",
+    "collabRoom": "Collab Room"
+  },
+  "collabRoom": {
+    "title": "Collab Rooms",
+    "membersHeading": "Members & Mounted Agents",
+    "statusHeading": "Room Status",
+    "inviteHeading": "Invite Token",
+    "mountHeading": "Mount Local Assistant",
+    "chrome": {
+      "onlineCount": "{{count}} online",
+      "invite": "Invite",
+      "roomInfo": "Room info",
+      "inspectorTitle": "Room info",
+      "openInspector": "Open the room info drawer",
+      "closeInspector": "Close the room info drawer"
+    },
+    "inspector": {
+      "e2eeBadge": "End-to-end encrypted",
+      "isolatedBadge": "Memory isolated",
+      "detailsSummary": "Connection details",
+      "copyRoomId": "Copy room ID",
+      "copiedRoomId": "Room ID copied",
+      "noMountedAgents": "No assistants mounted yet",
+      "expandMountForm": "Mount assistant"
+    },
+    "modal": {
+      "createTitle": "Create a collab room",
+      "joinTitle": "Join a collab room",
+      "close": "Close",
+      "createSubtitle": "Start an end-to-end encrypted room for teammates, local assistants, and cloud Dots.",
+      "joinSubtitle": "Paste an invite token shared by a teammate to join an encrypted room."
+    },
+    "epochLabel": "Epoch {{epoch}}",
+    "memberCount": "{{count}} members",
+    "e2eeSubtitle": "End-to-end encrypted · Epoch {{epoch}}",
+    "emptyTimeline": "No encrypted messages yet. Start the conversation below.",
+    "emptySelection": "Create a room or join with an invite token to begin collaborating.",
+    "degradedEvent": "Unsupported event type ({{kind}}) preserved safely in local ledger.",
+    "agentBadge": "Mounted Agent",
+    "mentionAgents": "Mention agent:",
+    "composerPlaceholder": "Write an encrypted message… select an @Agent chip above to invoke a read-only assistant",
+    "composerAria": "Encrypted room message",
+    "defaultMemberName": "Collaborator",
+    "timeline": {
+      "today": "Today",
+      "yesterday": "Yesterday",
+      "scrollToBottom": "Back to latest",
+      "agentThinking": "{{name}} is thinking…"
+    },
+    "message": {
+      "selfBadge": "You",
+      "copyMarkdown": "Copy Markdown",
+      "reply": "Quote reply",
+      "replyMissing": "Original message not in current view",
+      "jumpToMessage": "Jump to original message"
+    },
+    "composer": {
+      "replyBannerLabel": "Reply",
+      "cancelReply": "Cancel quote",
+      "keyHint": "Enter to send · Shift+Enter for newline",
+      "mentionPopupAria": "Assistant mention suggestions",
+      "mentionNoMatch": "No matching assistants",
+      "mentionPopupTitle": "Mention agent",
+      "mentionPopupHint": "↑↓ navigate · Enter select"
+    },
+    "actions": {
+      "refresh": "Refresh rooms",
+      "createRoom": "New Room",
+      "joinRoom": "Join Room",
+      "send": "Send",
+      "reconnect": "Reconnect Relay",
+      "generateInvite": "Generate Invite Token",
+      "copyInvite": "Copy Invite Token",
+      "copied": "Copied",
+      "mountAgent": "Mount Assistant"
+    },
+    "forms": {
+      "roomNamePlaceholder": "Room name",
+      "roomNameLabel": "Room name",
+      "relayUrlPlaceholder": "Relay URL (e.g. wss://relay.example.com/v2/room)",
+      "relayUrlLabel": "Relay URL",
+      "displayNamePlaceholder": "Your display name",
+      "displayNameLabel": "Display name",
+      "createSubmit": "Create Encrypted Room",
+      "inviteUriPlaceholder": "Paste flint-collab:v1:... invite token",
+      "inviteUriLabel": "Invite token",
+      "joinSubmit": "Join via Invite",
+      "assistantPickerLabel": "Choose a local assistant",
+      "assistantPickerPlaceholder": "Choose a local assistant…",
+      "assistantPickerManual": "Enter an assistant ID manually…",
+      "assistantIdPlaceholder": "Local assistant ID",
+      "assistantIdLabel": "Assistant ID",
+      "agentNamePlaceholder": "Agent display name in room",
+      "agentNameLabel": "Agent display name",
+      "agentTierLabel": "Access tier",
+      "agentOfflineTierLabel": "Offline access tier"
+    },
+    "topics": {
+      "all": "All topics",
+      "filterLabel": "Topics:"
+    },
+    "presence": {
+      "online": "Online",
+      "offline": "Offline"
+    },
+    "connection": {
+      "connected": "Relay Connected",
+      "disconnected": "Offline"
+    },
+    "tiers": {
+      "observe": "L0 Observe",
+      "readOnly": "L1 ReadOnly",
+      "selectAria": "Access tier for {{name}}"
+    },
+    "activity": {
+      "justNow": "just now",
+      "minutesAgo": "{{count}} min ago",
+      "hoursAgo": "{{count}} h ago",
+      "daysAgo": "{{count}} d ago"
+    },
+    "status": {
+      "roomId": "Room ID",
+      "relay": "Relay Endpoint",
+      "localOnly": "Local only (no relay configured)",
+      "isolation": "Memory Firewall",
+      "roomIsolatedMemory": "RoomIsolated (Global/Assistant blocked)",
+      "gitPrefix": "Git Collab Branch Prefix"
+    },
+    "errors": {
+      "loadDetailFailed": "Failed to load room detail.",
+      "loadRoomsFailed": "Failed to load collab rooms.",
+      "createRoomFailed": "Failed to create collab room.",
+      "joinRoomFailed": "Failed to join collab room.",
+      "createInviteFailed": "Failed to create invite token.",
+      "mountAgentFailed": "Failed to mount local assistant.",
+      "updateTierFailed": "Failed to update access tier.",
+      "sendMessageFailed": "Failed to send encrypted message.",
+      "connectFailed": "Failed to connect to relay."
+    },
+    "dot": {
+      "heading": "Cloud Dot Bridge",
+      "externalBadge": "External Dot",
+      "roleLabel": "Role preset",
+      "roleSelectAria": "Role preset for {{name}}",
+      "emptyEndpoints": "No Dot endpoints yet. Add Dot-1 and Dot-2 for dual-role cloud collaboration.",
+      "roles": {
+        "builder": "Builder",
+        "reviewer": "Reviewer",
+        "general": "General"
+      },
+      "bridge": {
+        "start": "Start bridge",
+        "stop": "Stop bridge",
+        "running": "Bridge running",
+        "stopped": "Bridge stopped",
+        "subSummary": "{{active}} / {{total}} subscribed",
+        "expiringBadge": "{{count}} expiring soon",
+        "settingsSummary": "Bridge port & public URL",
+        "portLabel": "Local listen port",
+        "portPlaceholder": "Port (default 18793)",
+        "publicUrlLabel": "Public HTTPS base URL",
+        "publicUrlPlaceholder": "e.g. https://dot-bridge.example.com",
+        "saveConfig": "Save bridge config"
+      },
+      "subscription": {
+        "active": "Subscribed",
+        "expiringSoon": "Expiring soon",
+        "expiringSoonMinutes": "Expiring · {{count}}m",
+        "disconnected": "Not connected"
+      },
+      "actions": {
+        "addEndpoint": "Add Dot endpoint",
+        "mountToRoom": "Mount to room",
+        "unmountFromRoom": "Unmount",
+        "copyBundle": "Setup bundle",
+        "openBundle": "View and copy MCP connector path, binding prompt, and role instructions",
+        "editEndpoint": "Edit {{name}}",
+        "deleteEndpoint": "Delete {{name}}"
+      },
+      "hops": {
+        "trippedNotice": "Consecutive Dot handoff limit reached for this thread. Post a human message or reset hops to resume.",
+        "resetAction": "Reset hops",
+        "resetTitle": "Reset ping-pong hop circuit breaker for {{topic}}"
+      },
+      "modal": {
+        "createTitle": "New Dot endpoint",
+        "editTitle": "Edit Dot endpoint",
+        "createSubtitle": "Configure a cloud Dot MCP endpoint and role preset to bridge into this room.",
+        "editSubtitle": "Update the role preset, workspace hint, and hop limit for this cloud Dot endpoint.",
+        "bundleSubtitle": "Copy the connector config, binding prompt, and role instructions in order to connect."
+      },
+      "forms": {
+        "displayNameLabel": "Endpoint display name",
+        "displayNamePlaceholder": "e.g. Dot-1 or Dot-2",
+        "slugLabel": "Endpoint slug",
+        "slugPlaceholder": "Short alphanumeric slug, e.g. dot1",
+        "rolePresetLabel": "Role preset",
+        "workspaceHintLabel": "Workspace hint",
+        "workspaceHintPlaceholder": "Workspace or worktree hint (optional)",
+        "branchHintLabel": "Branch hint",
+        "branchHintPlaceholder": "Collab branch hint, e.g. collab/dot-builder",
+        "maxHopsLabel": "Max consecutive hops",
+        "maxHopsPlaceholder": "Circuit-breaker hop limit (default 6)",
+        "createSubmit": "Create Dot endpoint",
+        "saveSubmit": "Save changes"
+      },
+      "bundle": {
+        "title": "{{name}} Setup Bundle",
+        "connectorTitle": "1. MCP connector path & auth",
+        "copyConnector": "Copy connector config",
+        "authHint": "Target URL: {{url}} (Authorization: Bearer header or ?token= query parameter)",
+        "bindingTitle": "2. Initial long-lived binding prompt",
+        "copyBinding": "Copy binding prompt",
+        "instructionsTitle": "3. Role instructions · {{role}}",
+        "copyInstructions": "Copy instructions",
+        "templateUnavailable": "Built-in instructions template is unavailable for this role."
+      },
+      "copy": {
+        "connectorHeader": "# Flint Collab Dot Connector: {{name}} ({{slug}})",
+        "connectorPath": "MCP Path: {{path}}",
+        "connectorUrl": "MCP URL: {{url}}",
+        "connectorTunnelHint": "Note: Public HTTPS base URL is not set yet. Expose {{localUrl}} via cloudflared or a reverse proxy and save the public base URL.",
+        "connectorAuthHeader": "Auth Header: Authorization: Bearer {{token}}",
+        "connectorAuthQuery": "Fallback Query URL: {{url}}",
+        "connectorSignature": "Webhook HMAC-SHA256 Signing Secret: {{secret}}",
+        "bindingPromptTemplate": "Connect to the '{{connectorName}}' (slug: {{slug}}) MCP server, call events/list, and subscribe to collab_room.mentioned. Your active role is '{{role}}'. Whenever triggered by collab_room.mentioned, call collab_read_thread(task_id) first, report milestones via collab_report_progress, and post results with collab_post_reply. Renew the subscription before refreshBefore expires."
+      },
+      "errors": {
+        "invalidSlug": "Endpoint slug must be 1–48 alphanumeric, hyphen, or underscore characters starting with a letter or digit.",
+        "displayNameRequired": "Please enter a display name.",
+        "bridgeControlFailed": "Failed to control Dot Bridge service.",
+        "saveEndpointFailed": "Failed to save Dot endpoint.",
+        "deleteEndpointFailed": "Failed to delete Dot endpoint.",
+        "switchRoleFailed": "Failed to switch Dot role preset.",
+        "toggleMountFailed": "Failed to update Dot mount state in room.",
+        "resetHopsFailed": "Failed to reset thread hop counter."
+      }
+    },
+    "welcome": {
+      "title": "Encrypted multi-agent collaboration",
+      "subtitle": "Work alongside teammates, local assistants, and cloud Dots with end-to-end encryption and isolated room memory.",
+      "featureE2eeTitle": "End-to-end encrypted",
+      "featureE2eeDesc": "Messages are encrypted locally before sync; only room members hold keys.",
+      "featureIsolationTitle": "Memory isolated",
+      "featureIsolationDesc": "Mounted assistants only see room context, keeping private and global memory fenced off.",
+      "featureAgentsTitle": "Human + AI flow",
+      "featureAgentsDesc": "Use @ mentions to invoke local assistants and cloud Dots with structured handoffs."
+    },
+    "emptyTimelineCard": {
+      "title": "Room is ready",
+      "hintWithAgents": "Send an encrypted message below, or type @ to invoke a mounted assistant.",
+      "hintNoAgents": "Send the first encrypted message below, or open Room info to invite teammates and mount assistants."
+    },
+    "roster": {
+      "agentsHeading": "Mounted Agents",
+      "localBadge": "Local",
+      "noRooms": "No collab rooms yet"
+    }
   },
   "modules": {
     "workbench": "Workbench",

@@ -174,16 +174,96 @@ export function createRelativeDesktopHtmlAssetPlugin(
 const NODE_MODULES_PACKAGE_PATTERN =
   /\/node_modules\/(?:\.pnpm\/[^/]+\/node_modules\/)?(@[^/]+\/[^/]+|[^/]+)\//;
 
+// Vite emits `<link rel="modulepreload">` in `index.html` for chunks transitively
+// reachable via Rollup's static chunk-sharing graph (for example when a shared
+// helper chunk references a heavy leaf vendor). Restrict this filter strictly to
+// known on-demand heavy leaf vendor chunks that are already isolated off startup
+// via dynamic imports so `index.html` never preloads them speculatively while
+// real synchronous entry dependencies stay exposed for audit.
+const HEAVY_NON_STARTUP_PRELOAD_PATTERNS = [
+  // Charts / diagrams / math runtimes loaded behind lazy scenes & blocks
+  /(?:^|\/)echarts(?:\.min)?-/,
+  /(?:^|\/)mermaid(?:\.core)?-/,
+  /(?:^|\/)cytoscape(?:\.esm)?-/,
+  /(?:^|\/)vendor-katex-/,
+  // Terminal / PDF / rich-text / raw-HTML leaf vendor chunks
+  /(?:^|\/)vendor-xterm-/,
+  /(?:^|\/)vendor-pdf-lib-/,
+  /(?:^|\/)vendor-pdfjs-/,
+  /(?:^|\/)vendor-tiptap-/,
+  /(?:^|\/)vendor-markdown-html-/,
+  /(?:^|\/)vendor-markdown-stream-/,
+];
+
 /**
- * Pure third-party leaf-group chunking to isolate core runtime vendors and
- * keep lazy ecosystems (`@tauri-apps/*`, `colorjs.io`/`postcss`, `@xterm/*`,
- * PDF libs) strictly off the startup critical path with zero circular chunk
- * edges. `lucide-react` is intentionally left to Rollup's default per-icon
- * code-splitting so `lucide-react/dynamic`'s 1,600+ icon manifest never gets
- * pulled into startup preloads.
+ * Keep heavy on-demand leaf vendor chunks out of `index.html`
+ * `<link rel="modulepreload">` tags while preserving CSS dependencies and
+ * normal lazy chunk loading.
+ */
+export function resolveModulePreloadDependencies(
+  _filename: string,
+  deps: string[],
+  context: { hostId: string; hostType: 'html' | 'js' },
+): string[] {
+  if (context.hostType !== 'html') {
+    return deps;
+  }
+  return deps.filter((dep) => {
+    const normalizedDep = dep.replace(/\\/g, '/');
+    if (!normalizedDep.endsWith('.js')) {
+      return true;
+    }
+    return !HEAVY_NON_STARTUP_PRELOAD_PATTERNS.some((pattern) => pattern.test(normalizedDep));
+  });
+}
+
+/**
+ * Pure leaf-group chunking to isolate core runtime vendors, workspace design
+ * system libraries, and heavy lazy ecosystems (`@tauri-apps/*`, `colorjs.io`/
+ * `postcss`, `@xterm/*`, PDF/TipTap/KaTeX/raw-HTML libs) strictly off the
+ * startup critical path with zero circular chunk edges. `lucide-react` is
+ * intentionally left to Rollup's default per-icon code-splitting so
+ * `lucide-react/dynamic`'s 1,600+ icon manifest never gets pulled into startup
+ * preloads.
  */
 export function resolveManualChunk(id: string): string | undefined {
   const normalized = id.replace(/\\/g, '/');
+  if (normalized.endsWith('.css') || normalized.includes('.css?')) {
+    return undefined;
+  }
+
+  // Workspace design-system packages are pure leaf modules (zero app imports):
+  // isolating tokens/theme (~416 kB) and core UI (~160 kB) trims index-*.js and
+  // lets browsers/Electron cache them independently from application code.
+  // Match both workspace source paths (`/design-system/packages/*`) and linked
+  // `node_modules/@openbitfun/*` paths across POSIX and Windows.
+  if (
+    normalized.includes('/design-system/packages/design-tokens/') ||
+    normalized.includes('/design-system/packages/theme-openbitfun/') ||
+    normalized.includes('/node_modules/@openbitfun/design-tokens/') ||
+    normalized.includes('/node_modules/@openbitfun/theme-openbitfun/')
+  ) {
+    return 'vendor-design-tokens';
+  }
+  const uiDistMatch = normalized.match(
+    /(?:\/design-system\/packages\/ui|\/node_modules\/@openbitfun\/ui)\/dist\/([^/]+)$/,
+  );
+  if (uiDistMatch) {
+    const uiFile = uiDistMatch[1];
+    // Exclude secondary entry points (`flow-chat`, `brand`, `mobile`, `registry`)
+    // and non-core internal chunks (`SubagentHatch-*`, `VoiceParticleLogo-*`,
+    // `brandPlayback-*`) that are only needed by brand/flow-chat/voice surfaces.
+    const isExcludedUiChunk =
+      uiFile.startsWith('flow-chat') ||
+      uiFile.startsWith('brand') ||
+      uiFile.startsWith('mobile') ||
+      uiFile.startsWith('registry') ||
+      uiFile.startsWith('SubagentHatch') ||
+      uiFile.startsWith('VoiceParticleLogo');
+    if (!isExcludedUiChunk) {
+      return 'vendor-design-ui';
+    }
+  }
   if (!normalized.includes('/node_modules/')) {
     return undefined;
   }
@@ -213,16 +293,25 @@ export function resolveManualChunk(id: string): string | undefined {
   if (pkg === 'stream-markdown-parser') {
     return 'vendor-markdown-stream';
   }
+  // Keep raw HTML5 parsing (`parse5` + `hast-util-raw` + `rehype-raw`, ~185 kB)
+  // strictly separated from lightweight `hast-util-sanitize` (~4 kB) so plain
+  // Markdown messages never pull `parse5` into their static closure.
   if (
     pkg === 'parse5' ||
     pkg === 'entities' ||
     pkg === 'hast-util-raw' ||
-    pkg === 'hast-util-sanitize'
+    pkg === 'rehype-raw'
   ) {
     return 'vendor-markdown-html';
   }
+  if (pkg === 'katex') {
+    return 'vendor-katex';
+  }
   if (pkg.startsWith('@xterm/')) {
     return 'vendor-xterm';
+  }
+  if (pkg === 'pdfjs-dist') {
+    return 'vendor-pdfjs';
   }
   if (
     pkg === 'pdf-lib' ||
@@ -231,9 +320,11 @@ export function resolveManualChunk(id: string): string | undefined {
   ) {
     return 'vendor-pdf-lib';
   }
+  if (pkg.startsWith('@tiptap/') || pkg.startsWith('prosemirror-')) {
+    return 'vendor-tiptap';
+  }
   return undefined;
 }
-
 // https://vite.dev/config/
 export default defineConfig(({ mode, command }) => {
   const isProduction = mode === 'production' || (command === 'build' && mode !== 'development');
@@ -373,6 +464,9 @@ export default defineConfig(({ mode, command }) => {
     outDir: '../../dist',
     // Empty the output directory
     emptyOutDir: true,
+    modulePreload: {
+      resolveDependencies: resolveModulePreloadDependencies,
+    },
     rollupOptions: {
       output: {
         manualChunks: resolveManualChunk,

@@ -112,9 +112,6 @@ const VENDORED_GENUI_EXCLUSIONS = [
   'src/tools/generative-ui/components/openui',
   'src/tools/generative-ui/components/openuiLibrary.tsx',
   'src/tools/generative-ui/components/vendor',
-  // Throwaway QA harness entry for headless screenshot verification only;
-  // it is never shipped in the product bundle.
-  'src/__qa_round3_entry__.tsx',
 ];
 const TOKEN_COMPATIBILITY_ALIAS_BY_KEY = new Map(
   TOKEN_COMPATIBILITY_ALIAS_CONTRACTS.map(contract => [contract.key, contract]),

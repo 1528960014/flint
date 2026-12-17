@@ -33,6 +33,7 @@ pub enum MemoryScope {
     Project,
     Assistant,
     Session,
+    Room,
 }
 
 impl MemoryScope {
@@ -44,6 +45,7 @@ impl MemoryScope {
             Self::Project => "project",
             Self::Assistant => "assistant",
             Self::Session => "session",
+            Self::Room => "room",
         }
     }
 
@@ -53,11 +55,16 @@ impl MemoryScope {
             "project" | "l1" => Some(Self::Project),
             "assistant" | "l2" => Some(Self::Assistant),
             "session" | "l3" => Some(Self::Session),
+            "room" => Some(Self::Room),
             _ => None,
         }
     }
 
     pub fn is_workbench_visible(self) -> bool {
+        matches!(self, Self::Global | Self::Project | Self::Assistant)
+    }
+
+    pub fn is_summary_visible(self) -> bool {
         !matches!(self, Self::Session)
     }
 
@@ -71,7 +78,80 @@ impl MemoryScope {
             Self::Project => "Project",
             Self::Assistant => "Assistant",
             Self::Session => "Session",
+            Self::Room => "Room",
         }
+    }
+}
+
+/// Engine-level access boundary enforced on reads, prompt summaries, writes,
+/// and deletions.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum MemoryAccessPolicy {
+    /// Normal single-user session: all configured scopes are accessible.
+    #[default]
+    Unrestricted,
+    /// Hard isolation for Flint Collab Room:
+    /// - Hard-blocks `Global` and `Assistant` for all reads, summaries, writes, and deletes.
+    /// - Optionally allows read-only `Project` retrieval when `allow_project_read` is true,
+    ///   stripping any entry tagged `private` or `local-only`.
+    /// - Forces writes and deletions strictly into `MemoryScope::Room`.
+    RoomIsolated {
+        room_id: String,
+        #[serde(default)]
+        allow_project_read: bool,
+    },
+}
+
+impl MemoryAccessPolicy {
+    pub fn room_isolated(room_id: impl Into<String>, allow_project_read: bool) -> Self {
+        Self::RoomIsolated {
+            room_id: room_id.into(),
+            allow_project_read,
+        }
+    }
+
+    pub fn is_room_isolated(&self) -> bool {
+        matches!(self, Self::RoomIsolated { .. })
+    }
+
+    pub fn allows_read_scope(&self, scope: MemoryScope) -> bool {
+        match self {
+            Self::Unrestricted => true,
+            Self::RoomIsolated {
+                allow_project_read, ..
+            } => {
+                scope == MemoryScope::Room
+                    || (*allow_project_read && scope == MemoryScope::Project)
+            }
+        }
+    }
+
+    pub fn allows_write_scope(&self, scope: MemoryScope) -> bool {
+        match self {
+            Self::Unrestricted => true,
+            Self::RoomIsolated { .. } => scope == MemoryScope::Room,
+        }
+    }
+
+    pub fn allows_entry_read(&self, entry: &MemoryEntry) -> bool {
+        if !self.allows_read_scope(entry.scope) {
+            return false;
+        }
+        if matches!(self, Self::RoomIsolated { .. }) && entry.scope == MemoryScope::Project {
+            return !entry.tags.iter().any(|tag| {
+                let normalized = tag.trim().to_ascii_lowercase();
+                normalized == "private" || normalized == "local-only" || normalized == "local_only"
+            });
+        }
+        true
+    }
+
+    pub fn filter_read_scopes(&self, scopes: Vec<MemoryScope>) -> Vec<MemoryScope> {
+        scopes
+            .into_iter()
+            .filter(|scope| self.allows_read_scope(*scope))
+            .collect()
     }
 }
 
@@ -329,6 +409,7 @@ pub struct MemoryRoots {
     pub project_workspace: Option<PathBuf>,
     pub assistant_root: Option<PathBuf>,
     pub session_root: Option<PathBuf>,
+    pub room_root: Option<PathBuf>,
     pub index_db: PathBuf,
     pub config_file: PathBuf,
     pub credential_dir: PathBuf,
@@ -348,6 +429,30 @@ impl MemoryRoots {
             project_workspace: None,
             assistant_root: None,
             session_root: None,
+            room_root: None,
+            index_db,
+            config_file,
+        }
+    }
+
+    /// Construct isolated memory roots dedicated to a single Collab Room
+    /// (`.flint/collab/rooms/<room_id>/memory/`), with its own derived SQLite index
+    /// and a distinct non-aliased sentinel `global_root` that is never populated.
+    pub fn for_room(room_memory_root: impl Into<PathBuf>) -> Self {
+        let room_root = room_memory_root.into();
+        let index_db = room_root
+            .join(MEMORY_HIDDEN_DIR_NAME)
+            .join(MEMORY_INDEX_DB_FILE_NAME);
+        let config_file = room_root.join(MEMORY_CONFIG_FILE_NAME);
+        let disabled_global = room_root.join(".isolated-global-disabled");
+        Self {
+            credential_dir: room_root.clone(),
+            global_root: disabled_global,
+            project_root: None,
+            project_workspace: None,
+            assistant_root: None,
+            session_root: None,
+            room_root: Some(room_root),
             index_db,
             config_file,
         }
@@ -378,12 +483,18 @@ impl MemoryRoots {
         self
     }
 
+    pub fn with_room(mut self, room_root: impl Into<PathBuf>) -> Self {
+        self.room_root = Some(room_root.into());
+        self
+    }
+
     pub fn root_for(&self, scope: MemoryScope) -> Option<&PathBuf> {
         match scope {
             MemoryScope::Global => Some(&self.global_root),
             MemoryScope::Project => self.project_root.as_ref(),
             MemoryScope::Assistant => self.assistant_root.as_ref(),
             MemoryScope::Session => self.session_root.as_ref(),
+            MemoryScope::Room => self.room_root.as_ref(),
         }
     }
 
@@ -394,6 +505,7 @@ impl MemoryRoots {
             MemoryScope::Project,
             MemoryScope::Assistant,
             MemoryScope::Session,
+            MemoryScope::Room,
         ] {
             if self.root_for(scope).is_some() {
                 scopes.push(scope);
@@ -448,6 +560,7 @@ impl MemoryRoots {
             project_workspace: Some(base.join("project").join("workspace")),
             assistant_root: Some(base.join("assistant")),
             session_root: None,
+            room_root: None,
             index_db,
         }
     }

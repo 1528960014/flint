@@ -76,6 +76,7 @@ pub struct DesktopKernelManager {
     sessions: DashMap<String, Arc<Mutex<KernelSession>>>,
     queues: DashMap<String, DualInputQueue>,
     bridges: DashMap<String, Arc<DesktopEventBridge>>,
+    collab_contexts: DashMap<String, flint_harness::RoomExecutionContext>,
     permission_broker: KernelPermissionBroker,
 }
 
@@ -105,6 +106,7 @@ impl DesktopKernelManager {
             sessions: DashMap::new(),
             queues: DashMap::new(),
             bridges: DashMap::new(),
+            collab_contexts: DashMap::new(),
             permission_broker: KernelPermissionBroker::new(),
         }
     }
@@ -216,6 +218,27 @@ impl DesktopKernelManager {
             .active_turn_mode(session_id, turn_id)
     }
 
+    fn is_collab_session(&self, session_id: &str) -> bool {
+        let sid = session_id.trim();
+        sid.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("collab_"))
+            || sid == "_collab_isolated"
+            || self.collab_contexts.contains_key(sid)
+    }
+
+    fn deny_if_collab_session(&self, session_id: &str) -> Result<(), String> {
+        if self.is_collab_session(session_id) {
+            return Err(
+                "collab-isolated sessions cannot be accessed or controlled via ordinary kernel RPC"
+                    .to_string(),
+            );
+        }
+        Ok(())
+    }
+
+    fn collab_session_dir(&self, session_id: &str) -> PathBuf {
+        self.sessions_root.join("_collab_isolated").join(session_id)
+    }
+
     pub async fn open_session(
         &self,
         req: OpenKernelSessionRequest,
@@ -230,6 +253,13 @@ impl DesktopKernelManager {
             .filter(|s| !s.is_empty())
             .unwrap_or("standard")
             .to_string();
+        self.deny_if_collab_session(&req.session_id)?;
+        if preset_id.eq_ignore_ascii_case(flint_harness::COLLAB_READONLY_PRESET_ID) {
+            return Err(
+                "collab-isolated sessions can only be driven internally with a host RoomExecutionContext"
+                    .to_string(),
+            );
+        }
 
         // Idempotent open: if this session is already live in memory, optionally hot-swap its
         // preset and return the current summary without resetting state.
@@ -382,6 +412,7 @@ impl DesktopKernelManager {
         user_text: String,
         images: Vec<serde_json::Value>,
     ) -> Result<(), String> {
+        self.deny_if_collab_session(session_id)?;
         let sess = self
             .sessions
             .get(session_id)
@@ -410,6 +441,7 @@ impl DesktopKernelManager {
         text: String,
         images: Vec<serde_json::Value>,
     ) -> Result<String, String> {
+        self.deny_if_collab_session(session_id)?;
         let q = self
             .queues
             .get(session_id)
@@ -423,6 +455,7 @@ impl DesktopKernelManager {
         text: String,
         images: Vec<serde_json::Value>,
     ) -> Result<String, String> {
+        self.deny_if_collab_session(session_id)?;
         let q = self
             .queues
             .get(session_id)
@@ -431,6 +464,7 @@ impl DesktopKernelManager {
     }
 
     pub fn cancel_turn(&self, session_id: &str) -> Result<(), String> {
+        self.deny_if_collab_session(session_id)?;
         let q = self
             .queues
             .get(session_id)
@@ -447,6 +481,7 @@ impl DesktopKernelManager {
         session_id: &str,
         turn_id: Option<String>,
     ) -> Result<(String, bool), String> {
+        self.deny_if_collab_session(session_id)?;
         let sess = self
             .sessions
             .get(session_id)
@@ -483,6 +518,15 @@ impl DesktopKernelManager {
         session_id: &str,
         preset_id: &str,
     ) -> Result<KernelSessionSummary, String> {
+        self.deny_if_collab_session(session_id)?;
+        if preset_id
+            .trim()
+            .eq_ignore_ascii_case(flint_harness::COLLAB_READONLY_PRESET_ID)
+        {
+            return Err(
+                "cannot switch preset into or out of a collab-isolated session".to_string(),
+            );
+        }
         let sess = self
             .sessions
             .get(session_id)
@@ -498,6 +542,7 @@ impl DesktopKernelManager {
         session_id: &str,
         model_id: &str,
     ) -> Result<KernelSessionSummary, String> {
+        self.deny_if_collab_session(session_id)?;
         let resolved = self
             .catalog
             .resolve_model(model_id)
@@ -515,6 +560,7 @@ impl DesktopKernelManager {
     }
 
     pub async fn get_tree(&self, session_id: &str) -> Result<Vec<TreeNodeSummary>, String> {
+        self.deny_if_collab_session(session_id)?;
         let sess = self
             .sessions
             .get(session_id)
@@ -530,6 +576,7 @@ impl DesktopKernelManager {
         target_entry_id: &str,
         branch_summary: Option<String>,
     ) -> Result<KernelSessionSummary, String> {
+        self.deny_if_collab_session(session_id)?;
         let sess = self
             .sessions
             .get(session_id)
@@ -554,6 +601,9 @@ impl DesktopKernelManager {
         model_id: Option<String>,
         app_handle: AppHandle,
     ) -> Result<String, String> {
+        // Never allow `/btw` to inherit or impersonate a Collab-isolated session (P0-R01).
+        self.deny_if_collab_session(parent_session_id)?;
+        self.deny_if_collab_session(&child_session_id)?;
         // Snapshot the parent session's active branch (in-memory first, fallback to disk JSONL).
         let (seed_entries, parent_workdir, parent_model_name) =
             if let Some(sess_entry) = self.sessions.get(parent_session_id) {
@@ -656,6 +706,9 @@ impl DesktopKernelManager {
     /// Return the latest assistant text recorded in a `flint-kernel` session's active branch
     /// (used by Spark MiniApp fallback `flint_spark_agent_turn_text` after webview reloads).
     pub async fn last_assistant_text(&self, session_id: &str) -> Option<String> {
+        if self.is_collab_session(session_id) {
+            return None;
+        }
         let extract_from_entries = |entries: Vec<flint_kernel::SessionEntryKind>| -> Option<String> {
             for kind in entries.into_iter().rev() {
                 if let flint_kernel::SessionEntryKind::WireItem { wire: item, .. } = kind {
@@ -709,13 +762,191 @@ impl DesktopKernelManager {
         None
     }
 
+    /// Execute a host-controlled Collab Room L1 ReadOnly turn with hard-enforced
+    /// `RoomExecutionContext`, `CollabReadOnlyPreset`, `MemoryAccessPolicy::RoomIsolated`,
+    /// and `DenyAllMutationsPermissionPort`.
+    pub async fn run_collab_readonly_turn(
+        &self,
+        session_id: String,
+        turn_id: Option<String>,
+        user_text: String,
+        model_id: Option<String>,
+        room_ctx: flint_harness::RoomExecutionContext,
+    ) -> Result<flint_kernel::KernelTurnOutcome, String> {
+        let session_id = session_id.trim().to_string();
+        if !session_id
+            .get(..7)
+            .is_some_and(|p| p.eq_ignore_ascii_case("collab_"))
+            || session_id.len() > 128
+            || !session_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            return Err("invalid collab session_id".to_string());
+        }
+        room_ctx.validate()?;
+        let preset = flint_harness::CollabReadOnlyPreset::new(room_ctx.clone())?;
+
+        let mut reuse_sess: Option<Arc<Mutex<KernelSession>>> = None;
+        if let Some(existing) = self.sessions.get(&session_id).map(|e| Arc::clone(e.value())) {
+            let Some(prev_ctx) = self.collab_contexts.get(&session_id).map(|e| e.value().clone())
+            else {
+                return Err(
+                    "refusing to reuse non-collab kernel session for a Collab Room turn"
+                        .to_string(),
+                );
+            };
+            if prev_ctx.room_id != room_ctx.room_id
+                || prev_ctx.room_agent_id != room_ctx.room_agent_id
+            {
+                return Err(
+                    "refusing to reuse collab session bound to a different room or agent"
+                        .to_string(),
+                );
+            }
+            if prev_ctx == room_ctx {
+                reuse_sess = Some(existing);
+            } else {
+                // Hot downgrade / workspace change: evict and wipe old transcript (P0-R01, P0-R02).
+                if let Some((_, q)) = self.queues.remove(&session_id) {
+                    q.cancel();
+                }
+                self.bridges.remove(&session_id);
+                self.collab_contexts.remove(&session_id);
+                self.sessions.remove(&session_id);
+                let _ = std::fs::remove_dir_all(self.collab_session_dir(&session_id));
+            }
+        }
+
+        let sess = if let Some(existing) = reuse_sess {
+            existing
+        } else {
+            let session_dir = self.collab_session_dir(&session_id);
+            let marker_path = session_dir.join("collab_domain.json");
+            let expected_marker = serde_json::json!({
+                "domain": "collab_readonly",
+                "roomId": room_ctx.room_id,
+                "roomAgentId": room_ctx.room_agent_id,
+                "workspaceRoot": room_ctx.workspace_root.to_string_lossy(),
+                "allowProjectMemoryRead": room_ctx.allow_project_memory_read,
+            });
+            if marker_path.is_file() {
+                let on_disk = std::fs::read_to_string(&marker_path)
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
+                match on_disk {
+                    Some(ref v)
+                        if v.get("domain").and_then(|x| x.as_str()) == Some("collab_readonly")
+                            && v.get("roomId").and_then(|x| x.as_str())
+                                == Some(room_ctx.room_id.as_str())
+                            && v.get("roomAgentId").and_then(|x| x.as_str())
+                                == Some(room_ctx.room_agent_id.as_str()) =>
+                    {
+                        if v != &expected_marker {
+                            let _ = std::fs::remove_dir_all(&session_dir);
+                        }
+                    }
+                    _ => {
+                        return Err(
+                            "collab session domain marker mismatch; refusing to open"
+                                .to_string(),
+                        );
+                    }
+                }
+            } else if session_dir.exists() {
+                let _ = std::fs::remove_dir_all(&session_dir);
+            }
+            std::fs::create_dir_all(&session_dir)
+                .map_err(|e| format!("failed to prepare collab session dir: {e}"))?;
+            let marker_bytes = serde_json::to_vec(&expected_marker)
+                .map_err(|e| format!("failed to serialize collab domain marker: {e}"))?;
+            std::fs::write(&marker_path, marker_bytes)
+                .map_err(|e| format!("failed to write collab domain marker: {e}"))?;
+
+            let requested_model = match model_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(id) => id.to_string(),
+                None => self
+                    .catalog
+                    .default_model_id()
+                    .await
+                    .unwrap_or_else(|| "primary".to_string()),
+            };
+            let resolved_model = self
+                .catalog
+                .resolve_model(&requested_model)
+                .await
+                .or(self.catalog.resolve_model("primary").await)
+                .ok_or_else(|| "no configured AI model available for collab room turn".to_string())?;
+
+            let mut cfg = KernelConfig {
+                workdir: room_ctx.workspace_root.clone(),
+                permission_policy: BashPermissionPolicy::AlwaysAsk,
+                batch_read_files: false,
+                ..KernelConfig::default()
+            };
+            resolved_model.apply_to(&mut cfg);
+            cfg.metadata
+                .insert("collab_room_id".into(), room_ctx.room_id.clone());
+            cfg.metadata
+                .insert("collab_room_agent_id".into(), room_ctx.room_agent_id.clone());
+
+            // Capability-scoped, read-only, non-executing WorkspacePort bound strictly to room grant (P0-R02, P0-R03).
+            let workspace = flint_harness::collab_workspace_port(&room_ctx)?;
+            let ports = HostPorts {
+                workspace,
+                permissions: Arc::new(flint_harness::DenyAllMutationsPermissionPort),
+                user_input: None,
+                checkpoints: Arc::new(NoopCheckpointPort),
+                events: Arc::new(flint_kernel::NoopEventSink),
+            };
+
+            let mut session = KernelSession::open_with_session_id(
+                &session_dir,
+                Some(&session_id),
+                flint_harness::COLLAB_READONLY_PRESET_ID,
+                "",
+                cfg,
+                ports,
+            )
+            .map_err(|e| format!("failed to open collab kernel session: {e}"))?;
+
+            HarnessRegistry::apply_preset_instance(&mut session, &preset).await?;
+
+            let queue = session.queue();
+            let arc_sess = Arc::new(Mutex::new(session));
+            self.collab_contexts.insert(session_id.clone(), room_ctx);
+            self.queues.insert(session_id.clone(), queue);
+            self.sessions.insert(session_id.clone(), Arc::clone(&arc_sess));
+            arc_sess
+        };
+
+        let effective_turn_id = turn_id
+            .filter(|id| !id.trim().is_empty())
+            .unwrap_or_else(|| format!("collab_turn_{}", uuid::Uuid::new_v4().simple()));
+        let mut guard = sess.lock().await;
+        if guard.preset_id() != flint_harness::COLLAB_READONLY_PRESET_ID {
+            return Err("collab session preset invariant violated; refusing turn".to_string());
+        }
+        Ok(guard
+            .submit_turn_with_id(Some(effective_turn_id), user_text, Vec::new())
+            .await)
+    }
+
     /// Close an in-memory `flint-kernel` session (cancelling any active turn) and remove its
     /// persisted `kernel-sessions/<session_id>` directory if present.
     pub async fn close_and_delete_session(&self, session_id: &str) {
+        if self.is_collab_session(session_id) {
+            return;
+        }
         if let Some((_, q)) = self.queues.remove(session_id) {
             q.cancel();
         }
         self.bridges.remove(session_id);
+        self.collab_contexts.remove(session_id);
         self.sessions.remove(session_id);
         let session_dir = self.sessions_root.join(session_id);
         if session_dir.exists() {

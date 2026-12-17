@@ -35,6 +35,8 @@ members = [
     "src/crates/flint/daemon-rpc",
     "src/crates/flint/mobile-protocol",
     "src/crates/flint/relay-server",
+    "src/crates/flint/collab-protocol",
+    "src/crates/flint/collab-room",
 ]
 
 exclude = [

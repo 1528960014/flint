@@ -82,7 +82,12 @@ export function MermaidViewport({ svg, leadingTools, trailingTools }: MermaidVie
   };
 
   const content = (
-    <div className={`mermaid-viewport ${expanded ? 'mermaid-viewport--expanded' : ''}`} data-testid="mermaid-viewport">
+    <div
+      className={`mermaid-viewport ${expanded ? 'mermaid-viewport--expanded' : ''}`}
+      data-testid="mermaid-viewport"
+      data-openbitfun-component="mermaid-block"
+      data-openbitfun-part="diagram"
+    >
       <div className="mermaid-viewport__tools">
         {leadingTools && <div className="mermaid-viewport__tools-leading">{leadingTools}</div>}
         <div className="mermaid-viewport__tools-zoom">

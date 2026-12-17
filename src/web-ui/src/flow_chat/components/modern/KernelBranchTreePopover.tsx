@@ -205,8 +205,8 @@ export const KernelBranchTreePopover: React.FC<KernelBranchTreePopoverProps> = (
     <div
       ref={rootRef}
       className="kernel-branch-tree"
-      data-openbitfun-component="kernel-branch-tree"
-      data-openbitfun-part="root"
+      data-openbitfun-component="flow-chat-header"
+      data-openbitfun-part="sessionTree"
     >
       <Tooltip content={t('kernelBranchTree.tooltip')} disabled={open}>
         <IconButton
@@ -227,8 +227,8 @@ export const KernelBranchTreePopover: React.FC<KernelBranchTreePopoverProps> = (
           <div
             ref={panelRef}
             className="kernel-branch-tree__panel"
-            data-openbitfun-component="kernel-branch-tree"
-            data-openbitfun-part="panel"
+            data-openbitfun-component="flow-chat-header"
+            data-openbitfun-part="sessionTreePanel"
             data-openbitfun-native-webview-occlusion
             data-openbitfun-placement={panelLayout?.placement ?? 'bottom'}
             role="dialog"
@@ -240,7 +240,11 @@ export const KernelBranchTreePopover: React.FC<KernelBranchTreePopoverProps> = (
               visibility: panelLayout ? 'visible' : 'hidden',
             }}
           >
-            <div className="kernel-branch-tree__header">
+            <div
+              className="kernel-branch-tree__header"
+              data-openbitfun-component="flow-chat-header"
+              data-openbitfun-part="sessionTreeHeader"
+            >
               <div className="kernel-branch-tree__header-title">
                 <Icon glyph={GitBranch} size="xs" aria-hidden="true" />
                 <span>{t('kernelBranchTree.title')}</span>
@@ -263,7 +267,11 @@ export const KernelBranchTreePopover: React.FC<KernelBranchTreePopoverProps> = (
               />
             </div>
 
-            <div className="kernel-branch-tree__body">
+            <div
+              className="kernel-branch-tree__body"
+              data-openbitfun-component="flow-chat-header"
+              data-openbitfun-part="sessionTreeBody"
+            >
               {loading && nodes.length === 0 ? (
                 <div className="kernel-branch-tree__state">
                   <Spinner size="sm" />

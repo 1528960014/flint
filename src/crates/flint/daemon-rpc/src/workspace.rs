@@ -1407,16 +1407,12 @@ impl WorkspaceStore {
         let dir = self.personal_assistant_root.clone();
         let existing_assistant_roots: Vec<(String, String)> = self
             .catalog_snapshot()
-            .await
-            .map(|catalog| {
-                catalog
-                    .workspaces
-                    .values()
-                    .filter(|ws| ws.workspace_kind == "assistant" && !ws.has_remote_identity())
-                    .map(|ws| (ws.id.clone(), ws.root_path.clone()))
-                    .collect()
-            })
-            .unwrap_or_default();
+            .await?
+            .workspaces
+            .values()
+            .filter(|ws| ws.workspace_kind == "assistant" && !ws.has_remote_identity())
+            .map(|ws| (ws.id.clone(), ws.root_path.clone()))
+            .collect();
 
         let (discovered, disk_identities, availability) = tokio::task::spawn_blocking(move || {
             let mut availability = cached_directory_probe(probe);
@@ -2212,6 +2208,62 @@ mod tests {
             fs::write(&path, &original).unwrap();
             assert_eq!(store.get_active().await.unwrap(), existing);
         }
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[tokio::test]
+    async fn startup_short_circuits_before_probing_when_catalog_is_unreadable() {
+        let root = fresh_temp_root("startup-short-circuit-corrupt");
+        let path = root.join("workspace_data.json");
+        let assistant_dir = root.join("personal_assistant").join("workspace-existing");
+        fs::create_dir_all(&assistant_dir).unwrap();
+        fs::write(&path, b"{corrupt").unwrap();
+
+        let store = WorkspaceStore::new(path.clone());
+        let probe_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let observed = Arc::clone(&probe_calls);
+        let error = store
+            .initialize_startup_with_probe(move |_| {
+                observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                true
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            error.contains("Failed to parse workspace catalog"),
+            "unexpected error: {error}"
+        );
+        assert_eq!(
+            probe_calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "corrupt catalog must fail fast before scanning assistant directories"
+        );
+        assert_eq!(fs::read(&path).unwrap().as_slice(), b"{corrupt");
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dangling_symlink_catalog_is_refused_and_never_overwritten() {
+        let root = fresh_temp_root("dangling-symlink-catalog");
+        let path = root.join("workspace_data.json");
+        let missing_target = root.join("unmounted-volume").join("workspace_data.json");
+        std::os::unix::fs::symlink(&missing_target, &path).unwrap();
+
+        let store = WorkspaceStore::new(path.clone());
+        let err = store
+            .open_path(&root.to_string_lossy())
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("Failed to read workspace catalog"),
+            "dangling symlink must be refused: {err}"
+        );
+        assert!(
+            fs::symlink_metadata(&path).unwrap().file_type().is_symlink(),
+            "dangling symlink must remain intact"
+        );
+        assert!(!missing_target.exists());
         fs::remove_dir_all(root).unwrap();
     }
 

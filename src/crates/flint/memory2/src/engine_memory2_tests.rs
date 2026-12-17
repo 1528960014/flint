@@ -231,6 +231,54 @@ async fn read_only_search_finishes_inside_a_live_write_transaction_even_after_ex
 }
 
 #[tokio::test]
+async fn search_does_not_contend_on_engine_writer_mutex_or_process_write_lock() {
+    let dir = TempDir::new().unwrap();
+    let roots = MemoryRoots::sandbox(dir.path());
+    let e = engine(&roots);
+    let row = e
+        .remember(MemoryRememberRequest {
+            scope: Some(MemoryScope::Global),
+            text: "parallel reader lane verification".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    // Hold BOTH the process-wide async write lock (`MEMORY_WRITE_LOCK`, guarding
+    // remember/consolidate/rollback) AND the engine's internal SQLite writer Mutex
+    // (`inner.writer`, guarding reindex/refresh_index/backfill) concurrently, then
+    // prove `engine.search(...)` finishes immediately without contending on either.
+    let _process_write_guard = MEMORY_WRITE_LOCK.lock().await;
+    let inner = Arc::clone(&e.inner);
+    let (locked_tx, locked_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let holder = std::thread::spawn(move || {
+        let _writer_slot = inner.writer.lock().unwrap_or_else(|err| err.into_inner());
+        let _ = locked_tx.send(());
+        let _ = release_rx.blocking_recv();
+    });
+    locked_rx.await.unwrap();
+
+    let response = tokio::time::timeout(
+        Duration::from_secs(2),
+        e.search(MemorySearchRequest {
+            query: "parallel reader lane".into(),
+            track_access: Some(true),
+            ..Default::default()
+        }),
+    )
+    .await
+    .expect("search blocked on MEMORY_WRITE_LOCK or inner.writer mutex")
+    .expect("search failed while process write lock and writer slot were held");
+    assert_eq!(response.hits.len(), 1);
+    assert_eq!(response.hits[0].entry.id, row.id);
+
+    let _ = release_tx.send(());
+    holder.join().unwrap();
+    drop(_process_write_guard);
+}
+
+#[tokio::test]
 async fn rule_and_current_topic_lanes_survive_a_crowded_keyword_pool() {
     let dir = TempDir::new().unwrap();
     let roots = MemoryRoots::sandbox(dir.path());

@@ -158,13 +158,19 @@ export const SceneTabArchiveDrawer: React.FC<SceneTabArchiveDrawerProps> = ({
       <div
         ref={popoverRef}
         className="openbitfun-scene-archive-drawer"
+        data-openbitfun-component="scene-bar"
+        data-openbitfun-part="archiveDrawer"
         role="dialog"
         aria-label={t('sceneBar.archiveDrawerLabel')}
         data-testid="scene-bar-archive-drawer"
         data-openbitfun-native-webview-occlusion="true"
         style={{ top: anchorRect.top, right: anchorRect.right }}
       >
-        <div className="openbitfun-scene-archive-drawer__head">
+        <div
+          className="openbitfun-scene-archive-drawer__head"
+          data-openbitfun-component="scene-bar"
+          data-openbitfun-part="archiveHead"
+        >
           <div className="openbitfun-scene-archive-drawer__search-wrap">
             <Search size={13} className="openbitfun-scene-archive-drawer__search-icon" aria-hidden="true" />
             <input
@@ -201,7 +207,7 @@ export const SceneTabArchiveDrawer: React.FC<SceneTabArchiveDrawerProps> = ({
           </button>
         </div>
 
-        <div className="openbitfun-scene-archive-drawer__body">
+        <div className="openbitfun-scene-archive-drawer__body" data-openbitfun-component="scene-bar" data-openbitfun-part="archiveBody">
           {filteredArchived.length > 0 && (
             <div className="openbitfun-scene-archive-drawer__section">
               <div className="openbitfun-scene-archive-drawer__section-head">
@@ -302,6 +308,8 @@ export const SceneTabArchiveDrawer: React.FC<SceneTabArchiveDrawerProps> = ({
     ? createOverlayPortal(
       <div
         className="openbitfun-scene-archive-undo"
+        data-openbitfun-component="scene-bar"
+        data-openbitfun-part="archiveUndo"
         role="status"
         data-testid="scene-bar-clear-undo"
         data-openbitfun-native-webview-occlusion="true"

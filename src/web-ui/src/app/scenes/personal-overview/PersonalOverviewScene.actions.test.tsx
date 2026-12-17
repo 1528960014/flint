@@ -4,28 +4,114 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import PersonalOverviewScene from './PersonalOverviewScene';
 import type { HomeSelection, HomeTelemetrySnapshot, HomeTimeRange } from './home/homeTelemetryTypes';
+import type { VibeProviderQuota } from './home/useVibeQuotaProviders';
 
 const mocks = vi.hoisted(() => ({
   selectAppearance: vi.fn(),
   notifySuccess: vi.fn(),
+  notifyError: vi.fn(),
   refresh: vi.fn(),
+  refreshAntigravity: vi.fn(),
+  inspectAntigravityAccount: vi.fn(),
+  switchGlobalAntigravityAccount: vi.fn().mockResolvedValue(true),
   selectedAppearanceId: 'flint-prism-obsidian',
-  lastRange: '90d' as HomeTimeRange,
+  lastRange: '7d' as HomeTimeRange,
   lastSelection: null as HomeSelection,
+  lastAvatarStableKey: null as string | null,
+  quotaOverride: null as Partial<VibeProviderQuota> | null,
 }));
+
+const mockAntigravityQuota: VibeProviderQuota = {
+  providerId: 'antigravity',
+  supported: true,
+  freshness: 'live',
+  status: 'ok',
+  canDisplayLiveQuota: true,
+  hasHistoricalQuota: false,
+  viewingAccountId: 'acc-1',
+  activeAccountId: 'acc-1',
+  isViewingActiveAccount: true,
+  accountEmail: 'demo@vibebar.dev',
+  accountLabel: 'demo@vibebar.dev',
+  accounts: [
+    { id: 'acc-1', email: 'demo@vibebar.dev', label: 'demo@vibebar.dev', authKind: 'google_oauth', active: true, minRemaining: 82.8 },
+  ],
+  planLabel: 'Google OAuth',
+  engineBadge: '官方 agy CLI',
+  pools: [
+    {
+      id: 'gemini-0',
+      name: 'Gemini Models',
+      shortName: 'Gemini',
+      description: 'Gemini 4 Neon · Gemini 4 Carbon',
+      weekly: {
+        id: 'wk',
+        name: 'Weekly',
+        window: 'weekly',
+        remainingPercent: 82.8,
+        usedPercent: 17.2,
+        resetCountdown: '6d4h后重置',
+        resetPassed: false,
+      },
+      fiveHour: {
+        id: '5h',
+        name: '5H',
+        window: '5h',
+        remainingPercent: 95.8,
+        usedPercent: 4.2,
+        resetCountdown: '3h51m后重置',
+        resetPassed: false,
+      },
+      otherWindows: [],
+    },
+  ],
+  primaryPool: {
+    id: 'gemini-0',
+    name: 'Gemini Models',
+    shortName: 'Gemini',
+    description: 'Gemini 4 Neon · Gemini 4 Carbon',
+    weekly: {
+      id: 'wk',
+      name: 'Weekly',
+      window: 'weekly',
+      remainingPercent: 82.8,
+      usedPercent: 17.2,
+      resetCountdown: '6d4h后重置',
+      resetPassed: false,
+    },
+    fiveHour: {
+      id: '5h',
+      name: '5H',
+      window: '5h',
+      remainingPercent: 95.8,
+      usedPercent: 4.2,
+      resetCountdown: '3h51m后重置',
+      resetPassed: false,
+    },
+    otherWindows: [],
+  },
+  tightestPool: null,
+  checkedAt: '2026-12-16T00:00:00Z',
+  staleLabel: '刚刚',
+  refreshing: false,
+  anyRefreshing: false,
+  switchingAccount: false,
+};
 
 function createSnapshot(range: HomeTimeRange, selection: HomeSelection): HomeTelemetrySnapshot {
   const isAgentSelected = selection?.type === 'agent' && selection.id === 'hajimi';
   const isChannelSelected = selection?.type === 'channel' && selection.id === 'antigravity';
+  const isOtherChannel = selection?.type === 'channel' && selection.id === 'deepseek';
+  const focusTotal = isAgentSelected ? 48_000_000 : isChannelSelected ? 72_000_000 : isOtherChannel ? 48_000_000 : 120_000_000;
   return {
     range,
     loading: false,
     errorStatus: null,
     totalAll: 120_000_000,
-    focusTotal: isAgentSelected ? 48_000_000 : isChannelSelected ? 72_000_000 : 120_000_000,
-    focusMain: 96_000_000,
-    focusSub: 24_000_000,
-    focusLabel: isAgentSelected ? '哈基米' : isChannelSelected ? 'Antigravity' : null,
+    focusTotal,
+    focusMain: Math.round(focusTotal * 0.8),
+    focusSub: Math.round(focusTotal * 0.2),
+    focusLabel: isAgentSelected ? '哈基米' : isChannelSelected ? 'Antigravity' : isOtherChannel ? 'DeepSeek' : null,
     focusAgent: isAgentSelected
       ? {
         id: 'hajimi',
@@ -37,6 +123,7 @@ function createSnapshot(range: HomeTimeRange, selection: HomeSelection): HomeTel
         status: 'online',
         engineLabel: 'Antigravity',
         tokens: 48_000_000,
+        focusTokens: 48_000_000,
         sessions: 28,
       }
       : null,
@@ -45,7 +132,8 @@ function createSnapshot(range: HomeTimeRange, selection: HomeSelection): HomeTel
         id: 'antigravity',
         key: 'g-antigravity',
         name: 'Antigravity',
-        protocol: 'Gemini 3 Pro · Claude Opus',
+        protocol: 'acp:antigravity',
+        globalPrimaryModel: 'gemini-4-neon',
         series: 1,
         priced: true,
         tokens: 72_000_000,
@@ -54,7 +142,7 @@ function createSnapshot(range: HomeTimeRange, selection: HomeSelection): HomeTel
         costUSD: 42.5,
         cacheRate: 0.91,
         subModels: [
-          { name: 'Gemini 3 Pro', tokens: 72_000_000, requests: 420, costUSD: 42.5, priced: true, share: 1 },
+          { name: 'gemini-4-neon', tokens: 72_000_000, requests: 420, costUSD: 42.5, priced: true, share: 1 },
         ],
       }
       : null,
@@ -62,14 +150,22 @@ function createSnapshot(range: HomeTimeRange, selection: HomeSelection): HomeTel
     requests: 640,
     cacheRead: 108_000_000,
     cacheReportedInput: 114_000_000,
-    cacheHitPct: 95,
-    fresh: 12_000_000,
-    input: 5_000_000,
-    cacheWrite: 3_000_000,
-    output: 4_000_000,
+    cacheHitPct: 94.7,
+    cacheHitQuality: 'exact',
+    cacheCoveragePct: 100,
+    fresh: 6_000_000,
+    input: 6_000_000,
+    cacheWrite: 0,
+    output: 6_000_000,
     pricedCostSum: 64.2,
     globalCostSum: 64.2,
-    unpricedChannels: 1,
+    pricedTokens: focusTotal,
+    unpricedTokens: 0,
+    priceCoveragePct: 100,
+    hasPricedUsage: true,
+    unpricedChannels: 0,
+    annualActivityReady: true,
+    annualStatus: 'ready',
     currentStreak: 7,
     longestStreak: 19,
     peakHour: 21,
@@ -77,12 +173,35 @@ function createSnapshot(range: HomeTimeRange, selection: HomeSelection): HomeTel
     heatDays: Array.from({ length: 364 }, (_, i) => ({
       date: new Date(Date.UTC(2025, 11, 7) + i * 86_400_000).toISOString().slice(0, 10),
       total: i > 350 ? 3_000_000 : 0,
+      inRange: true,
     })),
     monthLabels: ['12月', '2月', '4月', '6月', '8月', '10月', '12月'],
     hourly: Array.from({ length: 24 }, (_, hour) => ({
       hour,
       tokens: hour === 21 ? 20_000_000 : 2_000_000,
     })),
+    trendBars: [
+      { key: '2026-12-10', label: '周四', fullLabel: '周四 · 12-10', total: 10_000_000, input: 1_000_000, output: 500_000, cacheRead: 8_500_000, cacheWrite: 0, cacheHitRate: 0.89, cacheHitQuality: 'exact' },
+      { key: '2026-12-16', label: '周三', fullLabel: '周三 · 12-16', total: 42_000_000, input: 2_000_000, output: 1_000_000, cacheRead: 39_000_000, cacheWrite: 0, cacheHitRate: 0.95, cacheHitQuality: 'exact', isToday: true },
+    ],
+    modelsLeaderboard: [
+      {
+        key: 'gemini-4-neon',
+        name: 'gemini-4-neon',
+        providerName: 'Antigravity',
+        tokens: 72_000_000,
+        inputTokens: 4_000_000,
+        outputTokens: 2_000_000,
+        cachedTokens: 66_000_000,
+        cacheWriteTokens: 0,
+        cacheHitRate: 0.96,
+        cacheHitQuality: 'exact',
+        requests: 420,
+        costUSD: 42.5,
+        priced: true,
+        share: 0.6,
+      },
+    ],
     agents: [
       {
         id: 'hajimi',
@@ -94,6 +213,7 @@ function createSnapshot(range: HomeTimeRange, selection: HomeSelection): HomeTel
         status: 'online',
         engineLabel: 'Antigravity',
         tokens: 48_000_000,
+        focusTokens: 48_000_000,
         sessions: 28,
       },
     ],
@@ -102,35 +222,38 @@ function createSnapshot(range: HomeTimeRange, selection: HomeSelection): HomeTel
         id: 'antigravity',
         key: 'g-antigravity',
         name: 'Antigravity',
-        protocol: 'Gemini 3 Pro · Claude Opus',
+        protocol: 'acp:antigravity',
+        globalPrimaryModel: 'gemini-4-neon',
         series: 1,
         priced: true,
         tokens: 72_000_000,
-        focusTokens: 72_000_000,
-        requests: 420,
-        costUSD: 42.5,
-        cacheRate: 0.91,
-        subModels: [
-          { name: 'Gemini 3 Pro', tokens: 72_000_000, requests: 420, costUSD: 42.5, priced: true, share: 1 },
+        focusTokens: isOtherChannel ? 0 : 72_000_000,
+        requests: isOtherChannel ? 0 : 420,
+        costUSD: isOtherChannel ? 0 : 42.5,
+        cacheRate: isOtherChannel ? null : 0.91,
+        subModels: isOtherChannel ? [] : [
+          { name: 'gemini-4-neon', tokens: 72_000_000, requests: 420, costUSD: 42.5, priced: true, share: 1 },
+        ],
+      },
+      {
+        id: 'deepseek',
+        key: 'ch-deepseek',
+        name: 'DeepSeek',
+        protocol: 'openai',
+        globalPrimaryModel: 'deepseek-v4',
+        series: 2,
+        priced: true,
+        tokens: 48_000_000,
+        focusTokens: isChannelSelected ? 0 : 48_000_000,
+        requests: isChannelSelected ? 0 : 220,
+        costUSD: isChannelSelected ? 0 : 21.7,
+        cacheRate: isChannelSelected ? null : 0.85,
+        subModels: isChannelSelected ? [] : [
+          { name: 'deepseek-v4', tokens: 48_000_000, requests: 220, costUSD: 21.7, priced: true, share: 1 },
         ],
       },
     ],
-    edges: [
-      {
-        key: 'hajimi::antigravity',
-        agentId: 'hajimi',
-        agentName: '哈基米',
-        channelId: 'antigravity',
-        channelName: 'Antigravity',
-        series: 1,
-        tokens: 48_000_000,
-        shareOfAgent: 1,
-        shareOfChannel: 0.67,
-        primaryModel: 'Gemini 3 Pro',
-        costUSD: 28.5,
-        priced: true,
-      },
-    ],
+    edges: [],
     costLedger: [
       { label: 'Antigravity', series: 1, tokens: 72_000_000, costUSD: 42.5, priced: true, pct: 60 },
     ],
@@ -144,6 +267,28 @@ vi.mock('./home/useHomeTelemetry', () => ({
     return {
       snapshot: createSnapshot(range, selection),
       refresh: mocks.refresh,
+    };
+  },
+}));
+
+vi.mock('./home/useVibeQuotaProviders', () => ({
+  isAntigravityChannel: (ch: { id?: string; key?: string; name?: string } | null | undefined) =>
+    Boolean(ch && `${ch.id ?? ''} ${ch.key ?? ''} ${ch.name ?? ''}`.toLowerCase().includes('antigravity')),
+  isOfficialAntigravityProtocol: (ch: { protocol?: string } | null | undefined) =>
+    ch?.protocol === 'acp:antigravity' || ch?.protocol === 'acp:agy' || ch?.protocol === 'antigravity',
+  useVibeQuotaProviders: () => {
+    const resolvedQuota: VibeProviderQuota = mocks.quotaOverride
+      ? { ...mockAntigravityQuota, ...mocks.quotaOverride }
+      : mockAntigravityQuota;
+    return {
+      antigravity: resolvedQuota,
+      inspectAntigravityAccount: mocks.inspectAntigravityAccount,
+      switchGlobalAntigravityAccount: mocks.switchGlobalAntigravityAccount,
+      refreshAntigravity: mocks.refreshAntigravity,
+      getQuotaForChannel: (ch: { id?: string; key?: string; name?: string } | null | undefined) =>
+        ch && `${ch.id ?? ''} ${ch.key ?? ''} ${ch.name ?? ''}`.toLowerCase().includes('antigravity')
+          ? resolvedQuota
+          : null,
     };
   },
 }));
@@ -165,20 +310,15 @@ vi.mock('@/infrastructure/appearance', () => ({
 }));
 
 vi.mock('@/shared/notification-system', () => ({
-  useNotification: () => ({ success: mocks.notifySuccess, error: vi.fn() }),
+  useNotification: () => ({ success: mocks.notifySuccess, error: mocks.notifyError }),
 }));
 
-vi.mock('@/infrastructure/config/services/CharacterPackService', () => ({
-  useCharacterPacks: () => ({ assistantPackId: 'tufts' }),
+vi.mock('@/app/components/AssistantAvatar', () => ({
+  AssistantAvatar: ({ name, stableKey }: { name?: string | null; stableKey?: string | null }) => {
+    mocks.lastAvatarStableKey = stableKey ?? null;
+    return <span data-testid="mock-assistant-avatar">{name}</span>;
+  },
 }));
-
-vi.mock('@/shared/character-engine', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/shared/character-engine')>();
-  return {
-    ...actual,
-    SceneGraphCharacter: () => <svg data-testid="mock-character" />,
-  };
-});
 
 let root: Root;
 let container: HTMLDivElement;
@@ -191,10 +331,16 @@ beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   mocks.selectAppearance.mockReset();
   mocks.notifySuccess.mockReset();
+  mocks.notifyError.mockReset();
   mocks.refresh.mockReset();
+  mocks.refreshAntigravity.mockReset();
+  mocks.inspectAntigravityAccount.mockReset();
+  mocks.switchGlobalAntigravityAccount.mockReset().mockResolvedValue(true);
   mocks.selectedAppearanceId = 'flint-prism-obsidian';
-  mocks.lastRange = '90d';
+  mocks.lastRange = '7d';
   mocks.lastSelection = null;
+  mocks.lastAvatarStableKey = null;
+  mocks.quotaOverride = null;
   vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   container = document.createElement('div');
   document.body.append(container);
@@ -207,29 +353,47 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('PersonalOverviewScene unified telemetry home', () => {
-  it('renders heatmap constellation, twin 3D flip cards, and figurine topology stage', async () => {
+describe('PersonalOverviewScene VibeBar Bento dashboard', () => {
+  it('renders sidebar sources, assistants with stableKey, segmented gauge, and capsule trend chart', async () => {
     await render();
     expect(container.querySelector('[data-testid="flint-home-root"]')?.getAttribute('data-home-mode')).toBe('dark');
-    expect(container.querySelector('[data-testid="flint-home-streak"]')?.textContent).toContain('7');
-    expect(container.querySelector('[data-testid="flint-home-total-tokens"]')?.textContent).toContain('120M');
-    expect(container.querySelector('[data-testid="flint-home-cache-pct"]')?.textContent).toBe('95%');
+    expect(container.querySelector('[data-testid="flint-home-total-tokens"]')?.textContent).toContain('1.20亿');
+    expect(container.querySelector('[data-testid="flint-home-cache-pct"]')?.textContent).toBe('94.7%');
     expect(container.querySelector('[data-testid="flint-home-agent-hajimi"]')).not.toBeNull();
+    expect(mocks.lastAvatarStableKey).toBe('ws-hajimi');
     expect(container.querySelector('[data-testid="flint-home-channel-antigravity"]')).not.toBeNull();
   });
 
-  it('switches time range, flips 3D metric cards, and links agent/channel selection', async () => {
+  it('isolates non-Antigravity channels from Antigravity quota pools and links ranges, tabs, and assistants', async () => {
     await render();
 
+    // Selecting DeepSeek must NOT leak Antigravity official quota pools into Models tab (P1-19)
     await act(async () => {
-      container.querySelector<HTMLButtonElement>('[data-testid="flint-home-range-7d"]')?.click();
+      container.querySelector<HTMLButtonElement>('[data-testid="flint-home-channel-deepseek"]')?.click();
     });
-    expect(mocks.lastRange).toBe('7d');
+    expect(mocks.lastSelection).toEqual({ type: 'channel', id: 'deepseek' });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="flint-home-tab-models"]')?.click();
+    });
+    const modelsViewText = container.querySelector('[data-testid="flint-home-models-view"]')?.textContent ?? '';
+    expect(modelsViewText).toContain('home.modelsView.titleChannels');
+    expect(modelsViewText).not.toContain('home.modelsView.titlePools');
+    expect(modelsViewText).not.toContain('home.modelsView.titleHistoricalPools');
+    expect(modelsViewText).not.toContain('GEMINI MODELS');
 
-    const cacheCard = container.querySelector<HTMLElement>('[data-testid="flint-home-flip-cache"]')!;
-    expect(cacheCard.classList.contains('is-flipped')).toBe(false);
-    await act(async () => { cacheCard.click(); });
-    expect(cacheCard.classList.contains('is-flipped')).toBe(true);
+    // Switch back to overview & select Antigravity live quota
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="flint-home-tab-overview"]')?.click();
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="flint-home-channel-antigravity"]')?.click();
+    });
+    expect(container.querySelector('[data-testid="flint-home-gauge-value"]')?.textContent).toBe('82.8%');
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="flint-home-range-30d"]')?.click();
+    });
+    expect(mocks.lastRange).toBe('30d');
 
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="flint-home-agent-hajimi"]')?.click();
@@ -238,22 +402,73 @@ describe('PersonalOverviewScene unified telemetry home', () => {
     expect(container.querySelector('[data-testid="flint-home-clear-focus"]')?.textContent).toContain('哈基米');
 
     await act(async () => {
-      container.querySelector<HTMLButtonElement>('[data-testid="flint-home-topo-reset"]')?.click();
+      container.querySelector<HTMLButtonElement>('[data-testid="flint-home-clear-focus"]')?.click();
     });
     expect(mocks.lastSelection).toBeNull();
-  });
-
-  it('toggles appearance theme and opens the telemetry poster modal', async () => {
-    await render();
 
     await act(async () => {
-      container.querySelector<HTMLButtonElement>('[data-testid="flint-home-theme-toggle"]')?.click();
+      container.querySelector<HTMLButtonElement>('[data-testid="flint-home-tab-heatmap"]')?.click();
     });
-    expect(mocks.selectAppearance).toHaveBeenCalledWith('flint-prism-crystal');
+    expect(container.querySelector('[data-testid="flint-home-streak"]')?.textContent).toContain('7');
+  });
+
+  it('omits private theme toggle and VibeBar branding, and syncs/toggles poster theme locally', async () => {
+    await render();
+
+    expect(container.querySelector('[data-testid="flint-home-theme-toggle"]')).toBeNull();
+    expect(container.querySelector('.vb-sidebar')).toBeNull();
+    expect(container.querySelector('.vb-source-strip')).not.toBeNull();
+    expect(container.textContent).not.toContain('VibeBar');
 
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="flint-home-open-poster"]')?.click();
     });
-    expect(container.querySelector('[data-testid="flint-home-poster-modal"]')).not.toBeNull();
+    const modal = document.querySelector('[data-testid="flint-home-poster-modal"]');
+    expect(modal).not.toBeNull();
+    expect(modal?.getAttribute('data-poster-mode')).toBe('dark');
+
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>('[data-testid="flint-home-poster-mode-light"]')?.click();
+    });
+    expect(document.querySelector('[data-testid="flint-home-poster-modal"]')?.getAttribute('data-poster-mode')).toBe('light');
+    expect(mocks.selectAppearance).not.toHaveBeenCalled();
+  });
+
+  it('uses custom Flint account popover without native select and preserves view-only inspection boundary (P1-16)', async () => {
+    mocks.quotaOverride = {
+      viewingAccountId: 'acc-2',
+      activeAccountId: 'acc-1',
+      isViewingActiveAccount: false,
+      accountEmail: 'second@example.com',
+      accountLabel: 'second@example.com',
+      accounts: [
+        { id: 'acc-1', email: 'first@example.com', label: 'first@example.com', authKind: 'google_oauth', active: true, minRemaining: 82.8 },
+        { id: 'acc-2', email: 'second@example.com', label: 'second@example.com', authKind: 'google_oauth', active: false, minRemaining: 45.0 },
+      ],
+    };
+
+    await render();
+
+    expect(container.querySelector('select')).toBeNull();
+    const trigger = container.querySelector<HTMLButtonElement>('[data-testid="flint-home-account-picker"]');
+    expect(trigger).not.toBeNull();
+
+    await act(async () => {
+      trigger?.click();
+    });
+    expect(container.querySelector('[data-testid="flint-home-account-menu"]')).not.toBeNull();
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="flint-home-account-option-acc-1"]')?.click();
+    });
+    expect(mocks.inspectAntigravityAccount).toHaveBeenCalledWith('acc-1');
+    expect(mocks.switchGlobalAntigravityAccount).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="flint-home-account-menu"]')).toBeNull();
+
+    // Explicit confirm button is required to switch the global active account
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="flint-home-confirm-switch-account"]')?.click();
+    });
+    expect(mocks.switchGlobalAntigravityAccount).toHaveBeenCalledWith('acc-2');
   });
 });

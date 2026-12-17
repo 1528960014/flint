@@ -15,10 +15,10 @@
     max-height: min(440px, calc(100vh - 96px));
     display: flex;
     flex-direction: column;
-    border: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-default);
-    border-radius: var(--openbitfun-radius-lg);
-    background: var(--openbitfun-color-surface-elevated);
-    box-shadow: var(--openbitfun-shadow-lg);
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline-elevated);
+    border-radius: var(--openbitfun-radius-xl);
+    background: var(--flint-glass-floating);
+    box-shadow: var(--flint-shadow-floating);
     overflow: hidden;
   }
 
@@ -28,7 +28,7 @@
     justify-content: space-between;
     gap: 8px;
     padding: 8px 10px;
-    border-bottom: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-subtle);
+    border-bottom: var(--openbitfun-border-width-default) solid var(--flint-hairline);
   }
 
   &__header-title {
@@ -94,10 +94,18 @@
     font-size: var(--openbitfun-type-flow-meta-font-size);
     text-align: left;
     cursor: pointer;
+    transition:
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      color var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &:hover:not(:disabled) {
       background: var(--openbitfun-color-action-quiet-hover);
       color: var(--openbitfun-color-content-primary);
+    }
+
+    &:focus-visible {
+      outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
+      outline-offset: -1px;
     }
 
     &:disabled {
@@ -177,5 +185,17 @@
     background: color-mix(in srgb, var(--openbitfun-color-status-danger) 12%, transparent);
     color: var(--openbitfun-color-status-danger);
     font-size: var(--openbitfun-type-flow-micro-font-size);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .kernel-branch-tree__panel {
+    background: var(--openbitfun-color-surface-raised);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kernel-branch-tree__node-btn {
+    transition-duration: 0ms;
   }
 }

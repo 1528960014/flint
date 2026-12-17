@@ -873,12 +873,13 @@ export const GlobalSearchContent: React.FC<GlobalSearchContentProps> = ({
 };
 
 const INACTIVE_SURFACE = '[inert], [hidden], [aria-hidden="true"]';
-const MODAL_SURFACE = 'dialog[open], [aria-modal="true"], [role="alertdialog"]';
 
-// Include legacy modals such as Settings that aren't registered with the overlay stack.
-function hasOtherSearchSurface(owner: HTMLElement | null, selector = MODAL_SURFACE): boolean {
+// Every modal surface — including Settings — now registers with the overlay
+// stack and paints the coordinator's open-state marker, so the stack is the
+// single source of truth for "another surface owns the keys".
+function hasOtherSearchSurface(owner: HTMLElement | null): boolean {
   const doc = owner?.ownerDocument ?? document;
-  return Array.from(doc.querySelectorAll(selector))
+  return Array.from(doc.querySelectorAll('[data-openbitfun-overlay-state="open"]'))
     .some(surface => !surface.contains(owner) && !surface.closest(INACTIVE_SURFACE));
 }
 
@@ -890,7 +891,8 @@ function restoreDismissedSearchFocus(): void {
   const doc = returnFocusTo.ownerDocument;
   if ((!doc.activeElement || doc.activeElement === doc.body)
     && returnFocusTo.isConnected && !returnFocusTo.matches(':disabled')
-    && !returnFocusTo.closest(INACTIVE_SURFACE) && !hasOtherSearchSurface(returnFocusTo)) {
+    && !returnFocusTo.closest(INACTIVE_SURFACE)
+    && !hasOverlayLayers() && !hasOtherSearchSurface(returnFocusTo)) {
     returnFocusTo.focus({ preventScroll: true });
   }
 }
@@ -913,13 +915,11 @@ const GlobalSearchRoot: React.FC = () => {
       && event.target.closest('[data-shortcut-scope="editor"], [data-shortcut-scope="terminal"], .monaco-editor, .xterm')) return false;
 
     const dialog = useGlobalSearchStore.getState().open ? dialogRef.current : null;
-    if (!dialog && hasOverlayLayers()) return false; // Includes retained modal exits.
-    if (dialog?.closest(INACTIVE_SURFACE)) return false;
+    if (!dialog) return !hasOverlayLayers(); // Includes retained modal exits.
+    if (dialog.closest(INACTIVE_SURFACE)) return false;
     // A portalled child (e.g. diagnostics) may own the keys even when focus
     // remains in the search input. Exclude the search surface and its own slot.
-    return !hasOtherSearchSurface(dialog, dialog
-      ? `${MODAL_SURFACE}, [data-openbitfun-overlay-state="open"]`
-      : MODAL_SURFACE);
+    return !hasOtherSearchSurface(dialog);
   }, []);
 
   useShortcut(

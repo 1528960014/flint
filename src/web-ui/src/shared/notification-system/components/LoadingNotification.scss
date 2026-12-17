@@ -37,7 +37,7 @@
   
   &__spinner {
     color: var(--openbitfun-color-status-warning-content);
-    animation: openbitfun-loading-notification-spin 1s linear infinite;
+    animation: flint-spin 1s linear infinite;
   }
 
   
@@ -83,17 +83,6 @@
     flex-shrink: 0;
   }
 }
-
-
-@keyframes openbitfun-loading-notification-spin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 
 @keyframes openbitfun-notification-slide-in {
   from {

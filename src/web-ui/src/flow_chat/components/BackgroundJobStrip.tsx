@@ -165,12 +165,18 @@ export const BackgroundJobStrip: React.FC<BackgroundJobStripProps> = ({ sessionI
   return (
     <div
       className="flint-bg-job-strip"
+      data-openbitfun-component="chat-input"
+      data-openbitfun-part="backgroundJobs"
       data-testid="background-job-strip"
       role="region"
       aria-label={t('backgroundJobs.regionLabel')}
     >
       {runningCount > 0 && (
-        <div className="flint-bg-job-strip__header">
+        <div
+          className="flint-bg-job-strip__header"
+          data-openbitfun-component="chat-input"
+          data-openbitfun-part="backgroundJobsHeader"
+        >
           <span className="flint-bg-job-strip__header-badge">
             <Terminal size={12} aria-hidden="true" />
             <span>{t('backgroundJobs.runningCount', { count: runningCount })}</span>
@@ -181,7 +187,11 @@ export const BackgroundJobStrip: React.FC<BackgroundJobStripProps> = ({ sessionI
         </div>
       )}
 
-      <div className="flint-bg-job-strip__list">
+      <div
+        className="flint-bg-job-strip__list"
+        data-openbitfun-component="chat-input"
+        data-openbitfun-part="backgroundJobsList"
+      >
         {sessionJobs.map(job => {
           const isRunning = job.status === 'running';
           const isExpanded = expandedJobId === job.id;
@@ -202,6 +212,8 @@ export const BackgroundJobStrip: React.FC<BackgroundJobStripProps> = ({ sessionI
             <div
               key={job.id}
               className={`flint-bg-job-strip__item flint-bg-job-strip__item--${job.status}`}
+              data-openbitfun-component="chat-input"
+              data-openbitfun-part="backgroundJobItem"
               data-testid={`bg-job-item-${job.id}`}
             >
               <div className="flint-bg-job-strip__row">

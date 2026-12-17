@@ -14,6 +14,10 @@ const prismOpticsCss = readFileSync(
   fileURLToPath(new URL('./prismOptics.css', import.meta.url)),
   'utf8',
 );
+const globalCss = readFileSync(
+  fileURLToPath(new URL('../../../app/styles/global.scss', import.meta.url)),
+  'utf8',
+);
 
 describe('Flint macOS craft & interaction physics contract', () => {
   it('defines centralized spring motion tokens and honors prefers-reduced-motion', () => {
@@ -113,14 +117,15 @@ describe('Flint macOS craft & interaction physics contract', () => {
     );
   });
 
-  it('extends Prism optical surfaces to Super Agent, Settings, and Personal Overview without idle home LED loops', () => {
-    const homeDashboardScss = readFileSync(
-      fileURLToPath(new URL('../../../app/scenes/personal-overview/home/FlintHomeDashboard.scss', import.meta.url)),
-      'utf8',
-    );
+  it('extends Prism optical surfaces to Super Agent and Settings without legacy home surfaces', () => {
     expect(prismOpticsCss).toContain(":root[data-openbitfun-appearance^='flint-prism-'] .sa2-mc-node,");
     expect(prismOpticsCss).toContain(":root[data-openbitfun-appearance^='flint-prism-'] .openbitfun-settings-modal__surface");
-    expect(prismOpticsCss).toContain(":root[data-openbitfun-appearance^='flint-prism-'] .flint-home__panel,");
-    expect(homeDashboardScss).not.toContain('animation: flintHomeLedBreathe');
+    expect(prismOpticsCss).not.toContain('.flint-home__');
+  });
+
+  it('disables transitions as well as animations under prefers-reduced-motion', () => {
+    const reducedMotionBlock = globalCss.slice(globalCss.indexOf('@media (prefers-reduced-motion: reduce)'));
+    expect(reducedMotionBlock).toContain('animation-duration: 0.01ms !important;');
+    expect(reducedMotionBlock).toContain('transition-duration: 0.01ms !important;');
   });
 });

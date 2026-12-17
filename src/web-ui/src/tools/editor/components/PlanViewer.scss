@@ -328,17 +328,9 @@
 }
 
 // Spin animation
-@keyframes openbitfun-plan-viewer-spin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
-}
 
 .animate-spin {
-  animation: openbitfun-plan-viewer-spin 1s linear infinite;
+  animation: flint-spin 1s linear infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -1,0 +1,31 @@
+import type { AppearanceSurfaceDescriptor } from '@/infrastructure/appearance';
+
+export const sparkSurfacesAppearanceDescriptor: AppearanceSurfaceDescriptor = {
+  id: 'spark-surfaces',
+  parts: [
+    { id: 'sidebarWidget' },
+    { id: 'sidebarRow' },
+    { id: 'sidebarMeta' },
+    { id: 'sidebarControls' },
+    { id: 'island' },
+    { id: 'islandBody' },
+    { id: 'islandControls' },
+    { id: 'pipStrip' },
+    { id: 'iconPicker' },
+    { id: 'iconPickerPreview' },
+    { id: 'iconPickerSearch' },
+    { id: 'iconPickerGrid' },
+    { id: 'pinnedDock' },
+    { id: 'pinnedHead' },
+    { id: 'pinnedTray' },
+    { id: 'pinnedItem' },
+    { id: 'recentStrip' },
+    { id: 'recentHead' },
+    { id: 'recentGrid' },
+    { id: 'recentItem' },
+    { id: 'tilePanel' },
+    { id: 'tileHeader' },
+    { id: 'tileActions' },
+    { id: 'tileBody' },
+  ],
+};

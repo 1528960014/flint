@@ -29,6 +29,7 @@ pub(crate) mod flint_api;
 pub(crate) mod flint_automations_api;
 pub(crate) mod flint_channel_sync_api;
 pub(crate) mod flint_checkpoint_api;
+pub(crate) mod flint_collab_api;
 pub(crate) mod flint_kernel_api;
 pub(crate) mod flint_memory2_api;
 pub(crate) mod flint_memory2_maintenance;

@@ -145,13 +145,7 @@
   }
 
   &__spin {
-    animation: dispatch-result-spin 1s linear infinite;
-  }
-}
-
-@keyframes dispatch-result-spin {
-  to {
-    transform: rotate(360deg);
+    animation: flint-spin 1s linear infinite;
   }
 }
 

@@ -180,17 +180,8 @@ $_diff-error-max-width: 400px;
   background: color-mix(in srgb, var(--openbitfun-color-surface-canvas) 85%, transparent);
   backdrop-filter: blur(4px);
   z-index: 100;
-  animation: diff-editor-fade-in 0.2s ease-out;
+  animation: flint-fade-in 0.2s ease-out;
   pointer-events: none;
-}
-
-@keyframes diff-editor-fade-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
 }
 
 // Error State

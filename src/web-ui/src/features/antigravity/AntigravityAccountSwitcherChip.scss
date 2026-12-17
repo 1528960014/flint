@@ -1,8 +1,4 @@
-@keyframes openbitfun-antigravity-chip-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
+
 
 @keyframes openbitfun-antigravity-dot-core-breathe {
   0%,
@@ -138,10 +134,10 @@
     line-height: var(--openbitfun-type-body-sm-line-height);
     cursor: pointer;
     transition:
-      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      border-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      transform var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      color var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &:hover:not(:disabled),
     &--open {
@@ -249,8 +245,8 @@
     border-radius: var(--openbitfun-radius-md);
     transform-origin: center;
     transition:
-      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      transform var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &:hover {
       background: var(--openbitfun-color-action-quiet-hover);
@@ -411,10 +407,10 @@
     cursor: pointer;
     opacity: 0;
     transition:
-      opacity var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      transform var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
+      opacity var(--flint-dur-fast) var(--flint-ease-snappy),
+      color var(--flint-dur-fast) var(--flint-ease-snappy),
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &:hover:not(:disabled) {
       color: var(--openbitfun-color-content-primary);
@@ -444,7 +440,7 @@
   }
 
   &__spin {
-    animation: openbitfun-antigravity-chip-spin 0.9s linear infinite;
+    animation: flint-spin 0.9s linear infinite;
   }
 
   &__footer {
@@ -473,9 +469,9 @@
     cursor: pointer;
     transform-origin: center;
     transition:
-      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      transform var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      color var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &:hover {
       background: var(--openbitfun-color-action-quiet-hover);

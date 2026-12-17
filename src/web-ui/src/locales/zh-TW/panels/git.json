@@ -14,7 +14,9 @@
     "notRepository": "目前目錄不是 Git 倉庫",
     "initButton": "初始化倉庫",
     "hint": "點擊按鈕後將通過 AI 助手幫你完成初始化",
-    "chatPrompt": "請幫我在目前工作區初始化 Git 倉庫。"
+    "chatPrompt": "請幫我在目前工作區初始化 Git 倉庫。",
+    "chatUnavailable": "無法開啟此儲存庫所屬工作區的對話。",
+    "draftPreserved": "開啟對話時輸入框內容已變更，已保留你的草稿。"
   },
   "loading": {
     "text": "載入Git資訊...",
@@ -191,7 +193,7 @@
     "inputPlaceholderNoStaged": "暫存檔案後輸入提交資訊...",
     "changedFiles": "變更檔案 ({{count}})",
     "author": "作者",
-    "unknown": "Unknown"
+    "unknown": "未知"
   },
   "branch": {
     "current": "目前"
@@ -325,7 +327,7 @@
   "settingsView": {
     "title": "Git 設置",
     "loading": "載入 Git 設置...",
-    "loadFailedTitle": "Failed to load settings",
+    "loadFailedTitle": "載入設定失敗",
     "retry": "重試",
     "refresh": "重新整理設置",
     "dismissError": "關閉錯誤提示",
@@ -336,8 +338,8 @@
       "saveConfig": "設置已成功儲存"
     },
     "errors": {
-      "loadConfigFailed": "Failed to load configuration",
-      "saveConfigFailed": "Failed to save configuration"
+      "loadConfigFailed": "載入設定失敗",
+      "saveConfigFailed": "儲存設定失敗"
     },
     "tabs": {
       "user": "用戶設置",
@@ -385,30 +387,32 @@
     }
   },
   "errors": {
-    "addFailed": "Failed to add files",
-    "commitFailed": "Failed to commit",
-    "pushFailed": "Push failed",
-    "pushFailedWithCheck": "Push failed. Please check your network connection and permissions.",
-    "pullFailed": "Pull failed",
-    "pullFailedWithCheck": "Pull failed. Please check your network connection and permissions.",
-    "checkoutFailed": "Failed to switch branch",
-    "createBranchFailed": "Failed to create branch",
-    "deleteBranchFailed": "Failed to delete branch",
-    "resetFilesFailed": "Failed to reset files",
-    "resetCommitFailed": "Failed to reset to commit",
-    "cherryPickFailed": "Cherry-pick failed",
-    "cherryPickAbortFailed": "Failed to abort cherry-pick",
-    "cherryPickContinueFailed": "Failed to continue cherry-pick",
-    "refreshFailed": "Refresh failed",
-    "checkoutFailedTitle": "Failed to switch branch",
-    "createBranchFailedTitle": "Failed to create branch",
-    "deleteBranchFailedTitle": "Failed to delete branch",
-    "checkoutLocalChanges": "Please commit or stash local changes first",
-    "checkoutIndexConflict": "Please resolve the current index conflicts first (unfinished merge or rebase may exist)",
-    "branchNotFound": "Branch {{branch}} not found",
-    "branchAlreadyExists": "Branch {{branch}} already exists",
-    "branchNotMerged": "Branch {{branch}} is not fully merged. Use force delete if needed.",
-    "cannotDeleteCurrentBranch": "Cannot delete the currently checked out branch {{branch}}"
+    "addFailed": "新增檔案失敗",
+    "commitFailed": "提交失敗",
+    "pushFailed": "推送失敗",
+    "pushFailedWithCheck": "推送失敗，請檢查網路連線與權限。",
+    "pullFailed": "拉取失敗",
+    "pullFailedWithCheck": "拉取失敗，請檢查網路連線與權限。",
+    "checkoutFailed": "切換分支失敗",
+    "createBranchFailed": "建立分支失敗",
+    "deleteBranchFailed": "刪除分支失敗",
+    "resetFilesFailed": "重設檔案失敗",
+    "resetCommitFailed": "重設至指定提交失敗",
+    "cherryPickFailed": "Cherry-pick 失敗",
+    "cherryPickAbortFailed": "中止 Cherry-pick 失敗",
+    "cherryPickContinueFailed": "繼續 Cherry-pick 失敗",
+    "refreshFailed": "重新整理失敗",
+    "checkoutFailedTitle": "切換分支失敗",
+    "createBranchFailedTitle": "建立分支失敗",
+    "deleteBranchFailedTitle": "刪除分支失敗",
+    "checkoutLocalChanges": "請先提交或儲藏本機變更",
+    "checkoutIndexConflict": "請先解決目前索引衝突（可能存在未完成的合併或變基）",
+    "branchNotFound": "找不到分支 {{branch}}",
+    "branchAlreadyExists": "分支 {{branch}} 已存在",
+    "branchNotMerged": "分支 {{branch}} 尚未完全合併，如需強制刪除請使用強制選項。",
+    "cannotDeleteCurrentBranch": "無法刪除目前檢出的分支 {{branch}}",
+    "checkoutChanged": "目前檢出的分支或最新提交已變更，未執行重設。",
+    "historyRefMismatch": "回傳的歷史與所選分支頂端不符。請重新整理分支；若仍不符，請更新所連線的主機。"
   },
   "notifications": {
     "stageSuccess": "已暫存 {{count}} 個檔案",
@@ -442,7 +446,8 @@
     "deleteFile": "警告：確定要刪除檔案 \"{{file}}\" 嗎？\n\n此操作不可恢復！",
     "discardAllChanges": "警告：此操作將會：\n\n1. 回退所有暫存區的更改\n2. 回退所有工作區的更改\n3. 刪除所有未跟蹤的檔案\n\n此操作不可恢復！確定要繼續嗎？",
     "resetToCommit": "確定要重設到提交 {{hash}} 嗎？\n\n這將移動目前分支指針到此提交。",
-    "deleteBranch": "確定要刪除分支 \"{{branch}}\" 嗎？"
+    "deleteBranch": "確定要刪除分支 \"{{branch}}\" 嗎？",
+    "resetOnBranch": "要將目前檢出的分支 {{branch}} 重設到 {{hash}} 嗎？這會移動分支指標並重設暫存區。"
   },
   "trust": {
     "title": "信任此儲存庫？",

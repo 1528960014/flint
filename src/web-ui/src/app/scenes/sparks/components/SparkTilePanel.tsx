@@ -113,10 +113,12 @@ const SparkTilePanel: React.FC<SparkTilePanelProps> = ({
   return (
     <div
       className="spark-tile-panel"
+      data-openbitfun-component="spark-surfaces"
+      data-openbitfun-part="tilePanel"
       data-spark-id={appId}
       data-spark-surface="tile"
     >
-      <div className="spark-tile-panel__header">
+      <div className="spark-tile-panel__header" data-openbitfun-component="spark-surfaces" data-openbitfun-part="tileHeader">
         <div className="spark-tile-panel__title-group">
           <Sparkles size={14} className="spark-tile-panel__icon" />
           <span className="spark-tile-panel__title" title={title}>
@@ -124,7 +126,7 @@ const SparkTilePanel: React.FC<SparkTilePanelProps> = ({
           </span>
           <span className="spark-tile-panel__badge">Spark</span>
         </div>
-        <div className="spark-tile-panel__actions">
+        <div className="spark-tile-panel__actions" data-openbitfun-component="spark-surfaces" data-openbitfun-part="tileActions">
           <Tooltip content="弹出画中画 (PiP)">
             <IconButton
               size="xs"
@@ -155,7 +157,7 @@ const SparkTilePanel: React.FC<SparkTilePanelProps> = ({
         </div>
       </div>
 
-      <div className="spark-tile-panel__body">
+      <div className="spark-tile-panel__body" data-openbitfun-component="spark-surfaces" data-openbitfun-part="tileBody">
         {loading && !app && (
           <div className="spark-tile-panel__state">
             <Loader2 size={20} className="spark-tile-panel__spin" />

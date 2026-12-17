@@ -109,7 +109,7 @@ describe.skipIf(!shouldRun)('Cross-language E2E: real Rust flint-daemon.exe <-> 
       const configured = await daemon.call('mobile_gateway_configure', {
         enabled: true,
         lanPort: 0,
-        hostName: 'Xiaoyu-CrossLang-Smoke',
+        hostName: 'Flint-Test-CrossLang-Smoke',
       });
       expect(configured.enabled).toBe(true);
       expect(configured.lanListening).toBe(true);
@@ -128,11 +128,11 @@ describe.skipIf(!shouldRun)('Cross-language E2E: real Rust flint-daemon.exe <-> 
       });
 
       const pairedHost = await client.pair(qr.qrUri, 'Android-CrossLang-Smoke');
-      expect(pairedHost.hostName).toBe('Xiaoyu-CrossLang-Smoke');
+      expect(pairedHost.hostName).toBe('Flint-Test-CrossLang-Smoke');
       expect(client.getState()).toBe('connected_lan');
 
       const status = await client.getHostStatus();
-      expect(status.hostName).toBe('Xiaoyu-CrossLang-Smoke');
+      expect(status.hostName).toBe('Flint-Test-CrossLang-Smoke');
       expect(typeof status.epoch).toBe('number');
 
       const assistants = await client.listAssistants();

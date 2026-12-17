@@ -236,7 +236,7 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
   const repoOptions = useMemo<SelectOption[]>(() => {
     if (isDelegation) {
       return [
-        { value: '', label: '不绑定已开项目（直接委派或下方填路径）' },
+        { value: '', label: t('superAgent.dispatch.repoNoneDelegation') },
         ...projectRepos.map((repo) => ({ value: repo.id, label: repo.label })),
       ];
     }
@@ -247,9 +247,9 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
   }, [isDelegation, projectRepos, t]);
 
   const upstreamOptions = useMemo<SelectOption[]>(() => [
-    { value: '', label: '立即启动（不等待前置任务）' },
+    { value: '', label: t('superAgent.dispatch.upstreamNone') },
     ...upstreamMissions.map((m) => ({ value: m.id, label: m.label })),
-  ], [upstreamMissions]);
+  ], [t, upstreamMissions]);
 
   const sessionTargetOptions = useMemo<SelectOption[]>(() => [
     {
@@ -333,23 +333,26 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
           const revId = reviewerAssistantId || leadAssistantId;
           await onSubmitPlaybook({
             kind: 'implement_review',
-            label: '实现 + 独立挑刺',
+            label: t('superAgent.dispatch.planImplementReviewLabel'),
             workspacePath: effectiveWorkspacePath,
             projectWorkspaceId: targetRepo?.id,
             execution: overrides,
             steps: [
               {
                 leadAssistantId,
-                title: `[实现] ${trimmedTitle}`,
+                title: t('superAgent.dispatch.stepImplementTitle', { title: trimmedTitle }),
                 summary: trimmedSummary || trimmedTitle,
-                doneMeans: trimmedDoneMeans || '完成实现并附带验证结果与改动摘要',
+                doneMeans: trimmedDoneMeans || t('superAgent.dispatch.stepImplementDoneMeans'),
                 readonly: false,
               },
               {
                 leadAssistantId: revId,
-                title: `[独立挑刺] ${trimmedTitle}`,
-                summary: `请独立审查并挑刺上一步「${trimmedTitle}」的改动与方案${trimmedSummary ? `\n原需求：${trimmedSummary}` : ''}，重点指出边界缺陷、回归风险与可简化之处。`,
-                doneMeans: '输出客观审查结论、风险清单与改进建议',
+                title: t('superAgent.dispatch.stepReviewTitle', { title: trimmedTitle }),
+                summary: t('superAgent.dispatch.stepReviewSummary', {
+                  title: trimmedTitle,
+                  origin: trimmedSummary ? t('superAgent.dispatch.stepReviewSummaryOrigin', { summary: trimmedSummary }) : '',
+                }),
+                doneMeans: t('superAgent.dispatch.stepReviewDoneMeans'),
                 readonly: true,
                 dependsOnStepIndices: [0],
               },
@@ -358,7 +361,7 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
         } else if (playbook === 'parallel_race') {
           await onSubmitPlaybook({
             kind: 'parallel_race',
-            label: `多模型赛马（${raceAssistantIds.length} 路）`,
+            label: t('superAgent.dispatch.planRaceLabel', { count: raceAssistantIds.length }),
             workspacePath: effectiveWorkspacePath,
             projectWorkspaceId: targetRepo?.id,
             execution: overrides,
@@ -366,9 +369,9 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
               const label = assistants.find((a) => a.id === aid)?.label ?? aid;
               return {
                 leadAssistantId: aid,
-                title: `[赛马 · ${label}] ${trimmedTitle}`,
+                title: t('superAgent.dispatch.stepRaceTitle', { assistant: label, title: trimmedTitle }),
                 summary: trimmedSummary || trimmedTitle,
-                doneMeans: trimmedDoneMeans || '给出完整可执行方案与关键理由，便于横向对比',
+                doneMeans: trimmedDoneMeans || t('superAgent.dispatch.stepRaceDoneMeans'),
                 readonly: delegationReadonly,
               };
             }),
@@ -378,31 +381,31 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
           const revId = reviewerAssistantId || leadAssistantId;
           await onSubmitPlaybook({
             kind: 'three_stage_relay',
-            label: '三段接力（调研 → 实现 → 验收）',
+            label: t('superAgent.dispatch.planRelayLabel'),
             workspacePath: effectiveWorkspacePath,
             projectWorkspaceId: targetRepo?.id,
             execution: overrides,
             steps: [
               {
                 leadAssistantId: planId,
-                title: `[1/3 调研规划] ${trimmedTitle}`,
-                summary: `请先调研现状并输出清晰实施方案：${trimmedSummary || trimmedTitle}`,
-                doneMeans: '产出明确边界与落地步骤清单',
+                title: t('superAgent.dispatch.stepPlanTitle', { title: trimmedTitle }),
+                summary: t('superAgent.dispatch.stepPlanSummary', { detail: trimmedSummary || trimmedTitle }),
+                doneMeans: t('superAgent.dispatch.stepPlanDoneMeans'),
                 readonly: true,
               },
               {
                 leadAssistantId,
-                title: `[2/3 编码实现] ${trimmedTitle}`,
-                summary: `基于前置调研方案完成实现：${trimmedSummary || trimmedTitle}`,
-                doneMeans: trimmedDoneMeans || '完成代码实现并通过基础检查',
+                title: t('superAgent.dispatch.stepCodeTitle', { title: trimmedTitle }),
+                summary: t('superAgent.dispatch.stepCodeSummary', { detail: trimmedSummary || trimmedTitle }),
+                doneMeans: trimmedDoneMeans || t('superAgent.dispatch.stepCodeDoneMeans'),
                 readonly: false,
                 dependsOnStepIndices: [0],
               },
               {
                 leadAssistantId: revId,
-                title: `[3/3 独立验收] ${trimmedTitle}`,
-                summary: `独立验收「${trimmedTitle}」的实现质量、边界情况与测试覆盖。`,
-                doneMeans: '给出通过/打回结论与问题清单',
+                title: t('superAgent.dispatch.stepVerifyTitle', { title: trimmedTitle }),
+                summary: t('superAgent.dispatch.stepVerifySummary', { title: trimmedTitle }),
+                doneMeans: t('superAgent.dispatch.stepVerifyDoneMeans'),
                 readonly: true,
                 dependsOnStepIndices: [1],
               },
@@ -478,6 +481,7 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
     sessionTarget,
     submitting,
     summary,
+    t,
     targetRepo,
     title,
   ]);
@@ -495,19 +499,19 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
       </DialogHeader>
       <form onSubmit={(e) => void handleSubmit(e)}>
         <DialogBody inset="none">
-          <div className="sa-modal-form">
+          <div className="sa2-modal-form">
             {canUsePlaybooks && (
-              <div className="sa-playbook-bar" role="radiogroup" aria-label="协作套路" data-testid="sa-playbook-bar">
+              <div className="sa2-playbook-bar" role="radiogroup" aria-label={t('superAgent.dispatch.playbookLabel')} data-testid="sa-playbook-bar">
                 {([
-                  ['single', '单助理委派'],
-                  ['implement_review', '实现 + 独立挑刺'],
-                  ['parallel_race', '多模型赛马'],
-                  ['three_stage_relay', '三段接力'],
+                  ['single', t('superAgent.dispatch.playbookSingle')],
+                  ['implement_review', t('superAgent.dispatch.playbookImplementReview')],
+                  ['parallel_race', t('superAgent.dispatch.playbookParallelRace')],
+                  ['three_stage_relay', t('superAgent.dispatch.playbookThreeStageRelay')],
                 ] as const).map(([key, label]) => (
                   <button
                     key={key}
                     type="button"
-                    className={`sa-playbook-chip${playbook === key ? ' is-active' : ''}`}
+                    className={`sa2-playbook-chip${playbook === key ? ' is-active' : ''}`}
                     data-testid={`sa-playbook-${key}`}
                     onClick={() => setPlaybook(key)}
                   >
@@ -518,72 +522,72 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
             )}
 
             {isDelegation && playbook === 'implement_review' ? (
-              <div className="sa-modal-row-2">
-                <label className="sa-field">
-                  <span className="sa-field__label">① 实现助理</span>
+              <div className="sa2-modal-row-2">
+                <label className="sa2-field">
+                  <span className="sa2-field__label">{t('superAgent.dispatch.roleImplementer')}</span>
                   <Select
                     size="sm"
                     value={leadAssistantId}
                     options={leadOptions}
-                    aria-label="实现助理"
+                    aria-label={t('superAgent.dispatch.ariaImplementer')}
                     onValueChange={(v) => setLeadAssistantId(normalizeSelect(v))}
                   />
                 </label>
-                <label className="sa-field">
-                  <span className="sa-field__label">② 独立挑刺助理（自动接力）</span>
+                <label className="sa2-field">
+                  <span className="sa2-field__label">{t('superAgent.dispatch.roleReviewer')}</span>
                   <Select
                     size="sm"
                     value={reviewerAssistantId}
                     options={leadOptions}
-                    aria-label="独立挑刺助理"
+                    aria-label={t('superAgent.dispatch.ariaReviewer')}
                     onValueChange={(v) => setReviewerAssistantId(normalizeSelect(v))}
                   />
                 </label>
               </div>
             ) : isDelegation && playbook === 'three_stage_relay' ? (
-              <div className="sa-modal-row-3">
-                <label className="sa-field">
-                  <span className="sa-field__label">① 调研规划</span>
+              <div className="sa2-modal-row-3">
+                <label className="sa2-field">
+                  <span className="sa2-field__label">{t('superAgent.dispatch.rolePlanner')}</span>
                   <Select
                     size="sm"
                     value={plannerAssistantId}
                     options={leadOptions}
-                    aria-label="调研规划助理"
+                    aria-label={t('superAgent.dispatch.ariaPlanner')}
                     onValueChange={(v) => setPlannerAssistantId(normalizeSelect(v))}
                   />
                 </label>
-                <label className="sa-field">
-                  <span className="sa-field__label">② 编码实现</span>
+                <label className="sa2-field">
+                  <span className="sa2-field__label">{t('superAgent.dispatch.roleCoder')}</span>
                   <Select
                     size="sm"
                     value={leadAssistantId}
                     options={leadOptions}
-                    aria-label="编码实现助理"
+                    aria-label={t('superAgent.dispatch.ariaCoder')}
                     onValueChange={(v) => setLeadAssistantId(normalizeSelect(v))}
                   />
                 </label>
-                <label className="sa-field">
-                  <span className="sa-field__label">③ 独立验收</span>
+                <label className="sa2-field">
+                  <span className="sa2-field__label">{t('superAgent.dispatch.roleVerifier')}</span>
                   <Select
                     size="sm"
                     value={reviewerAssistantId}
                     options={leadOptions}
-                    aria-label="独立验收助理"
+                    aria-label={t('superAgent.dispatch.ariaVerifier')}
                     onValueChange={(v) => setReviewerAssistantId(normalizeSelect(v))}
                   />
                 </label>
               </div>
             ) : isDelegation && playbook === 'parallel_race' ? (
-              <div className="sa-field">
-                <span className="sa-field__label">选择 2-3 位异构助理并行赛马（已选 {raceAssistantIds.length} 位）</span>
-                <div className="sa-race-picker">
+              <div className="sa2-field">
+                <span className="sa2-field__label">{t('superAgent.dispatch.racePickLabel', { count: raceAssistantIds.length })}</span>
+                <div className="sa2-race-picker">
                   {assistants.map((a) => {
                     const checked = raceAssistantIds.includes(a.id);
                     return (
                       <button
                         key={a.id}
                         type="button"
-                        className={`sa-playbook-chip${checked ? ' is-active' : ''}`}
+                        className={`sa2-playbook-chip${checked ? ' is-active' : ''}`}
                         data-testid={`sa-race-pick-${a.id}`}
                         onClick={() => toggleRaceAssistant(a.id)}
                       >
@@ -594,9 +598,9 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
                 </div>
               </div>
             ) : (
-              <div className="sa-modal-row-2">
-                <label className="sa-field">
-                  <span className="sa-field__label">{t('superAgent.dispatch.leadLabel')}</span>
+              <div className="sa2-modal-row-2">
+                <label className="sa2-field">
+                  <span className="sa2-field__label">{t('superAgent.dispatch.leadLabel')}</span>
                   <Select
                     size="sm"
                     value={leadAssistantId}
@@ -606,8 +610,8 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
                   />
                 </label>
 
-                <label className="sa-field">
-                  <span className="sa-field__label">{t('superAgent.mc.targetRepoLabel')}</span>
+                <label className="sa2-field">
+                  <span className="sa2-field__label">{t('superAgent.mc.targetRepoLabel')}</span>
                   <Select
                     size="sm"
                     value={targetRepoId}
@@ -620,8 +624,8 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
             )}
 
             {isDelegation && playbook === 'single' && (
-              <label className="sa-field">
-                <span className="sa-field__label">{t('superAgent.mc.sessionWindowLabel')}</span>
+              <label className="sa2-field">
+                <span className="sa2-field__label">{t('superAgent.mc.sessionWindowLabel')}</span>
                 <Select
                   size="sm"
                   value={sessionTarget}
@@ -633,8 +637,8 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
             )}
 
             {isDelegation && playbook !== 'single' && (
-              <label className="sa-field">
-                <span className="sa-field__label">{t('superAgent.mc.targetRepoLabel')}</span>
+              <label className="sa2-field">
+                <span className="sa2-field__label">{t('superAgent.mc.targetRepoLabel')}</span>
                 <Select
                   size="sm"
                   value={targetRepoId}
@@ -645,25 +649,25 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
               </label>
             )}
             {missingWriteRepo && (
-              <p className="sa-agent-sub" role="status">{t('superAgent.mc.writeRepoRequired')}</p>
+              <p className="sa2-agent-sub" role="status">{t('superAgent.mc.writeRepoRequired')}</p>
             )}
 
             {isDelegation && !targetRepo && (
-              <label className="sa-field">
-                <span className="sa-field__label">目标目录（可选，不填则直接在助理工作区推进）</span>
+              <label className="sa2-field">
+                <span className="sa2-field__label">{t('superAgent.dispatch.targetDirLabel')}</span>
                 <Input
                   size="sm"
                   value={customWorkspacePath}
-                  placeholder="例如：C:\Workspaces\demo 或 C:\path\to\repo（可留空）"
+                  placeholder={t('superAgent.dispatch.targetDirPlaceholder')}
                   onChange={(e) => setCustomWorkspacePath(e.target.value)}
                   data-testid="sa-dispatch-path-input"
                 />
               </label>
             )}
 
-            {!isDelegation && <div className="sa-mode-pick" role="radiogroup" aria-label={t('superAgent.mc.dispatchModeLabel')}>
-              <span className="sa-mode-pick__label">{t('superAgent.mc.dispatchModeLabel')}：</span>
-              <label className={`sa-mode-opt${mode === 'solo' ? ' is-active' : ''}`}>
+            {!isDelegation && <div className="sa2-mode-pick" role="radiogroup" aria-label={t('superAgent.mc.dispatchModeLabel')}>
+              <span className="sa2-mode-pick__label">{t('superAgent.mc.dispatchModeLabel')}：</span>
+              <label className={`sa2-mode-opt${mode === 'solo' ? ' is-active' : ''}`}>
                 <input
                   type="radio"
                   name="sa-goal-mode"
@@ -673,7 +677,7 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
                 />
                 <span>{t('superAgent.mc.dispatchModeSolo')}</span>
               </label>
-              <label className={`sa-mode-opt${mode === 'squad' ? ' is-active' : ''}`}>
+              <label className={`sa2-mode-opt${mode === 'squad' ? ' is-active' : ''}`}>
                 <input
                   type="radio"
                   name="sa-goal-mode"
@@ -686,20 +690,20 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
             </div>}
 
             {upstreamMissions.length > 0 && playbook === 'single' && (
-              <label className="sa-field">
-                <span className="sa-field__label">前置依赖（可选，前置完成后自动接力）</span>
+              <label className="sa2-field">
+                <span className="sa2-field__label">{t('superAgent.dispatch.upstreamLabel')}</span>
                 <Select
                   size="sm"
                   value={dependsOnMissionId}
                   options={upstreamOptions}
-                  aria-label="前置依赖任务"
+                  aria-label={t('superAgent.dispatch.upstreamAriaLabel')}
                   onValueChange={(v) => setDependsOnMissionId(normalizeSelect(v))}
                 />
               </label>
             )}
 
-            <label className="sa-field">
-              <span className="sa-field__label">{t('superAgent.dispatch.missionTitleLabel')}</span>
+            <label className="sa2-field">
+              <span className="sa2-field__label">{t('superAgent.dispatch.missionTitleLabel')}</span>
               <Input
                 size="sm"
                 value={title}
@@ -709,9 +713,9 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
               />
             </label>
 
-            <div className="sa-modal-row-2">
-              <label className="sa-field">
-                <span className="sa-field__label">{t('superAgent.dispatch.doneMeansLabel')}</span>
+            <div className="sa2-modal-row-2">
+              <label className="sa2-field">
+                <span className="sa2-field__label">{t('superAgent.dispatch.doneMeansLabel')}</span>
                 <Input
                   size="sm"
                   value={doneMeans}
@@ -719,8 +723,8 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
                   onChange={(e) => setDoneMeans(e.target.value)}
                 />
               </label>
-              <label className="sa-field">
-                <span className="sa-field__label">{t('superAgent.dispatch.summaryLabel')}</span>
+              <label className="sa2-field">
+                <span className="sa2-field__label">{t('superAgent.dispatch.summaryLabel')}</span>
                 <Textarea
                   rows={1}
                   value={summary}
@@ -735,39 +739,39 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
               onPatch={(patch) => setExecution((prev) => ({ ...prev, ...patch }))}
               initiallyOpen={Boolean(initialExecution)}
             />
-            <div className="sa-field">
-              <span className="sa-field__label">{isDelegation ? t('superAgent.dispatch.delegateScope') : t('superAgent.dispatch.templatesLabel')}</span>
+            <div className="sa2-field">
+              <span className="sa2-field__label">{isDelegation ? t('superAgent.dispatch.delegateScope') : t('superAgent.dispatch.templatesLabel')}</span>
               {isDelegation ? (
-                <div className="sa-template-grid">
+                <div className="sa2-template-grid">
                   <button
                     type="button"
-                    className={`sa-template-card${!delegationReadonly ? ' is-selected' : ''}`}
+                    className={`sa2-template-card${!delegationReadonly ? ' is-selected' : ''}`}
                     onClick={() => setDelegationReadonly(false)}
                     data-testid="sa-delegate-scope-full"
                   >
-                    <div className="sa-template-card__top">
-                      <span className="sa-template-card__title">完整委派（推荐）</span>
+                    <div className="sa2-template-card__top">
+                      <span className="sa2-template-card__title">{t('superAgent.dispatch.scopeFullTitle')}</span>
                     </div>
-                    <span className="sa-template-card__desc">
-                      目标助理在自身会话中完整推进，支持分析、文件修改与自主调用工具，不强求已开 Git 项目
+                    <span className="sa2-template-card__desc">
+                      {t('superAgent.dispatch.scopeFullDesc')}
                     </span>
                   </button>
                   <button
                     type="button"
-                    className={`sa-template-card${delegationReadonly ? ' is-selected' : ''}`}
+                    className={`sa2-template-card${delegationReadonly ? ' is-selected' : ''}`}
                     onClick={() => setDelegationReadonly(true)}
                     data-testid="sa-delegate-scope-readonly"
                   >
-                    <div className="sa-template-card__top">
-                      <span className="sa-template-card__title">仅只读调研</span>
+                    <div className="sa2-template-card__top">
+                      <span className="sa2-template-card__title">{t('superAgent.dispatch.scopeReadonlyTitle')}</span>
                     </div>
-                    <span className="sa-template-card__desc">
-                      限定助理只读排查、评审与输出方案，禁止修改任何文件或持久化状态
+                    <span className="sa2-template-card__desc">
+                      {t('superAgent.dispatch.scopeReadonlyDesc')}
                     </span>
                   </button>
                 </div>
               ) : (
-                <div className="sa-template-grid">
+                <div className="sa2-template-grid">
                   {templates.map((tpl) => {
                     const selected = selectedTemplates.includes(tpl.id);
                     const localized = localizeTemplate(tpl, t);
@@ -775,15 +779,15 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
                       <button
                         key={tpl.id}
                         type="button"
-                        className={`sa-template-card${selected ? ' is-selected' : ''}`}
+                        className={`sa2-template-card${selected ? ' is-selected' : ''}`}
                         onClick={() => toggleTemplate(tpl.id)}
                         data-testid={`sa-template-${tpl.id}`}
                       >
-                        <div className="sa-template-card__top">
-                          <span className="sa-template-card__title">{localized.label}</span>
+                        <div className="sa2-template-card__top">
+                          <span className="sa2-template-card__title">{localized.label}</span>
                           <span className="sa-pill">{localizeEngineLabel(tpl.engine, t)}</span>
                         </div>
-                        <span className="sa-template-card__desc">{localized.description}</span>
+                        <span className="sa2-template-card__desc">{localized.description}</span>
                       </button>
                     );
                   })}
@@ -806,11 +810,11 @@ const DispatchMissionModal: React.FC<DispatchMissionModalProps> = ({
           >
             {isDelegation
               ? playbook === 'implement_review'
-                ? '发起实现 + 挑刺（2 步）'
+                ? t('superAgent.dispatch.submitImplementReview')
                 : playbook === 'parallel_race'
-                  ? `发起 ${raceAssistantIds.length} 路赛马`
+                  ? t('superAgent.dispatch.submitRace', { count: raceAssistantIds.length })
                   : playbook === 'three_stage_relay'
-                    ? '发起三段接力（3 步）'
+                    ? t('superAgent.dispatch.submitThreeStageRelay')
                     : t('superAgent.dispatch.submitDelegation')
               : mode === 'squad' || selectedTemplates.length > 1
                 ? t('superAgent.dispatch.submitSquad', { count: selectedTemplates.length })

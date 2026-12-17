@@ -585,6 +585,9 @@ impl EventSinkPort for DaemonEventBridge {
             cached_tokens: usage.cached_tokens,
             cached_tokens_available: usage.cached_tokens_available,
             cache_reported_input_tokens: usage.cached_tokens_available.then_some(usage.input_tokens),
+            cache_input_semantics: usage
+                .cached_tokens_available
+                .then_some(crate::ai_tools::CacheInputSemantics::Inclusive),
             cache_write_tokens: usage.cache_write_tokens,
             ..Default::default()
         };

@@ -77,7 +77,7 @@
 
     @media (prefers-reduced-motion: no-preference) {
       &:not([data-keyboard-open='true']) {
-        transition: opacity 120ms ease-out, transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+        transition: opacity 120ms ease-out, transform 140ms var(--flint-ease-spring);
 
         &[data-open='false'] { transform: scale(0.97) translateY(3px); }
         &[data-open='true'] {

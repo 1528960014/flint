@@ -202,11 +202,187 @@ export function isItemStartAboveViewport(itemStartPx: number, scrollTopPx: numbe
   return itemStartPx < scrollTopPx;
 }
 
+/**
+ * Sub-pixel oscillation tolerance: consecutive ResizeObserver / layout reads
+ * on WebView2 / Chromium DPI scaling can ping-pong between two fractional
+ * heights (e.g. `120.25` <-> `120.5`). Ignore only repeated back-and-forth
+ * jitter strictly under this threshold without globally rounding real heights,
+ * preserving exact cumulative accuracy across long transcripts.
+ */
+export const SUBPIXEL_OSCILLATION_EPSILON_PX = 0.5;
+/** Consecutive tiny jitter samples before suppressing further oscillation. */
+const SUBPIXEL_OSCILLATION_WINDOW_MS = 1000;
+/** Hard circuit-breaker cap for repeated no-progress re-measures per row. */
+const MAX_NO_PROGRESS_REMEASURES = 6;
+
+export interface RowOscillationRecord {
+  /** Last committed height accepted into TanStack's size cache. */
+  committedPx: number;
+  /** Previous height before `committedPx` to detect A -> B -> A ping-pong. */
+  previousCommittedPx: number | null;
+  /** Last raw observed height. */
+  lastObservedPx: number;
+  /** Consecutive sub-pixel or alternating jitter events within the window. */
+  oscillationCount: number;
+  /** Timestamp of the most recent observation. */
+  lastEventAtMs: number;
+}
+
+/**
+ * Pure stabilization step for row height measurements.
+ *
+ * - Never rounds heights (exact fractional heights are preserved on first
+ *   measurement and whenever height changes by >= 0.5px).
+ * - Detects tiny sub-pixel jitter (`|next - prev| < 0.5px`) and repeated
+ *   ping-pong oscillation (`A -> B -> A`), clamping back to the committed
+ *   height so TanStack Virtual's `resizeItem` sees zero delta and avoids
+ *   cloning `itemSizeCache` + scheduling `notify(false)` in a tight loop.
+ */
+export function stabilizeMeasuredRowHeight(
+  rawHeightPx: number,
+  cachedHeightPx: number | undefined,
+  record: RowOscillationRecord | undefined,
+  nowMs: number,
+): { heightPx: number; record: RowOscillationRecord; suppressed: boolean } {
+  if (!Number.isFinite(rawHeightPx) || rawHeightPx < 0) {
+    const fallback = cachedHeightPx ?? record?.committedPx ?? 0;
+    return {
+      heightPx: fallback,
+      record: record ?? {
+        committedPx: fallback,
+        previousCommittedPx: null,
+        lastObservedPx: fallback,
+        oscillationCount: 0,
+        lastEventAtMs: nowMs,
+      },
+      suppressed: true,
+    };
+  }
+
+  // No prior measurement for this key: always accept the exact fractional box.
+  if (cachedHeightPx === undefined && record === undefined) {
+    return {
+      heightPx: rawHeightPx,
+      record: {
+        committedPx: rawHeightPx,
+        previousCommittedPx: null,
+        lastObservedPx: rawHeightPx,
+        oscillationCount: 0,
+        lastEventAtMs: nowMs,
+      },
+      suppressed: false,
+    };
+  }
+
+  const baselinePx = cachedHeightPx ?? record!.committedPx;
+  const deltaPx = Math.abs(rawHeightPx - baselinePx);
+
+  const withinWindow = record !== undefined && nowMs - record.lastEventAtMs <= SUBPIXEL_OSCILLATION_WINDOW_MS;
+
+  if (deltaPx === 0) {
+    return {
+      heightPx: baselinePx,
+      record: {
+        committedPx: baselinePx,
+        previousCommittedPx: record?.previousCommittedPx ?? null,
+        lastObservedPx: rawHeightPx,
+        oscillationCount: withinWindow ? (record?.oscillationCount ?? 0) : 0,
+        lastEventAtMs: nowMs,
+      },
+      suppressed: false,
+    };
+  }
+
+  // Case 1: tiny sub-pixel delta (< 0.5px) against an already measured row.
+  if (deltaPx < SUBPIXEL_OSCILLATION_EPSILON_PX) {
+    const returnedToPrevious = record !== undefined
+      && record.previousCommittedPx !== null
+      && Math.abs(rawHeightPx - record.previousCommittedPx) < SUBPIXEL_OSCILLATION_EPSILON_PX;
+    const reversedDirection = withinWindow
+      && record !== undefined
+      && record.lastObservedPx !== baselinePx
+      && Math.sign(rawHeightPx - baselinePx) === -Math.sign(record.lastObservedPx - baselinePx);
+    const isPingPong = returnedToPrevious || reversedDirection;
+    const nextCount = withinWindow ? (record?.oscillationCount ?? 0) + 1 : 1;
+    // Suppress immediately on back-and-forth ping-pong or after repeated
+    // sub-pixel churn on the same row.
+    if (isPingPong || nextCount >= 2) {
+      return {
+        heightPx: baselinePx,
+        record: {
+          committedPx: baselinePx,
+          previousCommittedPx: record?.previousCommittedPx ?? null,
+          lastObservedPx: rawHeightPx,
+          oscillationCount: Math.min(nextCount, MAX_NO_PROGRESS_REMEASURES + 1),
+          lastEventAtMs: nowMs,
+        },
+        suppressed: true,
+      };
+    }
+    return {
+      heightPx: rawHeightPx,
+      record: {
+        committedPx: rawHeightPx,
+        previousCommittedPx: baselinePx,
+        lastObservedPx: rawHeightPx,
+        oscillationCount: nextCount,
+        lastEventAtMs: nowMs,
+      },
+      suppressed: false,
+    };
+  }
+
+  // Case 2: larger alternating ping-pong (A -> B -> A within 1s) where layout
+  // flips back and forth between two exact states without making progress.
+  const returnedToPrevious = withinWindow
+    && record?.previousCommittedPx !== null
+    && Math.abs(rawHeightPx - record.previousCommittedPx) < SUBPIXEL_OSCILLATION_EPSILON_PX;
+  if (returnedToPrevious) {
+    const nextCount = (record?.oscillationCount ?? 0) + 1;
+    if (nextCount >= MAX_NO_PROGRESS_REMEASURES) {
+      return {
+        heightPx: baselinePx,
+        record: {
+          committedPx: baselinePx,
+          previousCommittedPx: record.previousCommittedPx,
+          lastObservedPx: rawHeightPx,
+          oscillationCount: nextCount,
+          lastEventAtMs: nowMs,
+        },
+        suppressed: true,
+      };
+    }
+    return {
+      heightPx: rawHeightPx,
+      record: {
+        committedPx: rawHeightPx,
+        previousCommittedPx: baselinePx,
+        lastObservedPx: rawHeightPx,
+        oscillationCount: nextCount,
+        lastEventAtMs: nowMs,
+      },
+      suppressed: false,
+    };
+  }
+
+  // Legitimate height change: accept exact height and reset oscillation streak.
+  return {
+    heightPx: rawHeightPx,
+    record: {
+      committedPx: rawHeightPx,
+      previousCommittedPx: baselinePx,
+      lastObservedPx: rawHeightPx,
+      oscillationCount: 0,
+      lastEventAtMs: nowMs,
+    },
+    suppressed: false,
+  };
+}
+
 /** Normal-flow padding must replace the exact occupied box, including fractions. */
 function measureRowHeight(element: HTMLElement, entry?: ResizeObserverEntry): number {
   return entry?.borderBoxSize?.[0]?.blockSize ?? element.getBoundingClientRect().height;
 }
-
 /**
  * The measurement pass, which the published types keep to themselves.
  *
@@ -231,6 +407,8 @@ interface MeasuringVirtualizer {
  */
 interface SizedVirtualizer {
   itemSizeCache: ReadonlyMap<unknown, number>;
+  measurementsCache?: ReadonlyArray<{ size: number }>;
+  scrollState?: unknown;
 }
 
 /** Retained sizes beyond this are older history; estimates serve it as before. */
@@ -272,6 +450,15 @@ export interface UseFlowChatVirtualizerOptions<T> {
   reconcileOpeningMeasurement?: () => boolean;
   /** The host has temporarily withdrawn the scroller, such as window minimization. */
   isViewportSuspended?: () => boolean;
+  /**
+   * Whether this virtualizer's viewport is currently active & visible for
+   * geometry observation (`isViewportActive && !documentHidden`). When false,
+   * expensive observer-driven re-measurements pause without discarding cached
+   * sizes, and resume cleanly when active again.
+   */
+  isGeometryActive?: boolean;
+  /** Monotonic counter incremented when a suspended viewport resumes usable geometry. */
+  resumeVersion?: number;
   /**
    * A pane resize is changing the available width on every frame.
    *
@@ -478,6 +665,8 @@ export function useFlowChatVirtualizer<T>({
   startAtTailOnMount = false,
   reconcileOpeningMeasurement,
   isViewportSuspended = () => false,
+  isGeometryActive = true,
+  resumeVersion = 0,
   measurementSuspended = false,
   scrollPaddingStartPx,
   writeViewport,
@@ -596,16 +785,21 @@ export function useFlowChatVirtualizer<T>({
   estimateContextRef.current = estimateContext;
   const isViewportSuspendedRef = useRef(isViewportSuspended);
   isViewportSuspendedRef.current = isViewportSuspended;
+  const isGeometryActiveRef = useRef(isGeometryActive);
+  isGeometryActiveRef.current = isGeometryActive;
   const measurementSuspendedRef = useRef(measurementSuspended);
   measurementSuspendedRef.current = measurementSuspended;
-
+  const rowOscillationRef = useRef(new Map<string, RowOscillationRecord>());
+  useEffect(() => () => {
+    rowOscillationRef.current.clear();
+  }, []);
   const [contentStartPx, setContentStartPx] = useState(0);
   const originInsetObserverRef = useRef<{ element: HTMLElement; observer: ResizeObserver } | null>(null);
   // Initial binding and delayed observer deliveries publish through the same
   // ownership check, so a retired node cannot replace the current inset.
   const publishOriginInset = useCallback((element: HTMLElement | null, borderBoxBlockSize?: number) => {
     if (element) {
-      if (originInsetObserverRef.current?.element !== element || !element.isConnected) return;
+      if (!isGeometryActiveRef.current || originInsetObserverRef.current?.element !== element || !element.isConnected) return;
       setContentStartPx(
         borderBoxBlockSize !== undefined && Number.isFinite(borderBoxBlockSize)
           ? Math.round(borderBoxBlockSize)
@@ -618,11 +812,19 @@ export function useFlowChatVirtualizer<T>({
   useLayoutEffect(() => {
     const originInset = endOrigin ? footerRef?.current : headerRef.current;
     const previous = originInsetObserverRef.current;
+    if (!isGeometryActive) {
+      if (previous) {
+        previous.observer.disconnect();
+        originInsetObserverRef.current = null;
+      }
+      return;
+    }
     if (previous?.element === originInset || (!previous && !originInset)) return;
     previous?.observer.disconnect();
     originInsetObserverRef.current = null;
     if (!originInset) { publishOriginInset(null); return; }
     const observer = new ResizeObserver((entries) => {
+      if (!isGeometryActiveRef.current) return;
       publishOriginInset(originInset, entries[0]?.borderBoxSize?.[0]?.blockSize);
     });
     originInsetObserverRef.current = { element: originInset, observer };
@@ -633,7 +835,10 @@ export function useFlowChatVirtualizer<T>({
     originInsetObserverRef.current?.observer.disconnect();
     originInsetObserverRef.current = null;
   }, []);
-
+  const viewportRectObserverControllerRef = useRef<{
+    sync: (active: boolean) => void;
+    cleanup: () => void;
+  } | null>(null);
   /*
    * Stable across renders on purpose. The virtualizer keys its measurement pass
    * on the identity of these, so a fresh closure per render would re-measure
@@ -720,7 +925,37 @@ export function useFlowChatVirtualizer<T>({
       : 0,
     count: items.length,
     getScrollElement: () => scrollerRef.current,
-    observeElementRect: observeFlowChatViewportRect,
+    observeElementRect: (instance, callback) => {
+      let detach: (() => void) | void;
+      const attach = () => {
+        if (detach || !isGeometryActiveRef.current) return;
+        detach = observeFlowChatViewportRect(instance, rect => {
+          if (!isGeometryActiveRef.current) return;
+          callback(rect);
+        });
+      };
+      const stop = () => {
+        if (typeof detach === 'function') detach();
+        detach = undefined;
+      };
+      const controller = {
+        sync: (active: boolean) => {
+          if (active) attach();
+          else stop();
+        },
+        cleanup: () => {
+          stop();
+          if (viewportRectObserverControllerRef.current === controller) {
+            viewportRectObserverControllerRef.current = null;
+          }
+        },
+      };
+      viewportRectObserverControllerRef.current = controller;
+      if (isGeometryActiveRef.current) {
+        attach();
+      }
+      return controller.cleanup;
+    },
     observeElementOffset: (instance, callback) => {
       let synchronized = false;
       viewportOffsetEstablishedRef.current = false;
@@ -772,8 +1007,44 @@ export function useFlowChatVirtualizer<T>({
       if (reconciled || shifted || viewportOffsetEstablishedRef.current) publishMeasuredOffsetRef.current?.();
     },
     estimateSize,
-    measureElement: (element, entry) => measurementBatchRef.current?.get(element)
-      ?? measureRowHeight(element, entry),
+    measureElement: (element, entry, instance) => {
+      const indexAttr = element.getAttribute('data-flowchat-measure-index');
+      const index = indexAttr !== null ? Number(indexAttr) : Number.NaN;
+      const itemKey = Number.isInteger(index) && index >= 0 && index < itemsRef.current.length
+        ? resolveItemKey(index)
+        : element.getAttribute('data-virtual-item-key');
+      const normalizedKey = itemKey !== null && itemKey !== undefined ? String(itemKey) : null;
+      const sizedInstance = instance as unknown as SizedVirtualizer;
+      const cached = itemKey !== null && itemKey !== undefined
+        ? sizedInstance.itemSizeCache.get(itemKey)
+        : undefined;
+      // When geometry is inactive/hidden or viewport is suspended, skip live
+      // DOM reads triggered by background ResizeObserver callbacks and return
+      // the already-cached size or estimate so TanStack sees zero delta and
+      // keeps its cache intact without ever reading getBoundingClientRect().
+      if (!isGeometryActiveRef.current || isViewportSuspendedRef.current()) {
+        if (cached !== undefined) return cached;
+        if (normalizedKey !== null) {
+          const reserved = reservedEstimatesRef.current.get(normalizedKey);
+          if (reserved !== undefined) return reserved;
+        }
+        if (Number.isInteger(index) && index >= 0 && index < itemsRef.current.length) {
+          return sizedInstance.measurementsCache?.[index]?.size ?? estimateSize(index);
+        }
+        return 0;
+      }
+      const rawHeight = measurementBatchRef.current?.get(element)
+        ?? measureRowHeight(element, entry);
+      if (normalizedKey === null) return rawHeight;
+      const stabilized = stabilizeMeasuredRowHeight(
+        rawHeight,
+        cached,
+        rowOscillationRef.current.get(normalizedKey),
+        performance.now(),
+      );
+      rowOscillationRef.current.set(normalizedKey, stabilized.record);
+      return stabilized.heightPx;
+    },
     getItemKey: resolveItemKey,
     // Items carry their own index attribute already; measuring reads it back.
     indexAttribute: 'data-flowchat-measure-index',
@@ -966,7 +1237,10 @@ export function useFlowChatVirtualizer<T>({
   const measuredOriginRef = useRef(endOrigin);
   const lastAttachKeyRevisionRef = useRef<string | null>(null);
   const lastAttachWindowSigRef = useRef<string>('');
+  const wasGeometryActiveForAttachRef = useRef(isGeometryActive);
   useLayoutEffect(() => {
+    const geometryBecameActive = !wasGeometryActiveForAttachRef.current && isGeometryActive;
+    wasGeometryActiveForAttachRef.current = isGeometryActive;
     const originChanged = measuredOriginRef.current !== endOrigin;
     measuredOriginRef.current = endOrigin;
     const firstRow = virtualRows[0];
@@ -974,6 +1248,7 @@ export function useFlowChatVirtualizer<T>({
     const windowSig = `${virtualRows.length}:${firstRow ? `${firstRow.index}:${String(firstRow.key)}` : ''}:${lastRow ? `${lastRow.index}:${String(lastRow.key)}` : ''}`;
     const structureChanged =
       originChanged ||
+      geometryBecameActive ||
       attachingRowsRef.current.size > 0 ||
       lastAttachKeyRevisionRef.current !== itemKeyRevision ||
       lastAttachWindowSigRef.current !== windowSig ||
@@ -1003,32 +1278,57 @@ export function useFlowChatVirtualizer<T>({
     // A shrinking window can detach rows without attaching any replacements.
     // Cleanup must still unobserve and release those DOM nodes.
     virtualizer.measureElement(null);
-    if (!attached.length || isViewportSuspendedRef.current()) return;
-    // Suspended mounts have not entered elementsCache or its observer yet.
+    if (!attached.length || !isGeometryActiveRef.current || isViewportSuspendedRef.current()) return;
+    // Suspended/inactive mounts have not entered elementsCache or its observer yet.
     // Keep their attachment pending until a resumed commit can register them.
     attachingRowsRef.current.clear();
     // Read before any viewport shift or size-cache notification can write.
     measurementBatchRef.current = new Map(attached.map(element => [element, measureRowHeight(element)]));
     try {
       for (const element of attached) {
+        // Only call `virtualizer.resizeItem` directly when TanStack skipped
+        // inline measurement during active scrolling (`virtualizer.isScrolling && !scrollState`);
+        // otherwise `virtualizer.measureElement(element)` already ran
+        // `options.measureElement` and updated both `itemSizeCache` and
+        // `rowOscillationRef`, avoiding a double stabilization pass.
+        const sizedVirtualizer = virtualizer as unknown as SizedVirtualizer;
+        const willSkipInlineMeasure = virtualizer.isScrolling && !sizedVirtualizer.scrollState;
         virtualizer.measureElement(element);
         // Explicit aims keep the library's measurement policy. During smooth
         // navigation it skips rows far from the target; forcing their sizes
         // changes that target and makes the re-aim jump with 'auto' behavior.
         // Reader takeover clears the aim before the next scrolling commit.
-        if (aimStartedAtMsRef.current !== null) continue;
+        if (aimStartedAtMsRef.current !== null || !willSkipInlineMeasure) continue;
         // The library observes newly attached rows but skips their inline
         // measurement during scrolling. In our flow layout their real heights
         // already displace the following rows in this commit. Reconcile before
         // paint, rather than showing the displacement until ResizeObserver.
         const index = toVirtualIndex(Number(element.getAttribute('data-virtual-index')));
         if (Number.isInteger(index) && index >= 0 && index < itemsRef.current.length) {
-          virtualizer.resizeItem(index, measurementBatchRef.current.get(element)!);
+          virtualizer.resizeItem(index, virtualizer.options.measureElement(element, undefined, virtualizer));
         }
       }
     }
     finally { measurementBatchRef.current = null; }
   });
+
+  // Disconnect TanStack's viewport ResizeObserver and row ResizeObserver while
+  // geometry is inactive (without flipping `enabled=false`, which would wipe
+  // `itemSizeCache`), and re-attach both when geometry becomes active again.
+  useLayoutEffect(() => {
+    viewportRectObserverControllerRef.current?.sync(isGeometryActive);
+    const rowObserver = (virtualizer as unknown as { observer?: ResizeObserver | null }).observer;
+    if (!isGeometryActive) {
+      rowObserver?.disconnect();
+      return;
+    }
+    if (!rowObserver) return;
+    for (const element of virtualizer.elementsCache.values()) {
+      if (element.isConnected) {
+        rowObserver.observe(element);
+      }
+    }
+  }, [isGeometryActive, virtualizer]);
 
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
@@ -1064,7 +1364,7 @@ export function useFlowChatVirtualizer<T>({
    */
   const measureRenderedItems = useCallback(() => {
     const scroller = scrollerRef.current;
-    if (!scroller || isViewportSuspendedRef.current()) return;
+    if (!scroller || !isGeometryActiveRef.current || isViewportSuspendedRef.current()) return;
     const elements = scroller.querySelectorAll<HTMLElement>('[data-virtual-index]');
     const targets: Array<[number, HTMLElement]> = [];
     // Pass 1: commit any changed index attributes before reading layout so
@@ -1093,13 +1393,26 @@ export function useFlowChatVirtualizer<T>({
   }, [scrollerRef, toVirtualIndex, virtualizer]);
 
   const [fontRevision, setFontRevision] = useState(0);
+  const pendingFontRevisionRef = useRef(false);
   useEffect(() => {
-    const changed = () => setFontRevision(value => value + 1);
+    const changed = () => {
+      if (!isGeometryActiveRef.current) {
+        pendingFontRevisionRef.current = true;
+        return;
+      }
+      setFontRevision(value => value + 1);
+    };
     document.fonts?.addEventListener('loadingdone', changed);
     const observer = new MutationObserver(changed);
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class', 'data-openbitfun-appearance-revision'] });
     return () => { observer.disconnect(); document.fonts?.removeEventListener('loadingdone', changed); };
   }, []);
+  useLayoutEffect(() => {
+    if (isGeometryActive && pendingFontRevisionRef.current) {
+      pendingFontRevisionRef.current = false;
+      setFontRevision(value => value + 1);
+    }
+  }, [isGeometryActive]);
   const layoutSignature = `${estimateContext?.availableWidthPx ?? ''}:${fontRevision}`;
   const measuredLayoutRef = useRef(layoutSignature);
   const previousKeyRevisionRef = useRef<string | null>(null);
@@ -1115,6 +1428,7 @@ export function useFlowChatVirtualizer<T>({
         retiredMeasurementsRef.current++;
         reservedEstimatesRef.current.delete(key);
         measuredKeysRef.current.delete(key);
+        rowOscillationRef.current.delete(key);
         // A key that returns later starts from an estimate, not its retained size.
         restoredItemKeys.delete(key);
       }
@@ -1130,7 +1444,7 @@ export function useFlowChatVirtualizer<T>({
      * than acted on: `measuredLayoutRef` keeps the settled signature, and the
      * release runs exactly one pass against the layout that stopped moving.
      */
-    if (measurementSuspendedRef.current) {
+    if (measurementSuspendedRef.current || !isGeometryActiveRef.current) {
       pendingLayoutMeasureRef.current = true;
       return;
     }
@@ -1155,7 +1469,7 @@ export function useFlowChatVirtualizer<T>({
     retiredMeasurementsRef.current = 0;
     pendingLayoutMeasureRef.current = false;
   }, [itemKeyRevision, layoutSignature, items, measureRenderedItems, virtualizer,
-    measurementSuspended, restoredItemKeys]);
+    measurementSuspended, isGeometryActive, resumeVersion, restoredItemKeys]);
 
   const getItemBounds = useCallback((index: number): FlowChatItemBounds | null => {
     const measurement = (virtualizer as unknown as MeasuringVirtualizer)

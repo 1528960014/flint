@@ -102,5 +102,11 @@ export const ChatInputVoiceTrigger: React.FC<{
   dictation: ChatInputVoiceController;
   disabled: boolean;
 }> = ({ dictation, disabled }) => (
-  <VoiceInputButton dictation={dictation} disabled={disabled} />
+  <span
+    style={{ display: 'contents' }}
+    data-openbitfun-component="chat-input"
+    data-openbitfun-part="voiceSlot"
+  >
+    <VoiceInputButton dictation={dictation} disabled={disabled} />
+  </span>
 );

@@ -290,9 +290,9 @@ $transition-timing: cubic-bezier(0.4, 0, 0.2, 1);
   cursor: pointer;
   transform-origin: center;
   transition:
-    background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-    color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-    transform var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    color var(--flint-dur-fast) var(--flint-ease-snappy),
+    transform var(--flint-dur-fast) var(--flint-ease-snappy);
   overflow: hidden;
   white-space: nowrap;
 
@@ -302,7 +302,7 @@ $transition-timing: cubic-bezier(0.4, 0, 0.2, 1);
   }
 
   &:active:not(:disabled) {
-    transform: scale(var(--flint-press-scale-row, 0.988));
+    transform: scale(var(--flint-press-scale-row));
     background: var(--openbitfun-color-action-neutral-surface-hover);
   }
 
@@ -358,7 +358,6 @@ $transition-timing: cubic-bezier(0.4, 0, 0.2, 1);
   z-index: var(--openbitfun-layer-popover);
 }
 
-
 .openbitfun-toolbar-mode__content-row {
   flex: 1;
   min-height: 0;
@@ -378,13 +377,13 @@ $transition-timing: cubic-bezier(0.4, 0, 0.2, 1);
   align-items: center;
   transform-origin: center;
   transition:
-    background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-    transform var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    transform var(--flint-dur-fast) var(--flint-ease-snappy);
   padding: 8px 12px;
   cursor: pointer;
 
   &:active {
-    transform: scale(var(--flint-press-scale-row, 0.988));
+    transform: scale(var(--flint-press-scale-row));
   }
 
   &:hover {
@@ -532,10 +531,10 @@ $transition-timing: cubic-bezier(0.4, 0, 0.2, 1);
   align-items: center;
   justify-content: center;
   transition:
-    transform var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-    background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-    color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-    opacity var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
+    transform var(--flint-dur-fast) var(--flint-ease-snappy),
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    color var(--flint-dur-fast) var(--flint-ease-snappy),
+    opacity var(--flint-dur-fast) var(--flint-ease-snappy);
   -webkit-appearance: none;
   -moz-appearance: none;
   appearance: none;
@@ -551,7 +550,7 @@ $transition-timing: cubic-bezier(0.4, 0, 0.2, 1);
   }
 
   &:active:not(:disabled):not(&--cancel) {
-    transform: scale(var(--flint-press-scale-icon, 0.92));
+    transform: scale(var(--flint-press-scale-icon));
   }
 
   &--confirm {
@@ -575,7 +574,6 @@ $transition-timing: cubic-bezier(0.4, 0, 0.2, 1);
     border: 1px solid var(--openbitfun-color-status-warning-content) !important;
     color: var(--openbitfun-color-content-on-dark) !important;
     box-shadow: 0 0 3px var(--openbitfun-color-status-warning-content) !important;
-    animation: toolbar-cancel-pulse 2s ease-in-out infinite;
     position: relative;
 
     // Hide icon and use a white dot.
@@ -681,16 +679,11 @@ $transition-timing: cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .animate-spin {
-  animation: toolbar-spin 1s linear infinite;
+  animation: flint-spin 1s linear infinite;
 }
 
 .animate-pulse {
   animation: toolbar-pulse 1.5s ease-in-out infinite;
-}
-
-@keyframes toolbar-spin {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
 }
 
 @keyframes toolbar-pulse {
@@ -754,7 +747,6 @@ $transition-timing: cubic-bezier(0.4, 0, 0.2, 1);
   }
 }
 
-
 .openbitfun-toolbar-mode__expanded-input {
   flex-shrink: 0;
   display: flex;
@@ -787,7 +779,6 @@ $transition-timing: cubic-bezier(0.4, 0, 0.2, 1);
     }
   }
 }
-
 
 @keyframes toolbar-mode-enter {
   from {

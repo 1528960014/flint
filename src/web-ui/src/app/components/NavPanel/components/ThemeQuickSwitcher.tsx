@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useRef, useState, type CSSProperties } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { createOverlayPortal, Icon, IconButton, Tooltip } from '@openbitfun/ui';
 import { Check, ChevronRight, Moon, Palette, SlidersHorizontal, Sparkles, Sun } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -73,13 +73,24 @@ export const ThemeQuickSwitcher: React.FC = () => {
     gap: 6,
   });
 
-  const close = useCallback(() => {
+  const close = useCallback((options?: { restoreFocus?: boolean }) => {
+    if (options?.restoreFocus) {
+      triggerRef.current?.focus();
+    }
     setClosing(true);
     window.setTimeout(() => {
       setOpen(false);
       setClosing(false);
     }, 110);
   }, []);
+
+  const handleBackdropDismiss = useCallback(() => {
+    close();
+  }, [close]);
+
+  const handleLayerDismiss = useCallback((reason: 'escape-key' | 'pointer-outside' | 'programmatic') => {
+    close({ restoreFocus: reason !== 'pointer-outside' });
+  }, [close]);
 
   const toggle = useCallback(() => {
     if (open) {
@@ -106,6 +117,99 @@ export const ThemeQuickSwitcher: React.FC = () => {
 
   const busy = !initialized || status === 'applying';
 
+  useEffect(() => {
+    if (!open || closing) return;
+    const rafId = window.requestAnimationFrame(() => {
+      const host = popoverRef.current;
+      if (!host) return;
+      const preferred =
+        host.querySelector<HTMLButtonElement>('[data-testid="quick-switch-theme-item"].is-selected:not(:disabled)')
+        ?? host.querySelector<HTMLButtonElement>('[data-testid="quick-switch-theme-item"]:not(:disabled)');
+      preferred?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [closing, open]);
+
+  const handlePopoverKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      close({ restoreFocus: true });
+      return;
+    }
+
+    const host = popoverRef.current;
+    if (!host) return;
+
+    if (event.key === 'Tab') {
+      const focusables = Array.from(
+        host.querySelectorAll<HTMLElement>(
+          'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter(el => {
+        if (el.getAttribute('aria-hidden') === 'true' || el.hidden) return false;
+        const style = window.getComputedStyle(el);
+        return style.display !== 'none' && style.visibility !== 'hidden';
+      });
+      if (focusables.length === 0) {
+        event.preventDefault();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      if (event.shiftKey) {
+        if (!active || active === first || !host.contains(active)) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (!active || active === last || !host.contains(active)) {
+        event.preventDefault();
+        first.focus();
+      }
+      return;
+    }
+
+    const target = event.target instanceof HTMLElement ? event.target : null;
+    if (!target) return;
+
+    const isThemeCard = target.matches('[data-testid="quick-switch-theme-item"]');
+    if (isThemeCard && ['ArrowRight', 'ArrowLeft', 'ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+      const cards = Array.from(
+        host.querySelectorAll<HTMLButtonElement>('[data-testid="quick-switch-theme-item"]:not(:disabled)'),
+      );
+      const index = cards.indexOf(target as HTMLButtonElement);
+      if (index !== -1 && cards.length > 0) {
+        event.preventDefault();
+        let nextIndex = index;
+        if (event.key === 'ArrowRight') nextIndex = (index + 1) % cards.length;
+        else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + cards.length) % cards.length;
+        else if (event.key === 'ArrowDown') nextIndex = (index + 2) % cards.length;
+        else if (event.key === 'ArrowUp') nextIndex = (index - 2 + cards.length) % cards.length;
+        else if (event.key === 'Home') nextIndex = 0;
+        else if (event.key === 'End') nextIndex = cards.length - 1;
+        cards[nextIndex]?.focus();
+      }
+      return;
+    }
+
+    const isToneDot = target.matches('[data-testid="quick-switch-prism-accent-option"]');
+    if (isToneDot && ['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) {
+      const dots = Array.from(
+        host.querySelectorAll<HTMLButtonElement>('[data-testid="quick-switch-prism-accent-option"]:not(:disabled)'),
+      );
+      const index = dots.indexOf(target as HTMLButtonElement);
+      if (index !== -1 && dots.length > 0) {
+        event.preventDefault();
+        let nextIndex = index;
+        if (event.key === 'ArrowRight') nextIndex = (index + 1) % dots.length;
+        else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + dots.length) % dots.length;
+        else if (event.key === 'Home') nextIndex = 0;
+        else if (event.key === 'End') nextIndex = dots.length - 1;
+        dots[nextIndex]?.focus();
+      }
+    }
+  }, [close]);
+
   const handleOpenSettings = useCallback(() => {
     close();
     void import('@/app/scenes/settings/settingsStore').then(({ useSettingsStore }) => {
@@ -113,7 +217,6 @@ export const ThemeQuickSwitcher: React.FC = () => {
     });
     void activateProductAction('settings.open');
   }, [close]);
-
   return (
     <div className="openbitfun-nav-panel__footer-menu-wrap">
       <Tooltip content={t('theme.quickSwitch')} placement="top" followCursor disabled={open}>
@@ -138,29 +241,28 @@ export const ThemeQuickSwitcher: React.FC = () => {
         <>
           <div
             className="openbitfun-nav-panel__footer-backdrop"
-            onClick={close}
+            onClick={handleBackdropDismiss}
           />
           <div
             ref={popoverRef}
             role="dialog"
             aria-label={t('theme.quickSwitch')}
             data-testid="nav-theme-quick-switcher-popover"
-            data-openbitfun-component="popover"
+            data-openbitfun-component="theme-quick-switcher"
             data-openbitfun-part="surface"
             className={`openbitfun-theme-quick-switcher${closing ? ' is-closing' : ''}`}
-            onKeyDown={event => {
-              if (event.key !== 'Escape') return;
-              event.preventDefault();
-              close();
-              triggerRef.current?.focus();
-            }}
+            onKeyDown={handlePopoverKeyDown}
             style={{
               top: `${layout?.top ?? 0}px`,
               left: `${layout?.left ?? 0}px`,
               visibility: layout ? 'visible' : 'hidden',
             }}
           >
-            <div className="openbitfun-theme-quick-switcher__header">
+            <div
+              className="openbitfun-theme-quick-switcher__header"
+              data-openbitfun-component="theme-quick-switcher"
+              data-openbitfun-part="header"
+            >
               <span className="openbitfun-theme-quick-switcher__title">
                 <PrismMark />
                 <span>{t('theme.prismGroupTitle')}</span>
@@ -177,6 +279,8 @@ export const ThemeQuickSwitcher: React.FC = () => {
 
             <div
               className="openbitfun-theme-quick-switcher__grid"
+              data-openbitfun-component="theme-quick-switcher"
+              data-openbitfun-part="grid"
               role="group"
               aria-label={t('theme.prismGroupTitle')}
             >
@@ -228,6 +332,8 @@ export const ThemeQuickSwitcher: React.FC = () => {
 
             <div
               className={`openbitfun-theme-quick-switcher__optics${prismActive ? '' : ' is-inactive'}`}
+              data-openbitfun-component="theme-quick-switcher"
+              data-openbitfun-part="optics"
               data-testid="quick-switch-prism-optics"
               data-prism-active={prismActive ? 'true' : 'false'}
             >
@@ -292,6 +398,8 @@ export const ThemeQuickSwitcher: React.FC = () => {
             <button
               type="button"
               className="openbitfun-theme-quick-switcher__footer-btn"
+              data-openbitfun-component="theme-quick-switcher"
+              data-openbitfun-part="footer"
               onClick={handleOpenSettings}
               data-testid="quick-switch-open-settings"
             >
@@ -307,7 +415,7 @@ export const ThemeQuickSwitcher: React.FC = () => {
         </>,
         getAppearanceOverlayHost(),
         null,
-        { open: !closing, ownerRef: triggerRef, surfaceRef: popoverRef, onDismiss: close },
+        { open: !closing, ownerRef: triggerRef, surfaceRef: popoverRef, onDismiss: handleLayerDismiss },
       )}
     </div>
   );

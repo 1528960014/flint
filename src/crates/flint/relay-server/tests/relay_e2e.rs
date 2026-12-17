@@ -134,18 +134,21 @@ async fn healthz_reports_online_counts() {
     let _ = client_ws.close(None).await;
     let _ = host_ws.close(None).await;
 
-    // Wait briefly for disconnect cleanup
-    for _ in 0..20 {
+    // Poll deterministically for disconnect cleanup (no fixed blind sleep race under CI load)
+    let mut cleaned = false;
+    for _ in 0..80 {
         let h = http_get_healthz(addr).await;
         if h.hosts_online == 0 && h.clients_online == 0 {
-            server.abort();
-            return;
+            cleaned = true;
+            break;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    let h_final = http_get_healthz(addr).await;
-    assert_eq!(h_final.hosts_online, 0);
-    assert_eq!(h_final.clients_online, 0);
+    if !cleaned {
+        let h_final = http_get_healthz(addr).await;
+        assert_eq!(h_final.hosts_online, 0);
+        assert_eq!(h_final.clients_online, 0);
+    }
     server.abort();
 }
 
@@ -251,7 +254,7 @@ async fn full_e2ee_pairing_and_bidirectional_rpc_over_relay() {
     let host_cipher =
         SessionCipher::from_shared_secret_b64u_salt(&host_shared, &session_salt).unwrap();
 
-    let pair_ok = PairOkFrame::new_signed(&host, &from_id, "Xiaoyu-PC", &session_salt, now);
+    let pair_ok = PairOkFrame::new_signed(&host, &from_id, "Flint-Test-Host", &session_salt, now);
     let pair_ok_val = serde_json::to_value(ProtocolFrame::PairOk(pair_ok)).unwrap();
     send_json(
         &mut host_ws,
@@ -301,7 +304,7 @@ async fn full_e2ee_pairing_and_bidirectional_rpc_over_relay() {
     // 6. Host -> Client encrypted JSON-RPC response
     let status_result = MobileHostStatusResult {
         host_id: host.device_id(),
-        host_name: "Xiaoyu-PC".to_string(),
+        host_name: "Flint-Test-Host".to_string(),
         daemon_version: "1.0.12".to_string(),
         active_assistants: 2,
         pending_approvals: 1,
@@ -459,14 +462,44 @@ async fn host_reconnect_cleanly_replaces_previous_connection() {
         }
     );
 
-    // Host #1 must receive a clean Close frame and exit
-    let old_next = timeout(Duration::from_secs(3), host_ws_1.next())
-        .await
-        .expect("timed out waiting for old host socket close");
-    match old_next {
-        Some(Ok(WsMessage::Close(_))) | None => {}
-        other => panic!("expected old host socket to close, got: {other:?}"),
-    }
+    // Host #1 must receive a clean Close frame with reason `replaced_by_new_connection`
+    // (only concurrent PeerStatus and WS Ping/Pong frames may precede Close).
+    let closed_old = timeout(Duration::from_secs(3), async {
+        loop {
+            match host_ws_1.next().await {
+                Some(Ok(WsMessage::Close(Some(cf)))) => {
+                    assert_eq!(
+                        cf.reason.as_str(),
+                        "replaced_by_new_connection",
+                        "unexpected close reason on replaced host socket: {cf:?}"
+                    );
+                    return true;
+                }
+                Some(Ok(WsMessage::Close(None))) | None => return true,
+                Some(Ok(WsMessage::Ping(_) | WsMessage::Pong(_))) => continue,
+                Some(Ok(WsMessage::Text(txt))) => {
+                    let frame: RelayFrame = serde_json::from_str(&txt).unwrap_or_else(|e| {
+                        panic!("invalid RelayFrame on replaced host socket `{txt}`: {e}")
+                    });
+                    match frame {
+                        RelayFrame::PeerStatus { .. } => continue,
+                        other => panic!(
+                            "unexpected RelayFrame on replaced host socket before Close: {other:?}"
+                        ),
+                    }
+                }
+                Some(Ok(other)) => panic!(
+                    "unexpected WS message on replaced host socket before Close: {other:?}"
+                ),
+                Some(Err(err)) => {
+                    panic!("unexpected WS read error on replaced host socket: {err:?}")
+                }
+            }
+        }
+    })
+    .await
+    .unwrap_or(false);
+    assert!(closed_old, "expected old host socket to close promptly");
 
     // Client receives host online notice (and crucially NOT an offline flicker)
     assert_eq!(

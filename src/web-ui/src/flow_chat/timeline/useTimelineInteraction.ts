@@ -20,14 +20,35 @@ export function useTimelineInteraction(
   readerInteractionRef.current = onReaderInteraction;
   const activeRef = useRef(isViewportActive);
   activeRef.current = isViewportActive;
-  const scheduleRef = useRef<() => void>(() => {});
+  const holdsRef = useRef<Map<string, () => void>>(new Map());
+  const wasInactiveRef = useRef(false);
   useEffect(() => {
+    const holds = holdsRef.current;
+    return () => {
+      holds.forEach(release => release());
+      holds.clear();
+      reader.setPinnedRows(new Set());
+    };
+  }, [reader]);
+  useEffect(() => {
+    if (!isViewportActive) {
+      wasInactiveRef.current = true;
+      return;
+    }
     const scroller = scrollerRef.current;
     if (!scroller) return;
-    const holds = new Map<string, () => void>();
+    let frame = 0;
+    let disposed = false;
+    const cancelPendingFrame = () => {
+      if (frame) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      }
+    };
+    const holds = holdsRef.current;
     let lastSelection: { anchor: Node | null; focus: Node | null; start: number; end: number } | null = null;
     const activate = (event: Event) => {
-      if (event.defaultPrevented) return;
+      if (!activeRef.current || event.defaultPrevented) return;
       const target = event.target instanceof Element ? event.target : null;
       // Stop at the actual control: an action inside an expandable card is
       // not an activation of its ancestor's disclosure.
@@ -44,7 +65,7 @@ export function useTimelineInteraction(
       }
     };
     const keyActivation = (event: KeyboardEvent) => {
-      if (event.isComposing) return;
+      if (!activeRef.current || event.isComposing) return;
       const field = event.target instanceof Element && event.target.closest(FIELD_SELECTOR);
       if (event.key === 'Enter' || event.key === ' '
         || (field && !['Tab', 'Shift', 'Control', 'Alt', 'Meta', 'Escape'].includes(event.key))) activate(event);
@@ -106,15 +127,12 @@ export function useTimelineInteraction(
       } else lastSelection = null;
       update();
     };
-    let frame = 0;
-    let disposed = false;
     const schedule = () => {
       if (disposed || frame || !activeRef.current) return;
       // Mutation delivery runs before layout. Coalesce first; update keeps the
       // existing visibility and residency checks in the scheduled frame.
       frame = requestAnimationFrame(() => { frame = 0; update(); });
     };
-    scheduleRef.current = schedule;
     scroller.addEventListener('scroll', schedule, { passive: true });
     // Capture before React changes geometry. Programmatic completion/reveal has
     // no activation event and therefore keeps its existing follow ownership.
@@ -131,22 +149,21 @@ export function useTimelineInteraction(
     window.addEventListener('resize', schedule);
     const mutations = new MutationObserver(schedule);
     mutations.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-flowchat-retain-instance'] });
-    update();
+    if (wasInactiveRef.current) {
+      wasInactiveRef.current = false;
+      schedule();
+    } else {
+      update();
+    }
     return () => {
       disposed = true;
-      scheduleRef.current = () => {};
-      cancelAnimationFrame(frame); window.removeEventListener('resize', schedule); mutations.disconnect();
+      cancelPendingFrame(); window.removeEventListener('resize', schedule); mutations.disconnect();
       scroller.removeEventListener('scroll', schedule); scroller.removeEventListener('focusin', update);
       scroller.removeEventListener('click', activate, true); scroller.removeEventListener('keydown', keyActivation, true);
       scroller.removeEventListener('input', activate, true); scroller.removeEventListener('change', activate, true);
       scroller.removeEventListener('focusout', schedule); scroller.removeEventListener('pointerup', update);
       document.removeEventListener('selectionchange', selectionChanged);
-      holds.forEach(release => release());
-      reader.setPinnedRows(new Set());
     };
-  }, [reader, scrollerRef, rowSelector]);
-  useEffect(() => {
-    if (isViewportActive) scheduleRef.current();
-  }, [isViewportActive]);
+  }, [reader, scrollerRef, rowSelector, isViewportActive]);
   return pinnedKeys;
 }

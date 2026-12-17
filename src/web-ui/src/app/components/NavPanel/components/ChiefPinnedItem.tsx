@@ -64,14 +64,18 @@ const ChiefPinnedItem: React.FC = () => {
         scheduleOptimisticTopAction(token, () => openScene('super-agent'));
       }}
       leading={(
-        <span className="openbitfun-nav-panel__top-action-icon-slot">
+        <span
+          className="openbitfun-nav-panel__top-action-icon-slot"
+          data-openbitfun-component="nav-panel"
+          data-openbitfun-part="chiefPinned"
+        >
           <Radar size={15} aria-hidden="true" />
         </span>
       )}
       actionContent={(
         <span className="openbitfun-nav-panel__chief-pinned-trailing">
           {badgeCount > 0 && (
-            <span className="openbitfun-nav-panel__chief-badge" data-testid="nav-chief-badge">
+            <span className="openbitfun-nav-panel__chief-badge" data-openbitfun-component="nav-panel" data-openbitfun-part="chiefBadge" data-testid="nav-chief-badge">
               {badgeCount}
             </span>
           )}
@@ -200,13 +204,18 @@ export const ChiefAssistantItem: React.FC = () => {
       aria-label={chiefName}
       onClick={() => { void handleOpenChiefChat(); }}
       leading={(
-        <span className="openbitfun-nav-panel__chief-assistant-avatar" aria-hidden="true">
+        <span
+          className="openbitfun-nav-panel__chief-assistant-avatar"
+          data-openbitfun-component="nav-panel"
+          data-openbitfun-part="chiefAssistant"
+          aria-hidden="true"
+        >
           <Crown size={14} />
         </span>
       )}
       actionContent={(
         <span className="openbitfun-nav-panel__chief-pinned-trailing">
-          <span className="openbitfun-nav-panel__chief-engine-pill" data-testid="nav-chief-engine-pill">
+          <span className="openbitfun-nav-panel__chief-engine-pill" data-openbitfun-component="nav-panel" data-openbitfun-part="chiefEnginePill" data-testid="nav-chief-engine-pill">
             {engineLabel}
           </span>
           <Tooltip content={t('nav.assistants.configureChief')} placement="right" followCursor>

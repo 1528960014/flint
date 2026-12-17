@@ -4080,7 +4080,32 @@
   "antigravityChip": {
     "accountFallback": "Antigravity 账号",
     "switchAccount": "切换 Antigravity 账号",
-    "activeAccount": "当前 Antigravity 账号：{{account}}"
+    "activeAccount": "当前 Antigravity 账号：{{account}}",
+    "accountsHeading": "Antigravity 账号",
+    "addAccount": "添加 Google 账号",
+    "addAccountTitle": "添加 Antigravity 账号",
+    "cancel": "取消",
+    "codePlaceholder": "粘贴授权码（Authorization code）",
+    "copied": "已复制链接",
+    "copyFailed": "复制链接失败，请手动打开浏览器",
+    "copyLink": "复制授权链接",
+    "loginDescription": "完全独立于本机 Antigravity 客户端，每个账号单独隔离保存；若添加其他 Google 账号，建议复制链接在无痕窗口或切换账号后授权。",
+    "loginSuccess": "Antigravity 账号已登录并切换生效",
+    "manageAccounts": "管理账号与凭据",
+    "openBrowser": "打开浏览器",
+    "openBrowserHint": "未能自动拉起浏览器，请点击「复制授权链接」后手动粘贴到浏览器打开。",
+    "removeAccount": "移除此账号",
+    "removedAccount": "已移除账号 {{account}}",
+    "retry": "重新开始",
+    "signInTitle": "登录 Antigravity 账号",
+    "signInTrigger": "登录 Antigravity",
+    "startingLogin": "正在生成 Google 授权链接…",
+    "step1Title": "1. 在浏览器完成 Google 授权",
+    "step2Title": "2. 粘贴回调页显示的授权码",
+    "switchedTo": "已切换至 {{account}}",
+    "switchFailed": "切换账号失败，请重试或重新登录该账号",
+    "verifyAndSignIn": "验证并登录",
+    "verifyingCode": "正在校验授权码并保存账号…"
   },
   "turnCheckpoint": {
     "dealStrip": {

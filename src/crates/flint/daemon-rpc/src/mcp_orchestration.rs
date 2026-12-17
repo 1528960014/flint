@@ -1792,6 +1792,17 @@ impl<R: AsyncRead + Unpin> BgJobPipe<R> {
         self.closed = true;
         std::mem::take(&mut self.partial)
     }
+
+    fn take_buffered(&mut self) -> Vec<u8> {
+        let mut out = std::mem::take(&mut self.partial);
+        let buffered = self.reader.buffer();
+        if !buffered.is_empty() {
+            let n = buffered.len();
+            out.extend_from_slice(buffered);
+            self.reader.consume(n);
+        }
+        out
+    }
 }
 
 #[derive(Default)]
@@ -1854,6 +1865,7 @@ async fn drain_bg_job_output(
     live: &TokioMutex<LiveBackgroundJob>,
     adapter: &DaemonMcpRuntimeAdapter,
     jobs_dir: &Path,
+    stop_drain: &CancellationToken,
 ) {
     let mut stdout = BgJobPipe::new(stdout);
     let mut stderr = BgJobPipe::new(stderr);
@@ -1867,9 +1879,45 @@ async fn drain_bg_job_output(
     // No producer queue: the two pipes backpressure on the log sink. Partial
     // lines are independent even when long records interleave in the raw log.
     while !stdout.closed || !stderr.closed {
-        let (stream, bytes) = tokio::select! {
-            bytes = stdout.next_chunk(), if !stdout.closed => (0, bytes),
-            bytes = stderr.next_chunk(), if !stderr.closed => (1, bytes),
+        let next = tokio::select! {
+            bytes = stdout.next_chunk(), if !stdout.closed => Some((0, bytes)),
+            bytes = stderr.next_chunk(), if !stderr.closed => Some((1, bytes)),
+            _ = stop_drain.cancelled() => None,
+        };
+        let Some((stream, bytes)) = next else {
+            // Drain timed out with an escaped/still-open pipe writer: flush any
+            // buffered partial bytes (including unread bytes already sitting in
+            // BufReader) to disk BEFORE acquiring `live.lock().await`, matching
+            // the normal path so we never perform async file I/O while holding
+            // the live job mutex.
+            let partials = [stdout.take_buffered(), stderr.take_buffered()];
+            for pipe_partial in &partials {
+                if !pipe_partial.is_empty() {
+                    if let Some(file) = &mut log {
+                        if let Err(error) = file.record(pipe_partial).await {
+                            log::warn!(
+                                "Background job log write failed during timeout flush: {error}"
+                            );
+                            log = None;
+                        }
+                    }
+                }
+            }
+            let log_truncated = log.as_ref().is_none_or(|f| f.truncated);
+            {
+                let mut guard = live.lock().await;
+                let before = guard.view.line_count;
+                if partials.iter().any(|p| !p.is_empty()) {
+                    guard.view.log_truncated |= log_truncated;
+                }
+                for (idx, pipe_partial) in partials.iter().enumerate() {
+                    prefixes[idx].consume(pipe_partial, true, |line| guard.append_line(line));
+                }
+                if guard.view.line_count != before {
+                    guard.view.updated_at = Utc::now().to_rfc3339();
+                }
+            }
+            break;
         };
         if let Some(file) = &mut log {
             // Keep the raw sink byte-exact. Decode complete line prefixes for
@@ -1924,6 +1972,7 @@ async fn supervise_bg_job(
     mut child: tokio::process::Child,
     mut tree: TreeGuard,
     cancel: &CancellationToken,
+    stop_drain: &CancellationToken,
     drain: impl Future<Output = ()>,
 ) -> std::io::Result<Option<std::process::ExitStatus>> {
     let wait = async move {
@@ -1932,9 +1981,17 @@ async fn supervise_bg_job(
             _ = cancel.cancelled() => None,
             result = child.wait() => Some(result),
         };
-        // The shell exiting successfully does not mean its children exited.
-        // Close the Job / kill the owned group before waiting for inherited
-        // pipes. The monitor never looks up a process tree by a saved PID.
+        // Managed `job_start` commands run a supervised shell whose stdout/stderr
+        // pipes are drained to completion. The shell exiting (even with code 0)
+        // does not mean its non-detached descendants exited; leaving them alive
+        // would keep inherited pipe handles open and hang drain/completion.
+        // Closing the Windows Job / signalling the Unix process group reaps all
+        // remaining in-tree descendants before waiting for pipe EOF. Processes
+        // that explicitly opt out via Windows `CREATE_BREAKAWAY_FROM_JOB` (permitted
+        // by `JOB_OBJECT_LIMIT_BREAKAWAY_OK` on our Job) or Unix `setsid()`—such as
+        // intentionally detached daemons or ACP-launched background helpers—are
+        // already outside the owned tree and stay untouched. The monitor never
+        // looks up a process tree by a saved PID.
         let cleanup = tree.terminate();
         if !matches!(&exit, Some(Ok(_))) {
             let _ = child.start_kill();
@@ -1947,10 +2004,13 @@ async fn supervise_bg_job(
     tokio::select! {
         biased;
         result = &mut wait => {
-            // An unrelated/escaped writer can keep a pipe open. Dropping this
-            // scoped future closes both readers; there are no detached tasks.
-            if tokio::time::timeout(BG_JOB_PIPE_DRAIN_TIMEOUT, drain).await.is_err() {
-                log::warn!("Background job pipe drain timed out after tree cleanup");
+            // An unrelated/escaped writer can keep a pipe open. Wait up to the
+            // drain budget; on timeout, signal `stop_drain` so buffered partial
+            // lines and the truncated log tail flush cleanly before exiting.
+            if tokio::time::timeout(BG_JOB_PIPE_DRAIN_TIMEOUT, &mut drain).await.is_err() {
+                log::warn!("Background job pipe drain timed out after tree cleanup; flushing partial output");
+                stop_drain.cancel();
+                let _ = tokio::time::timeout(Duration::from_secs(1), drain).await;
             }
             result
         }
@@ -2077,8 +2137,17 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
                 let adapter = adapter.clone();
                 let jobs_dir = jobs_dir.clone();
                 async move {
-                    let output = drain_bg_job_output(stdout, stderr, log_file, &live, &adapter, &jobs_dir);
-                    let exit = supervise_bg_job(child, tree, &cancel_token, output).await;
+                    let stop_drain = CancellationToken::new();
+                    let output = drain_bg_job_output(
+                        stdout,
+                        stderr,
+                        log_file,
+                        &live,
+                        &adapter,
+                        &jobs_dir,
+                        &stop_drain,
+                    );
+                    let exit = supervise_bg_job(child, tree, &cancel_token, &stop_drain, output).await;
 
                     let (final_view, tail_for_wakeup, elapsed, should_wake) = {
                         let mut guard = live.lock().await;
@@ -4000,6 +4069,103 @@ pub(crate) mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn bg_job_shutdown_terminates_descendant_and_rejects_late_start() {
         check_bg_job_tree(TreeTestEnd::Shutdown).await;
+    }
+
+    #[tokio::test]
+    async fn bg_job_drain_timeout_flushes_partial_unterminated_output_and_log() {
+        let harness = TestHarness::new("bg-job-drain-timeout-flush").await;
+        let adapter = harness.server.adapter().clone();
+        let jobs_dir = adapter.flint_native.bg_jobs_dir().to_path_buf();
+        std::fs::create_dir_all(&jobs_dir).unwrap();
+        let log_path = jobs_dir.join("job_partial_timeout.log");
+        let log_file = OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(&log_path)
+            .await
+            .unwrap();
+        let initial_updated_at = "2000-01-01T00:00:00+00:00".to_string();
+        let view = DaemonBackgroundJobView {
+            id: "job_partial_timeout".to_string(),
+            session_id: "bg-job-test".to_string(),
+            workspace_path: harness.workspace_dir.to_string_lossy().into_owned(),
+            title: "Timeout flush fixture".to_string(),
+            command: "fixture".to_string(),
+            cwd: harness.workspace_dir.to_string_lossy().into_owned(),
+            status: BackgroundJobStatus::Running,
+            exit_code: None,
+            started_at: initial_updated_at.clone(),
+            updated_at: initial_updated_at.clone(),
+            finished_at: None,
+            log_path: log_path.to_string_lossy().into_owned(),
+            log_truncated: false,
+            last_output_line: None,
+            line_count: 0,
+            on_complete_prompt: None,
+            wake_on_complete: false,
+            dismissed: false,
+        };
+        let (_finished_tx, finished) = watch::channel(false);
+        let live = Arc::new(TokioMutex::new(LiveBackgroundJob {
+            view,
+            tail: VecDeque::with_capacity(MAX_BG_JOB_TAIL_LINES),
+            started_instant: Instant::now(),
+            cancel_token: CancellationToken::new(),
+            finished,
+        }));
+        let (mut out_tx, out_rx) = tokio::io::duplex(1024);
+        let (mut err_tx, err_rx) = tokio::io::duplex(1024);
+        let stop_drain = CancellationToken::new();
+
+        // Write an unterminated line to stdout and stderr, keeping both write halves open
+        // (simulating an escaped descendant holding the pipes open).
+        out_tx.write_all(b"partial-stdout-without-lf").await.unwrap();
+        err_tx.write_all(b"partial-stderr-without-lf").await.unwrap();
+
+        let stop_trigger = stop_drain.clone();
+        let trigger_task = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            stop_trigger.cancel();
+        });
+        drain_bg_job_output(
+            out_rx,
+            err_rx,
+            log_file,
+            &live,
+            &adapter,
+            &jobs_dir,
+            &stop_drain,
+        )
+        .await;
+        trigger_task.await.unwrap();
+        drop(out_tx);
+        drop(err_tx);
+
+        let (tail, updated_at, line_count) = {
+            let guard = live.lock().await;
+            (
+                guard.tail_slice(MAX_BG_JOB_TAIL_LINES),
+                guard.view.updated_at.clone(),
+                guard.view.line_count,
+            )
+        };
+        assert_eq!(line_count, 2);
+        assert_ne!(
+            updated_at, initial_updated_at,
+            "timeout flush must refresh view.updated_at when partial lines are appended"
+        );
+        assert!(
+            tail.iter().any(|l| l == "partial-stdout-without-lf"),
+            "unterminated stdout tail was dropped on drain timeout: {tail:?}"
+        );
+        assert!(
+            tail.iter().any(|l| l == "partial-stderr-without-lf"),
+            "unterminated stderr tail was dropped on drain timeout: {tail:?}"
+        );
+        let raw = std::fs::read_to_string(&log_path).unwrap();
+        assert!(raw.contains("partial-stdout-without-lf"), "raw log: {raw:?}");
+        assert!(raw.contains("partial-stderr-without-lf"), "raw log: {raw:?}");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

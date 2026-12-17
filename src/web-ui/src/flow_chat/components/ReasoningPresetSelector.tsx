@@ -96,7 +96,7 @@ export const ReasoningPresetSelector: React.FC<ReasoningPresetSelectorProps> = (
       // Opening transforms scale the painted rect, not the final layout box.
       const layout = getModelSelectorDropdownLayout(
         getModelSelectorAnchor(trigger), { width: measuredWidth, height: menu.scrollHeight },
-        dropdownPlacement, { width: window.innerWidth, height: window.innerHeight }, 'center',
+        dropdownPlacement, { width: window.innerWidth, height: window.innerHeight }, 'start',
       );
 
       let left = Number.parseFloat(layout.style.left);

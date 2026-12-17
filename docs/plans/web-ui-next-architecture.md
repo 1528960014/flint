@@ -589,7 +589,7 @@ const distIndex = options?.distIndexPath ?? workbenchIndex ?? resolveRendererDis
 | **Phase 0B** | **工程底座 + SDK + 双轨就绪** | `src/web-ui-next` 脚手架、Tailwind v4 + 20-Role 皮肤投影、CJK 字体锁重、`daemon-sdk` 10 域骨架 + 断线重连/回放器、Base UI 原语集、`FLINT_UI_NEXT=1` 切流（绕过 workbench 缓存） | `tsc --noEmit` 0 错；ESLint 围栏 0 违例（含零 `@tauri-apps`、零 SCSS 负向单测）；`pnpm electron:smoke:next` 全绿；初始主 chunk gzip **≤180 KB** |
 | **Phase 1** | **外壳 + Kettu 设置浮层 + 全局搜索** | 完整桌面外壳（TitleBar + 侧栏工作区/助理/会话目录 + L3 槽位舞台）、Kettu 居中模态设置浮层（外观/20-Role 皮肤切换/字体/语言/模型配置/ACP 账号）、`Cmd/Ctrl+K` 全局搜索、主题冷启动零闪烁 | 启动到首屏可交互 **<600ms**；设置浮层开关动画 60fps、Esc/IME/嵌套浮层守卫单测 100% 通过；`audit:colors` + `audit:contrast` 全绿；单文件 **≤400 行** |
 | **Phase 2A** | **Chat 对话流核心闭环** | 完整会话 CRUD/置顶/归档/搜索、流式文本+思考+工具调用卡片、权限审批/用户提问交互、输入框草稿/附件/模型与模式切换、Turn 队列/打断/Steer、ACP 会话直通 | 双阈值流式提交稳定 60fps（单帧 JS commit **<8ms**）；`load_session_event_backfill` 断线/丢帧单测与实进程 E2E 通过 |
-| **Phase 2B** | **MVP 狗粮自用里程碑** | Turn Checkpoint 与 Scoped Rewind 回滚、虚拟长会话列表（500+ items 流畅滚动与贴底锁）、`shiki/core` JS 引擎代码气泡高亮 + 懒加载 Mermaid/KaTeX、**零 Monaco 右侧只读轻文件/Unified Diff 预览槽位**（仅限点击聊天文件链接或工具 Diff 卡片只读查看，不碰文件树/多标签编辑/Git 暂存）、Electron↔`flint-daemon.exe` 真实日常对话全流程 | 500 条消息会话滚动 **≥55fps**；单会话切换耗时 **<100ms**；Electron 实进程 E2E 零 consoleError / 零 pageError；小雨可切 `FLINT_UI_NEXT=1` 日常自用 |
+| **Phase 2B** | **MVP 狗粮自用里程碑** | Turn Checkpoint 与 Scoped Rewind 回滚、虚拟长会话列表（500+ items 流畅滚动与贴底锁）、`shiki/core` JS 引擎代码气泡高亮 + 懒加载 Mermaid/KaTeX、**零 Monaco 右侧只读轻文件/Unified Diff 预览槽位**（仅限点击聊天文件链接或工具 Diff 卡片只读查看，不碰文件树/多标签编辑/Git 暂存）、Electron↔`flint-daemon.exe` 真实日常对话全流程 | 500 条消息会话滚动 **≥55fps**；单会话切换耗时 **<100ms**；Electron 实进程 E2E 零 consoleError / 零 pageError；维护者可切 `FLINT_UI_NEXT=1` 日常自用 |
 | **Phase 3** | **工程场景与高级编排** | 懒加载 Monaco 文件预览/编辑与 Diff 槽位、Git 变更/分支/Worktree 面板、懒加载 xterm 终端槽位、Super Agent 编排总览与审批中心、Spark 列表与 PiP 联动 | 重依赖 **100% 脱离主 chunk**（未打开编辑器/终端时 0 字节加载 Monaco/xterm）；L3 槽位严格遵守「点开≠摊开」 |
 | **Phase 4** | **默认切流与旧包退役** | 连续两周狗粮零 P0/P1 回归后，Electron 默认轨道切为 `'next'`（保留 `--ui-legacy` 应急回退一个版本周期），随后归档/移除旧 `src/web-ui` 的 Electron 打包资源（Tauri 壳按需独立维护或退役） | 打包体积显著下降（剔除旧重复依赖与双份 dist）；发布脱敏复扫 + 完整 E2E 门禁通过 |
 
@@ -597,7 +597,7 @@ const distIndex = options?.distIndexPath ?? workbenchIndex ?? resolveRendererDis
 
 ## 7. 已拍板的架构边界定案（2026-12-09 最终拍板）
 
-以下三项边界决策已由小雨正式拍板并冻结为 Phase 0B–Phase 3 不可违背的硬性约束：
+以下三项边界决策已由项目维护者正式拍板并冻结为 Phase 0B–Phase 3 不可违背的硬性约束：
 
 1. **消息代码块高亮（已拍板：`shiki/core` + JS 引擎 + CSS Variables）**：
    - 锁定使用 **`shiki/core` + `createJavaScriptRegexEngine`**（**严禁引入 ~600KB Oniguruma WASM**）；

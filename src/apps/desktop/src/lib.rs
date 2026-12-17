@@ -640,6 +640,11 @@ pub async fn run() {
         Arc::clone(&app_state.config_service),
         Some(Arc::clone(&turn_checkpoint_service)),
     ));
+    let collab_state = Arc::new(api::flint_collab_api::DesktopCollabState::open(
+        path_manager.user_data_dir().to_path_buf(),
+        &desktop_kernel_manager,
+    ));
+    let collab_state_for_setup = Arc::clone(&collab_state);
     api::remote_connect_api::set_kernel_manager(Arc::clone(&desktop_kernel_manager));
 
     let runtime_ownership = Arc::new(
@@ -808,6 +813,7 @@ pub async fn run() {
         .manage(automation_service)
         .manage(turn_checkpoint_service)
         .manage(desktop_kernel_manager)
+        .manage(collab_state)
         .manage(voice_input_service)
         .manage(spark_protocol)
         .manage(spark_db_manager)
@@ -834,6 +840,7 @@ pub async fn run() {
         })
         .setup(move |app| {
             let setup_started = Instant::now();
+            collab_state_for_setup.attach_app_handle(app.handle().clone());
             figure_verifier::install(app.handle().clone());
             startup_trace.record_phase("tauri_setup_start", "native_setup");
             #[cfg(target_os = "macos")]
@@ -1200,6 +1207,15 @@ pub async fn run() {
         })
         .on_window_event({
             move |window, event| {
+                if window.label() == "main" {
+                    if let tauri::WindowEvent::Focused(active) = event {
+                        if let Some(state) = window.try_state::<Arc<api::flint_collab_api::DesktopCollabState>>() {
+                            if let Ok(runtime) = state.runtime() {
+                                runtime.set_owner_online(*active);
+                            }
+                        }
+                    }
+                }
                 #[cfg(target_os = "windows")]
                 window_webview_geometry::handle_event(window, event);
                 if window.label().starts_with(desktop_cards::DESKTOP_CARD_WINDOW_PREFIX) {
@@ -1600,6 +1616,24 @@ pub async fn run() {
             api::flint_kernel_api::flint_kernel_get_tree,
             api::flint_kernel_api::flint_kernel_switch_branch,
             api::flint_kernel_api::flint_kernel_resolve_permission,
+            api::flint_collab_api::collab_list_rooms,
+            api::flint_collab_api::collab_get_room,
+            api::flint_collab_api::collab_create_room,
+            api::flint_collab_api::collab_create_invite,
+            api::flint_collab_api::collab_join_room,
+            api::flint_collab_api::collab_leave_room,
+            api::flint_collab_api::collab_send_message,
+            api::flint_collab_api::collab_mount_agent,
+            api::flint_collab_api::collab_update_agent_tier,
+            api::flint_collab_api::collab_connect_room,
+            api::flint_collab_api::collab_remove_member,
+            api::flint_collab_api::collab_dot_bridge_status,
+            api::flint_collab_api::collab_dot_bridge_control,
+            api::flint_collab_api::collab_list_dot_endpoints,
+            api::flint_collab_api::collab_upsert_dot_endpoint,
+            api::flint_collab_api::collab_delete_dot_endpoint,
+            api::flint_collab_api::collab_reset_thread_hops,
+            api::flint_collab_api::collab_get_dot_prompt_templates,
             api::flint_super_agent_api::flint_super_agent_overview,
             api::flint_super_agent_api::flint_super_agent_list_sessions,
             api::flint_super_agent_api::flint_super_agent_update_chief_config,

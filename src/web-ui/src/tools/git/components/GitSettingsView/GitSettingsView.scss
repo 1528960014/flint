@@ -292,7 +292,7 @@
   }
 
   &__loading-spinner {
-    animation: openbitfun-git-settings-view-spin 1s linear infinite;
+    animation: flint-spin 1s linear infinite;
   }
 
   &__error-message {
@@ -327,15 +327,6 @@
     padding: var(--openbitfun-space-4);
     background: var(--openbitfun-color-surface-subtle);
     border-radius: var(--openbitfun-radius-base);
-  }
-}
-
-@keyframes openbitfun-git-settings-view-spin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
   }
 }
 

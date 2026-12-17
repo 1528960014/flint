@@ -106,7 +106,7 @@
 
 .branch-quick-switch__spinner {
   flex-shrink: 0;
-  animation: branch-quick-switch-spin 1s linear infinite;
+  animation: flint-spin 1s linear infinite;
 }
 
 .branch-switch-conflict-dialog {
@@ -194,11 +194,6 @@
   .branch-switch-commit-dialog__error {
     color: var(--openbitfun-color-status-danger-content);
   }
-}
-
-@keyframes branch-quick-switch-spin {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
 }
 
 @media (prefers-reduced-motion: reduce) {

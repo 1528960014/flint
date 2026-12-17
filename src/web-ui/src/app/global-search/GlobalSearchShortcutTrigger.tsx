@@ -6,14 +6,6 @@ import { isImeOwnedKeyboardEvent } from '@/shared/utils/ime';
 import { GLOBAL_SEARCH_SHORTCUT } from './globalSearchShortcut';
 import { useGlobalSearchStore } from './globalSearchStore';
 
-const INACTIVE_SURFACE = '[inert], [hidden], [aria-hidden="true"]';
-const MODAL_SURFACE = 'dialog[open], [aria-modal="true"], [role="alertdialog"]';
-
-function hasBlockingModalSurface(): boolean {
-  if (typeof document === 'undefined') return false;
-  return Array.from(document.querySelectorAll(MODAL_SURFACE))
-    .some(surface => !surface.closest(INACTIVE_SURFACE));
-}
 
 /**
  * Lightweight pre-mount shortcut bridge for Global Search.
@@ -38,8 +30,7 @@ export function GlobalSearchShortcutTrigger(): null {
     ) {
       return false;
     }
-    if (hasOverlayLayers()) return false;
-    return !hasBlockingModalSurface();
+    return !hasOverlayLayers();
   }, []);
 
   useShortcut(

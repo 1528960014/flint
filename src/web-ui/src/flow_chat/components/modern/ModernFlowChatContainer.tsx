@@ -137,6 +137,7 @@ import {
 import { createFlowChatTurnSummaryProjector, type FlowChatTurnSummary } from './flowChatTurnSummaries';
 import type { FlowChatViewportSnapshot } from './flowChatViewportSnapshot';
 import { peekConversationViewTransfer, registerConversationReader, takeConversationViewTransfer } from './flowChatViewHandoff';
+import { useConversationViewScope } from '../../contexts/conversationViewScope';
 import { getSubmittedMessagePreviews, subscribeSubmittedMessagePreviews } from '../../services/submittedMessagePresentation';
 
 const log = createLogger('ModernFlowChatContainer');
@@ -595,9 +596,15 @@ export const ModernFlowChatContainer: React.FC<ModernFlowChatContainerProps> = (
   const chatScopeRef = useRef<HTMLDivElement>(null);
   const activeSessionIdRef = useRef<string | null>(null);
   const sessionViewportStateRef = useRef<Map<string, SessionViewportState>>(new Map());
+  const viewScope = useConversationViewScope();
+  const handoffViewId = viewScope?.viewId;
   const transferredRevision = useRef(0);
   const incomingViewTransfer = activeSession?.sessionId && isViewportActive
-    ? peekConversationViewTransfer({ surfaceId: surfaceScope.surfaceId, sessionId: activeSession.sessionId })
+    ? peekConversationViewTransfer({
+        surfaceId: surfaceScope.surfaceId,
+        sessionId: activeSession.sessionId,
+        viewId: handoffViewId,
+      })
     : undefined;
   const restoreRevision = incomingViewTransfer?.revision ?? transferredRevision.current;
   // Consume only after commit, so an interrupted/StrictMode render cannot lose
@@ -606,8 +613,11 @@ export const ModernFlowChatContainer: React.FC<ModernFlowChatContainerProps> = (
     if (!incomingViewTransfer || !activeSession?.sessionId) return;
     sessionViewportStateRef.current.set(activeSession.sessionId, incomingViewTransfer.state);
     transferredRevision.current = incomingViewTransfer.revision;
-    takeConversationViewTransfer({ surfaceId: surfaceScope.surfaceId, sessionId: activeSession.sessionId }, incomingViewTransfer.revision);
-  }, [incomingViewTransfer, activeSession?.sessionId, surfaceScope.surfaceId]);
+    takeConversationViewTransfer(
+      { surfaceId: surfaceScope.surfaceId, sessionId: activeSession.sessionId, viewId: handoffViewId },
+      incomingViewTransfer.revision,
+    );
+  }, [incomingViewTransfer, activeSession?.sessionId, surfaceScope.surfaceId, handoffViewId]);
   const viewportRestorePendingSessionIdRef = useRef<string | null>(null);
   const [viewportRestorePendingSessionId, setViewportRestorePendingSessionId] = useState<string | null>(null);
   const rememberedHistoryRange = activeSession?.sessionId
@@ -680,15 +690,18 @@ export const ModernFlowChatContainer: React.FC<ModernFlowChatContainerProps> = (
     acceptViewportSnapshot(snapshot);
   }, [acceptViewportSnapshot, restoreGateSessionId]);
 
-  useLayoutEffect(() => registerConversationReader({ surfaceId: surfaceScope.surfaceId, sessionId: activeSession?.sessionId ?? '' }, sessionId => {
-    const cached = sessionViewportStateRef.current.get(sessionId);
-    if (sessionId !== activeSessionIdRef.current) return cached ?? null;
-    return {
-      snapshot: virtualListRef.current?.captureViewportSnapshot() ?? cached?.snapshot ?? null,
-      historyPresentation: historyBookmark(historyPresentationRef.current),
-      viewportIntent: viewportIntentRef.current,
-    };
-  }), [surfaceScope.epoch, surfaceScope.surfaceId, activeSession?.sessionId]);
+  useLayoutEffect(() => registerConversationReader(
+    { surfaceId: surfaceScope.surfaceId, sessionId: activeSession?.sessionId ?? '', viewId: handoffViewId },
+    sessionId => {
+      const cached = sessionViewportStateRef.current.get(sessionId);
+      if (sessionId !== activeSessionIdRef.current) return cached ?? null;
+      return {
+        snapshot: virtualListRef.current?.captureViewportSnapshot() ?? cached?.snapshot ?? null,
+        historyPresentation: historyBookmark(historyPresentationRef.current),
+        viewportIntent: viewportIntentRef.current,
+      };
+    },
+  ), [surfaceScope.epoch, surfaceScope.surfaceId, activeSession?.sessionId, handoffViewId]);
 
   const handleViewportRestoreSettled = useCallback((sessionId: string) => {
     if (viewportRestorePendingSessionIdRef.current !== sessionId) return;

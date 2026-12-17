@@ -52,11 +52,8 @@
   pointer-events: none;
   transform: translateY(-2px);
   transition:
-    max-height var(--flint-dur-panel, 280ms) var(--flint-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),
-    opacity var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-    transform var(--flint-dur-panel, 280ms) var(--flint-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),
-    margin var(--flint-dur-panel, 280ms) var(--flint-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),
-    padding var(--flint-dur-panel, 280ms) var(--flint-ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+    opacity var(--flint-dur-fast) var(--flint-ease-snappy),
+    transform var(--flint-dur-panel) var(--flint-ease-spring);
 }
 
 @media (prefers-reduced-motion: reduce) {

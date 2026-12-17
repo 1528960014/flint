@@ -45,9 +45,11 @@ import type { SnapMemberId } from '../workbench/snap/workbenchSnapStore';
 import { useSceneStore } from '../stores/sceneStore';
 import SettingsScene from './settings/SettingsScene';
 import { useSettingsStore } from './settings/settingsStore';
-import { prepareLocalPluginInstaller } from './extensions/localPlugins';
 import { DEFAULT_SETTINGS_PAGE_ID, preloadSettingsPage } from './settings/settingsRegistry';
 import { backgroundTaskScheduler } from '@/shared/utils/backgroundTaskScheduler';
+import { scheduleAfterStartupSignal } from '@/shared/utils/startupTaskScheduling';
+import { isStartupOverlayPresent } from '../startup/startupOverlay';
+import { STARTUP_OVERLAY_HIDDEN_EVENT } from '../startup/startupSignals';
 import WelcomeScene from './welcome/WelcomeScene';
 import { useContentResourceStore } from '../workbench/contentResourceStore';
 import './SceneViewport.scss';
@@ -80,6 +82,7 @@ const ProjectResourcesScene = lazyWithRecovery(() => import('./project-resources
 const AgentsScene       = lazyWithRecovery(() => import('./agents/AgentsScene'));
 const AssistantScene    = lazyWithRecovery(() => import('./assistant/AssistantScene'));
 const SuperAgentScene   = lazyWithRecovery(() => import('./super-agent/SuperAgentScene'));
+const CollabRoomScene   = lazyWithRecovery(() => import('./collab-room/CollabRoomScene'));
 const SkillsScene     = lazyWithRecovery(() => import('./skills/SkillsScene'));
 const MiniAppGalleryScene = lazyWithRecovery(() => import('./sparks/MiniAppGalleryScene'));
 const TodosScene      = lazyWithRecovery(() => import('./todos/TodosScene'));
@@ -89,6 +92,7 @@ const PluginWorkbenchScene = lazyWithRecovery(() => import('./extensions/PluginW
 // The plugin form needs a synchronous validation result on its first submit.
 // Both settings hosts share this prerequisite and the page's Suspense boundary.
 const ReadyPluginInstaller = lazyWithRecovery(async () => {
+  const { prepareLocalPluginInstaller } = await import('./extensions/localPlugins');
   await prepareLocalPluginInstaller();
   return { default: () => null };
 });
@@ -101,43 +105,67 @@ export function PluginInstallerPrerequisite({ active }: { active: boolean }) {
 const SCENE_ENTRY_DURATION_MS = 120;
 
 /**
- * Scenes a user opens first get their code ready while the app is idle, so
- * opening one renders at once instead of fetching and parsing its chunk on the
- * click. One at a time, at idle priority, after startup has settled.
+ * Only warm the lightest, highest-frequency entry scenes after the startup
+ * overlay has handed off and the app is idle. Heavy scenes that pull in
+ * `ChatPane` (930 kB), `@xterm/xterm` (755 kB), or Git graphs stay strictly
+ * on-demand so cold startup never burns CPU/memory parsing unused megabytes.
  */
 const WARM_SCENES: ReadonlyArray<() => Promise<unknown>> = [
   () => preloadSettingsPage(DEFAULT_SETTINGS_PAGE_ID),
   () => PersonalOverviewScene.preload(),
-  () => SuperAgentScene.preload(),
-  () => AssistantScene.preload(),
-  () => AgentsScene.preload(),
-  () => MiniAppGalleryScene.preload(),
-  () => SkillsScene.preload(),
-  () => ProjectResourcesScene.preload(),
-  () => TerminalScene.preload(),
-  () => GitScene.preload(),
 ];
-const SCENE_WARMUP_DELAY_MS = 2_500;
+const SCENE_WARMUP_DELAY_MS = 4_000;
+const SCENE_WARMUP_SIGNAL_FALLBACK_MS = 10_000;
+
+function useLocalPluginCatalogRestore(): void {
+  useEffect(() => {
+    if (import.meta.env.MODE === 'test') return undefined;
+    const restore = () => {
+      void import('./extensions/localPlugins').catch(() => undefined);
+    };
+    if (!isStartupOverlayPresent()) {
+      restore();
+      return undefined;
+    }
+    return scheduleAfterStartupSignal(restore, {
+      signalName: STARTUP_OVERLAY_HIDDEN_EVENT,
+      fallbackTimeoutMs: SCENE_WARMUP_SIGNAL_FALLBACK_MS,
+      frameCount: 1,
+    });
+  }, []);
+}
 
 function useSceneWarmup(): void {
   useEffect(() => {
     if (import.meta.env.MODE === 'test') return undefined;
     let cancelled = false;
     const handles: Array<{ cancel: () => void }> = [];
-    const timer = window.setTimeout(() => {
-      let chain: Promise<unknown> = Promise.resolve();
-      for (const warm of WARM_SCENES) {
-        chain = chain.then(() => {
-          if (cancelled) return undefined;
-          const handle = backgroundTaskScheduler.schedule(() => warm(), { priority: 'low', idle: true });
-          handles.push(handle);
-          return handle.promise.catch(() => undefined);
+    let timer: number | undefined;
+    const startWarmup = () => {
+      if (cancelled || timer !== undefined) return;
+      timer = window.setTimeout(() => {
+        let chain: Promise<unknown> = Promise.resolve();
+        for (const warm of WARM_SCENES) {
+          chain = chain.then(() => {
+            if (cancelled) return undefined;
+            const handle = backgroundTaskScheduler.schedule(() => warm(), { priority: 'low', idle: true });
+            handles.push(handle);
+            return handle.promise.catch(() => undefined);
+          });
+        }
+      }, SCENE_WARMUP_DELAY_MS);
+    };
+    const cancelSignal = !isStartupOverlayPresent()
+      ? (startWarmup(), undefined)
+      : scheduleAfterStartupSignal(startWarmup, {
+          signalName: STARTUP_OVERLAY_HIDDEN_EVENT,
+          fallbackTimeoutMs: SCENE_WARMUP_SIGNAL_FALLBACK_MS,
+          frameCount: 1,
         });
-      }
-    }, SCENE_WARMUP_DELAY_MS);
     return () => {
       cancelled = true;
-      window.clearTimeout(timer);
+      cancelSignal?.();
+      if (timer !== undefined) window.clearTimeout(timer);
       handles.forEach(handle => handle.cancel());
     };
   }, []);
@@ -350,6 +378,7 @@ const SceneViewport: React.FC<SceneViewportProps> = ({
   const secondaryTransition = useSceneTransition(secondarySceneId, navigationMotion, navigationSequence);
   const pendingTransition = primaryTransition.pendingTransition;
   useDialogCompletionNotify();
+  useLocalPluginCatalogRestore();
   useSceneWarmup();
   useSessionIntentPreload();
   const primarySnapSessionRef = useRef<SceneTabId | null>(null);
@@ -737,6 +766,8 @@ function renderScene(
       return <AssistantScene />;
     case 'super-agent':
       return <SuperAgentScene isActive={isActive} />;
+    case 'collab-room':
+      return <CollabRoomScene />;
     case 'skills':
       return <SkillsScene />;
     case 'sparks':

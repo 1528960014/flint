@@ -152,7 +152,7 @@ fn research_tool_cold_and_hot_perform_no_file_writes() {
             include_superseded: None,
             durability: None,
         }
-        .search(roots.clone())
+        .search(roots.clone(), flint_memory2::MemoryAccessPolicy::Unrestricted)
         .unwrap();
         assert_eq!(resp.hits.len(), 1);
         assert!(resp.embedding_model.is_none());
@@ -169,7 +169,7 @@ fn research_tool_cold_and_hot_perform_no_file_writes() {
         include_superseded: None,
         durability: None,
     }
-    .search(isolated)
+    .search(isolated, flint_memory2::MemoryAccessPolicy::Unrestricted)
     .unwrap();
     assert_eq!(scoped.hits.len(), 1);
     #[cfg(target_os = "linux")]

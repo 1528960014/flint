@@ -22,14 +22,21 @@
     "install": "安裝",
     "restorePreset": "恢復預設",
     "predownloadAcp": "預下載 ACP",
-    "retry": "重新載入"
+    "retry": "重新載入",
+    "formatJson": "格式化 JSON",
+    "cancel": "取消"
   },
   "json": {
     "title": "進階 JSON 設定",
     "description": "僅在清單無法設定所需參數時使用；修改目前執行主機的 acpClients 設定",
     "discardTitle": "放棄未儲存的 JSON 修改？",
     "discardMessage": "離開進階 JSON 後，這些未儲存的修改將遺失。",
-    "discardConfirm": "放棄修改"
+    "discardConfirm": "放棄修改",
+    "schemaRequired": "設定必須是包含 \"acpClients\" 物件的 JSON 物件。",
+    "clientMustBeObject": "智能體 \"{{id}}\" 的設定必須是一個物件。",
+    "commandRequired": "智能體 \"{{id}}\" 必須提供非空字串 \"command\"。",
+    "argsMustBeArray": "智能體 \"{{id}}\" 的 \"args\" 必須是字串陣列。",
+    "envMustBeObject": "智能體 \"{{id}}\" 的 \"env\" 必須是一個物件。"
   },
   "security": {
     "secretWarning": "ACP JSON 和環境變數可能包含 API 金鑰或存取權杖。Flint 會把它們儲存到目前執行主機的設定中；請勿貼到線上 JSON 驗證工具、聊天或工單中。"
@@ -42,11 +49,21 @@
     "confirm": "在目標主機安裝"
   },
   "presets": {
-    "opencode": { "description": "原生支援 ACP" },
-    "dsh": { "description": "透過 Flint 內建 ACP 橋接，沿用 dsh 的模型與 API 金鑰" },
-    "omp": { "description": "原生支援 ACP" },
-    "claudeCode": { "description": "透過官方 ACP 適配器連線" },
-    "codex": { "description": "透過官方 ACP 適配器連線" }
+    "opencode": {
+      "description": "原生支援 ACP"
+    },
+    "dsh": {
+      "description": "透過 Flint 內建 ACP 橋接，沿用 dsh 的模型與 API 金鑰"
+    },
+    "omp": {
+      "description": "原生支援 ACP"
+    },
+    "claudeCode": {
+      "description": "透過官方 ACP 適配器連線"
+    },
+    "codex": {
+      "description": "透過官方 ACP 適配器連線"
+    }
   },
   "registry": {
     "title": "智能體列表",

@@ -26,7 +26,7 @@ import {
   Workflow,
   X,
 } from 'lucide-react';
-import { Button } from '@openbitfun/ui';
+import { Button, Select } from '@openbitfun/ui';
 import { AssistantAvatar } from '@/app/components/AssistantAvatar';
 import { notificationService } from '@/shared/notification-system';
 import type {
@@ -304,18 +304,18 @@ function trackCanvasDrop(
       onFrame(latest);
     });
   };
-  const up = (e: MouseEvent) => {
-    if (e.button !== 0) return;
-    cleanup();
-    onDrop(e, moved || crossed(e));
-  };
-  const cancel = () => { cleanup(); onCancel(); };
-  const cleanup = () => {
+  function cleanup() {
     if (frame !== null) window.cancelAnimationFrame(frame);
     window.removeEventListener('mousemove', move);
     window.removeEventListener('mouseup', up);
     window.removeEventListener('blur', cancel);
-  };
+  }
+  function up(e: MouseEvent) {
+    if (e.button !== 0) return;
+    cleanup();
+    onDrop(e, moved || crossed(e));
+  }
+  function cancel() { cleanup(); onCancel(); }
   window.addEventListener('mousemove', move);
   window.addEventListener('mouseup', up);
   window.addEventListener('blur', cancel);
@@ -1400,26 +1400,23 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
 
               <label className="sa2-mc-draft-field sa2-mc-draft-field--repo">
                 <FolderGit2 size={13} className="sa2-mc-draft-field__icon" aria-hidden="true" />
-                <select
-                  className="sa2-mc-hud-repo-select"
+                <Select
+                  className="sa2-mc-select"
+                  size="sm"
+                  width="full"
                   aria-label="目标项目"
+                  placeholder="不绑定项目"
                   value={localDraft.projectWorkspaceId ?? ''}
-                  onChange={(e) => {
-                    const repo = projectRepos.find((r) => r.id === e.target.value);
+                  options={projectRepos.map((repo) => ({ value: repo.id, label: repo.label }))}
+                  onValueChange={(v) => {
+                    const repo = projectRepos.find((r) => r.id === String(v));
                     mutateDraft((prev) => ({
                       ...prev,
                       projectWorkspaceId: repo?.id ?? null,
                       workspacePath: repo?.rootPath ?? prev.workspacePath ?? null,
                     }));
                   }}
-                >
-                  <option value="">不绑定项目</option>
-                  {projectRepos.map((repo) => (
-                    <option key={repo.id} value={repo.id}>
-                      {repo.label}
-                    </option>
-                  ))}
-                </select>
+                />
               </label>
             </div>
           )}
@@ -1903,16 +1900,24 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
 
             <div className="sa2-mc-inspector__field">
               <label>承接助理（也可从底栏直接拖头像到卡片上）</label>
-              <select
+              <Select
                 className="sa2-mc-select"
+                size="sm"
+                width="full"
                 aria-label="承接助理"
                 data-testid="sa-draft-step-assistant"
                 value={
                   assistants.find((a) => matchesAssistantId(selectedDraftStep.leadAssistantId, a))?.id
                   ?? selectedDraftStep.leadAssistantId
                 }
-                onChange={(e) => {
-                  const nextLead = e.target.value;
+                options={[
+                  ...assistants.map((a) => ({ value: a.id, label: `${a.displayLabel}（${a.engineLabel}）` })),
+                  ...(!assistants.some((a) => matchesAssistantId(selectedDraftStep.leadAssistantId, a))
+                    ? [{ value: selectedDraftStep.leadAssistantId, label: selectedDraftStep.leadAssistantId }]
+                    : []),
+                ]}
+                onValueChange={(v) => {
+                  const nextLead = String(v);
                   mutateDraft((prev) => ({
                     ...prev,
                     steps: prev.steps.map((s) =>
@@ -1920,18 +1925,7 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
                     ),
                   }));
                 }}
-              >
-                {assistants.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.displayLabel}（{a.engineLabel}）
-                  </option>
-                ))}
-                {!assistants.some((a) => matchesAssistantId(selectedDraftStep.leadAssistantId, a)) && (
-                  <option value={selectedDraftStep.leadAssistantId}>
-                    {selectedDraftStep.leadAssistantId}
-                  </option>
-                )}
-              </select>
+              />
             </div>
 
             <div className="sa2-mc-inspector__field">
@@ -2205,18 +2199,15 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
                 data-testid="sa-mc-followup-form"
                 onSubmit={(e) => void handleSubmitFollowUp(e, selectedNode.mission!)}
               >
-                <select
+                <Select
                   className="sa2-mc-select"
+                  size="sm"
+                  width="full"
                   aria-label="下游接力助理"
                   value={followUpAssistantId}
-                  onChange={(e) => setFollowUpAssistantId(e.target.value)}
-                >
-                  {assistants.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.displayLabel}
-                    </option>
-                  ))}
-                </select>
+                  options={assistants.map((a) => ({ value: a.id, label: a.displayLabel }))}
+                  onValueChange={(v) => setFollowUpAssistantId(String(v))}
+                />
                 <input
                   type="text"
                   className="sa2-mc-input"

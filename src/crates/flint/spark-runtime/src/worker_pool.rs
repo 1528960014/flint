@@ -224,8 +224,13 @@ impl JsWorkerPool {
         }
     }
 
-    fn miniapp_dir(&self, app_id: &str) -> PathBuf {
-        self.miniapps_dir.join(app_id)
+    fn miniapp_dir(&self, app_id: &str) -> SparkWorkerPoolResult<PathBuf> {
+        if !crate::storage::is_safe_storage_segment(app_id) {
+            return Err(SparkWorkerPoolError::validation(format!(
+                "Invalid Spark app_id: '{app_id}'"
+            )));
+        }
+        Ok(self.miniapps_dir.join(app_id))
     }
 
     pub fn runtime_info(&self) -> &DetectedRuntime {
@@ -240,7 +245,7 @@ impl JsWorkerPool {
         policy_json: &str,
         node_perms: Option<&NodePermissions>,
     ) -> SparkWorkerPoolResult<Arc<Mutex<JsWorker>>> {
-        let app_dir = self.miniapp_dir(app_id);
+        let app_dir = self.miniapp_dir(app_id)?;
         self.get_or_spawn_with_app_dir(
             app_id,
             app_id,
@@ -428,7 +433,9 @@ impl JsWorkerPool {
     }
 
     pub fn has_installed_deps(&self, app_id: &str) -> bool {
-        self.miniapp_dir(app_id).join("node_modules").exists()
+        self.miniapp_dir(app_id)
+            .map(|dir| dir.join("node_modules").exists())
+            .unwrap_or(false)
     }
 
     pub fn has_installed_deps_in_dir(&self, app_dir: &Path) -> bool {
@@ -441,7 +448,7 @@ impl JsWorkerPool {
         app_id: &str,
         _deps: &[NpmDep],
     ) -> SparkWorkerPoolResult<InstallResult> {
-        let app_dir = self.miniapp_dir(app_id);
+        let app_dir = self.miniapp_dir(app_id)?;
         self.install_deps_in_dir(&app_dir, _deps).await
     }
 
@@ -672,5 +679,43 @@ mod tests {
             plan_existing_worker_admission("rev-a", "rev-b", false),
             ExistingWorkerAdmission::ReplaceStaleRevision
         );
+    }
+
+    #[tokio::test]
+    async fn security_worker_pool_rejects_traversal_app_ids() {
+        let root = tempfile::tempdir().unwrap();
+        let pool = JsWorkerPool::from_runtime(
+            root.path().to_path_buf(),
+            root.path().join("worker_host.js"),
+            DetectedRuntime {
+                kind: RuntimeKind::Node,
+                path: PathBuf::from("node"),
+                version: "v20.0.0".to_string(),
+            },
+            None,
+        );
+        for bad_id in [
+            "..",
+            "../outside",
+            "a/b",
+            "a\\b",
+            ".hidden",
+            "C:evil",
+            "CON",
+            "nul",
+            "PRN.txt",
+            "COM1",
+            "lpt9",
+        ] {
+            assert!(
+                pool.get_or_spawn(bad_id, "rev-1", "{}", None).await.is_err(),
+                "get_or_spawn must reject '{bad_id}'"
+            );
+            assert!(
+                pool.install_deps(bad_id, &[]).await.is_err(),
+                "install_deps must reject '{bad_id}'"
+            );
+            assert!(!pool.has_installed_deps(bad_id));
+        }
     }
 }

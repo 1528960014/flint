@@ -66,7 +66,7 @@ pub fn parse(args: &Value) -> Result<Vec<String>, &'static str> {
         .collect()
 }
 
-fn reserved(part: &str) -> bool {
+pub(crate) fn reserved(part: &str) -> bool {
     let stem = part
         .split('.')
         .next()
@@ -151,11 +151,11 @@ fn read_one(root: &Root, path: String) -> Value {
 }
 
 #[cfg(unix)]
-struct Root(File);
+pub(crate) struct Root(File);
 
 #[cfg(unix)]
 impl Root {
-    fn open(path: &Path) -> io::Result<Self> {
+    pub(crate) fn open(path: &Path) -> io::Result<Self> {
         use std::os::unix::fs::OpenOptionsExt;
         std::fs::OpenOptions::new()
             .read(true)
@@ -164,7 +164,16 @@ impl Root {
             .map(Self)
     }
 
-    fn file(&self, path: &Path) -> io::Result<File> {
+    pub(crate) fn open_no_follow(path: &Path) -> io::Result<Self> {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(path)
+            .map(Self)
+    }
+
+    pub(crate) fn file(&self, path: &Path) -> io::Result<File> {
         use std::os::unix::{
             ffi::OsStrExt,
             io::{AsRawFd, FromRawFd},
@@ -193,11 +202,11 @@ impl Root {
 }
 
 #[cfg(windows)]
-struct Root(PathBuf);
+pub(crate) struct Root(PathBuf);
 
 #[cfg(windows)]
 impl Root {
-    fn open(path: &Path) -> io::Result<Self> {
+    pub(crate) fn open(path: &Path) -> io::Result<Self> {
         let path = std::fs::canonicalize(path)?;
         if !path.is_dir() {
             return Err(io::Error::from(io::ErrorKind::InvalidInput));
@@ -205,14 +214,19 @@ impl Root {
         Ok(Self(path))
     }
 
-    fn file(&self, path: &Path) -> io::Result<File> {
+    pub(crate) fn file(&self, path: &Path) -> io::Result<File> {
+        self.open_entry(path, false)
+    }
+
+    pub(crate) fn open_entry(&self, path: &Path, allow_dir: bool) -> io::Result<File> {
         use std::os::windows::{
             ffi::OsStringExt,
             fs::{MetadataExt, OpenOptionsExt},
             io::AsRawHandle,
         };
         use windows_sys::Win32::Storage::FileSystem::{
-            GetFinalPathNameByHandleW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+            GetFinalPathNameByHandleW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
         };
 
         let mut resolved = self.0.clone();
@@ -229,12 +243,19 @@ impl Root {
                 ));
             }
         }
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(&resolved)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        if allow_dir {
+            // Keep a verified directory pinned against replacement during enumeration.
+            options
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS);
+        }
+        let file = options.open(&resolved)?;
         let meta = file.metadata()?;
-        if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        if !(meta.is_file() || allow_dir && meta.is_dir())
+            || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "not a regular file",

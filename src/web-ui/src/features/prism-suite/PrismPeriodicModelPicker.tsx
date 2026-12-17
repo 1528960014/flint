@@ -955,10 +955,12 @@ export const PrismPeriodicModelPicker: React.FC<PrismPeriodicModelPickerProps> =
   return (
     <div
       className={`prism-periodic-picker prism-periodic-picker--${mode}`}
+      data-openbitfun-component="prism-suite"
+      data-openbitfun-part="periodicPicker"
       data-testid="prism-periodic-model-picker"
       data-periodic-mode={mode}
     >
-      <div className="prism-periodic-picker__toolbar">
+      <div className="prism-periodic-picker__toolbar" data-openbitfun-component="prism-suite" data-openbitfun-part="periodicToolbar">
         <span className="prism-periodic-picker__caption">
           元素周期表模型台 · {flatModels.length} 模型
         </span>
@@ -1041,14 +1043,14 @@ export const PrismPeriodicModelPicker: React.FC<PrismPeriodicModelPickerProps> =
       ) : (
         <div className="prism-periodic-picker__stage-3d-wrap">
           {preview && (
-            <div className="prism-periodic-picker__oled-bar" data-testid="prism-periodic-oled">
+            <div className="prism-periodic-picker__oled-bar" data-openbitfun-component="prism-suite" data-openbitfun-part="periodicOled" data-testid="prism-periodic-oled">
               <span className="prism-periodic-picker__oled-badge">{preview.symbol}</span>
               <span className="prism-periodic-picker__oled-title">{preview.title}</span>
               <span className="prism-periodic-picker__oled-sub">{preview.subtitle}</span>
               <span className="prism-periodic-picker__oled-hint">拖拽底座可旋转视角</span>
             </div>
           )}
-          <div className="prism-periodic-picker__stage-3d" ref={stage3dRef}>
+          <div className="prism-periodic-picker__stage-3d" data-openbitfun-component="prism-suite" data-openbitfun-part="periodicStage" ref={stage3dRef}>
             <canvas ref={canvas3dRef} className="prism-periodic-picker__canvas-3d" />
             {!webglReady && (
               <div className="prism-periodic-picker__fallback-strip">

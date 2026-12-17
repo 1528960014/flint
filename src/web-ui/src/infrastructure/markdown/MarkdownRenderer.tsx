@@ -1,5 +1,6 @@
 import { BoundedResourceCache } from '@/shared/utils/BoundedResourceCache';
 import { lazyWithRecovery } from '@/shared/utils/lazyWithRecovery';
+import { createModuleLoader } from '@/shared/utils/moduleLoader';
 import { useResourceFileAccess, type ResourceFileAccess } from '@/infrastructure/api/ResourceFileContext';
 /**
  * Markdown component
@@ -23,14 +24,17 @@ import {
   canPreviewAsInlineVisual,
   remarkFlintVisual,
 } from './flintVisual';
-import { rehypeRawIfNeeded } from './rehypeRawIfNeeded';
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
+import type { PluggableList } from 'unified';
+import type { Components } from 'react-markdown';
 import { visit } from 'unist-util-visit';
 import { i18nService } from '@/infrastructure/i18n';
 import { AsyncPrismSyntaxHighlighter } from './AsyncPrismSyntaxHighlighter';
 import { MarkdownCodeBody } from './MarkdownCodeBody';
 import { buildMarkdownPrismStyle } from './markdownPrismTheme';
-import { globalAPI, systemAPI, workspaceAPI } from '@/infrastructure/api';
+import { globalAPI } from '@/infrastructure/api/service-api/GlobalAPI';
+import { systemAPI } from '@/infrastructure/api/service-api/SystemAPI';
+import { workspaceAPI } from '@/infrastructure/api/service-api/WorkspaceAPI';
 import { getPrismLanguageFromAlias } from '@/infrastructure/language-detection';
 import { useAppearance } from '@/infrastructure/appearance';
 import { contextMenuController } from '@/shared/context-menu-system/core/ContextMenuController';
@@ -77,7 +81,23 @@ import {
 
 const log = createLogger('Markdown');
 
+interface MarkdownRawHtmlRendererProps {
+  markdownContent: string;
+  remarkPlugins: PluggableList;
+  rehypePlugins: PluggableList;
+  urlTransform: (value: string, key?: string) => string;
+  components: Components;
+}
+
 const MarkdownMathRenderer = lazyWithRecovery(() => import('./MarkdownMathRenderer'));
+let resolvedRawHtmlRenderer: React.ComponentType<MarkdownRawHtmlRendererProps> | null = null;
+const loadMarkdownRawHtmlRenderer = createModuleLoader(() =>
+  import('./MarkdownRawHtmlRenderer').then(module => {
+    resolvedRawHtmlRenderer = module.default;
+    return module;
+  }),
+);
+const MarkdownRawHtmlRenderer = React.lazy(loadMarkdownRawHtmlRenderer);
 const MermaidBlock = lazyWithRecovery(() => import('./MermaidBlock').then(module => ({ default: module.MermaidBlock })));
 const ArchitectureBlock = lazyWithRecovery(() => import('./ArchitectureBlock').then(module => ({ default: module.ArchitectureBlock })));
 const InlineVisualCard = lazyWithRecovery(() => import('./InlineVisualCard').then(module => ({ default: module.InlineVisualCard })));
@@ -293,13 +313,42 @@ function mayNeedWorkspacePathForMarkdownLinks(content: string): boolean {
     /<a\s+[^>]*href=["']\s*(?!https?:|mailto:|visualization:|tab:|#)[^"']+["']/i.test(content);
 }
 
-function stripMarkdownCodeForMathCheck(content: string): string {
+function stripMarkdownCodeBlocks(content: string): string {
   let stripped = content;
   if (stripped.includes('```') || stripped.includes('~~~')) {
-    stripped = stripped.replace(
-      /(^[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^[ \t]{0,3}\2[ \t]*$|$))/gm,
-      '\n',
-    );
+    const lines = stripped.split('\n');
+    const kept: string[] = [];
+    let fenceChar = '';
+    let fenceLen = 0;
+    let fenceStartIdx = -1;
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      if (!fenceChar) {
+        const openMatch = /^[ \t]{0,3}(`{3,}|~{3,})/.exec(line);
+        if (openMatch) {
+          fenceChar = openMatch[1][0];
+          fenceLen = openMatch[1].length;
+          fenceStartIdx = i;
+          continue;
+        }
+        kept.push(line);
+      } else {
+        const closeMatch = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+        if (closeMatch && closeMatch[1][0] === fenceChar && closeMatch[1].length >= fenceLen) {
+          fenceChar = '';
+          fenceLen = 0;
+          fenceStartIdx = -1;
+          kept.push('');
+        }
+      }
+    }
+    // Unclosed fence: keep the tail lines so prose/HTML after a stray fence line is never swallowed.
+    if (fenceChar && fenceStartIdx >= 0) {
+      for (let i = fenceStartIdx; i < lines.length; i += 1) {
+        kept.push(lines[i]);
+      }
+    }
+    stripped = kept.join('\n');
   }
   if (stripped.includes('`')) {
     stripped = stripped.replace(/(`+)[^\n]*?\1/g, ' ');
@@ -320,7 +369,7 @@ function mayContainMarkdownMath(content: string): boolean {
     return false;
   }
 
-  const prose = stripMarkdownCodeForMathCheck(content);
+  const prose = stripMarkdownCodeBlocks(content);
   if (prose.includes('$$') || prose.includes('\\(') || prose.includes('\\[')) {
     return true;
   }
@@ -328,6 +377,123 @@ function mayContainMarkdownMath(content: string): boolean {
   return /(^|[^\\$])\$[^$\n]{1,240}\$(?!\d)/.test(prose);
 }
 
+const RAW_HTML_TAG_NAMES = new Set<string>([
+  ...(defaultSchema.tagNames ?? []),
+  'details',
+  'summary',
+  'script',
+  'style',
+  'iframe',
+  'object',
+  'embed',
+  'svg',
+  'math',
+  'font',
+  'center',
+  'mark',
+  'figure',
+  'figcaption',
+  'main',
+  'nav',
+  'header',
+  'footer',
+  'aside',
+  'article',
+  'section',
+  'video',
+  'audio',
+  'source',
+  'picture',
+  'canvas',
+  'form',
+  'label',
+  'button',
+  'select',
+  'option',
+  'textarea',
+  'abbr',
+  'cite',
+  'small',
+  'u',
+  's',
+  'b',
+  'i',
+]);
+
+const RAW_HTML_CANDIDATE_PATTERN = /<(?:!--|!doctype(?=[\s>])|\/?([a-z][a-z0-9-]*)(?=[\s/>]))/gi;
+
+export function mayContainRawHtml(content: string): boolean {
+  if (!content || !content.includes('<')) {
+    return false;
+  }
+  const prose = stripMarkdownCodeBlocks(content);
+  if (!prose.includes('<')) {
+    return false;
+  }
+  RAW_HTML_CANDIDATE_PATTERN.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = RAW_HTML_CANDIDATE_PATTERN.exec(prose)) !== null) {
+    const tagName = match[1];
+    if (!tagName) {
+      // HTML comment (`<!--`) or `<!DOCTYPE ...>`
+      return true;
+    }
+    // Reject type-parameter style generics like `Vec<u8>`, `Promise<void>`, `Result<T, E>`
+    // while preserving real inline/block HTML tags (including `foo<b>bar</b>` and `<details>`).
+    const prevChar = match.index > 0 ? prose[match.index - 1] : '';
+    const isPrecededByIdent = Boolean(prevChar && /[A-Za-z0-9_$]/.test(prevChar));
+    const lower = tagName.toLowerCase();
+    if (tagName === lower && RAW_HTML_TAG_NAMES.has(lower)) {
+      // Single-letter lowercase tags after an identifier like `f<i>` or `Array<s>`
+      // are rare in prose unless paired (`foo<b>bar</b>`, `x<sup>2</sup>`).
+      if (!isPrecededByIdent || tagName.length > 1 || prose.includes(`</${tagName}>`)) {
+        return true;
+      }
+      continue;
+    }
+    if (tagName !== lower && RAW_HTML_TAG_NAMES.has(lower) && tagName === tagName.toUpperCase()) {
+      if (!isPrecededByIdent) {
+        return true;
+      }
+      continue;
+    }
+    if (!isPrecededByIdent && tagName === lower && lower.includes('-')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Local silent boundary for the lazy raw-HTML renderer: if chunk transport fails,
+ * quietly fall back to the safe plain-Markdown renderer instead of showing an error card.
+ */
+class RawHtmlFallbackBoundary extends Component<
+  { children: ReactNode; fallback: ReactNode; resetKey: string },
+  { hasError: boolean }
+> {
+  state = { hasError: false };
+
+  static getDerivedStateFromError(): { hasError: boolean } {
+    return { hasError: true };
+  }
+
+  componentDidCatch(error: Error): void {
+    log.warn('Lazy MarkdownRawHtmlRenderer failed, falling back to basic Markdown', {
+      message: error.message,
+    });
+  }
+
+  componentDidUpdate(prevProps: { resetKey: string }): void {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.hasError) {
+      this.setState({ hasError: false });
+    }
+  }
+
+  render(): ReactNode {
+    return this.state.hasError ? this.props.fallback : this.props.children;
+  }
+}
 /** Catches render errors from react-markdown/remark-gfm (e.g. RegExp in transformGfmAutolinkLiterals) and shows plain text fallback. */
 class MarkdownErrorBoundary extends Component<
   { children: ReactNode; fallbackContent: string },
@@ -1167,6 +1333,10 @@ const MarkdownSurface = React.memo<MarkdownRendererProps & { thinking?: boolean;
     () => mayContainMarkdownMath(markdownContent),
     [markdownContent],
   );
+  const shouldUseRawHtmlRenderer = useMemo(
+    () => !shouldUseMathRenderer && mayContainRawHtml(markdownContent),
+    [markdownContent, shouldUseMathRenderer],
+  );
 
   const handleFileViewRequest = useCallback((filePath: string, fileName: string, lineRange?: LineRange) => {
     let targetPath = filePath;
@@ -1971,27 +2141,58 @@ const MarkdownSurface = React.memo<MarkdownRendererProps & { thinking?: boolean;
   // Ordinary thinking text never enters the full-document remark/rehype pipeline.
   const renderThinkingFragment = useCallback((fragment: string, inline: boolean, math: boolean) => {
     const fragmentComponents = inline ? { ...components, p: InlineFragment } : components;
+    const fragmentRemarkPlugins: PluggableList = [
+      [remarkGfm, markdownGfmOptions],
+      remarkAutolinkBoundaries,
+      remarkAutolinkInternalLinks,
+    ];
+    const fragmentRehypePlugins: PluggableList = [
+      [rehypeWindowsDrivePaths, { markdownSource: fragment }],
+      [rehypeSanitize, sanitizeSchema],
+    ];
     const basicFragment = (
       <ReactMarkdown
-        remarkPlugins={[[remarkGfm, markdownGfmOptions], remarkAutolinkBoundaries, remarkAutolinkInternalLinks]}
-        rehypePlugins={[rehypeRawIfNeeded, [rehypeWindowsDrivePaths, { markdownSource: fragment }], [rehypeSanitize, sanitizeSchema]]}
+        remarkPlugins={fragmentRemarkPlugins}
+        rehypePlugins={fragmentRehypePlugins}
         urlTransform={markdownUrlTransform}
         components={fragmentComponents}
       >{fragment}</ReactMarkdown>
     );
-    return math ? (
-      <React.Suspense fallback={basicFragment}>
-        <MarkdownMathRenderer
-          markdownContent={fragment}
-          isStreaming={isStreaming}
-          components={fragmentComponents}
-          sanitizeSchema={sanitizeSchema}
-          remarkAutolinkComputerFileLinks={remarkAutolinkInternalLinks}
-          urlTransform={markdownUrlTransform}
-          inline={inline}
-        />
-      </React.Suspense>
-    ) : basicFragment;
+    if (math) {
+      return (
+        <React.Suspense fallback={basicFragment}>
+          <MarkdownMathRenderer
+            markdownContent={fragment}
+            isStreaming={isStreaming}
+            components={fragmentComponents}
+            sanitizeSchema={sanitizeSchema}
+            remarkAutolinkComputerFileLinks={remarkAutolinkInternalLinks}
+            urlTransform={markdownUrlTransform}
+            inline={inline}
+          />
+        </React.Suspense>
+      );
+    }
+    if (!mayContainRawHtml(fragment)) {
+      return basicFragment;
+    }
+    const RawHtmlComponent = resolvedRawHtmlRenderer ?? MarkdownRawHtmlRenderer;
+    const rawHtmlPendingFallback = (
+      <span data-markdown-pending="raw-html" aria-hidden="true" />
+    );
+    return (
+      <RawHtmlFallbackBoundary fallback={basicFragment} resetKey={fragment}>
+        <React.Suspense fallback={rawHtmlPendingFallback}>
+          <RawHtmlComponent
+            markdownContent={fragment}
+            remarkPlugins={fragmentRemarkPlugins}
+            rehypePlugins={fragmentRehypePlugins}
+            urlTransform={markdownUrlTransform}
+            components={fragmentComponents}
+          />
+        </React.Suspense>
+      </RawHtmlFallbackBoundary>
+    );
   }, [components, isStreaming]);
   const basicRemarkPlugins = useMemo(
     () => [
@@ -2007,7 +2208,6 @@ const MarkdownSurface = React.memo<MarkdownRendererProps & { thinking?: boolean;
   );
   const basicRehypePlugins = useMemo(
     () => [
-      rehypeRawIfNeeded,
       [rehypeWindowsDrivePaths, { markdownSource: markdownContent }],
       [rehypeSanitize, sanitizeSchema],
       [rehypeSourceRange, sourceRange],
@@ -2065,6 +2265,30 @@ const MarkdownSurface = React.memo<MarkdownRendererProps & { thinking?: boolean;
               imageThumbnails={imageThumbnails}
             />
           </React.Suspense>
+        ) : shouldUseRawHtmlRenderer ? (
+          (() => {
+            const RawHtmlComponent = resolvedRawHtmlRenderer ?? MarkdownRawHtmlRenderer;
+            // While the ~185 kB raw-HTML chunk resolves on its first hit, keep the
+            // placeholder blank instead of flashing unparsed `<details>`/`<table>`
+            // literal tags; if the chunk fails, RawHtmlFallbackBoundary silently
+            // degrades to `basicMarkdownRenderer`.
+            const rawHtmlPendingFallback = (
+              <div data-markdown-pending="raw-html" aria-hidden="true" />
+            );
+            return (
+              <RawHtmlFallbackBoundary fallback={basicMarkdownRenderer} resetKey={markdownContent}>
+                <React.Suspense fallback={rawHtmlPendingFallback}>
+                  <RawHtmlComponent
+                    markdownContent={markdownContent}
+                    remarkPlugins={basicRemarkPlugins}
+                    rehypePlugins={basicRehypePlugins}
+                    urlTransform={markdownUrlTransform}
+                    components={components}
+                  />
+                </React.Suspense>
+              </RawHtmlFallbackBoundary>
+            );
+          })()
         ) : basicMarkdownRenderer}
       </MarkdownErrorBoundary>
       <ImageLightbox image={imagePreview} onClose={() => setImagePreview(null)} />

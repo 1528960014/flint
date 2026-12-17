@@ -38,31 +38,32 @@ $model-mode-dust-sizes: ();
     height: var(--openbitfun-control-chat-composer-control-height);
     padding: 0 9px;
     border-radius: var(--openbitfun-radius-pill);
-    border: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-subtle);
-    background: color-mix(in srgb, var(--openbitfun-color-surface-subtle) 70%, transparent);
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+    background: color-mix(in srgb, var(--openbitfun-color-surface-subtle) 72%, transparent);
+    box-shadow: var(--flint-specular-subtle);
     color: var(--openbitfun-color-content-secondary);
     font-size: var(--openbitfun-type-flow-control-font-size);
     font-weight: var(--openbitfun-type-body-sm-font-weight);
     cursor: pointer;
     transition:
-      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      border-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      opacity var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      transform var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
+      color var(--flint-dur-fast) var(--flint-ease-snappy),
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      opacity var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-snappy);
     outline: none;
     opacity: 1;
     white-space: nowrap;
     letter-spacing: var(--openbitfun-type-modifier-tracking-wide-letter-spacing);
 
     &:hover:not(:disabled) {
-      border-color: var(--openbitfun-color-border-default);
+      border-color: var(--flint-hairline-elevated);
       background: var(--openbitfun-color-action-quiet-hover);
       color: var(--openbitfun-color-content-primary);
     }
 
     &:active:not(:disabled) {
-      transform: scale(var(--flint-press-scale, 0.97));
+      transform: scale(var(--flint-press-scale));
       background: var(--openbitfun-color-action-neutral-surface-hover);
     }
 
@@ -72,7 +73,7 @@ $model-mode-dust-sizes: ();
     }
 
     &--open {
-      border-color: var(--openbitfun-color-border-default);
+      border-color: var(--flint-hairline-elevated);
       background: var(--openbitfun-color-action-neutral-surface-hover);
       color: var(--openbitfun-color-content-primary);
     }
@@ -101,7 +102,7 @@ $model-mode-dust-sizes: ();
     min-inline-size: 0;
     max-inline-size: 7rem;
     padding-inline-start: var(--openbitfun-space-1);
-    border-inline-start: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-subtle);
+    border-inline-start: var(--openbitfun-border-width-default) solid var(--flint-hairline);
   }
 
   &__fast-icon {
@@ -203,8 +204,8 @@ $model-mode-dust-sizes: ();
     z-index: var(--openbitfun-layer-popover);
     transform-origin: left top;
     transition:
-      opacity 170ms cubic-bezier(0.22, 1, 0.36, 1),
-      transform 170ms cubic-bezier(0.22, 1, 0.36, 1);
+      opacity 170ms var(--flint-ease-spring),
+      transform 170ms var(--flint-ease-spring);
 
     &[data-open='true']:not([data-keyboard-open='true']) {
       @starting-style {
@@ -536,8 +537,8 @@ $model-mode-dust-sizes: ();
   // the surface resizing on its own.
   &__level {
     transition:
-      opacity 170ms cubic-bezier(0.22, 1, 0.36, 1),
-      transform 170ms cubic-bezier(0.22, 1, 0.36, 1);
+      opacity 170ms var(--flint-ease-spring),
+      transform 170ms var(--flint-ease-spring);
 
     &[data-direction='forward'] {
       @starting-style {
@@ -680,7 +681,7 @@ $model-mode-dust-sizes: ();
     padding: 6px;
     gap: 4px;
     transform-origin: center bottom;
-    animation: openbitfun-model-picker-enter-right 150ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation: openbitfun-model-picker-enter-right 150ms var(--flint-ease-spring) both;
   }
 
   &__picker-header {

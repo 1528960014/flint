@@ -1,22 +1,207 @@
 import { useI18n } from '@/infrastructure/i18n/hooks/useI18n';
-import React, { useEffect, useRef } from 'react';
-import { channelCssRgb, formatUsd, splitToken } from './homeFormat';
-import type { HomeTelemetrySnapshot } from './homeTelemetryTypes';
+import React, { useEffect, useRef, useState } from 'react';
+import { Portal } from '@openbitfun/ui';
+import { channelCssRgb, formatUsd, formatVibeTokens } from './homeFormat';
+import type { HomeTelemetrySnapshot, HomeTimeRange } from './homeTelemetryTypes';
+
+export type PosterThemeMode = 'dark' | 'light';
 
 export interface HomePosterModalProps {
   open: boolean;
   snapshot: HomeTelemetrySnapshot;
+  locale?: string;
+  initialThemeMode?: PosterThemeMode;
   onClose: () => void;
-  onNotify: (message: string) => void;
+  onNotify: (message: string, level?: 'success' | 'error') => void;
 }
 
-const HEAT_RGB_DARK: ReadonlyArray<readonly [number, number, number]> = [
-  [27, 34, 52],
-  [49, 44, 98],
-  [82, 66, 173],
-  [122, 99, 230],
-  [174, 154, 255],
-];
+type RgbTuple = readonly [number, number, number];
+
+const FALLBACK_ACCENT_DARK: RgbTuple = [232, 155, 82];
+const FALLBACK_ACCENT_LIGHT: RgbTuple = [163, 70, 18];
+
+const POSTER_RANGE_KEYS: Record<HomeTimeRange, string> = {
+  today: 'home.poster.rangeToday',
+  '7d': 'home.poster.range7d',
+  '30d': 'home.poster.range30d',
+  '90d': 'home.poster.range90d',
+  all: 'home.poster.rangeAll',
+};
+
+/** Pre-localized strings handed to the bitmap painter (canvas text cannot call hooks). */
+export interface PosterCanvasCopy {
+  tag: string;
+  tokensLine: string;
+  cacheHitLabel: string;
+  costLabel: string;
+  channelTitle: string;
+}
+
+function detectDocumentThemeMode(fallback: PosterThemeMode): PosterThemeMode {
+  if (typeof document === 'undefined') return fallback;
+  const attr = document.documentElement.getAttribute('data-openbitfun-appearance-mode');
+  if (attr === 'dark' || attr === 'light') return attr;
+  return fallback;
+}
+
+function parseColorToRgb(raw: string): RgbTuple | null {
+  const value = raw.trim();
+  if (!value) return null;
+
+  const hex3 = /^#([0-9a-f]{3})$/i.exec(value);
+  if (hex3) {
+    const [r, g, b] = hex3[1].split('').map((c) => parseInt(c + c, 16));
+    return [r, g, b];
+  }
+
+  const hex6 = /^#([0-9a-f]{6})(?:[0-9a-f]{2})?$/i.exec(value);
+  if (hex6) {
+    const h = hex6[1];
+    return [
+      parseInt(h.slice(0, 2), 16),
+      parseInt(h.slice(2, 4), 16),
+      parseInt(h.slice(4, 6), 16),
+    ];
+  }
+
+  const rgbMatch = /^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)/i.exec(value);
+  if (rgbMatch) {
+    const clamp = (n: number) => Math.max(0, Math.min(255, Math.round(n)));
+    return [
+      clamp(Number(rgbMatch[1])),
+      clamp(Number(rgbMatch[2])),
+      clamp(Number(rgbMatch[3])),
+    ];
+  }
+
+  return null;
+}
+
+export function resolveLiveAccentRgb(mode: PosterThemeMode): RgbTuple {
+  const fallback = mode === 'light' ? FALLBACK_ACCENT_LIGHT : FALLBACK_ACCENT_DARK;
+  if (typeof window === 'undefined' || typeof document === 'undefined') return fallback;
+
+  try {
+    const raw = window
+      .getComputedStyle(document.documentElement)
+      .getPropertyValue('--openbitfun-color-accent-default')
+      .trim();
+
+    const parsed = parseColorToRgb(raw);
+    if (parsed) return parsed;
+
+    // Fallback normalization via probe element for CSS color-mix() or named colors
+    if (raw && document.body) {
+      const probe = document.createElement('span');
+      probe.style.color = raw;
+      probe.style.display = 'none';
+      document.body.appendChild(probe);
+      const computed = window.getComputedStyle(probe).color;
+      probe.remove();
+      const probed = parseColorToRgb(computed);
+      if (probed) return probed;
+    }
+  } catch {
+    // Ignore computed style errors in non-browser environments
+  }
+  return fallback;
+}
+
+function mixRgb(base: RgbTuple, target: RgbTuple, ratio: number): RgbTuple {
+  const t = Math.max(0, Math.min(1, ratio));
+  return [
+    Math.round(base[0] + (target[0] - base[0]) * t),
+    Math.round(base[1] + (target[1] - base[1]) * t),
+    Math.round(base[2] + (target[2] - base[2]) * t),
+  ];
+}
+
+function rgbStr(rgb: RgbTuple, alpha?: number): string {
+  return alpha === undefined
+    ? `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`
+    : `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${alpha})`;
+}
+
+interface PosterPalette {
+  canvasBg: string;
+  cardBg: string;
+  cardBorder: string;
+  glow1: string;
+  glow1Fade: string;
+  glow2: string;
+  glow2Fade: string;
+  accentText: string;
+  accentBar: string;
+  primaryText: string;
+  secondaryText: string;
+  mutedText: string;
+  footerText: string;
+  statBg: string;
+  statBorder: string;
+  successText: string;
+  trackBg: string;
+  heatScale: ReadonlyArray<RgbTuple>;
+}
+
+function buildPosterPalette(mode: PosterThemeMode, accent: RgbTuple): PosterPalette {
+  if (mode === 'light') {
+    const heatBase: RgbTuple = [235, 234, 229];
+    return {
+      canvasBg: '#f6f5f1',
+      cardBg: 'rgba(255, 255, 255, 0.96)',
+      cardBorder: 'rgba(31, 30, 28, 0.1)',
+      glow1: rgbStr(accent, 0.16),
+      glow1Fade: 'rgba(246, 245, 241, 0)',
+      glow2: rgbStr(accent, 0.08),
+      glow2Fade: 'rgba(246, 245, 241, 0)',
+      accentText: rgbStr(accent),
+      accentBar: rgbStr(accent),
+      primaryText: '#1c1b18',
+      secondaryText: 'rgba(28, 27, 24, 0.68)',
+      mutedText: 'rgba(28, 27, 24, 0.56)',
+      footerText: 'rgba(28, 27, 24, 0.45)',
+      statBg: 'rgba(28, 27, 24, 0.035)',
+      statBorder: 'rgba(28, 27, 24, 0.09)',
+      successText: '#157a3c',
+      trackBg: 'rgba(28, 27, 24, 0.08)',
+      heatScale: [
+        heatBase,
+        mixRgb(heatBase, accent, 0.28),
+        mixRgb(heatBase, accent, 0.52),
+        mixRgb(heatBase, accent, 0.76),
+        accent,
+      ],
+    };
+  }
+
+  const heatBase: RgbTuple = [34, 35, 40];
+  return {
+    canvasBg: '#161618',
+    cardBg: 'rgba(27, 28, 32, 0.95)',
+    cardBorder: 'rgba(255, 255, 255, 0.1)',
+    glow1: rgbStr(accent, 0.22),
+    glow1Fade: 'rgba(22, 22, 24, 0)',
+    glow2: 'rgba(255, 255, 255, 0.05)',
+    glow2Fade: 'rgba(22, 22, 24, 0)',
+    accentText: rgbStr(mixRgb(accent, [255, 255, 255], 0.14)),
+    accentBar: rgbStr(accent),
+    primaryText: '#f4f4f6',
+    secondaryText: 'rgba(244, 244, 246, 0.66)',
+    mutedText: 'rgba(244, 244, 246, 0.56)',
+    footerText: 'rgba(244, 244, 246, 0.44)',
+    statBg: 'rgba(255, 255, 255, 0.05)',
+    statBorder: 'rgba(255, 255, 255, 0.09)',
+    successText: '#5ee08e',
+    trackBg: 'rgba(255, 255, 255, 0.08)',
+    heatScale: [
+      heatBase,
+      mixRgb(heatBase, accent, 0.28),
+      mixRgb(heatBase, accent, 0.52),
+      mixRgb(heatBase, accent, 0.76),
+      accent,
+    ],
+  };
+}
 
 function drawRoundRect(
   ctx: CanvasRenderingContext2D,
@@ -35,234 +220,358 @@ function drawRoundRect(
   ctx.closePath();
 }
 
-function drawPosterCanvas(canvas: HTMLCanvasElement, snap: HomeTelemetrySnapshot, unpriced: string): void {
+function fitText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string {
+  if (ctx.measureText(text).width <= maxWidth) return text;
+  let end = text.length;
+  while (end > 1 && ctx.measureText(`${text.slice(0, end)}…`).width > maxWidth) {
+    end -= 1;
+  }
+  return `${text.slice(0, end)}…`;
+}
+
+function drawPosterCanvas(
+  canvas: HTMLCanvasElement,
+  snap: HomeTelemetrySnapshot,
+  copy: PosterCanvasCopy,
+  unpriced: string,
+  locale: string,
+  mode: PosterThemeMode,
+  accentRgb: RgbTuple,
+): void {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   const W = canvas.width;
   const H = canvas.height;
+  const palette = buildPosterPalette(mode, accentRgb);
 
-  ctx.fillStyle = 'rgb(9, 12, 20)';
+  ctx.fillStyle = palette.canvasBg;
   ctx.fillRect(0, 0, W, H);
 
   const g1 = ctx.createRadialGradient(220, 40, 10, 220, 40, 440);
-  g1.addColorStop(0, 'rgba(99, 148, 255, 0.24)');
-  g1.addColorStop(1, 'rgba(9, 12, 20, 0)');
+  g1.addColorStop(0, palette.glow1);
+  g1.addColorStop(1, palette.glow1Fade);
   ctx.fillStyle = g1;
   ctx.fillRect(0, 0, W, H);
 
-  const g2 = ctx.createRadialGradient(780, 480, 10, 780, 480, 380);
-  g2.addColorStop(0, 'rgba(167, 139, 250, 0.22)');
-  g2.addColorStop(1, 'rgba(9, 12, 20, 0)');
+  const g2 = ctx.createRadialGradient(820, 500, 10, 820, 500, 380);
+  g2.addColorStop(0, palette.glow2);
+  g2.addColorStop(1, palette.glow2Fade);
   ctx.fillStyle = g2;
   ctx.fillRect(0, 0, W, H);
 
-  drawRoundRect(ctx, 24, 24, W - 48, H - 48, 22);
-  ctx.fillStyle = 'rgba(17, 21, 32, 0.86)';
+  drawRoundRect(ctx, 24, 24, W - 48, H - 48, 18);
+  ctx.fillStyle = palette.cardBg;
   ctx.fill();
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+  ctx.strokeStyle = palette.cardBorder;
   ctx.lineWidth = 1.5;
   ctx.stroke();
 
-  const rangeNames: Record<string, string> = {
-    '7d': '近 7 天',
-    '30d': '近 30 天',
-    '90d': '近 90 天',
-    all: '全年',
-  };
-  const subTag = `FLINT 算力战报 · ${rangeNames[snap.range] || '近 90 天'}${snap.focusLabel ? ` · ${snap.focusLabel}` : ''}`;
-  ctx.fillStyle = 'rgb(123, 140, 255)';
-  ctx.font = '600 14px "Inter", "Microsoft YaHei UI", sans-serif';
-  ctx.fillText(subTag, 56, 70);
+  ctx.fillStyle = palette.accentText;
+  ctx.font = '700 14px "SF Pro Display", "Microsoft YaHei UI", sans-serif';
+  ctx.fillText(fitText(ctx, copy.tag, W - 120), 56, 70);
 
-  ctx.fillStyle = 'rgb(242, 245, 252)';
-  ctx.font = '800 58px "JetBrains Mono", "Microsoft YaHei UI", sans-serif';
-  ctx.fillText(splitToken(snap.focusTotal).text, 54, 142);
+  ctx.fillStyle = palette.primaryText;
+  ctx.font = '800 54px "SF Mono", "Microsoft YaHei UI", monospace';
+  ctx.fillText(formatVibeTokens(snap.focusTotal, locale), 54, 140);
 
-  ctx.fillStyle = 'rgb(158, 170, 194)';
-  ctx.font = '500 18px "Inter", "Microsoft YaHei UI", sans-serif';
-  ctx.fillText(`Tokens · 连续活跃 ${snap.currentStreak} 天 · ${snap.sessions ?? '—'} 次会话`, 56, 174);
+  ctx.fillStyle = palette.secondaryText;
+  ctx.font = '500 15px "SF Pro Text", "Microsoft YaHei UI", sans-serif';
+  ctx.fillText(copy.tokensLine, 56, 174);
 
-  // Right Top Badges
-  drawRoundRect(ctx, 610, 56, 142, 92, 14);
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.04)';
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.09)';
-  ctx.stroke();
-  ctx.fillStyle = 'rgb(103, 116, 142)';
-  ctx.font = '600 11px "JetBrains Mono", sans-serif';
-  ctx.fillText('CACHE HIT', 626, 80);
-  ctx.fillStyle = 'rgb(52, 211, 153)';
-  ctx.font = '800 32px "JetBrains Mono", sans-serif';
-  ctx.fillText(snap.cacheHitPct === null ? '—' : `${snap.cacheHitPct}%`, 626, 126);
+  const stats = [
+    {
+      label: copy.cacheHitLabel,
+      val: snap.cacheHitPct != null ? `${snap.cacheHitPct}%` : '—',
+      col: palette.successText,
+    },
+    {
+      label: copy.costLabel,
+      val: snap.hasPricedUsage ? formatUsd(snap.pricedCostSum) : unpriced,
+      col: palette.primaryText,
+    },
+  ];
+  stats.forEach((st, idx) => {
+    const x = 626 + idx * 172;
+    drawRoundRect(ctx, x, 86, 158, 86, 12);
+    ctx.fillStyle = palette.statBg;
+    ctx.fill();
+    ctx.strokeStyle = palette.statBorder;
+    ctx.lineWidth = 1;
+    ctx.stroke();
 
-  drawRoundRect(ctx, 766, 56, 142, 92, 14);
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.04)';
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.09)';
-  ctx.stroke();
-  ctx.fillStyle = 'rgb(103, 116, 142)';
-  ctx.font = '600 11px "JetBrains Mono", sans-serif';
-  ctx.fillText('EST. COST', 782, 80);
-  ctx.fillStyle = 'rgb(242, 245, 252)';
-  ctx.font = '800 32px "JetBrains Mono", sans-serif';
-  ctx.fillText(snap.hasPricedUsage === false ? '—' : formatUsd(snap.pricedCostSum), 782, 126);
+    ctx.fillStyle = palette.mutedText;
+    ctx.font = '600 11.5px "SF Pro Text", "Microsoft YaHei UI", sans-serif';
+    ctx.fillText(fitText(ctx, st.label, 134), x + 12, 112);
 
-  // 52-week dot constellation
-  let maxY = 1;
-  for (const d of snap.heatDays) {
-    if (d.total > maxY) maxY = d.total;
-  }
-  const startX = 56;
-  const startY = 212;
-  const step = 16.4;
-  const sizes = [5, 8.5, 10, 11.5, 12.5];
+    ctx.fillStyle = st.col;
+    ctx.font = '700 26px "SF Mono", monospace';
+    ctx.fillText(fitText(ctx, st.val, 134), x + 12, 152);
+  });
+
+  // 52-week Heatmap matrix (respecting inRange)
+  const cell = 13;
+  const gap = 4;
+  const ox = 56;
+  const oy = 212;
+  const maxDay = Math.max(1, ...snap.heatDays.filter((d) => d.inRange !== false).map((d) => d.total));
   snap.heatDays.forEach((d, idx) => {
-    const col = Math.floor(idx / 7);
-    const row = idx % 7;
-    const r = d.total / maxY;
-    const lv = d.total <= 0 ? 0 : r < 0.2 ? 1 : r < 0.45 ? 2 : r < 0.72 ? 3 : 4;
-    const size = sizes[lv];
-    const cx = startX + col * step + (12.5 - size) / 2;
-    const cy = startY + row * 16 + (12.5 - size) / 2;
-    const [hr, hg, hb] = HEAT_RGB_DARK[lv];
-    drawRoundRect(ctx, cx, cy, size, size, 2.5);
-    ctx.fillStyle = `rgb(${hr}, ${hg}, ${hb})`;
+    const c = Math.floor(idx / 7);
+    const r = idx % 7;
+    const out = d.inRange === false;
+    const ratio = out ? 0 : d.total / maxDay;
+    const lv = out || d.total <= 0 ? 0 : ratio < 0.2 ? 1 : ratio < 0.45 ? 2 : ratio < 0.72 ? 3 : 4;
+    const rgb = palette.heatScale[lv];
+    ctx.fillStyle = out ? rgbStr(rgb, 0.35) : rgbStr(rgb);
+    drawRoundRect(ctx, ox + c * (cell + gap), oy + r * (cell + gap), cell, cell, 3.5);
     ctx.fill();
   });
 
-  // Bottom: Top Channels Distribution
-  ctx.fillStyle = 'rgb(158, 170, 194)';
-  ctx.font = '600 13px "Inter", "Microsoft YaHei UI", sans-serif';
-  ctx.fillText('算力渠道流量分布', 56, 366);
-
-  const channels = snap.channels
-    .filter(ch => ch.focusTokens > 0)
-    .sort((a, b) => b.focusTokens - a.focusTokens)
-    .slice(0, 5);
-  const maxC = channels[0] ? Math.max(1, channels[0].focusTokens) : 1;
+  // Active-slice channel breakdown bars
+  const activeChannels = snap.channels.filter((ch) => ch.focusTokens > 0);
+  const channels = activeChannels.slice(0, 4);
+  const denom = Math.max(1, snap.focusTotal);
+  const baseY = 362;
+  ctx.fillStyle = palette.mutedText;
+  ctx.font = '600 12px "SF Pro Text", "Microsoft YaHei UI", sans-serif';
+  ctx.fillText(copy.channelTitle, 56, baseY);
 
   channels.forEach((ch, idx) => {
-    const y = 392 + idx * 30;
-    const colCss = channelCssRgb(ch.series, 'dark');
-    ctx.fillStyle = colCss;
-    ctx.beginPath();
-    ctx.arc(62, y - 4, 4.5, 0, Math.PI * 2);
+    const y = baseY + 26 + idx * 36;
+    const pct = Math.min(100, Math.round((ch.focusTokens / denom) * 100));
+    ctx.fillStyle = palette.primaryText;
+    ctx.font = '600 13px "SF Pro Text", "Microsoft YaHei UI", sans-serif';
+    ctx.fillText(fitText(ctx, ch.name, 148), 56, y);
+
+    drawRoundRect(ctx, 214, y - 10, 512, 10, 5);
+    ctx.fillStyle = palette.trackBg;
     ctx.fill();
 
-    ctx.fillStyle = 'rgb(242, 245, 252)';
-    ctx.font = '600 13px "Inter", "Microsoft YaHei UI", sans-serif';
-    ctx.fillText(ch.name.slice(0, 16), 78, y);
-
-    const barX = 230;
-    const barMaxW = 470;
-    const barW = ch.focusTokens > 0 ? Math.max(8, (ch.focusTokens / maxC) * barMaxW) : 0;
-    drawRoundRect(ctx, barX, y - 10, barMaxW, 8, 4);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
+    drawRoundRect(ctx, 214, y - 10, Math.max(8, Math.round((512 * pct) / 100)), 10, 5);
+    ctx.fillStyle = idx === 0 ? palette.accentBar : channelCssRgb(ch.series, mode);
     ctx.fill();
-    if (barW > 0) {
-      drawRoundRect(ctx, barX, y - 10, barW, 8, 4);
-      ctx.fillStyle = colCss;
-      ctx.fill();
-    }
 
-    ctx.fillStyle = 'rgb(242, 245, 252)';
-    ctx.font = '700 13px "JetBrains Mono", sans-serif';
-    ctx.textAlign = 'right';
-    ctx.fillText(splitToken(ch.focusTokens).text, 816, y);
-    ctx.fillStyle = 'rgb(158, 170, 194)';
-    ctx.fillText(ch.priced ? formatUsd(ch.costUSD) : unpriced, 904, y);
-    ctx.textAlign = 'left';
+    ctx.fillStyle = palette.secondaryText;
+    ctx.font = '600 12.5px "SF Mono", monospace';
+    ctx.fillText(
+      `${formatVibeTokens(ch.focusTokens, locale)} · ${pct}%`,
+      742,
+      y,
+    );
   });
+
+  ctx.fillStyle = palette.footerText;
+  ctx.font = '500 12px "SF Mono", monospace';
+  const today = new Date().toISOString().slice(0, 10);
+  ctx.fillText(`FLINT WORKBENCH · ${today}`, 56, H - 50);
+  ctx.fillText('flint.daydream.click', W - 210, H - 50);
 }
 
 export const HomePosterModal: React.FC<HomePosterModalProps> = ({
   open,
   snapshot,
+  locale = 'zh-CN',
+  initialThemeMode,
   onClose,
   onNotify,
 }) => {
   const { t } = useI18n('scenes/personal-overview');
-  const unpriced = t('usage.unpriced');
-  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const surfaceRef = useRef<HTMLDivElement | null>(null);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const resolvedDefaultMode: PosterThemeMode = initialThemeMode ?? detectDocumentThemeMode('dark');
+  const [posterMode, setPosterMode] = useState<PosterThemeMode>(resolvedDefaultMode);
+
+  useEffect(() => {
+    if (open) {
+      setPosterMode(initialThemeMode ?? detectDocumentThemeMode('dark'));
+    }
+  }, [open, initialThemeMode]);
+
+  // Initial focus + focus restore (escape/pointer-outside ordering is owned by the OverlayLayer stack).
+  useEffect(() => {
+    if (!open) return;
+    previousFocusRef.current = document.activeElement as HTMLElement | null;
+    closeBtnRef.current?.focus();
+    return () => {
+      previousFocusRef.current?.focus?.();
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open || !canvasRef.current) return;
-    drawPosterCanvas(canvasRef.current, snapshot, unpriced);
-  }, [open, snapshot, unpriced]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+    const accentRgb = resolveLiveAccentRgb(posterMode);
+    const rangeLabel = t(POSTER_RANGE_KEYS[snapshot.range] ?? 'home.poster.range7d');
+    const scope = snapshot.focusLabel
+      ? t('home.poster.canvasFocusScope', { label: snapshot.focusLabel })
+      : t('home.poster.canvasAllSources');
+    const sessionsText = snapshot.sessions != null
+      ? t('home.poster.canvasSessionsSuffix', { count: snapshot.sessions })
+      : '';
+    const streakText = snapshot.annualActivityReady === false
+      ? t('home.poster.canvasAnnualNotReady')
+      : t('home.poster.canvasStreak', { count: snapshot.currentStreak });
+    const copy: PosterCanvasCopy = {
+      tag: t('home.poster.canvasTag', { range: rangeLabel, scope }),
+      tokensLine: t('home.poster.canvasStatsLine', {
+        streak: streakText,
+        requests: snapshot.requests.toLocaleString('en-US'),
+        sessions: sessionsText,
+      }),
+      cacheHitLabel:
+        snapshot.cacheHitQuality === 'partial'
+          ? snapshot.cacheCoveragePct != null
+            ? t('home.poster.canvasCacheHitCoverage', { percent: snapshot.cacheCoveragePct })
+            : t('home.poster.canvasCacheHitPartial')
+          : t('home.poster.canvasCacheHit'),
+      costLabel:
+        snapshot.hasPricedUsage && (snapshot.unpricedTokens ?? 0) > 0
+          ? t('home.poster.canvasPartialCost', { percent: snapshot.priceCoveragePct ?? 0 })
+          : t('home.poster.canvasCost'),
+      channelTitle: t('home.poster.canvasChannelBreakdown'),
     };
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [onClose, open]);
+    drawPosterCanvas(canvasRef.current, snapshot, copy, t('usage.unpriced'), locale, posterMode, accentRgb);
+  }, [open, snapshot, t, locale, posterMode]);
 
   if (!open) return null;
 
   const handleDownload = () => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const a = document.createElement('a');
-    a.download = 'flint-telemetry-poster.png';
-    a.href = canvas.toDataURL('image/png');
-    a.click();
-    onNotify('已导出高清战报海报 PNG');
+    try {
+      const a = document.createElement('a');
+      a.download = `flint-telemetry-${new Date().toISOString().slice(0, 10)}.png`;
+      a.href = canvas.toDataURL('image/png');
+      a.click();
+      onNotify(t('home.poster.notifyDownloadStarted'), 'success');
+    } catch {
+      onNotify(t('home.poster.notifyDownloadFailed'), 'error');
+    }
   };
 
-  const handleCopy = () => {
-    const text = `Flint 算力战报：累计 ${splitToken(snapshot.focusTotal).text} Tokens · 连续活跃 ${snapshot.currentStreak} 天 · 缓存命中率 ${snapshot.cacheHitPct === null ? '—' : `${snapshot.cacheHitPct}%`} · 估算费用 ${snapshot.hasPricedUsage === false ? unpriced : formatUsd(snapshot.pricedCostSum)}`;
-    if (navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(text).then(
-        () => onNotify('已复制战报摘要文案'),
-        () => onNotify(`摘要：${text}`),
-      );
-    } else {
-      onNotify(`摘要：${text}`);
+  const handleCopySummary = async () => {
+    const rangeLabel = t(POSTER_RANGE_KEYS[snapshot.range] ?? 'home.poster.range7d');
+    const scopeText = snapshot.focusLabel
+      ? t('home.poster.summaryScope', { label: snapshot.focusLabel })
+      : t('home.poster.summaryAllSources');
+    const costText = snapshot.hasPricedUsage
+      ? `${formatUsd(snapshot.pricedCostSum)}${(snapshot.unpricedTokens ?? 0) > 0 ? t('home.poster.summaryPartialCostTag') : ''}`
+      : t('usage.unpriced');
+    const streakSummary = snapshot.annualActivityReady === false
+      ? t('home.poster.canvasAnnualNotReady')
+      : t('home.poster.canvasStreak', { count: snapshot.currentStreak });
+    const cacheLabel =
+      snapshot.cacheHitPct != null
+        ? `${snapshot.cacheHitPct}%${
+            snapshot.cacheHitQuality === 'partial'
+              ? snapshot.cacheCoveragePct != null
+                ? t('home.trend.coverageTag', { percent: snapshot.cacheCoveragePct })
+                : t('home.kpi.partialStats')
+              : ''
+          }`
+        : '—';
+    const summary = t('home.poster.summaryText', {
+      range: rangeLabel,
+      scope: scopeText,
+      tokens: formatVibeTokens(snapshot.focusTotal, locale),
+      streak: streakSummary,
+      cache: cacheLabel,
+      cost: costText,
+    });
+    try {
+      if (!navigator.clipboard?.writeText) {
+        onNotify(t('home.poster.notifyClipboardUnsupported'), 'error');
+        return;
+      }
+      await navigator.clipboard.writeText(summary);
+      onNotify(t('home.poster.notifyCopied'), 'success');
+    } catch {
+      onNotify(t('home.poster.notifyCopyFailed'), 'error');
     }
   };
 
   return (
-    <div
-      className="flint-home__modal-backdrop is-open"
-      data-testid="flint-home-poster-modal"
-      onClick={(ev) => {
-        if (ev.target === ev.currentTarget) onClose();
-      }}
+    <Portal
+      open
+      modal
+      surfaceRef={surfaceRef}
+      dismissOnEscape
+      dismissOnPointerOutside
+      onDismiss={onClose}
     >
-      <div className="flint-home__modal-card" role="dialog" aria-modal="true" aria-label="导出算力战报海报">
-        <div className="flint-home__modal-head">
-          <div>
-            <div className="flint-home__modal-title">算力战报海报预览</div>
-            <div className="flint-home__modal-sub">本地实时 Canvas 绘制，包含当前筛选区间与渠道分布</div>
+      <div
+        className="vb-poster-backdrop"
+        data-testid="flint-home-poster-modal"
+        data-poster-mode={posterMode}
+        role="presentation"
+      >
+        <div
+          ref={surfaceRef}
+          className="vb-poster-card"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('home.poster.dialogAria')}
+        >
+          <div className="vb-poster-head">
+            <div>
+              <h3 className="vb-poster-title">{t('home.poster.title')}</h3>
+              <div className="vb-poster-sub">
+                {t('home.poster.subtitle', {
+                  mode: posterMode === 'dark' ? t('home.poster.modeDark') : t('home.poster.modeLight'),
+                })}
+              </div>
+            </div>
+            <div className="vb-poster-head-tools">
+              <div className="vb-range-pills" role="group" aria-label={t('home.poster.styleAria')}>
+                <button
+                  type="button"
+                  className={`vb-range-btn${posterMode === 'dark' ? ' is-active' : ''}`}
+                  data-testid="flint-home-poster-mode-dark"
+                  aria-pressed={posterMode === 'dark'}
+                  onClick={() => setPosterMode('dark')}
+                >
+                  {t('home.poster.dark')}
+                </button>
+                <button
+                  type="button"
+                  className={`vb-range-btn${posterMode === 'light' ? ' is-active' : ''}`}
+                  data-testid="flint-home-poster-mode-light"
+                  aria-pressed={posterMode === 'light'}
+                  onClick={() => setPosterMode('light')}
+                >
+                  {t('home.poster.light')}
+                </button>
+              </div>
+              <button
+                ref={closeBtnRef}
+                type="button"
+                className="vb-poster-btn"
+                onClick={onClose}
+              >
+                {t('home.poster.close')}
+              </button>
+            </div>
           </div>
-          <button
-            type="button"
-            className="flint-home__icon-btn"
-            aria-label="关闭"
-            onClick={onClose}
-          >
-            ✕
-          </button>
-        </div>
 
-        <div className="flint-home__modal-canvas-wrap">
-          <canvas ref={canvasRef} width={960} height={580} />
-        </div>
+          <div className="vb-poster-stage">
+            <canvas
+              ref={canvasRef}
+              className="vb-poster-canvas"
+              width={1000}
+              height={580}
+            />
+          </div>
 
-        <div className="flint-home__modal-foot">
-          <span className="flint-home__modal-hint flint-home__mono">960 × 580 · PNG</span>
-          <div className="flint-home__modal-actions">
-            <button type="button" className="flint-home__btn-ghost" onClick={handleCopy}>
-              复制摘要文案
+          <div className="vb-poster-actions">
+            <button type="button" className="vb-poster-btn" onClick={() => void handleCopySummary()}>
+              {t('home.poster.copySummary')}
             </button>
-            <button type="button" className="flint-home__btn-primary" onClick={handleDownload}>
-              下载高清 PNG
+            <button type="button" className="vb-poster-btn is-primary" onClick={handleDownload}>
+              {t('home.poster.download')}
             </button>
           </div>
         </div>
       </div>
-    </div>
+    </Portal>
   );
 };

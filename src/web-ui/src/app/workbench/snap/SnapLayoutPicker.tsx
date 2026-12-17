@@ -103,6 +103,8 @@ export const SnapLayoutPicker: React.FC<SnapLayoutPickerProps> = ({
       role="dialog"
       aria-label={isZh ? '选择布局和位置' : 'Choose layout and position'}
       className="openbitfun-snap-picker"
+      data-openbitfun-component="snap-layout-picker"
+      data-openbitfun-part="root"
       data-testid="workbench-snap-picker"
       data-openbitfun-native-webview-occlusion="true"
       style={{ left: coords.left, top: coords.top, width: POPOVER_WIDTH }}
@@ -110,7 +112,7 @@ export const SnapLayoutPicker: React.FC<SnapLayoutPickerProps> = ({
       onMouseLeave={onPopoverLeave}
       onPointerDown={e => e.stopPropagation()}
     >
-      <div className="openbitfun-snap-picker__header">
+      <div className="openbitfun-snap-picker__header" data-openbitfun-component="snap-layout-picker" data-openbitfun-part="header">
         <span className="openbitfun-snap-picker__title">
           {isZh ? '选择布局和位置' : 'Choose layout & slot'}
         </span>
@@ -120,12 +122,12 @@ export const SnapLayoutPicker: React.FC<SnapLayoutPickerProps> = ({
           </span>
         )}
       </div>
-      <div className="openbitfun-snap-picker__grid" role="menu">
+      <div className="openbitfun-snap-picker__grid" data-openbitfun-component="snap-layout-picker" data-openbitfun-part="grid" role="menu">
         {SNAP_TEMPLATE_META.map(meta => {
           const cells = computeSnapCells(createSnapTree(meta.id), TEMPLATE_BOX, 4);
           const name = isZh ? meta.labelZh : meta.labelEn;
           return (
-            <div key={meta.id} className="openbitfun-snap-picker__card" role="group" aria-label={name}>
+            <div key={meta.id} className="openbitfun-snap-picker__card" data-openbitfun-component="snap-layout-picker" data-openbitfun-part="card" role="group" aria-label={name}>
               <div className="openbitfun-snap-picker__cells">
                 {cells.map((cellRect, cellIdx) => {
                   const isCurrent = currentTemplate === meta.id && currentCell === cellIdx;

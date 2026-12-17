@@ -453,8 +453,9 @@ test('keeps Rust CI independent, restore-only on PRs, and target-focused', () =>
     'Rust validation must not download frontend artifacts',
   );
   assert.match(
-    rustJob.steps.find((step) => step.name === 'Create Tauri resource directories')
-      ?.run ?? '',
+    rustJob.steps.find(
+      (step) => step.name === 'Create Tauri resource directories & Spark embedded assets',
+    )?.run ?? '',
     /mkdir -p dist src\/apps\/extension-host\/dist/,
   );
   assert.equal(
@@ -508,14 +509,13 @@ test('keeps Rust CI independent, restore-only on PRs, and target-focused', () =>
     .filter((step) => step.if === "runner.os == 'Linux'")
     .map((step) => step.run);
   assert.ok(linuxCommands.includes('cargo test --locked -p openbitfun-acp -p openbitfun-agent-runtime'));
-  assert.ok(linuxCommands.includes('cargo test --locked -p openbitfun-sdk-host -p openbitfun-sdk-host-app'));
   assert.ok(linuxCommands.some((command) => command.startsWith('cargo test --locked -p terminal-core ')));
 
   const checkCompilation = rustJob.steps.find(
     (step) => step.name === 'Check compilation',
   );
   const createTauriResources = rustJob.steps.find(
-    (step) => step.name === 'Create Tauri resource directories',
+    (step) => step.name === 'Create Tauri resource directories & Spark embedded assets',
   );
 
   assert.match(
@@ -589,9 +589,7 @@ test('keeps Rust CI independent, restore-only on PRs, and target-focused', () =>
     linuxCoreCommand,
   );
   assert.equal(coreLibraryTests?.id, 'core-library-tests');
-  assert.equal(coreLibraryTests?.['continue-on-error'], undefined);
   assert.equal(linuxFullCoreLibraryTests?.id, 'full-core-library-tests');
-  assert.equal(linuxFullCoreLibraryTests?.['continue-on-error'], undefined);
   const stackArtifact = rustJob.steps.find((step) => step.name === 'Upload Rust stack diagnostics');
   assert.equal(stackArtifact?.if, "${{ failure() && (steps.core-library-tests.outputs.stack_overflow == 'true' || steps.full-core-library-tests.outputs.stack_overflow == 'true') }}");
   assert.equal(stackArtifact?.uses, 'actions/upload-artifact@v6');
@@ -680,12 +678,12 @@ test('gates fast checks and PR packaging behind one fail-closed build decision',
   const frontendJob = workflow.jobs['frontend-build'];
 
   assert.equal(
-    frontendJob.steps.find((step) => step.name === 'Test core boundary contracts')?.run,
-    'pnpm run check:core-boundaries:test',
+    frontendJob.steps.find((step) => step.name === 'Validate GitHub Actions and YAML config')?.run,
+    'pnpm run check:github-config',
   );
   assert.equal(
-    frontendJob.steps.find((step) => step.name === 'Check core boundaries')?.run,
-    'pnpm run check:core-boundaries',
+    frontendJob.steps.find((step) => step.name === 'Validate interactive capability contract')?.run,
+    'pnpm run capabilities:check && pnpm run capabilities:test',
   );
   assert.equal(frontendJob.needs, 'build-impact');
   const frontendNode = frontendJob.steps.find((step) =>

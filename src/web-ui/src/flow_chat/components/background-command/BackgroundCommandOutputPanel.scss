@@ -97,7 +97,7 @@
   }
 
   &__loading svg {
-    animation: background-command-output-spin 1s linear infinite;
+    animation: flint-spin 1s linear infinite;
   }
 
   &__notice,
@@ -273,12 +273,6 @@
     &__input-editor-actions {
       justify-content: flex-end;
     }
-  }
-}
-
-@keyframes background-command-output-spin {
-  to {
-    transform: rotate(360deg);
   }
 }
 

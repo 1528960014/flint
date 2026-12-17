@@ -35,13 +35,13 @@
   overflow: hidden;
   pointer-events: auto;
   font-family: var(--openbitfun-type-body-sm-font-family);
-  animation: acp-startup-pill-enter 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: acp-startup-pill-enter 260ms var(--flint-ease-spring) both;
   transition:
-    border-radius 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-radius 220ms var(--flint-ease-spring),
     border-color 220ms ease,
     background-color 220ms ease,
     box-shadow 220ms ease,
-    padding 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    padding 220ms var(--flint-ease-spring);
 
   &--loading::after {
     content: '';
@@ -102,7 +102,7 @@
     width: 16px;
     height: 16px;
     display: block;
-    animation: acp-startup-spin 920ms linear infinite;
+    animation: flint-spin 920ms linear infinite;
   }
 
   &__ring-track {
@@ -125,12 +125,12 @@
 
   &__check {
     color: var(--openbitfun-color-status-success-emphasis);
-    animation: acp-startup-pop 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation: acp-startup-pop 280ms var(--flint-ease-spring) both;
   }
 
   &__error-icon {
     color: var(--openbitfun-color-status-danger-emphasis);
-    animation: acp-startup-pop 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation: acp-startup-pop 220ms var(--flint-ease-spring) both;
   }
 
   &__body {
@@ -236,15 +236,6 @@
   to {
     opacity: 0;
     transform: translateY(-6px) scale(0.97);
-  }
-}
-
-@keyframes acp-startup-spin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
   }
 }
 

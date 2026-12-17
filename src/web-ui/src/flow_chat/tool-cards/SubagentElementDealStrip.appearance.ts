@@ -4,6 +4,7 @@ export const subagentElementDealStripAppearanceDescriptor: AppearanceSurfaceDesc
   id: 'subagent-element-deal-strip',
   parts: [
     { id: 'root' },
+    { id: 'group' },
     { id: 'summary' },
     { id: 'status' },
     { id: 'details' },

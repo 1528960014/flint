@@ -18,16 +18,20 @@ pub use extensions::{
     VerifyLoopExtension, CONFIGURE_VERIFY_CHECKS_TOOL,
 };
 pub use preset::{HarnessPreset, HarnessPresetInfo, HarnessRegistry};
+pub use presets::collab_readonly::collab_workspace_port;
 pub use presets::{
     build_readonly_git_command, builtin_subagent_specs, custom_preset_roots,
     detect_slice_overlaps, discover_custom_presets, discover_custom_subagents,
     load_subagent_catalog, save_custom_preset, validate_plan_slug, validate_preset_id,
-    AutopilotGoalExtension, AutopilotMilestone, AutopilotPreset, CodePreset, CreatorPreset,
+    AutopilotGoalExtension, AutopilotMilestone, AutopilotPreset, CodePreset,
+    CollabReadOnlyGuardExtension, CollabReadOnlyPreset, CreatorPreset,
     CustomPreset, CustomPresetSpec, DebugHypothesis, DebugPreset, DebugProtocolExtension,
+    DenyAllMutationsPermissionPort,
     FreehandPreset, HypothesisStatus, MilestoneStatus, PlanDecisionRecord, PlanPreset,
-    PlanSessionExtension, ResearchPreset, ReviewPreset, StandardPreset, StandardPresetOptions,
-    SubagentPreset, SubagentSpec, SwarmCoordinatorExtension, SwarmPreset, SwarmSlice,
-    VerifyPreset, AUTOPILOT_SYSTEM_PROMPT, CODE_PTC_SYSTEM_PROMPT, CONFIGURE_AUTOPILOT_GOAL_TOOL,
+    PlanSessionExtension, ResearchPreset, ReviewPreset, RoomExecutionContext, StandardPreset,
+    StandardPresetOptions, SubagentPreset, SubagentSpec, SwarmCoordinatorExtension, SwarmPreset,
+    SwarmSlice, VerifyPreset, AUTOPILOT_SYSTEM_PROMPT, CODE_PTC_SYSTEM_PROMPT,
+    COLLAB_READONLY_PRESET_ID, COLLAB_READONLY_SYSTEM_PROMPT, CONFIGURE_AUTOPILOT_GOAL_TOOL,
     CREATOR_SYSTEM_PROMPT, DEBUG_LEDGER_TOOL, DEBUG_SYSTEM_PROMPT,
     DEFAULT_MAX_AUTOPILOT_CONTINUES, GIT_INSPECT_TOOL, LIST_CUSTOM_PRESETS_TOOL, LIST_PLANS_TOOL,
     PLANS_REL_DIR, PLAN_SYSTEM_PROMPT, RESEARCH_SYSTEM_PROMPT, REVIEW_SYSTEM_PROMPT,

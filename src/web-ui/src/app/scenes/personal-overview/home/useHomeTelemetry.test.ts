@@ -129,4 +129,31 @@ describe('ledger-backed home', () => {
     expect(homeRangeRequest('7d',now,'America/New_York').start).toBe('2026-10-27T04:00:00.000Z');
     expect(homeRangeRequest('all',now,'Asia/Shanghai').start).toBe('2025-11-03T16:00:00.000Z');
   });
+
+  it('never exceeds 100% cache hit rate when cachedTokens exceeds uncached reported input', () => {
+    // Protocol-verified exclusive counters from Rust compute exact smooth ratio (never > 100%)
+    const verified = buildHomeTelemetrySnapshot({
+      ...input,
+      rangeStats: {
+        ...raw,
+        totalCachedTokens: 833_000_000,
+        totalCacheReportedInputTokens: 86_500_000,
+        totalCacheComparableReadTokens: 833_000_000,
+        totalCacheComparableInputTokens: 919_500_000,
+      },
+    });
+    expect(verified.cacheHitPct).toBeCloseTo(90.6, 1);
+
+    // Untagged inconsistent read > reported is marked unavailable instead of guessing at a cliff
+    const untagged = buildHomeTelemetrySnapshot({
+      ...input,
+      rangeStats: {
+        ...raw,
+        totalCachedTokens: 833_000_000,
+        totalCacheReportedInputTokens: 86_500_000,
+      },
+    });
+    expect(untagged.cacheHitPct).toBeNull();
+    expect(untagged.cacheHitQuality).toBe('unavailable');
+  });
 });

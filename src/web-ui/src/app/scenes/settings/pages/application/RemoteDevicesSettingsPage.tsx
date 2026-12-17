@@ -353,7 +353,7 @@ const RemoteDevicesSettingsPage: React.FC = () => {
         <DialogBody>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>
+              <span style={{ fontSize: 'var(--openbitfun-font-size-xs)', color: 'var(--openbitfun-color-content-secondary)' }}>
                 {t('remoteDevices.ssh.name', { defaultValue: '备注名称' })}
               </span>
               <Input
@@ -364,7 +364,7 @@ const RemoteDevicesSettingsPage: React.FC = () => {
               />
             </label>
             <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>
+              <span style={{ fontSize: 'var(--openbitfun-font-size-xs)', color: 'var(--openbitfun-color-content-secondary)' }}>
                 {t('remoteDevices.ssh.host', { defaultValue: '主机地址' })}
               </span>
               <Input
@@ -375,7 +375,7 @@ const RemoteDevicesSettingsPage: React.FC = () => {
               />
             </label>
             <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>
+              <span style={{ fontSize: 'var(--openbitfun-font-size-xs)', color: 'var(--openbitfun-color-content-secondary)' }}>
                 {t('remoteDevices.ssh.port', { defaultValue: '端口' })}
               </span>
               <NumberInput
@@ -387,7 +387,7 @@ const RemoteDevicesSettingsPage: React.FC = () => {
               />
             </label>
             <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>
+              <span style={{ fontSize: 'var(--openbitfun-font-size-xs)', color: 'var(--openbitfun-color-content-secondary)' }}>
                 {t('remoteDevices.ssh.username', { defaultValue: '用户名' })}
               </span>
               <Input
@@ -398,7 +398,7 @@ const RemoteDevicesSettingsPage: React.FC = () => {
               />
             </label>
             <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>
+              <span style={{ fontSize: 'var(--openbitfun-font-size-xs)', color: 'var(--openbitfun-color-content-secondary)' }}>
                 {t('remoteDevices.ssh.authType', { defaultValue: '认证方式' })}
               </span>
               <Select
@@ -414,7 +414,7 @@ const RemoteDevicesSettingsPage: React.FC = () => {
             </label>
             {draftAuthKind === 'PrivateKey' && (
               <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                <span style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>
+                <span style={{ fontSize: 'var(--openbitfun-font-size-xs)', color: 'var(--openbitfun-color-content-secondary)' }}>
                   {t('remoteDevices.ssh.keyPath', { defaultValue: '私钥路径' })}
                 </span>
                 <Input
@@ -427,7 +427,7 @@ const RemoteDevicesSettingsPage: React.FC = () => {
             )}
             {draftAuthKind === 'Password' && (
               <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                <span style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>
+                <span style={{ fontSize: 'var(--openbitfun-font-size-xs)', color: 'var(--openbitfun-color-content-secondary)' }}>
                   {t('remoteDevices.ssh.password', { defaultValue: '密码' })}
                 </span>
                 <Input

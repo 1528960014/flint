@@ -23,6 +23,7 @@ import { useTranslation } from 'react-i18next';
 import { requestDeferredContentItem } from '@openbitfun/flow-chat-presentation/deferred-content';
 import { findFlowChatFocusElement } from './flowChatFocusTarget';
 import { useActiveSessionState } from '../../hooks/useActiveSessionState';
+import { useConversationViewScope } from '../../contexts/conversationViewScope';
 import { useSessionReadOnOpen } from '../../hooks/useSessionReadOnOpen';
 import { useScrollToTurnHeader } from '../../hooks/useScrollToTurnHeader';
 import type { SessionHistoryWindowDirection } from '../../store/FlowChatStore';
@@ -423,6 +424,7 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
   const activeSession = useActiveSession();
   const dispatchJobId = activeSession?.config?.dispatchJobId;
   const activeSessionState = useActiveSessionState();
+  const viewScope = useConversationViewScope();
   // isHistorical is a hydration flag and becomes false as soon as the first
   // page is ready. Layout must survive that transition and all later pages.
   const [liveLayout, setLiveLayout] = useState(activeSessionState.isProcessing);
@@ -431,7 +433,12 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
     if (activeSessionState.isProcessing) setLiveLayout(true);
   }, [activeSessionState.isProcessing]);
   const activeSessionId = activeSession?.sessionId ?? null;
-  const { items: virtualItems, reader } = useConversationTimeline(sourceItems, activeSessionId ?? undefined, 'main');
+  const { items: virtualItems, reader } = useConversationTimeline(
+    sourceItems,
+    activeSessionId ?? undefined,
+    'main',
+    viewScope?.viewId,
+  );
   // Read once for the virtualizer's mount; claimed and handed back below.
   const [retainedRows] = useState(() => retainedTranscriptRowSizes.peek(reader));
   // The hosting pane keeps its box when sessions change. Only reserve geometry:
@@ -465,8 +472,25 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
   // than the state it was created with.
   const activeSessionIdRef = useRef(activeSessionId);
   activeSessionIdRef.current = activeSessionId;
-  const isViewportActiveRef = useRef(isViewportActive);
-  isViewportActiveRef.current = isViewportActive;
+  const [documentHidden, setDocumentHidden] = useState(() => (
+    typeof document !== 'undefined' ? document.hidden : false
+  ));
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const syncVisibility = () => setDocumentHidden(document.hidden);
+    syncVisibility();
+    document.addEventListener('visibilitychange', syncVisibility);
+    return () => document.removeEventListener('visibilitychange', syncVisibility);
+  }, []);
+  // Reactive viewport gate combining active slot/scene visibility and document visibility.
+  const isViewportVisible = isViewportActive && !documentHidden;
+  // Unified geometry gate: pauses high-cost observer/frame scheduling when
+  // inactive, hidden, or during active pane-resize suspension.
+  const geometryActive = isViewportVisible && !measurementSuspended;
+  const isViewportActiveRef = useRef(isViewportVisible);
+  isViewportActiveRef.current = isViewportVisible;
+  const geometryActiveRef = useRef(geometryActive);
+  geometryActiveRef.current = geometryActive;
   const scrollerElementRef = useRef<HTMLElement | null>(null);
   const footerElementRef = useRef<HTMLDivElement | null>(null);
   /**
@@ -493,7 +517,7 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
   const [viewportWidthPx, setViewportWidthPx] = useState(initialViewportRect?.width ?? 0);
   /** Native minimization withdraws the scroller without unmounting the session. */
   const isViewportSuspendedRef = useRef(false);
-  const [, commitResumedViewport] = useReducer(revision => revision + 1, 0);
+  const [resumeVersion, commitResumedViewport] = useReducer(revision => revision + 1, 0);
   const measurementSuspendedRef = useRef(measurementSuspended);
   measurementSuspendedRef.current = measurementSuspended;
   /** The last width the observer saw while the pane was still moving. */
@@ -534,7 +558,7 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
   const overscanPreparationStarted = useRef(false);
   useEffect(() => {
     if (!endOrigin || shouldRestoreInitialSnapshot || !isOpenViewportSettled || !contentPresented
-      || !isViewportActive || measurementSuspended || speculativeOverscanItems >= 8) return;
+      || !geometryActive || speculativeOverscanItems >= 8) return;
     let frame = 0, idle: number | undefined;
     const cancel = () => {
       cancelAnimationFrame(frame); frame = 0;
@@ -543,7 +567,7 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
     };
     const prepare = (deadline?: IdleDeadline) => {
       idle = undefined;
-      if (document.hidden || isViewportSuspendedRef.current) return;
+      if (!geometryActiveRef.current || isViewportSuspendedRef.current) return;
       // eslint-disable-next-line @typescript-eslint/no-use-before-define -- The deferred callback runs after schedule is initialized.
       if (deadline && !deadline.didTimeout && deadline.timeRemaining() < 4) { schedule(); return; }
       setSpeculativeOverscanItems(value => Math.min(8, value + 1));
@@ -551,26 +575,20 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
     const schedule = () => {
       frame = requestAnimationFrame(() => {
         frame = 0;
-        if (document.hidden) return;
+        if (!geometryActiveRef.current) return;
         if (window.requestIdleCallback) idle = window.requestIdleCallback(prepare, { timeout: 250 });
         else prepare();
       });
     };
-    const start = () => {
-      cancel();
-      if (document.hidden) return;
-      if (overscanPreparationStarted.current) schedule();
-      else frame = requestAnimationFrame(() => {
-        overscanPreparationStarted.current = true;
-        schedule();
-      });
-    };
     // Visible content owns opening. Prepare one extra leaf per idle frame after
     // its two-paint handoff, rather than one synchronous offscreen tool burst.
-    document.addEventListener('visibilitychange', start);
-    start();
-    return () => { cancel(); document.removeEventListener('visibilitychange', start); };
-  }, [contentPresented, endOrigin, isOpenViewportSettled, isViewportActive, measurementSuspended,
+    if (overscanPreparationStarted.current) schedule();
+    else frame = requestAnimationFrame(() => {
+      overscanPreparationStarted.current = true;
+      schedule();
+    });
+    return cancel;
+  }, [contentPresented, endOrigin, geometryActive, isOpenViewportSettled,
     shouldRestoreInitialSnapshot, speculativeOverscanItems]);
   const preparedTurnNavigationRef = useRef<PreparedTurnNavigation | null>(null);
   // Selection identity only; this must never hold or reposition the viewport.
@@ -608,7 +626,7 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
   }, [viewportOwner]);
   const isExpandingSearchSourceRef = useRef(false);
   const readerInteractionRef = useRef<(kind: TimelineReaderInteraction) => void>(() => {});
-  const interactionKeys = useTimelineInteraction(scrollerElementRef, reader, () => viewportOwner.currentOwner() === 'follow-output', undefined, kind => readerInteractionRef.current(kind), isViewportActive);
+  const interactionKeys = useTimelineInteraction(scrollerElementRef, reader, () => viewportOwner.currentOwner() === 'follow-output', undefined, kind => readerInteractionRef.current(kind), isViewportVisible);
   const displayedTailTurnId = virtualItems.at(-1)?.turnId;
   const pinnedKeys = useMemo(() => {
     const keys = new Set(interactionKeys);
@@ -683,6 +701,8 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
     } satisfies VirtualItemHeightEstimateContext,
     estimateContextRevision,
     isViewportSuspended: () => isViewportSuspendedRef.current,
+    isGeometryActive: isViewportVisible,
+    resumeVersion,
     measurementSuspended,
     scrollPaddingStartPx: FLOWCHAT_TURN_TOP_GAP_PX,
     writeViewport: viewportOwner.write,
@@ -707,11 +727,11 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
     retainedViewportRectRef.current = { width: viewportWidthPx, height: viewportHeightPx };
   }
   useLayoutEffect(() => {
-    if (isViewportActive && !isViewportSuspendedRef.current
+    if (isViewportVisible && !isViewportSuspendedRef.current
       && isUsableFlowChatViewportRect({ width: viewportWidthPx, height: viewportHeightPx })) {
       paneViewportRect.current = { width: viewportWidthPx, height: viewportHeightPx };
     }
-  }, [isViewportActive, paneViewportRect, viewportWidthPx, viewportHeightPx]);
+  }, [isViewportVisible, paneViewportRect, viewportWidthPx, viewportHeightPx]);
   useLayoutEffect(() => {
     retainedTranscriptRowSizes.take(reader);
     // Observed sizes only: unmount reads no geometry from a changing DOM.
@@ -911,7 +931,7 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
     activeSessionId: activeSessionId ?? undefined,
     virtualItemCount: virtualItems.length,
     isStreaming: isStreamingOutput,
-    isViewportActive,
+    isViewportActive: isViewportVisible,
     startAtTailOnMount: presentationMode !== 'history-window' && !shouldRestoreInitialSnapshot,
     isViewportSuspended: () => isViewportSuspendedRef.current,
     scrollerRef: scrollerElementRef,
@@ -929,7 +949,7 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
 
   reconcileOpeningMeasurementRef.current = () => {
     if (isOpenViewportSettledRef.current || isViewportSuspendedRef.current
-      || !isViewportActive || !isFollowingOutputNow()
+      || !isViewportVisible || !isFollowingOutputNow()
       || viewportOwner.currentOwner() !== 'follow-output') return false;
     scheduleFollowToLatest();
     return true;
@@ -954,6 +974,7 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
     // A wheel at the bottom of a short history asks for older content; no
     // reading position has moved yet. Let that content expand upward natively.
     (endOrigin && (scrollerElementRef.current?.scrollTop ?? 0) >= -1)
+    || !isViewportActiveRef.current
     || isViewportSuspendedRef.current || !viewportOwner.canShift() || isOpeningViewport()
   ), [endOrigin, isOpeningViewport, viewportOwner]);
 
@@ -1422,9 +1443,10 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
   publishViewportSnapshotRef.current = publishViewportSnapshot;
 
   const scheduleViewportSnapshot = useCallback(() => {
-    if (!onViewportSnapshotRef.current || viewportSnapshotFrameRef.current !== null) return;
+    if (!isViewportActiveRef.current || !onViewportSnapshotRef.current || viewportSnapshotFrameRef.current !== null) return;
     viewportSnapshotFrameRef.current = requestAnimationFrame(() => {
       viewportSnapshotFrameRef.current = null;
+      if (!isViewportActiveRef.current) return;
       publishViewportSnapshotRef.current();
     });
   }, []);
@@ -1438,14 +1460,29 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
   }, [cancelVisibleTurnInfoUpdate]);
 
   useLayoutEffect(() => {
+    if (!isViewportVisible) return;
     scheduleViewportSnapshot();
-  }, [historyWindow, presentationMode, scheduleViewportSnapshot, virtualItems, viewportMode]);
+  }, [historyWindow, isViewportVisible, presentationMode, scheduleViewportSnapshot, virtualItems, viewportMode]);
 
+  const wasViewportVisibleForSnapshotRef = useRef(isViewportVisible);
   useLayoutEffect(() => {
-    if (!isViewportActive) publishViewportSnapshot();
-    else scheduleViewportSnapshot();
-  }, [isViewportActive, publishViewportSnapshot, scheduleViewportSnapshot]);
-
+    const wasVisible = wasViewportVisibleForSnapshotRef.current;
+    wasViewportVisibleForSnapshotRef.current = isViewportVisible;
+    if (!isViewportVisible) {
+      if (viewportSnapshotFrameRef.current !== null) {
+        cancelAnimationFrame(viewportSnapshotFrameRef.current);
+        viewportSnapshotFrameRef.current = null;
+      }
+      // Only capture one final synchronous snapshot on the true -> false edge
+      // so hidden views do not re-read getBoundingClientRect() whenever
+      // activeSessionId / virtualItems change in the background.
+      if (wasVisible) {
+        publishViewportSnapshotRef.current();
+      }
+    } else {
+      scheduleViewportSnapshot();
+    }
+  }, [isViewportVisible, scheduleViewportSnapshot]);
   /*
    * The transcript's own lifetime, which every viewport line above is relative
    * to. A remount resets the scroller to offset 0, empties the measurement
@@ -1462,7 +1499,7 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
   }, []);
 
   useLayoutEffect(() => {
-    if (!shouldRestoreInitialSnapshot || !initialViewportSnapshot || isOpenViewportSettled) {
+    if (!shouldRestoreInitialSnapshot || !initialViewportSnapshot || isOpenViewportSettled || !isViewportVisible) {
       return;
     }
     let cancelled = false;
@@ -1470,7 +1507,7 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
     let attempts = 0;
     let quietFrames = 0;
     const restore = () => {
-      if (cancelled) return;
+      if (cancelled || !isViewportActiveRef.current) return;
       attempts += 1;
       if (restoreViewportSnapshot(initialViewportSnapshot)) {
         quietFrames = lastSnapshotRestoreErrorPxRef.current <= 0.5
@@ -1497,6 +1534,7 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
   }, [
     initialViewportSnapshot,
     isOpenViewportSettled,
+    isViewportVisible,
     onViewportRestoreSettled,
     restoreViewportSnapshot,
     shouldRestoreInitialSnapshot,
@@ -1514,7 +1552,7 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
    * out and measurable, just not painted — until it stops moving.
    */
   useLayoutEffect(() => {
-    if (!scrollerElement || isOpenViewportSettled || shouldRestoreInitialSnapshot) return;
+    if (!scrollerElement || isOpenViewportSettled || shouldRestoreInitialSnapshot || !isViewportVisible) return;
 
     let frame = 0;
     let quietFrames = 0;
@@ -1522,6 +1560,7 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
     const lastVirtualIndex = virtualItems.length - 1;
 
     const check = () => {
+      if (!isViewportActiveRef.current) return;
       frame += 1;
       /*
        * Geometry stability is not a settle signal on its own: before the virtualizer
@@ -1553,6 +1592,7 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
     };
   }, [
     isOpenViewportSettled,
+    isViewportVisible,
     readContentEndScrollTop,
     scrollerElement,
     shouldRestoreInitialSnapshot,
@@ -1629,13 +1669,14 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
 
   const resumeSuspendedViewport = useCallback(() => {
     viewportResumeFrameRef.current = null;
-    if (!isViewportSuspendedRef.current) return;
+    if (!isViewportSuspendedRef.current || !isViewportActiveRef.current) return;
 
     isViewportSuspendedRef.current = false;
     // The restored box may be unchanged and output may have already stopped.
     // Commit so pending row attachments and layout measurements can resume
     // without waiting for a new message, resize or reader gesture.
     commitResumedViewport();
+    currentVirtualizerRef.current.measureRenderedItems();
     const suspendedScrollTopPx = suspendedViewportScrollTopRef.current;
     suspendedViewportScrollTopRef.current = null;
     const wasFollowingOutput = isFollowingOutputNow();
@@ -1856,10 +1897,92 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
     };
   });
 
+  const wasViewportVisibleRef = useRef(isViewportVisible);
+  const pendingInactiveRecoveryRef = useRef(false);
+
+  // Pause high-cost geometry scheduling while inactive or document is hidden,
+  // cancelling pending frame tasks while preserving scroll/size snapshots.
+  // Upon reactivation, wait for a usable non-zero viewport and perform a
+  // single consolidated re-measure + anchor/scroll recovery pass.
+  useLayoutEffect(() => {
+    if (!isViewportVisible) {
+      wasViewportVisibleRef.current = false;
+      pendingInactiveRecoveryRef.current = true;
+      if (viewportResumeFrameRef.current !== null) {
+        cancelAnimationFrame(viewportResumeFrameRef.current);
+        viewportResumeFrameRef.current = null;
+      }
+      if (viewportSnapshotFrameRef.current !== null) {
+        cancelAnimationFrame(viewportSnapshotFrameRef.current);
+        viewportSnapshotFrameRef.current = null;
+      }
+      cancelVisibleTurnInfoUpdate();
+      const scroller = scrollerElementRef.current;
+      if (scroller && suspendedViewportScrollTopRef.current === null
+        && isUsableFlowChatViewportRect({ width: scroller.clientWidth, height: scroller.clientHeight })) {
+        suspendedViewportScrollTopRef.current = readFlowChatScrollTop(scroller);
+      }
+      return;
+    }
+    const wasVisible = wasViewportVisibleRef.current;
+    if (!wasVisible || pendingInactiveRecoveryRef.current) {
+      const scroller = scrollerElement ?? scrollerElementRef.current;
+      if (!scroller) return;
+      wasViewportVisibleRef.current = true;
+      const box = { width: scroller.clientWidth, height: scroller.clientHeight };
+      if (!isUsableFlowChatViewportRect(box)) {
+        // Keep recovery armed until ResizeObserver sees a valid non-zero box.
+        isViewportSuspendedRef.current = true;
+        return;
+      }
+      pendingInactiveRecoveryRef.current = false;
+      setViewportHeightPx(current => (current === box.height ? current : box.height));
+      if (!measurementSuspendedRef.current) {
+        setViewportWidthPx(current => (current === box.width ? current : box.width));
+      } else {
+        pendingViewportWidthRef.current = box.width;
+      }
+      if (isViewportSuspendedRef.current) {
+        if (viewportResumeFrameRef.current === null) {
+          viewportResumeFrameRef.current = requestAnimationFrame(() => {
+            resizeCallbacksRef.current.resumeSuspendedViewport();
+          });
+        }
+        return;
+      }
+      const savedScrollTopPx = suspendedViewportScrollTopRef.current;
+      suspendedViewportScrollTopRef.current = null;
+      currentVirtualizerRef.current.measureRenderedItems();
+      if (!isFollowingOutputNow()) {
+        const restoredAnchor = viewportAnchor.restoreAnchorAfterViewportResume();
+        if (!restoredAnchor && savedScrollTopPx !== null) {
+          viewportOwner.write({ owner: 'layout-correction', topPx: savedScrollTopPx });
+        }
+        viewportAnchor.openSettleWindow('resume');
+      }
+      scheduleFollowToLatest();
+      scheduleVisibleTurnInfoUpdate();
+      scheduleViewportSnapshot();
+      updateIsAtBottom();
+    }
+  }, [
+    cancelVisibleTurnInfoUpdate,
+    isFollowingOutputNow,
+    isViewportVisible,
+    scheduleFollowToLatest,
+    scheduleViewportSnapshot,
+    scheduleVisibleTurnInfoUpdate,
+    scrollerElement,
+    updateIsAtBottom,
+    viewportAnchor,
+    viewportOwner,
+  ]);
+
   useEffect(() => {
-    if (!scrollerElement) return;
+    if (!scrollerElement || !isViewportVisible) return;
     const resumeFromFrame = () => resizeCallbacksRef.current.resumeSuspendedViewport();
     const observer = new ResizeObserver(() => {
+      if (!isViewportActiveRef.current) return;
       const {
         scheduleFollowToLatest, scheduleViewportSnapshot, scheduleVisibleTurnInfoUpdate,
         updateIsAtScrollStart, updateIsAtBottom, viewportAnchor,
@@ -1887,10 +2010,16 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
         return;
       }
       updateIsAtScrollStart();
-      const isResumingSuspendedViewport = isViewportSuspendedRef.current;
+      const isResumingSuspendedViewport = isViewportSuspendedRef.current || pendingInactiveRecoveryRef.current;
       if (isResumingSuspendedViewport) {
+        pendingInactiveRecoveryRef.current = false;
+        isViewportSuspendedRef.current = true;
         setViewportHeightPx(nextViewportBox.height);
-        setViewportWidthPx(nextViewportBox.width);
+        if (measurementSuspendedRef.current) {
+          pendingViewportWidthRef.current = nextViewportBox.width;
+        } else {
+          setViewportWidthPx(nextViewportBox.width);
+        }
         if (viewportResumeFrameRef.current === null) {
           viewportResumeFrameRef.current = requestAnimationFrame(resumeFromFrame);
         }
@@ -1945,7 +2074,7 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
     if (content) observer.observe(content, { box: 'border-box' });
     observer.observe(scrollerElement);
     return () => observer.disconnect();
-  }, [scrollerElement]);
+  }, [scrollerElement, isViewportVisible]);
 
   /*
    * One re-measure for a pane drag, against the width the drag ended on.
@@ -1955,12 +2084,11 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
    * and re-measures the rendered rows once, instead of once per frame.
    */
   useLayoutEffect(() => {
-    if (measurementSuspended) return;
+    if (!geometryActive) return;
     const pending = pendingViewportWidthRef.current;
     pendingViewportWidthRef.current = null;
     if (pending !== null) setViewportWidthPx(current => (current === pending ? current : pending));
-  }, [measurementSuspended]);
-
+  }, [geometryActive]);
   /**
    * Top-align a Turn, without scrolling into the reserved blank to do it.
    *
@@ -2400,6 +2528,9 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
   }, [clearSearchMatch, exitFollowOutput, inputOverlayInsetPx, setNavigatedTurn, viewportAnchor, sourceItems, reader, virtualizer, viewportOwner]);
 
   const requestHistoryBoundary = useCallback((direction: SessionHistoryWindowDirection, synchronizeHistory = false) => {
+    if (!synchronizeHistory && (!geometryActiveRef.current || isViewportSuspendedRef.current)) {
+      return;
+    }
     if (synchronizeHistory) {
       exitFollowOutput('scroll-to-turn');
       historyPager.reset();
@@ -2462,6 +2593,9 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
   }, [virtualItems.length, virtualizer]);
 
   const evaluateHistoryBoundaries = useCallback(() => {
+    if (!geometryActiveRef.current || isViewportSuspendedRef.current) {
+      return;
+    }
     const range = virtualizer.getVisibleItemRange();
     if (!range) {
       return;
@@ -2486,7 +2620,6 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
     virtualItems.length,
     virtualizer,
   ]);
-
   // Deliberately after prepend compensation and prepared navigation effects.
   // Run for every commit: request completion can follow the content commit.
   useLayoutEffect(() => {
@@ -2506,9 +2639,11 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
   evaluateHistoryBoundariesRef.current = evaluateHistoryBoundaries;
 
   useEffect(() => {
+    if (!geometryActive) return;
     evaluateHistoryBoundaries();
   }, [
     evaluateHistoryBoundaries,
+    geometryActive,
     historyPageRevision,
     /*
      * Follow-output releasing the viewport is a reason to ask again, not only a
@@ -2531,8 +2666,9 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
   // A prepend or a newly mounted window invalidates a queued scroll sample
   // before paint, even if the native scroll offset did not move.
   useLayoutEffect(() => {
+    if (!isViewportVisible) return;
     scheduleVisibleTurnInfoUpdate();
-  }, [isFollowingOutput, isOpenViewportSettled, scheduleVisibleTurnInfoUpdate, virtualItems, virtualizer.rows]);
+  }, [isFollowingOutput, isOpenViewportSettled, isViewportVisible, scheduleVisibleTurnInfoUpdate, virtualItems, virtualizer.rows]);
 
   useEffect(() => {
     if (userMessageItems.length === 0) {
@@ -2721,7 +2857,7 @@ const VirtualMessageListSession = forwardRef<VirtualMessageListRef, SessionListP
   return (
     <FlowChatReaderProvider store={reader}>
     <TimelineMutationBoundary itemKeys={prependItemKeys} scrollerRef={scrollerElementRef}
-      canRepair={() => !isViewportSuspendedRef.current && !isViewportOwnedElsewhere()} shift={viewportOwner.shift}
+      canRepair={() => isViewportActiveRef.current && !isViewportSuspendedRef.current && !isViewportOwnedElsewhere()} shift={viewportOwner.shift}
       snapshotAnchor={snapshotLeadingExtent}
       onRepaired={() => {
         if (scrollerElementRef.current) virtualizer.syncViewportOffset(readFlowChatScrollTop(scrollerElementRef.current));

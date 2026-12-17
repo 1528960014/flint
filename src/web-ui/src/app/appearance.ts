@@ -38,6 +38,7 @@ export const workbenchAppearanceDescriptor: AppearanceSurfaceDescriptor = {
         'agents',
         'skills',
         'sparks',
+        'spark',
         'browser',
         'assistant',
         'shell',

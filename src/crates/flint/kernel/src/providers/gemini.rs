@@ -461,8 +461,7 @@ fn push_stream_part(
                 && last.get("thoughtSignature").is_none()
             {
                 if let Some(txt) = obj.get("text").and_then(Value::as_str) {
-                    let prev = last.get("text").and_then(Value::as_str).unwrap_or("");
-                    last.insert("text".to_string(), json!(format!("{prev}{txt}")));
+                    append_text_in_place(last, txt);
                 }
                 if let Some(s) = sig {
                     last.insert("thoughtSignature".to_string(), json!(s));
@@ -489,8 +488,7 @@ fn push_stream_part(
                 && last.get("functionCall").is_none()
                 && last.get("thoughtSignature").is_none()
             {
-                let prev = last.get("text").and_then(Value::as_str).unwrap_or("");
-                last.insert("text".to_string(), json!(format!("{prev}{txt}")));
+                append_text_in_place(last, txt);
                 if let Some(s) = sig {
                     last.insert("thoughtSignature".to_string(), json!(s));
                 }
@@ -503,6 +501,15 @@ fn push_stream_part(
 
     // FunctionCall or other structured part (preserving any attached thoughtSignature).
     parts.push(incoming);
+}
+
+/// Append `txt` to a Gemini part's `"text"` string in place (`O(1)` amortized).
+fn append_text_in_place(part: &mut Map<String, Value>, txt: &str) {
+    if let Some(Value::String(existing)) = part.get_mut("text") {
+        existing.push_str(txt);
+    } else {
+        part.insert("text".to_string(), Value::String(txt.to_string()));
+    }
 }
 
 #[derive(Default)]
@@ -826,5 +833,41 @@ mod tests {
         assert_eq!(open_calls(&items), vec![calls[0].call_id.clone()]);
         assert_eq!(pair_calls(&mut items, "interrupted"), 1);
         assert!(open_calls(&items).is_empty());
+    }
+
+    #[test]
+    fn push_stream_part_coalesces_thought_and_text_deltas_in_place() {
+        let mut parts = Vec::new();
+        let mut in_reasoning = false;
+        let mut events = Vec::new();
+        let mut on_stream = |ev: StreamEvent| events.push(ev);
+        push_stream_part(
+            &mut parts,
+            json!({ "thought": true, "text": "step 1 " }),
+            &mut in_reasoning,
+            &mut on_stream,
+        );
+        push_stream_part(
+            &mut parts,
+            json!({ "thought": true, "text": "step 2", "thoughtSignature": "sig-1" }),
+            &mut in_reasoning,
+            &mut on_stream,
+        );
+        push_stream_part(
+            &mut parts,
+            json!({ "text": "hello " }),
+            &mut in_reasoning,
+            &mut on_stream,
+        );
+        push_stream_part(
+            &mut parts,
+            json!({ "text": "world" }),
+            &mut in_reasoning,
+            &mut on_stream,
+        );
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0]["text"], "step 1 step 2");
+        assert_eq!(parts[0]["thoughtSignature"], "sig-1");
+        assert_eq!(parts[1]["text"], "hello world");
     }
 }

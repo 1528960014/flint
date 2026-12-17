@@ -13,7 +13,11 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useFlowChatVirtualizer, type FlowChatVirtualizer } from './useFlowChatVirtualizer';
+import {
+  stabilizeMeasuredRowHeight,
+  useFlowChatVirtualizer,
+  type FlowChatVirtualizer,
+} from './useFlowChatVirtualizer';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -34,13 +38,14 @@ interface HarnessProps {
   items: Item[];
   onApi: (api: FlowChatVirtualizer) => void;
   isViewportSuspended?: () => boolean;
+  isGeometryActive?: boolean;
   widthPx?: number;
   /** A pane resize is changing the width on every frame. */
   measurementSuspended?: boolean;
 }
 
 function Harness({
-  scroller, header, items, onApi, isViewportSuspended, widthPx, measurementSuspended,
+  scroller, header, items, onApi, isViewportSuspended, isGeometryActive, widthPx, measurementSuspended,
 }: HarnessProps) {
   const scrollerRef = React.useRef<HTMLElement | null>(scroller);
   const headerRef = React.useRef<HTMLElement | null>(header);
@@ -53,6 +58,7 @@ function Harness({
     getKnownItemHeightPx: (item: Item) => item.knownHeightPx,
     estimateContext: { availableWidthPx: widthPx },
     isViewportSuspended,
+    isGeometryActive,
     measurementSuspended,
     scrollPaddingStartPx: 0,
     writeViewport: () => true,
@@ -317,5 +323,73 @@ describe('useFlowChatVirtualizer measurement', () => {
   it('reports nothing for an index the transcript has no item at', () => {
     expect(api.getItemBounds(3)).toBeNull();
     expect(api.getItemBounds(-1)).toBeNull();
+  });
+
+  it('skips live DOM measurement while isGeometryActive=false and resumes cleanly when reactivated', () => {
+    const items = [{ key: 'a' }, { key: 'b' }, { key: 'c' }];
+    let rowHeightPx = 220;
+    let rowReads = 0;
+    const row = document.createElement('div');
+    row.setAttribute('data-virtual-index', '1');
+    Object.defineProperty(row, 'offsetHeight', {
+      configurable: true,
+      get: () => { rowReads += 1; return rowHeightPx; },
+    });
+    scroller.appendChild(row);
+
+    const renderWithActive = (widthPx: number, isGeometryActive: boolean) => act(() => root.render(
+      <Harness
+        scroller={scroller}
+        header={header}
+        items={items}
+        widthPx={widthPx}
+        isGeometryActive={isGeometryActive}
+        onApi={next => { api = next; }}
+      />,
+    ));
+
+    renderWithActive(500, true);
+    expect(api.getItemBounds(1)).toEqual({ startPx: ESTIMATE_PX, endPx: ESTIMATE_PX + 220 });
+    const readsWhileActive = rowReads;
+
+    // Deactivate geometry: width changes & explicit measureRenderedItems must not read DOM.
+    rowHeightPx = 340;
+    renderWithActive(420, false);
+    act(() => api.measureRenderedItems());
+    expect(rowReads).toBe(readsWhileActive);
+    // Retained cached size stays intact while hidden (not cleared to estimate).
+    expect(api.getItemBounds(1)).toEqual({ startPx: ESTIMATE_PX, endPx: ESTIMATE_PX + 220 });
+
+    // Reactivate geometry: consolidated re-measure picks up the settled height once.
+    renderWithActive(420, true);
+    expect(rowReads).toBe(readsWhileActive + 1);
+    expect(api.getItemBounds(1)).toEqual({ startPx: ESTIMATE_PX, endPx: ESTIMATE_PX + 340 });
+  });
+
+  it('preserves exact fractional heights while suppressing repeated sub-pixel ping-pong oscillation', () => {
+    // Initial exact fractional measurement is preserved without rounding.
+    const initial = stabilizeMeasuredRowHeight(120.25, undefined, undefined, 1000);
+    expect(initial.heightPx).toBe(120.25);
+    expect(initial.suppressed).toBe(false);
+
+    // First sub-pixel drift (<0.5px) is accepted once...
+    const drift = stabilizeMeasuredRowHeight(120.5, initial.heightPx, initial.record, 1016);
+    expect(drift.heightPx).toBe(120.5);
+    expect(drift.suppressed).toBe(false);
+
+    // ...ping-ponging back to 120.25 immediately suppresses and returns cached baseline
+    // so TanStack sees zero delta and stops cloning itemSizeCache.
+    const bounce1 = stabilizeMeasuredRowHeight(120.25, drift.heightPx, drift.record, 1032);
+    expect(bounce1.heightPx).toBe(120.5);
+    expect(bounce1.suppressed).toBe(true);
+
+    const bounce2 = stabilizeMeasuredRowHeight(120.25, drift.heightPx, bounce1.record, 1048);
+    expect(bounce2.heightPx).toBe(120.5);
+    expect(bounce2.suppressed).toBe(true);
+
+    // A genuine height change (>= 0.5px) still commits exact fractional height immediately.
+    const realResize = stabilizeMeasuredRowHeight(184.75, drift.heightPx, bounce2.record, 1064);
+    expect(realResize.heightPx).toBe(184.75);
+    expect(realResize.suppressed).toBe(false);
   });
 });

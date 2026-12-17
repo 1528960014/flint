@@ -55,9 +55,9 @@ $track-item-gap: 10px;
   white-space: nowrap;
   cursor: pointer;
   transition:
-    background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-    color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-    transform var(--flint-dur-fast, 140ms) var(--flint-ease-arc, cubic-bezier(0.2, 1.08, 0.32, 1));
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    color var(--flint-dur-fast) var(--flint-ease-snappy),
+    transform var(--flint-dur-fast) var(--flint-ease-arc);
 
   &:hover:not(:disabled),
   &[aria-expanded='true']:not(:disabled) {
@@ -66,7 +66,7 @@ $track-item-gap: 10px;
   }
 
   &:active:not(:disabled) {
-    transform: scale(var(--flint-press-scale, 0.97));
+    transform: scale(var(--flint-press-scale));
   }
 
   &:focus-visible {

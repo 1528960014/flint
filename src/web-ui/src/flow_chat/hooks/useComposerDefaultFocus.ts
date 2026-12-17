@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
+import { hasOverlayLayers } from '@openbitfun/ui';
 import { stripKeyboardControlCharacters } from '../../../../shared/text-input/textInputGuard';
 
 const NON_TEXT_INPUT_TYPES = new Set([
@@ -42,10 +43,6 @@ function isRendered(element: HTMLElement): boolean {
 
 function hasVisibleTextInputFocus(): boolean {
   return isTextInput(document.activeElement) && isRendered(document.activeElement);
-}
-
-function hasBlockingModal(): boolean {
-  return document.querySelector('[role="dialog"][aria-modal="true"]') !== null;
 }
 
 function hasTranscriptSelection(): boolean {
@@ -108,7 +105,7 @@ export function useComposerDefaultFocus({
         || !sessionIdRef.current
         || document.activeElement === editor
         || hasVisibleTextInputFocus()
-        || hasBlockingModal()
+        || hasOverlayLayers()
         || hasTranscriptSelection()
       ) {
         return;
@@ -139,7 +136,7 @@ export function useComposerDefaultFocus({
         !sceneActiveRef.current
         || !sessionIdRef.current
         || !isTextEntryKey(event)
-        || hasBlockingModal()
+        || hasOverlayLayers()
       ) {
         return;
       }

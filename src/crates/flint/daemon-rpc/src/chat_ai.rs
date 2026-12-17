@@ -6725,6 +6725,15 @@ fn register_session_lifecycle_commands(router: &mut DaemonRouter, store: Arc<Cha
                 let req = unwrap_request(&params);
                 let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
                     .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?;
+                if crate::sessions::is_collab_session_id(session_id) {
+                    return Err(
+                        "collab-isolated sessions cannot be accessed via ordinary event backfill"
+                            .to_string(),
+                    );
+                }
+                if let Some(km) = store.get_kernel_manager() {
+                    km.deny_if_collab_session(session_id)?;
+                }
                 let stream_id = get_non_empty_str(req, &["streamId", "stream_id"]).unwrap_or("");
                 let cursor = get_u64(req, &["cursor"]).unwrap_or(0);
                 let interaction_snapshot = store.interaction_snapshot(session_id);

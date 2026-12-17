@@ -591,7 +591,10 @@ export const MobileGatewaySection: React.FC<MobileGatewaySectionProps> = ({
   const qrExpired = Boolean(qrResult && remainingSecs <= 0);
 
   return (
-    <>
+    <div
+      data-openbitfun-component="mobile-gateway-settings"
+      data-openbitfun-part="root"
+    >
       <ConfigPageSection
         className="mobile-gateway"
         title={t('remoteDevices.companion.title', { defaultValue: '手机伴侣与多设备互联' })}
@@ -600,7 +603,7 @@ export const MobileGatewaySection: React.FC<MobileGatewaySectionProps> = ({
           defaultValue: '通过局域网直连或中继隧道与 Flint 手机端端到端加密配对，随时查看对话、审批与后台任务',
         })}
         extra={loadState === 'available' ? (
-          <div className="mobile-gateway__header-actions">
+          <div className="mobile-gateway__header-actions" data-openbitfun-component="mobile-gateway-settings" data-openbitfun-part="headerActions">
             <Button
               size="sm"
               variant="outline"
@@ -803,7 +806,7 @@ export const MobileGatewaySection: React.FC<MobileGatewaySectionProps> = ({
               </div>
             </div>
 
-            <div className="mobile-gateway__devices-block">
+            <div className="mobile-gateway__devices-block" data-openbitfun-component="mobile-gateway-settings" data-openbitfun-part="devices">
               <div className="mobile-gateway__devices-header">
                 <span className="mobile-gateway__devices-title">
                   {t('remoteDevices.mobileGateway.trustedDevicesTitle', {
@@ -887,7 +890,7 @@ export const MobileGatewaySection: React.FC<MobileGatewaySectionProps> = ({
           <DialogClose />
         </DialogHeader>
         <DialogBody>
-          <div className="mobile-gateway__qr-body">
+          <div className="mobile-gateway__qr-body" data-openbitfun-component="mobile-gateway-settings" data-openbitfun-part="qrModal">
             {newlyPairedDevice && (
               <div className="mobile-gateway__qr-paired-banner" role="status">
                 <CheckCircle2 size={16} />
@@ -1001,7 +1004,7 @@ export const MobileGatewaySection: React.FC<MobileGatewaySectionProps> = ({
           </Button>
         </DialogFooter>
       </Dialog>
-    </>
+    </div>
   );
 };
 

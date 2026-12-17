@@ -1,6 +1,6 @@
 .flint-agent-deal-strip {
   --flint-deal-duration: 360ms;
-  --flint-deal-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --flint-deal-ease: var(--flint-ease-spring);
 
   display: flex;
   flex-direction: column;
@@ -23,29 +23,31 @@
   min-inline-size: 0;
   gap: var(--openbitfun-space-1);
   padding: 4px 6px 4px 8px;
-  border: 1px solid var(--flint-hairline);
+  border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
   border-radius: var(--openbitfun-radius-md);
   background: var(--openbitfun-color-surface-subtle);
+  box-shadow: var(--flint-specular-subtle);
   transition:
     border-color var(--flint-dur-fast) var(--flint-ease-snappy),
     background-color var(--flint-dur-fast) var(--flint-ease-snappy),
     box-shadow var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover {
-    border-color: var(--openbitfun-color-border-default);
+    border-color: var(--flint-hairline-elevated);
     background: var(--openbitfun-color-surface-raised);
+    box-shadow: var(--flint-shadow-card);
   }
 }
 
 .flint-agent-deal-strip--dealing .flint-agent-deal-strip__row {
   padding: 8px 10px 8px 10px;
   border-radius: var(--openbitfun-radius-lg);
-  border-color: color-mix(in srgb, var(--openbitfun-color-status-info-content) 24%, var(--openbitfun-color-border-subtle));
-  background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 88%, var(--openbitfun-color-status-info-content) 4%);
-  box-shadow: 0 1px 3px color-mix(in srgb, var(--openbitfun-color-content-primary) 5%, transparent);
+  border-color: color-mix(in srgb, var(--openbitfun-color-status-info-content) 26%, var(--flint-hairline));
+  background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 92%, var(--openbitfun-color-status-info-content) 4%);
+  box-shadow: var(--flint-shadow-card);
 
   &:hover {
-    border-color: color-mix(in srgb, var(--openbitfun-color-status-info-content) 38%, var(--openbitfun-color-border-default));
+    border-color: color-mix(in srgb, var(--openbitfun-color-status-info-content) 38%, var(--flint-hairline-elevated));
     background: var(--openbitfun-color-surface-raised);
   }
 }
@@ -130,7 +132,7 @@
   display: inline-block;
   flex: 0 0 auto;
   inline-size: 8px;
-  block-size: 1.5px;
+  block-size: 2px;
   border-radius: var(--openbitfun-radius-pill);
   background: color-mix(in srgb, var(--openbitfun-color-content-secondary) 42%, transparent);
   transform-origin: left center;
@@ -165,7 +167,7 @@
   max-inline-size: 220px;
   overflow: hidden;
   padding: 1px 7px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
   border-radius: var(--openbitfun-radius-pill);
   background: var(--openbitfun-color-action-neutral-surface);
   color: var(--openbitfun-color-content-secondary);
@@ -251,7 +253,7 @@
   gap: 4px 12px;
   margin-inline-start: 16px;
   padding: 4px 10px;
-  border-inline-start: 1.5px solid var(--flint-hairline);
+  border-inline-start: 2px solid var(--flint-hairline);
   color: var(--openbitfun-color-content-secondary);
   font-size: var(--openbitfun-type-flow-support-font-size);
 }

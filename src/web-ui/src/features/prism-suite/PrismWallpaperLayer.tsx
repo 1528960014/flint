@@ -99,6 +99,8 @@ export const PrismWallpaperLayer: React.FC = () => {
   return (
     <div
       className="prism-wallpaper-layer"
+      data-openbitfun-component="prism-suite"
+      data-openbitfun-part="wallpaperLayer"
       data-testid="prism-wallpaper-layer"
       data-wallpaper-kind={record.kind}
       aria-hidden="true"
@@ -124,6 +126,8 @@ export const PrismWallpaperLayer: React.FC = () => {
       )}
       <div
         className="prism-wallpaper-layer__scrim"
+        data-openbitfun-component="prism-suite"
+        data-openbitfun-part="wallpaperScrim"
         style={{ background: scrimColor }}
       />
     </div>

@@ -186,6 +186,80 @@ pub fn truncate_middle(text: &str, limit_chars: usize, full_path: Option<&str>) 
         &text[tail_start..]
     )
 }
+/// Line-aware, tail-biased middle truncation for tool outputs entering LLM context.
+///
+/// Keeps ~35% head (structure, headers, command context) and ~65% tail (diagnostics,
+/// stack traces, final status), snapping both cut points to newline boundaries when a
+/// line break sits nearby so neither the head nor the tail ends mid-line.
+pub fn truncate_middle_smart(text: &str, limit_chars: usize, full_path: Option<&str>) -> String {
+    if limit_chars == 0 {
+        return text.to_string();
+    }
+    let total = text.chars().count();
+    if total <= limit_chars {
+        return text.to_string();
+    }
+    let head_budget = ((limit_chars * 35) / 100)
+        .max(1)
+        .min(limit_chars.saturating_sub(1));
+    let tail_budget = limit_chars.saturating_sub(head_budget);
+
+    let raw_head_end = text
+        .char_indices()
+        .nth(head_budget)
+        .map(|(idx, _)| idx)
+        .unwrap_or(text.len());
+    let raw_tail_start = text
+        .char_indices()
+        .nth(total.saturating_sub(tail_budget))
+        .map(|(idx, _)| idx)
+        .unwrap_or(0);
+
+    // Snap head cut back to the last newline if it stays within the back 40% of head_budget.
+    let head_slice = &text[..raw_head_end];
+    let head_floor = head_slice.len().saturating_mul(60) / 100;
+    let head_end = head_slice
+        .rfind('\n')
+        .filter(|&pos| pos >= head_floor)
+        .unwrap_or(raw_head_end);
+
+    // Snap tail cut forward to the next newline if it stays within the front 40% of tail_budget.
+    let tail_slice = &text[raw_tail_start..];
+    let tail_cap = tail_slice.len().saturating_mul(40) / 100;
+    let tail_start = tail_slice
+        .find('\n')
+        .filter(|&rel| rel <= tail_cap && raw_tail_start + rel + 1 <= text.len())
+        .map(|rel| raw_tail_start + rel + 1)
+        .unwrap_or(raw_tail_start);
+
+    let (head_end, tail_start) = if head_end <= tail_start {
+        (head_end, tail_start)
+    } else {
+        (raw_head_end, raw_tail_start)
+    };
+
+    let kept_head_chars = text[..head_end].chars().count();
+    let kept_tail_chars = text[tail_start..].chars().count();
+    let removed_chars = total.saturating_sub(kept_head_chars + kept_tail_chars);
+    let omitted_lines = text[head_end..tail_start]
+        .bytes()
+        .filter(|&b| b == b'\n')
+        .count();
+    let line_note = if omitted_lines > 0 {
+        format!(" / ~{omitted_lines} lines")
+    } else {
+        String::new()
+    };
+    let where_note = match full_path {
+        Some(path) if !path.is_empty() => format!("; full output: {path}"),
+        _ => String::new(),
+    };
+    format!(
+        "{}\n…[{removed_chars} chars{line_note} truncated{where_note}]…\n{}",
+        &text[..head_end],
+        &text[tail_start..]
+    )
+}
 
 /// Return `(json_chars_excluding_image_data, image_count)` for scaling context estimates after edits.
 pub fn text_size_without_images(items: &[Value]) -> (usize, usize) {
@@ -1160,6 +1234,33 @@ mod tests {
         assert!(out.starts_with(&"a".repeat(10)));
         assert!(out.ends_with(&"b".repeat(10)));
         assert!(out.contains("80 chars truncated; full output: /tmp/out.txt"));
+    }
+    #[test]
+    fn smart_middle_truncation_biases_tail_snaps_to_lines_and_handles_unicode() {
+        let mut lines = Vec::new();
+        for i in 0..40 {
+            lines.push(format!("line-{i:02}: 中文日志内容_payload_{i:02}"));
+        }
+        let text = lines.join("\n");
+        let out = truncate_middle_smart(&text, 300, Some("/tmp/smart.txt"));
+        assert!(out.starts_with("line-00:"));
+        assert!(out.ends_with("line-39: 中文日志内容_payload_39"));
+        assert!(out.contains("truncated; full output: /tmp/smart.txt"));
+        assert!(out.contains("lines truncated"));
+        let (head, tail) = out.split_once("\n…[").unwrap();
+        let (_, tail) = tail.split_once("]…\n").unwrap();
+        // Tail budget (~65%) should retain strictly more characters than head (~35%).
+        assert!(tail.chars().count() > head.chars().count());
+        // Snapped to newline boundaries: head must not end mid-line and tail must start at `line-`.
+        assert!(head
+            .lines()
+            .last()
+            .unwrap()
+            .ends_with(&format!("_{:02}", head.lines().count() - 1)));
+        assert!(tail.starts_with("line-"));
+        // Short strings and limit=0 pass through verbatim.
+        assert_eq!(truncate_middle_smart("short", 100, None), "short");
+        assert_eq!(truncate_middle_smart(&text, 0, None), text);
     }
 
     #[test]

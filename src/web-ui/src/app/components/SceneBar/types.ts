@@ -27,6 +27,7 @@ export type SceneTabId =
   | 'browser'
   | 'assistant'
   | 'super-agent'
+  | 'collab-room'
   | 'todos'
   | 'shell'
   | `content:${string}`

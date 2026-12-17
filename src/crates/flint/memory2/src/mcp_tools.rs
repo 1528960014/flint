@@ -43,7 +43,7 @@ pub fn tool_specs() -> Vec<MemoryToolSpec> {
                     },
                     "scope": {
                         "type": "string",
-                        "enum": ["global", "project", "assistant", "session"],
+                        "enum": ["global", "project", "assistant", "session", "room"],
                         "description": "Restrict the search to one memory scope. Omit to search every configured scope."
                     },
                     "limit": {
@@ -84,8 +84,8 @@ pub fn tool_specs() -> Vec<MemoryToolSpec> {
                     },
                     "scope": {
                         "type": "string",
-                        "enum": ["global", "project", "assistant", "session"],
-                        "description": "Where to store the fact. Defaults to the project scope when a workspace is attached, otherwise global."
+                        "enum": ["global", "project", "assistant", "session", "room"],
+                        "description": "Where to store the fact. Defaults to the project scope when a workspace is attached, otherwise global (or room when room-isolated)."
                     },
                     "durability": {
                         "type": "string",

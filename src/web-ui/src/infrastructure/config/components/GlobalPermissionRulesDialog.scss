@@ -34,7 +34,7 @@
     transform: translateY(0);
     transition:
       opacity 100ms ease-out,
-      transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+      transform 120ms var(--flint-ease-spring);
 
     + .global-permission-rules-dialog__rule-row {
       border-top: 1px solid var(--openbitfun-color-border-subtle);

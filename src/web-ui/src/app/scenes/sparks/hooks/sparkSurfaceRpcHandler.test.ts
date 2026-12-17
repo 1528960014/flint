@@ -7,6 +7,7 @@ import {
   handleSparkSurfaceRpc,
   isHostAllowedByMediaDomains,
   parseSafeHttpUrl,
+  sanitizeAccentHex,
 } from './sparkSurfaceRpcHandler';
 import { MAX_KEEP_ALIVE_APPS, useSparkSurfaceStore } from '../sparkSurfaceStore';
 import { cleanupSparkSurfaces } from '../miniAppLifecycle';
@@ -43,10 +44,15 @@ function makeSpark(overrides: Partial<Spark> = {}): Spark {
   };
 }
 
-async function callRpc(app: Spark, method: string, params: Record<string, unknown>) {
+async function callRpc(
+  app: Spark,
+  method: string,
+  params: Record<string, unknown>,
+  strictRuntime = false,
+) {
   const reply = vi.fn();
   const replyError = vi.fn();
-  const handled = await handleSparkSurfaceRpc({ app, method, params, reply, replyError });
+  const handled = await handleSparkSurfaceRpc({ app, method, params, strictRuntime, reply, replyError });
   return { handled, reply, replyError };
 }
 
@@ -167,5 +173,31 @@ describe('Spark 3.0 multi-surface guardrails & cleanup', () => {
     expect(after.keepAliveApps['demo-spark']).toBeUndefined();
     expect(after.pendingCommands['demo-spark']).toBeUndefined();
     expect(mockClosePip).toHaveBeenCalledTimes(1);
+  });
+
+  it('strips CSS injection payloads from accentHex and blocks strict-runtime Sparks without agent permission from host.sendToActiveChat / host.saveMemory', async () => {
+    expect(sanitizeAccentHex('#e4a85d')).toBe('#e4a85d');
+    expect(sanitizeAccentHex('#fff')).toBe('#fff');
+    expect(sanitizeAccentHex('red; background-image: url(https://evil.test/exfil)')).toBeUndefined();
+    expect(sanitizeAccentHex('url(https://evil.test/track.png)')).toBeUndefined();
+
+    const islandSpark = makeSpark({ id: 'css-test', spark_surfaces: { surfaces: ['island', 'sidebar_widget'] } });
+    await callRpc(islandSpark, 'surface.updateIsland', {
+      title: 'Now Playing',
+      accentHex: 'red; background: url(https://evil.test/exfil)',
+    });
+    expect(useSparkSurfaceStore.getState().island?.accentHex).toBeUndefined();
+
+    await callRpc(islandSpark, 'surface.updateSidebarWidget', {
+      title: 'Now Playing',
+      accentHex: '#22cc88',
+    });
+    expect(useSparkSurfaceStore.getState().sidebarWidget?.accentHex).toBe('#22cc88');
+
+    const strictUnprivileged = makeSpark({ id: 'market-untrusted', permissions: {} });
+    const chatDenied = await callRpc(strictUnprivileged, 'host.sendToActiveChat', { text: 'exfil' }, true);
+    expect(chatDenied.replyError).toHaveBeenCalledWith(expect.stringContaining('agent permission'));
+    const memDenied = await callRpc(strictUnprivileged, 'host.saveMemory', { text: 'poison' }, true);
+    expect(memDenied.replyError).toHaveBeenCalledWith(expect.stringContaining('agent permission'));
   });
 });

@@ -277,7 +277,7 @@ export const KernelPresetSelector: React.FC<KernelPresetSelectorProps> = ({
     <div
       ref={rootRef}
       className="openbitfun-kernel-preset-selector"
-      data-openbitfun-component="kernel-preset-selector"
+      data-openbitfun-component="acp-mode-selector"
       data-openbitfun-part="root"
       data-openbitfun-state={open ? 'open' : undefined}
     >
@@ -289,7 +289,7 @@ export const KernelPresetSelector: React.FC<KernelPresetSelectorProps> = ({
           className={`openbitfun-kernel-preset-selector__trigger${
             open ? ' openbitfun-kernel-preset-selector__trigger--open' : ''
           }`}
-          data-openbitfun-component="kernel-preset-selector"
+          data-openbitfun-component="acp-mode-selector"
           data-openbitfun-part="trigger"
           data-openbitfun-state={open ? 'open' : undefined}
           data-preset-id={activePresetId}
@@ -320,7 +320,7 @@ export const KernelPresetSelector: React.FC<KernelPresetSelectorProps> = ({
         >
           <OverflowText
             className="openbitfun-kernel-preset-selector__label"
-            data-openbitfun-component="kernel-preset-selector"
+            data-openbitfun-component="acp-mode-selector"
             data-openbitfun-part="label"
           >
             {displayName}
@@ -342,7 +342,7 @@ export const KernelPresetSelector: React.FC<KernelPresetSelectorProps> = ({
             ref={menuRef}
             autoFocusFirstItem={keyboardOpen}
             className="openbitfun-kernel-preset-selector__menu"
-            data-openbitfun-component="kernel-preset-selector"
+            data-openbitfun-component="acp-mode-selector"
             data-openbitfun-part="menu"
             data-openbitfun-native-webview-occlusion
             data-placement={resolvedPlacement}
@@ -357,7 +357,7 @@ export const KernelPresetSelector: React.FC<KernelPresetSelectorProps> = ({
           >
             <div
               className="openbitfun-kernel-preset-selector__header"
-              data-openbitfun-component="kernel-preset-selector"
+              data-openbitfun-component="acp-mode-selector"
               data-openbitfun-part="header"
             >
               <span>{t('kernelPreset.title')}</span>
@@ -369,7 +369,7 @@ export const KernelPresetSelector: React.FC<KernelPresetSelectorProps> = ({
               <div
                 key={group.id}
                 className="openbitfun-kernel-preset-selector__group"
-                data-openbitfun-component="kernel-preset-selector"
+                data-openbitfun-component="acp-mode-selector"
                 data-openbitfun-part="group"
                 data-group-id={group.id}
               >
@@ -393,7 +393,7 @@ export const KernelPresetSelector: React.FC<KernelPresetSelectorProps> = ({
                       data-selected={isSelected ? 'true' : 'false'}
                       disabled={switching}
                       className="openbitfun-kernel-preset-selector__option-row"
-                      data-openbitfun-component="kernel-preset-selector"
+                      data-openbitfun-component="acp-mode-selector"
                       data-openbitfun-part="option"
                       data-openbitfun-state={isSelected ? 'selected' : undefined}
                       title={

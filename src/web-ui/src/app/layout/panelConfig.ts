@@ -19,25 +19,6 @@ const log = createLogger('PanelConfig');
 // ==================== Panel display modes ====================
 export type PanelDisplayMode = 'collapsed' | 'compact' | 'comfortable' | 'expanded';
 
-// ==================== Left panel config ====================
-export const LEFT_PANEL_CONFIG = {
-  // Width thresholds (px)
-  COLLAPSED_WIDTH: 0,           // Fully collapsed
-  COMPACT_WIDTH: 200,           // Compact mode fixed width - also the minimum drag width
-  COMPACT_THRESHOLD: 140,       // Below this value enters compact mode
-  COMFORTABLE_MIN: 160,         // Comfortable mode minimum width
-  COMFORTABLE_DEFAULT: 280,     // Comfortable mode default width
-  EXPANDED_THRESHOLD: 360,      // Above this value enters expanded mode
-  MAX_WIDTH: 500,               // Max width
-
-  // Snap points (snap positions during drag)
-  SNAP_POINTS: [200, 280, 360, 500],
-  SNAP_RANGE: 15,               // Snap range (px)
-
-  // Animation
-  TRANSITION_DURATION: 200,     // Mode transition duration (ms)
-} as const;
-
 // ==================== Right panel config ====================
 export const RIGHT_PANEL_CONFIG = {
   // Width thresholds (px)
@@ -101,7 +82,7 @@ export const PANEL_SHORTCUTS = {
  */
 export function getPanelDisplayMode(
   width: number,
-  config: typeof LEFT_PANEL_CONFIG | typeof RIGHT_PANEL_CONFIG | typeof BOTTOM_TERMINAL_PANEL_CONFIG
+  config: typeof RIGHT_PANEL_CONFIG | typeof BOTTOM_TERMINAL_PANEL_CONFIG
 ): PanelDisplayMode {
   if (width <= 0) return 'collapsed';
   if (width < config.COMPACT_THRESHOLD) return 'compact';
@@ -114,7 +95,7 @@ export function getPanelDisplayMode(
  */
 export function getModeWidth(
   mode: PanelDisplayMode,
-  config: typeof LEFT_PANEL_CONFIG | typeof RIGHT_PANEL_CONFIG | typeof BOTTOM_TERMINAL_PANEL_CONFIG
+  config: typeof RIGHT_PANEL_CONFIG | typeof BOTTOM_TERMINAL_PANEL_CONFIG
 ): number {
   switch (mode) {
     case 'collapsed':
@@ -139,7 +120,7 @@ export function getModeWidth(
  */
 export function getSnappedWidth(
   width: number,
-  config: typeof LEFT_PANEL_CONFIG | typeof RIGHT_PANEL_CONFIG | typeof BOTTOM_TERMINAL_PANEL_CONFIG,
+  config: typeof RIGHT_PANEL_CONFIG | typeof BOTTOM_TERMINAL_PANEL_CONFIG,
   isDragging: boolean = false
 ): number {
   // Do not force snap while dragging; return original width.
@@ -179,7 +160,7 @@ export function getNextMode(currentMode: PanelDisplayMode): PanelDisplayMode {
  */
 export function clampWidth(
   width: number,
-  config: typeof LEFT_PANEL_CONFIG | typeof RIGHT_PANEL_CONFIG | typeof BOTTOM_TERMINAL_PANEL_CONFIG,
+  config: typeof RIGHT_PANEL_CONFIG | typeof BOTTOM_TERMINAL_PANEL_CONFIG,
   containerWidth?: number
 ): number {
   let maxWidth: number = config.MAX_WIDTH;

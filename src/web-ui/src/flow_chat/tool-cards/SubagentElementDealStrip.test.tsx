@@ -123,7 +123,7 @@ describe('SubagentElementDealStrip', () => {
 
   it('pins the 360ms deal timing and disables animation for reduced motion', () => {
     expect(scssSource).toContain('--flint-deal-duration: 360ms');
-    expect(scssSource).toContain('cubic-bezier(0.22, 1, 0.36, 1)');
+    expect(scssSource).toContain('var(--flint-ease-spring)');
     expect(scssSource).toContain('@media (prefers-reduced-motion: reduce)');
     expect(scssSource).toContain('animation: none !important');
   });

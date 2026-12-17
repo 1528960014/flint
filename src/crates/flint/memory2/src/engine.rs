@@ -30,7 +30,7 @@ use crate::sqlite_index::{QueryVector, Selection, SqliteIndex};
 use crate::text::{is_windows_reserved_name, mask_secret, scope_key, sha256_hex};
 use crate::types::{
     now_rfc3339, CloudEmbeddingConfigView, CloudEmbeddingConfigWrite, CloudEmbeddingSettings,
-    CloudEmbeddingTestRequest, CloudEmbeddingTestResult, LastConsolidation,
+    CloudEmbeddingTestRequest, CloudEmbeddingTestResult, LastConsolidation, MemoryAccessPolicy,
     MemoryConsolidationDiff, MemoryDurability, MemoryEntry, MemoryEntryPatch, MemoryListOptions,
     MemoryRememberRequest, MemoryRollbackResult, MemoryRoots, MemoryScope, MemoryScopeDescriptor,
     MemorySearchRequest, MemorySearchResponse, MemoryWorkbenchSnapshot,
@@ -176,6 +176,7 @@ struct Inner {
     writer: Mutex<Option<SqliteIndex>>,
     settings: RwLock<CloudEmbeddingSettings>,
     secrets: Arc<dyn MemorySecretStore>,
+    policy: MemoryAccessPolicy,
 }
 
 #[derive(Clone)]
@@ -218,6 +219,7 @@ pub struct MemoryReadSnapshot {
     roots: MemoryRoots,
     source: MarkdownSnapshot,
     index: RamIndex,
+    policy: MemoryAccessPolicy,
 }
 
 impl MemoryReadSnapshot {
@@ -227,14 +229,29 @@ impl MemoryReadSnapshot {
 
     /// An explicitly scoped lookup must not even enumerate other roots.
     pub fn load_for_scope(roots: &MemoryRoots, scope: Option<MemoryScope>) -> MemoryResult<Self> {
+        Self::load_with_policy(roots, scope, MemoryAccessPolicy::Unrestricted)
+    }
+
+    /// Capture a Markdown snapshot strictly honoring `policy`.
+    /// Blocked scopes (e.g. `Global` / `Assistant` under `RoomIsolated`) are never enumerated.
+    pub fn load_with_policy(
+        roots: &MemoryRoots,
+        scope: Option<MemoryScope>,
+        policy: MemoryAccessPolicy,
+    ) -> MemoryResult<Self> {
         let scopes = match scope {
-            None => roots.configured_scopes(),
-            Some(scope) if roots.root_for(scope).is_some() => vec![scope],
+            None => policy.filter_read_scopes(roots.configured_scopes()),
             Some(scope) => {
-                return Err(MemoryError::Unavailable(format!(
-                    "the {} memory scope is not configured",
-                    scope.as_str()
-                )))
+                if !policy.allows_read_scope(scope) {
+                    Vec::new()
+                } else if roots.root_for(scope).is_some() {
+                    vec![scope]
+                } else {
+                    return Err(MemoryError::Unavailable(format!(
+                        "the {} memory scope is not configured",
+                        scope.as_str()
+                    )));
+                }
             }
         };
         let source = MarkdownStore::new(roots.clone()).snapshot(&scopes)?;
@@ -242,6 +259,7 @@ impl MemoryReadSnapshot {
             roots: roots.clone(),
             index: ram_index(source.scope_keys()),
             source,
+            policy,
         })
     }
 
@@ -249,8 +267,12 @@ impl MemoryReadSnapshot {
         self.source.same_version(&other.source)
     }
 
+    pub fn policy(&self) -> &MemoryAccessPolicy {
+        &self.policy
+    }
+
     pub fn summary_with_ids(&self, budget: usize) -> MemoryResult<(String, Vec<String>)> {
-        MarkdownStore::render_summary(&self.source, budget)
+        MarkdownStore::render_summary_with_policy(&self.source, budget, &self.policy)
     }
 
     /// Entirely in memory after Markdown capture; never opens the disk DB or vault.
@@ -273,7 +295,19 @@ impl MemoryReadSnapshot {
                 "memory search requires a non-empty query".into(),
             ));
         }
+        if let Some(scope) = request.scope {
+            if !self.policy.allows_read_scope(scope) {
+                return Ok(MemorySearchResponse {
+                    query,
+                    hits: Vec::new(),
+                    degraded: None,
+                    candidate_count: 0,
+                    embedding_model: None,
+                });
+            }
+        }
         let mut keys = self.source.scope_keys();
+        keys.retain(|(s, _)| self.policy.allows_read_scope(*s));
         if let Some(scope) = request.scope {
             keys.retain(|(s, _)| *s == scope);
             if keys.is_empty() {
@@ -283,10 +317,20 @@ impl MemoryReadSnapshot {
                 )));
             }
         }
+        if keys.is_empty() {
+            return Ok(MemorySearchResponse {
+                query,
+                hits: Vec::new(),
+                degraded: None,
+                candidate_count: 0,
+                embedding_model: None,
+            });
+        }
         let history = request.include_superseded.unwrap_or(false);
         let limit = request.limit.unwrap_or(DEFAULT_SEARCH_LIMIT).clamp(1, 50);
         let pool = (limit * 4).max(20);
-        let disk = if persistent {
+        // Under RoomIsolated policy, never read the shared global disk DB.
+        let disk = if persistent && !self.policy.is_room_isolated() {
             SqliteIndex::read_only(&self.roots.index_db)
         } else {
             Ok(None)
@@ -340,7 +384,7 @@ impl MemoryReadSnapshot {
                     None
                 }
             });
-        let (keyword, semantic, vectors, degraded, model) = if let Some(rows) = from_disk {
+        let (mut keyword, mut semantic, vectors, degraded, model) = if let Some(rows) = from_disk {
             rows
         } else {
             let mut cache = self.index.lock().unwrap_or_else(|e| e.into_inner());
@@ -356,6 +400,8 @@ impl MemoryReadSnapshot {
             }
             query_index(&cache.as_ref().expect("initialized RAM index").1)?
         };
+        keyword.retain(|k| self.policy.allows_entry_read(&k.entry));
+        semantic.retain(|s| self.policy.allows_entry_read(&s.entry));
         let candidate_count = keyword
             .iter()
             .map(|k| &k.entry.id)
@@ -446,12 +492,30 @@ impl MemoryEngine {
         roots: MemoryRoots,
         secrets: Arc<dyn MemorySecretStore>,
     ) -> MemoryResult<Self> {
+        Self::open_with_secrets_and_policy(roots, secrets, MemoryAccessPolicy::Unrestricted)
+    }
+
+    /// Open a policy-enforced engine (e.g. `MemoryAccessPolicy::RoomIsolated`).
+    pub fn open_with_policy(
+        roots: MemoryRoots,
+        policy: MemoryAccessPolicy,
+    ) -> MemoryResult<Self> {
+        let secrets = Arc::new(VaultSecretStore::new(&roots.credential_dir));
+        Self::open_with_secrets_and_policy(roots, secrets, policy)
+    }
+
+    pub fn open_with_secrets_and_policy(
+        roots: MemoryRoots,
+        secrets: Arc<dyn MemorySecretStore>,
+        policy: MemoryAccessPolicy,
+    ) -> MemoryResult<Self> {
         let store = MarkdownStore::new(roots.clone());
         let settings = read_settings(&roots.config_file);
         debug!(
-            "memory: engine opened at {} (index {})",
+            "memory: engine opened at {} (index {}, room_isolated={})",
             roots.global_root.display(),
-            roots.index_db.display()
+            roots.index_db.display(),
+            policy.is_room_isolated()
         );
         Ok(Self {
             inner: Arc::new(Inner {
@@ -460,8 +524,13 @@ impl MemoryEngine {
                 writer: Mutex::default(),
                 settings: RwLock::new(settings),
                 secrets,
+                policy,
             }),
         })
+    }
+
+    pub fn access_policy(&self) -> &MemoryAccessPolicy {
+        &self.inner.policy
     }
 
     /// Resolve the standard roots for a host view. `workspace` enables the
@@ -574,6 +643,9 @@ impl MemoryEngine {
     }
 
     pub fn default_scope(&self) -> MemoryScope {
+        if self.inner.policy.is_room_isolated() {
+            return MemoryScope::Room;
+        }
         if self.inner.roots.project_root.is_some() {
             MemoryScope::Project
         } else if self.inner.roots.assistant_root.is_some() {
@@ -586,11 +658,23 @@ impl MemoryEngine {
     pub async fn list(&self, options: MemoryListOptions) -> MemoryResult<MemoryWorkbenchSnapshot> {
         let inner = Arc::clone(&self.inner);
         blocking(move || {
-            let scan = inner.store.snapshot(&inner.roots.workbench_scopes())?;
-            let visible_scopes = inner.roots.workbench_scopes();
+            let visible_scopes: Vec<MemoryScope> = if inner.policy.is_room_isolated() {
+                inner
+                    .policy
+                    .filter_read_scopes(inner.roots.configured_scopes())
+            } else {
+                inner.roots.workbench_scopes()
+            };
+            let scan = inner.store.snapshot(&visible_scopes)?;
             let mut all: Vec<MemoryEntry> = scan
                 .entries()
-                .filter(|located| located.entry.scope.is_workbench_visible())
+                .filter(|located| {
+                    if inner.policy.is_room_isolated() {
+                        inner.policy.allows_entry_read(&located.entry)
+                    } else {
+                        located.entry.scope.is_workbench_visible()
+                    }
+                })
                 .map(|located| located.entry.clone())
                 .collect();
             all.sort_by(|left, right| {
@@ -608,7 +692,9 @@ impl MemoryEngine {
                 .filter(|entry| {
                     options
                         .scope
-                        .map(|scope| entry.scope == scope)
+                        .map(|scope| {
+                            entry.scope == scope && inner.policy.allows_read_scope(scope)
+                        })
                         .unwrap_or(true)
                 })
                 .cloned()
@@ -633,10 +719,14 @@ impl MemoryEngine {
                         entry_count: evergreen_count + episodic_count,
                         evergreen_count,
                         episodic_count,
-                        path: inner
-                            .roots
-                            .root_for(scope)
-                            .map(|path| path.to_string_lossy().to_string()),
+                        path: if inner.policy.is_room_isolated() {
+                            None
+                        } else {
+                            inner
+                                .roots
+                                .root_for(scope)
+                                .map(|path| path.to_string_lossy().to_string())
+                        },
                     }
                 })
                 .collect::<Vec<_>>();
@@ -655,6 +745,12 @@ impl MemoryEngine {
             Some(scope) => scope,
             None => self.default_scope(),
         };
+        if !self.inner.policy.allows_write_scope(scope) {
+            return Err(MemoryError::PolicyDenied(format!(
+                "writing to the {} memory scope is blocked under the active room isolation policy",
+                scope.as_str()
+            )));
+        }
         self.require_scope(scope)?;
         let _guard = MEMORY_WRITE_LOCK.lock().await;
         let mut request = request;
@@ -664,11 +760,27 @@ impl MemoryEngine {
         request.source = None;
         let inner = Arc::clone(&self.inner);
         blocking(move || {
-            let entry = inner.store.remember(&request)?;
+            let entry = if inner.policy.is_room_isolated() {
+                if let Some(supersedes) = request
+                    .supersedes
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    inner
+                        .store
+                        .supersede_in_scope(MemoryScope::Room, supersedes, &request)?
+                } else {
+                    inner.store.remember(&request)?
+                }
+            } else {
+                inner.store.remember(&request)?
+            };
             // Markdown is authoritative. A derived-index failure must not make
             // the caller retry a write that already landed.
-            if let Err(error) = refresh_index(&inner) {
-                warn!("memory: remembered entry persisted but index refresh failed: {error}");
+            if !inner.policy.is_room_isolated() {
+                if let Err(error) = refresh_index(&inner) {
+                    warn!("memory: remembered entry persisted but index refresh failed: {error}");
+                }
             }
             Ok(entry)
         })
@@ -689,9 +801,15 @@ impl MemoryEngine {
         let inner = Arc::clone(&self.inner);
         let id = id.to_string();
         blocking(move || {
-            let entry = inner.store.update(&id, &patch)?;
-            if let Err(error) = refresh_index(&inner) {
-                warn!("memory: updated entry persisted but index refresh failed: {error}");
+            let entry = if inner.policy.is_room_isolated() {
+                inner.store.update_in_scope(MemoryScope::Room, &id, &patch)?
+            } else {
+                inner.store.update(&id, &patch)?
+            };
+            if !inner.policy.is_room_isolated() {
+                if let Err(error) = refresh_index(&inner) {
+                    warn!("memory: updated entry persisted but index refresh failed: {error}");
+                }
             }
             Ok(entry)
         })
@@ -703,9 +821,15 @@ impl MemoryEngine {
         let inner = Arc::clone(&self.inner);
         let id = id.to_string();
         blocking(move || {
-            let forgotten = inner.store.forget(&id)?;
-            if let Err(error) = refresh_index(&inner) {
-                warn!("memory: forgotten entry persisted but index refresh failed: {error}");
+            let forgotten = if inner.policy.is_room_isolated() {
+                inner.store.forget_in_scope(MemoryScope::Room, &id)?
+            } else {
+                inner.store.forget(&id)?
+            };
+            if !inner.policy.is_room_isolated() {
+                if let Err(error) = refresh_index(&inner) {
+                    warn!("memory: forgotten entry persisted but index refresh failed: {error}");
+                }
             }
             Ok(forgotten)
         })
@@ -714,10 +838,25 @@ impl MemoryEngine {
 
     pub async fn summary(&self, budget: usize) -> MemoryResult<String> {
         let inner = Arc::clone(&self.inner);
-        blocking(move || inner.store.summary(budget.clamp(400, 4_000))).await
+        blocking(move || {
+            let scopes = inner.policy.filter_read_scopes(inner.roots.configured_scopes());
+            let snap = inner.store.snapshot(&scopes)?;
+            MarkdownStore::render_summary_with_policy(
+                &snap,
+                budget.clamp(400, 4_000),
+                &inner.policy,
+            )
+            .map(|(summary, _)| summary)
+        })
+        .await
     }
 
     pub async fn reindex(&self) -> MemoryResult<usize> {
+        if self.inner.policy.is_room_isolated() {
+            return Err(MemoryError::PolicyDenied(
+                "cross-scope reindex is blocked under room isolation policy".to_string(),
+            ));
+        }
         let inner = Arc::clone(&self.inner);
         let count = blocking(move || {
             let source = inner.store.snapshot(&inner.roots.configured_scopes())?;
@@ -736,14 +875,28 @@ impl MemoryEngine {
     /// Hybrid retrieval: keyword hits always, semantic ranking when cloud
     /// embeddings are configured and reachable.
     pub async fn search(&self, request: MemorySearchRequest) -> MemoryResult<MemorySearchResponse> {
-        if request.query.trim().is_empty() {
+        let query = request.query.trim().to_string();
+        if query.is_empty() {
             return Err(MemoryError::InvalidEntry(
                 "memory search requires a non-empty query".into(),
             ));
         }
+        if let Some(scope) = request.scope {
+            if !self.inner.policy.allows_read_scope(scope) {
+                return Ok(MemorySearchResponse {
+                    query,
+                    hits: Vec::new(),
+                    degraded: None,
+                    candidate_count: 0,
+                    embedding_model: None,
+                });
+            }
+        }
         let roots = self.roots().clone();
         let scope = request.scope;
-        let snapshot = blocking(move || MemoryReadSnapshot::load_for_scope(&roots, scope)).await?;
+        let policy = self.inner.policy.clone();
+        let snapshot =
+            blocking(move || MemoryReadSnapshot::load_with_policy(&roots, scope, policy)).await?;
         self.search_snapshot(snapshot, request).await
     }
 
@@ -758,11 +911,27 @@ impl MemoryEngine {
                 "memory snapshot belongs to another view".into(),
             ));
         }
+        if snapshot.policy() != self.access_policy() {
+            return Err(MemoryError::PolicyDenied(
+                "memory snapshot access policy does not match engine policy".into(),
+            ));
+        }
         let query = request.query.trim();
         if query.is_empty() {
             return Err(MemoryError::InvalidEntry(
                 "memory search requires a non-empty query".into(),
             ));
+        }
+        if let Some(scope) = request.scope {
+            if !self.inner.policy.allows_read_scope(scope) {
+                return Ok(MemorySearchResponse {
+                    query: query.to_string(),
+                    hits: Vec::new(),
+                    degraded: None,
+                    candidate_count: 0,
+                    embedding_model: None,
+                });
+            }
         }
         self.resolve_search_scopes(request.scope)?;
         let settings = self.current_settings();
@@ -792,8 +961,11 @@ impl MemoryEngine {
         } else {
             None
         };
-        let track = request.track_access.unwrap_or(false);
+        let track = request.track_access.unwrap_or(false) && !self.inner.policy.is_room_isolated();
         let mut result = blocking(move || snapshot.rank(request, embedding, true)).await?;
+        result
+            .hits
+            .retain(|hit| self.inner.policy.allows_entry_read(&hit.entry));
         if degraded.is_some() {
             result.degraded = degraded;
         }
@@ -808,6 +980,11 @@ impl MemoryEngine {
         &self,
         commit_id: Option<String>,
     ) -> MemoryResult<Option<MemoryConsolidationDiff>> {
+        if self.inner.policy.is_room_isolated() {
+            return Err(MemoryError::PolicyDenied(
+                "consolidation diff is blocked under room isolation policy".to_string(),
+            ));
+        }
         match commit_id {
             Some(commit_id) => self.diff_for_commit(&commit_id).await.map(Some),
             None => {
@@ -840,6 +1017,11 @@ impl MemoryEngine {
         &self,
         commit_id: &str,
     ) -> MemoryResult<MemoryRollbackResult> {
+        if self.inner.policy.is_room_isolated() {
+            return Err(MemoryError::PolicyDenied(
+                "consolidation rollback is blocked under room isolation policy".to_string(),
+            ));
+        }
         // Locate and revert under the same lock: a consolidation that commits
         // between the lookup and the revert would make this rollback race a
         // newer snapshot.
@@ -913,6 +1095,11 @@ impl MemoryEngine {
         scope: MemoryScope,
         background: bool,
     ) -> MemoryResult<ConsolidationPlan> {
+        if self.inner.policy.is_room_isolated() {
+            return Err(MemoryError::PolicyDenied(
+                "consolidation is blocked under room isolation policy".to_string(),
+            ));
+        }
         if !scope.supports_snapshots() {
             return Err(MemoryError::Unavailable(format!(
                 "the {} scope does not keep snapshots",
@@ -985,6 +1172,11 @@ impl MemoryEngine {
     }
 
     pub async fn cloud_embedding_config(&self) -> MemoryResult<CloudEmbeddingConfigView> {
+        if self.inner.policy.is_room_isolated() {
+            return Err(MemoryError::PolicyDenied(
+                "cloud embedding config is blocked under room isolation policy".to_string(),
+            ));
+        }
         self.config_view().await
     }
 
@@ -992,6 +1184,12 @@ impl MemoryEngine {
         &self,
         write: CloudEmbeddingConfigWrite,
     ) -> MemoryResult<CloudEmbeddingConfigView> {
+        if self.inner.policy.is_room_isolated() {
+            return Err(MemoryError::PolicyDenied(
+                "modifying cloud embedding config is blocked under room isolation policy"
+                    .to_string(),
+            ));
+        }
         let _guard = MEMORY_WRITE_LOCK.lock().await;
         let mut settings = self.current_settings();
         settings.enabled = write.enabled;
@@ -1077,6 +1275,11 @@ impl MemoryEngine {
         &self,
         request: CloudEmbeddingTestRequest,
     ) -> MemoryResult<CloudEmbeddingTestResult> {
+        if self.inner.policy.is_room_isolated() {
+            return Err(MemoryError::PolicyDenied(
+                "testing cloud embedding is blocked under room isolation policy".to_string(),
+            ));
+        }
         let endpoint = request.endpoint.trim().to_string();
         let model = request.model.trim().to_string();
         let api_key = match request.api_key.map(|key| key.trim().to_string()) {
@@ -1234,10 +1437,16 @@ impl MemoryEngine {
     fn resolve_search_scopes(&self, scope: Option<MemoryScope>) -> MemoryResult<Vec<MemoryScope>> {
         match scope {
             Some(scope) => {
+                if !self.inner.policy.allows_read_scope(scope) {
+                    return Ok(Vec::new());
+                }
                 self.require_scope(scope)?;
                 Ok(vec![scope])
             }
-            None => Ok(self.inner.roots.configured_scopes()),
+            None => Ok(self
+                .inner
+                .policy
+                .filter_read_scopes(self.inner.roots.configured_scopes())),
         }
     }
 
@@ -1463,6 +1672,19 @@ pub async fn build_memory2_prompt_context_for_roots(
     render_prompt_context(&engine, user_query, budget, include_when_empty).await
 }
 
+/// Build a policy-isolated Memory 2.0 prompt context (e.g. `MemoryAccessPolicy::RoomIsolated`
+/// for Flint Collab Room), guaranteeing zero leakage of `Global` or `Assistant` memories.
+pub async fn build_memory2_prompt_context_with_policy(
+    roots: MemoryRoots,
+    policy: MemoryAccessPolicy,
+    user_query: Option<&str>,
+    budget: usize,
+    include_when_empty: bool,
+) -> MemoryResult<Option<String>> {
+    let engine = blocking(move || MemoryEngine::open_with_policy(roots, policy)).await?;
+    render_prompt_context(&engine, user_query, budget, include_when_empty).await
+}
+
 async fn render_prompt_context(
     engine: &MemoryEngine,
     user_query: Option<&str>,
@@ -1470,8 +1692,9 @@ async fn render_prompt_context(
     include_when_empty: bool,
 ) -> MemoryResult<Option<String>> {
     let roots = engine.roots().clone();
+    let policy = engine.access_policy().clone();
     let (snapshot, (summary, ids)) = blocking(move || {
-        let view = MemoryReadSnapshot::load(&roots)?;
+        let view = MemoryReadSnapshot::load_with_policy(&roots, None, policy)?;
         let summary = view.summary_with_ids(budget.clamp(400, 4000))?;
         Ok((view, summary))
     })

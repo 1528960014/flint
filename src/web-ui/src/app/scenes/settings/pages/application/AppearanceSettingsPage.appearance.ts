@@ -5,7 +5,7 @@ export const appearanceSettingsAppearanceDescriptor: AppearanceSurfaceDescriptor
   parts: [
     { id: 'root' }, { id: 'content' },
 
-    { id: 'packageSection' }, { id: 'packagePreview' }, { id: 'packageBuiltinTheme' },
+    { id: 'packageSection' }, { id: 'packagePreview' }, { id: 'packageBuiltinTheme' }, { id: 'swatches' }, { id: 'prismControls' },
   ],
   facets: [
     { id: 'packageType', attribute: 'data-openbitfun-package-type', values: ['native'] },

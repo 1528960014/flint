@@ -23,6 +23,8 @@ chrono-tz = { workspace = true }
 cron = { workspace = true }
 dashmap = { workspace = true }
 dunce = { workspace = true }
+flint-collab-protocol = { path = "../collab-protocol" }
+flint-collab-room = { path = "../collab-room", features = ["runtime"] }
 flint-harness = { path = "../harness" }
 flint-host-paths = { path = "../host-paths", features = ["confined-fs"] }
 flint-items = { path = "../items", default-features = false }

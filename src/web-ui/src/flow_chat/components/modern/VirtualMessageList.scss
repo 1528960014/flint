@@ -32,7 +32,6 @@
     margin-inline-start: 0;
   }
 
-
   /*
    * The scroller. It spans the full panel width even though message content
    * inside it is max-width constrained, and `overflow-anchor: none` keeps the
@@ -209,12 +208,12 @@
 
     // A page that arrives quickly never flashes its spinner.
     &[data-history-paging-sentinel='loading'] > * {
-      animation: history-paging-reveal 160ms ease-out 200ms both;
+      animation: flint-fade-in 160ms ease-out 200ms both;
     }
   }
 
   &__history-paging-spinner {
-    animation: history-paging-spin 0.9s linear infinite;
+    animation: flint-spin 0.9s linear infinite;
   }
 
   .message-list-footer {
@@ -291,11 +290,6 @@
     overflow-anchor: none;
   }
 
-}
-
-@keyframes history-paging-spin {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -381,7 +375,3 @@
 
 // A wait that ends quickly shows nothing: the indicator fades in only once
 // the wait has lasted long enough to be noticed.
-@keyframes history-paging-reveal {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}

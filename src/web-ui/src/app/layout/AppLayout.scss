@@ -67,16 +67,6 @@ html[data-openbitfun-native-material='sidebar'] body {
 
   color: var(--openbitfun-color-content-primary);
   font-family: var(--openbitfun-type-body-sm-font-family);
-  position: relative;
-
-  // Ensure layout stability
-  min-height: 100vh;
-  max-height: 100vh;
-  overflow: hidden;
-  background: var(--openbitfun-color-surface-canvas);
-  color: var(--openbitfun-color-content-primary);
-  font-family: var(--openbitfun-type-body-sm-font-family);
-
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;

@@ -4,11 +4,8 @@ export const runtimeSettingsAppearanceDescriptor: AppearanceSurfaceDescriptor = 
   id: 'runtime-settings',
   parts: [
     { id: 'root' },
-
     { id: 'control' },
     { id: 'platformNote' },
-    { id: 'modalFooter' },
-    { id: 'restartModal' },
   ],
   facets: [
     {

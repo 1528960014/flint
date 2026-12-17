@@ -24,7 +24,7 @@
     // The item owns its opacity/transform exit. Clipping this layout track
     // would cut off the card's elevation shadow in every steady state.
     overflow: visible;
-    transition: grid-template-rows 140ms var(--flint-ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+    transition: grid-template-rows 140ms var(--flint-ease-spring);
 
     > * {
       min-height: 0;

@@ -8,7 +8,6 @@ import './HostPendingQueuePanel.scss';
 import { hostQueueErrorKey } from '../utils/hostQueueErrors';
 import { createLogger } from '@/shared/utils/logger';
 import { isDesktopRuntime } from '@/infrastructure/runtime';
-import { getActiveSurfaceScope, isLocalSurface } from '@/infrastructure/peer-device/deviceSurface';
 import { isSystemWakeupOrigin } from '@/core/orchestration/types';
 import { useOrchestrationStore } from '@/core/orchestration/useOrchestrationStore';
 import { hostQueuePresentation, observePresentedHostQueue } from '../services/hostQueuePresentation';

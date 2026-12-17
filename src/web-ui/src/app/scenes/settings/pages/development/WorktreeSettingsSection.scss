@@ -44,12 +44,6 @@
   }
 }
 
-@keyframes openbitfun-worktree-session-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 .openbitfun-worktree-settings {
   &__projects {
     display: flex;
@@ -372,7 +366,7 @@
 
   &__session-link-spinner {
     flex-shrink: 0;
-    animation: openbitfun-worktree-session-spin 700ms linear infinite;
+    animation: flint-spin 700ms linear infinite;
   }
 
   &__session-link-state {

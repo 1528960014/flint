@@ -11,7 +11,7 @@
     justify-content: center;
     gap: 8px;
     color: var(--openbitfun-color-content-muted, #8e8e93);
-    font-size: 13px;
+    font-size: var(--openbitfun-type-body-sm-font-size);
   }
 
   &__toolbar {
@@ -38,8 +38,8 @@
     border: 1px solid var(--openbitfun-color-border-subtle, rgba(255, 255, 255, 0.1));
     background: var(--openbitfun-color-surface-input, rgba(0, 0, 0, 0.25));
     color: var(--openbitfun-color-content-primary, #f5f5f7);
-    font-size: 12px;
-    font-family: var(--openbitfun-font-mono, monospace);
+    font-size: var(--openbitfun-type-code-sm-font-size);
+    font-family: var(--openbitfun-type-code-sm-font-family);
     outline: none;
 
     &:focus {
@@ -58,11 +58,10 @@
     border: 1px solid var(--openbitfun-color-border-subtle, rgba(255, 255, 255, 0.1));
     background: transparent;
     color: var(--openbitfun-color-content-secondary, #c7c7cc);
-    font-size: 12px;
+    font-size: var(--openbitfun-type-label-sm-font-size);
     cursor: pointer;
     flex-shrink: 0;
     white-space: nowrap;
-
     &:hover:not(:disabled) {
       background: var(--openbitfun-color-surface-hover, rgba(255, 255, 255, 0.06));
       color: var(--openbitfun-color-content-primary, #f5f5f7);
@@ -86,7 +85,7 @@
 
   &__hint {
     padding: 4px 10px;
-    font-size: 11px;
+    font-size: var(--openbitfun-type-meta-font-size);
     color: var(--openbitfun-color-content-muted, #8e8e93);
     border-bottom: 1px solid var(--openbitfun-color-border-subtle, rgba(255, 255, 255, 0.06));
     background: rgba(245, 158, 11, 0.06);
@@ -148,14 +147,14 @@
 
   &__overlay-title {
     margin: 0;
-    font-size: 14px;
-    font-weight: 600;
+    font-size: var(--openbitfun-type-body-md-font-size);
+    font-weight: var(--openbitfun-type-heading-card-font-weight);
   }
 
   &__overlay-desc {
     margin: 0;
     max-width: 420px;
-    font-size: 12px;
+    font-size: var(--openbitfun-type-body-xs-font-size);
     color: var(--openbitfun-color-content-muted, #a1a1aa);
     word-break: break-word;
   }

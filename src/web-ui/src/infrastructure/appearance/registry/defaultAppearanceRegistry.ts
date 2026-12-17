@@ -59,7 +59,6 @@ import { configAppearanceDescriptor } from '@/infrastructure/config/appearance';
 import { configPageAppearanceDescriptor } from '@/infrastructure/config/components/common/ConfigPageLayout.appearance';
 import { fontPreferenceAppearanceDescriptor } from '@/infrastructure/font-preference/appearance';
 import { languageSelectorAppearanceDescriptor } from '@/infrastructure/i18n/appearance';
-import { peerDeviceAppearanceDescriptor } from '@/infrastructure/peer-device/appearance';
 import { channelSyncPanelAppearanceDescriptor } from '@/features/channel-sync/ChannelSyncPanel.appearance';
 import { contextMenuAppearanceDescriptor } from '@/shared/context-menu-system/appearance';
 import { contextListAppearanceDescriptor } from '@/shared/context-system/appearance';
@@ -73,12 +72,10 @@ import { fileSystemAppearanceDescriptor } from '@/tools/file-system/appearance';
 import { gitToolAppearanceDescriptor } from '@/tools/git/appearance';
 import { terminalToolAppearanceDescriptor } from '@/tools/terminal/appearance';
 import { workspaceToolAppearanceDescriptor } from '@/tools/workspace/appearance';
-import { marketAccountControlsAppearanceDescriptor } from '@/features/market-account/appearance';
 import { sshRemoteAppearanceDescriptor } from '@/features/ssh-remote/appearance';
 import { workbenchAppearanceDescriptor } from '@/app/appearance';
 import { workbenchLayoutAppearanceDescriptor } from '@/app/workbench/WorkbenchLayout.appearance';
 import { welcomeAppearanceDescriptor } from '@/app/scenes/welcome/appearance';
-import { shellAppearanceDescriptor } from '@/app/scenes/shell/appearance';
 import { agentsAppearanceDescriptor } from '@/app/scenes/agents/appearance';
 import { assistantAppearanceDescriptor } from '@/app/scenes/assistant/appearance';
 import { gitAppearanceDescriptor } from '@/app/scenes/git/appearance';
@@ -169,7 +166,6 @@ import { welcomePanelAppearanceDescriptor } from '@/flow_chat/components/Welcome
 import { generativeWidgetInlineAppearanceDescriptor } from '@/flow_chat/components/GenerativeWidgetInline.appearance';
 import { mermaidBlockAppearanceDescriptor } from '@/infrastructure/markdown/MermaidBlock.appearance';
 import { defaultModelConfigAppearanceDescriptor } from '@/infrastructure/config/components/DefaultModelConfig.appearance';
-import { modelBillingAppearanceDescriptor } from '@/infrastructure/config/components/ModelBilling.appearance';
 import { modelRouterSettingsAppearanceDescriptor } from '@/infrastructure/config/components/ModelRouterSettings.appearance';
 import { globalPermissionRulesDialogAppearanceDescriptor } from '@/infrastructure/config/components/GlobalPermissionRulesDialog.appearance';
 import { mcpResourceBrowserAppearanceDescriptor } from '@/infrastructure/config/components/MCPResourceBrowser.appearance';
@@ -262,6 +258,22 @@ import { backgroundRunAppearanceDescriptor } from '@/flow_chat/components/modern
 import { turnCompletionNoticeAppearanceDescriptor } from '@/flow_chat/components/modern/TurnCompletionNoticeItem.appearance';
 import { turnFailureNoticeAppearanceDescriptor } from '@/flow_chat/components/modern/TurnFailureNoticeItem.appearance';
 import { virtualItemAppearanceDescriptor } from '@/flow_chat/components/modern/VirtualItemRenderer.appearance';
+import { browserPreviewAppearanceDescriptor } from '@/app/components/panels/base/BrowserPreviewPanel.appearance';
+import { themeQuickSwitcherAppearanceDescriptor } from '@/app/components/NavPanel/components/ThemeQuickSwitcher.appearance';
+import { superAgentShellCapsuleAppearanceDescriptor } from '@/app/components/SceneTopBar/SuperAgentShellCapsule.appearance';
+import { acpStartupDockAppearanceDescriptor } from '@/app/layout/AcpSessionNotifications.appearance';
+import { collabRoomSceneAppearanceDescriptor } from '@/app/scenes/collab-room/appearance';
+import { superAgentSceneAppearanceDescriptor } from '@/app/scenes/super-agent/appearance';
+import { chiefConfigPageAppearanceDescriptor } from '@/app/scenes/profile/views/ChiefConfigPage.appearance';
+import { voiceInputSettingsAppearanceDescriptor } from '@/app/scenes/settings/pages/ai/VoiceInputSettingsSection.appearance';
+import { characterPacksSettingsAppearanceDescriptor } from '@/app/scenes/settings/pages/application/CharacterPacksSettingsSection.appearance';
+import { mobileGatewaySettingsAppearanceDescriptor } from '@/app/scenes/settings/pages/application/MobileGatewaySection.appearance';
+import { sharedJsonConfigModalAppearanceDescriptor } from '@/app/scenes/settings/pages/tools/SharedJsonConfigModal.appearance';
+import { sparkSurfacesAppearanceDescriptor } from '@/app/scenes/sparks/components/SparkSurfaces.appearance';
+import { snapLayoutPickerAppearanceDescriptor } from '@/app/workbench/snap/SnapLayoutPicker.appearance';
+import { antigravityLoginModalAppearanceDescriptor } from '@/features/antigravity/AntigravityLoginModal.appearance';
+import { prismSuiteAppearanceDescriptor } from '@/features/prism-suite/appearance';
+import { sceneGraphCharacterAppearanceDescriptor } from '@/shared/character-engine/SceneGraphCharacter.appearance';
 import { AppearanceRegistry } from './AppearanceRegistry';
 
 export function createDefaultAppearanceRegistry(): AppearanceRegistry {
@@ -333,7 +345,6 @@ export function createDefaultAppearanceRegistry(): AppearanceRegistry {
     .registerComponent(configPageAppearanceDescriptor)
     .registerComponent(fontPreferenceAppearanceDescriptor)
     .registerComponent(languageSelectorAppearanceDescriptor)
-    .registerComponent(peerDeviceAppearanceDescriptor)
     .registerComponent(channelSyncPanelAppearanceDescriptor)
     .registerComponent(assistantAvatarAppearanceDescriptor)
     .registerComponent(antigravityAccountsAppearanceDescriptor)
@@ -383,7 +394,6 @@ export function createDefaultAppearanceRegistry(): AppearanceRegistry {
     .registerComponent(galleryDetailModalAppearanceDescriptor)
     .registerComponent(mcpInteractionDialogAppearanceDescriptor)
     .registerComponent(notificationButtonAppearanceDescriptor)
-    .registerComponent(marketAccountControlsAppearanceDescriptor)
     .registerComponent(sshRemoteAppearanceDescriptor)
     .registerComponent(aboutDialogAppearanceDescriptor)
     .registerComponent(navPanelAppearanceDescriptor)
@@ -449,7 +459,6 @@ export function createDefaultAppearanceRegistry(): AppearanceRegistry {
     .registerComponent(generativeWidgetInlineAppearanceDescriptor)
     .registerComponent(mermaidBlockAppearanceDescriptor)
     .registerComponent(defaultModelConfigAppearanceDescriptor)
-    .registerComponent(modelBillingAppearanceDescriptor)
     .registerComponent(modelRouterSettingsAppearanceDescriptor)
     .registerComponent(globalPermissionRulesDialogAppearanceDescriptor)
     .registerComponent(mcpResourceBrowserAppearanceDescriptor)
@@ -507,10 +516,23 @@ export function createDefaultAppearanceRegistry(): AppearanceRegistry {
     .registerComponent(turnFailureNoticeAppearanceDescriptor)
     .registerComponent(virtualItemAppearanceDescriptor)
     .registerComponent(usageActivityGridAppearanceDescriptor)
+    .registerComponent(browserPreviewAppearanceDescriptor)
+    .registerComponent(themeQuickSwitcherAppearanceDescriptor)
+    .registerComponent(superAgentShellCapsuleAppearanceDescriptor)
+    .registerComponent(acpStartupDockAppearanceDescriptor)
+    .registerComponent(chiefConfigPageAppearanceDescriptor)
+    .registerComponent(voiceInputSettingsAppearanceDescriptor)
+    .registerComponent(characterPacksSettingsAppearanceDescriptor)
+    .registerComponent(mobileGatewaySettingsAppearanceDescriptor)
+    .registerComponent(sharedJsonConfigModalAppearanceDescriptor)
+    .registerComponent(sparkSurfacesAppearanceDescriptor)
+    .registerComponent(snapLayoutPickerAppearanceDescriptor)
+    .registerComponent(antigravityLoginModalAppearanceDescriptor)
+    .registerComponent(prismSuiteAppearanceDescriptor)
+    .registerComponent(sceneGraphCharacterAppearanceDescriptor)
     .registerScene(workbenchAppearanceDescriptor)
     .registerComponent(workbenchLayoutAppearanceDescriptor)
     .registerScene(welcomeAppearanceDescriptor)
-    .registerScene(shellAppearanceDescriptor)
     .registerScene(agentsAppearanceDescriptor)
     .registerScene(assistantAppearanceDescriptor)
     .registerScene(gitAppearanceDescriptor)
@@ -525,6 +547,8 @@ export function createDefaultAppearanceRegistry(): AppearanceRegistry {
     .registerScene(skillsAppearanceDescriptor)
     .registerScene(terminalAppearanceDescriptor)
     .registerScene(todosSceneAppearanceDescriptor)
+    .registerScene(collabRoomSceneAppearanceDescriptor)
+    .registerScene(superAgentSceneAppearanceDescriptor)
     .registerRenderer(themeTokenAppearanceAdapter)
     .registerRenderer(monacoAppearanceAdapter)
     .registerRenderer(xtermAppearanceAdapter)

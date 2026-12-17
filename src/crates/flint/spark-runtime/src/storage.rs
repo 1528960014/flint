@@ -141,6 +141,60 @@ pub struct SparkStorage {
     miniapps_dir: PathBuf,
 }
 
+pub(crate) fn is_windows_reserved_segment(segment: &str) -> bool {
+    const RESERVED: &[&str] = &[
+        "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+        "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+    ];
+    if segment.ends_with(' ') || segment.ends_with('.') {
+        return true;
+    }
+    let stem = segment.split('.').next().unwrap_or(segment);
+    RESERVED.contains(&stem.to_ascii_lowercase().as_str())
+}
+
+fn is_reparse_or_symlink(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_type().is_symlink() || (meta.file_attributes() & 0x0400 != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+pub(crate) fn is_safe_storage_segment(raw: &str) -> bool {
+    if raw.is_empty()
+        || raw.len() > 128
+        || raw == "."
+        || raw == ".."
+        || raw.starts_with('.')
+        || raw.ends_with(['.', ' '])
+        || raw.contains(['/', '\\', ':', '\0'])
+        || raw.chars().any(char::is_control)
+        || is_windows_reserved_segment(raw)
+    {
+        return false;
+    }
+    let mut comps = Path::new(raw).components();
+    matches!(
+        (comps.next(), comps.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    )
+}
+
+fn validate_storage_segment(raw: &str, label: &str) -> SparkStorageResult<()> {
+    if is_safe_storage_segment(raw) {
+        Ok(())
+    } else {
+        Err(SparkStorageError::validation(format!(
+            "Invalid {label}: contains unsafe path characters"
+        )))
+    }
+}
+
 impl SparkStorage {
     pub fn new(miniapps_dir: PathBuf) -> Self {
         Self { miniapps_dir }
@@ -273,6 +327,7 @@ impl SparkStorage {
         &self,
         request: SparkImportBundleWriteRequest,
     ) -> SparkStorageResult<()> {
+        validate_storage_segment(&request.app_id, "app_id")?;
         let import_layout = SparkImportLayout::new(&request.source_path);
         Self::validate_import_layout(&request.source_path, &import_layout)?;
 
@@ -354,6 +409,7 @@ impl SparkStorage {
         &self,
         request: SparkImportBundleWriteRequest,
     ) -> SparkStorageResult<()> {
+        validate_storage_segment(&request.app_id, "app_id")?;
         let import_layout = SparkImportLayout::new(&request.source_path);
         Self::validate_import_layout(&request.source_path, &import_layout)?;
         let destination = self.layout(&request.app_id);
@@ -430,6 +486,7 @@ impl SparkStorage {
 
     /// Ensure app directory and source subdir exist.
     pub async fn ensure_app_dir(&self, app_id: &str) -> SparkStorageResult<()> {
+        validate_storage_segment(app_id, "app_id")?;
         let dir = self.app_dir(app_id);
         let source = self.source_dir(app_id);
         tokio::fs::create_dir_all(&dir).await.map_err(|e| {
@@ -478,6 +535,7 @@ impl SparkStorage {
 
     /// Load full Spark by id (meta + source + compiled_html).
     pub async fn load(&self, app_id: &str) -> SparkStorageResult<Spark> {
+        validate_storage_segment(app_id, "app_id")?;
         let meta_path = self.meta_path(app_id);
         let meta_content = tokio::fs::read_to_string(&meta_path).await.map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
@@ -517,6 +575,7 @@ impl SparkStorage {
 
     /// Load only metadata (for list views).
     pub async fn load_meta(&self, app_id: &str) -> SparkStorageResult<SparkMeta> {
+        validate_storage_segment(app_id, "app_id")?;
         let meta_path = self.meta_path(app_id);
         let content = tokio::fs::read_to_string(&meta_path).await.map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
@@ -578,6 +637,7 @@ impl SparkStorage {
 
     /// Load only source files and package dependencies from disk.
     pub async fn load_source_only(&self, app_id: &str) -> SparkStorageResult<SparkSource> {
+        validate_storage_segment(app_id, "app_id")?;
         self.load_source(app_id).await
     }
 
@@ -608,6 +668,7 @@ impl SparkStorage {
 
     /// Save full Spark (meta, source files, compiled.html).
     pub async fn save(&self, app: &Spark) -> SparkStorageResult<()> {
+        validate_storage_segment(&app.id, "app_id")?;
         self.save_app_files(&self.app_dir(&app.id), &self.source_dir(&app.id), app)
             .await
     }
@@ -705,6 +766,8 @@ impl SparkStorage {
         app: &Spark,
         manifest: &serde_json::Value,
     ) -> SparkStorageResult<()> {
+        validate_storage_segment(app_id, "app_id")?;
+        validate_storage_segment(draft_id, "draft_id")?;
         self.ensure_active_drafts_root_writable().await?;
         let draft_dir = self.draft_dir(app_id, draft_id);
         let source_dir = self.draft_source_dir(app_id, draft_id);
@@ -718,6 +781,8 @@ impl SparkStorage {
     }
 
     pub async fn load_draft_app(&self, app_id: &str, draft_id: &str) -> SparkStorageResult<Spark> {
+        validate_storage_segment(app_id, "app_id")?;
+        validate_storage_segment(draft_id, "draft_id")?;
         self.ensure_active_drafts_root_readable(app_id, draft_id)?;
         let draft_dir = self.draft_dir(app_id, draft_id);
         let meta_content = tokio::fs::read_to_string(draft_dir.join(META_JSON))
@@ -774,6 +839,8 @@ impl SparkStorage {
         app_id: &str,
         draft_id: &str,
     ) -> SparkStorageResult<serde_json::Value> {
+        validate_storage_segment(app_id, "app_id")?;
+        validate_storage_segment(draft_id, "draft_id")?;
         self.ensure_active_drafts_root_readable(app_id, draft_id)?;
         let path = self.draft_dir(app_id, draft_id).join(DRAFT_JSON);
         let content = tokio::fs::read_to_string(&path).await.map_err(|e| {
@@ -788,6 +855,8 @@ impl SparkStorage {
     }
 
     pub async fn delete_draft(&self, app_id: &str, draft_id: &str) -> SparkStorageResult<()> {
+        validate_storage_segment(app_id, "app_id")?;
+        validate_storage_segment(draft_id, "draft_id")?;
         let dir = self.draft_dir(app_id, draft_id);
         if dir.exists() {
             tokio::fs::remove_dir_all(&dir).await.map_err(|e| {
@@ -809,20 +878,22 @@ impl SparkStorage {
 
     pub async fn cleanup_marked_drafts(&self, targets: Vec<PathBuf>) -> SparkStorageResult<()> {
         for target in targets {
-            if !self.is_cleanup_safe_drafts_root(&target) {
+            let Some(canonical_target) = self.is_cleanup_safe_drafts_root(&target) else {
+                continue;
+            };
+            if !self.cleanup_marker_path(&canonical_target).exists() {
                 continue;
             }
-            if !self.cleanup_marker_path(&target).exists() {
-                continue;
-            }
-            if target.exists() {
-                tokio::fs::remove_dir_all(&target).await.map_err(|e| {
-                    SparkStorageError::io(format!(
-                        "Failed to clean marked Spark drafts {}: {}",
-                        target.display(),
-                        e
-                    ))
-                })?;
+            if canonical_target.exists() {
+                tokio::fs::remove_dir_all(&canonical_target)
+                    .await
+                    .map_err(|e| {
+                        SparkStorageError::io(format!(
+                            "Failed to clean marked Spark drafts {}: {}",
+                            canonical_target.display(),
+                            e
+                        ))
+                    })?;
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
@@ -899,15 +970,36 @@ impl SparkStorage {
         Ok(())
     }
 
-    fn is_cleanup_safe_drafts_root(&self, path: &Path) -> bool {
-        let root = &self.miniapps_dir;
-        if !path.starts_with(root) {
-            return false;
+    fn is_cleanup_safe_drafts_root(&self, path: &Path) -> Option<PathBuf> {
+        if path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return None;
         }
-        let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
-            return false;
-        };
-        name == DRAFTS_DIR || name.starts_with(DRAFTS_CLEANUP_PREFIX)
+        let root_meta = std::fs::symlink_metadata(&self.miniapps_dir).ok()?;
+        if !root_meta.is_dir() || is_reparse_or_symlink(&root_meta) {
+            return None;
+        }
+        let canonical_root = dunce::canonicalize(&self.miniapps_dir).ok()?;
+        let meta = std::fs::symlink_metadata(path).ok()?;
+        if is_reparse_or_symlink(&meta) || !meta.is_dir() {
+            return None;
+        }
+        let canonical_target = dunce::canonicalize(path).ok()?;
+        if canonical_target == canonical_root || !canonical_target.starts_with(&canonical_root) {
+            return None;
+        }
+        // Require direct child of miniapps_dir so no intermediate symlink/subdir can be traversed.
+        if canonical_target.parent() != Some(canonical_root.as_path()) {
+            return None;
+        }
+        let name = canonical_target.file_name().and_then(|value| value.to_str())?;
+        if name == DRAFTS_DIR || name.starts_with(DRAFTS_CLEANUP_PREFIX) {
+            Some(canonical_target)
+        } else {
+            None
+        }
     }
 
     /// Save a version snapshot (for rollback).
@@ -917,6 +1009,7 @@ impl SparkStorage {
         version: u32,
         app: &Spark,
     ) -> SparkStorageResult<()> {
+        validate_storage_segment(app_id, "app_id")?;
         let versions_dir = self.layout(app_id).versions_dir();
         tokio::fs::create_dir_all(&versions_dir)
             .await
@@ -931,6 +1024,7 @@ impl SparkStorage {
 
     /// Load app storage (KV JSON). Returns empty object if missing.
     pub async fn load_app_storage(&self, app_id: &str) -> SparkStorageResult<serde_json::Value> {
+        validate_storage_segment(app_id, "app_id")?;
         read_storage_file(&self.storage_path(app_id)).await
     }
 
@@ -939,6 +1033,8 @@ impl SparkStorage {
         app_id: &str,
         draft_id: &str,
     ) -> SparkStorageResult<serde_json::Value> {
+        validate_storage_segment(app_id, "app_id")?;
+        validate_storage_segment(draft_id, "draft_id")?;
         self.ensure_active_drafts_root_readable(app_id, draft_id)?;
         let p = self.draft_dir(app_id, draft_id).join(STORAGE_JSON);
         read_storage_file(&p).await
@@ -951,6 +1047,7 @@ impl SparkStorage {
         key: &str,
         value: serde_json::Value,
     ) -> SparkStorageResult<()> {
+        validate_storage_segment(app_id, "app_id")?;
         self.ensure_app_dir(app_id).await?;
         update_storage_file(&self.storage_path(app_id), key, value).await
     }
@@ -962,6 +1059,8 @@ impl SparkStorage {
         key: &str,
         value: serde_json::Value,
     ) -> SparkStorageResult<()> {
+        validate_storage_segment(app_id, "app_id")?;
+        validate_storage_segment(draft_id, "draft_id")?;
         self.ensure_active_drafts_root_writable().await?;
         let dir = self.draft_dir(app_id, draft_id);
         tokio::fs::create_dir_all(&dir)
@@ -974,6 +1073,7 @@ impl SparkStorage {
         &self,
         app_id: &str,
     ) -> SparkStorageResult<Option<SparkCustomizationMetadata>> {
+        validate_storage_segment(app_id, "app_id")?;
         let path = self.customization_path(app_id);
         if !path.exists() {
             return Ok(None);
@@ -991,6 +1091,7 @@ impl SparkStorage {
         app_id: &str,
         metadata: &SparkCustomizationMetadata,
     ) -> SparkStorageResult<()> {
+        validate_storage_segment(app_id, "app_id")?;
         self.ensure_app_dir(app_id).await?;
         let json = serde_json::to_string_pretty(metadata).map_err(SparkStorageError::parse)?;
         tokio::fs::write(self.customization_path(app_id), json)
@@ -1003,6 +1104,7 @@ impl SparkStorage {
 
     /// Delete Spark directory entirely.
     pub async fn delete(&self, app_id: &str) -> SparkStorageResult<()> {
+        validate_storage_segment(app_id, "app_id")?;
         let dir = self.app_dir(app_id);
         if dir.exists() {
             tokio::fs::remove_dir_all(&dir)
@@ -1020,6 +1122,7 @@ impl SparkStorage {
 
     /// List version numbers that have snapshots.
     pub async fn list_versions(&self, app_id: &str) -> SparkStorageResult<Vec<u32>> {
+        validate_storage_segment(app_id, "app_id")?;
         let vdir = self.layout(app_id).versions_dir();
         if !vdir.exists() {
             return Ok(Vec::new());
@@ -1047,6 +1150,7 @@ impl SparkStorage {
 
     /// Load a specific version snapshot.
     pub async fn load_version(&self, app_id: &str, version: u32) -> SparkStorageResult<Spark> {
+        validate_storage_segment(app_id, "app_id")?;
         let p = self.version_path(app_id, version);
         let c = tokio::fs::read_to_string(&p).await.map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
@@ -1796,5 +1900,57 @@ mod tests {
             display_name: None,
             spark_surfaces: None,
         }
+    }
+
+    #[tokio::test]
+    async fn security_rejects_path_traversal_in_app_id_draft_id_and_cleanup_targets() {
+        let root = TestTempDir::new("openbitfun-Spark-traversal");
+        let miniapps_dir = root.path().join("miniapps");
+        let victim_dir = root.path().join("victim");
+        fs::create_dir_all(&miniapps_dir).unwrap();
+        fs::create_dir_all(&victim_dir).unwrap();
+        fs::write(victim_dir.join(DRAFTS_CLEANUP_MARKER), "keep").unwrap();
+        let storage = SparkStorage::new(miniapps_dir.clone());
+
+        for bad_id in [
+            "..",
+            "../victim",
+            "a/b",
+            "a\\b",
+            ".hidden",
+            "C:evil",
+            "bad.",
+            "CON",
+            "nul",
+            "PRN.txt",
+            "COM1",
+            "lpt9",
+        ] {
+            assert_eq!(
+                storage.load(bad_id).await.unwrap_err().kind(),
+                SparkStorageErrorKind::Validation,
+                "load should reject '{bad_id}'"
+            );
+            assert_eq!(
+                storage.delete(bad_id).await.unwrap_err().kind(),
+                SparkStorageErrorKind::Validation,
+                "delete should reject '{bad_id}'"
+            );
+            assert_eq!(
+                storage.delete_draft("demo_app", bad_id).await.unwrap_err().kind(),
+                SparkStorageErrorKind::Validation,
+                "delete_draft should reject draft_id '{bad_id}'"
+            );
+            assert_eq!(
+                storage.load_app_storage(bad_id).await.unwrap_err().kind(),
+                SparkStorageErrorKind::Validation,
+                "load_app_storage should reject '{bad_id}'"
+            );
+        }
+        assert!(victim_dir.exists());
+
+        let escaped = miniapps_dir.join("..").join("victim");
+        storage.cleanup_marked_drafts(vec![escaped]).await.unwrap();
+        assert!(victim_dir.exists());
     }
 }

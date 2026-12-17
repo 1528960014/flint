@@ -106,13 +106,10 @@
   }
   
   &__spinner {
-    animation: chat-context-picker-spin 1s linear infinite;
+    animation: flint-spin 1s linear infinite;
     color: var(--openbitfun-color-accent-default);
     
-    @keyframes chat-context-picker-spin {
-      from { transform: rotate(0deg); }
-      to { transform: rotate(360deg); }
-    }
+
   }
   
   &__list {

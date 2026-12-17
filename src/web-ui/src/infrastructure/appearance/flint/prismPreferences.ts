@@ -51,11 +51,11 @@ export const PRISM_HABITAT_LABELS: Readonly<Record<PrismHabitatMode, string>> = 
 });
 
 export const PRISM_ACCENT_TONE_SWATCHES: Readonly<Record<PrismAccentTone, string>> = Object.freeze({
-  follow: 'conic-gradient(from 210deg, #4c8df6, #9b72cb, #e06c75, #f2b84b, #4c8df6)',
-  cobalt: '#4e7fd1',
-  iris: '#8a60be',
-  amber: '#df9a49',
-  mono: 'linear-gradient(135deg, #e4e4ea 0%, #64748b 100%)',
+  follow: 'conic-gradient(from 210deg, #5e92f3, #a884f8, #e08e45, #ab4616, #5e92f3)',
+  cobalt: '#5e92f3',
+  iris: '#a884f8',
+  amber: '#e08e45',
+  mono: 'linear-gradient(135deg, #dfe3ea 0%, #607089 100%)',
 });
 
 export interface PrismPreferences {

@@ -3,12 +3,12 @@ import React, { act, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { activateSurface, LOCAL_SURFACE_ID } from '@/infrastructure/peer-device/deviceSurface';
-import { useActiveSession } from '@/flow_chat/store/modernFlowChatStore';
+import { useActiveSession, useModernFlowChatStore } from '@/flow_chat/store/modernFlowChatStore';
+import { startAutoSync } from '@/flow_chat/services/storeSync';
 import { useConversationViewScope } from '@/flow_chat/contexts/conversationViewScope';
 import { useSceneStore } from '@/app/stores/sceneStore';
 import { getSessionSceneTabId } from '@/app/components/SceneBar/types';
 import type { Session } from '@/flow_chat/types/flow-chat';
-
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 type Listener = () => void;
@@ -286,6 +286,53 @@ describe('KeepAliveFlowChatHost', () => {
         .map(el => el.getAttribute('data-hot-session-id')),
     ).toEqual(['s1', 's4']);
     expect(counters.unmounts.get('s3')).toBe(1);
+  });
+
+  it('pauses active slot projection updates when isSceneActive=false without releasing scoped projection back to defaultModernFlowChatStore, and flushes on reactivation', () => {
+    const a = makeSession('a', 'Session A', 1);
+    storeHarness.state.sessions.set('a', a);
+    storeHarness.state.activeSessionId = 'a';
+    setSessionTabs(['a']);
+
+    const stopAutoSync = startAutoSync();
+    const setActiveSessionSpy = vi.spyOn(useModernFlowChatStore.getState(), 'setActiveSession');
+    try {
+      act(() => root.render(<KeepAliveFlowChatHost isSceneActive />));
+      expect(container.querySelector('[data-testid="mock-flowchat-a"]')?.getAttribute('data-title')).toBe('Session A');
+      setActiveSessionSpy.mockClear();
+      useModernFlowChatStore.getState().clear();
+
+      // Leave the session scene (e.g. switched to Personal Overview / SuperAgent):
+      // the active slot must pause its own streaming projection updates AND keep
+      // its scoped projection claim so the always-on global `startAutoSync()`
+      // does NOT start rebuilding `defaultModernFlowChatStore.virtualItems`.
+      act(() => root.render(<KeepAliveFlowChatHost isSceneActive={false} />));
+      const slotEl = container.querySelector<HTMLDivElement>('[data-hot-session-id="a"]');
+      expect(slotEl?.inert).toBe(true);
+      const rendersWhileSceneHidden = counters.renders.get('a') ?? 0;
+
+      act(() => {
+        storeHarness.state.sessions.set('a', makeSession('a', 'Background Stream 1', 2));
+        storeHarness.notify();
+        storeHarness.state.sessions.set('a', makeSession('a', 'Background Stream 2', 3));
+        storeHarness.notify();
+      });
+
+      expect(counters.renders.get('a')).toBe(rendersWhileSceneHidden);
+      expect(container.querySelector('[data-testid="mock-flowchat-a"]')?.getAttribute('data-title')).toBe('Session A');
+      expect(setActiveSessionSpy).not.toHaveBeenCalled();
+      expect(useModernFlowChatStore.getState().virtualItems).toHaveLength(0);
+
+      // Return to the session scene -> synchronously catches up to latest session state.
+      act(() => root.render(<KeepAliveFlowChatHost isSceneActive />));
+      expect(slotEl?.inert).toBe(false);
+      const nodeA = container.querySelector('[data-testid="mock-flowchat-a"]');
+      expect(nodeA?.getAttribute('data-title')).toBe('Background Stream 2');
+      expect(nodeA?.getAttribute('data-turn-count')).toBe('3');
+    } finally {
+      setActiveSessionSpy.mockRestore();
+      stopAutoSync();
+    }
   });
 
   it('reconcileHotSessionPool preserves stable order and drops removed sessions', () => {

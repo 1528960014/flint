@@ -292,5 +292,44 @@
       "saveSuccess": "通知設置已儲存",
       "saveFailed": "儲存通知設置失敗"
     }
+  },
+  "updates": {
+    "title": "應用程式更新",
+    "description": "偵測本機暫存套件與 GitHub Releases（{{repo}}），支援驗證後一鍵重新啟動更新",
+    "currentVersionLabel": "目前版本",
+    "loading": "正在讀取更新狀態…",
+    "actions": {
+      "check": "檢查更新",
+      "download": "下載更新（{{size}}）",
+      "openRelease": "在 GitHub 檢視",
+      "restartAndApply": "重新啟動並套用更新",
+      "discard": "忽略暫存套件"
+    },
+    "staged": {
+      "localTitle": "已偵測到本機暫存更新套件",
+      "githubTitle": "已下載更新 {{tag}}，等待重新啟動生效",
+      "revision": "建置版本"
+    },
+    "phases": {
+      "downloading": "正在下載更新套件…",
+      "verifying": "正在驗證 SHA-256…",
+      "extracting": "正在解壓縮並驗證品牌簽章…"
+    },
+    "messages": {
+      "stagedReady": "已偵測到就緒的更新套件，點選「重新啟動並套用更新」即可生效",
+      "updateFound": "發現新版本 {{tag}}",
+      "upToDate": "目前已是最新版本",
+      "checkFailed": "檢查更新失敗：{{detail}}",
+      "downloadComplete": "更新套件已驗證並暫存，點選「重新啟動並套用更新」生效",
+      "downloadFailed": "下載或驗證更新失敗：{{detail}}",
+      "restarting": "正在啟動更新腳本並重新啟動 Flint…",
+      "applyFailed": "套用更新失敗：{{detail}}",
+      "stagedDiscarded": "已清理暫存更新套件",
+      "discardFailed": "清理暫存套件失敗：{{detail}}"
+    },
+    "autoCheck": {
+      "label": "自動檢查更新",
+      "description": "啟動時自動檢查是否有新版本。關閉後仍可手動檢查。"
+    }
   }
 }

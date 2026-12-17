@@ -37,7 +37,7 @@
   }
 
   &:active {
-    transform: scale(var(--flint-press-scale, 0.97));
+    transform: scale(var(--flint-press-scale));
   }
 
   &:focus-visible {

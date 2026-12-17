@@ -68,10 +68,12 @@ export const ArchitectureBlock: React.FC<ArchitectureBlockProps> = ({
           model={model}
           isStreaming={isStreaming}
           headerActions={(
-            <div className="mermaid-block__actions-inline">
+            <div className="mermaid-block__actions-inline" data-openbitfun-component="mermaid-block" data-openbitfun-part="actions">
               <button
                 type="button"
                 className={`mermaid-icon-btn ${showCode ? 'is-active' : ''}`}
+                data-openbitfun-component="mermaid-block"
+                data-openbitfun-part="action"
                 onClick={() => setShowCode(v => !v)}
                 title={showCode ? t('mermaidBlock.hideCode') : t('mermaidBlock.showCode')}
                 aria-label={showCode ? t('mermaidBlock.hideCode') : t('mermaidBlock.showCode')}
@@ -91,7 +93,7 @@ export const ArchitectureBlock: React.FC<ArchitectureBlockProps> = ({
           )}
         />
         {showCode && (
-          <div className="mermaid-block__source">
+          <div className="mermaid-block__source" data-openbitfun-component="mermaid-block" data-openbitfun-part="source">
             <pre className="mermaid-code">
               <code>{code}</code>
             </pre>

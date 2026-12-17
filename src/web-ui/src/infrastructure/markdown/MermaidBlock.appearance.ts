@@ -3,7 +3,7 @@ export const mermaidBlockAppearanceDescriptor: AppearanceSurfaceDescriptor = {
   id: 'mermaid-block',
   parts: [
     { id: 'root' }, { id: 'streaming' }, { id: 'codePreview' }, { id: 'code' },
-    { id: 'loading' }, { id: 'rendered' }, { id: 'diagram' }, { id: 'bento' },
+    { id: 'loading' }, { id: 'rendered' }, { id: 'diagram' }, { id: 'bento' }, { id: 'bentoHeader' }, { id: 'bentoFilterBar' }, { id: 'bentoGrid' },
     { id: 'actions' }, { id: 'action' }, { id: 'source' }, { id: 'error' },
   ],
   states: [

@@ -47,7 +47,12 @@ function SmartStarfield() {
   const skyId = useId();
 
   return (
-    <g className="openbitfun-model-mode__sky" mask={`url(#${skyId}-text-space)`}>
+    <g
+      className="openbitfun-model-mode__sky"
+      data-openbitfun-component="model-selector"
+      data-openbitfun-part="modeMaterialSky"
+      mask={`url(#${skyId}-text-space)`}
+    >
       <defs>
         <radialGradient id={`${skyId}-glow`}>
           <stop offset="0%" stopColor="currentColor" stopOpacity="0.5" />
@@ -94,7 +99,11 @@ function ModeNebula() {
   const nebulaId = useId();
 
   return (
-    <g className="openbitfun-model-mode__nebula">
+    <g
+      className="openbitfun-model-mode__nebula"
+      data-openbitfun-component="model-selector"
+      data-openbitfun-part="modeMaterialNebula"
+    >
       <defs>
         <filter id={`${nebulaId}-cloud`} x="0" y="0" width="100%" height="100%">
           <feTurbulence type="fractalNoise" baseFrequency="0.035 0.04" numOctaves="3" seed="8" result="noise" />
@@ -116,7 +125,11 @@ function BatteryMaterial() {
   const batteryId = useId();
 
   return (
-    <g className="openbitfun-model-mode__battery-silhouettes">
+    <g
+      className="openbitfun-model-mode__battery-silhouettes"
+      data-openbitfun-component="model-selector"
+      data-openbitfun-part="modeMaterialCells"
+    >
       <defs>
         <linearGradient className="openbitfun-model-mode__battery-glass" id={`${batteryId}-glass`} x1="0%" y1="0%" x2="100%" y2="100%">
           <stop offset="0%" stopColor="currentColor" stopOpacity="0.22" />

@@ -25,7 +25,7 @@ import { Icon, OverflowText, Tooltip } from '@openbitfun/ui';
 const log = createLogger('NavBar');
 
 const INTERACTIVE_SELECTOR =
-  'button, input, textarea, select, a, [role="button"], [contenteditable="true"], .window-controls, [role="menu"]';
+  'button, input, textarea, select, a, [role="button"], [role="tab"], [role="menu"], [role="dialog"], [contenteditable="true"], [draggable="true"], .window-controls';
 
 interface NavBarProps {
   className?: string;

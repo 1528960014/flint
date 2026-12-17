@@ -114,6 +114,34 @@ const MAX_REMEMBERED_VIEWS = 24;
 // recently used one. Map#set on an existing key does not reorder, so the
 // delete+set LRU bump can be skipped whenever nothing has churned in between.
 let mostRecentScope: string | null = null;
+
+export interface FlowChatReaderScopeKeyParts {
+  surfaceId?: string;
+  surfaceEpoch: number;
+  viewport: string;
+  sessionId?: string;
+  viewId?: string;
+}
+
+/**
+ * Canonical scope key for per-view timeline reader isolation.
+ *
+ * Includes `surfaceId`, `surfaceEpoch`, `viewport`, `sessionId`, and `viewId`
+ * (defaulting to `'main'`) so multiple concurrent views pointing at the same
+ * session (e.g. main chat vs SuperAgent Chief vs Snap) never share a reader
+ * store, pinned rows, group holds, reveals, or retained geometry memory.
+ */
+export function buildFlowChatReaderScopeKey({
+  surfaceId = '',
+  surfaceEpoch,
+  viewport,
+  sessionId = '',
+  viewId = 'main',
+}: FlowChatReaderScopeKeyParts): string {
+  const normalizedViewId = viewId.trim() || 'main';
+  return JSON.stringify([surfaceId, surfaceEpoch, viewport, sessionId, normalizedViewId]);
+}
+
 export function getFlowChatReaderState(scope: string): FlowChatReaderState {
   const existing = views.get(scope);
   if (mostRecentScope === scope && existing) return existing;
@@ -121,8 +149,19 @@ export function getFlowChatReaderState(scope: string): FlowChatReaderState {
   if (existing) views.delete(scope);
   views.set(scope, store);
   mostRecentScope = scope;
-  while (views.size > MAX_REMEMBERED_VIEWS) views.delete(views.keys().next().value!);
+  while (views.size > MAX_REMEMBERED_VIEWS) {
+    const oldestKey = views.keys().next().value;
+    if (oldestKey === undefined) break;
+    views.delete(oldestKey);
+    if (mostRecentScope === oldestKey) mostRecentScope = null;
+  }
   return store;
+}
+
+/** Test helper to reset the process-local reader scope registry between cases. */
+export function clearFlowChatReaderStates(): void {
+  views.clear();
+  mostRecentScope = null;
 }
 
 export const useFlowChatReaderStore = () => useContext(ReaderContext);

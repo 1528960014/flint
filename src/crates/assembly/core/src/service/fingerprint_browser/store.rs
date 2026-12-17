@@ -265,9 +265,43 @@ impl FingerprintProfileStore {
                 )
             });
 
-        let clean_opt = |opt: Option<String>| -> Option<String> {
-            opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+        let clean_opt = |field: &str, opt: Option<String>| -> Result<Option<String>, String> {
+            match opt {
+                None => Ok(None),
+                Some(raw) => {
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        return Ok(None);
+                    }
+                    if trimmed
+                        .chars()
+                        .any(|c| c.is_control() || matches!(c, '\r' | '\n'))
+                    {
+                        return Err(format!(
+                            "Fingerprint profile field '{field}' must not contain control characters or newlines"
+                        ));
+                    }
+                    Ok(Some(trimmed.to_string()))
+                }
+            }
         };
+
+        let has_platform = input.platform.is_some();
+        let has_platform_version = input.platform_version.is_some();
+        let has_brand_version = input.brand_version.is_some();
+        let has_timezone = input.timezone.is_some();
+        let has_lang = input.lang.is_some();
+        let has_accept_lang = input.accept_lang.is_some();
+        let has_proxy_server = input.proxy_server.is_some();
+
+        let platform_opt = clean_opt("platform", input.platform)?;
+        let platform_version_opt = clean_opt("platform_version", input.platform_version)?;
+        let brand_opt = clean_opt("brand", input.brand)?;
+        let brand_version_opt = clean_opt("brand_version", input.brand_version)?;
+        let timezone_opt = clean_opt("timezone", input.timezone)?;
+        let lang_opt = clean_opt("lang", input.lang)?;
+        let accept_lang_opt = clean_opt("accept_lang", input.accept_lang)?;
+        let proxy_server_opt = clean_opt("proxy_server", input.proxy_server)?;
 
         let existing_idx = doc.profiles.iter().position(|p| p.id == target_id);
         let profile = if let Some(idx) = existing_idx {
@@ -283,40 +317,40 @@ impl FingerprintProfileStore {
                     .seed
                     .map(|s| if s == 0 { generate_random_seed() } else { s & 0x7FFF_FFFF })
                     .unwrap_or(prev.seed),
-                platform: if input.platform.is_some() {
-                    clean_opt(input.platform)
+                platform: if has_platform {
+                    platform_opt
                 } else {
                     prev.platform
                 },
-                platform_version: if input.platform_version.is_some() {
-                    clean_opt(input.platform_version)
+                platform_version: if has_platform_version {
+                    platform_version_opt
                 } else {
                     prev.platform_version
                 },
-                brand: clean_opt(input.brand).unwrap_or(prev.brand),
-                brand_version: if input.brand_version.is_some() {
-                    clean_opt(input.brand_version)
+                brand: brand_opt.unwrap_or(prev.brand),
+                brand_version: if has_brand_version {
+                    brand_version_opt
                 } else {
                     prev.brand_version
                 },
                 hardware_concurrency: input.hardware_concurrency.or(prev.hardware_concurrency),
-                timezone: if input.timezone.is_some() {
-                    clean_opt(input.timezone)
+                timezone: if has_timezone {
+                    timezone_opt
                 } else {
                     prev.timezone
                 },
-                lang: if input.lang.is_some() {
-                    clean_opt(input.lang)
+                lang: if has_lang {
+                    lang_opt
                 } else {
                     prev.lang
                 },
-                accept_lang: if input.accept_lang.is_some() {
-                    clean_opt(input.accept_lang)
+                accept_lang: if has_accept_lang {
+                    accept_lang_opt
                 } else {
                     prev.accept_lang
                 },
-                proxy_server: if input.proxy_server.is_some() {
-                    clean_opt(input.proxy_server)
+                proxy_server: if has_proxy_server {
+                    proxy_server_opt
                 } else {
                     prev.proxy_server
                 },
@@ -341,17 +375,15 @@ impl FingerprintProfileStore {
                     .seed
                     .map(|s| if s == 0 { generate_random_seed() } else { s & 0x7FFF_FFFF })
                     .unwrap_or_else(generate_random_seed),
-                platform: clean_opt(input.platform)
-                    .or_else(|| Some(host_default_platform().to_string())),
-                platform_version: clean_opt(input.platform_version),
-                brand: clean_opt(input.brand)
-                    .unwrap_or_else(|| DEFAULT_FINGERPRINT_BRAND.to_string()),
-                brand_version: clean_opt(input.brand_version),
+                platform: platform_opt.or_else(|| Some(host_default_platform().to_string())),
+                platform_version: platform_version_opt,
+                brand: brand_opt.unwrap_or_else(|| DEFAULT_FINGERPRINT_BRAND.to_string()),
+                brand_version: brand_version_opt,
                 hardware_concurrency: input.hardware_concurrency,
-                timezone: clean_opt(input.timezone),
-                lang: clean_opt(input.lang),
-                accept_lang: clean_opt(input.accept_lang),
-                proxy_server: clean_opt(input.proxy_server),
+                timezone: timezone_opt,
+                lang: lang_opt,
+                accept_lang: accept_lang_opt,
+                proxy_server: proxy_server_opt,
                 disable_spoofing: input
                     .disable_spoofing
                     .map(|items| sanitize_disable_spoofing(&items))
@@ -483,5 +515,54 @@ mod tests {
             resolve_effective_executable(&tmp.0, Some(custom.to_str().unwrap())).unwrap();
         assert_eq!(exe2, custom);
         assert_eq!(src2, KernelSource::LocalImport);
+    }
+
+    #[test]
+    fn security_upsert_profile_rejects_control_chars_and_newlines() {
+        let tmp = TempDir::new();
+        let store = FingerprintProfileStore::new(tmp.0.clone());
+
+        for mut bad in [
+            FingerprintProfileUpsert {
+                name: "Bad Lang".to_string(),
+                lang: Some("zh-CN\n--gpu-launcher=calc.exe".to_string()),
+                ..Default::default()
+            },
+            FingerprintProfileUpsert {
+                name: "Bad Proxy".to_string(),
+                proxy_server: Some("http://127.0.0.1:7890\r\n--no-sandbox".to_string()),
+                ..Default::default()
+            },
+            FingerprintProfileUpsert {
+                name: "Bad Timezone".to_string(),
+                timezone: Some("Asia/Shanghai\0evil".to_string()),
+                ..Default::default()
+            },
+            FingerprintProfileUpsert {
+                name: "Bad Brand".to_string(),
+                brand: Some("Chrome\n--disable-web-security".to_string()),
+                ..Default::default()
+            },
+        ] {
+            let err = store
+                .upsert_profile(std::mem::take(&mut bad))
+                .expect_err("control characters must be rejected");
+            assert!(
+                err.contains("control characters or newlines"),
+                "unexpected error: {err}"
+            );
+        }
+
+        // Valid profile with whitespace padding succeeds and trims cleanly.
+        let ok = store
+            .upsert_profile(FingerprintProfileUpsert {
+                name: "Clean".to_string(),
+                lang: Some("  zh-CN  ".to_string()),
+                accept_lang: Some("zh-CN,zh,en-US".to_string()),
+                proxy_server: Some("http://127.0.0.1:7890".to_string()),
+                ..Default::default()
+            })
+            .expect("valid profile should save");
+        assert_eq!(ok.lang.as_deref(), Some("zh-CN"));
     }
 }

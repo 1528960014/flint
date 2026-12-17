@@ -31,7 +31,7 @@
     display: grid;
     gap: var(--openbitfun-space-2);
     padding: 2px 0 8px;
-    border-bottom: 1px dashed var(--openbitfun-color-border-default);
+    border-bottom: 1px dashed var(--flint-hairline);
   }
 
   .review-reliability-status__title {
@@ -96,7 +96,7 @@
   /* ---------- Summary section — vertical layout ---------- */
   .review-summary {
     padding-block-end: var(--openbitfun-space-3);
-    border-bottom: 1px dashed var(--openbitfun-color-border-default);
+    border-bottom: 1px dashed var(--flint-hairline);
 
     .summary-header {
       font-size: var(--openbitfun-type-flow-control-font-size);
@@ -158,7 +158,7 @@
   .review-report-section {
     min-inline-size: 0;
     padding-block-start: var(--openbitfun-space-2);
-    border-block-start: 1px solid var(--openbitfun-color-border-subtle);
+    border-block-start: var(--openbitfun-border-width-default) solid var(--flint-hairline);
   }
 
   .review-report-group {
@@ -168,7 +168,7 @@
     & + .review-report-group {
       margin-block-start: var(--openbitfun-space-3);
       padding-block-start: var(--openbitfun-space-3);
-      border-top: 1px dashed var(--openbitfun-color-border-default);
+      border-top: 1px dashed var(--flint-hairline);
     }
   }
 
@@ -258,10 +258,10 @@
     gap: var(--openbitfun-space-1);
     min-width: 0;
     padding: var(--openbitfun-space-2);
-    border: 1px solid var(--openbitfun-color-border-default);
-    border-radius: 6px;
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+    border-radius: var(--openbitfun-radius-sm);
     background: var(--openbitfun-color-surface-raised);
-
+    box-shadow: var(--flint-specular-subtle);
     span {
       color: var(--openbitfun-color-content-muted);
       font-size: var(--openbitfun-type-flow-support-font-size);

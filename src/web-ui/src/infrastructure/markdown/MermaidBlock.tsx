@@ -7,18 +7,25 @@ import { Icon as CatalogIcon } from '@openbitfun/ui';
  * to a chat-friendly Bento card view with one-click toggle back to the raw Mermaid diagram.
  */
 
-import React, { useEffect, useState, useRef, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { useI18n } from '@/infrastructure/i18n';
-import { MermaidService } from '@/tools/mermaid-editor/services/MermaidService';
+import type { MermaidService } from '@/tools/mermaid-editor/services/MermaidService';
 import { mermaidAppearanceAdapter } from '@/infrastructure/appearance/adapters/MermaidAppearanceAdapter';
 import { Loader2, AlertCircle, Code2, LayoutGrid, GitBranch } from 'lucide-react';
 import { createLogger } from '@/shared/utils/logger';
+import { createModuleLoader } from '@/shared/utils/moduleLoader';
 import { parseMermaidAsBento } from './mermaidArchitectureParser';
 import { ArchitectureBentoView } from './ArchitectureBentoView';
 import './MermaidBlock.scss';
 import { MermaidViewport } from './MermaidViewport';
 
 const log = createLogger('MermaidBlock');
+
+const loadMermaidService = createModuleLoader<MermaidService>(() =>
+  import('@/tools/mermaid-editor/services/MermaidService').then(
+    ({ MermaidService }) => MermaidService.getInstance(),
+  ),
+);
 
 const svgCache = new BoundedResourceCache<string, string>(8 * 1024 * 1024);
 
@@ -80,8 +87,6 @@ export const MermaidBlock: React.FC<MermaidBlockProps> = ({
     mermaidAppearanceAdapter.getRevision(),
   );
 
-  const mermaidService = useRef(MermaidService.getInstance());
-
   useEffect(() => {
     if (isStreaming) {
       setState('streaming');
@@ -108,16 +113,19 @@ export const MermaidBlock: React.FC<MermaidBlockProps> = ({
     setState('loading');
     setError('');
     const timeout = setTimeout(() => {
-      void mermaidService.current.renderDiagram(trimmedCode).then(svg => {
-        if (cancelled) return;
-        svgCache.set(key, svg, (key.length + svg.length) * 2);
-        setSvgContent(svg);
-        setState('rendered');
-      }).catch(err => {
-        if (cancelled) return;
-        setError(err instanceof Error ? err.message : t('mermaidBlock.renderFailed'));
-        setState('error');
-      });
+      void loadMermaidService()
+        .then(service => service.renderDiagram(trimmedCode))
+        .then(svg => {
+          if (cancelled) return;
+          svgCache.set(key, svg, (key.length + svg.length) * 2);
+          setSvgContent(svg);
+          setState('rendered');
+        })
+        .catch(err => {
+          if (cancelled) return;
+          setError(err instanceof Error ? err.message : t('mermaidBlock.renderFailed'));
+          setState('error');
+        });
     }, 200);
     return () => { cancelled = true; clearTimeout(timeout); };
   }, [trimmedCode, isStreaming, showingBento, t, currentAppearanceRevision]);

@@ -53,7 +53,7 @@ afterEach(() => {
 
 it('applies pinning, keyboard-accessible ordering, removal and reset immediately', async () => {
   const capsules = [...host.querySelectorAll<HTMLButtonElement>('[data-testid="sidebar-available-page"]')];
-  expect(capsules).toHaveLength(5);
+  expect(capsules).toHaveLength(6);
   expect(host.querySelector('#sidebar-navigation input')).toBeNull();
   expect(capsules.every(item => item.getAttribute('data-openbitfun-variant') === 'outline')).toBe(true);
   expect(host.querySelector('#sidebar-navigation [data-openbitfun-part="sectionDescription"]')).toBeNull();
@@ -69,8 +69,8 @@ it('applies pinning, keyboard-accessible ordering, removal and reset immediately
   act(() => button('sidebar.remove:common:nav.items.todos').click());
   expect(pinIds()).toEqual(['nav-builtin.miniapps']);
   act(() => [...host.querySelectorAll('button')].find(item => item.textContent === 'sidebar.reset')!.click());
-  // Default pins rendered by PinnedNavigationItems (builtin.todos is filtered out): 助理, 智能体, 小应用, 技能.
-  expect(pinIds()).toEqual(['nav-builtin.assistants', 'nav-builtin.agents', 'nav-builtin.miniapps', 'nav-builtin.skills.installed']);
+  // Default pins rendered by PinnedNavigationItems (builtin.todos is filtered out): 助理, 智能体, 小应用, 技能, 协作房间.
+  expect(pinIds()).toEqual(['nav-builtin.assistants', 'nav-builtin.agents', 'nav-builtin.miniapps', 'nav-builtin.skills.installed', 'nav-builtin.collab-room']);
   for (const capsule of host.querySelectorAll<HTMLButtonElement>('[data-testid="sidebar-available-page"]')) {
     act(() => capsule.click());
   }

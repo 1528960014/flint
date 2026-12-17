@@ -7,9 +7,7 @@
  */
 
 .openbitfun-settings-scene {
-  --settings-ease-spring: var(--flint-ease-arc, cubic-bezier(0.22, 1, 0.36, 1));
-  --settings-ease-bounce: var(--flint-ease-arc, cubic-bezier(0.34, 1.4, 0.64, 1));
-  --settings-ease-snappy: var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
+
   --settings-hairline: 1px;
 
   // Tactile soft-square switch geometry scoped to Settings (32x20 track, 16x16 thumb, 12px travel)
@@ -48,7 +46,7 @@
       height: 100%;
       min-width: 0;
       min-height: 0;
-      animation: openbitfun-settings-page-enter 200ms var(--settings-ease-spring) backwards;
+      animation: openbitfun-settings-page-enter 200ms var(--flint-ease-arc) backwards;
     }
   }
 
@@ -73,7 +71,7 @@
 
   .openbitfun-config-page-header__inner {
     padding-block-end: var(--openbitfun-space-4);
-    border-block-end: 1px solid var(--flint-hairline, color-mix(in srgb, var(--openbitfun-color-border-subtle) 78%, transparent));
+    border-block-end: 1px solid var(--flint-hairline);
   }
 
   [data-openbitfun-component='page-header'] {
@@ -132,7 +130,7 @@
   .openbitfun-config-page-section[data-settings-flash='true'] {
     .openbitfun-config-page-section__body:not(.openbitfun-config-page-section__body--flush),
     &::after {
-      animation: openbitfun-settings-section-flash 1200ms var(--settings-ease-snappy) both;
+      animation: openbitfun-settings-section-flash 1200ms var(--flint-ease-snappy) both;
     }
 
     &:not(:has(.openbitfun-config-page-section__body:not(.openbitfun-config-page-section__body--flush)))::after {
@@ -145,32 +143,37 @@
   }
 
   .openbitfun-config-page-section__body:not(.openbitfun-config-page-section__body--flush) {
-    border: var(--settings-hairline) solid var(--flint-hairline, color-mix(in srgb, var(--openbitfun-color-border-default) 56%, transparent));
+    border: var(--settings-hairline) solid var(--flint-hairline);
     border-radius: var(--openbitfun-radius-lg);
     box-shadow:
       0 0 0 var(--settings-hairline) color-mix(in srgb, var(--openbitfun-color-content-on-light) 3%, transparent),
       0 1px 1px -1px color-mix(in srgb, var(--openbitfun-color-content-on-light) 9%, transparent),
       0 2px 6px -2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 4.5%, transparent),
-      var(--flint-specular-subtle, inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-surface-raised) 88%, transparent));
+      var(--flint-specular-subtle);
     transition:
-      border-color var(--flint-dur-mid, 180ms) var(--settings-ease-snappy),
-      box-shadow var(--flint-dur-mid, 180ms) var(--settings-ease-snappy);
+      border-color var(--flint-dur-mid) var(--flint-ease-snappy),
+      box-shadow var(--flint-dur-mid) var(--flint-ease-snappy);
 
     &:hover,
     &:focus-within {
-      border-color: var(--flint-hairline-elevated, color-mix(in srgb, var(--openbitfun-color-border-default) 82%, transparent));
+      border-color: var(--flint-hairline-elevated);
       box-shadow:
         0 0 0 var(--settings-hairline) color-mix(in srgb, var(--openbitfun-color-content-on-light) 4%, transparent),
         0 1px 2px -1px color-mix(in srgb, var(--openbitfun-color-content-on-light) 10%, transparent),
         0 4px 12px -4px color-mix(in srgb, var(--openbitfun-color-content-on-light) 6%, transparent),
-        var(--flint-specular-top, inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-surface-raised) 92%, transparent));
+        var(--flint-specular-top);
     }
   }
 
   .openbitfun-config-page-row {
     min-height: 54px;
     padding: 13px var(--openbitfun-space-5);
-    transition: background-color 140ms var(--settings-ease-snappy);
+    align-items: center;
+    transition: background-color 140ms var(--flint-ease-snappy);
+
+    &:focus-within {
+      background: color-mix(in srgb, var(--openbitfun-color-content-primary) 2.5%, transparent);
+    }
   }
 
   .openbitfun-config-page-row + .openbitfun-config-page-row {
@@ -183,7 +186,7 @@
       inset-block-start: 0;
       inset-inline: var(--openbitfun-space-5);
       height: var(--settings-hairline);
-      background: var(--flint-hairline, color-mix(in srgb, var(--openbitfun-color-border-subtle) 82%, transparent));
+      background: var(--flint-hairline);
       pointer-events: none;
     }
   }
@@ -220,8 +223,8 @@
         inset 0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 12%, transparent),
         0 0 0 0 transparent;
       transition:
-        background-color 200ms var(--settings-ease-snappy),
-        box-shadow 180ms var(--settings-ease-snappy);
+        background-color 200ms var(--flint-ease-snappy),
+        box-shadow 180ms var(--flint-ease-snappy);
     }
 
     [data-openbitfun-part='thumb'] {
@@ -231,9 +234,9 @@
         0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 22%, transparent),
         0 1px 1px color-mix(in srgb, var(--openbitfun-color-content-on-light) 12%, transparent);
       transition:
-        transform 240ms var(--settings-ease-spring),
-        inline-size 160ms var(--settings-ease-spring),
-        box-shadow 160ms var(--settings-ease-snappy);
+        transform 240ms var(--flint-ease-arc),
+        inline-size 160ms var(--flint-ease-arc),
+        box-shadow 160ms var(--flint-ease-snappy);
     }
 
     &:hover [data-openbitfun-part='input']:not(:disabled) + [data-openbitfun-part='track'] {
@@ -269,15 +272,15 @@
   [data-openbitfun-component='icon-button'] {
     transform-origin: center;
     transition:
-      transform 130ms var(--settings-ease-snappy),
-      border-color 140ms var(--settings-ease-snappy),
-      color 140ms var(--settings-ease-snappy),
-      box-shadow 160ms var(--settings-ease-snappy);
+      transform 130ms var(--flint-ease-snappy),
+      border-color 140ms var(--flint-ease-snappy),
+      color 140ms var(--flint-ease-snappy),
+      box-shadow 160ms var(--flint-ease-snappy);
 
     [data-openbitfun-part='leading-icon'],
     [data-openbitfun-part='trailing-icon'],
     [data-openbitfun-part='icon'] {
-      transition: transform 170ms var(--settings-ease-spring);
+      transition: transform 170ms var(--flint-ease-arc);
     }
 
     &:hover:not(:disabled):not([aria-disabled='true']) {
@@ -291,6 +294,11 @@
 
     &:active:not(:disabled):not([aria-disabled='true']) [data-openbitfun-part='icon'] {
       transform: scale(0.92);
+    }
+
+    &:focus-visible {
+      outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
+      outline-offset: var(--openbitfun-focus-offset);
     }
   }
 
@@ -347,10 +355,10 @@
     [data-openbitfun-part='trigger'] {
       transform-origin: center;
       transition:
-        background-color 140ms var(--settings-ease-snappy),
-        border-color 140ms var(--settings-ease-snappy),
-        box-shadow 160ms var(--settings-ease-snappy),
-        transform 120ms var(--settings-ease-snappy);
+        background-color 140ms var(--flint-ease-snappy),
+        border-color 140ms var(--flint-ease-snappy),
+        box-shadow 160ms var(--flint-ease-snappy),
+        transform 120ms var(--flint-ease-snappy);
 
       &:hover:not(:disabled) {
         border-color: color-mix(in srgb, var(--openbitfun-color-border-strong) 56%, transparent);
@@ -374,8 +382,8 @@
 
     [data-openbitfun-part='indicator'] {
       transition:
-        transform 180ms var(--settings-ease-spring),
-        color 140ms var(--settings-ease-snappy);
+        transform 180ms var(--flint-ease-arc),
+        color 140ms var(--flint-ease-snappy);
     }
   }
 
@@ -398,13 +406,18 @@
     [data-openbitfun-part='segment'] {
       transform-origin: center;
       transition:
-        background-color 140ms var(--settings-ease-snappy),
-        color 140ms var(--settings-ease-snappy),
-        box-shadow 160ms var(--settings-ease-spring),
-        transform 120ms var(--settings-ease-snappy);
+        background-color 140ms var(--flint-ease-snappy),
+        color 140ms var(--flint-ease-snappy),
+        box-shadow 160ms var(--flint-ease-arc),
+        transform 120ms var(--flint-ease-snappy);
 
       &:active:not(:disabled) {
         transform: scale(0.97);
+      }
+
+      &:focus-visible {
+        outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
+        outline-offset: calc(-1 * var(--openbitfun-focus-width));
       }
     }
 
@@ -412,14 +425,14 @@
       box-shadow:
         0 1px 3px color-mix(in srgb, var(--openbitfun-color-content-on-light) 10%, transparent),
         inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-surface-raised) 85%, transparent);
-      animation: openbitfun-settings-segment-pop 180ms var(--settings-ease-spring) backwards;
+      animation: openbitfun-settings-segment-pop 180ms var(--flint-ease-arc) backwards;
     }
 
     &:not([data-variant='pills']):not([data-has-thumb='true']) [data-openbitfun-part='segment']:is([aria-checked='true'], [aria-pressed='true']) {
       box-shadow:
         0 1px 3px color-mix(in srgb, var(--openbitfun-color-content-on-light) 10%, transparent),
         inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-surface-raised) 85%, transparent);
-      animation: openbitfun-settings-segment-pop 180ms var(--settings-ease-spring) backwards;
+      animation: openbitfun-settings-segment-pop 180ms var(--flint-ease-arc) backwards;
     }
   }
 
@@ -431,9 +444,9 @@
       border-radius: var(--openbitfun-radius-base);
       background: color-mix(in srgb, var(--openbitfun-color-field-group-background) 85%, transparent);
       transition:
-        background-color 150ms var(--settings-ease-snappy),
-        border-color 150ms var(--settings-ease-snappy),
-        transform 120ms var(--settings-ease-snappy);
+        background-color 150ms var(--flint-ease-snappy),
+        border-color 150ms var(--flint-ease-snappy),
+        transform 120ms var(--flint-ease-snappy);
 
       &:hover {
         border-color: color-mix(in srgb, var(--openbitfun-color-border-default) 82%, transparent);
@@ -442,10 +455,15 @@
       &:has(> [data-openbitfun-part='trigger']:active) {
         transform: scale(0.992);
       }
+
+      &:has(> [data-openbitfun-part='trigger']:focus-visible) {
+        outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
+        outline-offset: var(--openbitfun-focus-offset);
+      }
     }
 
     [data-openbitfun-part='indicator'] {
-      transition: transform 200ms var(--settings-ease-spring);
+      transition: transform 200ms var(--flint-ease-arc);
     }
   }
 
@@ -458,8 +476,8 @@
     [data-openbitfun-component='textarea']
   ) {
     transition:
-      border-color var(--flint-dur-fast, 150ms) var(--settings-ease-snappy),
-      box-shadow var(--flint-dur-fast, 160ms) var(--settings-ease-snappy);
+      border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      box-shadow var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &:focus-within {
       box-shadow: 0 0 0 2px color-mix(in srgb, var(--openbitfun-color-accent-default) 18%, transparent);
@@ -467,7 +485,7 @@
   }
 
   :where([data-openbitfun-component='checkbox'], [data-openbitfun-component='radio']) {
-    transition: transform 120ms var(--settings-ease-snappy);
+    transition: transform 120ms var(--flint-ease-snappy);
 
     &:active:not([data-disabled='true']) {
       transform: scale(0.94);
@@ -537,7 +555,7 @@
         transparent
       );
       opacity: 0;
-      animation-name: openbitfun-settings-scroll-fade-top;
+      animation-name: flint-fade-in;
       animation-duration: 1ms;
       animation-timing-function: ease-in-out;
       animation-fill-mode: both;
@@ -555,22 +573,22 @@
 
 body:has(.openbitfun-settings-scene[data-settings-active='true']) [data-openbitfun-component='select-popup'] {
   border-color: color-mix(in srgb, var(--openbitfun-color-border-default) 84%, transparent);
-  animation: openbitfun-settings-popover-in 165ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  animation: flint-popover-in 165ms var(--flint-ease-spring) backwards;
 
   &[data-placement='top'] {
     animation-name: openbitfun-settings-popover-in-top;
   }
 
   [data-openbitfun-part='header'] [data-openbitfun-part='indicator'] {
-    animation: openbitfun-settings-chevron-flip 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+    animation: openbitfun-settings-chevron-flip 180ms var(--flint-ease-spring) backwards;
   }
 
   [data-openbitfun-listbox-option] {
     transform-origin: center;
     transition:
-      background-color 120ms cubic-bezier(0.2, 0.8, 0.2, 1),
-      color 120ms cubic-bezier(0.2, 0.8, 0.2, 1),
-      transform 100ms cubic-bezier(0.2, 0.8, 0.2, 1);
+      background-color 120ms var(--flint-ease-snappy),
+      color 120ms var(--flint-ease-snappy),
+      transform 100ms var(--flint-ease-snappy);
 
     &:active:not(:disabled) {
       transform: scale(0.988);
@@ -591,15 +609,6 @@ body:has(.openbitfun-settings-scene[data-settings-active='true']) [data-openbitf
   }
 }
 
-@keyframes openbitfun-settings-scroll-fade-top {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
 @keyframes openbitfun-settings-section-flash {
   0% {
     box-shadow:
@@ -615,17 +624,6 @@ body:has(.openbitfun-settings-scene[data-settings-active='true']) [data-openbitf
     box-shadow:
       0 0 0 0 transparent,
       0 0 0 0 transparent;
-  }
-}
-
-@keyframes openbitfun-settings-popover-in {
-  from {
-    opacity: 0;
-    transform: translate3d(0, -4px, 0) scale(0.975);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
   }
 }
 

@@ -23,6 +23,7 @@ pub mod ai_tools;
 pub mod chat_ai;
 pub mod checkpoint_bridge;
 mod chief_delivery;
+pub mod collab_bridge;
 pub mod config;
 pub mod extensions;
 pub mod filesystem;
@@ -476,6 +477,7 @@ pub fn register_all_commands_with_roots(
         ),
     );
     let mobile_gateway_root = roots.user_root.clone();
+    let collab_root_parent = roots.user_root.clone();
     let mcp_server = Arc::new(mcp_orchestration::DaemonMcpOrchestrationServer::new(
         roots,
         Arc::clone(&flint_native_store),
@@ -487,6 +489,7 @@ pub fn register_all_commands_with_roots(
         mobile_gateway_root,
         app_version,
     ));
+    let collab_bridge_res = collab_bridge::CollabBridge::new(&collab_root_parent).map(Arc::new);
 
     openbitfun_core::service::remote_connect::ensure_rustls_crypto_provider();
     kernel_manager.attach_extensions_store(Arc::clone(&extensions_store));
@@ -536,6 +539,23 @@ pub fn register_all_commands_with_roots(
         Arc::clone(&workspace_store),
     );
     mobile_gateway::register_mobile_gateway_commands(router, Arc::clone(&mobile_gateway));
+    let collab_bridge = match collab_bridge_res {
+        Ok(collab_bridge) => {
+            collab_bridge::register_collab_commands(router, Arc::clone(&collab_bridge));
+            let cb = Arc::clone(&collab_bridge);
+            let km = Arc::clone(&kernel_manager);
+            let ws = Arc::clone(&workspace_store);
+            router.on_startup_with_router(move |_live_router, events| {
+                cb.start_with_kernel(&km, Some(Arc::clone(&ws)), None, events);
+            });
+            Some(collab_bridge)
+        }
+        Err(err) => {
+            log::error!("Collab Room initialization failed (fail-closed): {err}");
+            collab_bridge::register_unavailable_collab_commands(router, err);
+            None
+        }
+    };
 
     {
         let mobile_gateway = Arc::clone(&mobile_gateway);
@@ -633,8 +653,12 @@ pub fn register_all_commands_with_roots(
         let acp_bridge = Arc::clone(&acp_bridge);
         let mcp_server = Arc::clone(&mcp_server);
         let mobile_gateway = Arc::clone(&mobile_gateway);
+        let collab_bridge = collab_bridge.clone();
         let remote_spark_voice_store = Arc::clone(&remote_spark_voice_store);
         async move {
+            if let Some(cb) = collab_bridge {
+                cb.shutdown().await;
+            }
             mobile_gateway.shutdown().await;
             mcp_server.shutdown().await;
             remote_spark_voice_store.shutdown().await;

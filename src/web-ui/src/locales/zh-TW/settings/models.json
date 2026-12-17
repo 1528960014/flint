@@ -649,7 +649,8 @@
     "newConfig": "新增設定",
     "addModel": "新增模型",
     "addProvider": "新增服務商",
-    "createFirst": "建立第一個設定"
+    "createFirst": "建立第一個設定",
+    "retry": "重試"
   },
   "deleteConfirm": {
     "title": "刪除模型設定？",
@@ -1176,5 +1177,9 @@
     "unsupported": "此主機不支援側問預設模型設定。",
     "failed": "無法讀取或儲存側問模型設定，已保留原有選擇。",
     "retry": "重試"
-  }
+  },
+  "proxyMovedHint": "網路代理已移至「應用程式與環境 → 網路與代理」。",
+  "openNetworkProxyPage": "前往網路與代理",
+  "mediaMovedHint": "影像生成、語音輸入（STT）與即時語音通話已移至獨立頁面。",
+  "openMediaVoicePage": "前往語音與媒體"
 }

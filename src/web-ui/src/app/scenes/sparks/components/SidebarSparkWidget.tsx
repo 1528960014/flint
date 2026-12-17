@@ -17,7 +17,7 @@ export const SidebarSparkWidget: React.FC = () => {
 
   if (!widget) return null;
 
-  const accent = widget.accentHex || 'var(--color-accent-500, #e4a85d)';
+  const accent = widget.accentHex || 'var(--openbitfun-color-accent-default)';
   const bars = widget.spectrum && widget.spectrum.length > 0
     ? widget.spectrum.slice(0, 4)
     : widget.playing
@@ -30,14 +30,18 @@ export const SidebarSparkWidget: React.FC = () => {
   return (
     <div
       className="sidebar-spark-widget"
+      data-openbitfun-component="spark-surfaces"
+      data-openbitfun-part="sidebarWidget"
       data-testid="sidebar-spark-widget"
       data-spark-id={widget.appId}
       style={{ ['--sidebar-spark-accent' as string]: accent }}
     >
-      <div className="sidebar-spark-widget__row">
+      <div className="sidebar-spark-widget__row" data-openbitfun-component="spark-surfaces" data-openbitfun-part="sidebarRow">
         <button
           type="button"
           className="sidebar-spark-widget__meta"
+          data-openbitfun-component="spark-surfaces"
+          data-openbitfun-part="sidebarMeta"
           onClick={() => openSparkInStage(widget.appId)}
           onContextMenu={(e) => {
             e.preventDefault();
@@ -51,7 +55,7 @@ export const SidebarSparkWidget: React.FC = () => {
           )}
         </button>
 
-        <div className="sidebar-spark-widget__controls">
+        <div className="sidebar-spark-widget__controls" data-openbitfun-component="spark-surfaces" data-openbitfun-part="sidebarControls">
           <span className="sidebar-spark-widget__eq" aria-hidden="true">
             {bars.map((v, idx) => (
               <span
@@ -89,7 +93,7 @@ export const SidebarSparkWidget: React.FC = () => {
         <div className="sidebar-spark-widget__progress" aria-hidden="true">
           <div
             className="sidebar-spark-widget__progress-fill"
-            style={{ width: `${Math.round(widget.progress * 100)}%` }}
+            style={{ transform: `scaleX(${Math.round(widget.progress * 100) / 100})` }}
           />
         </div>
       )}

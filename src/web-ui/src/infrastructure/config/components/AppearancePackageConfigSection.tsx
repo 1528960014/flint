@@ -172,7 +172,7 @@ export function AppearancePackageConfigSection() {
       </div>
 
       {prismAppearances.length > 0 && (
-        <div className="appearance-package-config__swatches" data-testid="appearance-prism-swatches">
+        <div className="appearance-package-config__swatches" data-openbitfun-component="appearance-settings" data-openbitfun-part="swatches" data-testid="appearance-prism-swatches">
           <div className="appearance-package-config__swatch-group">
             <div className="appearance-package-config__swatch-header">
               <span className="appearance-package-config__swatch-title">{t('theme.prismGroupTitle')}</span>
@@ -225,6 +225,8 @@ export function AppearancePackageConfigSection() {
 
             <div
               className={`appearance-package-config__prism-controls${prismActive ? '' : ' is-inactive'}`}
+              data-openbitfun-component="appearance-settings"
+              data-openbitfun-part="prismControls"
               data-testid="appearance-prism-controls"
               data-prism-active={prismActive ? 'true' : 'false'}
             >

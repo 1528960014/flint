@@ -211,8 +211,9 @@ export const DelegationCapsuleCard: React.FC<DelegationCapsuleCardProps> = ({
   return (
     <div
       className={`flint-delegation-capsule ${expanded ? 'is-expanded' : ''} ${className}`.trim()}
-      data-openbitfun-component="delegation-capsule-card"
+      data-openbitfun-component="subagent-element-deal-strip"
       data-openbitfun-part="root"
+      data-delegation-capsule="true"
       data-state={state}
       data-delegation-id={identity}
     >
@@ -220,7 +221,7 @@ export const DelegationCapsuleCard: React.FC<DelegationCapsuleCardProps> = ({
         <button
           type="button"
           className="flint-delegation-capsule__summary"
-          data-openbitfun-component="delegation-capsule-card"
+          data-openbitfun-component="subagent-element-deal-strip"
           data-openbitfun-part="summary"
           aria-expanded={expanded}
           aria-controls={hasDrawerDetails ? detailsId : undefined}
@@ -261,6 +262,8 @@ export const DelegationCapsuleCard: React.FC<DelegationCapsuleCardProps> = ({
           <span className="flint-delegation-capsule__right">
             <span
               className="flint-delegation-capsule__status"
+              data-openbitfun-component="subagent-element-deal-strip"
+              data-openbitfun-part="status"
               data-state={state}
               aria-live={isRunning ? 'polite' : 'off'}
             >
@@ -315,7 +318,7 @@ export const DelegationCapsuleCard: React.FC<DelegationCapsuleCardProps> = ({
         <div
           id={detailsId}
           className="flint-delegation-capsule__drawer"
-          data-openbitfun-component="delegation-capsule-card"
+          data-openbitfun-component="subagent-element-deal-strip"
           data-openbitfun-part="details"
         >
           {(resolvedLatest || showGoal || showDoneMeans) && (

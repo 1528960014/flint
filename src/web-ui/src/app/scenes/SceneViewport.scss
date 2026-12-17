@@ -58,7 +58,7 @@
     justify-content: center;
     pointer-events: none;
     z-index: 1;
-    animation: openbitfun-scene-viewport-wait-reveal 180ms var(--openbitfun-motion-easing-standard) 220ms both;
+    animation: flint-fade-in 180ms var(--openbitfun-motion-easing-standard) 220ms both;
   }
 
   // ── Scene slot ────────────────────────────────────────
@@ -99,8 +99,8 @@
       transform: translate3d(0, 0, 0);
       will-change: opacity, transform;
       transition:
-        opacity 115ms cubic-bezier(0.22, 1, 0.36, 1),
-        transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+        opacity 115ms var(--flint-ease-spring),
+        transform 120ms var(--flint-ease-spring);
     }
 
     // The scene being left covers the incoming one and fades away above it,
@@ -198,7 +198,3 @@
 
 // A wait that ends quickly shows nothing: the indicator fades in only once
 // the wait has lasted long enough to be noticed.
-@keyframes openbitfun-scene-viewport-wait-reveal {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}

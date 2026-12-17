@@ -47,20 +47,13 @@ async function initializeAcpClientsDefault(): Promise<void> {
   await ACPClientAPI.initializeClients();
 }
 
-async function preloadDeferredRenderersDefault(): Promise<void> {
-  const [
-    { preloadMarkdownMathRenderer },
-    { preloadTerminalOutputRenderer },
-  ] = await Promise.all([
-    import('@/infrastructure/markdown/MarkdownMathRenderer.preload'),
-    import('@/tools/terminal/components/TerminalOutputRenderer.preload'),
-  ]);
-
-  await Promise.all([
-    preloadMarkdownMathRenderer(),
-    preloadTerminalOutputRenderer(),
-  ]);
-}
+/**
+ * Heavy optional renderers (`katex` ~265 kB, `@xterm/xterm` ~755 kB) are loaded
+ * strictly on demand when a message actually renders math formulas or terminal
+ * output. Keep this step as a zero-cost no-op by default while preserving the
+ * `DeferredStartupSystemsDependencies.preloadDeferredRenderers` injection seam.
+ */
+async function preloadDeferredRenderersDefault(): Promise<void> {}
 
 // Settings and startup toasts operate on the same host staging slot. Never queue
 // a second mutation: applying/discarding "whatever is staged next" is unsafe.

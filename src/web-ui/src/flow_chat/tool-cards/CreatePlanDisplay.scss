@@ -7,24 +7,28 @@
 .create-plan-display {
   display: flex;
   flex-direction: column;
-  background: var(--openbitfun-color-surface-scene);
-  border: 1px solid var(--openbitfun-color-border-default);
+  background: var(--openbitfun-color-surface-raised);
+  border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
   border-radius: var(--openbitfun-control-flow-chat-card-radius);
+  box-shadow: var(--flint-shadow-card);
   margin: var(--openbitfun-control-flow-chat-card-gap) 0;
   overflow: hidden;
-  transition: border-color 180ms ease;
+  transition:
+    border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    box-shadow var(--flint-dur-fast) var(--flint-ease-snappy);
   box-sizing: border-box;
 
   &:hover {
-    border-color: var(--openbitfun-color-field-border-hover);
+    border-color: var(--flint-hairline-elevated);
   }
 
   &--loading {
     padding: var(--openbitfun-space-3) var(--openbitfun-control-flow-chat-card-padding-inline);
     /* Same chrome as the filled card when params are not ready yet (streaming start). */
-    border: 1px solid var(--openbitfun-color-border-default);
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
     border-radius: var(--openbitfun-control-flow-chat-card-radius);
-    background: var(--openbitfun-color-surface-scene);
+    background: var(--openbitfun-color-surface-raised);
+    box-shadow: var(--flint-shadow-card);
     box-sizing: border-box;
 
     .create-plan-header {
@@ -47,7 +51,7 @@
     gap: var(--openbitfun-control-flow-chat-inline-gap);
     padding: var(--openbitfun-space-3) var(--openbitfun-control-flow-chat-card-padding-inline);
     background: transparent;
-    border-bottom: 1px solid var(--openbitfun-color-border-default);
+    border-bottom: var(--openbitfun-border-width-default) solid var(--flint-hairline);
 
     .create-plan-header-main {
       display: flex;
@@ -62,7 +66,15 @@
 
       &--clickable {
         cursor: pointer;
-        transition: background 0.15s ease;
+        transition:
+          background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+          color var(--flint-dur-fast) var(--flint-ease-snappy);
+      }
+
+      &:focus-visible {
+        outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
+        outline-offset: 2px;
+        border-radius: var(--openbitfun-radius-xs);
       }
 
       &:disabled {
@@ -160,7 +172,7 @@
   }
 
   .create-plan-todos {
-    border-top: 1px solid var(--openbitfun-color-border-default);
+    border-top: var(--openbitfun-border-width-default) solid var(--flint-hairline);
     padding: var(--openbitfun-space-3) var(--openbitfun-control-flow-chat-card-padding-inline);
 
     .todos-list {
@@ -257,7 +269,7 @@
     flex-wrap: wrap;
     gap: var(--openbitfun-space-2);
     padding: var(--openbitfun-space-3) var(--openbitfun-control-flow-chat-card-padding-inline);
-    border-top: 1px solid var(--openbitfun-color-border-default);
+    border-top: var(--openbitfun-border-width-default) solid var(--flint-hairline);
     background: transparent;
 
     &--generating-only {
@@ -267,17 +279,22 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .create-plan-display--loading-shimmer .create-plan-header--loading-shimmer .file-name {
-    animation: none;
-  }
-}
-
 @keyframes create-plan-loading-fade {
   0%, 100% {
     opacity: 1;
   }
   50% {
     opacity: 0.68;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .create-plan-display,
+  .create-plan-display .create-plan-header .create-plan-header-main--clickable {
+    transition-duration: 0ms;
+  }
+
+  .create-plan-display--loading-shimmer .create-plan-header--loading-shimmer .file-name {
+    animation: none;
   }
 }

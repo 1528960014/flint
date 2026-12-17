@@ -6,6 +6,7 @@ import { ContextType, type TextInputContext } from './types/context.types';
 const mocks = vi.hoisted(() => ({
   emit: vi.fn(),
   execute: vi.fn(),
+  notifyError: vi.fn(),
 }));
 
 vi.mock('@/infrastructure/i18n', () => ({
@@ -14,6 +15,10 @@ vi.mock('@/infrastructure/i18n', () => ({
 
 vi.mock('@/infrastructure/event-bus', () => ({
   globalEventBus: { emit: mocks.emit },
+}));
+
+vi.mock('@/shared/notification-system', () => ({
+  notificationService: { error: mocks.notifyError },
 }));
 
 vi.mock('./commands/CommandExecutor', () => ({
@@ -212,7 +217,8 @@ describe('text input menu items', () => {
     items.find(item => item.id === 'text-input-paste')?.onClick?.(context);
     await Promise.resolve();
     await Promise.resolve();
-    expect(mocks.emit).toHaveBeenCalledWith('toast:error', { message: 'errors:contextMenu.pasteFailed' });
+    expect(mocks.notifyError).toHaveBeenCalledWith('errors:contextMenu.pasteFailed');
+    expect(mocks.emit).not.toHaveBeenCalledWith('toast:error', expect.anything());
   });
 });
 

@@ -148,7 +148,7 @@ export const ThinkingBlock = forwardRef<HTMLDivElement, ThinkingBlockProps>(func
             title={docked ? '' : reasoningKind === 'summary' && !expanded ? label : undefined}>{handoff.label}</OverflowText>
         </label>
         {meta && !docked && (
-          <span className="thinking-meta-chips" data-openbitfun-component="model-thinking-display" data-openbitfun-part="meta" aria-hidden="true">
+          <span className="thinking-meta-chips" aria-hidden="true">
             {meta}
           </span>
         )}

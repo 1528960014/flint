@@ -57,7 +57,9 @@
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  background: var(--openbitfun-color-action-quiet-hover);
+  background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 84%, var(--openbitfun-color-action-quiet-hover));
+  border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+  box-shadow: var(--flint-specular-subtle);
   pointer-events: none;
   transform-origin: right center;
 }
@@ -246,7 +248,9 @@
 }
 
 .user-message-item--expanded:not(.user-message-item--editing) {
-  background: var(--openbitfun-color-action-quiet-hover);
+  background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 84%, var(--openbitfun-color-action-quiet-hover));
+  border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+  box-shadow: var(--flint-specular-subtle);
 
   .user-message-item__surface { display: none; }
 }
@@ -320,9 +324,9 @@
   color: var(--openbitfun-color-content-secondary);
   cursor: pointer;
   transition:
-    background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-    color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-    transform var(--flint-dur-fast, 140ms) var(--flint-ease-arc, cubic-bezier(0.2, 1.08, 0.32, 1));
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    color var(--flint-dur-fast) var(--flint-ease-snappy),
+    transform var(--flint-dur-fast) var(--flint-ease-arc);
   align-self: center;
   outline: none;
   user-select: none;
@@ -334,11 +338,11 @@
   }
 
   &:active:not(:disabled) {
-    transform: scale(var(--flint-press-scale-icon, 0.92));
+    transform: scale(var(--flint-press-scale-icon));
   }
 
   &:focus-visible {
-    outline: 2px solid color-mix(in srgb, var(--openbitfun-color-accent-hover) 40%, transparent);
+    outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
     outline-offset: 1px;
   }
 
@@ -397,16 +401,7 @@
 }
 
 .user-message-item__rollback-spinner {
-  animation: user-message-item-spin 1s linear infinite;
-}
-
-@keyframes user-message-item-spin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
+  animation: flint-spin 1s linear infinite;
 }
 
 // Image thumbnails (WeChat-style). The gallery is a sibling of the bubble, so it
@@ -426,23 +421,27 @@
   border-radius: var(--openbitfun-radius-base);
   overflow: hidden;
   cursor: pointer;
-  border: 1px solid var(--flint-hairline, var(--openbitfun-color-border-subtle));
-  box-shadow: var(--flint-shadow-card, none);
+  border: 1px solid var(--flint-hairline);
+  box-shadow: var(--flint-shadow-card);
   transition:
-    transform var(--flint-dur-fast, 140ms) var(--flint-ease-arc, cubic-bezier(0.2, 1.08, 0.32, 1)),
-    border-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-    box-shadow var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
+    transform var(--flint-dur-fast) var(--flint-ease-arc),
+    border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    box-shadow var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover {
-    border-color: var(--flint-hairline-elevated, var(--openbitfun-color-border-default));
+    border-color: var(--flint-hairline-elevated);
     transform: translateY(-1px) scale(1.025);
-    box-shadow: var(--flint-shadow-floating, 0 4px 12px color-mix(in srgb, var(--openbitfun-color-content-on-light) 22%, transparent));
+    box-shadow: var(--flint-shadow-floating);
   }
 
   &:active {
-    transform: scale(var(--flint-press-scale, 0.97));
+    transform: scale(var(--flint-press-scale));
   }
 
+  &:focus-visible {
+    outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
+    outline-offset: 2px;
+  }
   img {
     width: 100%;
     height: 100%;
@@ -460,7 +459,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  animation: user-message-lightbox-fade-in 180ms cubic-bezier(0.23, 1, 0.32, 1);
+  animation: flint-fade-in var(--flint-dur-fast) var(--flint-ease-spring);
 
   img {
     max-width: 90vw;
@@ -486,7 +485,7 @@
   justify-content: center;
   color: var(--openbitfun-color-content-on-dark);
   cursor: pointer;
-  transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+  transition: transform var(--flint-dur-fast) var(--flint-ease-spring);
 
   &:hover {
     background: color-mix(in srgb, var(--openbitfun-color-content-on-dark) 30%, transparent);
@@ -503,32 +502,6 @@
   right: 64px;
 }
 
-@keyframes user-message-lightbox-fade-in {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .user-message-item--forming .user-message-item__surface::after {
-    animation: none;
-    opacity: 0.08;
-  }
-  .user-message-item,
-  .user-message-item__timestamp,
-  .user-message-item__actions,
-  .user-message-item__copy-btn,
-  .user-message-item__edit-rollback-btn,
-  .user-message-item__image-thumb,
-  .user-message-item__lightbox-close,
-  .user-message-item__lightbox-copy {
-    transition-duration: 0ms;
-    transform: none;
-  }
-
-  .user-message-item__lightbox {
-    animation: none;
-  }
-}
 
 .user-message-item__lightbox[data-openbitfun-component='dialog'] {
   padding: 0;
@@ -557,4 +530,33 @@
 .user-message-item__large-paste-text {
   min-height: 280px;
   font-family: var(--openbitfun-type-code-md-font-family);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .user-message-item__surface,
+  .user-message-item--expanded:not(.user-message-item--editing) {
+    background: var(--openbitfun-color-surface-raised);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .user-message-item--forming .user-message-item__surface::after {
+    animation: none;
+    opacity: 0.08;
+  }
+  .user-message-item,
+  .user-message-item__timestamp,
+  .user-message-item__actions,
+  .user-message-item__copy-btn,
+  .user-message-item__edit-rollback-btn,
+  .user-message-item__image-thumb,
+  .user-message-item__lightbox-close,
+  .user-message-item__lightbox-copy {
+    transition-duration: 0ms;
+    transform: none;
+  }
+
+  .user-message-item__lightbox {
+    animation: none;
+  }
 }

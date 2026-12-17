@@ -23,11 +23,11 @@
   box-shadow: var(--flint-specular-subtle);
   transform-origin: center;
   transition:
-    border-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
-    background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
-    color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
-    box-shadow var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
-    transform var(--flint-dur-fast, 140ms) var(--flint-ease-arc, var(--flint-ease-snappy, ease));
+    border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    color var(--flint-dur-fast) var(--flint-ease-snappy),
+    box-shadow var(--flint-dur-fast) var(--flint-ease-snappy),
+    transform var(--flint-dur-fast) var(--flint-ease-arc);
 
   &:hover,
   &.is-open {
@@ -93,7 +93,7 @@
   z-index: var(--openbitfun-layer-popover, 1200);
   overflow: hidden;
   transform-origin: top right;
-  animation: sa-shell-inbox-enter 165ms var(--flint-ease-arc, cubic-bezier(0.2, 1.06, 0.32, 1)) both;
+  animation: flint-popover-in 165ms var(--flint-ease-arc) both;
 }
 
 .sa-shell-inbox__head {
@@ -128,8 +128,8 @@
   font-weight: var(--openbitfun-type-label-sm-font-weight);
   cursor: pointer;
   transition:
-    background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
-    transform var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease);
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    transform var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover {
     background: color-mix(in srgb, var(--openbitfun-color-accent-default) 14%, transparent);
@@ -182,8 +182,8 @@
   cursor: pointer;
   width: 100%;
   transition:
-    border-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
-    transform var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease);
+    border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    transform var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover {
     border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 38%, transparent);
@@ -250,8 +250,8 @@
   font-weight: var(--openbitfun-type-label-sm-font-weight);
   cursor: pointer;
   transition:
-    border-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
-    transform var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease);
+    border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    transform var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover:not(:disabled) {
     color: var(--openbitfun-color-content-primary);
@@ -289,9 +289,9 @@
   cursor: pointer;
   text-align: left;
   transition:
-    background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
-    border-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
-    transform var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease);
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    transform var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover {
     border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 32%, transparent);
@@ -330,17 +330,6 @@
   flex-shrink: 0;
   font-size: var(--openbitfun-type-meta-font-size);
   color: var(--openbitfun-color-content-muted);
-}
-
-@keyframes sa-shell-inbox-enter {
-  from {
-    opacity: 0;
-    transform: translate3d(0, -4px, 0) scale(0.975);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {

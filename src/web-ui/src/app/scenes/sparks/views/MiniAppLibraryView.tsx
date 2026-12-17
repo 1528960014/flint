@@ -5,6 +5,8 @@ import {
   ConfirmDialog,
   Menu,
   MenuItem,
+  Select,
+  type SelectOption,
 } from '@openbitfun/ui';
 import { openDesktopDialog } from '@/infrastructure/desktop-host';
 import {
@@ -118,6 +120,14 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
   const notification = useNotification();
   const { closeScene, openTabs } = useSceneManager();
   const { t, currentLanguage } = useI18n('scenes/spark');
+  const sortOptions = useMemo<SelectOption[]>(
+    () => [
+      { value: 'recent', label: t('library.sortRecent') },
+      { value: 'name', label: t('library.sortName') },
+      { value: 'installed', label: t('library.sortInstalled') },
+    ],
+    [t],
+  );
   const miniAppActivities = useMiniAppActivity();
   const launch = useMiniAppLaunch();
 
@@ -705,16 +715,14 @@ const MiniAppLibraryContent: React.FC<MiniAppLibraryViewProps> = ({
             <div className="spark-home__view-controls">
               <label className="spark-home__sort-wrap">
                 <ArrowUpDown size={12} strokeWidth={2} className="spark-home__sort-icon" aria-hidden="true" />
-                <select
+                <Select
                   className="spark-home__sort-select"
+                  size="sm"
                   value={sortBy}
                   aria-label={t('library.sortLabel')}
-                  onChange={(event) => setSortBy(event.target.value as SparkSortMode)}
-                >
-                  <option value="recent">{t('library.sortRecent')}</option>
-                  <option value="name">{t('library.sortName')}</option>
-                  <option value="installed">{t('library.sortInstalled')}</option>
-                </select>
+                  options={sortOptions}
+                  onValueChange={value => setSortBy(value as SparkSortMode)}
+                />
               </label>
 
               <div className="spark-home__view-switch" role="group" aria-label={`${t('library.viewGrid')} / ${t('library.viewList')}`}>

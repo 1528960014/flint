@@ -34,7 +34,7 @@ const DEFAULT_DIFF_CONTEXT_LINES: usize = 3;
 const MAX_LCS_CELLS: usize = 4_000_000;
 mod token_ledger;
 mod token_stats;
-pub use token_ledger::StoredTokenUsageRecord;
+pub use token_ledger::{CacheInputSemantics, StoredTokenUsageRecord};
 pub use token_stats::{UsageChannel, UsageRoute, UsageStatisticsEntry};
 
 static ATOMIC_BLOB_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -1453,6 +1453,16 @@ pub struct UsageTrendPoint {
     pub output_tokens: u64,
     pub cache_read_tokens: u64,
     pub cache_write_tokens: u64,
+    #[serde(default)]
+    pub cache_reported_input_tokens: u64,
+    #[serde(default)]
+    pub cache_comparable_read_tokens: u64,
+    #[serde(default)]
+    pub cache_comparable_input_tokens: u64,
+    #[serde(default)]
+    pub cache_comparable_raw_input_tokens: u64,
+    #[serde(default)]
+    pub cache_uncomparable_requests: u32,
     pub cache_hit_rate: Option<f64>,
 }
 
@@ -1488,6 +1498,14 @@ pub struct UsageStatistics {
     pub total_cached_tokens: u64,
     pub total_cache_write_tokens: u64,
     pub total_cache_reported_input_tokens: u64,
+    #[serde(default)]
+    pub total_cache_comparable_read_tokens: u64,
+    #[serde(default)]
+    pub total_cache_comparable_input_tokens: u64,
+    #[serde(default)]
+    pub total_cache_comparable_raw_input_tokens: u64,
+    #[serde(default)]
+    pub total_cache_uncomparable_requests: u32,
     pub by_model: Vec<UsageStatisticsEntry>,
     pub by_group: Vec<UsageStatisticsEntry>,
     pub by_endpoint: Vec<UsageStatisticsEntry>,
@@ -6133,6 +6151,11 @@ fn register_token_usage_commands(router: &mut DaemonRouter, store: Arc<AiToolsSt
                     provider_instance_id: get_non_empty_str(req, &["providerInstanceId", "provider_instance_id"]).map(str::to_owned),
                     engine_kind: get_non_empty_str(req, &["engineKind","engine_kind"]).map(str::to_owned),
                     cache_reported_input_tokens: get_u64(req, &["cacheReportedInputTokens","cache_reported_input_tokens"]),
+                    cache_input_semantics: match get_non_empty_str(req, &["cacheInputSemantics", "cache_input_semantics"]) {
+                        Some("inclusive") => Some(CacheInputSemantics::Inclusive),
+                        Some("exclusive") => Some(CacheInputSemantics::Exclusive),
+                        _ => None,
+                    },
                     authentication: get_non_empty_str(req, &["authentication"]).map(str::to_owned),
                     protocol: get_non_empty_str(req, &["protocol"]).map(str::to_owned),
                     binding_fingerprint: get_non_empty_str(req, &["bindingFingerprint","binding_fingerprint"]).map(str::to_owned),

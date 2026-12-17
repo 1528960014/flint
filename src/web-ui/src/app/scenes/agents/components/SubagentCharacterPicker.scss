@@ -75,10 +75,9 @@
     border-radius: var(--openbitfun-radius-sm);
     background: var(--openbitfun-color-surface-subtle);
     color: var(--openbitfun-color-content-secondary);
-    font-size: var(--openbitfun-font-size-2xs);
-    font-weight: var(--openbitfun-font-weight-medium);
+    font-size: var(--openbitfun-type-overline-sm-font-size);
+    font-weight: var(--openbitfun-type-label-xs-font-weight);
     cursor: pointer;
-
     &:hover:not(:disabled) {
       border-color: var(--openbitfun-color-border-default);
       color: var(--openbitfun-color-content-primary);
@@ -128,7 +127,7 @@
   &__hint {
     margin: 0;
     color: var(--openbitfun-color-content-muted);
-    font-size: var(--openbitfun-font-size-2xs);
-    line-height: 1.35;
+    font-size: var(--openbitfun-type-overline-sm-font-size);
+    line-height: var(--openbitfun-type-modifier-leading-balanced-line-height);
   }
 }

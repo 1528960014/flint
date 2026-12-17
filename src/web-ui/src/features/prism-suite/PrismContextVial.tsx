@@ -25,12 +25,14 @@ export const PrismContextVialGlyph: React.FC<PrismContextVialGlyphProps> = ({
   return (
     <span
       className="prism-context-vial"
+      data-openbitfun-component="prism-suite"
+      data-openbitfun-part="contextVial"
       data-testid="prism-context-vial"
       data-vial-tone={resolvedTone}
       aria-hidden="true"
     >
       <span className="prism-context-vial__cap" />
-      <span className="prism-context-vial__tube">
+      <span className="prism-context-vial__tube" data-openbitfun-component="prism-suite" data-openbitfun-part="vialTube">
         <span className="prism-context-vial__liquid" style={{ height: `${fillPct}%` }}>
           <span className="prism-context-vial__wave prism-context-vial__wave--back" />
           <span className="prism-context-vial__wave prism-context-vial__wave--front" />
@@ -210,6 +212,8 @@ export const PrismPhysicalVialStage: React.FC<PrismPhysicalVialStageProps> = ({
   return (
     <div
       className="prism-vial-stage"
+      data-openbitfun-component="prism-suite"
+      data-openbitfun-part="vialStage"
       data-testid="prism-physical-vial-stage"
       onClick={() => {
         instRef.current?.agitate?.(1.9);
@@ -359,7 +363,7 @@ export const PrismDualWindowQuota: React.FC<PrismDualWindowQuotaProps> = ({
     : undefined;
 
   return (
-    <div className="prism-quota-panel" data-testid="prism-dual-window-quota">
+    <div className="prism-quota-panel" data-openbitfun-component="prism-suite" data-openbitfun-part="quotaPanel" data-testid="prism-dual-window-quota">
       <div className="prism-quota-panel__split">
         <PrismPhysicalVialStage currentTokens={safeCurrent} maxTokens={safeMax} ratios={ratios} />
 

@@ -122,7 +122,7 @@ export const ArchitectureBentoView: React.FC<ArchitectureBentoViewProps> = ({
       data-openbitfun-component="mermaid-block"
       data-openbitfun-part="bento"
     >
-      <div className="arch-bento__header">
+      <div className="arch-bento__header" data-openbitfun-component="mermaid-block" data-openbitfun-part="bentoHeader">
         <div className="arch-bento__title-wrap">
           <span className="arch-bento__title-icon" aria-hidden="true">
             <Layers size={14} />
@@ -174,7 +174,7 @@ export const ArchitectureBentoView: React.FC<ArchitectureBentoViewProps> = ({
       </div>
 
       {showFilterBar && (
-        <div className="arch-bento__filter-bar" role="tablist" aria-label={model.title || t('mermaidBlock.architectureTitle')}>
+        <div className="arch-bento__filter-bar" data-openbitfun-component="mermaid-block" data-openbitfun-part="bentoFilterBar" role="tablist" aria-label={model.title || t('mermaidBlock.architectureTitle')}>
           <button
             type="button"
             role="tab"
@@ -217,7 +217,7 @@ export const ArchitectureBentoView: React.FC<ArchitectureBentoViewProps> = ({
         </div>
       )}
 
-      <div className={`arch-bento__grid ${isSingleFocus ? 'arch-bento__grid--single' : ''}`}>
+      <div className={`arch-bento__grid ${isSingleFocus ? 'arch-bento__grid--single' : ''}`} data-openbitfun-component="mermaid-block" data-openbitfun-part="bentoGrid">
         {visibleGroups.map((group) => {
           const originalIdx = model.groups.findIndex(g => g.id === group.id);
           const accentSlot = (originalIdx >= 0 ? originalIdx : 0) % ACCENT_SLOTS;

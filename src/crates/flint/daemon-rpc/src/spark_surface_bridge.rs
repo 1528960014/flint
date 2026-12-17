@@ -592,25 +592,83 @@ fn parse_spark_summary(dir_name: &str, raw: &Value) -> SparkWebAppSummary {
     }
 }
 
-fn load_installed_spark(sparks_dir: &Path, app_id: &str) -> Option<SparkWebAppSummary> {
+const MAX_SPARK_SURFACE_ID_LEN: usize = 64;
+
+fn is_symlink_or_reparse_point(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_type().is_symlink() || (meta.file_attributes() & 0x0400 != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+fn is_safe_spark_surface_id(app_id: &str) -> bool {
     let trimmed = app_id.trim();
     if trimmed.is_empty()
+        || trimmed.len() > MAX_SPARK_SURFACE_ID_LEN
+        || trimmed.starts_with('.')
+        || trimmed.ends_with('.')
+        || trimmed.contains("..")
+        || trimmed.contains(':')
         || trimmed.contains('/')
         || trimmed.contains('\\')
-        || trimmed == "."
-        || trimmed == ".."
     {
+        return false;
+    }
+    if flint_spark_runtime::types::validate_spark_id(trimmed) {
+        return true;
+    }
+    // Permit existing mixed-case ASCII Spark directory IDs while still blocking
+    // drive letters, separators, control chars, traversal, and Windows reserved names.
+    let lower = trimmed.to_ascii_lowercase();
+    flint_spark_runtime::types::validate_spark_id(&lower)
+}
+
+fn resolve_confined_spark_dir(sparks_dir: &Path, app_id: &str) -> Option<PathBuf> {
+    if !is_safe_spark_surface_id(app_id) {
         return None;
     }
-    let dir = sparks_dir.join(trimmed);
-    if !dir.is_dir() {
+    let canonical_root = dunce::canonicalize(sparks_dir).ok()?;
+    let candidate = sparks_dir.join(app_id.trim());
+    let meta = fs::symlink_metadata(&candidate).ok()?;
+    if is_symlink_or_reparse_point(&meta) || !meta.is_dir() {
         return None;
     }
-    let manifest_path = ["meta.json", "spark.json", "manifest.json"]
-        .into_iter()
-        .map(|name| dir.join(name))
-        .find(|p| p.is_file())?;
-    let raw_str = fs::read_to_string(manifest_path).ok()?;
+    let canonical_dir = dunce::canonicalize(&candidate).ok()?;
+    if canonical_dir == canonical_root || !canonical_dir.starts_with(&canonical_root) {
+        return None;
+    }
+    Some(canonical_dir)
+}
+
+fn resolve_confined_manifest_file(dir: &Path) -> Option<PathBuf> {
+    for name in ["meta.json", "spark.json", "manifest.json"] {
+        let candidate = dir.join(name);
+        let Ok(meta) = fs::symlink_metadata(&candidate) else {
+            continue;
+        };
+        if is_symlink_or_reparse_point(&meta) || !meta.is_file() {
+            // Never follow a symlinked/reparse-point manifest file; reject this entry.
+            return None;
+        }
+        let canonical_manifest = dunce::canonicalize(&candidate).ok()?;
+        if !canonical_manifest.starts_with(dir) {
+            return None;
+        }
+        return Some(canonical_manifest);
+    }
+    None
+}
+
+fn load_installed_spark(sparks_dir: &Path, app_id: &str) -> Option<SparkWebAppSummary> {
+    let trimmed = app_id.trim();
+    let dir = resolve_confined_spark_dir(sparks_dir, trimmed)?;
+    let canonical_manifest = resolve_confined_manifest_file(&dir)?;
+    let raw_str = fs::read_to_string(canonical_manifest).ok()?;
     let val: Value = serde_json::from_str(&raw_str).ok()?;
     Some(parse_spark_summary(trimmed, &val))
 }
@@ -665,24 +723,19 @@ fn scan_declared_agent_tools(
         )
     })?;
     for entry in entries.flatten() {
-        let dir = entry.path();
-        if !dir.is_dir() {
-            continue;
-        }
         let Some(dir_name) = entry.file_name().to_str().map(str::to_string) else {
             continue;
         };
         if dir_name.starts_with('.') {
             continue;
         }
-        let Some(manifest_path) = ["meta.json", "spark.json", "manifest.json"]
-            .into_iter()
-            .map(|name| dir.join(name))
-            .find(|p| p.is_file())
-        else {
+        let Some(dir) = resolve_confined_spark_dir(sparks_dir, &dir_name) else {
             continue;
         };
-        let Ok(raw_str) = fs::read_to_string(manifest_path) else {
+        let Some(canonical_manifest) = resolve_confined_manifest_file(&dir) else {
+            continue;
+        };
+        let Ok(raw_str) = fs::read_to_string(canonical_manifest) else {
             continue;
         };
         let Ok(raw) = serde_json::from_str::<Value>(&raw_str) else {
@@ -1005,5 +1058,83 @@ mod tests {
         responder.await.unwrap();
         assert_eq!(state.pending_count(), 0);
         let _ = fs::remove_dir_all(&sparks_dir);
+    }
+
+    #[test]
+    fn security_load_installed_spark_rejects_drive_prefix_traversal_and_symlink_escape() {
+        let sparks_dir = fresh_sparks_dir("security-load");
+        let outside_dir = fresh_sparks_dir("security-outside");
+        fs::write(
+            outside_dir.join("meta.json"),
+            r#"{"id":"escape","name":"Outside","description":"Escaped","version":1,"updated_at":1}"#,
+        )
+        .unwrap();
+
+        // Valid Spark loads cleanly
+        let ok_dir = sparks_dir.join("com.flint.safe");
+        fs::create_dir_all(&ok_dir).unwrap();
+        fs::write(
+            ok_dir.join("meta.json"),
+            r#"{"id":"com.flint.safe","name":"Safe","description":"OK","version":1,"updated_at":1}"#,
+        )
+        .unwrap();
+        assert!(load_installed_spark(&sparks_dir, "com.flint.safe").is_some());
+
+        // Drive prefixes, traversal, separators, reserved names, trailing dots, overlong IDs (>64) rejected
+        let overlong_id = "a".repeat(65);
+        for bad_id in [
+            "",
+            ".",
+            "..",
+            "../security-outside",
+            "C:foo",
+            "D:\\secret",
+            "a/b",
+            "a\\b",
+            "con",
+            "nul",
+            "bad..id",
+            "trail.",
+            overlong_id.as_str(),
+        ] {
+            assert!(
+                load_installed_spark(&sparks_dir, bad_id).is_none(),
+                "expected None for bad spark id={bad_id:?}"
+            );
+        }
+
+        // Symlinked directory pointing outside sparks_dir must be rejected
+        let link_dir = sparks_dir.join("linked-escape");
+        #[cfg(unix)]
+        let symlink_created = std::os::unix::fs::symlink(&outside_dir, &link_dir).is_ok();
+        #[cfg(windows)]
+        let symlink_created = std::os::windows::fs::symlink_dir(&outside_dir, &link_dir).is_ok();
+        if symlink_created {
+            assert!(
+                load_installed_spark(&sparks_dir, "linked-escape").is_none(),
+                "symlinked spark directory must be rejected"
+            );
+        }
+
+        // Symlinked manifest file inside a valid Spark directory must also be rejected
+        let manifest_link_dir = sparks_dir.join("com.flint.manifest-link");
+        fs::create_dir_all(&manifest_link_dir).unwrap();
+        let linked_meta = manifest_link_dir.join("meta.json");
+        #[cfg(unix)]
+        let file_link_created =
+            std::os::unix::fs::symlink(outside_dir.join("meta.json"), &linked_meta).is_ok();
+        #[cfg(windows)]
+        let file_link_created =
+            std::os::windows::fs::symlink_file(outside_dir.join("meta.json"), &linked_meta)
+                .is_ok();
+        if file_link_created {
+            assert!(
+                load_installed_spark(&sparks_dir, "com.flint.manifest-link").is_none(),
+                "symlinked manifest file must be rejected"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&sparks_dir);
+        let _ = fs::remove_dir_all(&outside_dir);
     }
 }

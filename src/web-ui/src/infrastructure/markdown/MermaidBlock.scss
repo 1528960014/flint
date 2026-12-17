@@ -63,13 +63,10 @@
       padding: 12px 0;
 
       .spinning {
-        animation: openbitfun-mermaid-loading-spin 1s linear infinite;
+        animation: flint-spin 1s linear infinite;
       }
 
-      @keyframes openbitfun-mermaid-loading-spin {
-        from { transform: rotate(0deg); }
-        to { transform: rotate(360deg); }
-      }
+
     }
   }
 
@@ -168,7 +165,6 @@
       border-top: 1px solid var(--openbitfun-color-action-neutral-surface);
     }
   }
-
 
   .mermaid-block__code-preview {
     padding: var(--openbitfun-control-flow-chat-code-block-padding-block) var(--openbitfun-control-flow-chat-code-block-padding-inline);

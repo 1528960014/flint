@@ -9,7 +9,7 @@
 //! - Settings in `app.json`:  `ai.fingerprint_browser`
 
 use std::collections::{HashMap, VecDeque};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::net::TcpListener;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, ExitStatus, Stdio};
@@ -705,8 +705,10 @@ impl DaemonFingerprintBrowserRuntime {
             if let Some(manifest) = load_active_manifest(&user_data_dir) {
                 let install_dir = PathBuf::from(&manifest.install_dir);
                 let runtime_root = resolve_runtime_root(&user_data_dir);
-                if install_dir.starts_with(&runtime_root) && install_dir.exists() {
-                    let _ = std::fs::remove_dir_all(&install_dir);
+                if let Some(safe_install_dir) =
+                    resolve_confined_uninstall_dir(&runtime_root, &install_dir)
+                {
+                    let _ = std::fs::remove_dir_all(&safe_install_dir);
                 }
             }
             remove_active_manifest(&user_data_dir)?;
@@ -805,12 +807,14 @@ impl DaemonFingerprintBrowserRuntime {
                     .to_string()
             })?;
 
-        let download_url = apply_mirror_prefix(&asset_url, mirror.as_deref());
+        let safe_release_tag = validate_release_path_segment(&release_tag, "release tag")?;
+        let safe_asset_name = validate_release_path_segment(&asset_name, "release asset name")?;
+        let download_url = apply_mirror_prefix(&asset_url, mirror.as_deref())?;
         let user_data_dir = self.user_data_dir.clone();
         let runtime_root = resolve_runtime_root(&user_data_dir);
         let staging_dir = runtime_root.join(format!(".staging-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&staging_dir).map_err(|e| e.to_string())?;
-        let archive_path = staging_dir.join(&asset_name);
+        let archive_path = staging_dir.join(&safe_asset_name);
 
         let result: Result<KernelManifest, String> = async {
             emit_progress(
@@ -897,9 +901,28 @@ impl DaemonFingerprintBrowserRuntime {
 
             self.stop_all();
 
-            let final_dir = runtime_root.join(&release_tag);
-            if final_dir.exists() {
-                std::fs::remove_dir_all(&final_dir).map_err(|e| e.to_string())?;
+            let final_dir = runtime_root.join(&safe_release_tag);
+            match std::fs::symlink_metadata(&final_dir) {
+                Ok(meta) => {
+                    if is_reparse_or_symlink(&meta) {
+                        return Err(format!(
+                            "Refusing to overwrite symlink/reparse point at {}",
+                            final_dir.display()
+                        ));
+                    }
+                    let safe_existing =
+                        resolve_confined_uninstall_dir(&runtime_root, &final_dir).ok_or_else(
+                            || {
+                                format!(
+                                    "Refusing to overwrite unconfined target directory: {}",
+                                    final_dir.display()
+                                )
+                            },
+                        )?;
+                    std::fs::remove_dir_all(&safe_existing).map_err(|e| e.to_string())?;
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.to_string()),
             }
             std::fs::rename(&extract_dir, &final_dir).map_err(|e| e.to_string())?;
 
@@ -1029,6 +1052,7 @@ impl DaemonFingerprintBrowserRuntime {
         let profile_dir = store.user_data_dir_for(&profile.id);
         std::fs::create_dir_all(&profile_dir).map_err(|e| e.to_string())?;
 
+        let validated_initial_url = validate_optional_browser_url(initial_url)?;
         let cdp_port = match mode {
             LaunchMode::Cdp => Some(allocate_loopback_port()?),
             LaunchMode::Login => None,
@@ -1038,7 +1062,7 @@ impl DaemonFingerprintBrowserRuntime {
             &profile_dir,
             cdp_port,
             !effective_headed,
-            initial_url,
+            validated_initial_url.as_deref(),
         );
 
         let mut cmd = (self.browser_command)(&executable, &args);
@@ -1085,6 +1109,12 @@ impl DaemonFingerprintBrowserRuntime {
         url: &str,
         existing_target_id: Option<&str>,
     ) -> Result<PreviewTargetInfo, String> {
+        let safe_url = validate_preview_navigation_url(url)?;
+        let validated_existing_target_id = existing_target_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(validate_cdp_target_id)
+            .transpose()?;
         let instance = self
             .launch_profile(profile_id, LaunchMode::Cdp, false, None)
             .await?;
@@ -1097,6 +1127,7 @@ impl DaemonFingerprintBrowserRuntime {
             .unwrap_or_else(|| format!("http://127.0.0.1:{port}"));
 
         let client = reqwest::Client::builder()
+            .no_proxy()
             .timeout(Duration::from_secs(6))
             .build()
             .map_err(|e| format!("Failed to create CDP HTTP client: {e}"))?;
@@ -1118,7 +1149,7 @@ impl DaemonFingerprintBrowserRuntime {
             .filter(|t| t.target_type == "page" && t.web_socket_debugger_url.is_some())
             .collect();
 
-        if let Some(wanted_id) = existing_target_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(wanted_id) = validated_existing_target_id.as_deref() {
             if let Some(found) = page_targets.iter().find(|t| t.id == wanted_id) {
                 return Ok(PreviewTargetInfo {
                     profile_id: instance.profile_id,
@@ -1136,7 +1167,7 @@ impl DaemonFingerprintBrowserRuntime {
             t.url.is_empty()
                 || t.url == "about:blank"
                 || t.url.starts_with("chrome://newtab")
-                || t.url == url
+                || t.url == safe_url
         }) {
             return Ok(PreviewTargetInfo {
                 profile_id: instance.profile_id,
@@ -1149,7 +1180,7 @@ impl DaemonFingerprintBrowserRuntime {
             });
         }
 
-        let encoded_url = urlencoding::encode(url);
+        let encoded_url = urlencoding::encode(&safe_url);
         let new_url = format!("{cdp_url}/json/new?{encoded_url}");
         let created_resp = match client.put(&new_url).send().await {
             Ok(resp) if resp.status().is_success() => resp,
@@ -1198,11 +1229,13 @@ impl DaemonFingerprintBrowserRuntime {
         let Some(port) = port else {
             return Ok(false);
         };
+        let safe_target_id = validate_cdp_target_id(target_id)?;
         let client = reqwest::Client::builder()
+            .no_proxy()
             .timeout(Duration::from_secs(3))
             .build()
             .map_err(|e| e.to_string())?;
-        let close_url = format!("http://127.0.0.1:{port}/json/close/{target_id}");
+        let close_url = format!("http://127.0.0.1:{port}/json/close/{safe_target_id}");
         let ok = client
             .get(&close_url)
             .send()
@@ -1467,14 +1500,149 @@ fn asset_matches_host(name: &str) -> bool {
     }
 }
 
-fn apply_mirror_prefix(url: &str, mirror_prefix: Option<&str>) -> String {
-    let Some(prefix) = mirror_prefix.map(str::trim).filter(|s| !s.is_empty()) else {
-        return url.to_string();
+fn validate_release_path_segment(raw: &str, label: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed != raw
+        || trimmed.len() > 128
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.starts_with('.')
+        || trimmed.ends_with(['.', ' '])
+        || trimmed.contains(['/', '\\', '\0', ':'])
+        || trimmed.chars().any(char::is_control)
+    {
+        return Err(format!("Invalid {label}: contains unsafe path characters"));
+    }
+    let mut comps = Path::new(trimmed).components();
+    match (comps.next(), comps.next()) {
+        (Some(Component::Normal(_)), None) => Ok(trimmed.to_string()),
+        _ => Err(format!("Invalid {label}: must be a single path segment")),
+    }
+}
+
+fn validate_cdp_target_id(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 128
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err("Invalid CDP targetId".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_browser_navigation_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.starts_with('-') {
+        return Err("Invalid browser URL".to_string());
+    }
+    let parsed = reqwest::Url::parse(trimmed).map_err(|_| "Invalid browser URL".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(format!(
+            "Unsupported browser URL scheme '{}': only http(s) URLs are allowed",
+            parsed.scheme()
+        ));
+    }
+    Ok(parsed.to_string())
+}
+
+fn validate_preview_navigation_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("about:blank") {
+        return Ok("about:blank".to_string());
+    }
+    validate_browser_navigation_url(trimmed)
+}
+fn validate_optional_browser_url(raw: Option<&str>) -> Result<Option<String>, String> {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
     };
-    if prefix.ends_with('/') {
-        format!("{prefix}{url}")
+    validate_browser_navigation_url(trimmed).map(Some)
+}
+
+fn is_reparse_or_symlink(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_type().is_symlink() || (meta.file_attributes() & 0x0400 != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+fn resolve_confined_uninstall_dir(runtime_root: &Path, install_dir: &Path) -> Option<PathBuf> {
+    if install_dir
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return None;
+    }
+    let meta = std::fs::symlink_metadata(install_dir).ok()?;
+    if !meta.is_dir() || is_reparse_or_symlink(&meta) {
+        return None;
+    }
+    let root_meta = std::fs::symlink_metadata(runtime_root).ok()?;
+    if !root_meta.is_dir() || is_reparse_or_symlink(&root_meta) {
+        return None;
+    }
+    let canonical_root = dunce::canonicalize(runtime_root).ok()?;
+    let (mut cursor, rel) = if let Ok(r) = install_dir.strip_prefix(runtime_root) {
+        (runtime_root.to_path_buf(), r)
+    } else if let Ok(r) = install_dir.strip_prefix(&canonical_root) {
+        (canonical_root.clone(), r)
     } else {
-        format!("{prefix}/{url}")
+        return None;
+    };
+    let mut segment_count = 0usize;
+    for comp in rel.components() {
+        match comp {
+            Component::Normal(part) => {
+                cursor.push(part);
+                let step_meta = std::fs::symlink_metadata(&cursor).ok()?;
+                if is_reparse_or_symlink(&step_meta) {
+                    return None;
+                }
+                segment_count += 1;
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    if segment_count == 0 {
+        return None;
+    }
+    let canonical_target = dunce::canonicalize(install_dir).ok()?;
+    if canonical_target == canonical_root || !canonical_target.starts_with(&canonical_root) {
+        return None;
+    }
+    Some(canonical_target)
+}
+
+fn apply_mirror_prefix(url: &str, mirror_prefix: Option<&str>) -> Result<String, String> {
+    let trimmed_url = url.trim();
+    let parsed_asset = reqwest::Url::parse(trimmed_url)
+        .map_err(|_| "Invalid release asset URL: expected an https URL".to_string())?;
+    if parsed_asset.scheme() != "https" || parsed_asset.host_str().is_none() {
+        return Err("Invalid release asset URL: only https URLs are allowed".to_string());
+    }
+    let normalized_asset = parsed_asset.to_string();
+    let Some(prefix) = mirror_prefix.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(normalized_asset);
+    };
+    let parsed = reqwest::Url::parse(prefix)
+        .map_err(|_| "Invalid downloadMirrorPrefix: expected an http(s) URL".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err("Invalid downloadMirrorPrefix: only http(s) URLs are allowed".to_string());
+    }
+    if prefix.ends_with('/') {
+        Ok(format!("{prefix}{normalized_asset}"))
+    } else {
+        Ok(format!("{prefix}/{normalized_asset}"))
     }
 }
 
@@ -1500,33 +1668,156 @@ fn safe_join_extract(root: &Path, entry_path: &Path) -> Option<PathBuf> {
     }
 }
 
+fn ensure_extract_path_confined(dest_root: &Path, target: &Path) -> Result<(), String> {
+    let rel = target
+        .strip_prefix(dest_root)
+        .map_err(|_| "Archive entry escapes extraction root".to_string())?;
+    let mut cursor = dest_root.to_path_buf();
+    for comp in rel.components() {
+        let Component::Normal(part) = comp else {
+            return Err("Archive entry contains unsafe path component".to_string());
+        };
+        cursor.push(part);
+        if let Ok(meta) = std::fs::symlink_metadata(&cursor) {
+            if is_reparse_or_symlink(&meta) {
+                return Err(format!(
+                    "Archive extraction refused to traverse symlink: {}",
+                    cursor.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+const MAX_ARCHIVE_FILES: usize = 20_000;
+const MAX_ARCHIVE_SINGLE_FILE_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_ARCHIVE_TOTAL_BYTES: u64 = 1536 * 1024 * 1024; // 1.5 GiB
+
+fn copy_bounded_archive_entry<R: Read, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    total_written: &mut u64,
+    max_single_file_bytes: u64,
+    max_total_bytes: u64,
+) -> Result<u64, String> {
+    let mut buf = [0u8; 64 * 1024];
+    let mut file_written: u64 = 0;
+    loop {
+        let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        let chunk = n as u64;
+        file_written = file_written
+            .checked_add(chunk)
+            .ok_or_else(|| "Archive file size overflow".to_string())?;
+        if file_written > max_single_file_bytes {
+            return Err(format!(
+                "Archive entry exceeds single-file limit ({max_single_file_bytes} bytes)"
+            ));
+        }
+        *total_written = total_written
+            .checked_add(chunk)
+            .ok_or_else(|| "Archive total extracted size overflow".to_string())?;
+        if *total_written > max_total_bytes {
+            return Err(format!(
+                "Archive exceeds total extracted size limit ({max_total_bytes} bytes)"
+            ));
+        }
+        writer.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+    }
+    Ok(file_written)
+}
+
 fn extract_archive(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
+    extract_archive_with_limits(
+        archive_path,
+        dest_dir,
+        MAX_ARCHIVE_FILES,
+        MAX_ARCHIVE_SINGLE_FILE_BYTES,
+        MAX_ARCHIVE_TOTAL_BYTES,
+    )
+}
+
+fn extract_archive_with_limits(
+    archive_path: &Path,
+    dest_dir: &Path,
+    max_files: usize,
+    max_single_file_bytes: u64,
+    max_total_bytes: u64,
+) -> Result<(), String> {
     std::fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
+    let canonical_dest = dunce::canonicalize(dest_dir).map_err(|e| e.to_string())?;
     let name_lower = archive_path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
 
+    let mut file_count: usize = 0;
+    let mut total_written: u64 = 0;
+
     if name_lower.ends_with(".zip") {
         let file = std::fs::File::open(archive_path).map_err(|e| e.to_string())?;
         let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+        if archive.len() > max_files {
+            return Err(format!(
+                "Archive exceeds maximum entry count ({max_files})"
+            ));
+        }
         for idx in 0..archive.len() {
             let mut entry = archive.by_index(idx).map_err(|e| e.to_string())?;
+            if entry.is_symlink()
+                || entry
+                    .unix_mode()
+                    .is_some_and(|mode| mode & 0o170000 == 0o120000)
+            {
+                return Err("Archive contains disallowed symlink entry".to_string());
+            }
             let Some(enclosed) = entry.enclosed_name() else {
-                continue;
+                return Err("Archive contains unsafe path entry".to_string());
             };
-            let Some(out_path) = safe_join_extract(dest_dir, &enclosed) else {
-                continue;
+            let Some(out_path) = safe_join_extract(&canonical_dest, &enclosed) else {
+                return Err("Archive entry escapes extraction directory".to_string());
             };
+            ensure_extract_path_confined(&canonical_dest, &out_path)?;
             if entry.is_dir() {
                 std::fs::create_dir_all(&out_path).map_err(|e| e.to_string())?;
             } else {
                 if let Some(parent) = out_path.parent() {
                     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                    ensure_extract_path_confined(&canonical_dest, parent)?;
                 }
+                file_count += 1;
+                if file_count > max_files {
+                    return Err(format!(
+                        "Archive exceeds maximum file count ({max_files})"
+                    ));
+                }
+                if entry.size() > max_single_file_bytes {
+                    return Err(format!(
+                        "Archive entry exceeds single-file limit ({max_single_file_bytes} bytes)"
+                    ));
+                }
+                ensure_extract_path_confined(&canonical_dest, &out_path)?;
                 let mut out_file = std::fs::File::create(&out_path).map_err(|e| e.to_string())?;
-                std::io::copy(&mut entry, &mut out_file).map_err(|e| e.to_string())?;
+                copy_bounded_archive_entry(
+                    &mut entry,
+                    &mut out_file,
+                    &mut total_written,
+                    max_single_file_bytes,
+                    max_total_bytes,
+                )?;
+                #[cfg(unix)]
+                if let Some(mode) = entry.unix_mode() {
+                    use std::os::unix::fs::PermissionsExt;
+                    let safe_mode = (mode & 0o755) | 0o600;
+                    let _ = std::fs::set_permissions(
+                        &out_path,
+                        std::fs::Permissions::from_mode(safe_mode),
+                    );
+                }
             }
         }
         return Ok(());
@@ -1538,14 +1829,55 @@ fn extract_archive(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
         let mut archive = tar::Archive::new(decoder);
         for item in archive.entries().map_err(|e| e.to_string())? {
             let mut entry = item.map_err(|e| e.to_string())?;
-            let rel_path = entry.path().map_err(|e| e.to_string())?.into_owned();
-            let Some(out_path) = safe_join_extract(dest_dir, &rel_path) else {
-                continue;
-            };
-            if let Some(parent) = out_path.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            let entry_type = entry.header().entry_type();
+            if entry_type.is_symlink() || entry_type.is_hard_link() {
+                return Err("Tar archive contains disallowed link entry".to_string());
             }
-            entry.unpack(&out_path).map_err(|e| e.to_string())?;
+            if !(entry_type.is_file() || entry_type.is_dir()) {
+                continue;
+            }
+            let rel_path = entry.path().map_err(|e| e.to_string())?.into_owned();
+            let Some(out_path) = safe_join_extract(&canonical_dest, &rel_path) else {
+                return Err("Tar archive entry escapes extraction directory".to_string());
+            };
+            ensure_extract_path_confined(&canonical_dest, &out_path)?;
+            if entry_type.is_dir() {
+                std::fs::create_dir_all(&out_path).map_err(|e| e.to_string())?;
+            } else {
+                if let Some(parent) = out_path.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                    ensure_extract_path_confined(&canonical_dest, parent)?;
+                }
+                file_count += 1;
+                if file_count > max_files {
+                    return Err(format!(
+                        "Tar archive exceeds maximum file count ({max_files})"
+                    ));
+                }
+                if entry.header().size().unwrap_or(0) > max_single_file_bytes {
+                    return Err(format!(
+                        "Tar archive entry exceeds single-file limit ({max_single_file_bytes} bytes)"
+                    ));
+                }
+                ensure_extract_path_confined(&canonical_dest, &out_path)?;
+                let mut out_file = std::fs::File::create(&out_path).map_err(|e| e.to_string())?;
+                copy_bounded_archive_entry(
+                    &mut entry,
+                    &mut out_file,
+                    &mut total_written,
+                    max_single_file_bytes,
+                    max_total_bytes,
+                )?;
+                #[cfg(unix)]
+                if let Ok(mode) = entry.header().mode() {
+                    use std::os::unix::fs::PermissionsExt;
+                    let safe_mode = (mode & 0o755) | 0o600;
+                    let _ = std::fs::set_permissions(
+                        &out_path,
+                        std::fs::Permissions::from_mode(safe_mode),
+                    );
+                }
+            }
         }
         return Ok(());
     }
@@ -2209,5 +2541,148 @@ mod tests {
         assert_eq!(version.as_deref(), Some("150.0.7871.186"));
 
         let _ = fs::remove_dir_all(&app_root);
+    }
+
+    #[test]
+    fn security_rejects_traversal_release_tags_malicious_urls_and_cdp_target_ids() {
+        assert!(validate_release_path_segment("150.0.7871.186", "release tag").is_ok());
+        for bad in [
+            "..",
+            ".",
+            "../escape",
+            "v1/../../evil",
+            "foo\\bar",
+            "C:evil",
+            "tag\0x",
+            ".hidden",
+            "trailing.",
+            "trailing ",
+            " leading",
+        ] {
+            assert!(
+                validate_release_path_segment(bad, "release tag").is_err(),
+                "expected '{bad}' to be rejected"
+            );
+        }
+
+        assert!(validate_cdp_target_id("ABCDEF0123456789-_").is_ok());
+        for bad in [
+            "",
+            "../version",
+            "id?foo=1",
+            "id#frag",
+            "id/close",
+            "id with space",
+        ] {
+            assert!(
+                validate_cdp_target_id(bad).is_err(),
+                "expected CDP targetId '{bad}' to be rejected"
+            );
+        }
+
+        assert!(validate_browser_navigation_url("https://example.com/path?a=1").is_ok());
+        assert!(validate_browser_navigation_url("http://127.0.0.1:8080/").is_ok());
+        assert_eq!(validate_preview_navigation_url("").unwrap(), "about:blank");
+        assert_eq!(
+            validate_preview_navigation_url("about:blank").unwrap(),
+            "about:blank"
+        );
+        assert!(validate_preview_navigation_url("javascript:alert(1)").is_err());
+        for bad in [
+            "--gpu-launcher=calc.exe",
+            "--load-extension=C:\\evil",
+            "file:///C:/Windows/System32/calc.exe",
+            "javascript:alert(1)",
+            "chrome://settings",
+            "data:text/html,<script>alert(1)</script>",
+        ] {
+            assert!(
+                validate_browser_navigation_url(bad).is_err(),
+                "expected URL '{bad}' to be rejected"
+            );
+        }
+
+        assert!(
+            apply_mirror_prefix("https://github.com/a/b.zip", Some("https://mirror.example"))
+                .is_ok()
+        );
+        assert!(
+            apply_mirror_prefix("https://github.com/a/b.zip", Some("file:///etc/passwd")).is_err()
+        );
+        assert!(
+            apply_mirror_prefix("https://github.com/a/b.zip", Some("javascript:alert(1)")).is_err()
+        );
+        assert!(apply_mirror_prefix("http://insecure.example/a.zip", None).is_err());
+        assert!(apply_mirror_prefix("file:///etc/passwd", None).is_err());
+        assert!(apply_mirror_prefix("javascript:alert(1)", None).is_err());
+        assert!(apply_mirror_prefix("https://github.com/a/b.zip", None).is_ok());
+    }
+
+    #[test]
+    fn security_uninstall_dir_refuses_traversal_and_runtime_root() {
+        let root = fresh_temp_dir("uninstall-confinement");
+        let runtime_root = root.join("runtime");
+        let outside = root.join("victim");
+        let valid_install = runtime_root.join("150.0.7871.186");
+        fs::create_dir_all(&valid_install).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+
+        assert!(resolve_confined_uninstall_dir(&runtime_root, &valid_install).is_some());
+        let traversal = runtime_root.join("..").join("victim");
+        assert!(resolve_confined_uninstall_dir(&runtime_root, &traversal).is_none());
+        assert!(resolve_confined_uninstall_dir(&runtime_root, &runtime_root).is_none());
+        let parent_inside = runtime_root
+            .join("150.0.7871.186")
+            .join("..")
+            .join("150.0.7871.186");
+        assert!(resolve_confined_uninstall_dir(&runtime_root, &parent_inside).is_none());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn security_extract_archive_rejects_zip_slip_and_symlink_entries() {
+        use std::io::Write as _;
+        let root = fresh_temp_dir("zip-slip");
+        let zip_path = root.join("evil.zip");
+        let dest = root.join("out");
+
+        {
+            let file = fs::File::create(&zip_path).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            writer.start_file("../pwned.txt", opts).unwrap();
+            writer.write_all(b"escaped").unwrap();
+            writer.finish().unwrap();
+        }
+        let err = extract_archive(&zip_path, &dest).unwrap_err();
+        assert!(err.contains("unsafe") || err.contains("escapes"), "{err}");
+        assert!(!root.join("pwned.txt").exists());
+
+        let symlink_zip = root.join("symlink.zip");
+        {
+            let file = fs::File::create(&symlink_zip).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            writer
+                .add_symlink("escape-link", "/etc/passwd", opts)
+                .unwrap();
+            writer.finish().unwrap();
+        }
+        let err = extract_archive(&symlink_zip, &dest).unwrap_err();
+        assert!(err.contains("symlink"), "{err}");
+
+        let bomb_zip = root.join("bomb.zip");
+        {
+            let file = fs::File::create(&bomb_zip).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            writer.start_file("big.bin", opts).unwrap();
+            writer.write_all(&vec![b'A'; 4096]).unwrap();
+            writer.finish().unwrap();
+        }
+        let err = extract_archive_with_limits(&bomb_zip, &dest, 10, 1024, 2048).unwrap_err();
+        assert!(err.contains("limit"), "{err}");
+        let _ = fs::remove_dir_all(&root);
     }
 }

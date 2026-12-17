@@ -1,0 +1,30 @@
+[package]
+name = "flint-collab-protocol"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+description = "IO-free wire protocol, E2EE Epoch Group Key cryptography, HLC/SyncVector, and versioned event DTOs for Flint Collab Room"
+
+[lib]
+name = "flint_collab_protocol"
+path = "src/lib.rs"
+
+[dependencies]
+aes-gcm = { workspace = true }
+base64 = { workspace = true }
+chrono = { workspace = true }
+ed25519-dalek = { workspace = true }
+flint-mobile-protocol = { path = "../mobile-protocol" }
+hex = { workspace = true }
+hkdf = { workspace = true }
+hmac = { workspace = true }
+rand = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+url = { workspace = true }
+x25519-dalek = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Button, Icon, IconButton, OverlayLayer, OverlayRegion } from '@openbitfun/ui';
+import { Button, Icon, IconButton, OverlayLayer, OverlayRegion, Spinner } from '@openbitfun/ui';
 import { AlertCircle, CheckCircle2 } from 'lucide-react';
 import { useI18n } from '@/infrastructure/i18n';
 import { onSurfaceActivated } from '@/infrastructure/peer-device/deviceSurface';
@@ -279,6 +279,7 @@ export function AcpSessionNotifications(): React.ReactElement | null {
       <div
         className="acp-startup-dock"
         data-openbitfun-component="acp-startup-dock"
+        data-openbitfun-part="root"
         style={{
           '--acp-startup-left': anchor.left,
           '--acp-startup-bottom': anchor.bottom,
@@ -307,42 +308,30 @@ export function AcpSessionNotifications(): React.ReactElement | null {
                   `acp-startup-pill--${item.status}`,
                   item.exiting ? 'acp-startup-pill--exiting' : '',
                 ].filter(Boolean).join(' ')}
-                data-openbitfun-component="acp-startup-pill"
+                data-openbitfun-component="acp-startup-dock"
+                data-openbitfun-part="pill"
                 data-openbitfun-state={item.status}
                 role={isError ? 'alert' : 'status'}
                 aria-live={isError ? 'assertive' : 'polite'}
                 aria-atomic="true"
               >
-                <span className="acp-startup-pill__indicator" aria-hidden="true">
+                <span
+                  className="acp-startup-pill__indicator"
+                  data-openbitfun-component="acp-startup-dock"
+                  data-openbitfun-part="indicator"
+                  aria-hidden="true"
+                >
                   {item.status === 'loading' && (
                     <>
                       <span className="acp-startup-pill__pulse" />
-                      <svg
-                        className="acp-startup-pill__ring"
-                        viewBox="0 0 20 20"
-                        fill="none"
-                        data-openbitfun-component="spinner"
-                      >
-                        <circle
-                          className="acp-startup-pill__ring-track"
-                          cx="10"
-                          cy="10"
-                          r="7.5"
-                          strokeWidth="2"
-                        />
-                        <path
-                          className="acp-startup-pill__ring-arc"
-                          d="M10 2.5A7.5 7.5 0 0 1 17.5 10"
-                          strokeWidth="2"
-                        />
-                      </svg>
+                      <Spinner size="xs" className="acp-startup-pill__ring" />
                     </>
                   )}
                   {isReady && <CheckCircle2 size={16} className="acp-startup-pill__check" />}
                   {isError && <AlertCircle size={16} className="acp-startup-pill__error-icon" />}
                 </span>
 
-                <div className="acp-startup-pill__body">
+                <div className="acp-startup-pill__body" data-openbitfun-component="acp-startup-dock" data-openbitfun-part="body">
                   {isError ? (
                     <>
                       <div className="acp-startup-pill__header">

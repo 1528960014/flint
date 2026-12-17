@@ -25,6 +25,50 @@ export function splitToken(n: number): SplitTokenText {
   return { num: rounded, unit: '', text: rounded };
 }
 
+/** VibeBar-style localized compact token formatting (zh-CN: 万/亿, en: K/M/B). */
+export function formatVibeTokens(n: number, locale = 'zh-CN'): string {
+  const v = Number.isFinite(n) ? Math.max(0, n) : 0;
+  if (!locale.toLowerCase().startsWith('zh')) {
+    return splitToken(v).text;
+  }
+  if (v >= 1e12) {
+    const t = v / 1e12;
+    return `${t.toFixed(t >= 100 ? 0 : t >= 10 ? 1 : 2)}万亿`;
+  }
+  if (v >= 1e8) {
+    const y = v / 1e8;
+    return `${y.toFixed(y >= 100 ? 0 : y >= 10 ? 1 : 2)}亿`;
+  }
+  if (v >= 1e4) {
+    const w = v / 1e4;
+    return `${w.toFixed(w >= 100 ? 0 : w >= 10 ? 1 : 2)}万`;
+  }
+  return String(Math.round(v));
+}
+
+export function maskAccountEmail(email: string): string {
+  const trimmed = email.trim();
+  if (!trimmed) return '***';
+  const atIdx = trimmed.indexOf('@');
+  if (atIdx <= 0) {
+    if (trimmed.length <= 2) return '***';
+    return `${trimmed.slice(0, 2)}***${trimmed.length >= 6 ? trimmed.slice(-2) : ''}`;
+  }
+  const local = trimmed.slice(0, atIdx);
+  const domain = trimmed.slice(atIdx);
+  const prefix = local.length <= 2 ? local.slice(0, 1) : local.slice(0, 2);
+  return `${prefix}***${domain}`;
+}
+
+export function shortKeyHash(key: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < key.length; i += 1) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36).slice(0, 4).toUpperCase();
+}
+
 export function formatUsd(v: number): string {
   const n = Number.isFinite(v) ? Math.max(0, v) : 0;
   if (!n) return '$0';
@@ -39,10 +83,34 @@ export function formatPct(part: number, total: number): string {
   return `${Math.round((part / total) * 100)}%`;
 }
 
-export function formatFullDate(iso: string): string {
+export function formatFullDate(iso: string, locale = 'zh-CN'): string {
   const parts = iso.split('-');
   if (parts.length !== 3) return iso;
-  return `${parts[0]}年${Number(parts[1])}月${Number(parts[2])}日`;
+  const date = new Date(Date.UTC(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2])));
+  if (!Number.isFinite(date.getTime())) return iso;
+  try {
+    return new Intl.DateTimeFormat(locale, {
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+      timeZone: 'UTC',
+    }).format(date);
+  } catch {
+    return iso;
+  }
+}
+
+/** Locale-aware short month label for heatmap axis ticks (zh: '12月', en: 'Dec'). */
+export function formatMonthShort(iso: string, locale = 'zh-CN'): string {
+  const parts = iso.split('-');
+  if (parts.length !== 3) return iso;
+  const date = new Date(Date.UTC(Number(parts[0]), Number(parts[1]) - 1, 1));
+  if (!Number.isFinite(date.getTime())) return iso;
+  try {
+    return new Intl.DateTimeFormat(locale, { month: 'short', timeZone: 'UTC' }).format(date);
+  } catch {
+    return `${Number(parts[1])}月`;
+  }
 }
 
 export function formatHourRange(peakHour: number): { start: string; end: string } {

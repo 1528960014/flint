@@ -65,7 +65,6 @@
   }
 }
 
-
 .openbitfun-chat-input {
   // The off-screen capsule measurement clones this root, so responsive controls
   // see the same local width there as in main, floating, and native windows.
@@ -75,7 +74,7 @@
   display: flex;
   flex-direction: column;
   transform: translateY(0);
-  transition: transform 160ms cubic-bezier(0.23, 1, 0.32, 1);
+  transition: transform var(--flint-dur-fast) var(--flint-ease-spring);
 
   &__placeholder {
     position: absolute;
@@ -128,7 +127,6 @@
   }
 
   :root[data-openbitfun-appearance-mode="light"] &,
-  :root[data-openbitfun-appearance-mode="light"] &,
   .light & {
     &__placeholder {
       color: color-mix(in srgb, var(--openbitfun-color-content-secondary) 48%, transparent);
@@ -173,7 +171,6 @@
   }
 
   :root[data-openbitfun-appearance-mode="light"] &,
-  :root[data-openbitfun-appearance-mode="light"] &,
   .light & {
     .openbitfun-chat-input__capsule-divider {
       background: color-mix(in srgb, var(--openbitfun-color-content-muted) 20%, transparent);
@@ -187,7 +184,7 @@
     .openbitfun-chat-input__actions-right,
     .openbitfun-chat-input__recommendations {
       opacity: 0.25;
-      transition: opacity 160ms cubic-bezier(0.23, 1, 0.32, 1);
+      transition: opacity var(--flint-dur-fast) var(--flint-ease-snappy);
     }
 
     &:hover,
@@ -266,15 +263,21 @@
     min-width: 0;
 
     > [data-openbitfun-part='body'] > [data-openbitfun-part='surface'] {
-      border: 1px solid var(--openbitfun-color-border-subtle);
-      box-shadow: var(--openbitfun-shadow-sm);
+      background: var(--prism-glass-composer, var(--flint-glass-floating));
+      border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+      box-shadow: var(--flint-shadow-composer);
       transition:
-        border-color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
-        box-shadow var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard);
+        border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+        box-shadow var(--flint-dur-mid) var(--flint-ease-snappy),
+        background-color var(--flint-dur-fast) var(--flint-ease-snappy);
+
+      &:hover:not(:focus-within) {
+        border-color: var(--flint-hairline-elevated);
+      }
 
       &:focus-within {
-        border-color: var(--openbitfun-color-border-default);
-        box-shadow: var(--openbitfun-shadow-base);
+        border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 42%, var(--flint-hairline-elevated));
+        box-shadow: var(--flint-shadow-composer-focus);
       }
     }
   }
@@ -600,8 +603,8 @@
     gap: 0.125rem;
     padding-bottom: 7px;
     margin-bottom: 0.06rem;
-    border-bottom: 1px solid var(--flint-hairline, var(--openbitfun-color-border-subtle));
-    animation: openbitfun-chat-input-fade-in var(--flint-dur-fast, 140ms) var(--flint-ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+    border-bottom: 1px solid var(--flint-hairline);
+    animation: openbitfun-chat-input-fade-in var(--flint-dur-fast) var(--flint-ease-spring);
   }
 
   &__target-switcher-label {
@@ -629,9 +632,9 @@
     border-radius: var(--openbitfun-radius-sm);
     cursor: pointer;
     transition:
-      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      transform var(--flint-dur-fast, 140ms) var(--flint-ease-arc, cubic-bezier(0.2, 1.08, 0.32, 1));
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      color var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-arc);
     white-space: nowrap;
     outline: none;
 
@@ -646,7 +649,7 @@
     }
 
     &:active:not(:disabled) {
-      transform: scale(var(--flint-press-scale, 0.97));
+      transform: scale(var(--flint-press-scale));
     }
 
     &--active {
@@ -670,7 +673,6 @@
   &__target-tab-name {
     max-width: 110px;
   }
-
 
   &__input-area {
     position: relative;
@@ -701,10 +703,10 @@
     justify-content: center;
     cursor: pointer;
     transition:
-      opacity var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      transform var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
+      opacity var(--flint-dur-fast) var(--flint-ease-snappy),
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      color var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-snappy);
     padding: 0;
     opacity: 0.3;
 
@@ -719,7 +721,7 @@
     }
 
     &:active:not(:disabled) {
-      transform: scale(var(--flint-press-scale-icon, 0.92));
+      transform: scale(var(--flint-press-scale-icon));
     }
 
     &:focus-visible {
@@ -754,7 +756,7 @@
       height: 6px;
       border-radius: 999px;
       background: var(--openbitfun-color-accent-default);
-      box-shadow: 0 0 0 1.5px var(--openbitfun-color-surface-raised);
+      box-shadow: 0 0 0 2px var(--openbitfun-color-surface-raised);
       pointer-events: none;
       z-index: 2;
     }
@@ -779,20 +781,20 @@
     line-height: var(--openbitfun-type-modifier-leading-none-line-height);
     cursor: pointer;
     transition:
-      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      border-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      box-shadow var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      transform var(--flint-dur-fast, 140ms) var(--flint-ease-arc, cubic-bezier(0.2, 1.08, 0.32, 1));
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      color var(--flint-dur-fast) var(--flint-ease-snappy),
+      box-shadow var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-arc);
 
     &:hover:not(:disabled) {
       color: var(--openbitfun-color-content-primary);
       background: var(--openbitfun-color-action-quiet-hover);
-      border-color: var(--flint-hairline, var(--openbitfun-color-border-subtle));
+      border-color: var(--flint-hairline);
     }
 
     &:active:not(:disabled) {
-      transform: scale(var(--flint-press-scale, 0.97));
+      transform: scale(var(--flint-press-scale));
     }
 
     &:focus-visible {
@@ -833,15 +835,15 @@
     height: var(--openbitfun-control-chat-composer-control-height);
     padding: 1px;
     border-radius: 8px;
-    border: 1px solid var(--flint-hairline, var(--openbitfun-color-border-subtle));
+    border: 1px solid var(--flint-hairline);
     background: var(--openbitfun-color-action-quiet-hover);
-    box-shadow: var(--flint-specular-subtle, none);
+    box-shadow: var(--flint-specular-subtle);
   }
 
   &__engine-perm-divider {
     width: 1px;
     height: 13px;
-    background: var(--flint-hairline-elevated, var(--openbitfun-color-border-default));
+    background: var(--flint-hairline-elevated);
     flex-shrink: 0;
   }
 
@@ -912,10 +914,10 @@
     white-space: nowrap;
     cursor: pointer;
     transition:
-      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      border-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      transform var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      color var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &:hover:not(:disabled),
     &--open:not(:disabled) {
@@ -924,7 +926,7 @@
     }
 
     &:active:not(:disabled) {
-      transform: scale(var(--flint-press-scale, 0.97));
+      transform: scale(var(--flint-press-scale));
     }
 
     &:focus-visible {
@@ -966,7 +968,7 @@
     flex-shrink: 0;
     color: var(--openbitfun-color-content-muted);
     opacity: 0.78;
-    transition: transform var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
+    transition: transform var(--flint-dur-fast) var(--flint-ease-snappy);
 
     .openbitfun-chat-input__permission-trigger--open & {
       transform: rotate(180deg);
@@ -1046,15 +1048,15 @@
     font-variant-numeric: tabular-nums;
     cursor: pointer;
     transition:
-      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      border-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      transform var(--flint-dur-fast, 140ms) var(--flint-ease-arc, cubic-bezier(0.2, 1.08, 0.32, 1));
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      color var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-arc);
 
     &:hover:not(:disabled),
     &[aria-expanded='true']:not(:disabled) {
       background: var(--openbitfun-color-action-quiet-hover);
-      border-color: var(--flint-hairline, var(--openbitfun-color-border-subtle));
+      border-color: var(--flint-hairline);
       color: var(--openbitfun-color-content-primary);
     }
 
@@ -1064,7 +1066,7 @@
 
     &:active:not(:disabled) {
       background: var(--openbitfun-color-action-neutral-surface-pressed);
-      transform: scale(var(--flint-press-scale, 0.97));
+      transform: scale(var(--flint-press-scale));
     }
 
     &:focus-visible {
@@ -1147,7 +1149,7 @@
   }
 
   &__boost-submenu-spinner {
-    animation: openbitfun-chat-input-spin 0.8s linear infinite;
+    animation: flint-spin 0.8s linear infinite;
     color: var(--openbitfun-color-accent-default);
   }
 
@@ -1187,7 +1189,7 @@
     align-items: center;
     justify-content: space-between;
     padding: var(--openbitfun-space-2) var(--openbitfun-space-3);
-    border-bottom: 1px solid var(--flint-hairline, var(--openbitfun-color-border-subtle));
+    border-bottom: 1px solid var(--flint-hairline);
     font-size: var(--openbitfun-type-flow-support-font-size);
     font-weight: var(--openbitfun-type-label-sm-font-weight);
     color: var(--openbitfun-color-content-muted);
@@ -1223,7 +1225,7 @@
     flex: 1;
     min-width: 16px;
     height: 1px;
-    background: var(--flint-hairline, var(--openbitfun-color-border-subtle));
+    background: var(--flint-hairline);
   }
 
   &__slash-command-section-title {
@@ -1243,9 +1245,9 @@
     border-radius: var(--openbitfun-overlay-menu-item-radius);
     cursor: pointer;
     transition:
-      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      transform var(--flint-dur-fast, 140ms) var(--flint-ease-arc, cubic-bezier(0.2, 1.08, 0.32, 1));
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      color var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-arc);
     min-width: 0;
 
     &:hover {
@@ -1253,7 +1255,7 @@
     }
 
     &:active {
-      transform: scale(var(--flint-press-scale-row, 0.988));
+      transform: scale(var(--flint-press-scale-row));
     }
 
     &--selected {
@@ -1352,7 +1354,6 @@
 
   // Popovers: heavy blur + dark shadows read as gray/black on light theme
   :root[data-openbitfun-appearance-mode="light"] &,
-  :root[data-openbitfun-appearance-mode="light"] &,
   .light & {
     &__mode-option:not(.openbitfun-chat-input__mode-option--disabled):hover {
       background: var(--openbitfun-color-action-quiet-hover);
@@ -1442,12 +1443,6 @@
   }
 }
 
-@keyframes openbitfun-chat-input-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 @keyframes openbitfun-chat-input-fade-in {
   from {
     opacity: 0;
@@ -1466,20 +1461,34 @@
   }
 }
 
+@media (prefers-reduced-transparency: reduce) {
+  .openbitfun-chat-input__composer > [data-openbitfun-part='body'] > [data-openbitfun-part='surface'] {
+    background: var(--openbitfun-color-surface-raised);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .openbitfun-chat-input,
+  .openbitfun-chat-input__composer > [data-openbitfun-part='body'] > [data-openbitfun-part='surface'],
   .openbitfun-chat-input__input-area,
   .openbitfun-chat-input__actions-left,
   .openbitfun-chat-input__actions-right,
   .openbitfun-chat-input__recommendations,
   .openbitfun-chat-input__action-button,
   .openbitfun-chat-input__plan-toggle,
+  .openbitfun-chat-input__target-tab,
+  .openbitfun-chat-input__permission-trigger,
+  .openbitfun-chat-input__permission-chevron,
+  .openbitfun-chat-input__context-ring-btn,
   .openbitfun-chat-input__send-button,
   .openbitfun-chat-input__slash-command-item {
     transition-duration: 0ms;
     transform: none;
   }
 
+  .openbitfun-chat-input__target-switcher,
   .openbitfun-chat-input__slash-command-picker,
   .openbitfun-chat-input__boost-submenu-spinner {
     animation: none;

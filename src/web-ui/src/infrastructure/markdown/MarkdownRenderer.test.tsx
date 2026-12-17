@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { MenuItem } from '@/shared/context-menu-system/types';
 import { browserLinkPreferenceStore } from '@/infrastructure/config/services/browserLinkPreference';
-import { MarkdownRenderer, ThinkingMarkdownRenderer } from './MarkdownRenderer';
+import { MarkdownRenderer, ThinkingMarkdownRenderer, mayContainRawHtml } from './MarkdownRenderer';
 import { resetMarkdownTaskChecksForTest } from './markdownTaskListState';
 import { useAgentCanvasStore } from '@/app/components/panels/content-canvas/stores/canvasStore';
 import { useSceneStore, resetSceneStoreForTest } from '@/app/stores/sceneStore';
@@ -59,6 +59,19 @@ vi.mock('@/infrastructure/api', () => ({
 
 vi.mock('@/infrastructure/api/service-api/SystemAPI', () => ({
   systemAPI: { openExternal: (...args: unknown[]) => mocks.openExternal(...args) },
+}));
+
+vi.mock('@/infrastructure/api/service-api/GlobalAPI', () => ({
+  globalAPI: {
+    getCurrentWorkspacePath: (...args: unknown[]) => mocks.getCurrentWorkspacePath(...args),
+  },
+}));
+
+vi.mock('@/infrastructure/api/service-api/WorkspaceAPI', () => ({
+  workspaceAPI: {
+    revealInExplorer: (...args: unknown[]) => mocks.revealInExplorer(...args),
+    readFileContent: (...args: unknown[]) => mocks.readFileContent(...args),
+  },
 }));
 
 vi.mock('@/infrastructure/i18n', () => ({
@@ -543,6 +556,10 @@ describe('Markdown file links', () => {
 
   it('sanitizes thinking HTML and keeps inline HTML inside its paragraph', async () => {
     await act(async () => root.render(<ThinkingMarkdownRenderer content={'Text <b>bold</b> tail\n\n<details><summary>More</summary><img src="https://example.com/a.png" onerror="alert(1)"><script>alert(1)</script></details>'} />));
+    await vi.waitFor(async () => {
+      await act(async () => { await Promise.resolve(); });
+      expect(container.querySelector('details summary')?.textContent).toBe('More');
+    }, { timeout: 5000 });
     expect(container.querySelector('p b')?.textContent).toBe('bold');
     expect(container.querySelector('details summary')?.textContent).toBe('More');
     expect(container.querySelector('script')).toBeNull();
@@ -592,6 +609,10 @@ Second paragraph.
 <div align="center"><p>One</p><!-- comment -->text<p>Two</p><hr><p>Three</p></div>
 <table><tbody><tr><th>A</th><td>B</td><td>C</td><th>D</th><th>E</th></tr></tbody></table>`;
     await act(async () => root.render(<MarkdownRenderer content={content} />));
+    await vi.waitFor(async () => {
+      await act(async () => { await Promise.resolve(); });
+      expect(container.querySelector('div[align="center"]')).not.toBeNull();
+    }, { timeout: 5000 });
     expect(container.querySelector('table[data-openbitfun-part="tableSurface"]')).not.toBeNull();
     expect([...container.querySelectorAll('th')].every(node => node.getAttribute('data-openbitfun-part') === 'tableHeadingCell')).toBe(true);
     for (const [tag, className] of [
@@ -1762,5 +1783,33 @@ Second paragraph.
     act(() => {
       resetMarkdownTaskChecksForTest();
     });
+  });
+
+  it('classifies raw HTML accurately without triggering on common type generics or swallowing unclosed fences', () => {
+    expect(mayContainRawHtml('Plain text with Vec<u8>, Promise<void>, Result<T, E>, and Map<string, number>.')).toBe(false);
+    expect(mayContainRawHtml('Check a < b and <https://example.com> autolinks.')).toBe(false);
+    expect(mayContainRawHtml('```html\n<div>inside closed fence</div>\n```\nPlain tail.')).toBe(false);
+    expect(mayContainRawHtml('Inline `<span>code</span>` only.')).toBe(false);
+    expect(mayContainRawHtml('Text <b>bold</b> tail')).toBe(true);
+    expect(mayContainRawHtml('<details><summary>More</summary>body</details>')).toBe(true);
+    expect(mayContainRawHtml('<!-- comment -->')).toBe(true);
+    expect(mayContainRawHtml('<!DOCTYPE html>')).toBe(true);
+    expect(mayContainRawHtml('Stray opening fence:\n```ts\nconst x = 1;\n<details><summary>Visible</summary></details>')).toBe(true);
+  });
+
+  it('honors expandDetailsByDefault when rendering lazy raw HTML details blocks', async () => {
+    await act(async () => {
+      root.render(
+        <MarkdownRenderer
+          content={'<details><summary>Details</summary>Body</details>'}
+          expandDetailsByDefault
+        />,
+      );
+    });
+    await vi.waitFor(async () => {
+      await act(async () => { await Promise.resolve(); });
+      expect(container.querySelector('details')).not.toBeNull();
+    }, { timeout: 5000 });
+    expect(container.querySelector<HTMLDetailsElement>('details')?.open).toBe(true);
   });
 });

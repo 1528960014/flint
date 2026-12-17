@@ -398,7 +398,7 @@ $_section-header-height: 22px;
       color: var(--openbitfun-color-content-primary);
     }
 
-    &:active { transform: scale(var(--flint-press-scale-row, 0.988)); }
+    &:active { transform: scale(var(--flint-press-scale-row)); }
 
     &:focus-visible {
       outline: 1px solid var(--openbitfun-color-accent-default);
@@ -457,7 +457,7 @@ $_section-header-height: 22px;
       color: var(--openbitfun-color-content-primary);
     }
 
-    &:active { transform: scale(var(--flint-press-scale-row, 0.988)); }
+    &:active { transform: scale(var(--flint-press-scale-row)); }
 
     &:focus-visible {
       outline: 1px solid var(--openbitfun-color-accent-default);
@@ -595,7 +595,7 @@ $_section-header-height: 22px;
     }
 
     &:active {
-      transform: scale(var(--flint-press-scale-row, 0.988));
+      transform: scale(var(--flint-press-scale-row));
     }
 
     &:focus-visible {
@@ -633,7 +633,7 @@ $_section-header-height: 22px;
     }
 
     &:active {
-      transform: scale(var(--flint-press-scale-row, 0.988));
+      transform: scale(var(--flint-press-scale-row));
     }
 
     &:focus-visible {
@@ -708,7 +708,7 @@ $_section-header-height: 22px;
     }
 
     &:active {
-      transform: scale(var(--flint-press-scale-row, 0.988));
+      transform: scale(var(--flint-press-scale-row));
       background: color-mix(in srgb, var(--openbitfun-color-action-neutral-surface-hover) 82%, transparent);
     }
 
@@ -1347,9 +1347,9 @@ $_section-header-height: 22px;
   font-size: var(--openbitfun-type-label-sm-font-size);
   text-align: left;
   transition:
-    color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-    background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-    transform var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
+    color var(--flint-dur-fast) var(--flint-ease-snappy),
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    transform var(--flint-dur-fast) var(--flint-ease-snappy);
 
   > svg {
     flex-shrink: 0;
@@ -1374,7 +1374,7 @@ $_section-header-height: 22px;
   &:active:not(:disabled) {
     color: var(--openbitfun-color-content-primary);
     background: var(--openbitfun-color-action-neutral-surface-hover);
-    transform: scale(var(--flint-press-scale-row, 0.988));
+    transform: scale(var(--flint-press-scale-row));
   }
 
   &:focus-visible {
@@ -1503,7 +1503,7 @@ $_section-header-height: 22px;
   &:active:not(:disabled) {
     color: var(--openbitfun-color-content-primary);
     background: var(--openbitfun-color-action-neutral-surface-hover);
-    transform: scale(var(--flint-press-scale-icon, 0.92));
+    transform: scale(var(--flint-press-scale-icon));
   }
 
   &:focus-visible {
@@ -1618,11 +1618,11 @@ $_section-header-height: 22px;
 .openbitfun-nav-panel__footer-menu-version-num {
   display: inline-flex;
   align-items: center;
-  font-family: var(--openbitfun-type-code-md-font-family);
-  font-size: 10.5px;
-  font-weight: 500;
+  font-family: var(--openbitfun-type-code-meta-font-family);
+  font-size: var(--openbitfun-type-code-meta-font-size);
+  font-weight: var(--openbitfun-type-label-xs-font-weight);
   letter-spacing: 0.04em;
-  line-height: 1;
+  line-height: var(--openbitfun-type-code-meta-line-height);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -1645,8 +1645,8 @@ $_section-header-height: 22px;
 }
 
 .openbitfun-nav-panel__footer-menu-version-dot {
-  width: 5.5px;
-  height: 5.5px;
+  width: 6px;
+  height: 6px;
   margin-inline-end: 5px;
   border-radius: 999px;
   background: var(--openbitfun-color-status-warning-content);
@@ -1815,17 +1815,11 @@ $_section-header-height: 22px;
 }
 
 .openbitfun-device-overview__backup.is-syncing svg {
-  animation: openbitfun-device-overview-spin 1s linear infinite;
+  animation: flint-spin 1s linear infinite;
 }
 
 .openbitfun-device-overview__backup.is-failed {
   color: var(--openbitfun-color-status-warning-content);
-}
-
-@keyframes openbitfun-device-overview-spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 // No title: the header is only the corner tools, floating over the stage.
@@ -2531,8 +2525,8 @@ $_section-header-height: 22px;
   display: grid;
   grid-template-rows: 0fr;
   opacity: 0;
-  transition: grid-template-rows var(--flint-dur-mid, 220ms) var(--flint-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),
-              opacity var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
+  transition: grid-template-rows var(--flint-dur-mid) var(--flint-ease-spring),
+              opacity var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &.is-open {
     grid-template-rows: 1fr;
@@ -2642,7 +2636,7 @@ $_section-header-height: 22px;
   }
 
   &:active:not(:disabled) {
-    transform: scale(var(--flint-press-scale-row, var(--flint-press-scale)));
+    transform: scale(var(--flint-press-scale-row));
   }
 
   &:focus-visible {
@@ -2777,7 +2771,7 @@ $_section-header-height: 22px;
   block-size: var(--openbitfun-control-icon-size-sm);
   color: var(--openbitfun-color-content-secondary);
   opacity: var(--openbitfun-opacity-muted);
-  animation: openbitfun-nav-session-spin 1s linear infinite;
+  animation: flint-spin 1s linear infinite;
 }
 
 // ──────────────────────────────────────────────
@@ -2859,9 +2853,9 @@ $_section-header-height: 22px;
     transform-origin: center;
     @include nav-font.nav-panel-text-row;
     transition:
-      transform var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
+      transform var(--flint-dur-fast) var(--flint-ease-snappy),
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      color var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &:active {
       background: var(--openbitfun-color-action-neutral-surface-hover);
@@ -3067,20 +3061,20 @@ $_section-header-height: 22px;
   height: 28px;
   border-radius: var(--openbitfun-radius-sm);
   transition:
-    transform var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-    background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-    color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
+    transform var(--flint-dur-fast) var(--flint-ease-snappy),
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:active:not(:disabled) {
-    transform: scale(var(--flint-press-scale-icon, 0.92));
+    transform: scale(var(--flint-press-scale-icon));
   }
 }
 
 .openbitfun-nav-panel__footer-menu {
-  animation: openbitfun-nav-popover-in 165ms var(--flint-ease-arc, cubic-bezier(0.2, 1.06, 0.32, 1)) both;
+  animation: openbitfun-nav-popover-in 165ms var(--flint-ease-arc) both;
 
   &.is-closing {
-    animation: openbitfun-nav-popover-out 100ms var(--flint-ease-exit, cubic-bezier(0.4, 0, 1, 1)) both;
+    animation: openbitfun-nav-popover-out 100ms var(--flint-ease-exit) both;
   }
 }
 

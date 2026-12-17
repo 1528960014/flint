@@ -28,8 +28,11 @@ import './ChatPane.scss';
 import { ConversationViewProvider } from '@/flow_chat/contexts/ConversationViewProvider';
 import { openWorkbenchContent } from '@/shared/services/workbenchContentService';
 import { flowChatStore } from '@/flow_chat/store/FlowChatStore';
-import type { ConversationSessionRef } from '@/flow_chat/contexts/conversationViewScope';
-import { ConversationTextVisibilityContext } from '@/flow_chat/contexts/conversationViewScope';
+import {
+  ConversationTextVisibilityContext,
+  ConversationViewActiveContext,
+  type ConversationSessionRef,
+} from '@/flow_chat/contexts/conversationViewScope';
 import { LazyPrismWorkbenchEnhancer as PrismWorkbenchEnhancer } from '@/features/prism-suite/lazy';
 
 const log = createLogger('ChatPane');
@@ -200,10 +203,18 @@ const ChatPaneInner: React.FC<ChatPaneProps> = ({
 const ChatPane = memo((props: ChatPaneProps) => {
   const sessionId = props.sessionRef?.sessionId;
   const surfaceId = props.sessionRef?.surfaceId;
+  const isTextVisible = useContext(ConversationTextVisibilityContext);
+  const isViewActive = isTextVisible && (props.isSceneActive ?? true);
   const scope = useMemo(() => sessionId !== undefined && surfaceId !== undefined
     ? { sessionId, surfaceId, viewId: props.viewId ?? 'floating', presentation: props.presentation ?? 'compact' } : null,
     [sessionId, surfaceId, props.viewId, props.presentation]);
-  return scope ? <ConversationViewProvider scope={scope}><ChatPaneInner {...props} /></ConversationViewProvider> : <ChatPaneInner {...props} />;
+  return scope
+    ? <ConversationViewProvider scope={scope} isActive={isViewActive}><ChatPaneInner {...props} /></ConversationViewProvider>
+    : (
+      <ConversationViewActiveContext.Provider value={isViewActive}>
+        <ChatPaneInner {...props} />
+      </ConversationViewActiveContext.Provider>
+    );
 });
 ChatPane.displayName = 'ChatPane';
 

@@ -35,7 +35,7 @@
     border: 3px solid color-mix(in srgb, var(--openbitfun-color-content-on-dark) 12%, transparent);
     border-top-color: var(--openbitfun-color-accent-default);
     border-radius: 50%;
-    animation: openbitfun-git-graph-spin 0.8s linear infinite;
+    animation: flint-spin 0.8s linear infinite;
   }
 
   &__header {
@@ -78,7 +78,7 @@
   }
 
   &__search-loading {
-    animation: openbitfun-git-graph-spin 0.8s linear infinite;
+    animation: flint-spin 0.8s linear infinite;
   }
 
   &__search-navigation {
@@ -354,12 +354,6 @@
         color: var(--openbitfun-color-content-primary);
       }
     }
-  }
-}
-
-@keyframes openbitfun-git-graph-spin {
-  to {
-    transform: rotate(360deg);
   }
 }
 

@@ -3,7 +3,7 @@ import { getActiveSurfaceId, onSurfaceActivated } from '@/infrastructure/peer-de
 import { flowChatStore } from '../store/FlowChatStore';
 import { stateMachineManager } from '../state-machine';
 import { ProcessingPhase } from '../state-machine/types';
-import { useConversationViewScope } from '../contexts/conversationViewScope';
+import { useConversationViewActive, useConversationViewScope } from '../contexts/conversationViewScope';
 
 export interface ActiveSessionState {
   sessionId: string | null;
@@ -16,6 +16,7 @@ export interface ActiveSessionState {
 /** Explicit view selection takes precedence over the main scene selection. */
 export const useActiveSessionState = (): ActiveSessionState => {
   const scope = useConversationViewScope();
+  const isViewActive = useConversationViewActive();
   const surfaceId = scope?.surfaceId;
   const sessionId = scope?.sessionId;
   const getSnapshot = useMemo(() => {
@@ -38,23 +39,36 @@ export const useActiveSessionState = (): ActiveSessionState => {
     };
   }, [surfaceId, sessionId]);
   const subscribe = useCallback((notify: () => void) => {
-    // Only wake when target session entity or activeSessionId reference changes,
-    // avoiding re-evaluation on unrelated background sessions' stream flushes.
-    const stopStore = flowChatStore.subscribeSelector(
-      state => {
-        const targetId = sessionId !== undefined && surfaceId !== undefined
-          ? (surfaceId === getActiveSurfaceId() ? sessionId : undefined)
-          : state.activeSessionId ?? '';
-        return targetId ? state.sessions.get(targetId) : undefined;
-      },
-      () => notify(),
-    );
+    // While this conversation view is inactive (background scene or hidden
+    // keep-alive slot), pause live streaming/state-machine wakeups so hidden
+    // subtrees cannot bypass the provider active gate and re-render per chunk.
+    // Reactivating flips `isViewActive` -> `subscribe` re-runs and reads the
+    // latest snapshot synchronously via `useSyncExternalStore`.
+    if (!isViewActive) {
+      return () => {};
+    }
+    // Only wake when target session's status/error/sessionId changes, avoiding
+    // re-evaluation on unrelated background sessions or streaming text flushes
+    // where session identity changes every chunk while metadata is unchanged.
+    const stopStore = typeof flowChatStore.subscribeSelector === 'function'
+      ? flowChatStore.subscribeSelector(
+          state => {
+            const targetId = sessionId !== undefined && surfaceId !== undefined
+              ? (surfaceId === getActiveSurfaceId() ? sessionId : undefined)
+              : state.activeSessionId ?? '';
+            const target = targetId ? state.sessions.get(targetId) : undefined;
+            if (!target) return '';
+            return `${target.sessionId}\u0000${target.status ?? 'idle'}\u0000${target.error ?? ''}`;
+          },
+          () => notify(),
+        )
+      : flowChatStore.subscribe(notify);
     const stopMachine = stateMachineManager.subscribeGlobal((changedSessionId) => {
       const activeId = sessionId ?? flowChatStore.getState().activeSessionId;
       if (!activeId || changedSessionId === activeId) notify();
     });
     const stopSurface = onSurfaceActivated(notify);
     return () => { stopStore(); stopMachine(); stopSurface(); };
-  }, [surfaceId, sessionId]);
+  }, [isViewActive, surfaceId, sessionId]);
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 };

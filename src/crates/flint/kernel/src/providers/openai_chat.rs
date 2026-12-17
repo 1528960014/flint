@@ -1053,14 +1053,16 @@ pub(super) async fn send_with_pool(
                                         if !n.is_empty() {
                                             watchdog.mark_tool_input_progress();
                                         }
-                                        let prev = slot_fn
-                                            .get("name")
-                                            .and_then(Value::as_str)
-                                            .unwrap_or("");
-                                        slot_fn.insert(
-                                            "name".to_string(),
-                                            json!(format!("{prev}{n}")),
-                                        );
+                                        if let Some(Value::String(existing)) =
+                                            slot_fn.get_mut("name")
+                                        {
+                                            existing.push_str(n);
+                                        } else {
+                                            slot_fn.insert(
+                                                "name".to_string(),
+                                                Value::String(n.to_string()),
+                                            );
+                                        }
                                     }
                                     if let Some(raw) =
                                         fn_obj.get("arguments").filter(|v| !v.is_null())

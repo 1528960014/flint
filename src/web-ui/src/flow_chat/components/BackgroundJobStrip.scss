@@ -2,10 +2,10 @@
   box-sizing: border-box;
   width: 100%;
   padding: var(--openbitfun-space-1) var(--openbitfun-space-2);
-  border: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-subtle);
-  border-radius: var(--openbitfun-radius-lg);
-  background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 94%, var(--openbitfun-color-surface-subtle));
-  box-shadow: var(--openbitfun-shadow-sm);
+  border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+  border-radius: var(--openbitfun-control-composer-surface-radius);
+  background: var(--flint-glass-floating);
+  box-shadow: var(--flint-shadow-card);
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -16,10 +16,9 @@
     justify-content: space-between;
     gap: var(--openbitfun-space-2);
     padding: 2px var(--openbitfun-space-1) 3px;
-    border-bottom: var(--openbitfun-border-width-default) solid
-      color-mix(in srgb, var(--openbitfun-color-border-subtle) 65%, transparent);
+    border-bottom: var(--openbitfun-border-width-default) solid var(--flint-hairline);
     font-size: var(--openbitfun-type-meta-font-size);
-    line-height: 1.3;
+    line-height: var(--openbitfun-type-meta-line-height);
   }
 
   &__header-badge {
@@ -27,7 +26,7 @@
     align-items: center;
     gap: 5px;
     color: var(--openbitfun-color-accent-default);
-    font-weight: 500;
+    font-weight: var(--openbitfun-type-label-sm-font-weight);
   }
 
   &__header-hint {
@@ -49,7 +48,7 @@
     border-radius: var(--openbitfun-radius-md);
 
     &--completed .flint-bg-job-strip__status-icon {
-      color: var(--openbitfun-color-status-success-emphasis, #16a34a);
+      color: var(--openbitfun-color-status-success-emphasis);
     }
 
     &--failed .flint-bg-job-strip__status-icon {
@@ -65,7 +64,7 @@
     display: flex;
     align-items: center;
     gap: var(--openbitfun-space-1);
-    min-block-size: var(--openbitfun-control-chat-composer-control-height, 26px);
+    min-block-size: var(--openbitfun-control-chat-composer-control-height);
     padding: 2px var(--openbitfun-space-1);
   }
 
@@ -120,7 +119,7 @@
   &__title {
     flex: 0 1 auto;
     max-width: 42%;
-    font-weight: 500;
+    font-weight: var(--openbitfun-type-label-sm-font-weight);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -137,7 +136,7 @@
 
   &__elapsed {
     font-variant-numeric: tabular-nums;
-    font-family: var(--openbitfun-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-family: var(--openbitfun-type-code-meta-font-family);
   }
 
   &__status-text {
@@ -193,6 +192,11 @@
       color: var(--openbitfun-color-status-danger-emphasis);
       background: color-mix(in srgb, var(--openbitfun-color-status-danger-emphasis) 12%, transparent);
     }
+
+    &:focus-visible {
+      outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
+      outline-offset: 1px;
+    }
   }
 
   &__drawer {
@@ -200,8 +204,7 @@
     padding: var(--openbitfun-space-2);
     border-radius: var(--openbitfun-radius-md);
     background: color-mix(in srgb, var(--openbitfun-color-surface-subtle) 88%, transparent);
-    border: var(--openbitfun-border-width-default) solid
-      color-mix(in srgb, var(--openbitfun-color-border-subtle) 75%, transparent);
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
     display: flex;
     flex-direction: column;
     gap: 6px;
@@ -215,7 +218,7 @@
     text-overflow: ellipsis;
 
     code {
-      font-family: var(--openbitfun-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+      font-family: var(--openbitfun-type-code-meta-font-family);
     }
   }
 
@@ -223,9 +226,9 @@
     margin: 0;
     max-height: 180px;
     overflow: auto;
-    font-family: var(--openbitfun-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-    font-size: 11.5px;
-    line-height: 1.45;
+    font-family: var(--openbitfun-type-code-meta-font-family);
+    font-size: var(--openbitfun-type-code-meta-font-size);
+    line-height: var(--openbitfun-type-code-output-line-height);
     color: var(--openbitfun-color-content-primary);
     white-space: pre-wrap;
     word-break: break-word;
@@ -244,5 +247,17 @@
   100% {
     transform: scale(2.4);
     opacity: 0;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .flint-bg-job-strip {
+    background: var(--openbitfun-color-surface-raised);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flint-bg-job-strip__pulse-dot::after {
+    animation: none;
   }
 }

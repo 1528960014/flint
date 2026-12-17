@@ -42,6 +42,8 @@ pub mod types;
 mod vault;
 
 #[cfg(test)]
+mod room_isolation_tests;
+#[cfg(test)]
 mod tests;
 
 pub use consolidation::{consolidate, ConsolidationPlan};
@@ -50,8 +52,9 @@ pub use embedding::{
     OpenAiEmbeddingClient,
 };
 pub use engine::{
-    build_memory2_prompt_context, open_for_view, InMemorySecretStore, MemoryEngine,
-    MemorySecretStore, VaultSecretStore, CLOUD_EMBEDDING_SECRET_NAME,
+    build_memory2_prompt_context, build_memory2_prompt_context_with_policy, open_for_view,
+    InMemorySecretStore, MemoryEngine, MemoryReadSnapshot, MemorySecretStore, VaultSecretStore,
+    CLOUD_EMBEDDING_SECRET_NAME,
 };
 pub use error::{MemoryError, MemoryResult};
 pub use hybrid_search::{fuse, HybridOptions, SemanticCandidate};

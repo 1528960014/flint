@@ -238,7 +238,8 @@
         "ask": "每次詢問",
         "auto_approve": "自動審批",
         "full_access": "完全存取",
-        "readonly": "唯讀模式"
+        "readonly": "唯讀模式",
+        "globalRedirect": "審批策略由「設定 → 權限與安全」統一管理。"
       },
       "workspace": {
         "label": "工作目錄",
@@ -252,7 +253,8 @@
       },
       "memoryMaintenance": {
         "label": "記憶維護",
-        "description": "自動從對話中提煉並整理長期記憶"
+        "description": "自動從對話中提煉並整理長期記憶",
+        "globalHint": "所有助理共用記憶維護開關，可在「設定 → 記憶」中調整。"
       },
       "automations": {
         "label": "自動化任務",
@@ -283,6 +285,10 @@
       "skills": {
         "label": "技能",
         "description": "管理為助理載入的可複用工作流技能"
+      },
+      "localStatus": {
+        "label": "在本機標記此助理為活躍",
+        "description": "此標記僅儲存在本機，不會暫停背景任務，也不會阻止對話。"
       }
     },
     "harnesses": {
@@ -312,7 +318,8 @@
       "resetFailed": "重設預設助理失敗",
       "engineSaved": "智能體引擎已更新",
       "modelSaved": "預設模型已更新",
-      "saveFailed": "儲存設定失敗"
+      "saveFailed": "儲存設定失敗",
+      "configure": "前往設定"
     },
     "superAgent": {
       "l1TierBadge": "L1 常駐助理",
@@ -333,6 +340,10 @@
       "threeTierMemoryNote": "三層隔離記憶：L0 工人交接自動壓縮寫入本助理私有記憶；L2 大助理透過事件直報（軌道 1）+ 1v1 冷靜期蒸餾（軌道 2）單向唯讀吸收，絕不竄改私有檔案。",
       "chiefMemoryRowLabel": "L2 大助理全域記憶與向量模型開關",
       "chiefMemoryRowDesc": "檢視三張活表、熱插拔大助理引擎或開關 Cloud/Ollama 向量檢索"
+    },
+    "status": {
+      "enabled": "全域已開啟",
+      "disabled": "全域已關閉"
     }
   },
   "chief": {
@@ -386,7 +397,10 @@
       "runPatrol": "立即巡檢",
       "saved": "大助理設定已儲存",
       "patrolDone": "巡檢完成，發現 {{count}} 條活躍提醒",
-      "patrolFailed": "巡檢執行失敗"
+      "patrolFailed": "巡檢執行失敗",
+      "startChat": "直接對話",
+      "editIdentity": "頭像與人設",
+      "searchFailed": "全域記憶檢索失敗"
     },
     "vector": {
       "toggleLabel": "啟用向量模型語意檢索",
@@ -473,6 +487,35 @@
     "leadSwitcherLabel": "切換指揮視角",
     "canvasLabel": "任務編排與子代理拓撲",
     "railLabel": "大助理統一過審與記憶側欄",
+    "scene": {
+      "recentFocus": "近期聚焦：{{focus}}",
+      "newChatStarted": "已開啟新的 Super Agent 對話",
+      "newChatTitle": "開啟新的 Super Agent 對話",
+      "newChatLabel": "新對話",
+      "patrolTitle": "立即執行全域巡檢",
+      "patrolLabel": "巡檢",
+      "dispatchTitle": "向助理派發新任務",
+      "dispatchLabel": "派發",
+      "chiefSettingsTitle": "Super Agent 設定",
+      "backToOverviewTitle": "返回指揮面板",
+      "identityBackTitle": "{{name}} · 返回指揮面板",
+      "resizerAriaLabel": "拖曳調整左右比例",
+      "resizerTitle": "拖曳調整左右比例（雙擊重設）",
+      "clearedHistory": "已清理 {{count}} 筆歷史失敗/中斷記錄",
+      "missionCancelled": "已中止該任務",
+      "cancelFailed": "中止任務失敗",
+      "redispatchTo": "已重新派發給 {{assistant}}：{{title}}",
+      "redispatchFailed": "重新派發失敗",
+      "followUpMounted": "已掛載下游接力：{{title}}",
+      "draftSaveFailed": "儲存規劃草稿失敗",
+      "draftDiscarded": "已丟棄該規劃草稿",
+      "draftDiscardFailed": "丟棄規劃草稿失敗",
+      "draftLaunched": "已啟動規劃（共 {{count}} 步，自動接力推進）",
+      "draftLaunchFailed": "啟動規劃失敗",
+      "playbookLaunched": "已發起「{{label}}」（共 {{count}} 步，自動推進）",
+      "profileUpdated": "助理畫像已更新",
+      "profileSaveFailed": "儲存助理畫像失敗"
+    },
     "pool": {
       "writeSlots": "寫槽位 {{active}}/{{max}}",
       "readonlyCount": "唯讀 {{count}}"
@@ -560,6 +603,55 @@
       "summaryLabel": "補充說明（可選）",
       "summaryPlaceholder": "說明邊界約束或注意事項…",
       "templatesLabel": "選擇子代理角色（多選自動組建小隊 DAG）",
+      "repoNoneDelegation": "不綁定已開專案（直接委派或下方填路徑）",
+      "upstreamNone": "立即啟動（不等待前置任務）",
+      "upstreamLabel": "前置依賴（可選，前置完成後自動接力）",
+      "upstreamAriaLabel": "前置依賴任務",
+      "targetDirLabel": "目標目錄（可選，不填則直接在助理工作區推進）",
+      "targetDirPlaceholder": "例如：C:\\Workspaces\\demo 或 C:\\path\\to\\repo（可留空）",
+      "playbookLabel": "協作套路",
+      "playbookSingle": "單助理委派",
+      "playbookImplementReview": "實作 + 獨立挑刺",
+      "playbookParallelRace": "多模型賽馬",
+      "playbookThreeStageRelay": "三段接力",
+      "racePickLabel": "選擇 2-3 位異構助理並行賽馬（已選 {{count}} 位）",
+      "roleImplementer": "① 實作助理",
+      "ariaImplementer": "實作助理",
+      "roleReviewer": "② 獨立挑刺助理（自動接力）",
+      "ariaReviewer": "獨立挑刺助理",
+      "rolePlanner": "① 調研規劃",
+      "ariaPlanner": "調研規劃助理",
+      "roleCoder": "② 編碼實作",
+      "ariaCoder": "編碼實作助理",
+      "roleVerifier": "③ 獨立驗收",
+      "ariaVerifier": "獨立驗收助理",
+      "scopeFullTitle": "完整委派（推薦）",
+      "scopeFullDesc": "目標助理在自身會話中完整推進，支援分析、檔案修改與自主呼叫工具，不強求已開 Git 專案",
+      "scopeReadonlyTitle": "僅唯讀調研",
+      "scopeReadonlyDesc": "限定助理唯讀排查、評審與輸出方案，禁止修改任何檔案或持久化狀態",
+      "planImplementReviewLabel": "實作 + 獨立挑刺",
+      "planRaceLabel": "多模型賽馬（{{count}} 路）",
+      "planRelayLabel": "三段接力（調研 → 實作 → 驗收）",
+      "stepImplementTitle": "[實作] {{title}}",
+      "stepImplementDoneMeans": "完成實作並附帶驗證結果與改動摘要",
+      "stepReviewTitle": "[獨立挑刺] {{title}}",
+      "stepReviewSummary": "請獨立審查並挑刺上一步「{{title}}」的改動與方案{{origin}}，重點指出邊界缺陷、回歸風險與可簡化之處。",
+      "stepReviewSummaryOrigin": "\n原需求：{{summary}}",
+      "stepReviewDoneMeans": "輸出客觀審查結論、風險清單與改進建議",
+      "stepRaceTitle": "[賽馬 · {{assistant}}] {{title}}",
+      "stepRaceDoneMeans": "給出完整可執行方案與關鍵理由，便於橫向對比",
+      "stepPlanTitle": "[1/3 調研規劃] {{title}}",
+      "stepPlanSummary": "請先調研現狀並輸出清晰實施方案：{{detail}}",
+      "stepPlanDoneMeans": "產出明確邊界與落地步驟清單",
+      "stepCodeTitle": "[2/3 編碼實作] {{title}}",
+      "stepCodeSummary": "基於前置調研方案完成實作：{{detail}}",
+      "stepCodeDoneMeans": "完成程式碼實作並通過基礎檢查",
+      "stepVerifyTitle": "[3/3 獨立驗收] {{title}}",
+      "stepVerifySummary": "獨立驗收「{{title}}」的實作品質、邊界情況與測試覆蓋。",
+      "stepVerifyDoneMeans": "給出通過/打回結論與問題清單",
+      "submitImplementReview": "發起實作 + 挑刺（2 步）",
+      "submitRace": "發起 {{count}} 路賽馬",
+      "submitThreeStageRelay": "發起三段接力（3 步）",
       "submitSolo": "派發單兵任務",
       "submitSquad": "組建 {{count}} 人小隊",
       "dispatchedToast": "已派發任務：{{title}}",
@@ -711,7 +803,10 @@
       "sessionWindowNew": "新建獨立視窗（不重用歷史上下文）",
       "sessionWindowContinue": "續跑：{{title}}",
       "sessionWindowTurns": " · {{count}} 輪",
-      "reusedSessionBadge": " · 續跑歷史窗"
+      "reusedSessionBadge": " · 續跑歷史窗",
+      "globalFeed": "全域動態",
+      "unifiedApprovalsTitle": "統一待過審",
+      "capabilityProfilesTitle": "助理能力畫像卡（唯讀彙整）"
     }
   }
 }

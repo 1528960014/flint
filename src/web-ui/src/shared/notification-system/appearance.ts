@@ -10,6 +10,8 @@ export const notificationAppearanceDescriptor: AppearanceSurfaceDescriptor = {
     { id: 'itemTitle' },
     { id: 'itemMessage' },
     { id: 'itemActions' },
+    { id: 'itemTopActions' },
+    { id: 'itemCopy' },
     { id: 'itemClose' },
     { id: 'progressItem' },
     { id: 'progressIcon' },

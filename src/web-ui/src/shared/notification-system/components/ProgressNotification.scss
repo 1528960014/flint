@@ -41,7 +41,7 @@
   }
 
   &__spinner {
-    animation: openbitfun-progress-notification-spin 1s linear infinite;
+    animation: flint-spin 1s linear infinite;
   }
 
   &__status-icon {
@@ -133,17 +133,6 @@
     flex-shrink: 0;
   }
 }
-
-
-@keyframes openbitfun-progress-notification-spin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 
 @keyframes openbitfun-progress-notification-slide-in {
   from {

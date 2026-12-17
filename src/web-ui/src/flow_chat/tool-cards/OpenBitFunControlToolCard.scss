@@ -81,7 +81,7 @@
 
 .openbitfun-control-card__result + .openbitfun-control-card__result {
   padding-block-start: var(--openbitfun-space-2);
-  border-block-start: 1px solid var(--openbitfun-color-border-subtle);
+  border-block-start: var(--openbitfun-border-width-default) solid var(--flint-hairline);
 }
 
 @container control-fields (max-width: 22rem) {

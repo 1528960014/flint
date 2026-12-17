@@ -207,7 +207,9 @@ describe('WorkspaceListSection layout styles', () => {
     expect(source).toContain('isVisible={!sessionsCollapsed}');
     expect(projectSessions).toContain('grid-template-rows: 1fr;');
     expect(projectSessions).toContain('grid-template-rows: 0fr;');
-    expect(projectSessions).toContain('grid-template-rows var(--openbitfun-motion-duration-normal)');
+    // Synced to the live token contract in WorkspaceListSection.scss (the old
+    // --openbitfun-motion-duration-normal string was a stale legacy token).
+    expect(projectSessions).toContain('grid-template-rows var(--flint-dur-mid) var(--flint-ease-spring)');
     expect(inner).toContain('min-block-size: 0;');
   });
 

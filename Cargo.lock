@@ -2395,6 +2395,58 @@ dependencies = [
 ]
 
 [[package]]
+name = "flint-collab-protocol"
+version = "1.0.12"
+dependencies = [
+ "aes-gcm",
+ "base64 0.22.1",
+ "chrono",
+ "ed25519-dalek",
+ "flint-mobile-protocol",
+ "hex",
+ "hkdf",
+ "hmac",
+ "rand 0.8.7",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.19",
+ "url",
+ "x25519-dalek",
+]
+
+[[package]]
+name = "flint-collab-room"
+version = "1.0.12"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "flint-collab-protocol",
+ "flint-host-paths",
+ "flint-memory2",
+ "flint-mobile-protocol",
+ "futures-util",
+ "hex",
+ "hmac",
+ "log",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.19",
+ "tokio",
+ "tokio-tungstenite 0.29.0",
+ "tokio-util",
+ "url",
+ "urlencoding",
+ "uuid",
+]
+
+[[package]]
 name = "flint-daemon-rpc"
 version = "1.0.12"
 dependencies = [
@@ -2407,6 +2459,8 @@ dependencies = [
  "cron",
  "dashmap",
  "dunce",
+ "flint-collab-protocol",
+ "flint-collab-room",
  "flint-harness",
  "flint-host-paths",
  "flint-items",
@@ -2656,10 +2710,13 @@ dependencies = [
  "axum",
  "clap",
  "dashmap",
+ "flint-collab-protocol",
+ "flint-collab-room",
  "flint-mobile-protocol",
  "futures-util",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tokio-tungstenite 0.29.0",
  "tracing",
@@ -5767,8 +5824,11 @@ dependencies = [
  "dispatch",
  "dunce",
  "flate2",
+ "flint-collab-protocol",
+ "flint-collab-room",
  "flint-harness",
  "flint-kernel",
+ "flint-relay-server",
  "futures",
  "gtk",
  "ignore",

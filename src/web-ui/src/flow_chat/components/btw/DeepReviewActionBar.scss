@@ -169,7 +169,7 @@
 
     &--loading {
       color: var(--openbitfun-color-accent-default);
-      animation: deep-review-action-bar-spin 1s linear infinite;
+      animation: flint-spin 1s linear infinite;
     }
 
     &--error {
@@ -355,7 +355,7 @@
     margin-right: 4px;
     flex-shrink: 0;
     vertical-align: text-bottom;
-    animation: deep-review-action-bar-spin 1s linear infinite;
+    animation: flint-spin 1s linear infinite;
   }
 
   &__remediation-status {
@@ -1171,14 +1171,7 @@
   }
 
   /* Animations */
-  @keyframes deep-review-action-bar-spin {
-    from {
-      transform: rotate(0deg);
-    }
-    to {
-      transform: rotate(360deg);
-    }
-  }
+
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -46,6 +46,59 @@ const DISCONNECT_BUDGET: Duration = Duration::from_secs(15);
 const PROBE_BUDGET: Duration = Duration::from_secs(3);
 const OUTPUT_LIMIT: usize = 64 * 1024; // per pipe
 
+/// Validates an optional Slipwing CDP endpoint URL:
+/// - rejects `-`-prefixed flag strings, whitespace, and control characters;
+/// - requires `http`, `https`, `ws`, or `wss` scheme;
+/// - requires a loopback host (`127.0.0.0/8`, `localhost`, or `[::1]`) and forbids embedded credentials.
+fn validate_loopback_cdp_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Slipwing CDP URL must not be empty".to_string());
+    }
+    if trimmed.starts_with('-') {
+        return Err("Slipwing CDP URL must not start with '-'".to_string());
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("Slipwing CDP URL must not contain control characters or whitespace".to_string());
+    }
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|_| "Slipwing CDP URL is not a valid URL".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https" | "ws" | "wss") {
+        return Err(format!(
+            "Slipwing CDP URL scheme '{}' is not allowed",
+            parsed.scheme()
+        ));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Slipwing CDP URL must not contain credentials".to_string());
+    }
+    let is_loopback = match parsed.host() {
+        Some(url::Host::Domain(domain)) => domain
+            .trim_end_matches('.')
+            .eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => std::net::IpAddr::V4(ip).is_loopback(),
+        Some(url::Host::Ipv6(ip)) => std::net::IpAddr::V6(ip).is_loopback(),
+        None => false,
+    };
+    if !is_loopback {
+        return Err(
+            "Slipwing CDP URL must target a loopback host (127.0.0.0/8, localhost, or [::1])"
+                .to_string(),
+        );
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Validates a persisted Slipwing browser session identifier before passing it to CLI flags.
+fn is_safe_slipwing_session_id(session: &str) -> bool {
+    let trimmed = session.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= 128
+        && !trimmed.starts_with('-')
+        && trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SlipwingBrowserConnectionStatus {
@@ -841,6 +894,11 @@ impl DaemonSlipwingRuntime {
             return status;
         }
 
+        if !is_safe_slipwing_session_id(&route.session) {
+            status.error = Some("Invalid Slipwing browser session identifier".to_string());
+            return status;
+        }
+
         #[cfg(all(target_os = "windows", not(test)))]
         if let Some(ab) = root.and_then(agent_browser_binary) {
             let mut list_cmd = process_manager::create_command(&ab);
@@ -1183,7 +1241,11 @@ impl DaemonSlipwingRuntime {
         events: &DaemonEventBus,
         budget: Duration,
     ) -> Result<SlipwingStatusPayload, String> {
-        let cdp_url = cdp_url.map(str::trim).filter(|s| !s.is_empty());
+        let validated_cdp_url = match cdp_url.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => Some(validate_loopback_cdp_url(raw)?),
+            None => None,
+        };
+        let cdp_url = validated_cdp_url.as_deref();
         // One deadline, starting before lock acquisition. In particular, a
         // slow approval cannot be followed by fresh prefs and status budgets.
         timeout(budget, async {
@@ -1969,5 +2031,63 @@ mod tests {
             parse_tab_list_count(r#"{"success":true,"data":{"tabs":[{"id":"1"},{"id":"2"}]}}"#),
             Some(2)
         );
+    }
+
+    #[test]
+    fn security_validates_loopback_cdp_url_and_session_identifier() {
+        for ok in [
+            "http://127.0.0.1:9222",
+            "http://127.0.0.2:9222",
+            "http://127.255.255.254:9222",
+            "http://localhost:9222/json/version",
+            "http://localhost.:9222/json/version",
+            "https://localhost:9222",
+            "ws://127.0.0.1:9222/devtools/browser/abc",
+            "wss://[::1]:9222/devtools/browser/abc",
+            "http://[0:0:0:0:0:0:0:1]:9222",
+        ] {
+            assert!(validate_loopback_cdp_url(ok).is_ok(), "should allow {ok}");
+        }
+
+        for bad in [
+            "--evil-flag",
+            "-p",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://10.0.0.5:9222",
+            "http://example.com:9222",
+            "http://127.0.0.1.evil.com:9222",
+            "http://[::ffff:127.0.0.1]:9222",
+            "http://[fe80::1]:9222",
+            "file:///etc/passwd",
+            "http://user:pass@127.0.0.1:9222",
+            "http://127.0.0.1:9222 --extra",
+        ] {
+            assert!(validate_loopback_cdp_url(bad).is_err(), "should reject {bad}");
+        }
+
+        assert!(is_safe_slipwing_session_id(SLIPWING_WEB_SESSION));
+        assert!(is_safe_slipwing_session_id("session_01.main"));
+        for bad_session in ["", "-evil", "--json", "a b", "foo;bar", "a/b", "a\nb"] {
+            assert!(
+                !is_safe_slipwing_session_id(bad_session),
+                "should reject session={bad_session:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn security_connect_browser_rejects_non_loopback_or_flag_cdp_url() {
+        let f = Fixture::new("connect-cdp-security");
+        for bad in ["--remote-host=evil", "http://10.0.0.1:9222", "http://evil.com:9222"] {
+            let err = f
+                .runtime
+                .connect_with_budget(Some(bad), false, &f.events, Duration::from_secs(2))
+                .await
+                .expect_err("unsafe CDP URL must be rejected before invoking workflow");
+            assert!(
+                err.contains("Slipwing CDP URL"),
+                "unexpected error for {bad}: {err}"
+            );
+        }
     }
 }

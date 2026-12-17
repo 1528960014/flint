@@ -3,6 +3,9 @@
 //! Endpoints:
 //! - `GET /healthz`
 //! - `GET /v1/tunnel?role=host|client&id=<b64u>&target=<b64u>`
+//! - `GET /v2/room?id=<b64u>`
+
+pub mod room_v2;
 
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -22,6 +25,7 @@ use axum::{
     Json, Router,
 };
 use dashmap::DashMap;
+use flint_collab_protocol::{DEFAULT_ROOM_SPOOL_MAX_BYTES, DEFAULT_ROOM_SPOOL_TTL_SECS};
 use flint_mobile_protocol::{
     random_b64u, validate_device_id, verify_relay_auth, RelayErrorCode, RelayFrame,
     RelayHealthResponse, RelayRole, MAX_WS_MESSAGE_BYTES, PROTOCOL_VERSION,
@@ -49,6 +53,26 @@ pub struct RelayConfig {
     pub auth_timeout: Duration,
     /// Per-connection bounded outbound queue capacity (default: 256).
     pub outbound_queue_capacity: usize,
+    /// Enable bounded encrypted ciphertext ring buffer on `/v2/room` (default: true).
+    pub room_spool_enabled: bool,
+    /// Maximum buffered ciphertext bytes per room when spool is enabled (default: 16 MiB).
+    pub room_spool_max_bytes_per_room: usize,
+    /// Maximum TTL for buffered encrypted room envelopes (default: 72 hours).
+    pub room_spool_ttl: Duration,
+    /// Global maximum number of concurrent rooms tracked in memory (default: 1024, P1-11).
+    pub room_max_rooms: usize,
+    /// Global maximum total spool memory across all rooms (default: 256 MiB, P1-11).
+    pub room_spool_max_total_bytes: usize,
+    /// Maximum rooms a single WebSocket connection may subscribe to (default: 64, P1-11).
+    pub room_max_subscriptions_per_conn: usize,
+    /// Maximum buffered spool entries per room (default: 4096, P1-11).
+    pub room_max_spool_entries_per_room: usize,
+    /// Periodic TTL sweep interval for `/v2/room` (default: 60s, P1-R08).
+    pub room_sweep_interval: Duration,
+    /// Expiry window for rotated previous `room_auth_tag` grace recovery (default: 300s, P0-R08).
+    pub room_grace_ttl: Duration,
+    /// Global in-flight outbound/replay byte budget across `/v2/room` connections (default: 64 MiB, P1-R09).
+    pub room_max_inflight_bytes: usize,
 }
 
 impl Default for RelayConfig {
@@ -59,6 +83,16 @@ impl Default for RelayConfig {
             idle_timeout: Duration::from_secs(RELAY_IDLE_TIMEOUT_SECS),
             auth_timeout: Duration::from_secs(15),
             outbound_queue_capacity: 256,
+            room_spool_enabled: true,
+            room_spool_max_bytes_per_room: DEFAULT_ROOM_SPOOL_MAX_BYTES,
+            room_spool_ttl: Duration::from_secs(DEFAULT_ROOM_SPOOL_TTL_SECS),
+            room_max_rooms: 1024,
+            room_spool_max_total_bytes: 256 * 1024 * 1024,
+            room_max_subscriptions_per_conn: 64,
+            room_max_spool_entries_per_room: 4096,
+            room_sweep_interval: Duration::from_secs(60),
+            room_grace_ttl: Duration::from_secs(300),
+            room_max_inflight_bytes: 64 * 1024 * 1024,
         }
     }
 }
@@ -85,6 +119,7 @@ struct ClientHandle {
 struct RelayStateInner {
     hosts: DashMap<String, HostHandle>,
     clients: DashMap<String, ClientHandle>,
+    rooms: room_v2::RoomRelayHub,
     next_conn_id: AtomicU64,
     config: RelayConfig,
 }
@@ -109,14 +144,31 @@ impl RelayState {
 
     /// Create a new relay state with custom configuration.
     pub fn with_config(config: RelayConfig) -> Self {
+        let rooms = room_v2::RoomRelayHub::with_full_limits(
+            config.room_spool_enabled,
+            config.room_spool_max_bytes_per_room,
+            config.room_spool_ttl,
+            config.room_max_rooms,
+            config.room_spool_max_total_bytes,
+            config.room_max_subscriptions_per_conn,
+            config.room_max_spool_entries_per_room,
+            config.room_grace_ttl,
+            config.room_max_inflight_bytes,
+        );
         Self {
             inner: Arc::new(RelayStateInner {
                 hosts: DashMap::new(),
                 clients: DashMap::new(),
+                rooms,
                 next_conn_id: AtomicU64::new(1),
                 config,
             }),
         }
+    }
+
+    /// Borrow the `/v2/room` hub for observability and zero-plaintext tests.
+    pub fn room_hub(&self) -> &room_v2::RoomRelayHub {
+        &self.inner.rooms
     }
 
     /// Current number of authenticated online hosts.
@@ -147,18 +199,50 @@ struct TunnelQuery {
     target: Option<String>,
 }
 
-/// Build the embeddable Axum router exposing `/healthz` and `/v1/tunnel`.
+/// Build the embeddable Axum router exposing `/healthz`, `/v1/tunnel`, and `/v2/room`.
 pub fn build_router(state: RelayState) -> Router {
     Router::new()
         .route("/healthz", get(healthz_handler))
         .route("/v1/tunnel", get(tunnel_handler))
+        .route("/v2/room", get(room_v2::room_handler))
         .with_state(state)
+}
+
+/// Serve the relay router on an already-bound `TcpListener` with graceful shutdown and
+/// unified periodic TTL sweeper lifecycle (shared by CLI `main.rs`, embedded hosts, and tests, P1-R08).
+pub async fn serve_with_shutdown<F>(
+    listener: TcpListener,
+    state: RelayState,
+    shutdown: F,
+) -> Result<(), std::io::Error>
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    let sweep_interval = state
+        .config()
+        .room_sweep_interval
+        .max(Duration::from_millis(20));
+    let sweep_state = state.clone();
+    let sweeper = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(sweep_interval);
+        interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            sweep_state.room_hub().sweep_expired();
+        }
+    });
+    let app = build_router(state);
+    let res = axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown)
+        .await;
+    sweeper.abort();
+    res
 }
 
 /// Serve the relay router on an already-bound `TcpListener` (supports `127.0.0.1:0` in tests).
 pub async fn serve(listener: TcpListener, state: RelayState) -> Result<(), std::io::Error> {
-    let app = build_router(state);
-    axum::serve(listener, app).await
+    serve_with_shutdown(listener, state, std::future::pending()).await
 }
 
 async fn healthz_handler(State(state): State<RelayState>) -> Json<RelayHealthResponse> {

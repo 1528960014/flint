@@ -16,21 +16,21 @@
   padding: 0;
 
   // Elevated floating glass control aligned with the composer dock.
-  background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 95%, transparent);
+  background: var(--flint-glass-floating);
   color: var(--openbitfun-color-content-secondary);
 
-  border: 1px solid var(--flint-hairline-elevated, var(--openbitfun-color-border-default));
+  border: 1px solid var(--flint-hairline-elevated);
   border-radius: var(--openbitfun-radius-pill);
 
-  box-shadow: var(--flint-shadow-floating, var(--openbitfun-shadow-md));
+  box-shadow: var(--flint-shadow-floating);
 
   cursor: pointer;
   transition:
-    transform var(--flint-dur-mid, 220ms) var(--flint-ease-arc, cubic-bezier(0.2, 1.08, 0.32, 1)),
-    opacity var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-    border-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-    color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-    box-shadow var(--flint-dur-mid, 220ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
+    transform var(--flint-dur-mid) var(--flint-ease-arc),
+    opacity var(--flint-dur-fast) var(--flint-ease-snappy),
+    border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    color var(--flint-dur-fast) var(--flint-ease-snappy),
+    box-shadow var(--flint-dur-mid) var(--flint-ease-snappy);
 
   &[data-visible='true'] {
     @starting-style {
@@ -48,7 +48,7 @@
   }
 
   &[data-visible='true']:active {
-    transform: scale(var(--flint-press-scale-icon, 0.92));
+    transform: scale(var(--flint-press-scale-icon));
   }
 
   &:focus-visible {
@@ -93,7 +93,7 @@
   .scroll-to-bottom-button[data-visible='true']:hover {
     background: var(--openbitfun-color-surface-raised);
     color: var(--openbitfun-color-content-primary);
-    border-color: color-mix(in srgb, var(--openbitfun-color-content-primary) 26%, var(--flint-hairline-elevated, var(--openbitfun-color-border-default)));
+    border-color: color-mix(in srgb, var(--openbitfun-color-content-primary) 26%, var(--flint-hairline-elevated));
     transform: translate3d(0, -2px, 0);
   }
 }
@@ -105,6 +105,12 @@
     right: 16px;
     width: 34px;
     height: 34px;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .scroll-to-bottom-button {
+    background: var(--openbitfun-color-surface-raised);
   }
 }
 

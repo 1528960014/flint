@@ -1,5 +1,5 @@
 {
-  "_comment": "Ratchet baseline freezing pre-existing cross-layer imports. New files MUST NOT violate layer fences; remove entries as legacy imports are cleaned up.",
+  "_comment": "Ratchet baseline freezing pre-existing cross-layer imports and legacy product-chrome patterns. New files MUST NOT violate layer fences or reintroduce banned UI primitives; remove entries as legacy debt is cleaned up.",
   "rules": {
     "core-no-upper": [
       "src/core/drafts/useDraftPersistenceBridge.ts",
@@ -64,6 +64,7 @@
       "src/tools/visualize/backgroundInspection.ts",
       "src/tools/visualize/visualBindings.ts",
       "src/tools/visualize/writeSnapshot.ts"
-    ]
+    ],
+    "product-no-native-select": []
   }
 }

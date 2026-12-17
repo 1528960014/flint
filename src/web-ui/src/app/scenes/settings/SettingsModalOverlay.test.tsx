@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 
-import React, { act } from 'react';
+import React, { act, useEffect, useRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useDismissibleLayer } from '@openbitfun/ui';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -101,7 +102,7 @@ describe('SettingsModalOverlay Kettu floating modal', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('closes on backdrop scrim click but ignores clicks inside the floating modal card', async () => {
+  it('closes on backdrop scrim pointer-down but ignores pointer-downs inside the floating modal card', async () => {
     const onClose = vi.fn();
     await act(async () => root.render(<SettingsModalOverlay isOpen onClose={onClose} />));
 
@@ -109,17 +110,17 @@ describe('SettingsModalOverlay Kettu floating modal', () => {
     const dialog = container.querySelector<HTMLDivElement>('[data-testid="settings-modal-dialog"]')!;
 
     await act(async () => {
-      dialog.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+      dialog.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true }));
     });
     expect(onClose).not.toHaveBeenCalled();
 
     await act(async () => {
-      overlay.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+      overlay.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true }));
     });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('closes on Escape when unconsumed, and respects search input, IME, and inner overlays', async () => {
+  it('closes on Escape when unconsumed, and respects search input, IME, and registered inner overlays', async () => {
     const onClose = vi.fn();
     await act(async () => root.render(<SettingsModalOverlay isOpen onClose={onClose} />));
 
@@ -138,22 +139,58 @@ describe('SettingsModalOverlay Kettu floating modal', () => {
     });
     expect(onClose).not.toHaveBeenCalled();
 
-    // 3. Inner dialog / select popover blocks modal Escape dismissal.
-    const innerPopover = document.createElement('div');
-    innerPopover.setAttribute('data-openbitfun-component', 'select-popup');
-    innerPopover.setAttribute('data-test-nested-overlay', 'true');
-    document.body.appendChild(innerPopover);
+    // 3. A nested overlay registered with the stack is the top dismissible and
+    //    consumes Escape first; Settings stays open.
+    const innerDismiss = vi.fn();
+    function InnerOverlay(): React.ReactElement {
+      const innerRef = useRef<HTMLDivElement>(null);
+      useDismissibleLayer({ enabled: true, layerRef: innerRef, dismissOnEscape: true, onDismiss: innerDismiss });
+      return <div ref={innerRef} data-test-nested-overlay="true" />;
+    }
+    const dialog = container.querySelector<HTMLDivElement>('[data-testid="settings-modal-dialog"]')!;
+    const innerContainer = document.createElement('div');
+    dialog.appendChild(innerContainer);
+    const innerRoot = createRoot(innerContainer);
+    await act(async () => innerRoot.render(<InnerOverlay />));
     await act(async () => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     });
+    expect(innerDismiss).toHaveBeenCalledTimes(1);
     expect(onClose).not.toHaveBeenCalled();
-    innerPopover.remove();
+    await act(async () => innerRoot.unmount());
+    innerContainer.remove();
 
     // 4. Unconsumed Escape cleanly closes Settings.
     await act(async () => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('traps focus inside the modal while open and restores it on close', async () => {
+    const onClose = vi.fn();
+    const opener = document.createElement('button');
+    opener.textContent = 'Open settings';
+    document.body.appendChild(opener);
+    opener.focus();
+
+    await act(async () => root.render(<SettingsModalOverlay isOpen onClose={onClose} />));
+    const dialog = container.querySelector<HTMLDivElement>('[data-testid="settings-modal-dialog"]')!;
+
+    // autoFocus moved focus into the trap domain.
+    expect(dialog.contains(document.activeElement)).toBe(true);
+
+    // A stray focus outside the trap domain is redirected back inside.
+    opener.focus();
+    await act(async () => {
+      opener.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+
+    await act(async () => root.render(<SettingsModalOverlay isOpen={false} onClose={onClose} />));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(opener);
+    opener.remove();
   });
 
   it('preserves underlying workspace scene and sidebar nav when Settings opens, and guards unsaved drafts on dismiss', async () => {
@@ -179,14 +216,14 @@ describe('SettingsModalOverlay Kettu floating modal', () => {
 
     // Dismiss with dirty draft triggers guard dialog instead of dropping Settings immediately.
     await act(async () => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     });
     expect(useSceneStore.getState().activeTabId).toBe('settings');
     expect(getSettingsDraftSnapshot().pendingNavigation).not.toBeNull();
 
     // While draft guard is pending, Escape and backdrop clicks do not re-trigger close.
     await act(async () => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     });
     expect(useSceneStore.getState().activeTabId).toBe('settings');
 

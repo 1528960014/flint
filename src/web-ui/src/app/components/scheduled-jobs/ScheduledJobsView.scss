@@ -100,7 +100,7 @@
   }
 
   &__spin {
-    animation: asv-spin 0.8s linear infinite;
+    animation: flint-spin 0.8s linear infinite;
   }
 
   // ── Empty state ─────────────────────────────────────────────────────────────
@@ -492,11 +492,6 @@
 }
 
 // ── Animations ────────────────────────────────────────────────────────────────
-
-@keyframes asv-spin {
-  from { transform: rotate(0deg); }
-  to   { transform: rotate(360deg); }
-}
 
 @keyframes asv-expand {
   from { opacity: 0; transform: translateY(-4px); }

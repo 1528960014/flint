@@ -6,8 +6,13 @@ import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurfac
 import { flowGroupToolLabels } from '../grouping/browse';
 import { useFlowChatVolatileContext } from '../components/modern/FlowChatContext';
 import type { VirtualItem } from '../types/flow-chat-projection';
+import { useConversationViewScope } from '../contexts/conversationViewScope';
 import { ConversationDocumentProjection } from './document';
-import { useFlowChatReaderScope, type FlowChatReaderState } from './readerState';
+import {
+  buildFlowChatReaderScopeKey,
+  useFlowChatReaderScope,
+  type FlowChatReaderState,
+} from './readerState';
 import { MAX_RETAINED_SESSION_VIEWS, RetainedViewMemory } from './retainedViewMemory';
 import { useHostQueueTimeline } from './useHostQueueTimeline';
 
@@ -20,11 +25,26 @@ export const retainedTimelineProjections = new RetainedViewMemory<FlowChatReader
   MAX_RETAINED_SESSION_VIEWS,
 );
 
-export function useConversationTimeline(sources: VirtualItem[], sessionId: string | undefined, viewport: string) {
+export function useConversationTimeline(
+  sources: VirtualItem[],
+  sessionId: string | undefined,
+  viewport: string,
+  viewId?: string,
+) {
   const { t } = useI18n('flow-chat');
+  const viewScope = useConversationViewScope();
   const transcriptSources = useHostQueueTimeline(sources, sessionId);
   const surface = getActiveSurfaceScope();
-  const reader = useFlowChatReaderScope(`${surface.epoch}:${viewport}:${sessionId ?? ''}`);
+  const resolvedSurfaceId = viewScope?.surfaceId ?? surface.surfaceId;
+  const resolvedViewId = viewId ?? viewScope?.viewId ?? 'main';
+  const readerScopeKey = buildFlowChatReaderScopeKey({
+    surfaceId: resolvedSurfaceId,
+    surfaceEpoch: surface.epoch,
+    viewport,
+    sessionId,
+    viewId: resolvedViewId,
+  });
+  const reader = useFlowChatReaderScope(readerScopeKey);
   const revision = useSyncExternalStore(reader.subscribeProjection, reader.getProjectionRevision, reader.getProjectionRevision);
   const { groupStates, exploreGroupStates, expandedToolCapsules, pendingPermissionToolCallIds } = useFlowChatVolatileContext();
   const projectionRef = useRef<{ reader: typeof reader; value: ConversationDocumentProjection } | null>(null);

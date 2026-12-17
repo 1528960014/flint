@@ -67,7 +67,7 @@
 
     &--active {
       color: var(--openbitfun-color-accent-default);
-      animation: openbitfun-acp-plan-spin 1.2s linear infinite;
+      animation: flint-spin 1.2s linear infinite;
     }
 
     &--pending {
@@ -78,16 +78,6 @@
   &__content {
     line-height: var(--openbitfun-type-modifier-leading-ui-line-height);
     word-break: break-word;
-  }
-}
-
-@keyframes openbitfun-acp-plan-spin {
-  from {
-    transform: rotate(0deg);
-  }
-
-  to {
-    transform: rotate(360deg);
   }
 }
 

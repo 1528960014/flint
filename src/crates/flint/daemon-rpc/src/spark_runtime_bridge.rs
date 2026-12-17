@@ -623,6 +623,10 @@ impl DaemonSparkRuntimeBridge {
     // JS Worker Pool Lifecycle & Execution
     // ------------------------------------------------------------------------
 
+    fn allow_env_worker_host_override() -> bool {
+        cfg!(debug_assertions) || cfg!(test)
+    }
+
     fn resolve_worker_host_path(&self) -> Result<PathBuf, String> {
         if let Some(custom) = self
             .worker_host_override
@@ -633,12 +637,14 @@ impl DaemonSparkRuntimeBridge {
             return Ok(custom);
         }
 
-        if let Ok(env_path) = std::env::var("FLINT_SPARK_WORKER_HOST") {
-            let trimmed = env_path.trim();
-            if !trimmed.is_empty() {
-                let candidate = PathBuf::from(trimmed);
-                if candidate.is_file() {
-                    return Ok(candidate);
+        if Self::allow_env_worker_host_override() {
+            if let Ok(env_path) = std::env::var("FLINT_SPARK_WORKER_HOST") {
+                let trimmed = env_path.trim();
+                if !trimmed.is_empty() {
+                    let candidate = PathBuf::from(trimmed);
+                    if candidate.is_file() {
+                        return Ok(candidate);
+                    }
                 }
             }
         }
@@ -666,14 +672,19 @@ impl DaemonSparkRuntimeBridge {
             }
         }
 
+        self.materialize_embedded_worker_host()
+    }
+
+    fn materialize_embedded_worker_host(&self) -> Result<PathBuf, String> {
         // The host is CommonJS. A development checkout or app-data ancestor
         // may use "type":"module"; never run the source .js in that scope.
         let runtime_dir = self.sparks_dir.join(".runtime");
         fs::create_dir_all(&runtime_dir).map_err(|err| {
-            format!(
+            log::warn!(
                 "Failed to create Spark worker runtime dir '{}': {err}",
                 runtime_dir.display()
-            )
+            );
+            format!("Failed to initialize Spark worker runtime directory: {err}")
         })?;
         let materialized = runtime_dir.join("worker_host.cjs");
         let needs_write = match fs::read_to_string(&materialized) {
@@ -682,10 +693,11 @@ impl DaemonSparkRuntimeBridge {
         };
         if needs_write {
             fs::write(&materialized, EMBEDDED_WORKER_HOST_JS).map_err(|err| {
-                format!(
-                    "Failed to materialize worker_host.js at '{}': {err}",
+                log::warn!(
+                    "Failed to materialize worker_host.cjs at '{}': {err}",
                     materialized.display()
-                )
+                );
+                format!("Failed to materialize Spark worker host script: {err}")
             })?;
         }
         Ok(materialized)
@@ -2303,5 +2315,78 @@ mod sse_tests {
             read_sse(ProviderKind::OpenAiChat, empty, &cancel, None).await,
             Err(StreamFailure::Cancelled)
         ));
+    }
+
+    #[test]
+    fn security_worker_host_env_override_gated_and_errors_omit_host_paths() {
+        // In test/debug builds env override gate is enabled; release builds compile it out.
+        assert_eq!(
+            DaemonSparkRuntimeBridge::allow_env_worker_host_override(),
+            cfg!(debug_assertions) || cfg!(test)
+        );
+
+        let tmp_base = std::env::temp_dir().join(format!(
+            "flint-spark-rt-sec-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&tmp_base).unwrap();
+
+        // Case 1: sparks_dir is a regular file so `.runtime` creation must deterministically fail
+        // and return a redacted error without disclosing the local filesystem path.
+        let blocker_file = tmp_base.join("not-a-dir");
+        fs::write(&blocker_file, b"x").unwrap();
+        let bridge_dir_fail = DaemonSparkRuntimeBridge::new(
+            blocker_file.clone(),
+            Arc::new(ConfigStore::new(tmp_base.join("app.json"))),
+        );
+        let dir_err = bridge_dir_fail
+            .materialize_embedded_worker_host()
+            .expect_err("materialization must fail when sparks_dir is a regular file");
+        let blocker_str = blocker_file.to_string_lossy();
+        assert!(
+            dir_err.starts_with("Failed to initialize Spark worker runtime directory:"),
+            "unexpected runtime dir error: {dir_err}"
+        );
+        assert!(
+            !dir_err.contains(blocker_str.as_ref()),
+            "error must not leak absolute host path: {dir_err}"
+        );
+
+        // Case 2: `.runtime/worker_host.cjs` is a directory so writing the script must fail
+        // and also omit the local filesystem path from the returned error string.
+        let write_fail_root = tmp_base.join("sparks-write-fail");
+        let blocker_script_dir = write_fail_root.join(".runtime").join("worker_host.cjs");
+        fs::create_dir_all(&blocker_script_dir).unwrap();
+        let bridge_write_fail = DaemonSparkRuntimeBridge::new(
+            write_fail_root.clone(),
+            Arc::new(ConfigStore::new(tmp_base.join("app2.json"))),
+        );
+        let write_err = bridge_write_fail
+            .materialize_embedded_worker_host()
+            .expect_err("materialization must fail when worker_host.cjs is a directory");
+        let write_root_str = write_fail_root.to_string_lossy();
+        assert!(
+            write_err.starts_with("Failed to materialize Spark worker host script:"),
+            "unexpected script write error: {write_err}"
+        );
+        assert!(
+            !write_err.contains(write_root_str.as_ref()),
+            "error must not leak absolute host path: {write_err}"
+        );
+
+        // Case 3: clean sparks_dir succeeds and materializes EMBEDDED_WORKER_HOST_JS.
+        let clean_root = tmp_base.join("sparks-clean");
+        fs::create_dir_all(&clean_root).unwrap();
+        let bridge_ok = DaemonSparkRuntimeBridge::new(
+            clean_root.clone(),
+            Arc::new(ConfigStore::new(tmp_base.join("app3.json"))),
+        );
+        let materialized = bridge_ok
+            .materialize_embedded_worker_host()
+            .expect("materialization must succeed in a clean sparks_dir");
+        assert_eq!(materialized, clean_root.join(".runtime").join("worker_host.cjs"));
+        assert!(materialized.is_file());
+
+        let _ = fs::remove_dir_all(&tmp_base);
     }
 }

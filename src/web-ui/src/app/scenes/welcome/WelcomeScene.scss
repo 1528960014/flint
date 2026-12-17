@@ -26,7 +26,7 @@
     padding-block-end: max(var(--openbitfun-space-6), 12vh);
     // Fade only transparent content. Animating the opaque scene background can
     // clear the sidebar material outside the shell's rounded clip in WebView2.
-    animation: welcome-scene-reveal var(--openbitfun-motion-duration-normal) var(--openbitfun-motion-easing-enter) both;
+    animation: flint-fade-in var(--openbitfun-motion-duration-normal) var(--openbitfun-motion-easing-enter) both;
   }
 
   // The startup overlay owns this entrance, including the logo and text timing.
@@ -117,16 +117,6 @@
     vertical-align: -0.06em;
     background: currentColor;
     animation: welcome-cursor-blink 1s steps(1, end) infinite;
-  }
-}
-
-@keyframes welcome-scene-reveal {
-  from {
-    opacity: 0;
-  }
-
-  to {
-    opacity: 1;
   }
 }
 

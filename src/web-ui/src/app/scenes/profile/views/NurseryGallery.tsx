@@ -240,7 +240,7 @@ const NurseryGallery: React.FC = () => {
           className="nursery-gallery__chief-zone"
           title={t('chief.zoneTitle')}
         >
-          <section className="chief-spotlight" data-testid="nursery-chief-spotlight">
+          <section className="chief-spotlight" data-openbitfun-component="nursery-gallery" data-openbitfun-part="spotlight" data-testid="nursery-chief-spotlight">
             <div className="chief-spotlight__header">
               <div className="chief-spotlight__identity">
                 <span className="chief-spotlight__avatar" aria-hidden="true">
@@ -269,7 +269,7 @@ const NurseryGallery: React.FC = () => {
                   <p className="chief-spotlight__desc">{chiefSubtitle}</p>
                 </div>
               </div>
-              <div className="chief-spotlight__actions">
+              <div className="chief-spotlight__actions" data-openbitfun-component="nursery-gallery" data-openbitfun-part="spotlightActions">
                 <Button
                   type="button"
                   variant="primary"
@@ -302,7 +302,7 @@ const NurseryGallery: React.FC = () => {
                 </Button>
               </div>
             </div>
-            <div className="chief-spotlight__metrics">
+            <div className="chief-spotlight__metrics" data-openbitfun-component="nursery-gallery" data-openbitfun-part="spotlightMetrics">
               <div className="chief-spotlight__metric">
                 <span className="chief-spotlight__metric-label">{t('chief.metrics.writeSlots')}</span>
                 <span className="chief-spotlight__metric-value">

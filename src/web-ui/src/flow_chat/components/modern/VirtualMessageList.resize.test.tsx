@@ -6,7 +6,7 @@ import { activateSurface } from '@/infrastructure/peer-device/deviceSurface';
 import { VirtualMessageList } from './VirtualMessageList';
 import { getVirtualItemStableKey } from './virtualItemIdentity';
 import type { VirtualItem } from '../../store/modernFlowChatStore';
-import type { Session } from '../../types/flow-chat';
+import type { ActiveTurnRenderRange, Session } from '../../types/flow-chat';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const state = vi.hoisted(() => ({ items: [] as VirtualItem[], session: null as Session | null, processing: false }));
@@ -105,8 +105,27 @@ describe('settled transcript resizing (real controllers, supplied DOM geometry)'
     heights.set(getVirtualItemStableKey(items[1]), answerHeight);
     return items;
   }
-  const render = (contentWidth = 900, measurementSuspended = false) => act(() => root.render(
-    <VirtualMessageList latestTurnId="latest" contentWidth={contentWidth} measurementSuspended={measurementSuspended} />,
+  const render = (
+    contentWidth = 900,
+    measurementSuspended = false,
+    options?: {
+      isViewportActive?: boolean;
+      presentationMode?: 'tail' | 'history-window';
+      viewportMode?: 'live-tail' | 'history-reading';
+      historyWindow?: ActiveTurnRenderRange | null;
+      onHistoryWindowBoundaryIntent?: (direction: 'before' | 'after') => 'not-ready' | void;
+    },
+  ) => act(() => root.render(
+    <VirtualMessageList
+      latestTurnId="latest"
+      contentWidth={contentWidth}
+      measurementSuspended={measurementSuspended}
+      isViewportActive={options?.isViewportActive}
+      presentationMode={options?.presentationMode}
+      viewportMode={options?.viewportMode}
+      historyWindow={options?.historyWindow}
+      onHistoryWindowBoundaryIntent={options?.onHistoryWindowBoundaryIntent}
+    />,
   ));
   const tick = () => {
     now += 16;
@@ -350,5 +369,85 @@ describe('settled transcript resizing (real controllers, supplied DOM geometry)'
         expect(Math.abs(row.getBoundingClientRect().top - top)).toBeLessThanOrEqual(1);
       }
     }
+  });
+
+  it('pauses ResizeObserver scheduling and background history paging when isViewportActive=false or document.hidden=true, and resumes cleanly', async () => {
+    activateSurface('local');
+    state.items = [...Array.from({ length: 6 }, (_, index) => turn(`old-${index}`, 260)).flat(), ...turn('latest', 260)];
+    state.session = {
+      sessionId: 'history-session',
+      config: {},
+      dialogTurns: [],
+      isHistorical: true,
+      isPartial: true,
+      totalTurnCount: 40,
+    } as unknown as Session;
+    const historyWindow: ActiveTurnRenderRange = {
+      startOrdinal: 20,
+      endOrdinalExclusive: 27,
+      targetTurnId: 'old-0',
+      mode: 'history-window',
+    };
+    const boundaryIntent = vi.fn(() => 'not-ready' as const);
+    const flushMicrotasks = () => act(async () => { await Promise.resolve(); });
+
+    // 1. Start inactive in history-reading mode at the top boundary:
+    //    neither VirtualMessageList nor TanStack may attach a ResizeObserver to scroller,
+    //    and boundary paging must NOT fire even though the head boundary is on screen.
+    render(900, false, {
+      isViewportActive: false,
+      presentationMode: 'history-window',
+      viewportMode: 'history-reading',
+      historyWindow,
+      onHistoryWindowBoundaryIntent: boundaryIntent,
+    });
+    for (let i = 0; i < 6; i++) { resize(); tick(); }
+    await flushMicrotasks();
+    const scroller = host.querySelector<HTMLElement>('[data-flowchat-scroller]')!;
+    expect(observers.filter(observer => observer.targets.has(scroller)).length).toBe(0);
+    expect(boundaryIntent).not.toHaveBeenCalled();
+
+    // 2. Activate viewport and let the opening reveal settle (40 frames max) so
+    //    `isOpeningViewport()` clears; the falsifiable head history boundary
+    //    intent MUST now fire!
+    render(900, false, {
+      isViewportActive: true,
+      presentationMode: 'history-window',
+      viewportMode: 'history-reading',
+      historyWindow,
+      onHistoryWindowBoundaryIntent: boundaryIntent,
+    });
+    for (let i = 0; i < 60; i++) { resize(); tick(); }
+    await flushMicrotasks();
+    expect(host.querySelector('[data-open-viewport-settled="true"]')).not.toBeNull();
+    expect(observers.filter(observer => observer.targets.has(scroller)).length).toBeGreaterThan(0);
+    expect(boundaryIntent).toHaveBeenCalledWith(expect.stringMatching(/^(before|after)$/), expect.anything());
+
+    // 3. Hide the document via visibilitychange: all scroller observers
+    //    disconnect (including TanStack's viewport ResizeObserver) and scrolling
+    //    to the top boundary must NOT trigger history paging while hidden.
+    const originalHidden = Object.getOwnPropertyDescriptor(document, 'hidden');
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    try {
+      act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+      boundaryIntent.mockClear();
+      act(() => {
+        scroller.scrollTop = 0;
+        scroller.dispatchEvent(new Event('scroll'));
+      });
+      for (let i = 0; i < 6; i++) { resize(); tick(); }
+      await flushMicrotasks();
+      expect(observers.filter(observer => observer.targets.has(scroller)).length).toBe(0);
+      expect(boundaryIntent).not.toHaveBeenCalled();
+    } finally {
+      if (originalHidden) Object.defineProperty(document, 'hidden', originalHidden);
+      else Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+      act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    }
+
+    // 4. Document visible again: observers re-attach cleanly and resume layout.
+    for (let i = 0; i < 6; i++) { resize(); tick(); }
+    await flushMicrotasks();
+    expect(observers.filter(observer => observer.targets.has(scroller)).length).toBeGreaterThan(0);
   });
 });

@@ -411,26 +411,35 @@ export const VoiceInputSettingsSection: React.FC = () => {
   const title = '语音输入（STT）';
   if (readState !== 'ready') {
     return (
-      <ConfigPageSection title={title}>
-        {readState === 'loading' ? <ConfigLoadingState label={tCommon('status.loading')} /> : (
-          <ConfigRetryState
-            message={tErrors('config.loadError')}
-            retryLabel={tCommon('actions.retry')}
-            onRetry={() => {
-              setReadState('loading');
-              void readConfig(true);
-            }}
-          />
-        )}
-      </ConfigPageSection>
+      <div
+        data-openbitfun-component="voice-input-settings"
+        data-openbitfun-part="root"
+      >
+        <ConfigPageSection title={title}>
+          {readState === 'loading' ? <ConfigLoadingState label={tCommon('status.loading')} /> : (
+            <ConfigRetryState
+              message={tErrors('config.loadError')}
+              retryLabel={tCommon('actions.retry')}
+              onRetry={() => {
+                setReadState('loading');
+                void readConfig(true);
+              }}
+            />
+          )}
+        </ConfigPageSection>
+      </div>
     );
   }
 
   return (
-    <ConfigPageSection
-      title={title}
-      description="支持本地离线 sherpa-onnx、Google Gemini 多模态直传（一步识别+纠错）与 OpenAI 兼容云端识别"
+    <div
+      data-openbitfun-component="voice-input-settings"
+      data-openbitfun-part="root"
     >
+      <ConfigPageSection
+        title={title}
+        description="支持本地离线 sherpa-onnx、Google Gemini 多模态直传（一步识别+纠错）与 OpenAI 兼容云端识别"
+      >
       <ConfigPageRow label="启用语音输入" description="在输入框右下角显示麦克风按钮并启用快捷键听写" align="center">
         <Switch
           checked={config.enabled}
@@ -480,7 +489,7 @@ export const VoiceInputSettingsSection: React.FC = () => {
                 />
               </ConfigPageRow>
 
-              <div className="flint-voice-settings__models">
+              <div className="flint-voice-settings__models" data-openbitfun-component="voice-input-settings" data-openbitfun-part="models">
                 {(catalog?.models ?? []).map((model) => {
                   const isSelected = config.model_id === model.id;
                   const prep = model.preparation;
@@ -494,7 +503,7 @@ export const VoiceInputSettingsSection: React.FC = () => {
                       key={model.id}
                       className={`flint-voice-model-card ${isSelected ? 'flint-voice-model-card--selected' : ''}`}
                     >
-                      <div className="flint-voice-model-card__top">
+                      <div className="flint-voice-model-card__top" data-openbitfun-component="voice-input-settings" data-openbitfun-part="modelCard">
                         <div className="flint-voice-model-card__info">
                           <div className="flint-voice-model-card__title">
                             <span>{model.name}</span>
@@ -586,7 +595,7 @@ export const VoiceInputSettingsSection: React.FC = () => {
               </div>
             </>
           ) : activeProvider === 'gemini' ? (
-            <div className="flint-voice-settings__cloud">
+            <div className="flint-voice-settings__cloud" data-openbitfun-component="voice-input-settings" data-openbitfun-part="cloud">
               <div className="flint-voice-presets">
                 {GEMINI_PRESETS.map(preset => (
                   <Button
@@ -891,6 +900,7 @@ export const VoiceInputSettingsSection: React.FC = () => {
           </div>
         </>
       ) : null}
-    </ConfigPageSection>
+      </ConfigPageSection>
+    </div>
   );
 };

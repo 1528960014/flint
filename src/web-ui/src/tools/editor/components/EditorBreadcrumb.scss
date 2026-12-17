@@ -95,7 +95,7 @@ $_dropdown-width: 220px;
   }
 
   &__spinner {
-    animation: breadcrumb-spin 0.8s linear infinite;
+    animation: flint-spin 0.8s linear infinite;
   }
 
   &__empty {
@@ -117,10 +117,6 @@ $_dropdown-width: 220px;
     opacity: 1;
     transform: translateY(0);
   }
-}
-
-@keyframes breadcrumb-spin {
-  to { transform: rotate(360deg); }
 }
 
 @media (prefers-reduced-motion: reduce) {

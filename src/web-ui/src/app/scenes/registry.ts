@@ -22,7 +22,6 @@ import type { SceneTabDef, SceneTabIcon, SceneTabId } from '../components/SceneB
 import { getSceneViewId } from '../components/SceneBar/types';
 import { parseProjectResourceTarget } from './project-resources/projectResourceTarget';
 import { moduleRegistry, WORKBENCH_MODULE_ID, TASKS_MODULE_ID, SETTINGS_MODULE_ID, pluginModule } from './modules';
-import './extensions/localPlugins';
 
 function catalogSceneIcon(name: IconName): SceneTabIcon {
   return function CatalogSceneIcon() {
@@ -87,6 +86,15 @@ export const SCENE_TAB_REGISTRY: SceneTabDef[] = [
     label: 'Command Center',
     labelKey: 'scenes.superAgent',
     Icon: Radar,
+    pinned: false,
+    singleton: true,
+    defaultOpen: false,
+  },
+  {
+    id: 'collab-room' as SceneTabId,
+    label: 'Collab Room',
+    labelKey: 'scenes.collabRoom',
+    Icon: Users,
     pinned: false,
     singleton: true,
     defaultOpen: false,

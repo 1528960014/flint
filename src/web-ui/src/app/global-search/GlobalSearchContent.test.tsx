@@ -252,10 +252,13 @@ describe('GlobalSearchContent accessibility', () => {
     act(() => origin.dispatchEvent(claimed));
     expect(open()).toBe(false);
 
-    origin.setAttribute('role', 'alertdialog');
-    press(origin);
+    // A modal layer registered with the overlay stack owns the keys; unregistered
+    // DOM roles no longer do (legacy modal sniffing retired with Settings).
+    const blocking = <Dialog open onOpenChange={() => {}} aria-label="Blocking"><input aria-label="Blocking field" /></Dialog>;
+    act(() => root.render(<><button /><GlobalSearchRoot />{blocking}</>));
+    press(container.querySelector('button')!);
     expect(open()).toBe(false);
-    origin.removeAttribute('role');
+    act(() => root.render(<><button /><GlobalSearchRoot /></>));
 
     for (const scope of ['editor', 'terminal']) {
       origin.setAttribute('data-shortcut-scope', scope);

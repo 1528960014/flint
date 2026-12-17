@@ -143,3 +143,9 @@ fieldset.openbitfun-generative-widget-panel__app {
   padding: 0;
   border: 0;
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .openbitfun-generative-widget-panel__skeleton span {
+    animation: none;
+  }
+}

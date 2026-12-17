@@ -496,7 +496,7 @@ describe('OrchestrationWorkerToolCard', () => {
       root.render(<OrchestrationWorkerToolCard toolItem={item} config={baseConfig} />);
     });
 
-    const capsule = container.querySelector('[data-openbitfun-component="delegation-capsule-card"][data-openbitfun-part="root"]');
+    const capsule = container.querySelector('[data-delegation-capsule="true"][data-openbitfun-part="root"]');
     expect(capsule).not.toBeNull();
     expect(capsule?.getAttribute('data-state')).toBe('completed');
     // Must use real AssistantAvatar, never the goblin SubagentCharacterTile
@@ -589,7 +589,7 @@ describe('OrchestrationWorkerToolCard', () => {
       root.render(<OrchestrationWorkerToolCard toolItem={item} config={baseConfig} />);
     });
 
-    const capsule = container.querySelector('[data-openbitfun-component="delegation-capsule-card"][data-openbitfun-part="root"]');
+    const capsule = container.querySelector('[data-delegation-capsule="true"][data-openbitfun-part="root"]');
     expect(capsule?.getAttribute('data-state')).toBe('running');
     expect(container.textContent).toContain('哈基米');
     expect(container.textContent).not.toContain('demo0001');

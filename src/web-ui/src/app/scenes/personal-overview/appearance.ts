@@ -7,7 +7,6 @@ export const personalOverviewAppearanceDescriptor: AppearanceSurfaceDescriptor =
     { id: 'metrics' },
     { id: 'activity' },
     { id: 'agents' },
-    { id: 'catalog' },
     { id: 'miniAppLogos' },
   ],
 };

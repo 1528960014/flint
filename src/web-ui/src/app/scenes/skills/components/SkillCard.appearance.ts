@@ -3,7 +3,7 @@ import type { AppearanceSurfaceDescriptor } from '@/infrastructure/appearance';
 export const skillCardAppearanceDescriptor: AppearanceSurfaceDescriptor = {
   id: 'skill-card',
   parts: [
-    { id: 'root' }, { id: 'header' }, { id: 'open' }, { id: 'icon' },
+    { id: 'root' }, { id: 'open' },
     { id: 'body' }, { id: 'titleRow' }, { id: 'name' },
     { id: 'description' }, { id: 'actions' }, { id: 'action' },
   ],

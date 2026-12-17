@@ -17,9 +17,9 @@
     @include surfaces.floating;
 
     border-radius: var(--openbitfun-control-composer-surface-radius, var(--openbitfun-radius-lg));
-    border-color: var(--flint-hairline-elevated, var(--openbitfun-color-border-subtle));
-    box-shadow: var(--flint-shadow-floating, var(--openbitfun-shadow-md));
-    animation: flint-band-reveal var(--flint-dur-mid, 220ms) var(--flint-ease-arc, cubic-bezier(0.2, 1.08, 0.32, 1)) both;
+    border-color: var(--flint-hairline-elevated);
+    box-shadow: var(--flint-shadow-floating);
+    animation: flint-band-reveal var(--flint-dur-mid) var(--flint-ease-arc) both;
   }
 
   &__title {

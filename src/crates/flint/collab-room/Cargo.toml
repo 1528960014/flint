@@ -1,0 +1,58 @@
+[package]
+name = "flint-collab-room"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+description = "Platform-agnostic local engine for Flint Collab Room: SQLite event journal, causal merge, SyncVector catch-up, Rekey state machine, PolicyGuard, RoomIsolated memory bridge, and unified /v2/room runtime"
+
+[lib]
+name = "flint_collab_room"
+path = "src/lib.rs"
+
+[features]
+default = []
+runtime = [
+    "dep:async-trait",
+    "dep:axum",
+    "dep:flint-host-paths",
+    "dep:futures-util",
+    "dep:reqwest",
+    "dep:tokio",
+    "dep:tokio-tungstenite",
+    "dep:tokio-util",
+    "dep:url",
+    "dep:urlencoding",
+]
+
+[dependencies]
+async-trait = { workspace = true, optional = true }
+axum = { workspace = true, optional = true }
+base64 = { workspace = true }
+chrono = { workspace = true }
+flint-collab-protocol = { path = "../collab-protocol" }
+flint-host-paths = { path = "../host-paths", optional = true }
+flint-memory2 = { path = "../memory2" }
+flint-mobile-protocol = { path = "../mobile-protocol" }
+futures-util = { workspace = true, optional = true }
+hex = { workspace = true }
+hmac = { workspace = true }
+log = { workspace = true }
+reqwest = { workspace = true, features = ["http2", "json", "rustls-no-provider"], optional = true }
+rusqlite = { workspace = true, features = ["bundled"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"], optional = true }
+tokio-tungstenite = { workspace = true, features = ["connect", "rustls-tls-native-roots"], optional = true }
+tokio-util = { workspace = true, optional = true }
+url = { workspace = true, optional = true }
+urlencoding = { workspace = true, optional = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

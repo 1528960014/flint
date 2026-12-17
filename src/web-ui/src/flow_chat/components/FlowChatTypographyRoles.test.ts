@@ -153,8 +153,13 @@ describe('FlowChat semantic typography roles', () => {
       );
     }
     expect(label).toContain('line-height: var(--openbitfun-type-action-row-line-height);');
-    expectRole(reasoning, '&__title {', 'control');
-    expectRole(reasoning, '&__option-label {', 'control');
+    // The effort-routing rework consolidated the old __title and __option-label
+    // surfaces: the status label moved onto the trigger, and the menu options
+    // became the Tern-port effort slider, which owns its own row styling. The
+    // wrapper keeps the trigger label on the control role and must not
+    // recreate option-label sizing next to the slider.
+    expectRole(reasoning, '&__trigger-label {', 'control');
+    expect(reasoning).not.toContain('&__option-label {');
   });
 
   it('separates readable content, support text, metadata, and micro badges', () => {

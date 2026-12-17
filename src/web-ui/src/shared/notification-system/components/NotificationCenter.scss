@@ -265,12 +265,8 @@
   }
 
   &__spinner {
-    animation: openbitfun-notification-center-spin 1s linear infinite;
+    animation: flint-spin 1s linear infinite;
   }
-}
-
-@keyframes openbitfun-notification-center-spin {
-  to { transform: rotate(360deg); }
 }
 
 @media (hover: hover) and (pointer: fine) {

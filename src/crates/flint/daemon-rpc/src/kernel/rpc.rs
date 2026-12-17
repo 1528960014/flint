@@ -349,6 +349,7 @@ pub fn register_kernel_commands(router: &mut DaemonRouter, manager: Arc<DaemonKe
                 let req = unwrap_request(&params);
                 let sid = value_str(req, &["sessionId", "session_id"])
                     .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?;
+                mgr.deny_if_collab_session(sid)?;
                 let turn = value_str(
                     req,
                     &["dialogTurnId", "dialog_turn_id", "turnId", "turn_id"],
@@ -383,6 +384,7 @@ pub fn register_kernel_commands(router: &mut DaemonRouter, manager: Arc<DaemonKe
                 let req = unwrap_request(&params);
                 let session_id = value_str(req, &["sessionId", "session_id"])
                     .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?;
+                mgr.deny_if_collab_session(session_id)?;
                 let mut active_turn_id = mgr.active_turn_id(session_id);
                 let mut was_busy = mgr.is_session_busy(session_id);
                 if mgr.has_session(session_id) {

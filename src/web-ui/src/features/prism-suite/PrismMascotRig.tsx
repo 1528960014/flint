@@ -352,6 +352,8 @@ export const PrismMascotRig: React.FC<PrismMascotRigProps> = ({ busy = false }) 
   return (
     <div
       className="ag-cs-crab ag-cs-dual-stage prism-mascot-host"
+      data-openbitfun-component="prism-suite"
+      data-openbitfun-part="mascotRig"
       data-testid="prism-mascot-rig"
       data-mascot-stage="true"
       data-habitat-pref={habitatMode}
@@ -361,12 +363,16 @@ export const PrismMascotRig: React.FC<PrismMascotRigProps> = ({ busy = false }) 
       <div
         ref={stageRef}
         className="prism-mascot-host__stage"
+        data-openbitfun-component="prism-suite"
+        data-openbitfun-part="mascotStage"
         aria-hidden="true"
       />
       <button
         type="button"
         tabIndex={-1}
         className="prism-mascot-host__habitat-trigger"
+        data-openbitfun-component="prism-suite"
+        data-openbitfun-part="mascotTrigger"
         data-testid="prism-habitat-switcher"
         data-habitat-mode={habitatMode}
         data-habitat-active={displayProp || undefined}
@@ -380,6 +386,8 @@ export const PrismMascotRig: React.FC<PrismMascotRigProps> = ({ busy = false }) 
       {habitatBadge && (
         <span
           className="prism-mascot-host__habitat-toast"
+          data-openbitfun-component="prism-suite"
+          data-openbitfun-part="mascotToast"
           data-testid="prism-habitat-toast"
           role="status"
           aria-live="polite"

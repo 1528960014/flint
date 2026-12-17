@@ -105,7 +105,7 @@
     color: var(--image-analysis-primary);
     
     .spinner {
-      animation: image-analysis-spin 1s linear infinite;
+      animation: flint-spin 1s linear infinite;
     }
   }
   
@@ -125,15 +125,6 @@
 
 .image-analysis-card__retry {
   margin-left: 8px;
-}
-
-@keyframes image-analysis-spin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {

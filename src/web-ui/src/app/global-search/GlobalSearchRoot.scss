@@ -22,11 +22,11 @@ $chevron-box-slack: 5px;
   isolation: isolate;
   // The material and content clip themselves; the elevation layer stays outside.
   overflow: visible;
-  border-color: var(--flint-hairline-elevated, var(--openbitfun-color-border-strong));
-  box-shadow: var(--flint-shadow-floating, var(--openbitfun-shadow-overlay));
+  border-color: var(--flint-hairline-elevated);
+  box-shadow: var(--flint-shadow-floating);
   // Keep entrance opacity at 1 so the glass layer can sample the page backdrop.
   animation-name: global-search-surface-enter;
-  animation-timing-function: var(--flint-ease-arc, cubic-bezier(0.2, 1.08, 0.32, 1));
+  animation-timing-function: var(--flint-ease-arc);
 
   &[data-state='exiting'] {
     // Finish fading before Dialog releases its retained exit surface.
@@ -78,9 +78,9 @@ $chevron-box-slack: 5px;
     clip-path: inset(0 round var(--openbitfun-overlay-dialog-surface-radius));
     // Use the same reading material as menus; a white wash over a dark
     // palette made secondary text depend on the window behind the dialog.
-    background: var(--flint-glass-floating, var(--openbitfun-color-surface-raised));
-    -webkit-backdrop-filter: var(--openbitfun-effect-blur-strong);
-    backdrop-filter: var(--openbitfun-effect-blur-strong);
+    background: var(--flint-glass-floating);
+    -webkit-backdrop-filter: var(--flint-backdrop-floating);
+    backdrop-filter: var(--flint-backdrop-floating);
     // Retain the glass plane when hover marquees promote content to new layers.
     transform: translateZ(0);
     pointer-events: none;
@@ -102,6 +102,12 @@ $chevron-box-slack: 5px;
     backdrop-filter: none;
 
     .global-search-dialog__material { display: none; }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .global-search-dialog {
+    animation: none;
   }
 }
 
@@ -550,9 +556,9 @@ $chevron-box-slack: 5px;
   min-inline-size: 2.2em;
   min-block-size: 1.6em;
   padding-inline: var(--openbitfun-space-1);
-  border: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-default);
+  border: var(--openbitfun-border-width-default) solid var(--flint-hairline-elevated);
   box-shadow:
-    var(--flint-specular-subtle, none),
+    var(--flint-specular-subtle),
     0 1px 0 color-mix(in srgb, var(--openbitfun-color-content-on-light) 10%, transparent);
   font-variant-numeric: tabular-nums;
 
@@ -803,18 +809,19 @@ $chevron-box-slack: 5px;
     }
 
     &:hover {
-      border-color: var(--openbitfun-color-border-default);
+      border-color: var(--flint-hairline-elevated);
       background: var(--openbitfun-color-action-neutral-surface-hover);
-      box-shadow: var(--flint-shadow-card, none);
+      box-shadow: var(--flint-shadow-card);
     }
 
     &:active:not(:disabled) {
-      transform: scale(var(--flint-press-scale-row, 0.988));
+      transform: scale(var(--flint-press-scale-row));
     }
 
     &.is-selected {
+      border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 32%, var(--flint-hairline-elevated));
       background: var(--openbitfun-color-selection-surface);
-      box-shadow: var(--flint-shadow-card, none);
+      box-shadow: var(--flint-shadow-card), var(--flint-specular-subtle);
     }
 
     &--action {
@@ -918,7 +925,7 @@ $chevron-box-slack: 5px;
   }
 
   .global-search__footer {
-    border-block-start: var(--openbitfun-border-width-default) solid var(--flint-hairline, var(--openbitfun-color-border-subtle));
+    border-block-start: var(--openbitfun-border-width-default) solid var(--flint-hairline);
     flex-basis: auto;
     min-height: var(--openbitfun-control-height-md);
     align-items: center;
@@ -1011,10 +1018,10 @@ $chevron-box-slack: 5px;
     box-sizing: border-box;
     padding-block: var(--openbitfun-space-component-block);
     padding-inline: var(--global-search-modal-inline-end-inset);
-    border-block-end: var(--openbitfun-border-width-default) solid var(--flint-hairline, var(--openbitfun-color-border-subtle));
+    border-block-end: var(--openbitfun-border-width-default) solid var(--flint-hairline);
     transition:
-      border-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
-      box-shadow var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease);
+      border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      box-shadow var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &:has(input:focus-visible) {
       border-block-end-color: var(--openbitfun-color-focus-ring);
@@ -1135,11 +1142,13 @@ $chevron-box-slack: 5px;
   max-height: min(240px, calc(100vh - 16px));
   overflow-y: auto;
   padding: 10px 14px;
-  background: var(--flint-glass-floating, var(--openbitfun-color-surface-raised));
-  border: var(--openbitfun-border-width-default) solid var(--flint-hairline-elevated, var(--openbitfun-color-border-strong));
-  border-radius: var(--openbitfun-overlay-menu-surface-radius);
-  box-shadow: var(--flint-shadow-floating, var(--openbitfun-shadow-overlay));
   color: var(--openbitfun-color-content-primary);
+  background: var(--flint-glass-floating);
+  -webkit-backdrop-filter: var(--flint-backdrop-floating);
+  backdrop-filter: var(--flint-backdrop-floating);
+  border: var(--openbitfun-border-width-default) solid var(--flint-hairline-elevated);
+  border-radius: var(--openbitfun-overlay-menu-surface-radius);
+  box-shadow: var(--flint-shadow-floating);
   font-family: var(--openbitfun-type-body-sm-font-family);
   font-size: var(--openbitfun-type-meta-font-size);
 }
@@ -1179,4 +1188,12 @@ $chevron-box-slack: 5px;
   font-family: var(--openbitfun-type-code-sm-font-family);
   font-size: var(--openbitfun-type-micro-font-size);
   margin-block-start: 2px;
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .global-search__diagnostics-panel {
+    background: var(--openbitfun-color-surface-raised);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }

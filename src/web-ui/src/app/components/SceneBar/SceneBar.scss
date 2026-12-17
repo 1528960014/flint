@@ -23,9 +23,9 @@
     min-width: 84px;
     min-block-size: 0;
     transition:
-      flex-basis 180ms var(--flint-ease-snappy, cubic-bezier(0.2, 0, 0, 1)),
-      max-width 180ms var(--flint-ease-snappy, cubic-bezier(0.2, 0, 0, 1)),
-      min-width 180ms var(--flint-ease-snappy, cubic-bezier(0.2, 0, 0, 1));
+      flex-basis 180ms var(--flint-ease-snappy),
+      max-width 180ms var(--flint-ease-snappy),
+      min-width 180ms var(--flint-ease-snappy);
 
     // Pinned tabs stay compact yet legible and immune to auto-archiving.
     &[data-pinned='true'] {
@@ -232,7 +232,7 @@
     color: var(--openbitfun-color-content-muted);
     opacity: 0.72;
     flex-shrink: 0;
-    transition: opacity var(--flint-dur-fast, 140ms) ease;
+    transition: opacity var(--flint-dur-fast) ease;
   }
 
   &__item:hover &__pin-mark {
@@ -317,8 +317,8 @@
     transform: translate3d(-50%, 0, 0) scale(0.8);
     transform-origin: center bottom;
     transition:
-      opacity 200ms var(--flint-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),
-      transform 200ms var(--flint-ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+      opacity 200ms var(--flint-ease-spring),
+      transform 200ms var(--flint-ease-spring);
   }
 
   // Layer 2: Solid, crisp 2px integer-aligned LED light bar beneath the avatar.
@@ -338,8 +338,8 @@
     transform: translate3d(-50%, 0, 0) scaleX(0.4);
     transform-origin: center center;
     transition:
-      opacity 200ms var(--flint-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),
-      transform 200ms var(--flint-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),
+      opacity 200ms var(--flint-ease-spring),
+      transform 200ms var(--flint-ease-spring),
       box-shadow 200ms ease;
   }
 
@@ -501,7 +501,7 @@
     transition:
       color var(--flint-dur-fast) var(--flint-ease-snappy),
       background-color var(--flint-dur-fast) var(--flint-ease-snappy),
-      transform var(--flint-dur-fast) var(--flint-ease-arc, var(--flint-ease-snappy));
+      transform var(--flint-dur-fast) var(--flint-ease-arc);
 
     &.has-count {
       padding: 0 7px;
@@ -537,7 +537,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    transition: transform 220ms var(--flint-ease-arc, var(--flint-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)));
+    transition: transform 220ms var(--flint-ease-arc);
 
     &.is-bump {
       transform: scale(1.22);
@@ -567,9 +567,9 @@
 
   .openbitfun-scene-bar [data-scene-bar-part='closeTab'] {
     transition:
-      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
-      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
-      transform var(--flint-dur-fast, 140ms) var(--flint-ease-arc, ease);
+      color var(--flint-dur-fast) var(--flint-ease-snappy),
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-arc);
 
     &:hover:not(:disabled) {
       color: var(--openbitfun-color-status-danger-emphasis);

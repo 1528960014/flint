@@ -151,3 +151,10 @@ it('a closed event from the prior window during reopen cannot swallow the new co
   await reopening;
   expect(pip()).toMatchObject({ appId: 'new', corner: 'tl', visible: true });
 });
+
+it('rejects unsafe appId and non-http(s)/spark URLs across all desktop runtimes', async () => {
+  await expect(openSparkPipWindow({ appId: '../escape' })).rejects.toThrow(/Invalid Spark PiP app id/);
+  await expect(openSparkPipWindow({ appId: 'timer', url: 'javascript:alert(1)' })).rejects.toThrow(/Invalid Spark PiP URL/);
+  await expect(openSparkPipWindow({ appId: 'timer', url: 'file:///C:/Windows/System32/calc.exe' })).rejects.toThrow(/Invalid Spark PiP URL/);
+  expect(invoke).not.toHaveBeenCalled();
+});

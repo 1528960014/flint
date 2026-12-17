@@ -29,7 +29,7 @@ export interface MobileGatewayStatus {
   enabled: boolean;
   lanListening: boolean;
   lanPort: number;
-  lanUrls: string[];      // e.g. ["ws://192.168.1.105:18790/mobile/v1"]
+  lanUrls: string[];      // e.g. ["ws://192.0.2.10:18790/mobile/v1"]
   relayUrl: string | null;
   relayConnected: boolean;
   hostId: string;

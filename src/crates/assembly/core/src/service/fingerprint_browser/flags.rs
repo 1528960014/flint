@@ -47,8 +47,39 @@ pub fn sanitize_disable_spoofing(items: &[String]) -> Vec<String> {
     out
 }
 
+fn has_control_or_newline(s: &str) -> bool {
+    s.chars().any(|c| c.is_control() || matches!(c, '\r' | '\n'))
+}
+
 fn non_empty_trimmed(value: Option<&str>) -> Option<&str> {
-    value.map(str::trim).filter(|s| !s.is_empty())
+    value
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !has_control_or_newline(s))
+}
+
+/// Validates an optional Chromium initial navigation URL:
+/// - rejects empty strings, control characters/newlines, and `-`-prefixed flag strings;
+/// - allows only `http://`, `https://`, or `about:blank` (case-insensitive).
+pub fn sanitize_initial_url(value: Option<&str>) -> Option<&str> {
+    let url = non_empty_trimmed(value)?;
+    if url.starts_with('-') {
+        return None;
+    }
+    if url.eq_ignore_ascii_case("about:blank") {
+        return Some(url);
+    }
+    let lower = url.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        let rest = if lower.starts_with("https://") {
+            &url[8..]
+        } else {
+            &url[7..]
+        };
+        if !rest.is_empty() && !rest.starts_with('/') && !rest.chars().any(char::is_whitespace) {
+            return Some(url);
+        }
+    }
+    None
 }
 
 fn proxy_has_embedded_credentials(proxy: &str) -> bool {
@@ -170,7 +201,8 @@ pub fn build_chromium_launch_args(
         args.push("--headless=new".to_string());
     }
 
-    if let Some(url) = non_empty_trimmed(initial_url) {
+    if let Some(url) = sanitize_initial_url(initial_url) {
+        args.push("--".to_string());
         args.push(url.to_string());
     }
 
@@ -328,6 +360,75 @@ mod tests {
             let seed = generate_random_seed();
             assert!(seed > 0);
             assert!(seed <= i32::MAX as u32);
+        }
+    }
+
+    #[test]
+    fn security_rejects_control_chars_and_newline_arg_injection_in_flags() {
+        let mut profile = sample_profile();
+        profile.lang = Some("zh-CN\n--gpu-launcher=calc.exe".to_string());
+        profile.accept_lang = Some("zh-CN\r\n--load-extension=/tmp/evil".to_string());
+        profile.timezone = Some("Asia/Shanghai\n--no-sandbox".to_string());
+        profile.platform_version = Some("10.0.0\0--evil".to_string());
+        profile.brand = "Chrome\n--disable-web-security".to_string();
+        profile.brand_version = Some("150\n--evil".to_string());
+        profile.proxy_server = Some("http://127.0.0.1:7890\n--evil".to_string());
+
+        let flags = build_fingerprint_flags(&profile);
+        assert!(flags.iter().all(|f| !f.contains('\n') && !f.contains('\r') && !f.contains('\0')));
+        assert!(!flags.iter().any(|f| f.contains("--gpu-launcher")));
+        assert!(!flags.iter().any(|f| f.contains("--load-extension")));
+        assert!(!flags.iter().any(|f| f.contains("--no-sandbox")));
+        assert!(!flags.iter().any(|f| f.contains("--disable-web-security")));
+        assert!(flags.contains(&"--fingerprint-brand=Chrome".to_string()));
+
+        let env = build_slipwing_browser_env(&PathBuf::from("C:/fp/chrome.exe"), &profile);
+        let env_map: std::collections::HashMap<_, _> = env.into_iter().collect();
+        assert!(!env_map.contains_key("AGENT_BROWSER_PROXY"));
+        let args = env_map.get("AGENT_BROWSER_ARGS").unwrap();
+        assert!(!args.lines().any(|line| line.starts_with("--gpu-launcher")));
+        assert!(args.lines().any(|line| line == "--disable-spoofing=gpu,canvas"));
+    }
+
+    #[test]
+    fn security_initial_url_allows_http_https_about_blank_and_blocks_flags_or_schemes() {
+        let profile = sample_profile();
+
+        // Allowed URLs get separated with `--`
+        for allowed in ["https://example.com/a?b=1", "http://127.0.0.1:8080", "about:blank"] {
+            let args = build_chromium_launch_args(
+                &profile,
+                &PathBuf::from("C:/tmp/profile"),
+                Some(9222),
+                true,
+                Some(allowed),
+            );
+            let len = args.len();
+            assert_eq!(args[len - 2], "--");
+            assert_eq!(args[len - 1], allowed);
+            assert!(args.contains(&"--disable-spoofing=gpu,canvas".to_string()));
+        }
+
+        // Disallowed URLs (CLI flag injection, dangerous schemes, newline injection) are dropped
+        for blocked in [
+            "--gpu-launcher=calc.exe",
+            "-flag",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "chrome://settings",
+            "https://example.com\n--no-sandbox",
+            "https://example.com --no-sandbox",
+        ] {
+            let args = build_chromium_launch_args(
+                &profile,
+                &PathBuf::from("C:/tmp/profile"),
+                Some(9222),
+                false,
+                Some(blocked),
+            );
+            assert!(!args.iter().any(|a| a == blocked), "blocked URL leaked: {blocked}");
+            assert!(!args.contains(&"--".to_string()));
+            assert!(args.iter().any(|a| a.starts_with("--disable-spoofing=") && a.contains("canvas")));
         }
     }
 }

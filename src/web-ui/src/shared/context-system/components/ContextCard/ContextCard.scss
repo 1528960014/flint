@@ -91,7 +91,7 @@
   
   &__spinner {
     color: var(--openbitfun-color-accent-default);
-    animation: openbitfun-context-spin 1s linear infinite;
+    animation: flint-spin 1s linear infinite;
   }
   
   
@@ -363,17 +363,6 @@
     .openbitfun-context-card__icon {
       color: var(--openbitfun-color-status-success-content);
     }
-  }
-}
-
-
-
-@keyframes openbitfun-context-spin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
   }
 }
 

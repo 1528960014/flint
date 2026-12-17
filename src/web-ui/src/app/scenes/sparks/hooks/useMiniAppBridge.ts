@@ -755,7 +755,14 @@ export function useMiniAppBridge(
           return;
         }
 
-        if (await handleSparkSurfaceRpc({ app, method, params, reply, replyError })) {
+        if (await handleSparkSurfaceRpc({
+          app,
+          method,
+          params,
+          strictRuntime: strictRuntimeRef.current,
+          reply,
+          replyError,
+        })) {
           return;
         }
 

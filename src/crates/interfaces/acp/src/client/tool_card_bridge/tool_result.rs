@@ -16,12 +16,131 @@ use serde_json::{json, Map, Value};
 const MAX_TEXT_DEPTH: usize = 8;
 
 pub(super) fn normalize_tool_result(tool_name: &str, result: Value) -> Value {
+    if is_mcp_tool_name(tool_name) {
+        return normalize_mcp_result(result);
+    }
     match tool_name {
         "Grep" => normalize_grep_result(result),
         "Glob" => normalize_glob_result(result),
         "ExecCommand" | "RunCode" => normalize_output_result(result),
         "Edit" | "Write" | "Delete" | "Read" => normalize_file_result(result),
         _ => result,
+    }
+}
+
+fn is_mcp_tool_name(tool_name: &str) -> bool {
+    let lower = tool_name.trim().to_ascii_lowercase();
+    lower.starts_with("mcp__") || lower.starts_with("mcp_")
+}
+
+/// 将 ACP 嵌套的 `content: [{ type: "content", content: ... }]` 及 `resource_link`
+/// 规范化为前端 `MCPToolDisplay` / `OrchestrationWorkerToolCard` 可直接读取的扁平 MCP `content` 数组。
+fn normalize_mcp_result(result: Value) -> Value {
+    match result {
+        Value::String(text) => {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                if let Ok(Value::Object(parsed)) = serde_json::from_str::<Value>(trimmed) {
+                    if parsed.get("content").is_some_and(Value::is_array) {
+                        return normalize_mcp_result(Value::Object(parsed));
+                    }
+                }
+            }
+            json!({
+                "content": [{ "type": "text", "text": text }]
+            })
+        }
+        Value::Object(mut object) => {
+            if let Some(Value::Array(items)) = object.remove("content") {
+                let mut normalized_items = Vec::with_capacity(items.len());
+                for item in items {
+                    normalize_mcp_content_item(item, &mut normalized_items);
+                }
+                object.insert("content".to_string(), Value::Array(normalized_items));
+            } else if let Some(raw_text) = object
+                .get("rawOutput")
+                .and_then(Value::as_str)
+                .filter(|text| !text.trim().is_empty())
+                .map(ToString::to_string)
+            {
+                object.insert(
+                    "content".to_string(),
+                    json!([{ "type": "text", "text": raw_text }]),
+                );
+            }
+            Value::Object(object)
+        }
+        other => other,
+    }
+}
+
+fn normalize_mcp_content_item(item: Value, out: &mut Vec<Value>) {
+    let Value::Object(mut obj) = item else {
+        out.push(item);
+        return;
+    };
+
+    let item_type = obj
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+
+    match item_type.as_str() {
+        "content" => {
+            if let Some(inner) = obj.remove("content") {
+                normalize_mcp_content_item(inner, out);
+            } else {
+                out.push(Value::Object(obj));
+            }
+        }
+        "tool-result" => {
+            if let Some(Value::Array(nested)) = obj.remove("content") {
+                for nested_item in nested {
+                    normalize_mcp_content_item(nested_item, out);
+                }
+            } else {
+                out.push(Value::Object(obj));
+            }
+        }
+        "resource_link" => {
+            let mut resource = Map::new();
+            if let Some(uri) = obj.remove("uri") {
+                resource.insert("uri".to_string(), uri);
+            }
+            if let Some(name) = obj.remove("name") {
+                resource.insert("name".to_string(), name);
+            }
+            if let Some(description) = obj.remove("description").or_else(|| obj.remove("title")) {
+                resource.insert("description".to_string(), description);
+            }
+            if let Some(mime) = obj.remove("mime_type").or_else(|| obj.remove("mimeType")) {
+                resource.insert("mime_type".to_string(), mime);
+            }
+            out.push(json!({
+                "type": "resource",
+                "resource": Value::Object(resource),
+            }));
+        }
+        "image" => {
+            if !obj.contains_key("mime_type") {
+                if let Some(mime) = obj.get("mimeType").cloned() {
+                    obj.insert("mime_type".to_string(), mime);
+                }
+            }
+            out.push(Value::Object(obj));
+        }
+        "resource" => {
+            if let Some(Value::Object(res)) = obj.get_mut("resource") {
+                if !res.contains_key("mime_type") {
+                    if let Some(mime) = res.get("mimeType").cloned() {
+                        res.insert("mime_type".to_string(), mime);
+                    }
+                }
+            }
+            out.push(Value::Object(obj));
+        }
+        _ => out.push(Value::Object(obj)),
     }
 }
 
@@ -415,5 +534,58 @@ mod tests {
 
         let glob = json!({ "files": ["a.rs"] });
         assert_eq!(normalize_tool_result("Glob", glob.clone()), glob);
+    }
+
+    #[test]
+    fn flattens_acp_mcp_content_and_resource_link_blocks() {
+        let resource_link = json!({
+            "content": [{
+                "type": "content",
+                "content": {
+                    "type": "resource_link",
+                    "name": "mcp_tool_output",
+                    "title": "Output stored at file:///C:/tmp/output.txt",
+                    "uri": "file:///C:/tmp/output.txt"
+                }
+            }],
+            "rawOutput": "file:///C:/tmp/output.txt"
+        });
+        let normalized = normalize_tool_result(
+            "mcp__flint-orchestration__super_agent_overview",
+            resource_link,
+        );
+        assert_eq!(normalized["content"][0]["type"], "resource");
+        assert_eq!(
+            normalized["content"][0]["resource"]["uri"],
+            "file:///C:/tmp/output.txt"
+        );
+        assert_eq!(
+            normalized["content"][0]["resource"]["name"],
+            "mcp_tool_output"
+        );
+        assert_eq!(
+            normalized["content"][0]["resource"]["description"],
+            "Output stored at file:///C:/tmp/output.txt"
+        );
+        assert_eq!(normalized["rawOutput"], "file:///C:/tmp/output.txt");
+
+        let wrapped_text = json!({
+            "content": [{
+                "type": "content",
+                "content": {
+                    "type": "text",
+                    "text": "{\"mission\":{\"id\":\"msn_1\"}}"
+                }
+            }]
+        });
+        let normalized_text = normalize_tool_result(
+            "mcp__flint-orchestration__super_agent_dispatch",
+            wrapped_text,
+        );
+        assert_eq!(normalized_text["content"][0]["type"], "text");
+        assert_eq!(
+            normalized_text["content"][0]["text"],
+            "{\"mission\":{\"id\":\"msn_1\"}}"
+        );
     }
 }

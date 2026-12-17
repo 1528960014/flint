@@ -223,7 +223,6 @@
   height: 100%;
   border-radius: inherit;
   background: var(--openbitfun-color-accent-default);
-  transition: width var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard);
 
   &--indeterminate {
     width: 38%;

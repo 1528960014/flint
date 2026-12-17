@@ -1,11 +1,4 @@
-@keyframes flint-inspector-spin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
-}
+
 
 @keyframes flint-inspector-breathe {
   0%, 100% {
@@ -30,7 +23,7 @@
   text-align: left;
 
   .is-spin {
-    animation: flint-inspector-spin 600ms linear infinite;
+    animation: flint-spin 600ms linear infinite;
   }
 
   /* 1. Compact Workspace Context Strip */

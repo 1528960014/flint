@@ -6,6 +6,7 @@ import { MenuContext, ContextType, FlowChatContext } from '../types/context.type
 import { commandExecutor } from '../commands/CommandExecutor';
 import { globalEventBus } from '../../../infrastructure/event-bus';
 import { i18nService } from '../../../infrastructure/i18n';
+import { notificationService } from '@/shared/notification-system';
 import { createLogger } from '@/shared/utils/logger';
 
 const log = createLogger('FlowChatMenuProvider');
@@ -65,7 +66,7 @@ export class FlowChatMenuProvider implements IMenuProvider {
             });
           } catch (error) {
             log.error('Failed to copy element text', error as Error);
-            globalEventBus.emit('toast:error', { message: i18nService.t('errors:general.copyFailed') });
+            notificationService.error(i18nService.t('errors:general.copyFailed'));
           }
         }
       });
@@ -132,7 +133,7 @@ export class FlowChatMenuProvider implements IMenuProvider {
             });
           } catch (error) {
             log.error('Failed to copy tool input', error as Error);
-            globalEventBus.emit('toast:error', { message: i18nService.t('errors:general.copyFailed') });
+            notificationService.error(i18nService.t('errors:general.copyFailed'));
           }
         }
       });
@@ -154,7 +155,7 @@ export class FlowChatMenuProvider implements IMenuProvider {
               });
             } catch (error) {
               log.error('Failed to copy tool output', error as Error);
-              globalEventBus.emit('toast:error', { message: i18nService.t('errors:general.copyFailed') });
+              notificationService.error(i18nService.t('errors:general.copyFailed'));
             }
           }
         });

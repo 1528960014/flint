@@ -4080,7 +4080,32 @@
   "antigravityChip": {
     "accountFallback": "Antigravity account",
     "switchAccount": "Switch Antigravity account",
-    "activeAccount": "Active Antigravity account: {{account}}"
+    "activeAccount": "Active Antigravity account: {{account}}",
+    "accountsHeading": "Antigravity Accounts",
+    "addAccount": "Add Google Account",
+    "addAccountTitle": "Add Antigravity Account",
+    "cancel": "Cancel",
+    "codePlaceholder": "Paste authorization code",
+    "copied": "Link copied",
+    "copyFailed": "Failed to copy link; please open your browser manually",
+    "copyLink": "Copy Authorization Link",
+    "loginDescription": "Stored separately from your local Antigravity client with per-account isolation. To add another Google account, copy the link into an incognito window or switch accounts first.",
+    "loginSuccess": "Antigravity account signed in and activated",
+    "manageAccounts": "Manage accounts & credentials",
+    "openBrowser": "Open Browser",
+    "openBrowserHint": "Could not launch browser automatically. Click \"Copy Authorization Link\" and open it manually.",
+    "removeAccount": "Remove this account",
+    "removedAccount": "Removed account {{account}}",
+    "retry": "Start Over",
+    "signInTitle": "Sign In to Antigravity Account",
+    "signInTrigger": "Sign in to Antigravity",
+    "startingLogin": "Generating Google authorization link…",
+    "step1Title": "1. Complete Google authorization in your browser",
+    "step2Title": "2. Paste the authorization code from the callback page",
+    "switchedTo": "Switched to {{account}}",
+    "switchFailed": "Failed to switch account. Try again or sign in to this account again.",
+    "verifyAndSignIn": "Verify & Sign In",
+    "verifyingCode": "Verifying authorization code and saving account…"
   },
   "turnCheckpoint": {
     "dealStrip": {

@@ -8,6 +8,7 @@ import GenUIApplication from './GenUIApplication';
 import { genUIProduct } from './genUIProduct';
 import { genUICatalog } from './genUIContract';
 import { oiComponents } from './components/oiComponents';
+import { color as oiColor, radius as oiRadius } from './components/oiComponentHelpers';
 import type { GenUIAppDefinition } from './genUITypes';
 
 describe('OpenUI source adapter', () => {
@@ -215,5 +216,37 @@ describe('OpenUI source adapter', () => {
       disabled: false,
       emit: vi.fn(),
     })).toThrow('SegmentedControl requires unique options');
+  });
+
+  it('blocks CSS injection in oiComponentHelpers color/radius and javascript: URLs in Markdown', async () => {
+    expect(oiColor('url(https://attacker.example/exfil)')).toBeUndefined();
+    expect(oiColor('red; background-image: url(https://evil.test)')).toBeUndefined();
+    expect(oiColor('expression(alert(1))')).toBeUndefined();
+    expect(oiColor('primary')).toBe('var(--openbitfun-color-accent-default)');
+    expect(oiColor('#22aa66')).toBe('#22aa66');
+
+    expect(oiRadius('10px; background: url(https://evil.test)')).toBeUndefined();
+    expect(oiRadius('md')).toBe('10px');
+    expect(oiRadius('12px')).toBe('12px');
+
+    const markdownNode = oiComponents.Markdown.render({
+      view: {
+        props: {
+          text: '[XSS](javascript:alert(1)) [Safe](https://example.com) ![bad](javascript:alert(1))',
+        },
+      } as never,
+      slots: {},
+      disabled: false,
+      emit: vi.fn(),
+      renderNode: vi.fn(),
+    } as never);
+    await act(async () => {
+      root.render(<>{markdownNode}</>);
+    });
+    expect(container.querySelector('a[href^="javascript:"]')).toBeNull();
+    const safeLink = container.querySelector('a[href="https://example.com/"]');
+    expect(safeLink).not.toBeNull();
+    expect(safeLink?.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(container.querySelector('img')).toBeNull();
   });
 });

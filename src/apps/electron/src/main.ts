@@ -1016,11 +1016,125 @@ function applyMainWindowFullscreen(
   };
 }
 
-function handleHostEventSideEffects(envelope: HostEventEnvelope): void {
+export interface HostEventSideEffectsDeps {
+  resolveMainWindow?: () => BrowserWindow | null;
+  windows?: Pick<
+    FlintWindowManager,
+    'openAuxiliaryWindow' | 'snapWindowToCorner' | 'closeWindowByLabel'
+  >;
+}
+
+function openSparkPipWindowFromRecord(
+  req: Record<string, unknown>,
+  windows: Pick<FlintWindowManager, 'openAuxiliaryWindow'>,
+): void {
+  const rawAppId =
+    typeof req.appId === 'string'
+      ? req.appId
+      : typeof req.app_id === 'string'
+        ? req.app_id
+        : typeof req.sparkId === 'string'
+          ? req.sparkId
+          : typeof req.spark_id === 'string'
+            ? req.spark_id
+            : '';
+  const appId = rawAppId.trim();
+  if (!validSparkId(appId)) throw new Error('Invalid Spark PiP app id');
+  const url = new URL(
+    (typeof req.url === 'string' && req.url.trim()) || `spark://${appId}.localhost/?surface=pip`,
+  );
+  if (!['spark:', 'http:', 'https:'].includes(url.protocol)) {
+    throw new Error('Invalid Spark PiP URL');
+  }
+  const title =
+    (typeof req.title === 'string' && req.title.trim()) || appId || 'Flint Spark PiP';
+  const corner = typeof req.corner === 'string' ? (req.corner as WindowCorner) : undefined;
+  const width =
+    typeof req.width === 'number' && Number.isFinite(req.width) ? req.width : undefined;
+  const height =
+    typeof req.height === 'number' && Number.isFinite(req.height) ? req.height : undefined;
+  const frame = typeof req.frame === 'boolean' ? req.frame : true;
+
+  windows.openAuxiliaryWindow({
+    label: SPARK_PIP_WINDOW_LABEL,
+    kind: 'spark-pip',
+    title,
+    url: url.href,
+    ...(corner ? { corner } : {}),
+    ...(width !== undefined ? { width } : {}),
+    ...(height !== undefined ? { height } : {}),
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: true,
+    frame,
+  });
+}
+
+export function handleHostEventSideEffects(
+  envelope: HostEventEnvelope,
+  deps?: HostEventSideEffectsDeps,
+): void {
   const payload = asPlainRecord(envelope.payload);
+  const getMainWindow = deps?.resolveMainWindow ?? resolveMainWindowTarget;
+  const windows = deps?.windows ?? windowManager;
   switch (envelope.event) {
-    case 'flint://window-minimize-to-tray': {
-      minimizeMainWindowToTray(resolveMainWindowTarget());
+    case 'flint://window-minimize-to-tray':
+    case 'host://window-hide': {
+      minimizeMainWindowToTray(getMainWindow());
+      break;
+    }
+    case 'host://window-show': {
+      const target = getMainWindow();
+      if (target && !target.isDestroyed()) {
+        if (target.isMinimized()) target.restore();
+        target.show();
+        target.focus();
+      }
+      break;
+    }
+    case 'host://prevent-sleep-changed': {
+      if (typeof payload?.enabled === 'boolean') {
+        setPreventSleepActive(payload.enabled);
+      }
+      break;
+    }
+    case 'host://clipboard-write-image': {
+      const buffer = extractImageBuffer(envelope.payload);
+      if (!buffer || buffer.length === 0) break;
+      const image = nativeImage.createFromBuffer(buffer);
+      if (!image.isEmpty()) {
+        clipboard.writeImage(image);
+      }
+      break;
+    }
+    case 'host://devtools-open': {
+      const target = getMainWindow();
+      if (target && !target.isDestroyed()) {
+        target.webContents.openDevTools({ mode: 'detach' });
+      }
+      break;
+    }
+    case 'host://devtools-close': {
+      const target = getMainWindow();
+      if (target && !target.isDestroyed()) {
+        target.webContents.closeDevTools();
+      }
+      break;
+    }
+    case 'flint://spark-pip-changed': {
+      if (quitLifecycle.closingWindows || isSmokeTestMode) break;
+      if (!payload || payload.visible === false) {
+        windows.closeWindowByLabel(SPARK_PIP_WINDOW_LABEL);
+        break;
+      }
+      try {
+        openSparkPipWindowFromRecord(payload, windows);
+      } catch (error) {
+        console.warn(
+          '[flint:spark-pip] Ignored invalid daemon spark-pip-changed payload:',
+          error instanceof Error ? error.message : String(error),
+        );
+      }
       break;
     }
     case 'flint://app-quit': {
@@ -1238,7 +1352,7 @@ function extractPathArg(args: unknown): string | null {
     (record): record is Record<string, unknown> => record !== null,
   );
   for (const source of sources) {
-    for (const key of ['path', 'filePath'] as const) {
+    for (const key of ['path', 'filePath', 'file_path'] as const) {
       const candidate = source[key];
       if (typeof candidate === 'string' && candidate.trim().length > 0) {
         return candidate.trim();
@@ -1387,11 +1501,14 @@ function startWindowResizeDragLoop(win: BrowserWindow, direction: WindowResizeDi
 
 type NativeHostCommandResult = { handled: true; value: unknown } | { handled: false };
 
+type NativeHostDaemonBridge = Pick<FlintDaemonClient, 'isRunning' | 'invoke'>;
+
 async function tryHandleNativeHostCommand(
   event: Electron.IpcMainInvokeEvent,
   command: string,
   args: unknown,
   windows: FlintWindowManager,
+  daemon: NativeHostDaemonBridge = daemonClient,
 ): Promise<NativeHostCommandResult> {
   switch (command) {
     case 'show_main_window': {
@@ -1542,7 +1659,16 @@ async function tryHandleNativeHostCommand(
       if (enabled === null) {
         throw new Error('set_prevent_sleep_enabled requires a boolean enabled parameter');
       }
+      const previousEnabled = isPreventSleepActive();
       setPreventSleepActive(enabled);
+      if (daemon.isRunning()) {
+        try {
+          await daemon.invoke('set_prevent_sleep_enabled', { request: { enabled } });
+        } catch (error) {
+          setPreventSleepActive(previousEnabled);
+          throw error;
+        }
+      }
       return { handled: true, value: null };
     }
 
@@ -1550,6 +1676,17 @@ async function tryHandleNativeHostCommand(
       const rawPath = extractPathArg(args);
       if (!rawPath) {
         throw new Error('reveal_in_explorer requires a non-empty path');
+      }
+      // Relative paths with workspaceId/workspacePath must be resolved by the daemon's
+      // workspace store; fall through so daemon resolves and reveals them.
+      const req = unwrapRequestRecord(args);
+      const hasWorkspaceScope =
+        (typeof req.workspaceId === 'string' && req.workspaceId.trim().length > 0) ||
+        (typeof req.workspace_id === 'string' && req.workspace_id.trim().length > 0) ||
+        (typeof req.workspacePath === 'string' && req.workspacePath.trim().length > 0) ||
+        (typeof req.workspace_path === 'string' && req.workspace_path.trim().length > 0);
+      if (!path.isAbsolute(rawPath) && hasWorkspaceScope) {
+        return { handled: false };
       }
       const normalizedPath = path.normalize(rawPath);
       try {
@@ -1594,32 +1731,7 @@ async function tryHandleNativeHostCommand(
 
     case 'flint_spark_pip_open': {
       const req = unwrapRequestRecord(args);
-      const appId = typeof req.appId === 'string' ? req.appId.trim() : '';
-      if (!validSparkId(appId)) throw new Error('Invalid Spark PiP app id');
-      const url = new URL((typeof req.url === 'string' && req.url.trim()) || `spark://${appId}.localhost/?surface=pip`);
-      if (!['spark:', 'http:', 'https:'].includes(url.protocol)) throw new Error('Invalid Spark PiP URL');
-      const title =
-        (typeof req.title === 'string' && req.title.trim()) || appId || 'Flint Spark PiP';
-      const corner = typeof req.corner === 'string' ? (req.corner as WindowCorner) : undefined;
-      const width =
-        typeof req.width === 'number' && Number.isFinite(req.width) ? req.width : undefined;
-      const height =
-        typeof req.height === 'number' && Number.isFinite(req.height) ? req.height : undefined;
-      const frame = typeof req.frame === 'boolean' ? req.frame : true;
-
-      windows.openAuxiliaryWindow({
-        label: SPARK_PIP_WINDOW_LABEL,
-        kind: 'spark-pip',
-        title,
-        url: url.href,
-        ...(corner ? { corner } : {}),
-        ...(width !== undefined ? { width } : {}),
-        ...(height !== undefined ? { height } : {}),
-        alwaysOnTop: true,
-        skipTaskbar: true,
-        resizable: true,
-        frame,
-      });
+      openSparkPipWindowFromRecord(req, windows);
       return { handled: true, value: null };
     }
 
@@ -1723,7 +1835,10 @@ function watchThemesDirectory(dataRoot: string, notify: (event: ThemeWatchEvent)
   return close;
 }
 
-export function registerIpcHandlers(windows: FlintWindowManager = windowManager): void {
+export function registerIpcHandlers(
+  windows: FlintWindowManager = windowManager,
+  daemon: NativeHostDaemonBridge = daemonClient,
+): void {
   // Registration is the channel allowlist. Authorize before any native action,
   // event emission or daemon fallback, not only inside TRANSPORT_INVOKE.
   const handle: typeof ipcMain.handle = (channel, listener) => {
@@ -1736,12 +1851,12 @@ export function registerIpcHandlers(windows: FlintWindowManager = windowManager)
     IPC_CHANNELS.TRANSPORT_INVOKE,
     async (event, command: string, args?: unknown): Promise<TransportInvokeResponse> => {
       try {
-        const intercepted = await tryHandleNativeHostCommand(event, command, args, windows);
+        const intercepted = await tryHandleNativeHostCommand(event, command, args, windows, daemon);
         if (intercepted.handled) {
           return { ok: true, value: intercepted.value };
         }
         const { params: daemonArgs, timeoutMs } = splitDaemonInvokeArgs(command, args);
-        if (quitLifecycle.committed && !daemonClient.isRunning()) {
+        if (quitLifecycle.committed && !daemon.isRunning()) {
           // beforeunload can unregister after stopAndWait. The surface is already
           // detached with its owning daemon; match the daemon's idempotent null reply.
           if (command === 'mark_openbitfun_control_surface_unready') return { ok: true, value: null };
@@ -1751,7 +1866,7 @@ export function registerIpcHandlers(windows: FlintWindowManager = windowManager)
             code: 'app_quitting',
           };
         }
-        const value = await daemonClient.invoke(command, daemonArgs, timeoutMs);
+        const value = await daemon.invoke(command, daemonArgs, timeoutMs);
         return { ok: true, value };
       } catch (error) {
         const info = extractDaemonErrorInfo(error);

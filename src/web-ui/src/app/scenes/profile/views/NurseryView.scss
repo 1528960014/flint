@@ -376,7 +376,7 @@ $nursery-scene-gutter: clamp(var(--openbitfun-space-4), 3cqi, var(--openbitfun-s
   background: var(--openbitfun-color-surface-scene);
   color: var(--openbitfun-color-content-primary);
   overflow: hidden;
-  animation: nursery-page-in 0.22s var(--openbitfun-motion-easing-decelerate) both;
+  animation: flint-fade-in 0.22s var(--openbitfun-motion-easing-decelerate) both;
 
   &__header {
     flex: 0 0 auto;
@@ -894,15 +894,10 @@ $nursery-scene-gutter: clamp(var(--openbitfun-space-4), 3cqi, var(--openbitfun-s
 // ── Spinner ────────────────────────────────────────────────────────────────
 
 .nursery-spinning {
-  animation: nursery-spin 0.8s linear infinite;
+  animation: flint-spin 0.8s linear infinite;
 }
 
 // ── Animations ────────────────────────────────────────────────────────────
-
-@keyframes nursery-spin {
-  from { transform: rotate(0deg); }
-  to   { transform: rotate(360deg); }
-}
 
 @keyframes nursery-card-in {
   from {
@@ -914,11 +909,6 @@ $nursery-scene-gutter: clamp(var(--openbitfun-space-4), 3cqi, var(--openbitfun-s
     opacity: 1;
     transform: translateY(0);
   }
-}
-
-@keyframes nursery-page-in {
-  from { opacity: 0; }
-  to   { opacity: 1; }
 }
 
 @media (prefers-reduced-motion: reduce) {

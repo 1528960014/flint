@@ -397,13 +397,14 @@ async fn dispatch_shell_in(
         .argv
         .as_ref()
         .ok_or_else(|| deny("Missing program arguments"))?;
+    let safe_cwd = resolve_shell_cwd(&plan.cwd, policy, app_data_dir, workspace_dir)?;
     let mut cmd = crate::process::create_tokio_command(program.as_os_str());
     cmd.args(&argv[1..]);
     cmd.env(
         "PATH",
         std::env::join_paths(roots).map_err(|_| deny("Invalid host program directory"))?,
     );
-    cmd.current_dir(&plan.cwd);
+    cmd.current_dir(&safe_cwd);
     // Match worker_host.js: never let git prompt for credentials, force C locale so
     // stdout parsing is deterministic.
     for (key, value) in shell_exec_default_env() {
@@ -440,6 +441,93 @@ async fn dispatch_shell_in(
     }
 
     Ok(json!({ "stdout": stdout, "stderr": stderr, "exit_code": code }))
+}
+
+fn resolve_shell_cwd(
+    requested: &Path,
+    policy: &Value,
+    app_data_dir: &Path,
+    workspace_dir: Option<&Path>,
+) -> SparkHostDispatchResult<PathBuf> {
+    if requested
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(deny("shell.exec cwd must not contain parent traversal"));
+    }
+
+    // Never resolve a relative cwd against the daemon's own process CWD; anchor
+    // relative paths to workspace_dir (if present) or app_data_dir.
+    let candidate = if requested.is_absolute() {
+        requested.to_path_buf()
+    } else {
+        let base = workspace_dir.unwrap_or(app_data_dir);
+        base.join(requested)
+    };
+    if candidate
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(deny("shell.exec cwd must not contain parent traversal"));
+    }
+
+    // If the default app_data_dir has not yet been materialized on disk, ensure
+    // it exists only when its parent directory already exists and is a real dir
+    // (not a symlink/reparse point) so fresh Sparks do not fail on first shell.exec.
+    if !candidate.exists() && candidate == app_data_dir {
+        if let Some(parent) = app_data_dir.parent() {
+            if let Ok(meta) = std::fs::symlink_metadata(parent) {
+                let parent_is_link = {
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::fs::MetadataExt;
+                        meta.file_type().is_symlink() || (meta.file_attributes() & 0x0400 != 0)
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        meta.file_type().is_symlink()
+                    }
+                };
+                if meta.is_dir() && !parent_is_link {
+                    let _ = std::fs::create_dir(app_data_dir);
+                }
+            }
+        }
+    }
+
+    // Use dunce::canonicalize to avoid Windows `\\?\` verbatim prefixes that break
+    // downstream tools like git/cmd/node when passed as current_dir.
+    let canonical_cwd = dunce::canonicalize(&candidate)
+        .map_err(|_| deny("shell.exec cwd does not exist"))?;
+    if !canonical_cwd.is_dir() {
+        return Err(deny("shell.exec cwd must be a directory"));
+    }
+
+    let mut allowed_roots: Vec<PathBuf> = Vec::new();
+    if let Ok(root) = dunce::canonicalize(app_data_dir) {
+        allowed_roots.push(root);
+    }
+    if let Some(ws) = workspace_dir {
+        if let Ok(root) = dunce::canonicalize(ws) {
+            allowed_roots.push(root);
+        }
+    }
+    for scope in fs_policy_scopes(policy, FsAccessMode::Read)
+        .into_iter()
+        .chain(fs_policy_scopes(policy, FsAccessMode::Write))
+    {
+        if let Ok(root) = dunce::canonicalize(Path::new(&scope)) {
+            allowed_roots.push(root);
+        }
+    }
+    if allowed_roots
+        .iter()
+        .any(|root| canonical_cwd.starts_with(root))
+    {
+        Ok(canonical_cwd)
+    } else {
+        Err(deny("shell.exec cwd is outside permitted directories"))
+    }
 }
 
 async fn dispatch_os(name: &str) -> SparkHostDispatchResult<Value> {
@@ -999,7 +1087,18 @@ mod tests {
 
     #[tokio::test]
     async fn host_shell_exec_runs_git_with_workspace_cwd() {
-        let workspace_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let temp_repo = std::env::temp_dir().join(format!(
+            "flint-spark-git-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&temp_repo).expect("create temp git workspace");
+        let init_status = std::process::Command::new("git")
+            .arg("init")
+            .current_dir(&temp_repo)
+            .status()
+            .expect("run git init in temp workspace");
+        assert!(init_status.success(), "git init must succeed");
+        let workspace_dir = temp_repo.as_path();
         let perms = SparkPermissions {
             shell: Some(ShellPermissions {
                 allow: Some(vec!["git".to_string()]),
@@ -1023,6 +1122,8 @@ mod tests {
         .await
         .expect("git rev-parse should run in the repository workspace");
 
+        let _ = std::fs::remove_dir_all(&temp_repo);
+
         assert_eq!(
             result
                 .get("stdout")
@@ -1031,5 +1132,70 @@ mod tests {
                 .trim(),
             "true"
         );
+    }
+
+    #[tokio::test]
+    async fn security_shell_exec_rejects_cwd_outside_permitted_roots() {
+        let allowed = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let dirs = trusted_program_dirs();
+        let policy = json!({ "shell": { "allow": ["git"] } });
+
+        let err = dispatch_shell_in(
+            &policy,
+            allowed.path(),
+            None,
+            "exec",
+            &json!({
+                "args": ["git", "status"],
+                "cwd": outside.path().to_string_lossy(),
+            }),
+            &dirs,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.message().contains("outside permitted") || err.message().contains("traversal"),
+            "{err}"
+        );
+
+        let traversal_cwd = format!("{}/../{}", allowed.path().display(), outside.path().file_name().unwrap().to_string_lossy());
+        let err = dispatch_shell_in(
+            &policy,
+            allowed.path(),
+            None,
+            "exec",
+            &json!({
+                "args": ["git", "status"],
+                "cwd": traversal_cwd,
+            }),
+            &dirs,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.message().contains("traversal"), "{err}");
+
+        // Relative cwd resolves against workspace/app_data_dir (never daemon CWD).
+        let nested = allowed.path().join("sub");
+        std::fs::create_dir_all(&nested).unwrap();
+        let resolved = resolve_shell_cwd(
+            Path::new("sub"),
+            &policy,
+            allowed.path(),
+            Some(allowed.path()),
+        )
+        .expect("relative sub directory under workspace should resolve");
+        assert_eq!(resolved, dunce::canonicalize(&nested).unwrap());
+        assert!(
+            !resolved.to_string_lossy().starts_with(r"\\?\"),
+            "dunce::canonicalize must avoid verbatim prefix for ordinary paths"
+        );
+
+        // Uncreated default app_data_dir under an existing parent is materialized cleanly.
+        let fresh_app_data = allowed.path().join("fresh-app-data");
+        let resolved_fresh =
+            resolve_shell_cwd(&fresh_app_data, &policy, &fresh_app_data, None)
+                .expect("fresh app_data_dir under valid parent should succeed");
+        assert_eq!(resolved_fresh, dunce::canonicalize(&fresh_app_data).unwrap());
     }
 }

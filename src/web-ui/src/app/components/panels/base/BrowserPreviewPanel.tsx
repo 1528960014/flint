@@ -30,14 +30,65 @@ export interface BrowserPreviewPanelProps {
 
 type PreviewRenderMode = 'live' | 'iframe';
 
-function normalizePreviewUrl(raw?: string): string {
+export function normalizePreviewUrl(raw?: string): string {
   const trimmed = String(raw ?? '').trim();
   if (!trimmed) return '';
-  if (/^(javascript|data|vbscript):/i.test(trimmed)) return '';
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  return `https://${trimmed}`;
+  // Reject control characters and whitespace inside URL input
+  if (/[\u0000-\u001f\u007f\s]/.test(trimmed)) return '';
+  // If an explicit scheme is present (RFC 3986 scheme syntax), only allow http: or https:
+  const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(trimmed);
+  let candidate: string;
+  if (schemeMatch) {
+    const scheme = schemeMatch[1].toLowerCase();
+    const restAfterColon = trimmed.slice(schemeMatch[0].length);
+    // Distinguish `host:port` (e.g. `localhost:3000`, `example.com:8443/app`) from an explicit URI scheme.
+    if (/^\d+(?:[/?#]|$)/.test(restAfterColon)) {
+      candidate = `https://${trimmed}`;
+    } else if (scheme === 'http' || scheme === 'https') {
+      if (!/^https?:\/\//i.test(trimmed)) {
+        return '';
+      }
+      candidate = trimmed;
+    } else {
+      return '';
+    }
+  } else if (trimmed.startsWith('//')) {
+    return '';
+  } else {
+    candidate = `https://${trimmed}`;
+  }
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return '';
+    }
+    if (!parsed.hostname) {
+      return '';
+    }
+    return parsed.toString();
+  } catch {
+    return '';
+  }
 }
 
+export function isSameOriginAsHost(url: string, hostOrigin?: string): boolean {
+  const origin = hostOrigin ?? (typeof window !== 'undefined' ? window.location?.origin : undefined);
+  if (!origin || origin === 'null') return false;
+  try {
+    return new URL(url).origin === origin;
+  } catch {
+    return false;
+  }
+}
+
+export function resolvePreviewIframeSandbox(url: string, hostOrigin?: string): string {
+  if (isSameOriginAsHost(url, hostOrigin)) {
+    // Never combine `allow-scripts` with `allow-same-origin` on a same-origin document:
+    // doing so lets the embedded page remove its own sandbox attribute and access the host DOM/IPC.
+    return 'allow-scripts allow-forms allow-popups allow-downloads';
+  }
+  return 'allow-scripts allow-same-origin allow-forms allow-popups allow-downloads';
+}
 function isLocalUrl(url: string): boolean {
   try {
     const host = new URL(url).hostname.toLowerCase();
@@ -621,7 +672,7 @@ export const BrowserPreviewPanel: React.FC<BrowserPreviewPanelProps> = ({
             }`}
             src={activeUrl}
             title={title || activeUrl}
-            sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"
+            sandbox={resolvePreviewIframeSandbox(activeUrl)}
             referrerPolicy="no-referrer-when-downgrade"
           />
         )}

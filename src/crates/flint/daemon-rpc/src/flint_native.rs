@@ -3946,6 +3946,13 @@ impl FlintNativeStore {
             let mut changed = 0usize;
             let mut synced_assistant_ids = std::collections::HashSet::new();
             for ws in ordered {
+                if ws
+                    .tags
+                    .iter()
+                    .any(|tag| tag.eq_ignore_ascii_case(DEFAULT_CHIEF_ID))
+                {
+                    continue;
+                }
                 let assistant_id = ws
                     .assistant_id
                     .as_deref()
@@ -3953,6 +3960,7 @@ impl FlintNativeStore {
                     .filter(|s| !s.is_empty())
                     .unwrap_or(&ws.id);
                 if assistant_id.trim().is_empty()
+                    || assistant_id.eq_ignore_ascii_case(DEFAULT_CHIEF_ID)
                     || !synced_assistant_ids.insert(assistant_id.to_string())
                 {
                     continue;
@@ -3975,6 +3983,27 @@ impl FlintNativeStore {
                         log::warn!(
                             "Super-Agent profile sync skipped for assistant '{assistant_id}': {err:#}"
                         );
+                    }
+                }
+                if let Some(root_path) = ws_path.as_deref() {
+                    match coord
+                        .memory()
+                        .distill_assistant_memory_entries(assistant_id, root_path)
+                    {
+                        Ok(res) if !res.skipped_noop => {
+                            log::info!(
+                                "Super-Agent Track 2 distilled {} memory entries from assistant '{}'",
+                                res.written_entries.len(),
+                                assistant_id
+                            );
+                            changed += 1;
+                        }
+                        Ok(_) => {}
+                        Err(err) => {
+                            log::debug!(
+                                "Super-Agent Track 2 distill skipped for assistant '{assistant_id}': {err:#}"
+                            );
+                        }
                     }
                 }
             }
@@ -12304,6 +12333,165 @@ mod tests {
             .find(|p| p["assistantId"] == default_id)
             .expect("default assistant profile should exist");
         assert_eq!(bear["displayName"], "小熊");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn sync_super_agent_workspace_profiles_distills_l1_assistant_memory_and_skips_chief() {
+        let base = fresh_temp_dir("profile-sync-track2-distill");
+        let roots = FlintStorageRoots::from_user_root(base.clone());
+        let chief_dir = roots.personal_assistant_dir().join("workspace-chief");
+        let assistant_dir = roots
+            .personal_assistant_dir()
+            .join("workspace-assistant-test-01");
+        fs::create_dir_all(&chief_dir).unwrap();
+        fs::create_dir_all(&assistant_dir).unwrap();
+        fs::create_dir_all(&roots.user_data_dir).unwrap();
+
+        let chief_id = "local_chief_ws".to_string();
+        let assistant_id = "assistant-test-01".to_string();
+        let memory_title = "Prefer concise status reports";
+        let memory_text = "Lead with conclusions and exact file:line citations.";
+        fs::write(
+            roots.workspace_data_file(),
+            serde_json::to_string_pretty(&json!({
+                "format_version": 1,
+                "product_id": "flint",
+                "current_workspace_id": assistant_id,
+                "opened_workspace_ids": [assistant_id, chief_id],
+                "recent_assistant_workspaces": [assistant_id, chief_id],
+                "workspaces": {
+                    chief_id.clone(): {
+                        "id": chief_id,
+                        "name": "Chief",
+                        "rootPath": chief_dir.to_string_lossy().to_string(),
+                        "workspaceType": "Other",
+                        "workspaceKind": "assistant",
+                        "tags": [DEFAULT_CHIEF_ID.to_ascii_uppercase()],
+                        "isAvailable": true,
+                        "status": "Active",
+                        "openedAt": "2026-12-01T00:00:00Z",
+                        "lastAccessed": "2026-12-17T00:00:00Z"
+                    },
+                    assistant_id.clone(): {
+                        "id": assistant_id,
+                        "assistantId": assistant_id,
+                        "name": "Test Assistant",
+                        "rootPath": assistant_dir.to_string_lossy().to_string(),
+                        "workspaceType": "Other",
+                        "workspaceKind": "assistant",
+                        "isAvailable": true,
+                        "status": "Active",
+                        "openedAt": "2026-12-03T00:00:00Z",
+                        "lastAccessed": "2026-12-17T00:00:00Z"
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let cfg = Arc::new(crate::config::ConfigStore::new(
+            base.join("config").join("app.json"),
+        ));
+        let ws = Arc::new(crate::workspace::WorkspaceStore::with_roots(roots.clone()));
+        let sessions = Arc::new(crate::sessions::SessionStore::with_roots(
+            roots.clone(),
+            Some(Arc::clone(&ws)),
+        ));
+        let acp_bridge = Arc::new(crate::acp_bridge::DaemonAcpBridge::with_roots(roots.clone()));
+        let kernel = Arc::new(crate::kernel::DaemonKernelManager::new(
+            base.join("kernel-sessions"),
+            cfg,
+            Arc::clone(&ws),
+            Arc::clone(&sessions),
+        ));
+        let store = Arc::new(FlintNativeStore::with_roots(roots));
+        let events = DaemonEventBus::new(32);
+        store.attach_runtime(kernel, ws, sessions, acp_bridge, events.clone());
+        let mut router = DaemonRouter::new();
+        register_flint_native_commands(&mut router, Arc::clone(&store));
+
+        let remembered = router
+            .dispatch(
+                "memory_workbench_remember",
+                json!({
+                    "workspacePath": assistant_dir.to_string_lossy().to_string(),
+                    "isAssistant": true,
+                    "scope": "assistant",
+                    "title": memory_title,
+                    "text": memory_text,
+                    "durability": "evergreen",
+                    "tags": ["preference"]
+                }),
+                events.clone(),
+            )
+            .await;
+        assert!(
+            remembered.error.is_none(),
+            "memory_workbench_remember failed: {:?}",
+            remembered.error
+        );
+
+        let synced = store.sync_super_agent_workspace_profiles().await;
+        assert!(
+            synced >= 2,
+            "expected both profile sync and Track 2 distillation to report changes, got {synced}"
+        );
+
+        let overview = router
+            .dispatch("flint_super_agent_overview", json!({}), events.clone())
+            .await;
+        assert!(overview.error.is_none());
+        let profiles = overview.result.as_ref().unwrap()["profiles"]
+            .as_array()
+            .unwrap();
+        assert!(
+            profiles.iter().any(|p| p["assistantId"] == assistant_id),
+            "L1 assistant profile should be synced"
+        );
+        assert!(
+            !profiles.iter().any(|p| p["assistantId"] == chief_id),
+            "Chief workspace itself must not be synced as an L1 assistant profile"
+        );
+        // Verify Track 2 distillation actually wrote the L1 memory into Chief's timeline
+        // store and persisted the human-readable timeline markdown mirror on disk.
+        let timeline = router
+            .dispatch(
+                "flint_super_agent_list_timeline",
+                json!({ "request": {} }),
+                events,
+            )
+            .await;
+        assert!(
+            timeline.error.is_none(),
+            "flint_super_agent_list_timeline failed: {:?}",
+            timeline.error
+        );
+        let entries = timeline.result.as_ref().unwrap().as_array().unwrap();
+        assert!(
+            entries.iter().any(|entry| {
+                entry["assistantId"] == assistant_id
+                    && entry["title"] == memory_title
+                    && entry["summary"] == memory_text
+            }),
+            "expected Track 2 distilled entry in Chief timeline, got: {entries:?}"
+        );
+
+        let timeline_md_path = store.super_agent_chief_root.join("timeline.md");
+        let timeline_md = fs::read_to_string(&timeline_md_path)
+            .expect("Chief timeline.md should be persisted on disk");
+        assert!(
+            timeline_md.contains(&assistant_id)
+                && timeline_md.contains(memory_title)
+                && timeline_md.contains(memory_text),
+            "expected Chief timeline.md to contain distilled L1 memory, got:\n{timeline_md}"
+        );
+
+        // Second pass with no new L1 memories must be idempotent (watermark-gated).
+        let resynced = store.sync_super_agent_workspace_profiles().await;
+        assert_eq!(resynced, 0);
 
         let _ = fs::remove_dir_all(&base);
     }

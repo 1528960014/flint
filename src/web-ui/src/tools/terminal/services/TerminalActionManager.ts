@@ -4,7 +4,7 @@
  * Adds multi-line paste confirmation similar to VS Code.
  */
 
-import { Terminal as XTerm } from '@xterm/xterm';
+import type { Terminal as XTerm } from '@xterm/xterm';
 import { globalEventBus } from '@/infrastructure/event-bus';
 import { createLogger } from '@/shared/utils/logger';
 import { resolveTerminalPaste } from '../utils';

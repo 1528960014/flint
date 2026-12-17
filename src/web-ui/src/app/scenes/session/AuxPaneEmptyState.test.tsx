@@ -21,15 +21,22 @@ vi.mock('@/infrastructure/i18n', () => ({ useI18n: () => ({ t: (key: string, opt
 vi.mock('@/app/components/panels/content-canvas', () => ({ useCanvasStore: (selector: (state: typeof mock.canvas) => unknown) => selector(mock.canvas) }));
 vi.mock('./sessionPanelLayout', () => ({ expandSessionAuxPane: mock.expand }));
 let host: HTMLDivElement, root: Root;
-const render = async () => { await act(async () => root.render(<AuxPaneEmptyState workspacePath="/srv/project" sessionId="session-a" />)); };
+const render = async () => {
+  await act(async () => root.render(<AuxPaneEmptyState workspacePath="/srv/project" sessionId="session-a" />));
+  await vi.waitFor(() => {
+    expect(host.querySelector('[data-testid="conductor-inspector"]')).not.toBeNull();
+  }, { timeout: 5000 });
+  await act(async () => {});
+};
 const button = (name: string) => Array.from(host.querySelectorAll('button')).find(button => button.textContent?.includes(name))!;
 beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.clearAllMocks(); resetDeviceSurfaceForTest();
   mock.workspace = { id: 'remote-project', name: 'Project Atlas', rootPath: '/srv/project', workspaceKind: 'remote', connectionId: 'ssh-1', connectionName: 'Build host' };
   mock.canvas.closedTabs = []; mock.canvas.scopeKey = 'session-a';
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
 });
-afterEach(async () => { await act(async () => root.unmount()); host.remove(); resetDeviceSurfaceForTest(); useNavSceneStore.getState().closeNavScene(); });
+afterEach(async () => { await act(async () => root.unmount()); host.remove(); resetDeviceSurfaceForTest(); useNavSceneStore.getState().closeNavScene(); vi.unstubAllGlobals(); });
 it('routes file browsing and terminal creation to the explicit workspace on the active peer', async () => {
   activateSurface('peer-host');
   const requested = vi.fn(); window.addEventListener('terminal-create-requested', requested);

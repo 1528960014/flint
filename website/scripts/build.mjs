@@ -75,7 +75,7 @@ async function main() {
   const designTokensSource = await readFile(designTokensCssPath, 'utf8');
   const themeSource = await readFile(themeCssPath, 'utf8');
   const buildSource = await readFile(buildScriptPath);
-  const logoPath = path.join(repositoryRoot, 'src/apps/desktop/icons/openbitfun-app-icon.png');
+  const logoPath = path.join(repositoryRoot, 'assets/brand/exports/flint-app-icon.svg');
   const logoSource = await readFile(logoPath);
   const socialImage = path.join(sourceRoot, 'og.png');
   let socialSource = Buffer.alloc(0);
@@ -112,7 +112,7 @@ async function main() {
   await writeFile(path.join(outputRoot, 'assets/design-tokens.css'), designTokensSource);
   await writeFile(path.join(outputRoot, 'assets/theme.css'), themeSource);
   await cp(path.join(sourceRoot, 'styles.css'), path.join(outputRoot, 'assets/styles.css'));
-  await cp(logoPath, path.join(outputRoot, 'assets/openbitfun.png'));
+  await cp(logoPath, path.join(outputRoot, 'assets/flint-app-icon.svg'));
 
   try {
     await cp(socialImage, path.join(outputRoot, 'og.png'));
@@ -135,10 +135,10 @@ async function main() {
   );
 
   const homeDescription = catalog.playbook?.hero?.subtitleZh
-    || `OpenBitFun 实用使用指南：涵盖 ${catalog.counts.features} 项核心功能与 ${catalog.counts.settings} 个设置页面的上手步骤、常见场景与智能体协作指令。`;
+    || `燧石 Flint Desktop 开源官网与实用手册：基于 Electron + Rust flint-daemon，涵盖 Super-Agent 多助理编排、Collab Room 原生双 Dot 端到端加密协作、四大 Prism 光学旗舰主题、Memory 2.0 持久记忆，以及 ${catalog.counts.features} 项核心功能与 ${catalog.counts.settings} 个设置参考。`;
   await writeFile(path.join(outputRoot, 'index.html'), renderPage(template, {
-    title: 'OpenBitFun 使用指南 · Playbook — 功能目录、上手步骤与设置参考',
-    heading: 'OpenBitFun Playbook',
+    title: '燧石 · Flint Desktop — 本地优先 AI 编程与多智能体协作工作台 · Playbook',
+    heading: '燧石 · Flint Desktop',
     description: homeDescription,
     assetVersion,
     pageData: { kind: 'index', digest: catalog.digest },
@@ -148,7 +148,7 @@ async function main() {
     const directory = path.join(outputRoot, 'capabilities', capability.id);
     await mkdir(directory, { recursive: true });
     await writeFile(path.join(directory, 'index.html'), renderPage(template, {
-      title: `${capability.titleZh} / ${capability.titleEn} — OpenBitFun Playbook`,
+      title: `${capability.titleZh} / ${capability.titleEn} — Flint Playbook`,
       heading: `${capability.titleZh} · ${capability.titleEn}`,
       description: `${capability.summaryZh} ${capability.summaryEn}`,
       assetVersion,
@@ -157,7 +157,7 @@ async function main() {
   }
 
   process.stdout.write(
-    `Built OpenBitFun Playbook ${assetVersion} with ${catalog.counts.features} feature guides + ${catalog.counts.settings} settings guides (${catalog.digest.slice(0, 12)} catalog).\n`,
+    `Built Flint Playbook ${assetVersion} with ${catalog.counts.features} feature guides + ${catalog.counts.settings} settings guides (${catalog.digest.slice(0, 12)} catalog).\n`,
   );
 }
 

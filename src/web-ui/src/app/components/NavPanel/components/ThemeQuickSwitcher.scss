@@ -1,27 +1,21 @@
 .openbitfun-theme-quick-switcher {
-  --tqs-tray-bg: color-mix(in srgb, var(--openbitfun-color-surface-chrome, #09090b) 54%, transparent);
-  --tqs-tray-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.38), inset 0 0 0 1px var(--flint-hairline, rgba(255, 255, 255, 0.06));
-  --tqs-card-bg: color-mix(in srgb, var(--openbitfun-color-surface-panel) 78%, transparent);
-  --tqs-card-hover-bg: color-mix(in srgb, var(--openbitfun-color-surface-raised) 92%, transparent);
-  --tqs-dot-border: rgba(255, 255, 255, 0.28);
-
   position: fixed;
   z-index: 950;
   width: 268px;
   padding: 11px;
   border-radius: 14px;
-  border: 1px solid var(--flint-hairline-elevated, var(--openbitfun-color-border-default));
-  background: var(--flint-glass-floating, var(--openbitfun-color-surface-raised));
-  box-shadow: var(--flint-shadow-floating, var(--openbitfun-shadow-lg));
+  border: 1px solid var(--flint-hairline-elevated);
+  background: var(--flint-glass-floating);
+  box-shadow: var(--flint-shadow-floating);
   color: var(--openbitfun-color-content-primary);
   display: flex;
   flex-direction: column;
   gap: 10px;
   user-select: none;
-  animation: openbitfun-nav-popover-in 150ms cubic-bezier(0.23, 1, 0.32, 1) both;
+  animation: openbitfun-nav-popover-in 150ms var(--flint-ease-arc) both;
 
   &.is-closing {
-    animation: openbitfun-nav-popover-out 100ms cubic-bezier(0.23, 1, 0.32, 1) both;
+    animation: openbitfun-nav-popover-out 100ms var(--flint-ease-exit) both;
   }
 
   &__header {
@@ -37,8 +31,8 @@
     align-items: center;
     gap: 6px;
     min-width: 0;
-    font-size: 12px;
-    font-weight: 600;
+    font-size: var(--openbitfun-type-label-sm-font-size);
+    font-weight: var(--openbitfun-type-heading-card-font-weight);
     letter-spacing: 0.01em;
     color: var(--openbitfun-color-content-primary);
   }
@@ -55,14 +49,14 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 10.5px;
-    font-weight: 500;
-    line-height: 1.3;
+    font-size: var(--openbitfun-type-meta-font-size);
+    font-weight: var(--openbitfun-type-label-xs-font-weight);
+    line-height: var(--openbitfun-type-meta-line-height);
     color: var(--openbitfun-color-content-muted);
     padding: 2px 7px;
     border-radius: 999px;
-    background: var(--tqs-tray-bg);
-    border: 1px solid var(--flint-hairline, var(--openbitfun-color-border-subtle));
+    background: color-mix(in srgb, var(--openbitfun-color-surface-chrome) 54%, transparent);
+    border: 1px solid var(--flint-hairline);
   }
 
   &__grid {
@@ -79,31 +73,32 @@
     gap: 6px;
     padding: 5px 5px 7px;
     border-radius: 11px;
-    border: 1px solid var(--flint-hairline, var(--openbitfun-color-border-subtle));
-    background: var(--tqs-card-bg);
-    box-shadow: var(--flint-specular-subtle, none);
+    border: 1px solid var(--flint-hairline);
+    background: color-mix(in srgb, var(--openbitfun-color-surface-panel) 78%, transparent);
+    box-shadow: var(--flint-specular-subtle);
     color: var(--openbitfun-color-content-primary);
     text-align: left;
     cursor: pointer;
     transition:
-      border-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
-      background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
-      transform 160ms cubic-bezier(0.22, 1.08, 0.36, 1),
-      box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1);
+      border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-arc),
+      box-shadow var(--flint-dur-mid) var(--flint-ease-snappy);
 
     &:hover:not(:disabled) {
-      border-color: var(--openbitfun-color-border-strong);
-      background: var(--tqs-card-hover-bg);
+      border-color: var(--flint-hairline-elevated);
+      background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 92%, transparent);
+      box-shadow: var(--flint-shadow-card);
       transform: translateY(-1px);
     }
 
     &:active:not(:disabled) {
-      transform: scale(0.98);
+      transform: scale(var(--flint-press-scale));
     }
 
     &:focus-visible {
-      outline: 2px solid var(--openbitfun-color-accent-default);
-      outline-offset: 1px;
+      outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
+      outline-offset: var(--openbitfun-focus-offset);
     }
 
     &:disabled {
@@ -113,9 +108,13 @@
 
     &.is-selected {
       border-color: var(--openbitfun-color-accent-default);
-      background: color-mix(in srgb, var(--openbitfun-color-accent-default) 8%, var(--tqs-card-hover-bg));
+      background: color-mix(
+        in srgb,
+        var(--openbitfun-color-accent-default) 8%,
+        color-mix(in srgb, var(--openbitfun-color-surface-raised) 92%, transparent)
+      );
       box-shadow:
-        var(--flint-specular-subtle, inset 0 1px 0 rgba(255, 255, 255, 0.08)),
+        var(--flint-specular-subtle),
         0 0 0 1px color-mix(in srgb, var(--openbitfun-color-accent-default) 36%, transparent),
         0 8px 18px -10px color-mix(in srgb, var(--openbitfun-color-accent-default) 52%, transparent);
     }
@@ -128,9 +127,9 @@
     height: 46px;
     border-radius: 7px;
     overflow: hidden;
-    border: 1px solid var(--swatch-border, rgba(128, 128, 128, 0.22));
-    background: var(--swatch-canvas, #0e0e11);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+    border: 1px solid var(--swatch-border, var(--flint-hairline));
+    background: var(--swatch-canvas, var(--openbitfun-color-surface-scene));
+    box-shadow: var(--flint-specular-top);
 
     &::after {
       content: '';
@@ -139,7 +138,7 @@
       pointer-events: none;
       background: radial-gradient(
         circle at 86% 18%,
-        color-mix(in srgb, var(--swatch-accent, #5b89d6) 26%, transparent) 0%,
+        color-mix(in srgb, var(--swatch-accent, var(--openbitfun-color-accent-default)) 26%, transparent) 0%,
         transparent 62%
       );
     }
@@ -148,21 +147,21 @@
   &__preview-sidebar {
     display: flex;
     flex-direction: column;
-    gap: 3.5px;
+    gap: 4px;
     padding: 6px 5px;
-    background: var(--swatch-sidebar, #09090b);
-    border-inline-end: 1px solid var(--swatch-border, rgba(128, 128, 128, 0.18));
+    background: var(--swatch-sidebar, var(--openbitfun-color-surface-chrome));
+    border-inline-end: 1px solid var(--swatch-border, var(--flint-hairline));
   }
 
   &__preview-nav {
     height: 3px;
     width: 78%;
     border-radius: 999px;
-    background: color-mix(in srgb, var(--swatch-text, #f2f2f5) 22%, transparent);
+    background: color-mix(in srgb, var(--swatch-text, var(--openbitfun-color-content-primary)) 22%, transparent);
 
     &.is-active {
       width: 88%;
-      background: var(--swatch-accent, #5b89d6);
+      background: var(--swatch-accent, var(--openbitfun-color-accent-default));
     }
 
     &.is-short {
@@ -176,7 +175,7 @@
     flex-direction: column;
     justify-content: space-between;
     padding: 6px 6px 5px;
-    background: var(--swatch-canvas, #0e0e11);
+    background: var(--swatch-canvas, var(--openbitfun-color-surface-scene));
   }
 
   &__preview-lines {
@@ -188,7 +187,7 @@
   &__preview-line {
     height: 3px;
     border-radius: 999px;
-    background: color-mix(in srgb, var(--swatch-text, #f2f2f5) 24%, transparent);
+    background: color-mix(in srgb, var(--swatch-text, var(--openbitfun-color-content-primary)) 24%, transparent);
 
     &.is-wide {
       width: 72%;
@@ -207,15 +206,15 @@
     height: 12px;
     padding: 0 3px;
     border-radius: 4px;
-    background: var(--swatch-surface, #1c1c22);
-    border: 1px solid var(--swatch-border, rgba(128, 128, 128, 0.22));
+    background: var(--swatch-surface, var(--openbitfun-color-surface-panel));
+    border: 1px solid var(--swatch-border, var(--flint-hairline));
   }
 
   &__preview-send {
     width: 6px;
     height: 6px;
     border-radius: 2px;
-    background: var(--swatch-accent, #5b89d6);
+    background: var(--swatch-accent, var(--openbitfun-color-accent-default));
   }
 
   &__card-row {
@@ -227,8 +226,8 @@
   }
 
   &__card-name {
-    font-size: 11.5px;
-    font-weight: 500;
+    font-size: var(--openbitfun-type-label-sm-font-size);
+    font-weight: var(--openbitfun-type-label-sm-font-weight);
     letter-spacing: -0.005em;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -246,8 +245,8 @@
     color: var(--openbitfun-color-content-muted);
 
     svg {
-      width: 10.5px;
-      height: 10.5px;
+      width: 11px;
+      height: 11px;
     }
   }
 
@@ -262,9 +261,11 @@
     gap: 8px;
     padding: 8px 10px;
     border-radius: 10px;
-    background: var(--tqs-tray-bg);
-    box-shadow: var(--tqs-tray-shadow);
-    transition: opacity 160ms ease;
+    background: color-mix(in srgb, var(--openbitfun-color-surface-chrome) 54%, transparent);
+    box-shadow:
+      inset 0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 34%, transparent),
+      inset 0 0 0 1px var(--flint-hairline);
+    transition: opacity var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &.is-inactive {
       opacity: 0.72;
@@ -281,15 +282,15 @@
   &__optics-divider {
     height: 1px;
     margin: 0 -2px;
-    background: var(--flint-hairline, var(--openbitfun-color-border-subtle));
+    background: var(--flint-hairline);
   }
 
   &__optics-label {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 11.5px;
-    font-weight: 500;
+    font-size: var(--openbitfun-type-label-sm-font-size);
+    font-weight: var(--openbitfun-type-label-sm-font-weight);
     color: var(--openbitfun-color-content-secondary);
   }
 
@@ -307,24 +308,24 @@
     border-radius: 999px;
     border: 1px solid var(--openbitfun-color-border-default);
     background: var(--openbitfun-color-action-neutral-surface);
-    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.22);
+    box-shadow: inset 0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 22%, transparent);
     cursor: pointer;
     flex-shrink: 0;
     transition:
-      background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
-      border-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
-      box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1);
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      box-shadow var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &:focus-visible {
-      outline: 2px solid var(--openbitfun-color-accent-default);
-      outline-offset: 1px;
+      outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
+      outline-offset: var(--openbitfun-focus-offset);
     }
 
     &.is-checked {
-      border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 72%, black);
+      border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 72%, var(--openbitfun-color-content-on-light));
       background: var(--openbitfun-color-accent-default);
       box-shadow:
-        inset 0 1px 1px rgba(0, 0, 0, 0.16),
+        inset 0 1px 1px color-mix(in srgb, var(--openbitfun-color-content-on-light) 16%, transparent),
         0 0 10px -2px color-mix(in srgb, var(--openbitfun-color-accent-default) 52%, transparent);
     }
   }
@@ -334,10 +335,16 @@
     width: 11px;
     height: 11px;
     border-radius: 999px;
-    background: linear-gradient(180deg, #ffffff 0%, #ebedf2 100%);
-    box-shadow: 0 1px 2.5px rgba(0, 0, 0, 0.32), inset 0 0.5px 0 #ffffff;
+    background: linear-gradient(
+      180deg,
+      var(--openbitfun-color-content-on-dark) 0%,
+      color-mix(in srgb, var(--openbitfun-color-content-on-dark) 92%, var(--openbitfun-color-content-muted)) 100%
+    );
+    box-shadow:
+      0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 32%, transparent),
+      var(--flint-specular-top);
     transform: translateX(0);
-    transition: transform 180ms cubic-bezier(0.22, 1.08, 0.36, 1);
+    transition: transform var(--flint-dur-fast) var(--flint-ease-arc);
 
     .openbitfun-theme-quick-switcher__switch.is-checked & {
       transform: translateX(13px);
@@ -356,13 +363,15 @@
     height: 17px;
     padding: 0;
     border-radius: 999px;
-    border: 1px solid var(--tqs-dot-border);
-    background: var(--tone-swatch, #4e7fd1);
-    box-shadow: inset 0 1px 1.5px rgba(255, 255, 255, 0.35), 0 1px 2px rgba(0, 0, 0, 0.22);
+    border: 1px solid color-mix(in srgb, var(--openbitfun-color-content-on-dark) 28%, transparent);
+    background: var(--tone-swatch, var(--openbitfun-color-accent-default));
+    box-shadow:
+      inset 0 1px 1px color-mix(in srgb, var(--openbitfun-color-content-on-dark) 35%, transparent),
+      0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 22%, transparent);
     cursor: pointer;
     transition:
-      transform 150ms cubic-bezier(0.22, 1.08, 0.36, 1),
-      box-shadow 150ms cubic-bezier(0.16, 1, 0.3, 1);
+      transform var(--flint-dur-fast) var(--flint-ease-arc),
+      box-shadow var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &:hover {
       transform: scale(1.14);
@@ -373,22 +382,22 @@
     }
 
     &:focus-visible {
-      outline: 2px solid var(--openbitfun-color-accent-default);
-      outline-offset: 2px;
+      outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
+      outline-offset: var(--openbitfun-focus-offset);
     }
 
     &.is-selected {
       box-shadow:
-        inset 0 1px 1.5px rgba(255, 255, 255, 0.4),
+        inset 0 1px 1px color-mix(in srgb, var(--openbitfun-color-content-on-dark) 40%, transparent),
         0 0 0 2px var(--openbitfun-color-surface-raised),
-        0 0 0 3.6px var(--openbitfun-color-accent-default);
+        0 0 0 4px var(--openbitfun-color-accent-default);
     }
   }
 
   &__divider {
     height: 1px;
     margin: -2px 2px;
-    background: var(--flint-hairline, var(--openbitfun-color-border-subtle));
+    background: var(--flint-hairline);
   }
 
   &__footer-btn {
@@ -404,10 +413,12 @@
     border-radius: 8px;
     background: transparent;
     color: var(--openbitfun-color-content-secondary);
-    font-size: 12px;
-    font-weight: 500;
+    font-size: var(--openbitfun-type-label-sm-font-size);
+    font-weight: var(--openbitfun-type-label-sm-font-weight);
     cursor: pointer;
-    transition: background-color 130ms ease, color 130ms ease;
+    transition:
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      color var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &:hover:not(:disabled) {
       background: var(--openbitfun-color-action-quiet-hover);
@@ -415,8 +426,8 @@
     }
 
     &:focus-visible {
-      outline: 2px solid var(--openbitfun-color-accent-default);
-      outline-offset: -1px;
+      outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
+      outline-offset: calc(-1 * var(--openbitfun-focus-width));
     }
   }
 
@@ -431,7 +442,7 @@
     display: inline-flex;
     align-items: center;
     opacity: 0.52;
-    transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), opacity 150ms ease;
+    transition: transform var(--flint-dur-fast) var(--flint-ease-snappy), opacity var(--flint-dur-fast) var(--flint-ease-snappy);
   }
 
   &__footer-btn:hover:not(:disabled) &__footer-chevron {
@@ -441,17 +452,42 @@
 }
 
 :root[data-openbitfun-appearance-mode='light'] .openbitfun-theme-quick-switcher {
-  --tqs-tray-bg: color-mix(in srgb, var(--openbitfun-color-surface-chrome, #e8eef6) 56%, transparent);
-  --tqs-tray-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.065), inset 0 0 0 1px rgba(15, 23, 42, 0.055);
-  --tqs-card-bg: color-mix(in srgb, var(--openbitfun-color-surface-scene, #f4f7fb) 88%, #ffffff);
-  --tqs-card-hover-bg: #ffffff;
-  --tqs-dot-border: rgba(15, 23, 42, 0.16);
+  .openbitfun-theme-quick-switcher__active-pill,
+  .openbitfun-theme-quick-switcher__optics {
+    background: color-mix(in srgb, var(--openbitfun-color-surface-chrome) 56%, transparent);
+  }
+
+  .openbitfun-theme-quick-switcher__optics {
+    box-shadow:
+      inset 0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 7%, transparent),
+      inset 0 0 0 1px var(--flint-hairline);
+  }
+
+  .openbitfun-theme-quick-switcher__card {
+    background: color-mix(in srgb, var(--openbitfun-color-surface-scene) 88%, var(--openbitfun-color-surface-raised));
+
+    &:hover:not(:disabled) {
+      background: var(--openbitfun-color-surface-raised);
+    }
+  }
+
+  .openbitfun-theme-quick-switcher__tone-dot-btn {
+    border-color: color-mix(in srgb, var(--openbitfun-color-content-on-light) 16%, transparent);
+  }
 }
 
 @supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
   .openbitfun-theme-quick-switcher {
-    -webkit-backdrop-filter: var(--flint-backdrop-floating, blur(22px) saturate(168%));
-    backdrop-filter: var(--flint-backdrop-floating, blur(22px) saturate(168%));
+    -webkit-backdrop-filter: var(--flint-backdrop-floating);
+    backdrop-filter: var(--flint-backdrop-floating);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .openbitfun-theme-quick-switcher {
+    background: var(--openbitfun-color-surface-raised);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 }
 
@@ -461,12 +497,15 @@
   .openbitfun-theme-quick-switcher__card,
   .openbitfun-theme-quick-switcher__optics,
   .openbitfun-theme-quick-switcher__switch,
-  .openbitfun-theme-quick-switcher__switch-thumb,
   .openbitfun-theme-quick-switcher__tone-dot-btn,
   .openbitfun-theme-quick-switcher__footer-btn,
   .openbitfun-theme-quick-switcher__footer-chevron {
     animation: none;
     transition: none;
     transform: none;
+  }
+
+  .openbitfun-theme-quick-switcher__switch-thumb {
+    transition: none;
   }
 }

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
-import type { IpcMainInvokeEvent } from 'electron';
+import type { BrowserWindow, IpcMainInvokeEvent } from 'electron';
 import test, { mock } from 'node:test';
 import {
   buildDaemonSpawnEnv,
@@ -12,7 +12,10 @@ import {
   resolveBundledDshProfileDir,
   resolveBundledFlashgrepBin,
 } from './daemonClient.ts';
-
+import { IPC_CHANNELS } from './protocol.ts';
+let nextPowerSaveId = 0;
+const activePowerSaveIds = new Set<number>();
+const clipboardWrittenImages: Buffer[] = [];
 const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
 mock.module('electron', {
   namedExports: {
@@ -26,17 +29,38 @@ mock.module('electron', {
       setLoginItemSettings: () => {},
     },
     BrowserWindow: class {},
-    clipboard: {},
+    clipboard: {
+      writeImage: (image: { toPNG?: () => Buffer }) => {
+        if (typeof image?.toPNG === 'function') {
+          clipboardWrittenImages.push(image.toPNG());
+        }
+      },
+    },
     dialog: {},
     ipcMain: { handle: (channel: string, cb: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown) => handlers.set(channel, cb), on: () => {} },
     contextBridge: {},
     ipcRenderer: {},
     webUtils: {},
     Menu: { buildFromTemplate: () => ({}), setApplicationMenu: () => {} },
-    nativeImage: {},
+    nativeImage: {
+      createFromBuffer: (buffer: Buffer) => ({
+        isEmpty: () => buffer.length === 0,
+        toPNG: () => buffer,
+      }),
+    },
     nativeTheme: { shouldUseDarkColors: false },
     Notification: { isSupported: () => false },
-    powerSaveBlocker: { isStarted: () => false, start: () => 1, stop: () => {} },
+    powerSaveBlocker: {
+      isStarted: (id: number) => activePowerSaveIds.has(id),
+      start: () => {
+        const id = ++nextPowerSaveId;
+        activePowerSaveIds.add(id);
+        return id;
+      },
+      stop: (id: number) => {
+        activePowerSaveIds.delete(id);
+      },
+    },
     screen: {
       getDisplayMatching: () => ({ scaleFactor: 1 }),
       getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }),
@@ -58,6 +82,7 @@ const {
   attachMainWindowReveal,
   createQuitLifecycle,
   handleDesktopHtmlPreview,
+  handleHostEventSideEffects,
   minimizeMainWindowToTray,
   buildSaveDialogOptions,
   computeMoveBounds,
@@ -1052,4 +1077,215 @@ test('stderr, structured RPC errors and session diagnostics never publish fixtur
       assert.ok(Buffer.byteLength(result) < 4096);
     }
   }
+});
+
+test('handleHostEventSideEffects handles daemon host:// and flint://spark-pip-changed events', () => {
+  activePowerSaveIds.clear();
+  clipboardWrittenImages.length = 0;
+
+  const windowCalls: string[] = [];
+  let minimized = true;
+  const fakeMainWindow = {
+    isDestroyed: () => false,
+    isMinimized: () => minimized,
+    restore: () => {
+      minimized = false;
+      windowCalls.push('restore');
+    },
+    show: () => {
+      windowCalls.push('show');
+    },
+    focus: () => {
+      windowCalls.push('focus');
+    },
+    hide: () => {
+      windowCalls.push('hide');
+    },
+    minimize: () => {
+      minimized = true;
+      windowCalls.push('minimize');
+    },
+    webContents: {
+      openDevTools: (opts?: { mode?: string }) => {
+        windowCalls.push(`devtools-open:${opts?.mode ?? ''}`);
+      },
+      closeDevTools: () => {
+        windowCalls.push('devtools-close');
+      },
+    },
+  } as unknown as BrowserWindow;
+
+  const pipOpened: Array<{ label?: string; corner?: string }> = [];
+  const pipClosed: string[] = [];
+  const fakeWindows = {
+    openAuxiliaryWindow: (opts: { label?: string; corner?: string }) => {
+      pipOpened.push(opts);
+      return null;
+    },
+    snapWindowToCorner: () => false,
+    closeWindowByLabel: (label: string) => {
+      pipClosed.push(label);
+      return true;
+    },
+  };
+  const deps = { resolveMainWindow: () => fakeMainWindow, windows: fakeWindows };
+
+  // host://prevent-sleep-changed
+  handleHostEventSideEffects({ event: 'host://prevent-sleep-changed', payload: { enabled: true } }, deps);
+  assert.equal(activePowerSaveIds.size, 1);
+  handleHostEventSideEffects({ event: 'host://prevent-sleep-changed', payload: { enabled: false } }, deps);
+  assert.equal(activePowerSaveIds.size, 0);
+
+  // host://window-show & host://window-hide
+  handleHostEventSideEffects({ event: 'host://window-show', payload: {} }, deps);
+  handleHostEventSideEffects({ event: 'host://window-hide', payload: {} }, deps);
+
+  // host://devtools-open & host://devtools-close
+  handleHostEventSideEffects({ event: 'host://devtools-open', payload: {} }, deps);
+  handleHostEventSideEffects({ event: 'host://devtools-close', payload: {} }, deps);
+
+  assert.deepEqual(windowCalls, [
+    'restore',
+    'show',
+    'focus',
+    'minimize',
+    'devtools-open:detach',
+    'devtools-close',
+  ]);
+
+  // host://clipboard-write-image
+  const sampleBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+  handleHostEventSideEffects(
+    {
+      event: 'host://clipboard-write-image',
+      payload: { base64: sampleBytes.toString('base64'), mimeType: 'image/png' },
+    },
+    deps,
+  );
+  assert.equal(clipboardWrittenImages.length, 1);
+  assert.deepEqual(clipboardWrittenImages[0], sampleBytes);
+
+  // flint://spark-pip-changed (open & close)
+  handleHostEventSideEffects(
+    {
+      event: 'flint://spark-pip-changed',
+      payload: {
+        appId: 'spark-clock',
+        title: 'Clock',
+        url: 'spark://spark-clock.localhost/?surface=pip',
+        corner: 'tr',
+        width: 360,
+        height: 240,
+        visible: true,
+      },
+    },
+    deps,
+  );
+  assert.equal(pipOpened.length, 1);
+  assert.equal(pipOpened[0]?.label, 'spark-pip');
+  assert.equal(pipOpened[0]?.corner, 'tr');
+
+  handleHostEventSideEffects({ event: 'flint://spark-pip-changed', payload: null }, deps);
+  assert.deepEqual(pipClosed, ['spark-pip']);
+});
+
+test('set_prevent_sleep_enabled rolls back powerSaveBlocker and surfaces error when daemon persistence fails', async () => {
+  activePowerSaveIds.clear();
+  const mockWindows = {
+    allowsIpc: () => true,
+    getMainWindow: () => null,
+    broadcastHostEvent: () => {},
+    openAuxiliaryWindow: () => {},
+    snapWindowToCorner: () => {},
+    closeWindowByLabel: () => {},
+  } as unknown as Parameters<typeof registerIpcHandlers>[0];
+
+  // 1. Persisting true fails -> rolls back to false and returns ok: false
+  const failingDaemon = {
+    isRunning: () => true,
+    invoke: async () => {
+      throw new Error('disk full while saving app.prevent_sleep');
+    },
+  };
+  registerIpcHandlers(mockWindows, failingDaemon);
+  const invokeHandler = handlers.get(IPC_CHANNELS.TRANSPORT_INVOKE);
+  assert.ok(invokeHandler, 'TRANSPORT_INVOKE handler must be registered');
+
+  const failEnableRes = (await invokeHandler(
+    {} as IpcMainInvokeEvent,
+    'set_prevent_sleep_enabled',
+    { request: { enabled: true } },
+  )) as { ok: boolean; error?: string };
+  assert.equal(failEnableRes.ok, false);
+  assert.match(failEnableRes.error ?? '', /disk full/);
+  assert.equal(activePowerSaveIds.size, 0, 'powerSaveBlocker must roll back to disabled');
+
+  // 2. Persisting true succeeds -> keeps blocker active; subsequent disable failure rolls back to active
+  let shouldFail = false;
+  const flakyDaemon = {
+    isRunning: () => true,
+    invoke: async () => {
+      if (shouldFail) throw new Error('config write failed');
+      return null;
+    },
+  };
+  registerIpcHandlers(mockWindows, flakyDaemon);
+  const flakyInvoke = handlers.get(IPC_CHANNELS.TRANSPORT_INVOKE)!;
+
+  const okEnableRes = (await flakyInvoke(
+    {} as IpcMainInvokeEvent,
+    'set_prevent_sleep_enabled',
+    { request: { enabled: true } },
+  )) as { ok: boolean; value?: unknown };
+  assert.equal(okEnableRes.ok, true);
+  assert.equal(activePowerSaveIds.size, 1);
+
+  shouldFail = true;
+  const failDisableRes = (await flakyInvoke(
+    {} as IpcMainInvokeEvent,
+    'set_prevent_sleep_enabled',
+    { request: { enabled: false } },
+  )) as { ok: boolean; error?: string };
+  assert.equal(failDisableRes.ok, false);
+  assert.match(failDisableRes.error ?? '', /config write failed/);
+  assert.equal(activePowerSaveIds.size, 1, 'powerSaveBlocker must roll back to enabled');
+
+  // Clean up blocker state for subsequent tests
+  shouldFail = false;
+  await flakyInvoke({} as IpcMainInvokeEvent, 'set_prevent_sleep_enabled', { request: { enabled: false } });
+  assert.equal(activePowerSaveIds.size, 0);
+});
+
+test('reveal_in_explorer falls through to daemon for workspace-scoped relative paths and accepts file_path', async () => {
+  const mockWindows = {
+    allowsIpc: () => true,
+    getMainWindow: () => null,
+    broadcastHostEvent: () => {},
+    openAuxiliaryWindow: () => {},
+    snapWindowToCorner: () => {},
+    closeWindowByLabel: () => {},
+  } as unknown as Parameters<typeof registerIpcHandlers>[0];
+  registerIpcHandlers(mockWindows);
+  const invokeHandler = handlers.get(IPC_CHANNELS.TRANSPORT_INVOKE);
+  assert.ok(invokeHandler, 'TRANSPORT_INVOKE handler must be registered');
+
+  // Relative path with workspaceId must NOT fail locally with "Path does not exist";
+  // it must fall through to the daemon (which rejects here because no daemon is running in unit test).
+  const relRes = (await invokeHandler(
+    {} as IpcMainInvokeEvent,
+    'reveal_in_explorer',
+    { request: { path: 'docs/README.md', workspaceId: 'ws-1' } },
+  )) as { ok: boolean; error?: string };
+  assert.equal(relRes.ok, false);
+  assert.doesNotMatch(relRes.error ?? '', /Path does not exist/);
+
+  // Missing path with snake_case file_path should be extracted (not "requires a non-empty path").
+  const missingAbs = path.join(os.tmpdir(), `flint-nonexistent-${Date.now()}`);
+  const absRes = (await invokeHandler(
+    {} as IpcMainInvokeEvent,
+    'reveal_in_explorer',
+    { request: { file_path: missingAbs } },
+  )) as { ok: boolean; error?: string };
+  assert.equal(absRes.ok, false);
+  assert.match(absRes.error ?? '', /Path does not exist/);
 });

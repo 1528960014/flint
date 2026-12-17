@@ -796,6 +796,8 @@ export const OrchestrationWorkerToolCard: React.FC<ToolCardProps> = ({ toolItem 
     <div
       lang={currentLanguage}
       className="flint-orchestration-deal-group"
+      data-openbitfun-component="subagent-element-deal-strip"
+      data-openbitfun-part="group"
       data-openbitfun-adapter="orchestration-worker-tool-card"
       data-orchestration-tool={toolKind}
       data-tool-card-id={toolId}

@@ -895,9 +895,8 @@ pub(super) async fn send_with_pool(
                 match delta.get("type").and_then(Value::as_str).unwrap_or("") {
                     "text_delta" => {
                         if let Some(piece) = delta.get("text").and_then(Value::as_str) {
-                            if let Some(blk) = blocks.get_mut(&idx) {
-                                let prev = blk.get("text").and_then(Value::as_str).unwrap_or("");
-                                blk["text"] = Value::String(format!("{prev}{piece}"));
+                            if let Some(blk) = blocks.get_mut(&idx).and_then(Value::as_object_mut) {
+                                append_string_field(blk, "text", piece);
                             }
                             if !piece.is_empty() {
                                 watchdog.mark_progress();
@@ -907,10 +906,8 @@ pub(super) async fn send_with_pool(
                     }
                     "thinking_delta" => {
                         if let Some(piece) = delta.get("thinking").and_then(Value::as_str) {
-                            if let Some(blk) = blocks.get_mut(&idx) {
-                                let prev =
-                                    blk.get("thinking").and_then(Value::as_str).unwrap_or("");
-                                blk["thinking"] = Value::String(format!("{prev}{piece}"));
+                            if let Some(blk) = blocks.get_mut(&idx).and_then(Value::as_object_mut) {
+                                append_string_field(blk, "thinking", piece);
                             }
                             if !piece.is_empty() {
                                 watchdog.mark_progress();
@@ -923,10 +920,8 @@ pub(super) async fn send_with_pool(
                             if !sig.is_empty() {
                                 watchdog.mark_progress();
                             }
-                            if let Some(blk) = blocks.get_mut(&idx) {
-                                let prev =
-                                    blk.get("signature").and_then(Value::as_str).unwrap_or("");
-                                blk["signature"] = Value::String(format!("{prev}{sig}"));
+                            if let Some(blk) = blocks.get_mut(&idx).and_then(Value::as_object_mut) {
+                                append_string_field(blk, "signature", sig);
                             }
                         }
                     }
@@ -1052,6 +1047,15 @@ fn push_request_end(ends: &mut Vec<usize>, msg_count: usize) {
     }
 }
 
+/// Append `piece` to an object's string field in place (`O(1)` amortized instead of `O(N^2)`).
+fn append_string_field(obj: &mut Map<String, Value>, key: &str, piece: &str) {
+    if let Some(Value::String(existing)) = obj.get_mut(key) {
+        existing.push_str(piece);
+    } else {
+        obj.insert(key.to_string(), Value::String(piece.to_string()));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1068,5 +1072,16 @@ mod tests {
         // Request ends at 2 (index 1 is thinking-only -> walks back to 0) and 4 (index 3)
         let pts = compute_cache_points(&[2, 4], &msgs);
         assert_eq!(pts, vec![0, 3]);
+    }
+
+    #[test]
+    fn append_string_field_appends_in_place_and_initializes_missing_or_non_string() {
+        let mut map = Map::new();
+        append_string_field(&mut map, "text", "hello");
+        append_string_field(&mut map, "text", " world");
+        assert_eq!(map.get("text").and_then(Value::as_str), Some("hello world"));
+        map.insert("sig".into(), Value::Null);
+        append_string_field(&mut map, "sig", "abc");
+        assert_eq!(map.get("sig").and_then(Value::as_str), Some("abc"));
     }
 }

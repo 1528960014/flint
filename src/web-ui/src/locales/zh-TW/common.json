@@ -249,7 +249,8 @@
         "compactFailed": "壓縮會話失敗"
       },
       "diagnosticTarget": "搜尋裝置：{{host}}",
-      "retrySource": "重試此來源"
+      "retrySource": "重試此來源",
+      "browserAddress": "請輸入要預覽的 HTTP 或 HTTPS 網址。"
     },
     "displayModes": {
       "pro": "專業模式",
@@ -1027,7 +1028,13 @@
         "light": "淺色預覽",
         "dark": "深色預覽"
       },
-      "addProject": "開啟專案"
+      "addProject": "開啟專案",
+      "unavailable": {
+        "badge": "目錄無法使用",
+        "tooltip": "工作區目錄無法使用：{{path}}\n還原該目錄後將自動恢復可用，或關閉專案以移除。",
+        "cannotCreateSession": "工作區目錄無法使用，無法建立新工作階段：{{path}}",
+        "removeFromRecent": "從最近專案中移除"
+      }
     },
     "agents": {
       "allAgents": "全部子智能體",
@@ -1950,7 +1957,265 @@
     "itemsInbox": "事項收件匣",
     "shell": "Shell",
     "panelView": "面板視圖",
-    "superAgent": "Super-Agent 指揮台"
+    "superAgent": "Super-Agent 指揮台",
+    "collabRoom": "協作房間"
+  },
+  "collabRoom": {
+    "title": "協作房間",
+    "membersHeading": "成員與掛載助理",
+    "statusHeading": "房間狀態",
+    "inviteHeading": "邀請碼",
+    "mountHeading": "掛載本地助理",
+    "chrome": {
+      "onlineCount": "{{count}} 人線上",
+      "invite": "邀請",
+      "roomInfo": "房間資訊",
+      "inspectorTitle": "房間資訊",
+      "openInspector": "展開房間資訊抽屜",
+      "closeInspector": "收起房間資訊抽屜"
+    },
+    "inspector": {
+      "e2eeBadge": "端對端加密",
+      "isolatedBadge": "記憶隔離",
+      "detailsSummary": "連線詳情",
+      "copyRoomId": "複製房間 ID",
+      "copiedRoomId": "已複製房間 ID",
+      "noMountedAgents": "尚未掛載助理",
+      "expandMountForm": "掛載助理"
+    },
+    "modal": {
+      "createTitle": "新建協作房間",
+      "joinTitle": "加入協作房間",
+      "close": "關閉",
+      "createSubtitle": "建立端對端加密的協作空間，邀請同伴並掛載本地或雲端助理。",
+      "joinSubtitle": "貼上同伴分享的邀請碼，加入加密協作空間。"
+    },
+    "epochLabel": "紀元 {{epoch}}",
+    "memberCount": "{{count}} 位成員",
+    "e2eeSubtitle": "端對端加密 · 紀元 {{epoch}}",
+    "emptyTimeline": "暫無加密訊息，在下方開始對話。",
+    "emptySelection": "新建協作房間或輸入邀請碼加入，開始人機聯合協作。",
+    "degradedEvent": "未識別的新版本事件類型（{{kind}}），已安全保留在本地帳本中。",
+    "agentBadge": "掛載助理",
+    "mentionAgents": "提及助理：",
+    "composerPlaceholder": "輸入端對端加密訊息… 點擊上方 @助理 標籤可顯式觸發唯讀助理回應",
+    "composerAria": "加密房間訊息",
+    "defaultMemberName": "協作者",
+    "timeline": {
+      "today": "今天",
+      "yesterday": "昨天",
+      "scrollToBottom": "回到底部",
+      "agentThinking": "{{name}} 正在思考…"
+    },
+    "message": {
+      "selfBadge": "你",
+      "copyMarkdown": "複製 Markdown",
+      "reply": "引用回覆",
+      "replyMissing": "原訊息不在目前檢視中",
+      "jumpToMessage": "跳至原訊息"
+    },
+    "composer": {
+      "replyBannerLabel": "回覆",
+      "cancelReply": "取消引用",
+      "keyHint": "Enter 傳送 · Shift+Enter 換行",
+      "mentionPopupAria": "助理聯想列表",
+      "mentionNoMatch": "未找到符合的助理",
+      "mentionPopupTitle": "提及智慧體",
+      "mentionPopupHint": "↑↓ 選擇 · Enter 確認"
+    },
+    "actions": {
+      "refresh": "重新整理房間列表",
+      "createRoom": "新建房間",
+      "joinRoom": "加入房間",
+      "send": "傳送",
+      "reconnect": "重連中繼",
+      "generateInvite": "產生邀請碼",
+      "copyInvite": "複製邀請碼",
+      "copied": "已複製",
+      "mountAgent": "掛載助理"
+    },
+    "forms": {
+      "roomNamePlaceholder": "房間名稱",
+      "roomNameLabel": "房間名稱",
+      "relayUrlPlaceholder": "中繼位址（例如 wss://relay.example.com/v2/room）",
+      "relayUrlLabel": "中繼位址",
+      "displayNamePlaceholder": "你的顯示名稱",
+      "displayNameLabel": "顯示名稱",
+      "createSubmit": "建立加密房間",
+      "inviteUriPlaceholder": "貼上 flint-collab:v1:... 邀請碼",
+      "inviteUriLabel": "邀請碼",
+      "joinSubmit": "憑邀請碼加入",
+      "assistantPickerLabel": "選擇本機助理",
+      "assistantPickerPlaceholder": "選擇本機助理…",
+      "assistantPickerManual": "手動輸入助理 ID…",
+      "assistantIdPlaceholder": "本地助理 ID",
+      "assistantIdLabel": "助理 ID",
+      "agentNamePlaceholder": "房間內助理顯示名稱",
+      "agentNameLabel": "助理顯示名稱",
+      "agentTierLabel": "權限檔位",
+      "agentOfflineTierLabel": "離線權限檔位"
+    },
+    "topics": {
+      "all": "全部話題",
+      "filterLabel": "話題篩選："
+    },
+    "presence": {
+      "online": "線上",
+      "offline": "離線"
+    },
+    "connection": {
+      "connected": "中繼已連線",
+      "disconnected": "未連線"
+    },
+    "tiers": {
+      "observe": "L0 僅觀察",
+      "readOnly": "L1 唯讀問答",
+      "selectAria": "{{name}} 的權限檔位"
+    },
+    "activity": {
+      "justNow": "剛剛",
+      "minutesAgo": "{{count}} 分鐘前",
+      "hoursAgo": "{{count}} 小時前",
+      "daysAgo": "{{count}} 天前"
+    },
+    "status": {
+      "roomId": "房間 ID",
+      "relay": "中繼端點",
+      "localOnly": "僅本地（未設定中繼）",
+      "isolation": "記憶隱私防火牆",
+      "roomIsolatedMemory": "房間硬隔離（遮蔽全域與私人助理記憶）",
+      "gitPrefix": "Git 協作分支前綴"
+    },
+    "errors": {
+      "loadDetailFailed": "載入房間詳情失敗。",
+      "loadRoomsFailed": "載入協作房間列表失敗。",
+      "createRoomFailed": "建立協作房間失敗。",
+      "joinRoomFailed": "加入協作房間失敗。",
+      "createInviteFailed": "產生邀請碼失敗。",
+      "mountAgentFailed": "掛載本地助理失敗。",
+      "updateTierFailed": "更新權限檔位失敗。",
+      "sendMessageFailed": "傳送加密訊息失敗。",
+      "connectFailed": "連線中繼失敗。"
+    },
+    "dot": {
+      "heading": "雲端 Dot 橋接",
+      "externalBadge": "外部 Dot",
+      "roleLabel": "角色預設",
+      "roleSelectAria": "{{name}} 的角色預設",
+      "emptyEndpoints": "尚未設定雲端 Dot 端點，可新增 Dot-1 / Dot-2 實現雙角色協作。",
+      "roles": {
+        "builder": "Builder（開發）",
+        "reviewer": "Reviewer（冷眼終審）",
+        "general": "General（通用）"
+      },
+      "bridge": {
+        "start": "啟動橋接",
+        "stop": "停止橋接",
+        "running": "橋接執行中",
+        "stopped": "橋接未啟動",
+        "subSummary": "已訂閱 {{active}} / {{total}} 個端點",
+        "expiringBadge": "{{count}} 個即將到期",
+        "settingsSummary": "橋接埠號與公網位址",
+        "portLabel": "本機監聽埠號",
+        "portPlaceholder": "埠號（預設 18793）",
+        "publicUrlLabel": "公網反代基址（HTTPS）",
+        "publicUrlPlaceholder": "例如 https://dot-bridge.example.com",
+        "saveConfig": "儲存橋接設定"
+      },
+      "subscription": {
+        "active": "已訂閱",
+        "expiringSoon": "即將到期",
+        "expiringSoonMinutes": "即將到期 · {{count}} 分鐘",
+        "disconnected": "未連線"
+      },
+      "actions": {
+        "addEndpoint": "新增 Dot 端點",
+        "mountToRoom": "掛載進房間",
+        "unmountFromRoom": "卸載",
+        "copyBundle": "設定包",
+        "openBundle": "檢視並一鍵複製 MCP 連接器、綁定指令與角色焚訣",
+        "editEndpoint": "編輯 {{name}}",
+        "deleteEndpoint": "刪除 {{name}}"
+      },
+      "hops": {
+        "trippedNotice": "目前話題已觸達雲端 Dot 連續交接上限，已暫停自動接力。傳送人類訊息或重設跳數即可恢復。",
+        "resetAction": "重設跳數",
+        "resetTitle": "重設話題 {{topic}} 的乒乓跳數熔斷狀態"
+      },
+      "modal": {
+        "createTitle": "新建 Dot 端點",
+        "editTitle": "編輯 Dot 端點",
+        "createSubtitle": "設定雲端 Dot MCP 端點與角色預設，接入目前加密協作空間。",
+        "editSubtitle": "調整該雲端 Dot 端點的角色預設、工作區提示與連續交接上限。",
+        "bundleSubtitle": "依序複製連接器設定、長期綁定指令與角色指令即可完成接入。"
+      },
+      "forms": {
+        "displayNameLabel": "端點顯示名稱",
+        "displayNamePlaceholder": "例如 Dot-1 或 Dot-2",
+        "slugLabel": "端點識別碼（endpoint_slug）",
+        "slugPlaceholder": "英數字短識別碼，例如 dot1",
+        "rolePresetLabel": "角色預設",
+        "workspaceHintLabel": "工作區提示",
+        "workspaceHintPlaceholder": "工作區 / Worktree 提示（選填）",
+        "branchHintLabel": "分支提示",
+        "branchHintPlaceholder": "協作分支提示，例如 collab/dot-builder",
+        "maxHopsLabel": "連續交接熔斷上限（max_hops）",
+        "maxHopsPlaceholder": "最大連續跳數（預設 6）",
+        "createSubmit": "建立 Dot 端點",
+        "saveSubmit": "儲存變更"
+      },
+      "bundle": {
+        "title": "{{name}} 一鍵設定包",
+        "connectorTitle": "1. MCP 連接器路徑與驗證",
+        "copyConnector": "複製連接器設定",
+        "authHint": "目標位址：{{url}}（支援 Authorization: Bearer Header 或 ?token= 參數）",
+        "bindingTitle": "2. 初次長期綁定指令",
+        "copyBinding": "複製綁定指令",
+        "instructionsTitle": "3. 角色焚訣指令 · {{role}}",
+        "copyInstructions": "複製焚訣指令",
+        "templateUnavailable": "暫未取得該角色的內建焚訣範本。"
+      },
+      "copy": {
+        "connectorHeader": "# Flint Collab Dot 連接器：{{name}} ({{slug}})",
+        "connectorPath": "MCP 路徑：{{path}}",
+        "connectorUrl": "MCP URL：{{url}}",
+        "connectorTunnelHint": "提示：尚未設定公網 HTTPS 基址，請先透過 cloudflared / 反代暴露 {{localUrl}} 並填寫公網基址。",
+        "connectorAuthHeader": "驗證 Header：Authorization: Bearer {{token}}",
+        "connectorAuthQuery": "備選查詢參數 URL：{{url}}",
+        "connectorSignature": "Webhook HMAC-SHA256 Signing Secret：{{secret}}",
+        "bindingPromptTemplate": "請連線到「{{connectorName}}」（端點 {{slug}}）MCP 服務，列出可用事件（events/list），並訂閱 collab_room.mentioned 事件。你目前角色為「{{role}}」，後續每次收到 collab_room.mentioned 喚醒時請先呼叫 collab_read_thread(task_id)，按階段呼叫 collab_report_progress，完成後呼叫 collab_post_reply 回傳結果；訂閱臨近 refreshBefore 時請主動重新訂閱續期。"
+      },
+      "errors": {
+        "invalidSlug": "端點識別碼須為 1–48 位英數字、連字號或底線，且以英文字母或數字開頭。",
+        "displayNameRequired": "請輸入端點顯示名稱。",
+        "bridgeControlFailed": "控制 Dot Bridge 服務失敗。",
+        "saveEndpointFailed": "儲存 Dot 端點設定失敗。",
+        "deleteEndpointFailed": "刪除 Dot 端點失敗。",
+        "switchRoleFailed": "切換 Dot 角色預設失敗。",
+        "toggleMountFailed": "更新 Dot 房間掛載狀態失敗。",
+        "resetHopsFailed": "重設話題乒乓跳數失敗。"
+      }
+    },
+    "welcome": {
+      "title": "多人多智慧體加密協作空間",
+      "subtitle": "端對端加密訊息、隔離記憶邊界，與同伴及本地助理、雲端 Dot 同屏協同。",
+      "featureE2eeTitle": "端對端加密",
+      "featureE2eeDesc": "訊息在本地加密後同步，僅房間成員持有解密金鑰。",
+      "featureIsolationTitle": "記憶硬隔離",
+      "featureIsolationDesc": "掛載助理預設僅見房間上下文，遮蔽私人與全域記憶。",
+      "featureAgentsTitle": "人機聯合協同",
+      "featureAgentsDesc": "透過 @ 明確喚醒本地助理與雲端 Dot，支援雙角色接力。"
+    },
+    "emptyTimelineCard": {
+      "title": "房間已就緒",
+      "hintWithAgents": "在下方直接傳送加密訊息，或輸入 @ / 點選膠囊喚醒已掛載助理。",
+      "hintNoAgents": "在下方傳送第一則加密訊息，或在右上角「房間資訊」中邀請同伴與掛載助理。"
+    },
+    "roster": {
+      "agentsHeading": "已掛載智慧體",
+      "localBadge": "本地助理",
+      "noRooms": "還沒有協作房間"
+    }
   },
   "modules": {
     "workbench": "工作台",

@@ -121,15 +121,20 @@ fn compile_internal(
     let style_tag = if source.css.is_empty() {
         String::new()
     } else {
-        format!("<style>\n{}\n</style>", source.css)
+        format!(
+            "<style>\n{}\n</style>",
+            escape_raw_text_closing_tag(&source.css, "style")
+        )
     };
     let bridge_script_tag = format!("<script>\n{}\n</script>", bridge);
     let user_script_tag = if source.ui_js.is_empty() {
         String::new()
     } else {
-        format!("<script type=\"module\">\n{}\n</script>", source.ui_js)
+        format!(
+            "<script type=\"module\">\n{}\n</script>",
+            escape_raw_text_closing_tag(&source.ui_js, "script")
+        )
     };
-
     let head_content = format!(
         "\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
         appearance_default_style,
@@ -265,6 +270,228 @@ fn escape_html_attr(s: &str) -> String {
         .replace('"', "&quot;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
+}
+
+/// Neutralizes HTML raw-text breakout sequences inside embedded `<style>` and
+/// `<script>` blocks without corrupting legitimate JS/CSS syntax:
+///
+/// - Closing tags (`</style>` / `</script>`) are escaped **only** when the tag
+///   name is immediately followed by an HTML5 end-tag delimiter (ASCII
+///   whitespace, `>`, `/`, or end-of-input), so expressions like
+///   `a</scriptName` or `/* </styleSheet */` are left untouched.
+/// - Inside `<script>` blocks, HTML5 script-data-escaped-state openers (`<!--`)
+///   are neutralized safely depending on lexical context: inside string/template
+///   literals `<!--` is rewritten to `\x3c!--` (valid in JS strings/templates,
+///   evaluating to identical text), while in code/comment context it is
+///   rewritten to `< !--` (preserving JS `a < !--b` semantics while preventing
+///   the HTML5 parser from entering the script data escaped state).
+fn is_html_end_tag_delimiter(next_byte: Option<u8>) -> bool {
+    matches!(
+        next_byte,
+        None | Some(b'>') | Some(b'/') | Some(b' ') | Some(b'\t') | Some(b'\n') | Some(b'\r') | Some(0x0c)
+    )
+}
+
+fn escape_raw_text_closing_tag(content: &str, tag: &str) -> String {
+    if tag.eq_ignore_ascii_case("script") {
+        return escape_script_raw_text(content);
+    }
+    let needle_str = format!("</{}", tag.to_ascii_lowercase());
+    let needle = needle_str.as_bytes();
+    let bytes = content.as_bytes();
+    if bytes.len() < needle.len()
+        || !bytes
+            .windows(needle.len())
+            .any(|w| w.eq_ignore_ascii_case(needle))
+    {
+        return content.to_string();
+    }
+    let mut out = String::with_capacity(content.len() + 8);
+    let mut cursor = 0;
+    let mut i = 0;
+    while i + needle.len() <= bytes.len() {
+        if bytes[i..i + needle.len()].eq_ignore_ascii_case(needle) {
+            let after = i + needle.len();
+            if is_html_end_tag_delimiter(bytes.get(after).copied()) {
+                out.push_str(&content[cursor..i]);
+                out.push_str("<\\/");
+                cursor = i + 2; // advance past "</"
+                i = cursor;
+            } else {
+                i = after;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out.push_str(&content[cursor..]);
+    out
+}
+
+fn escape_script_raw_text(content: &str) -> String {
+    let bytes = content.as_bytes();
+    let len = bytes.len();
+    if len < 4 {
+        return content.to_string();
+    }
+    let has_candidate = bytes.windows(4).any(|w| w == b"<!--")
+        || bytes
+            .windows(8)
+            .any(|w| w.eq_ignore_ascii_case(b"</script"));
+    if !has_candidate {
+        return content.to_string();
+    }
+    let mut out = String::with_capacity(len + 16);
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum JsLexState {
+        Code,
+        SingleQuote,
+        DoubleQuote,
+        Template,
+        LineComment,
+        BlockComment,
+    }
+
+    let mut state = JsLexState::Code;
+    let mut i = 0;
+    while i < len {
+        // Check for HTML5 closing `</script` followed by delimiter.
+        if i + 8 <= len
+            && bytes[i..i + 8].eq_ignore_ascii_case(b"</script")
+            && is_html_end_tag_delimiter(bytes.get(i + 8).copied())
+        {
+            match state {
+                JsLexState::Code => out.push_str("< /"),
+                JsLexState::SingleQuote
+                | JsLexState::DoubleQuote
+                | JsLexState::Template
+                | JsLexState::LineComment
+                | JsLexState::BlockComment => out.push_str("<\\/"),
+            }
+            i += 2;
+            continue;
+        }
+
+        // Check for HTML5 script-data-escaped-state opener `<!--`.
+        if i + 4 <= len && &bytes[i..i + 4] == b"<!--" {
+            match state {
+                JsLexState::SingleQuote | JsLexState::DoubleQuote | JsLexState::Template => {
+                    out.push_str("\\x3c!--");
+                }
+                JsLexState::Code | JsLexState::LineComment | JsLexState::BlockComment => {
+                    out.push_str("< !--");
+                }
+            }
+            i += 4;
+            continue;
+        }
+
+        let b = bytes[i];
+        match state {
+            JsLexState::Code => {
+                if b == b'\'' {
+                    state = JsLexState::SingleQuote;
+                    out.push('\'');
+                    i += 1;
+                } else if b == b'"' {
+                    state = JsLexState::DoubleQuote;
+                    out.push('"');
+                    i += 1;
+                } else if b == b'`' {
+                    state = JsLexState::Template;
+                    out.push('`');
+                    i += 1;
+                } else if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+                    state = JsLexState::LineComment;
+                    out.push_str("//");
+                    i += 2;
+                } else if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                    state = JsLexState::BlockComment;
+                    out.push_str("/*");
+                    i += 2;
+                } else {
+                    let ch = content[i..].chars().next().unwrap();
+                    out.push(ch);
+                    i += ch.len_utf8();
+                }
+            }
+            JsLexState::SingleQuote => {
+                if b == b'\\' && i + 1 < len {
+                    let next_ch = content[i + 1..].chars().next().unwrap();
+                    out.push('\\');
+                    out.push(next_ch);
+                    i += 1 + next_ch.len_utf8();
+                } else if b == b'\'' {
+                    state = JsLexState::Code;
+                    out.push('\'');
+                    i += 1;
+                } else {
+                    if b == b'\n' || b == b'\r' {
+                        state = JsLexState::Code;
+                    }
+                    let ch = content[i..].chars().next().unwrap();
+                    out.push(ch);
+                    i += ch.len_utf8();
+                }
+            }
+            JsLexState::DoubleQuote => {
+                if b == b'\\' && i + 1 < len {
+                    let next_ch = content[i + 1..].chars().next().unwrap();
+                    out.push('\\');
+                    out.push(next_ch);
+                    i += 1 + next_ch.len_utf8();
+                } else if b == b'"' {
+                    state = JsLexState::Code;
+                    out.push('"');
+                    i += 1;
+                } else {
+                    if b == b'\n' || b == b'\r' {
+                        state = JsLexState::Code;
+                    }
+                    let ch = content[i..].chars().next().unwrap();
+                    out.push(ch);
+                    i += ch.len_utf8();
+                }
+            }
+            JsLexState::Template => {
+                if b == b'\\' && i + 1 < len {
+                    let next_ch = content[i + 1..].chars().next().unwrap();
+                    out.push('\\');
+                    out.push(next_ch);
+                    i += 1 + next_ch.len_utf8();
+                } else if b == b'`' {
+                    state = JsLexState::Code;
+                    out.push('`');
+                    i += 1;
+                } else {
+                    let ch = content[i..].chars().next().unwrap();
+                    out.push(ch);
+                    i += ch.len_utf8();
+                }
+            }
+            JsLexState::LineComment => {
+                if b == b'\n' || b == b'\r' {
+                    state = JsLexState::Code;
+                }
+                let ch = content[i..].chars().next().unwrap();
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+            JsLexState::BlockComment => {
+                if b == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                    state = JsLexState::Code;
+                    out.push_str("*/");
+                    i += 2;
+                } else {
+                    let ch = content[i..].chars().next().unwrap();
+                    out.push(ch);
+                    i += ch.len_utf8();
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Inject data-openbitfun-appearance-mode on the first <html> tag.
@@ -479,5 +706,47 @@ mod tests {
             url: None,
         });
         assert!(compile_market_with_request(&source, &permissions, &request).is_err());
+    }
+
+    #[test]
+    fn security_neutralizes_style_and_script_tag_breakout_in_compiled_html() {
+        let source = SparkSource {
+            html: "<!DOCTYPE html><html><head></head><body><div id=\"app\"></div></body></html>"
+                .to_string(),
+            css: "body { color: red; }</style><script>alert('css-xss')</script><style> /* </styleSheet */"
+                .to_string(),
+            ui_js: "const a = 1; const scriptName = 2; const ok = a</scriptName/i.source.length; const s = '</script><img src=x onerror=alert(1)>'; const c = '<!--<script></script>'; const ws = '</SCRIPT\t>'; const cmp = a<!--b;"
+                .to_string(),
+            worker_js: String::new(),
+            esm_dependencies: Vec::new(),
+            npm_dependencies: Vec::new(),
+        };
+        let permissions = SparkPermissions::default();
+        let request = SparkCompileRequest::from_paths("app-1", Path::new("/tmp/app"), None, "dark");
+        let compiled = compile_with_request(&source, &permissions, &request).unwrap();
+
+        // Attack payloads must be neutralized.
+        assert!(!compiled.contains("</style><script>alert('css-xss')"));
+        assert!(!compiled.contains("</script><img src=x onerror=alert(1)>"));
+        assert!(!compiled.contains("</SCRIPT\t>"));
+        assert!(!compiled.contains("<!--<script>"));
+        assert!(compiled.contains("<\\/style>"));
+        assert!(compiled.contains("<\\/script>"));
+        assert!(compiled.contains("<\\/SCRIPT\t>"));
+        assert_eq!(escape_raw_text_closing_tag("x</script/2", "script"), "x< /script/2");
+        assert!(compiled.contains("\\x3c!--"));
+        assert!(compiled.contains("a< !--b"));
+
+        // Legitimate JS/CSS expressions (including non-ASCII Unicode before tags) must remain intact.
+        assert!(compiled.contains("a</scriptName/i.source.length"));
+        assert!(compiled.contains("/* </styleSheet */"));
+        assert_eq!(
+            escape_raw_text_closing_tag("const title = 'İ</script>';", "script"),
+            "const title = 'İ<\\/script>';"
+        );
+        assert_eq!(
+            escape_raw_text_closing_tag("/* İ */ body { color: red; }</style>", "style"),
+            "/* İ */ body { color: red; }<\\/style>"
+        );
     }
 }

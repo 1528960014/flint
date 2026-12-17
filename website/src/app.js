@@ -1,4 +1,5 @@
 import {
+  FLAGSHIP_PILLARS,
   normalizePlaybookCatalog,
   resolveAdjacentCapabilities,
   resolveRelatedCapabilities,
@@ -187,11 +188,11 @@ function header() {
         <button class="sidebar-toggle" id="sidebar-toggle" type="button" aria-controls="docs-sidebar" aria-expanded="false">
           <span aria-hidden="true">☰</span><span>${text('目录', 'Contents')}</span>
         </button>
-        <a class="brand" href="/" aria-label="${text('OpenBitFun 使用指南首页', 'OpenBitFun Playbook home')}">
-          <img class="brand-logo" src="/assets/openbitfun.png" alt="" width="34" height="34" />
+        <a class="brand" href="/" aria-label="${text('燧石 Flint Desktop 首页与使用指南', 'Flint Desktop & Playbook home')}">
+          <img class="brand-logo" src="/assets/flint-app-icon.svg" alt="" width="34" height="34" />
           <span class="brand-text">
-            <strong>OpenBitFun</strong>
-            <small>${text('使用指南 · Playbook', 'User Playbook')}</small>
+            <strong>${text('燧石 · Flint', 'Flint Desktop')}</strong>
+            <small>${text('开源工作台 · Playbook', 'Open Workbench · Playbook')}</small>
           </span>
         </a>
       </div>
@@ -203,6 +204,7 @@ function header() {
           <kbd>⌘K</kbd>
         </button>
         ${themeControl()}
+        <a class="header-link" href="https://github.com/YunMengXue42/flint/blob/main/docs/architecture/FLINT_ARCHITECTURE.md" target="_blank" rel="noopener">${text('架构文档', 'Architecture')}</a>
         <a class="header-link" href="https://github.com/YunMengXue42/flint" target="_blank" rel="noopener">GitHub</a>
         <button class="language-toggle" id="language-toggle" type="button" aria-label="${text('Switch to English', '切换到中文')}">
           ${state.language === 'zh' ? 'EN' : '中文'}
@@ -215,13 +217,15 @@ function footer() {
   return `
     <footer class="site-footer">
       <div class="footer-copy">
-        <strong>OpenBitFun Playbook</strong>
+        <strong>${text('燧石 · Flint Desktop Playbook', 'Flint Desktop Playbook')}</strong>
         <p>${text(
-          '本手册与 OpenBitFun 桌面端全局搜索（⌘K）及智能体控制能力实时同源更新——既能自己照着做，也能随时交给 AI 代劳。',
-          'Built from the same live capability catalog as OpenBitFun Global Search (⌘K) and Agent Control—follow steps yourself or hand them straight to your agent.',
+          '基于 Electron + Rust flint-daemon 构建的本地优先开源工作台；本手册与桌面端全局搜索（⌘K）及智能体控制能力同源更新，MIT 协议开源。',
+          'Local-first open-source workbench powered by Electron + Rust flint-daemon. Built from the same live capability catalog as Global Search (⌘K) and Agent Control, MIT licensed.',
         )}</p>
       </div>
       <div class="footer-links">
+        <a href="https://github.com/YunMengXue42/flint/blob/main/docs/architecture/FLINT_ARCHITECTURE.md" target="_blank" rel="noopener">${text('架构总览', 'Architecture')}</a>
+        <a href="https://github.com/YunMengXue42/flint/blob/main/docs/guides/collab-room-dot-setup.md" target="_blank" rel="noopener">${text('双 Dot 指南', 'Dual Dot')}</a>
         <a href="https://github.com/YunMengXue42/flint" target="_blank" rel="noopener">GitHub</a>
       </div>
     </footer>`;
@@ -485,6 +489,38 @@ function directoryResultsMarkup(capabilities) {
     </section>`).join('');
 }
 
+function flagshipPillarsMarkup(byId) {
+  return `
+    <section class="onboarding-section flagship-section" aria-labelledby="flagship-heading">
+      <div class="section-header">
+        <div>
+          <p class="section-label">${text('核心旗舰架构 · 2026', 'Flagship Architecture · 2026')}</p>
+          <h2 id="flagship-heading">${text('五大核心支柱，专为高密度人机协同工程打磨', 'Five pillars engineered for high-density human + AI workflows')}</h2>
+        </div>
+      </div>
+      <div class="flagship-grid">
+        ${FLAGSHIP_PILLARS.map((pillar) => {
+          const linkedCap = pillar.capabilityId ? byId.get(pillar.capabilityId) : null;
+          const href = linkedCap ? capabilityHref(linkedCap) : pillar.docUrl;
+          const isExternal = !linkedCap;
+          const tags = localizedList(pillar, 'tags');
+          return `
+            <a class="flagship-card" href="${escapeHtml(href)}"${isExternal ? ' target="_blank" rel="noopener"' : ''}>
+              <div class="flagship-card-head">
+                <span class="step-pill">${escapeHtml(localized(pillar, 'badge'))}</span>
+              </div>
+              <h3>${escapeHtml(localized(pillar, 'title'))}</h3>
+              <p>${escapeHtml(localized(pillar, 'description'))}</p>
+              <div class="flagship-tags">
+                ${tags.map((tag) => `<span class="flagship-tag">${escapeHtml(tag)}</span>`).join('')}
+              </div>
+              <span class="quickstart-cta">${escapeHtml(localized(pillar, 'docLabel'))} <span aria-hidden="true">${isExternal ? '↗' : '→'}</span></span>
+            </a>`;
+        }).join('')}
+      </div>
+    </section>`;
+}
+
 function onboardingSectionsMarkup() {
   const { gettingStarted, scenarios } = state.catalog.playbook;
   const byId = new Map(state.catalog.capabilities.map((capability) => [capability.id, capability]));
@@ -496,12 +532,14 @@ function onboardingSectionsMarkup() {
     <div id="home-onboarding" class="home-onboarding" ${
       normalize(state.query) || state.kind !== 'all' || state.group !== 'all' ? 'hidden' : ''
     }>
+      ${flagshipPillarsMarkup(byId)}
+
       ${stepCount ? `
         <section class="onboarding-section" aria-labelledby="quickstart-heading">
           <div class="section-header">
             <div>
               <p class="section-label">${text(`新手起步 · ${stepCount} 步跑通`, `Getting Started · ${stepCount} Steps`)}</p>
-              <h2 id="quickstart-heading">${text(`第一次打开 OpenBitFun？从这${zhStepWord}步开始最省心`, `New to OpenBitFun? Start with these ${enStepWord} steps`)}</h2>
+              <h2 id="quickstart-heading">${text(`第一次打开 Flint？从这${zhStepWord}步开始最省心`, `New to Flint? Start with these ${enStepWord} steps`)}</h2>
             </div>
           </div>
           <div class="quickstart-grid" data-step-count="${stepCount}">
@@ -520,7 +558,7 @@ function onboardingSectionsMarkup() {
           <div class="section-header">
             <div>
               <p class="section-label">${text('按场景找功能', 'Real-World Workflows')}</p>
-              <h2 id="scenarios-heading">${text('看看大家平时怎么用它解决实际问题', 'Common ways people use OpenBitFun every day')}</h2>
+              <h2 id="scenarios-heading">${text('看看大家平时怎么用 Flint 解决实际问题', 'Common ways people use Flint every day')}</h2>
             </div>
           </div>
           <div class="scenario-grid">
@@ -543,7 +581,6 @@ function onboardingSectionsMarkup() {
         </section>` : ''}
     </div>`;
 }
-
 function syncIndexUrl(push = false) {
   const url = new URL(location.href);
   if (state.query) url.searchParams.set('q', state.query);
@@ -612,10 +649,9 @@ function renderIndex() {
   );
 
   document.title = text(
-    'OpenBitFun 使用指南 · Playbook — 功能目录、上手步骤与设置参考',
-    'OpenBitFun Playbook — Practical feature guides & settings reference',
+    '燧石 · Flint Desktop — 本地优先 AI 编程与多智能体协作工作台 · Playbook',
+    'Flint Desktop Playbook — Local-first AI coding & multi-agent workbench guide',
   );
-
   root.innerHTML = pageFrame(`
       <main>
         <section class="hero">
@@ -802,8 +838,8 @@ function optionRowsMarkup(capability) {
     return `
       <div class="manual-empty">
         <p>${text(
-          '这个设置页包含账号登录、连接测试或可视化表单等交互控件，需要在 OpenBitFun 界面中点选确认。你依然可以直接对智能体说一句话，让它先帮你打开到这个页面。',
-          'This page uses interactive forms, connection tests, or credential inputs in the OpenBitFun interface. You can still ask your agent to open this exact page for you.',
+          '这个设置页包含账号登录、连接测试或可视化表单等交互控件，需要在 Flint 桌面端界面中点选确认。你依然可以直接对智能体说一句话，让它先帮你打开到这个页面。',
+          'This page uses interactive forms, connection tests, or credential inputs in the Flint desktop interface. You can still ask your agent to open this exact page for you.',
         )}</p>
       </div>`;
   }
@@ -843,9 +879,7 @@ function renderCapability(capability) {
     showOptions ? { id: 'options', label: text('可调配置项', 'Configurable options') } : null,
     tips.length ? { id: 'tips', label: text('实用贴士', 'Tips & good to know') } : null,
   ].filter(Boolean);
-
-  document.title = `${localized(capability, 'title')} — OpenBitFun Playbook`;
-
+  document.title = `${localized(capability, 'title')} — Flint Playbook`;
   root.innerHTML = pageFrame(`
       <main>
         <nav class="breadcrumb" aria-label="${text('面包屑导航', 'Breadcrumb')}">
@@ -917,8 +951,8 @@ function renderCapability(capability) {
               <p class="section-intro">${
                 hasAgentActions
                   ? text(
-                    '点击任意一句话即可复制，粘贴到 OpenBitFun 会话框里——智能体会自动定位这项能力并帮你执行或打开。',
-                    'Click any prompt to copy it into an OpenBitFun session—your agent will locate this capability and run or open it for you.',
+                    '点击任意一句话即可复制，粘贴到 Flint 会话框里——智能体会自动定位这项能力并帮你执行或打开。',
+                    'Click any prompt to copy it into a Flint session—your agent will locate this capability and run or open it for you.',
                   )
                   : text(
                     '记不住设置路径也没关系。复制下面任意一句话发给智能体，它会直接帮你打开对应界面或引导你完成后续操作。',
@@ -1293,5 +1327,5 @@ try {
   state.catalog = normalizePlaybookCatalog(await response.json());
   render();
 } catch (error) {
-  root.innerHTML = `<div class="fatal-error"><h1>OpenBitFun Playbook</h1><p>${escapeHtml(error.message)}</p></div>`;
+  root.innerHTML = `<div class="fatal-error"><h1>Flint Desktop Playbook</h1><p>${escapeHtml(error.message)}</p></div>`;
 }

@@ -96,7 +96,7 @@ describe('Settings visual hierarchy, tokens, and micro-motion contract', () => {
     expect(modalSource).toContain('border-radius: 16px;');
     expect(modalSource).toContain('flex: 0 0 236px;');
     expect(modalSource).toContain('--settings-modal-hairline: 0.5px;');
-    expect(modalSource).toContain('260ms var(--settings-modal-ease-spring)');
+    expect(modalSource).toContain('260ms var(--flint-ease-arc)');
     expect(modalSource).toContain('transform: translate3d(0, -6px, 0) scale(0.98);');
     expect(modalSource).toContain('@media (prefers-reduced-motion: reduce)');
     expect(modalSource).toContain('@media (forced-colors: active)');

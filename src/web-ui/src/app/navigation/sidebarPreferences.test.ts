@@ -11,7 +11,7 @@ function memoryStorage(initial: string | null = null) {
 
 describe('controller sidebar preferences', () => {
   it('retains the retired import pin on disk without interrupting visible ordering', () => {
-    const storage = memoryStorage(JSON.stringify({ version: 1, assistantsPromoted: true, pinnedIds: ['builtin.todos', 'builtin.external-import', 'builtin.miniapps'] }));
+    const storage = memoryStorage(JSON.stringify({ version: 1, assistantsPromoted: true, collabRoomPromoted: true, pinnedIds: ['builtin.todos', 'builtin.external-import', 'builtin.miniapps'] }));
     const store = createSidebarPreferences(storage);
     store.getState().move('builtin.miniapps', -1);
     expect(store.getState().pinnedIds.filter(isVisibleSidebarPin)).toEqual(['builtin.miniapps', 'builtin.todos']);
@@ -22,6 +22,7 @@ describe('controller sidebar preferences', () => {
     const storage = memoryStorage(JSON.stringify({
       version: 1,
       assistantsPromoted: true,
+      collabRoomPromoted: true,
       pinnedIds: ['builtin.todos', 'spark:spark-1', 'spark:spark-1'],
     }));
     const store = createSidebarPreferences(storage);
@@ -46,10 +47,27 @@ describe('controller sidebar preferences', () => {
     store.getState().setPinned('builtin.external-import', true);
     store.getState().move('builtin.external-import', -1);
     expect(createSidebarPreferences(storage).getState().pinnedIds)
-      .toEqual(['builtin.assistants', 'extension.future', 'builtin.external-import', 'builtin.todos']);
+      .toEqual(['builtin.assistants', 'extension.future', 'builtin.todos', 'builtin.external-import', 'builtin.collab-room']);
     expect(JSON.parse(storage.getItem('')!)).toEqual({
-      version: 1, assistantsPromoted: true, pinnedIds: ['builtin.assistants', 'extension.future', 'builtin.external-import', 'builtin.todos'], extra: { retained: true },
+      version: 1,
+      assistantsPromoted: true,
+      collabRoomPromoted: true,
+      pinnedIds: ['builtin.assistants', 'extension.future', 'builtin.todos', 'builtin.external-import', 'builtin.collab-room'],
+      extra: { retained: true },
     });
+  });
+
+  it('promotes collab-room once for existing installs and respects subsequent unpinning', () => {
+    const storage = memoryStorage(JSON.stringify({
+      version: 1,
+      assistantsPromoted: true,
+      pinnedIds: ['builtin.assistants', 'builtin.todos'],
+    }));
+    const store = createSidebarPreferences(storage);
+    expect(store.getState().pinnedIds).toEqual(['builtin.assistants', 'builtin.todos', 'builtin.collab-room']);
+
+    store.getState().setPinned('builtin.collab-room', false);
+    expect(createSidebarPreferences(storage).getState().pinnedIds).toEqual(['builtin.assistants', 'builtin.todos']);
   });
 
   it.each(['{broken', JSON.stringify({ version: 9, pinnedIds: ['extension.future'] }), JSON.stringify({ version: 1, pinnedIds: [42] })])(

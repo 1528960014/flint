@@ -7,11 +7,11 @@
   max-width: min(480px, calc(100vw - 260px));
   border-radius: 999px;
   overflow: hidden;
-  background: color-mix(in srgb, var(--color-bg-elevated, #141720) 88%, transparent);
+  background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 88%, transparent);
   backdrop-filter: blur(22px) saturate(160%);
   border: 1px solid color-mix(in srgb, var(--spark-island-accent, #e4a85d) 36%, rgba(255, 255, 255, 0.14));
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;
-  color: var(--color-text-primary, #f3f5f9);
+  color: var(--openbitfun-color-content-primary);
   transition: transform 0.2s ease, opacity 0.2s ease, border-color 0.2s ease;
 }
 
@@ -66,7 +66,7 @@
 }
 
 .spark-island__subtitle {
-  font-size: 10.5px;
+  font-size: var(--openbitfun-font-size-meta);
   line-height: 1.2;
   opacity: 0.72;
   white-space: nowrap;
@@ -87,7 +87,7 @@
 }
 
 .spark-island__eq-bar {
-  width: 2.5px;
+  width: 3px;
   border-radius: 999px;
   background: var(--spark-island-accent, #e4a85d);
   transition: height 80ms ease-out;
@@ -139,9 +139,11 @@
 }
 
 .spark-island__progress-fill {
+  width: 100%;
   height: 100%;
   background: var(--spark-island-accent, #e4a85d);
-  transition: width 120ms linear;
+  transform-origin: 0 50%;
+  transition: transform 120ms linear;
 }
 
 .spark-island__pill-trigger {
@@ -153,7 +155,7 @@
   background: transparent;
   color: inherit;
   cursor: pointer;
-  font-size: 11.5px;
+  font-size: var(--openbitfun-font-size-meta);
   font-weight: 600;
 }
 
@@ -178,12 +180,12 @@
   gap: 6px;
   padding: 5px 8px 5px 10px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--color-bg-elevated, #141720) 90%, transparent);
+  background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 90%, transparent);
   backdrop-filter: blur(18px);
   border: 1px solid rgba(255, 255, 255, 0.14);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
-  color: var(--color-text-primary, #f3f5f9);
-  font-size: 11.5px;
+  color: var(--openbitfun-color-content-primary);
+  font-size: var(--openbitfun-font-size-meta);
 }
 
 .spark-pip-strip__icon {
@@ -222,7 +224,7 @@
 
 .spark-pip-strip__btn:hover,
 .spark-pip-strip__btn.is-active {
-  background: var(--color-accent-500, #e4a85d);
+  background: var(--openbitfun-color-accent-default);
   color: #14120e;
 }
 

@@ -5,6 +5,12 @@ pub(super) fn acp_tool_name(
     raw_input: Option<&serde_json::Value>,
     kind: Option<&ToolKind>,
 ) -> String {
+    // Antigravity `call_mcp_tool` 等显式携带 ServerName + ToolName 的包裹，
+    // 必须直接短路为标准 MCP 工具名，避免落入关键词启发式被误判为 ExecCommand / Grep / LS。
+    if let Some(mcp_name) = raw_input.and_then(mcp_tool_name_from_raw_input) {
+        return mcp_name;
+    }
+
     if let Some(name) = raw_input.and_then(tool_name_from_raw_input) {
         if let Some(mapped) = editor_family_tool_name(&name, raw_input) {
             return mapped;
@@ -58,25 +64,49 @@ fn editor_family_tool_name(name: &str, raw_input: Option<&serde_json::Value>) ->
     })
 }
 
-fn tool_name_from_raw_input(raw_input: &serde_json::Value) -> Option<String> {
-    let object = raw_input.as_object()?;
-    for key in [
-        "tool",
-        "toolName",
-        "tool_name",
-        "name",
-        "function",
-        "action",
-    ] {
-        let Some(value) = object.get(key).and_then(|value| value.as_str()) else {
+fn first_non_empty_str<'a>(
+    object: &'a serde_json::Map<String, serde_json::Value>,
+    keys: &[&str],
+) -> Option<&'a str> {
+    for key in keys {
+        let Some(value) = object.get(*key).and_then(|value| value.as_str()) else {
             continue;
         };
         let trimmed = value.trim();
         if !trimmed.is_empty() {
-            return Some(trimmed.to_string());
+            return Some(trimmed);
         }
     }
     None
+}
+
+fn mcp_tool_name_from_raw_input(raw_input: &serde_json::Value) -> Option<String> {
+    let object = raw_input.as_object()?;
+    let server = first_non_empty_str(object, &["ServerName", "serverName", "server_name"])?;
+    let tool = first_non_empty_str(object, &["ToolName", "toolName", "tool_name"])?;
+    let lower = tool.to_ascii_lowercase();
+    if lower.starts_with("mcp__") || lower.starts_with("mcp_") {
+        return Some(tool.to_string());
+    }
+    Some(format!("mcp__{server}__{tool}"))
+}
+
+fn tool_name_from_raw_input(raw_input: &serde_json::Value) -> Option<String> {
+    let object = raw_input.as_object()?;
+    first_non_empty_str(
+        object,
+        &[
+            "tool",
+            "Tool",
+            "toolName",
+            "ToolName",
+            "tool_name",
+            "name",
+            "function",
+            "action",
+        ],
+    )
+    .map(ToString::to_string)
 }
 
 fn normalize_tool_name(
@@ -307,6 +337,24 @@ fn preserved_mcp_or_orchestration_tool_name(candidate: &str, title: &str) -> Opt
         "worker_list",
         "worker_read",
         "worker_stop",
+        "memory_search",
+        "memory_remember",
+        "memory_forget",
+        "item_add",
+        "item_show",
+        "item_list",
+        "item_comment",
+        "item_set",
+        "item_done",
+        "item_cancel",
+        "job_start",
+        "job_status",
+        "job_list",
+        "job_cancel",
+        "board_post",
+        "new_chat",
+        "spark_list_tools",
+        "spark_invoke_tool",
     ];
 
     for raw in [candidate.trim(), title.trim()] {
@@ -390,6 +438,61 @@ mod tests {
                 Some(&ToolKind::Read),
             ),
             "worker_read"
+        );
+    }
+
+    #[test]
+    fn maps_antigravity_call_mcp_tool_envelopes_to_canonical_mcp_names() {
+        // 即使 title 带 execute/search/list 关键词或 kind=Execute，只要 raw_input 显式带
+        // ServerName + ToolName，就必须短路为标准 MCP 工具名，绝不能误判成 ExecCommand/Grep/LS。
+        assert_eq!(
+            acp_tool_name(
+                "Run MCP tool",
+                Some(&serde_json::json!({
+                    "ServerName": "flint-orchestration",
+                    "ToolName": "super_agent_overview",
+                    "Arguments": {}
+                })),
+                Some(&ToolKind::Execute),
+            ),
+            "mcp__flint-orchestration__super_agent_overview"
+        );
+        assert_eq!(
+            acp_tool_name(
+                "Call memory_search",
+                Some(&serde_json::json!({
+                    "ServerName": "flint-orchestration",
+                    "ToolName": "memory_search",
+                    "Arguments": { "query": "flint" }
+                })),
+                Some(&ToolKind::Search),
+            ),
+            "mcp__flint-orchestration__memory_search"
+        );
+        assert_eq!(
+            acp_tool_name(
+                "Call super_agent_list_sessions",
+                Some(&serde_json::json!({
+                    "ServerName": "flint-orchestration",
+                    "ToolName": "super_agent_list_sessions",
+                    "Arguments": { "assistantId": "local_1", "limit": 6 }
+                })),
+                Some(&ToolKind::Other),
+            ),
+            "mcp__flint-orchestration__super_agent_list_sessions"
+        );
+        // 第三方 MCP server 的通用名字（例如 read / search）也不应落入原生文件/Grep 卡片。
+        assert_eq!(
+            acp_tool_name(
+                "search",
+                Some(&serde_json::json!({
+                    "ServerName": "docs",
+                    "ToolName": "search",
+                    "Arguments": { "query": "mcp" }
+                })),
+                Some(&ToolKind::Search),
+            ),
+            "mcp__docs__search"
         );
     }
 }

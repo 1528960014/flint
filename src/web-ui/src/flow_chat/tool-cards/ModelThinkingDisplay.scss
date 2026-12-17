@@ -47,3 +47,28 @@
     color: inherit;
   }
 }
+
+// Subtle hairline rail and clear focus ring for thinking disclosure surfaces
+.flow-thinking-item {
+  [data-openbitfun-part='trigger'] {
+    border-radius: var(--openbitfun-radius-base);
+    transition:
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      color var(--flint-dur-fast) var(--flint-ease-snappy);
+
+    &:focus-visible {
+      outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
+      outline-offset: 2px;
+    }
+  }
+
+  .thinking-expand-container--open .thinking-content {
+    border-inline-start: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flow-thinking-item [data-openbitfun-part='trigger'] {
+    transition-duration: 0ms;
+  }
+}

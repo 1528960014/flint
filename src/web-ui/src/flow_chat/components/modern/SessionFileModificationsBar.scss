@@ -6,14 +6,14 @@
   flex-direction: column;
   gap: var(--openbitfun-space-1);
   padding: var(--openbitfun-space-2) var(--openbitfun-space-3);
-  border-bottom: 1px solid var(--flint-hairline, var(--openbitfun-color-border-subtle));
+  border-bottom: 1px solid var(--flint-hairline);
 
   // Solid elevated surface avoids live WebView2 backdrop-filter readback over streaming chat.
   background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 94%, var(--openbitfun-color-surface-scene));
 
   transition:
-    background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-    border-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    border-color var(--flint-dur-fast) var(--flint-ease-snappy);
   position: relative;
   z-index: 9;
 
@@ -22,9 +22,9 @@
     max-width: 700px;
     width: 100%;
     margin: 0 auto;
-    border: 1px solid var(--flint-hairline, var(--openbitfun-color-border-subtle));
+    border: 1px solid var(--flint-hairline);
     border-radius: var(--openbitfun-radius-lg);
-    box-shadow: var(--flint-shadow-card, var(--openbitfun-shadow-sm));
+    box-shadow: var(--flint-shadow-card);
     padding: 8px 12px;
 
     .session-file-modifications-bar__list {
@@ -87,10 +87,10 @@
     color: var(--openbitfun-color-content-secondary);
     cursor: pointer;
     transition:
-      transform var(--flint-dur-fast, 140ms) var(--flint-ease-arc, cubic-bezier(0.2, 1.08, 0.32, 1)),
-      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      opacity var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
+      transform var(--flint-dur-fast) var(--flint-ease-arc),
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      color var(--flint-dur-fast) var(--flint-ease-snappy),
+      opacity var(--flint-dur-fast) var(--flint-ease-snappy);
     flex-shrink: 0;
 
     &:hover:not(:disabled) {
@@ -99,7 +99,7 @@
     }
 
     &:active:not(:disabled) {
-      transform: scale(var(--flint-press-scale-icon, 0.92));
+      transform: scale(var(--flint-press-scale-icon));
     }
 
     &:disabled {
@@ -137,8 +137,8 @@
     color: var(--openbitfun-color-content-primary);
     cursor: pointer;
     transition:
-      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      transform var(--flint-dur-fast, 140ms) var(--flint-ease-arc, cubic-bezier(0.2, 1.08, 0.32, 1));
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-arc);
     user-select: none;
 
     &:hover {
@@ -147,7 +147,7 @@
 
     &:active {
       background: var(--openbitfun-color-action-neutral-surface-hover);
-      transform: scale(var(--flint-press-scale-row, 0.988));
+      transform: scale(var(--flint-press-scale-row));
     }
 
     &__icon {
@@ -247,7 +247,7 @@
     color: var(--openbitfun-color-content-muted);
     background: color-mix(in srgb, var(--openbitfun-color-surface-tertiary) 45%, transparent);
     border-radius: var(--openbitfun-radius-sm);
-    border: 1px solid var(--flint-hairline, var(--openbitfun-color-border-subtle));
+    border: 1px solid var(--flint-hairline);
   }
 }
 

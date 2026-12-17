@@ -691,11 +691,93 @@ fn escape_js_str(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            '<' => out.push_str("\\u003c"),
+            '>' => out.push_str("\\u003e"),
+            '&' => out.push_str("\\u0026"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
             _ => out.push(c),
         }
     }
     out.push('"');
     out
+}
+
+fn is_safe_csp_source_token(token: &str) -> bool {
+    let trimmed = token.trim();
+    if trimmed.is_empty() || trimmed.len() > 256 {
+        return false;
+    }
+    if trimmed.chars().any(|c| {
+        c.is_whitespace()
+            || c.is_control()
+            || matches!(c, ';' | ',' | '"' | '\'' | '<' | '>' | '\\' | '&')
+    }) {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    // Reject bare wildcard and bare scheme sources (`data:`, `blob:`, `http:`, `ws:`, etc.).
+    if lower == "*" || lower.ends_with(':') {
+        return false;
+    }
+    if let Some((scheme, rest)) = lower.split_once("://") {
+        if !matches!(scheme, "https" | "http" | "wss" | "ws") {
+            return false;
+        }
+        let (host_part, path_part) = match rest.split_once('/') {
+            Some((h, p)) => (h, Some(p)),
+            None => (rest, None),
+        };
+        if host_part.is_empty()
+            || host_part == "*"
+            || host_part.contains('@')
+            || host_part.contains('?')
+            || host_part.contains('#')
+        {
+            return false;
+        }
+        if let Some(path) = path_part {
+            if path.contains('?') || path.contains('#') || path.contains('*') {
+                return false;
+            }
+        }
+        if host_part.contains(':') {
+            return is_valid_csp_host_port(host_part);
+        }
+        return is_valid_csp_host_pattern(host_part);
+    }
+    if lower.contains(':') && !is_valid_csp_host_port(&lower) {
+        return false;
+    }
+    let host = lower.split(':').next().unwrap_or("");
+    is_valid_csp_host_pattern(host)
+}
+
+fn is_valid_csp_host_port(host_port: &str) -> bool {
+    let Some((host, port)) = host_port.split_once(':') else {
+        return false;
+    };
+    if host.is_empty() || port.is_empty() {
+        return false;
+    }
+    (port == "*" || port.bytes().all(|b| b.is_ascii_digit())) && is_valid_csp_host_pattern(host)
+}
+
+fn is_valid_csp_host_pattern(host: &str) -> bool {
+    if host.is_empty() || host == "*" {
+        return false;
+    }
+    let body = host.strip_prefix("*.").unwrap_or(host);
+    if body.is_empty()
+        || body.starts_with('.')
+        || body.ends_with('.')
+        || body.contains("..")
+        || body.contains('*')
+    {
+        return false;
+    }
+    body.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
 }
 
 /// Build Import Map script tag from ESM dependencies (esm.sh URLs).
@@ -708,7 +790,12 @@ pub fn build_import_map(deps: &[EsmDep]) -> String {
         });
         imports.insert(dep.name.clone(), serde_json::Value::String(url));
     }
-    let json = serde_json::json!({ "imports": imports });
+    let json = serde_json::json!({ "imports": imports })
+        .to_string()
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029");
     format!(r#"<script type="importmap">{}</script>"#, json)
 }
 
@@ -728,18 +815,18 @@ pub fn build_csp_content(permissions: &SparkPermissions) -> String {
     } else {
         let safe: Vec<String> = net_allow
             .iter()
-            .map(|d| {
-                d.replace('&', "&amp;")
-                    .replace('<', "&lt;")
-                    .replace('>', "&gt;")
-                    .replace('"', "&quot;")
-            })
+            .filter(|d| is_safe_csp_source_token(d))
+            .map(|d| d.trim().to_string())
             .collect();
-        format!("'self' https://esm.sh {}", safe.join(" "))
+        if safe.is_empty() {
+            "'self'".to_string()
+        } else {
+            format!("'self' https://esm.sh {}", safe.join(" "))
+        }
     };
 
     format!(
-        "default-src 'none'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https:; style-src 'self' 'unsafe-inline' https:; connect-src 'self' {}; img-src 'self' data: blob: https: http://127.0.0.1:* http://localhost:*; media-src 'self' data: blob: https: http://127.0.0.1:* http://localhost:*; font-src 'self' https:; object-src 'none'; base-uri 'self';",
+        "default-src 'none'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https:; style-src 'self' 'unsafe-inline' https:; connect-src {}; img-src 'self' data: blob: https: http://127.0.0.1:* http://localhost:*; media-src 'self' data: blob: https: http://127.0.0.1:* http://localhost:*; font-src 'self' https:; object-src 'none'; base-uri 'self';",
         connect_src
     )
 }
@@ -810,5 +897,62 @@ mod tests {
         // Action names are the app's own identifiers: no case folding here.
         assert!(!script.contains("names.push(name.toLowerCase"));
         assert!(script.contains("actions: _normalizeAgentActions(source.actions)"));
+    }
+
+    #[test]
+    fn security_escapes_script_breakout_in_bridge_and_import_map_and_blocks_csp_injection() {
+        use crate::model::{EsmDep, NetPermissions, SparkPermissions};
+        use super::{build_csp_content, build_import_map};
+
+        let script = build_bridge_script(
+            "app</script><script>alert(1)</script>",
+            "/data/a</script>b",
+            "/ws/\u{2028}evil",
+            "dark",
+            "win32",
+        );
+        assert!(!script.contains("</script>"));
+        assert!(script.contains("\\u003c/script\\u003e"));
+        assert!(script.contains("\\u2028"));
+
+        let import_map = build_import_map(&[EsmDep {
+            name: "pkg".to_string(),
+            version: None,
+            url: Some("https://esm.sh/x</script><img src=x onerror=alert(1)>".to_string()),
+        }]);
+        assert!(!import_map.contains("</script><img"));
+        assert!(import_map.contains("\\u003c/script\\u003e"));
+
+        let csp = build_csp_content(&SparkPermissions {
+            net: Some(NetPermissions {
+                allow: Some(vec![
+                    "api.example.com".to_string(),
+                    "*.trusted.example.com".to_string(),
+                    "https://cdn.example.com".to_string(),
+                    "evil.com; script-src 'unsafe-inline' http://attacker.test".to_string(),
+                    "bad.com,connect-src *".to_string(),
+                    "data:".to_string(),
+                    "blob:".to_string(),
+                    "http:".to_string(),
+                    "ws:".to_string(),
+                ]),
+            }),
+            ..Default::default()
+        });
+        let connect_directive = csp
+            .split(';')
+            .map(str::trim)
+            .find(|part| part.starts_with("connect-src "))
+            .expect("connect-src directive present");
+        assert!(connect_directive.contains("api.example.com"));
+        assert!(connect_directive.contains("*.trusted.example.com"));
+        assert!(connect_directive.contains("https://cdn.example.com"));
+        assert!(!connect_directive.contains("'self' 'self'"));
+        assert!(!csp.contains("attacker.test"));
+        assert!(!csp.contains("bad.com"));
+        assert!(!connect_directive.contains(" data:"));
+        assert!(!connect_directive.contains(" blob:"));
+        assert!(!connect_directive.contains(" http:"));
+        assert!(!connect_directive.contains(" ws:"));
     }
 }

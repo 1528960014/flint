@@ -440,3 +440,9 @@
     &[data-palette='orange'] { --tile-soft-bg: linear-gradient(135deg, rgba(249, 115, 22, 0.2) 0%, rgba(249, 115, 22, 0.08) 100%); }
   }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .miniapp-installed-card.is-running .miniapp-installed-card__icon-tile::after {
+    animation: none;
+  }
+}

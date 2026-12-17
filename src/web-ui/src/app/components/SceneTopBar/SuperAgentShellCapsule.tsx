@@ -216,11 +216,15 @@ export const SuperAgentShellCapsule: React.FC = () => {
     <div
       ref={rootRef}
       className="sa-shell-capsule-wrap"
+      data-openbitfun-component="super-agent-shell-capsule"
+      data-openbitfun-part="root"
       data-testid="sa-shell-capsule-wrap"
     >
       <button
         type="button"
         className={`sa-shell-capsule ${toneClass} ${open ? 'is-open' : ''}`}
+        data-openbitfun-component="super-agent-shell-capsule"
+        data-openbitfun-part="trigger"
         data-testid="sa-shell-capsule-btn"
         aria-expanded={open}
         aria-haspopup="dialog"
@@ -235,11 +239,17 @@ export const SuperAgentShellCapsule: React.FC = () => {
       {open && (
         <div
           className="sa-shell-inbox"
+          data-openbitfun-component="super-agent-shell-capsule"
+          data-openbitfun-part="inbox"
           role="dialog"
           aria-label="Super Agent 交付收件箱"
           data-testid="sa-shell-inbox-popover"
         >
-          <div className="sa-shell-inbox__head">
+          <div
+            className="sa-shell-inbox__head"
+            data-openbitfun-component="super-agent-shell-capsule"
+            data-openbitfun-part="header"
+          >
             <div className="sa-shell-inbox__title">
               <Radar size={13} aria-hidden="true" />
               <span>Super Agent 调度收件箱</span>
@@ -254,7 +264,7 @@ export const SuperAgentShellCapsule: React.FC = () => {
             </button>
           </div>
 
-          <div className="sa-shell-inbox__body">
+          <div className="sa-shell-inbox__body" data-openbitfun-component="super-agent-shell-capsule" data-openbitfun-part="body">
             {pendingApprovals.length > 0 && (
               <div className="sa-shell-inbox__group">
                 <div className="sa-shell-inbox__group-title">

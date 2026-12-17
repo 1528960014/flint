@@ -149,7 +149,7 @@
   // Part of the visible header slot, not a floating toolbar over another drag region.
   flex: 0 0 auto;
   -webkit-app-region: no-drag;
-  animation: openbitfun-collapsed-nav-in 180ms var(--flint-ease-arc, cubic-bezier(0.2, 1.08, 0.32, 1)) both;
+  animation: openbitfun-collapsed-nav-in 180ms var(--flint-ease-arc) both;
 }
 
 .openbitfun-workspace-body__nav-divider {

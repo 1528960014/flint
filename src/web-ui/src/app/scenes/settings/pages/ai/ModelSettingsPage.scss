@@ -2181,14 +2181,10 @@
 
   
   .spinning {
-    animation: openbitfun-model-settings-spin 1s linear infinite;
+    animation: flint-spin 1s linear infinite;
   }
 
-  @keyframes openbitfun-model-settings-spin {
-    to {
-      transform: rotate(360deg);
-    }
-  }
+
 
   
   &__provider-selection {
@@ -2455,9 +2451,6 @@
   min-width: min(176px, calc(100vw - 16px));
   max-width: min(240px, calc(100vw - 16px));
 }
-
-
-
 
 @container config-panel (max-width: 520px) {
   .openbitfun-model-settings {

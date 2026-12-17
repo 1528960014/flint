@@ -6,6 +6,12 @@ pub(super) fn normalize_tool_params(
         return params;
     };
 
+    if is_mcp_tool_name(tool_name) {
+        if let Some(unwrapped) = unwrap_mcp_call_envelope(object) {
+            return unwrapped;
+        }
+    }
+
     let mut normalized = object.clone();
     match tool_name {
         "ExecCommand" => {
@@ -144,6 +150,57 @@ pub(super) fn normalize_tool_params(
     }
 
     serde_json::Value::Object(normalized)
+}
+
+fn is_mcp_tool_name(tool_name: &str) -> bool {
+    let lower = tool_name.trim().to_ascii_lowercase();
+    lower.starts_with("mcp__") || lower.starts_with("mcp_")
+}
+
+/// 解包 Antigravity `call_mcp_tool` 的 `{ ServerName, ToolName, Arguments }` 外壳，
+/// 让前端 `MCPToolDisplay` 与 `OrchestrationWorkerToolCard` 直接读取真实业务参数。
+fn unwrap_mcp_call_envelope(
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Option<serde_json::Value> {
+    let has_server = ["ServerName", "serverName", "server_name"].iter().any(|key| {
+        object
+            .get(*key)
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|value| !value.trim().is_empty())
+    });
+    let has_tool = ["ToolName", "toolName", "tool_name"].iter().any(|key| {
+        object
+            .get(*key)
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|value| !value.trim().is_empty())
+    });
+    if !has_server || !has_tool {
+        return None;
+    }
+
+    let args = object
+        .get("Arguments")
+        .or_else(|| object.get("arguments"))
+        .or_else(|| object.get("args"));
+
+    match args {
+        Some(serde_json::Value::Object(map)) => Some(serde_json::Value::Object(map.clone())),
+        Some(serde_json::Value::String(text)) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return Some(serde_json::json!({}));
+            }
+            if let Ok(serde_json::Value::Object(map)) =
+                serde_json::from_str::<serde_json::Value>(trimmed)
+            {
+                Some(serde_json::Value::Object(map))
+            } else {
+                Some(serde_json::Value::String(text.clone()))
+            }
+        }
+        Some(serde_json::Value::Null) | None => Some(serde_json::json!({})),
+        Some(other) => Some(other.clone()),
+    }
 }
 
 fn command_value_to_display_text(value: &serde_json::Value) -> String {

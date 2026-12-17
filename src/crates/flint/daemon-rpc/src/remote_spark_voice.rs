@@ -190,16 +190,352 @@ fn sanitize_path_component(raw: &str) -> String {
     }
 }
 
+const MAX_SLIDE_HTML_BYTES: usize = 512 * 1024;
+
 fn validate_spark_id(id: &str) -> bool {
     let trimmed = id.trim();
     !trimmed.is_empty()
         && trimmed.len() <= 128
         && !trimmed.starts_with('.')
+        && !trimmed.ends_with('.')
+        && !trimmed.contains("..")
         && trimmed != "."
         && trimmed != ".."
         && trimmed
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+}
+
+fn validate_pip_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Spark PiP url must not be empty".to_string());
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("Spark PiP url must not contain control characters or whitespace".to_string());
+    }
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|_| "Spark PiP url is not a valid URL".to_string())?;
+    if !matches!(parsed.scheme(), "spark" | "http" | "https") {
+        return Err(format!(
+            "Spark PiP url scheme '{}' is not allowed",
+            parsed.scheme()
+        ));
+    }
+    if parsed.host_str().is_none() {
+        return Err("Spark PiP url must include a host".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn decode_xml_html_entities_once(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'&' {
+            if let Some(rel_semi) = bytes[i + 1..].iter().take(16).position(|&b| b == b';') {
+                let end_idx = i + 1 + rel_semi;
+                let decoded: Option<char> = if let Some(entity) = input.get(i + 1..end_idx) {
+                    if let Some(num) = entity.strip_prefix('#') {
+                        let parsed = if let Some(hex) =
+                            num.strip_prefix('x').or_else(|| num.strip_prefix('X'))
+                        {
+                            u32::from_str_radix(hex, 16).ok()
+                        } else {
+                            num.parse::<u32>().ok()
+                        };
+                        parsed.and_then(char::from_u32)
+                    } else {
+                        match entity.to_ascii_lowercase().as_str() {
+                            "colon" => Some(':'),
+                            "tab" => Some('\t'),
+                            "newline" => Some('\n'),
+                            "amp" => Some('&'),
+                            "lt" => Some('<'),
+                            "gt" => Some('>'),
+                            "quot" => Some('"'),
+                            "apos" => Some('\''),
+                            _ => None,
+                        }
+                    }
+                } else {
+                    None
+                };
+                if let Some(ch) = decoded {
+                    out.push(ch);
+                    i = end_idx + 1;
+                    continue;
+                }
+            } else if i + 2 < bytes.len() && bytes[i + 1] == b'#' {
+                // Also decode semicolon-less numeric entities (e.g. `&#x6a`, `&#106`)
+                let start = i + 2;
+                let (is_hex, digit_start) =
+                    if matches!(bytes[start], b'x' | b'X') && start + 1 < bytes.len() {
+                        (true, start + 1)
+                    } else {
+                        (false, start)
+                    };
+                let mut end = digit_start;
+                while end < bytes.len() && end - digit_start < 7 {
+                    let valid = if is_hex {
+                        bytes[end].is_ascii_hexdigit()
+                    } else {
+                        bytes[end].is_ascii_digit()
+                    };
+                    if !valid {
+                        break;
+                    }
+                    end += 1;
+                }
+                if end > digit_start {
+                    let slice = &input[digit_start..end];
+                    let parsed = if is_hex {
+                        u32::from_str_radix(slice, 16).ok()
+                    } else {
+                        slice.parse::<u32>().ok()
+                    };
+                    if let Some(ch) = parsed.and_then(char::from_u32) {
+                        out.push(ch);
+                        i = end;
+                        continue;
+                    }
+                }
+            }
+        }
+        // Safe UTF-8 character advance
+        if let Some(ch) = input[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+fn decode_xml_html_entities(input: &str) -> String {
+    let mut current = input.to_string();
+    for _ in 0..3 {
+        let next = decode_xml_html_entities_once(&current);
+        if next == current {
+            break;
+        }
+        current = next;
+    }
+    current
+}
+
+fn contains_inline_event_handler(lower_html: &str) -> bool {
+    let bytes = lower_html.as_bytes();
+    let mut i = 0;
+    while i + 3 < bytes.len() {
+        if (i == 0
+            || bytes[i - 1].is_ascii_whitespace()
+            || bytes[i - 1].is_ascii_control()
+            || matches!(bytes[i - 1], b'<' | b'/' | b'"' | b'\'' | b':'))
+            && bytes[i] == b'o'
+            && bytes[i + 1] == b'n'
+            && bytes[i + 2].is_ascii_alphabetic()
+        {
+            let mut j = i + 2;
+            while j < bytes.len() && bytes[j].is_ascii_alphabetic() {
+                j += 1;
+            }
+            while j < bytes.len()
+                && (bytes[j].is_ascii_whitespace() || bytes[j].is_ascii_control())
+            {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'=' {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Inspects all `<tag ...>` and `</tag>` tokens (including XML namespace prefixes like `<svg:script>`).
+fn inspect_slide_svg_tags(lower_html: &str) -> Result<(), String> {
+    const FORBIDDEN_OPEN_OR_CLOSE_TAGS: &[&str] = &[
+        "script",
+        "iframe",
+        "object",
+        "embed",
+        "applet",
+        "base",
+        "meta",
+        "link",
+        "svg",
+        "foreignobject",
+        "style",
+        "animate",
+        "animatemotion",
+        "animatetransform",
+        "set",
+        "use",
+        "handler",
+        "listener",
+        "feimage",
+    ];
+
+    let bytes = lower_html.as_bytes();
+    let mut i = 0;
+    let mut div_depth: i32 = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        let mut j = i + 1;
+        while j < bytes.len() && (bytes[j].is_ascii_whitespace() || bytes[j].is_ascii_control()) {
+            j += 1;
+        }
+        if j >= bytes.len() {
+            break;
+        }
+        // XML declaration / processing instruction / DOCTYPE / ENTITY / CDATA
+        if bytes[j] == b'!' || bytes[j] == b'?' {
+            let tail = &lower_html[j..];
+            if tail.starts_with("!--") {
+                // Skip HTML/XML comment safely
+                if let Some(end_rel) = tail.find("-->") {
+                    i = j + end_rel + 3;
+                    continue;
+                }
+                return Err("Slide SVG HTML contains unterminated comment".to_string());
+            }
+            return Err(
+                "Slide SVG HTML must not contain XML declarations, processing instructions, or CDATA"
+                    .to_string(),
+            );
+        }
+
+        let is_closing = bytes[j] == b'/';
+        if is_closing {
+            j += 1;
+            while j < bytes.len()
+                && (bytes[j].is_ascii_whitespace() || bytes[j].is_ascii_control())
+            {
+                j += 1;
+            }
+        }
+
+        let name_start = j;
+        while j < bytes.len()
+            && (bytes[j].is_ascii_alphanumeric() || matches!(bytes[j], b':' | b'-' | b'_' | b'.'))
+        {
+            j += 1;
+        }
+        if j == name_start {
+            i += 1;
+            continue;
+        }
+        let raw_name = &lower_html[name_start..j];
+        // Strip any XML namespace prefix (`svg:script` -> `script`, `xhtml:div` -> `div`).
+        let local_name = raw_name.rsplit(':').next().unwrap_or(raw_name);
+
+        if FORBIDDEN_OPEN_OR_CLOSE_TAGS.contains(&local_name) {
+            return Err(format!(
+                "Slide SVG HTML must not contain active, SVG, or breakout tag '<{}{}>'",
+                if is_closing { "/" } else { "" },
+                raw_name
+            ));
+        }
+        // Reject any XML namespace-prefixed element outright (e.g. `<x:a>`, `<svg:g>`)
+        if raw_name.contains(':') {
+            return Err(format!(
+                "Slide SVG HTML must not contain XML namespace-prefixed tag '<{raw_name}>'"
+            ));
+        }
+
+        // Track `<div>` nesting so an unbalanced `</div>` cannot prematurely close the outer wrapper
+        // `<div xmlns="http://www.w3.org/1999/xhtml">{html}</div>` and break into `<foreignObject>`/`<svg>`.
+        // Also scan forward to the closing `>` to detect self-closing `<div/>` and `xmlns` attributes.
+        let mut k = j;
+        let mut in_quote: Option<u8> = None;
+        while k < bytes.len() {
+            let b = bytes[k];
+            if let Some(q) = in_quote {
+                if b == q {
+                    in_quote = None;
+                }
+            } else if b == b'"' || b == b'\'' {
+                in_quote = Some(b);
+            } else if b == b'>' {
+                break;
+            }
+            k += 1;
+        }
+        if k >= bytes.len() {
+            return Err("Slide SVG HTML contains an unclosed tag".to_string());
+        }
+        let tag_attr_slice = &lower_html[j..k];
+        let is_self_closing = tag_attr_slice.trim_end().ends_with('/');
+
+        if !is_closing && tag_attr_slice.contains("xmlns") {
+            return Err(
+                "Slide SVG HTML must not redeclare XML namespaces (xmlns)".to_string(),
+            );
+        }
+
+        if local_name == "div" {
+            if is_closing {
+                div_depth -= 1;
+                if div_depth < 0 {
+                    return Err(
+                        "Slide SVG HTML contains unbalanced </div> wrapper breakout".to_string(),
+                    );
+                }
+            } else if !is_self_closing {
+                div_depth += 1;
+            }
+        }
+
+        i = k + 1;
+    }
+    if div_depth != 0 {
+        return Err("Slide SVG HTML contains unbalanced <div> tags".to_string());
+    }
+    Ok(())
+}
+
+fn contains_dangerous_uri_scheme(decoded_lower: &str) -> bool {
+    // Strip ASCII whitespace and control chars before matching URI schemes so
+    // `java\tscript:`, `java&#x0a;script:`, and `data: text/html` are all caught.
+    let compact: String = decoded_lower
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace() && !c.is_ascii_control())
+        .collect();
+    compact.contains("javascript:")
+        || compact.contains("vbscript:")
+        || compact.contains("data:text/html")
+        || compact.contains("data:image/svg")
+        || compact.contains("data:application/xhtml")
+}
+
+fn validate_slide_svg_html(html: &str) -> Result<(), String> {
+    if html.len() > MAX_SLIDE_HTML_BYTES {
+        return Err(format!(
+            "Slide HTML exceeds maximum allowed size of {} bytes",
+            MAX_SLIDE_HTML_BYTES
+        ));
+    }
+    if html.contains('\0') {
+        return Err("Slide SVG HTML must not contain NUL bytes".to_string());
+    }
+    let lower = html.to_ascii_lowercase();
+    inspect_slide_svg_tags(&lower)?;
+
+    let decoded_lower = decode_xml_html_entities(&lower).to_ascii_lowercase();
+    if contains_dangerous_uri_scheme(&lower) || contains_dangerous_uri_scheme(&decoded_lower) {
+        return Err("Slide SVG HTML must not contain scriptable URI schemes".to_string());
+    }
+    if contains_inline_event_handler(&lower) || contains_inline_event_handler(&decoded_lower) {
+        return Err("Slide SVG HTML must not contain inline event handlers".to_string());
+    }
+    Ok(())
 }
 
 fn slugify_spark_id(name: &str) -> String {
@@ -9871,14 +10207,19 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
             let store = Arc::clone(&store);
             async move {
                 let req = unwrap_request(&params);
-                let app_id = require_str(req, &["appId", "app_id", "sparkId"], "appId")?;
+                let app_id =
+                    require_str(req, &["appId", "app_id", "sparkId", "spark_id"], "appId")?;
+                if !validate_spark_id(&app_id) {
+                    return Err("Invalid Spark appId for PiP window".to_string());
+                }
                 let title = extract_str(req, &["title"])
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or(&app_id)
                     .to_string();
-                let url = extract_str(req, &["url"])
-                    .map(str::to_string)
-                    .unwrap_or_else(|| format!("spark://{app_id}.localhost/?surface=pip"));
+                let url = match extract_str(req, &["url"]) {
+                    Some(raw_url) => validate_pip_url(raw_url)?,
+                    None => format!("spark://{app_id}.localhost/?surface=pip"),
+                };
                 let corner = extract_str(req, &["corner"]).unwrap_or("br").to_string();
                 let width = req.get("width").and_then(Value::as_u64).map(|v| v as u32);
                 let height = req.get("height").and_then(Value::as_u64).map(|v| v as u32);
@@ -9947,6 +10288,7 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
 
             match format.as_str() {
                 "svg" => {
+                    validate_slide_svg_html(&html)?;
                     let svg = format!(
                         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\"><foreignObject width=\"100%\" height=\"100%\"><div xmlns=\"http://www.w3.org/1999/xhtml\">{html}</div></foreignObject></svg>"
                     );
@@ -9955,10 +10297,18 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                         base64_encode(svg.as_bytes())
                     )))
                 }
-                "html" => Ok(Value::String(format!(
-                    "data:text/html;base64,{}",
-                    base64_encode(html.as_bytes())
-                ))),
+                "html" => {
+                    if html.len() > MAX_SLIDE_HTML_BYTES {
+                        return Err(format!(
+                            "Slide HTML exceeds maximum allowed size of {} bytes",
+                            MAX_SLIDE_HTML_BYTES
+                        ));
+                    }
+                    Ok(Value::String(format!(
+                        "data:text/html;base64,{}",
+                        base64_encode(html.as_bytes())
+                    )))
+                }
                 other => Err(format!(
                     "Slide raster export format '{other}' requires an Electron/Chromium renderer"
                 )),
@@ -13704,6 +14054,113 @@ Host *
         assert_eq!(ev.payload["preparation"]["phase"], "cancelled");
 
         server.abort();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn security_spark_pip_open_and_slide_svg_render_reject_unsafe_inputs() {
+        let (dir, _store, router, events) = setup_router("spark-pip-slide-security");
+
+        // 1. flint_spark_pip_open rejects traversal / invalid appId and dangerous URL schemes
+        for bad_id in ["../evil", "a/b", "a\\b", "foo..bar", "C:evil", ".hidden", "trail."] {
+            let resp = router
+                .dispatch(
+                    "flint_spark_pip_open",
+                    json!({ "request": { "appId": bad_id } }),
+                    events.clone(),
+                )
+                .await;
+            assert!(resp.error.is_some(), "expected error for bad appId={bad_id}");
+        }
+        for bad_url in [
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "data:text/html,<script>alert(1)</script>",
+            "vbscript:msgbox(1)",
+            "https://example.com/bad\nurl",
+        ] {
+            let resp = router
+                .dispatch(
+                    "flint_spark_pip_open",
+                    json!({ "request": { "appId": "com.flint.timer", "url": bad_url } }),
+                    events.clone(),
+                )
+                .await;
+            assert!(resp.error.is_some(), "expected error for bad url={bad_url}");
+        }
+
+        // Valid dotted Spark ID and whitelisted schemes succeed
+        let ok_pip = router
+            .dispatch(
+                "flint_spark_pip_open",
+                json!({
+                    "request": {
+                        "appId": "com.flint.timer",
+                        "url": "spark://com.flint.timer.localhost/?surface=pip"
+                    }
+                }),
+                events.clone(),
+            )
+            .await;
+        assert!(ok_pip.error.is_none(), "{:?}", ok_pip.error);
+
+        // 2. flint_spark_render_slide_page svg branch rejects script / event handlers / XXE /
+        // XML namespace prefixes / entity-encoded URIs / SVG active tags / wrapper breakout / oversize
+        for bad_html in [
+            "<div><script>alert(1)</script></div>",
+            "<svg:script>alert(1)</svg:script>",
+            "<x:script xmlns:x=\"http://www.w3.org/2000/svg\">alert(1)</x:script>",
+            "<img src=\"x\" onerror=\"alert(1)\" />",
+            "<a href=\"javascript:alert(1)\">click</a>",
+            "<a href=\"&#x6a;&#x61;&#x76;&#x61;&#x73;&#x63;&#x72;&#x69;&#x70;&#x74;:alert(1)\">hex</a>",
+            "<a href=\"&#106;ava&#x09;script:alert(1)\">dec-tab</a>",
+            "<a href=\"data:text/html,<p>x</p>\">data-html</a>",
+            "<a href=\"data&#58;text/html;base64,PHNjcmlwdD4=\">data-entity</a>",
+            "<animate attributeName=\"href\" to=\"javascript:alert(1)\" />",
+            "<set attributeName=\"onbegin\" to=\"alert(1)\" />",
+            "<use href=\"https://evil.example/a.svg#x\" />",
+            "<style>body{background:url(https://evil.example/x)}</style>",
+            "<svg><circle r=\"1\"/></svg>",
+            "<div xmlns=\"http://www.w3.org/2000/svg\">x</div>",
+            "</div></foreignObject><script>alert(1)</script>",
+            "</div><p>unbalanced close</p>",
+            "</foreignObject><p>breakout</p>",
+            "<!DOCTYPE svg [<!ENTITY xxe SYSTEM \"file:///etc/passwd\">]><div>&xxe;</div>",
+            "<?xml-stylesheet type=\"text/xsl\" href=\"evil.xsl\"?>",
+        ] {
+            let resp = router
+                .dispatch(
+                    "flint_spark_render_slide_page",
+                    json!({ "request": { "html": bad_html, "format": "svg" } }),
+                    events.clone(),
+                )
+                .await;
+            assert!(resp.error.is_some(), "expected error for bad svg html={bad_html}");
+        }
+        let huge = "a".repeat(MAX_SLIDE_HTML_BYTES + 1);
+        let huge_resp = router
+            .dispatch(
+                "flint_spark_render_slide_page",
+                json!({ "request": { "html": huge, "format": "svg" } }),
+                events.clone(),
+            )
+            .await;
+        assert!(huge_resp.error.is_some(), "expected size-limit error");
+
+        // Clean slide HTML with balanced <div> renders normally (even with words like "data-version" / "action")
+        let ok_svg = router
+            .dispatch(
+                "flint_spark_render_slide_page",
+                json!({
+                    "request": {
+                        "html": "<section data-version=\"1\"><div><h1>Q4 Summary</h1><p>Action items &amp; results</p></div></section>",
+                        "format": "svg"
+                    }
+                }),
+                events,
+            )
+            .await;
+        assert!(ok_svg.error.is_none(), "{:?}", ok_svg.error);
         let _ = fs::remove_dir_all(&dir);
     }
 }

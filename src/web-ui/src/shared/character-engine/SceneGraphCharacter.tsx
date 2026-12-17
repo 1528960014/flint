@@ -301,6 +301,8 @@ export const SceneGraphCharacter: React.FC<SceneGraphCharacterProps> = ({
   return (
     <div
       ref={hostRef}
+      data-openbitfun-component="scene-graph-character"
+      data-openbitfun-part="root"
       className={[
         'scene-graph-character',
         framing === 'tight'

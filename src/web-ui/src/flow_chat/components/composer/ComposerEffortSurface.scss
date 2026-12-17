@@ -109,3 +109,10 @@
     to { transform: translate(-50%, -50%) rotate(270deg); opacity: 0; }
   }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .openbitfun-chat-input__box[data-effort][data-effort-dragging] > .openbitfun-effort-surface__light,
+  .openbitfun-chat-input__box[data-effort][data-effort-pulse] > .openbitfun-effort-surface__light::after {
+    animation: none;
+  }
+}

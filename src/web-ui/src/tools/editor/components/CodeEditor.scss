@@ -21,7 +21,6 @@ $_editor-padding-desktop: 32px;
   position: relative;
   background: var(--openbitfun-color-surface-scene);
 
-
   > .editor-status-bar {
     flex-shrink: 0;
   }
@@ -44,7 +43,7 @@ $_editor-padding-desktop: 32px;
     border: $_editor-loading-spinner-border solid var(--openbitfun-color-action-secondary-hover);
     border-top-color: var(--openbitfun-color-accent-default);
     border-radius: var(--openbitfun-radius-pill);
-    animation: code-editor-spin var(--openbitfun-motion-duration-lazy) var(--openbitfun-motion-easing-standard) infinite;
+    animation: flint-spin var(--openbitfun-motion-duration-lazy) var(--openbitfun-motion-easing-standard) infinite;
     margin-bottom: var(--openbitfun-space-4);
     box-shadow:
       0 0 20px color-mix(in srgb, var(--openbitfun-color-accent-default) 30%, transparent),
@@ -113,7 +112,7 @@ $_editor-padding-desktop: 32px;
     background: color-mix(in srgb, var(--openbitfun-color-surface-scene) 85%, transparent);
     backdrop-filter: blur(4px);
     z-index: 100;
-    animation: code-editor-fade-in 0.2s ease-out;
+    animation: flint-fade-in 0.2s ease-out;
   }
 
   &__loading-overlay {
@@ -139,7 +138,7 @@ $_editor-padding-desktop: 32px;
     font-family: var(--openbitfun-type-code-md-font-family);
     box-shadow: var(--openbitfun-shadow-accent-glow);
     z-index: 50;
-    animation: code-editor-fade-in 0.2s ease-out;
+    animation: flint-fade-in 0.2s ease-out;
   }
 
   &.is-large-file-mode {
@@ -195,14 +194,6 @@ $_editor-padding-desktop: 32px;
 }
 
 // Animations
-@keyframes code-editor-spin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
-}
 
 @keyframes code-editor-pulse {
   0%, 100% {
@@ -221,15 +212,6 @@ $_editor-padding-desktop: 32px;
   50% {
     opacity: 0.8;
     transform: scale(1.05);
-  }
-}
-
-@keyframes code-editor-fade-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
   }
 }
 

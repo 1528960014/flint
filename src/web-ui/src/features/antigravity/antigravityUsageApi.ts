@@ -1,4 +1,11 @@
 import { api } from '@/infrastructure/api/service-api/ApiClient';
+import {
+  getActiveSurfaceId,
+  getActiveSurfaceScope,
+  isSurfaceChangedError,
+  SurfaceChangedError,
+  type DeviceSurfaceId,
+} from '@/infrastructure/peer-device/deviceSurface';
 import { isDesktopRuntime } from '@/infrastructure/runtime';
 import type {
   AntigravityAccountRecord,
@@ -23,7 +30,11 @@ interface CachedEntry {
 
 const cachedUsageByAccount = new Map<string, CachedEntry>();
 const inFlightUsageByAccount = new Map<string, Promise<AntigravityUsageSnapshot>>();
-let lastActiveCacheKey: string | null = null;
+const lastActiveCacheKeyBySurface = new Map<string, string>();
+
+function surfaceCacheKey(accountKey: string, surfaceId: DeviceSurfaceId = getActiveSurfaceId()): string {
+  return `${surfaceId}::${accountKey}`;
+}
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -103,7 +114,7 @@ export function normalizeAntigravityUsageSnapshot(raw: unknown): AntigravityUsag
     groups,
     checkedAt: typeof rec.checkedAt === 'string' && rec.checkedAt.trim()
       ? rec.checkedAt.trim()
-      : new Date().toISOString(),
+      : '',
     cached: Boolean(rec.cached),
     ...(typeof rec.message === 'string' && rec.message.trim() ? { message: rec.message.trim() } : {}),
   };
@@ -111,33 +122,37 @@ export function normalizeAntigravityUsageSnapshot(raw: unknown): AntigravityUsag
 
 export function seedCachedAntigravityUsages(
   accounts: readonly AntigravityAccountRecord[],
+  targetSurfaceId?: DeviceSurfaceId,
 ): void {
+  const surfaceId = targetSurfaceId ?? getActiveSurfaceId();
   for (const account of accounts) {
     if (!account.usage) continue;
-    const existing = cachedUsageByAccount.get(account.id);
+    const scKey = surfaceCacheKey(account.id, surfaceId);
+    const existing = cachedUsageByAccount.get(scKey);
     const incomingTime = Date.parse(account.usage.checkedAt);
     const existingTime = existing ? Date.parse(existing.snapshot.checkedAt) : NaN;
     if (
       !existing
       || (Number.isFinite(incomingTime) && (!Number.isFinite(existingTime) || incomingTime > existingTime))
     ) {
-      cachedUsageByAccount.set(account.id, {
+      cachedUsageByAccount.set(scKey, {
         fetchedAt: existing?.fetchedAt ?? 0,
         snapshot: { ...account.usage, accountId: account.usage.accountId ?? account.id, cached: true },
       });
     }
     if (account.active) {
-      lastActiveCacheKey = account.id;
+      lastActiveCacheKeyBySurface.set(surfaceId, account.id);
     }
   }
 }
 
 export function getCachedAntigravityUsage(
   accountId?: string | null,
-  options?: { allowStale?: boolean },
+  options?: { allowStale?: boolean; surfaceId?: DeviceSurfaceId },
 ): AntigravityUsageSnapshot | null {
-  const key = accountId?.trim() || lastActiveCacheKey || DEFAULT_CACHE_KEY;
-  const entry = cachedUsageByAccount.get(key);
+  const surfaceId = options?.surfaceId ?? getActiveSurfaceId();
+  const key = accountId?.trim() || lastActiveCacheKeyBySurface.get(surfaceId) || DEFAULT_CACHE_KEY;
+  const entry = cachedUsageByAccount.get(surfaceCacheKey(key, surfaceId));
   if (!entry) return null;
   const allowStale = options?.allowStale ?? false;
   if (!allowStale) {
@@ -148,29 +163,42 @@ export function getCachedAntigravityUsage(
   return { ...entry.snapshot, cached: true };
 }
 
-export function invalidateAntigravityUsageCache(accountId?: string | null): void {
+export function invalidateAntigravityUsageCache(
+  accountId?: string | null,
+  targetSurfaceId?: DeviceSurfaceId,
+): void {
+  const surfaceId = targetSurfaceId ?? getActiveSurfaceId();
   const trimmed = accountId?.trim();
   if (trimmed) {
-    cachedUsageByAccount.delete(trimmed);
-    inFlightUsageByAccount.delete(trimmed);
-    if (lastActiveCacheKey === trimmed) {
-      lastActiveCacheKey = null;
+    const scKey = surfaceCacheKey(trimmed, surfaceId);
+    cachedUsageByAccount.delete(scKey);
+    inFlightUsageByAccount.delete(scKey);
+    if (lastActiveCacheKeyBySurface.get(surfaceId) === trimmed) {
+      lastActiveCacheKeyBySurface.delete(surfaceId);
     }
     return;
   }
-  cachedUsageByAccount.clear();
-  inFlightUsageByAccount.clear();
-  lastActiveCacheKey = null;
+  const prefix = `${surfaceId}::`;
+  for (const k of [...cachedUsageByAccount.keys()]) {
+    if (k.startsWith(prefix)) cachedUsageByAccount.delete(k);
+  }
+  for (const k of [...inFlightUsageByAccount.keys()]) {
+    if (k.startsWith(prefix)) inFlightUsageByAccount.delete(k);
+  }
+  lastActiveCacheKeyBySurface.delete(surfaceId);
 }
 
 export async function fetchAntigravityUsage(
   request: AntigravityUsageRequest = {},
 ): Promise<AntigravityUsageSnapshot> {
+  const scope = getActiveSurfaceScope();
+  const surfaceId = scope.surfaceId;
   const force = Boolean(request.force);
-  const requestedKey = request.accountId?.trim() || lastActiveCacheKey || DEFAULT_CACHE_KEY;
+  const requestedRawKey = request.accountId?.trim() || lastActiveCacheKeyBySurface.get(surfaceId) || DEFAULT_CACHE_KEY;
+  const requestedKey = surfaceCacheKey(requestedRawKey, surfaceId);
 
   if (!force) {
-    const cached = getCachedAntigravityUsage(request.accountId, { allowStale: false });
+    const cached = getCachedAntigravityUsage(request.accountId, { allowStale: false, surfaceId });
     if (cached && (!request.accountId || cached.accountId === request.accountId)) {
       return cached;
     }
@@ -197,17 +225,19 @@ export async function fetchAntigravityUsage(
       { timeout: USAGE_TIMEOUT_MS },
     )
     .then(raw => {
+      // Drop stale responses after surface switch before touching any cache/pointer (P0-09)
+      scope.assertCurrent(ANTIGRAVITY_USAGE_COMMAND);
       const normalized = normalizeAntigravityUsageSnapshot(raw);
-      const resolvedKey = normalized.accountId?.trim() || request.accountId?.trim() || DEFAULT_CACHE_KEY;
-      if (!request.accountId && resolvedKey !== DEFAULT_CACHE_KEY) {
-        lastActiveCacheKey = resolvedKey;
+      const resolvedRawKey = normalized.accountId?.trim() || request.accountId?.trim() || DEFAULT_CACHE_KEY;
+      if (!request.accountId && resolvedRawKey !== DEFAULT_CACHE_KEY) {
+        lastActiveCacheKeyBySurface.set(surfaceId, resolvedRawKey);
       }
       if (
         normalized.status === 'ok'
         || normalized.status === 'signed_out'
         || normalized.status === 'unsupported'
       ) {
-        cachedUsageByAccount.set(resolvedKey, {
+        cachedUsageByAccount.set(surfaceCacheKey(resolvedRawKey, surfaceId), {
           fetchedAt: Date.now(),
           snapshot: normalized,
         });
@@ -215,6 +245,12 @@ export async function fetchAntigravityUsage(
       return normalized;
     })
     .catch((error: unknown): AntigravityUsageSnapshot => {
+      // Never swallow SurfaceChangedError into a normal 'unavailable' snapshot (P0-09)
+      if (isSurfaceChangedError(error) || !scope.isCurrent()) {
+        throw isSurfaceChangedError(error)
+          ? error
+          : new SurfaceChangedError(scope.surfaceId, scope.epoch, ANTIGRAVITY_USAGE_COMMAND);
+      }
       const msg = error instanceof Error ? error.message : String(error);
       return {
         status: 'unavailable',
@@ -294,6 +330,7 @@ export function formatUsageAge(checkedAt: string | undefined, nowMs = Date.now()
   if (!checkedAt) return null;
   const ts = Date.parse(checkedAt);
   if (!Number.isFinite(ts)) return null;
+  if (ts - nowMs > 2 * 60_000) return '时间戳异常';
   const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1000));
   if (diffSec < 60) return '刚刚';
   const diffMin = Math.floor(diffSec / 60);
@@ -312,7 +349,8 @@ export function formatShortResetCountdown(
   const targetMs = Date.parse(resetsAt);
   if (!Number.isFinite(targetMs)) return null;
   const diffMs = targetMs - nowMs;
-  if (diffMs <= 60_000) return '已过重置点';
+  if (diffMs <= 0) return '已过重置点';
+  if (diffMs <= 60_000) return '即将重置';
   const totalMins = Math.round(diffMs / 60_000);
   const days = Math.floor(totalMins / (24 * 60));
   const hours = Math.floor((totalMins % (24 * 60)) / 60);

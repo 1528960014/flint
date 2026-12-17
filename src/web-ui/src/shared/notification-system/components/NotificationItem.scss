@@ -22,7 +22,7 @@
   );
   background: var(--openbitfun-color-surface-raised);
   box-shadow: var(--flint-shadow-floating, var(--openbitfun-shadow-lg));
-  animation: openbitfun-notification-enter 220ms var(--flint-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)) both;
+  animation: openbitfun-notification-enter 220ms var(--flint-ease-spring) both;
   font-family: var(--openbitfun-type-body-sm-font-family);
   transition: border-color 160ms ease, box-shadow 160ms ease;
 
@@ -221,7 +221,7 @@
   }
 
   &--exiting {
-    animation: openbitfun-notification-exit 140ms var(--flint-ease-exit, cubic-bezier(0.4, 0, 1, 1)) both;
+    animation: openbitfun-notification-exit 140ms var(--flint-ease-exit) both;
     pointer-events: none;
   }
 }

@@ -406,8 +406,8 @@ export const PrismHomeStudio: React.FC<PrismHomeStudioProps> = ({
   }, [metrics]);
 
   const innerContent = (
-    <div className="prism-home-studio__inner">
-      <header className="prism-home-studio__header">
+    <div className="prism-home-studio__inner" data-openbitfun-component="prism-suite" data-openbitfun-part="homeStudio">
+      <header className="prism-home-studio__header" data-openbitfun-component="prism-suite" data-openbitfun-part="homeHeader">
         <h2 ref={greetingRef} className="prism-home-studio__greeting">
           {timeGreeting()}
         </h2>
@@ -424,7 +424,7 @@ export const PrismHomeStudio: React.FC<PrismHomeStudioProps> = ({
 
       <div className="prism-home-studio__divider" />
 
-      <div className="prism-home-studio__grid">
+      <div className="prism-home-studio__grid" data-openbitfun-component="prism-suite" data-openbitfun-part="homeGrid">
         {/* Left: GitHub-style purple activity heatmap + book equivalence */}
         <section className="prism-home-studio__col prism-home-studio__col--heat">
           <div className="prism-home-studio__col-head">
@@ -571,7 +571,7 @@ export const PrismHomeStudio: React.FC<PrismHomeStudioProps> = ({
             </div>
           </div>
 
-          <div className="prism-home-studio__workspace-foot">
+          <div className="prism-home-studio__workspace-foot" data-openbitfun-component="prism-suite" data-openbitfun-part="homeFooter">
             <div className="prism-home-studio__workspace-pills">
               {workspaceName ? (
                 onWorkspaceClick ? (

@@ -225,6 +225,7 @@ export default function MiniAppInstalledCard({
 
         <div
           className="miniapp-installed-card__float-actions"
+          data-openbitfun-component="miniapp-gallery-view"
           data-openbitfun-part="actions"
         >
           <button

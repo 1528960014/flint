@@ -1,8 +1,4 @@
-@keyframes openbitfun-antigravity-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
+
 
 .openbitfun-antigravity-accounts {
   &__body {
@@ -13,7 +9,7 @@
   }
 
   &__spin {
-    animation: openbitfun-antigravity-spin 0.9s linear infinite;
+    animation: flint-spin 0.9s linear infinite;
   }
 
   &__card {

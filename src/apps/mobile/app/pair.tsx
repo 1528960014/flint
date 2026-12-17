@@ -213,7 +213,7 @@ export default function PairScreen() {
             <TextInput
               value={deviceName}
               onChangeText={setDeviceName}
-              placeholder="例如：小雨的 Android"
+              placeholder="例如：我的 Android"
               placeholderTextColor={colors.textSubtle}
               style={[
                 styles.nameInput,

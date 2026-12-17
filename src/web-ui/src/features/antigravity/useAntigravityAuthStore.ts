@@ -1,6 +1,12 @@
 import { useSyncExternalStore } from 'react';
 import { createStore, useStore, type StoreApi } from 'zustand';
-import { getActiveSurfaceId, onSurfaceActivated, type DeviceSurfaceId } from '@/infrastructure/peer-device/deviceSurface';
+import {
+  getActiveSurfaceId,
+  getActiveSurfaceScope,
+  isSurfaceChangedError,
+  onSurfaceActivated,
+  type DeviceSurfaceId,
+} from '@/infrastructure/peer-device/deviceSurface';
 import { isDesktopRuntime } from '@/infrastructure/runtime';
 import {
   AntigravityAuthIpcError,
@@ -159,7 +165,13 @@ async function pollSignIn(): Promise<void> {
       stopSignInPolling();
       return;
     }
+    const scope = getActiveSurfaceScope();
+    if (scope.surfaceId !== surfaceId) {
+      stopSignInPolling();
+      return;
+    }
     const snapshot = await fetchAntigravityAuthStatus({ refresh: true });
+    if (!scope.isCurrent()) return;
     applySnapshot(snapshot);
     if (snapshot.status === 'unavailable') stopSignInPolling();
   } catch (error) {
@@ -210,7 +222,7 @@ function applySnapshot(snapshot: AntigravityAuthSnapshot): void {
     ...snapshot,
     accounts: mergedAccounts,
   };
-  seedCachedAntigravityUsages(mergedAccounts);
+  seedCachedAntigravityUsages(mergedAccounts, surfaceId);
   let signIn = previous.signIn;
   if (nextSnapshot.flow) {
     signIn = nextSnapshot.flow;
@@ -254,7 +266,7 @@ function applySnapshot(snapshot: AntigravityAuthSnapshot): void {
 function applyAccountList(list: AntigravityAccountList): void {
   const previous = store.getState().snapshot;
   const mergedAccounts = mergeCachedUsageIntoAccounts(previous.accounts, list.accounts);
-  seedCachedAntigravityUsages(mergedAccounts);
+  seedCachedAntigravityUsages(mergedAccounts, surfaceId);
   const snapshot: AntigravityAuthSnapshot = {
     ...previous,
     accounts: mergedAccounts,
@@ -354,6 +366,8 @@ const store = createStore<AntigravityAuthStoreState>((set, get) => ({
       return Promise.resolve();
     }
 
+    const scope = getActiveSurfaceScope();
+    if (scope.surfaceId !== surfaceId) return Promise.resolve();
     refreshPromise = (async () => {
       set({ refreshing: true });
       try {
@@ -364,9 +378,14 @@ const store = createStore<AntigravityAuthStoreState>((set, get) => ({
         lastRefreshAt = Date.now();
         set({ refreshing: false });
         const preservedError = options.preserveError ? get().errorCode : null;
+        // Writes strictly into THIS surfaceId's own store & seeds strictly under surfaceId (P0-09)
         applySnapshot(snapshot);
         if (preservedError) set({ errorCode: preservedError });
       } catch (error) {
+        if (isSurfaceChangedError(error)) {
+          set({ refreshing: false });
+          return;
+        }
         const code = errorCodeOf(error);
         set({
           refreshing: false,
@@ -381,7 +400,8 @@ const store = createStore<AntigravityAuthStoreState>((set, get) => ({
   },
 
   refreshAccountUsage: async (accountId: string, options = {}) => {
-    if (!isActive() || !accountId.trim()) return null;
+    const scope = getActiveSurfaceScope();
+    if (!isActive() || scope.surfaceId !== surfaceId || !accountId.trim()) return null;
     if (get().refreshingUsageAccountId) return null;
     set({ refreshingUsageAccountId: accountId });
     try {
@@ -389,11 +409,18 @@ const store = createStore<AntigravityAuthStoreState>((set, get) => ({
         accountId,
         force: options.force ?? true,
       });
+      // Guard against surface/epoch transition before writing Store or seeding cache (P0-09)
+      if (!scope.isCurrent()) return null;
       get().applyAccountUsage({
         ...result,
         accountId: result.accountId ?? accountId,
       });
       return result;
+    } catch (error) {
+      if (isSurfaceChangedError(error) || !scope.isCurrent()) {
+        return null;
+      }
+      throw error;
     } finally {
       if (get().refreshingUsageAccountId === accountId) {
         set({ refreshingUsageAccountId: null });
@@ -405,18 +432,19 @@ const store = createStore<AntigravityAuthStoreState>((set, get) => ({
     const targetId = usage.accountId?.trim();
     if (!targetId) return;
     const current = get().snapshot;
-    let changed = false;
+    let updatedAccount: AntigravityAuthSnapshot['accounts'][number] | null = null;
     const nextAccounts = current.accounts.map(account => {
       if (account.id !== targetId) return account;
       // Do not clobber a previously known good snapshot with a transient unavailable error.
       if (usage.status === 'unavailable' && account.usage?.status === 'ok') {
         return account;
       }
-      changed = true;
-      return { ...account, usage };
+      updatedAccount = { ...account, usage };
+      return updatedAccount;
     });
-    if (changed) {
-      seedCachedAntigravityUsages(nextAccounts);
+    if (updatedAccount) {
+      // Seed ONLY the updated target account under THIS store's explicit surfaceId (P0-09)
+      seedCachedAntigravityUsages([updatedAccount], surfaceId);
       set({ snapshot: { ...current, accounts: nextAccounts } });
     }
   },
@@ -514,7 +542,8 @@ const store = createStore<AntigravityAuthStoreState>((set, get) => ({
   },
 
   switchAccount: async (accountId: string) => {
-    if (!isActive()) return false;
+    const scope = getActiveSurfaceScope();
+    if (!isActive() || scope.surfaceId !== surfaceId) return false;
     const before = get().snapshot;
     if (!accountId || accountId === before.activeAccountId) return true;
     if (get().switchingAccountId) return false;
@@ -535,12 +564,20 @@ const store = createStore<AntigravityAuthStoreState>((set, get) => ({
 
     try {
       const list = await switchAntigravityAccount(accountId);
+      if (!scope.isCurrent()) {
+        set({ switchingAccountId: null });
+        return false;
+      }
       applyAccountList(list);
       set({ switchingAccountId: null });
       notifyAntigravityAccountSwitched(list.activeAccountId ?? accountId);
       maybeAutoProbeActiveUsage();
       return true;
     } catch (error) {
+      if (isSurfaceChangedError(error) || !scope.isCurrent()) {
+        set({ snapshot: before, switchingAccountId: null });
+        return false;
+      }
       const code = errorCodeOf(error);
       set({ snapshot: before, switchingAccountId: null, errorCode: code });
       if (!isAntigravityBackendUnavailable(error)) {
@@ -551,7 +588,8 @@ const store = createStore<AntigravityAuthStoreState>((set, get) => ({
   },
 
   removeAccount: async (accountId: string) => {
-    if (!isActive()) return false;
+    const scope = getActiveSurfaceScope();
+    if (!isActive() || scope.surfaceId !== surfaceId) return false;
     if (!accountId || get().pendingAccountId) return false;
     if (get().snapshot.activeAccountId === accountId) {
       set({ errorCode: 'antigravity.account_in_use' });
@@ -560,10 +598,13 @@ const store = createStore<AntigravityAuthStoreState>((set, get) => ({
     set({ pendingAccountId: accountId, errorCode: null });
     try {
       const list = await removeAntigravityAccount(accountId);
+      if (!scope.isCurrent()) return false;
       applyAccountList(list);
       return true;
     } catch (error) {
-      set({ errorCode: errorCodeOf(error) });
+      if (!isSurfaceChangedError(error) && scope.isCurrent()) {
+        set({ errorCode: errorCodeOf(error) });
+      }
       return false;
     } finally {
       set({ pendingAccountId: null });
@@ -571,19 +612,23 @@ const store = createStore<AntigravityAuthStoreState>((set, get) => ({
   },
 
   setApiKey: async (apiKey: string, geminiDir?: string) => {
-    if (!isActive()) return false;
+    const scope = getActiveSurfaceScope();
+    if (!isActive() || scope.surfaceId !== surfaceId) return false;
     if (!apiKey.trim() || get().pendingAccountId) return false;
     set({ pendingAccountId: 'api_key', errorCode: null });
     try {
       const previousActiveId = get().snapshot.activeAccountId;
       const list = await setAntigravityApiKey(apiKey.trim(), geminiDir?.trim() || undefined);
+      if (!scope.isCurrent()) return false;
       applyAccountList(list);
       if (list.activeAccountId && list.activeAccountId !== previousActiveId) {
         notifyAntigravityAccountSwitched(list.activeAccountId);
       }
       return true;
     } catch (error) {
-      set({ errorCode: errorCodeOf(error) });
+      if (!isSurfaceChangedError(error) && scope.isCurrent()) {
+        set({ errorCode: errorCodeOf(error) });
+      }
       return false;
     } finally {
       set({ pendingAccountId: null });

@@ -70,7 +70,7 @@
   &__element-line {
     position: absolute;
     inset: 0 0 auto;
-    block-size: 2.5px;
+    block-size: 2px;
     background: var(--agent-detail-element-accent);
     opacity: 0.85;
   }
@@ -80,27 +80,27 @@
     inset: 6px auto auto 7px;
     color: var(--agent-detail-element-accent);
     font-family: var(--openbitfun-type-code-sm-font-family);
-    font-size: 10px;
+    font-size: var(--openbitfun-type-micro-font-size);
     font-weight: var(--openbitfun-type-label-selected-font-weight);
     font-variant-numeric: tabular-nums;
-    line-height: 1;
+    line-height: var(--openbitfun-type-modifier-leading-none-line-height);
   }
 
   &__element-symbol {
     margin-block-start: 6px;
     color: var(--openbitfun-color-content-primary);
     font-family: var(--openbitfun-type-heading-card-font-family);
-    font-size: 28px;
+    font-size: var(--openbitfun-type-heading-display-font-size);
     font-weight: var(--openbitfun-type-heading-card-font-weight);
-    letter-spacing: -0.04em;
-    line-height: 1;
+    letter-spacing: var(--openbitfun-type-modifier-tracking-tighter-letter-spacing);
+    line-height: var(--openbitfun-type-modifier-leading-none-line-height);
   }
 
   &__element-name {
     margin-block-start: 3px;
     color: var(--openbitfun-color-content-muted);
     font-size: var(--openbitfun-type-micro-font-size);
-    line-height: 1.1;
+    line-height: var(--openbitfun-type-micro-line-height);
   }
 
   &__window-actions {

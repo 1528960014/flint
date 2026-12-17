@@ -12,7 +12,7 @@
   box-shadow: var(--flint-shadow-floating, var(--openbitfun-shadow-lg));
   color: var(--openbitfun-color-content-primary);
   transform-origin: top right;
-  animation: openbitfun-scene-archive-drop 165ms var(--flint-ease-arc, cubic-bezier(0.2, 1.06, 0.32, 1)) both;
+  animation: flint-popover-in 165ms var(--flint-ease-arc) both;
 
   @supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
     background: var(--flint-glass-floating, var(--openbitfun-color-surface-raised));
@@ -56,8 +56,8 @@
     line-height: var(--openbitfun-type-body-sm-line-height);
     outline: none;
     transition:
-      border-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
-      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease);
+      border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &::placeholder {
       color: var(--openbitfun-color-content-muted);
@@ -84,9 +84,9 @@
     justify-content: center;
     cursor: pointer;
     transition:
-      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
-      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
-      transform var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease);
+      color var(--flint-dur-fast) var(--flint-ease-snappy),
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &:hover {
       color: var(--openbitfun-color-content-primary);
@@ -112,10 +112,10 @@
     white-space: nowrap;
     cursor: pointer;
     transition:
-      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
-      border-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
-      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
-      transform var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease);
+      color var(--flint-dur-fast) var(--flint-ease-snappy),
+      border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &:hover:not(:disabled) {
       color: var(--openbitfun-color-status-danger-emphasis);
@@ -172,8 +172,8 @@
     cursor: pointer;
     transform-origin: center;
     transition:
-      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
-      transform var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease);
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &:hover {
       background: var(--openbitfun-color-action-quiet-hover);
@@ -253,7 +253,7 @@
   color: var(--openbitfun-color-content-primary);
   box-shadow: var(--flint-shadow-floating, var(--openbitfun-shadow-lg));
   font-size: var(--openbitfun-type-label-md-font-size);
-  animation: openbitfun-scene-archive-undo-in 190ms var(--flint-ease-arc, cubic-bezier(0.2, 1.08, 0.32, 1)) both;
+  animation: openbitfun-scene-archive-undo-in 190ms var(--flint-ease-arc) both;
 
   @supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
     background: var(--flint-glass-floating, var(--openbitfun-color-surface-raised));
@@ -272,8 +272,8 @@
     font-weight: var(--openbitfun-type-label-selected-font-weight);
     cursor: pointer;
     transition:
-      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
-      transform var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease);
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &:hover {
       background: color-mix(in srgb, var(--openbitfun-color-accent-default) 22%, transparent);
@@ -297,9 +297,9 @@
     justify-content: center;
     cursor: pointer;
     transition:
-      color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
-      background-color var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease),
-      transform var(--flint-dur-fast, 140ms) var(--flint-ease-snappy, ease);
+      color var(--flint-dur-fast) var(--flint-ease-snappy),
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &:hover {
       color: var(--openbitfun-color-content-primary);
@@ -326,17 +326,6 @@
   background: var(--openbitfun-color-surface-raised, var(--openbitfun-color-surface-scene));
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
-}
-
-@keyframes openbitfun-scene-archive-drop {
-  from {
-    opacity: 0;
-    transform: translate3d(0, -4px, 0) scale(0.975);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
-  }
 }
 
 @keyframes openbitfun-scene-archive-undo-in {

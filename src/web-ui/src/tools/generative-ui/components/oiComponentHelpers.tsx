@@ -38,6 +38,57 @@ export const controlOptions = (value: unknown, name: string) => {
   if (parsed.some(option => !option.value) || new Set(parsed.map(option => option.value)).size !== parsed.length) throw new Error(`${name} requires unique options`);
   return parsed;
 };
+const SAFE_HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+const SAFE_RGB_COLOR_RE = /^rgba?\(\s*(?:\d{1,3}(?:\.\d+)?%?)(?:\s*,\s*|\s+)(?:\d{1,3}(?:\.\d+)?%?)(?:\s*,\s*|\s+)(?:\d{1,3}(?:\.\d+)?%?)(?:\s*(?:,|\/)\s*(?:0|1|0?\.\d+|\d{1,3}(?:\.\d+)?%))?\s*\)$/i;
+const SAFE_HSL_COLOR_RE = /^hsla?\(\s*(?:[-+]?\d+(?:\.\d+)?(?:deg|rad|grad|turn)?)(?:\s*,\s*|\s+)(?:\d{1,3}(?:\.\d+)?%)(?:\s*,\s*|\s+)(?:\d{1,3}(?:\.\d+)?%)(?:\s*(?:,|\/)\s*(?:0|1|0?\.\d+|\d{1,3}(?:\.\d+)?%))?\s*\)$/i;
+const SAFE_OKLCH_COLOR_RE = /^oklch\(\s*(?:\d+(?:\.\d+)?%?)\s+(?:\d+(?:\.\d+)?%?)\s+(?:[-+]?\d+(?:\.\d+)?(?:deg|rad|grad|turn)?)(?:\s*\/\s*(?:0|1|0?\.\d+|\d{1,3}(?:\.\d+)?%))?\s*\)$/i;
+const SAFE_NAMED_COLORS = new Set<string>([
+  'transparent', 'currentcolor', 'inherit',
+  'aliceblue', 'antiquewhite', 'aqua', 'aquamarine', 'azure', 'beige', 'bisque', 'black',
+  'blanchedalmond', 'blue', 'blueviolet', 'brown', 'burlywood', 'cadetblue', 'chartreuse',
+  'chocolate', 'coral', 'cornflowerblue', 'cornsilk', 'crimson', 'cyan', 'darkblue',
+  'darkcyan', 'darkgoldenrod', 'darkgray', 'darkgreen', 'darkgrey', 'darkkhaki',
+  'darkmagenta', 'darkolivegreen', 'darkorange', 'darkorchid', 'darkred', 'darksalmon',
+  'darkseagreen', 'darkslateblue', 'darkslategray', 'darkslategrey', 'darkturquoise',
+  'darkviolet', 'deeppink', 'deepskyblue', 'dimgray', 'dimgrey', 'dodgerblue', 'firebrick',
+  'floralwhite', 'forestgreen', 'fuchsia', 'gainsboro', 'ghostwhite', 'gold', 'goldenrod',
+  'gray', 'green', 'greenyellow', 'grey', 'honeydew', 'hotpink', 'indianred', 'indigo',
+  'ivory', 'khaki', 'lavender', 'lavenderblush', 'lawngreen', 'lemonchiffon', 'lightblue',
+  'lightcoral', 'lightcyan', 'lightgoldenrodyellow', 'lightgray', 'lightgreen', 'lightgrey',
+  'lightpink', 'lightsalmon', 'lightseagreen', 'lightskyblue', 'lightslategray',
+  'lightslategrey', 'lightsteelblue', 'lightyellow', 'lime', 'limegreen', 'linen',
+  'magenta', 'maroon', 'mediumaquamarine', 'mediumblue', 'mediumorchid', 'mediumpurple',
+  'mediumseagreen', 'mediumslateblue', 'mediumspringgreen', 'mediumturquoise',
+  'mediumvioletred', 'midnightblue', 'mintcream', 'mistyrose', 'moccasin', 'navajowhite',
+  'navy', 'oldlace', 'olive', 'olivedrab', 'orange', 'orangered', 'orchid',
+  'palegoldenrod', 'palegreen', 'paleturquoise', 'palevioletred', 'papayawhip', 'peachpuff',
+  'peru', 'pink', 'plum', 'powderblue', 'purple', 'rebeccapurple', 'red', 'rosybrown',
+  'royalblue', 'saddlebrown', 'salmon', 'sandybrown', 'seagreen', 'seashell', 'sienna',
+  'silver', 'skyblue', 'slateblue', 'slategray', 'slategrey', 'snow', 'springgreen',
+  'steelblue', 'tan', 'teal', 'thistle', 'tomato', 'turquoise', 'violet', 'wheat',
+  'white', 'whitesmoke', 'yellow', 'yellowgreen',
+]);
+
+export const safeMarkdownUrl = (value: unknown): string => {
+  const raw = str(value).trim();
+  if (!raw) return '';
+  if (raw.startsWith('#')) {
+    return /^#[^\s<>"'`\\]+$/.test(raw) ? raw : '';
+  }
+  try {
+    const url = new URL(raw);
+    if (url.protocol === 'http:' || url.protocol === 'https:') {
+      return url.toString();
+    }
+    if (url.protocol === 'mailto:') {
+      return /^mailto:[^\s<>"'`\\]+$/i.test(raw) ? url.toString() : '';
+    }
+    return '';
+  } catch {
+    return '';
+  }
+};
+
 const COLOR_TOKENS: Record<string, string> = {
   ink: 'var(--openbitfun-color-content-primary)',
   muted: 'var(--openbitfun-color-content-secondary)',
@@ -54,7 +105,22 @@ const COLOR_TOKENS: Record<string, string> = {
   purple: 'var(--openbitfun-color-accent-default)',
   pink: 'var(--openbitfun-color-accent-default)',
 };
-export const color = (value: unknown) => typeof value === 'string' ? COLOR_TOKENS[value] ?? value : undefined;
+const isSafeCssColorLiteral = (value: string): boolean => {
+  if (value.length > 96 || /[;!\\*{}<>]/.test(value) || value.includes('/*')) return false;
+  if (SAFE_HEX_COLOR_RE.test(value)) return true;
+  if (SAFE_NAMED_COLORS.has(value.toLowerCase())) return true;
+  if (SAFE_RGB_COLOR_RE.test(value)) return true;
+  if (SAFE_HSL_COLOR_RE.test(value)) return true;
+  if (SAFE_OKLCH_COLOR_RE.test(value)) return true;
+  return false;
+};
+export const color = (value: unknown) => {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  if (COLOR_TOKENS[trimmed]) return COLOR_TOKENS[trimmed];
+  return isSafeCssColorLiteral(trimmed) ? trimmed : undefined;
+};
 export const length = (value: unknown) => {
   if (typeof value === 'number' && Number.isFinite(value)) return `${Math.max(0, value)}px`;
   if (typeof value !== 'string') return undefined;
@@ -62,7 +128,7 @@ export const length = (value: unknown) => {
   return /^\d+(?:\.\d+)?(?:px|%|em|rem|vh|vw|fr)$|^auto$/.test(trimmed) ? trimmed : undefined;
 };
 export const radius = (value: unknown) => typeof value === 'string'
-  ? ({ sm: '6px', md: '10px', lg: '14px', xl: '18px', full: '999px' }[value] ?? value)
+  ? ({ sm: '6px', md: '10px', lg: '14px', xl: '18px', full: '999px' }[value] ?? length(value))
   : length(value);
 export const space = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? `${Math.max(0, value) * 4}px` : undefined;
 export const paint = (view: GenUIComponentProps['view']) => ({ fill: color(view.props.fill), stroke: color(view.props.stroke), strokeWidth: typeof view.props.strokeWidth === 'number' ? view.props.strokeWidth : undefined, opacity: typeof view.props.opacity === 'number' ? Math.max(0, Math.min(1, view.props.opacity)) : undefined });

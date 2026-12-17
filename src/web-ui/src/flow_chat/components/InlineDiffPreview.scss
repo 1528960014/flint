@@ -72,7 +72,7 @@
     line-height: var(--openbitfun-type-flow-support-line-height);
     color: var(--openbitfun-color-content-muted);
     background: color-mix(in srgb, var(--openbitfun-color-surface-tertiary) 76%, var(--openbitfun-color-surface-panel));
-    border-bottom: 1px solid var(--flint-hairline, var(--openbitfun-color-border-subtle));
+    border-bottom: var(--openbitfun-border-width-default) solid var(--flint-hairline);
   }
 
   .diff-line {
@@ -134,8 +134,8 @@
     &--separator {
       --_diff-line-background: color-mix(in srgb, var(--openbitfun-color-surface-tertiary) 54%, var(--openbitfun-color-surface-panel));
       box-shadow:
-        inset 0 1px 0 var(--flint-hairline, var(--openbitfun-color-border-subtle)),
-        inset 0 -1px 0 var(--flint-hairline, var(--openbitfun-color-border-subtle));
+        inset 0 1px 0 var(--flint-hairline),
+        inset 0 -1px 0 var(--flint-hairline);
       cursor: default;
 
       .diff-line__gutter--separator {

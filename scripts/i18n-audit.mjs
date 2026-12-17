@@ -1712,9 +1712,7 @@ function shouldSkipSourceScan(file) {
     normalized.endsWith('.test.ts') ||
     normalized.endsWith('.test.tsx') ||
     normalized.endsWith('.spec.ts') ||
-    normalized.endsWith('.spec.tsx') ||
-    // Throwaway headless-QA harness entry; never shipped in the product bundle.
-    normalized === 'src/web-ui/src/__qa_round3_entry__.tsx'
+    normalized.endsWith('.spec.tsx')
   );
 }
 

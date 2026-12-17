@@ -8,6 +8,7 @@ export const acpModeSelectorAppearanceDescriptor: AppearanceSurfaceDescriptor = 
     { id: 'label' },
     { id: 'menu' },
     { id: 'header' },
+    { id: 'group' },
     { id: 'option' },
   ],
   states: [

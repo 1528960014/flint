@@ -149,7 +149,10 @@
       "confirm": "Delete",
       "confirmDiscard": "Delete and discard",
       "cancel": "Cancel",
-      "deleteFailed": "Could not delete the worktree."
+      "deleteFailed": "Could not delete the worktree.",
+      "confirmTitle": "Remove worktree?",
+      "confirmMessage": "This will remove the checked-out worktree:",
+      "confirmRemove": "Remove"
     },
     "switch": {
       "action": "Switch to this worktree",

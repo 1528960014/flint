@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useRef } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { X } from 'lucide-react';
+import { OverlayLayer, type OverlayDismissReason } from '@openbitfun/ui';
 import { useTranslation } from 'react-i18next';
 import { useI18n } from '@/infrastructure/i18n/hooks/useI18n';
 import { getSettingsDraftSnapshot } from '@/infrastructure/config/settingsDraftRegistry';
@@ -13,21 +14,15 @@ export interface SettingsModalOverlayProps {
   onClose: () => void;
 }
 
-const NESTED_OVERLAY_SELECTOR = [
-  '[role="alertdialog"]',
-  '[role="dialog"]:not([data-testid="settings-modal-dialog"])',
-  '[data-openbitfun-component="select-popup"]',
-  '[data-openbitfun-component="menu"][data-openbitfun-part="root"]',
-  '[data-openbitfun-component="popover"][data-openbitfun-part="surface"]',
-  '[data-openbitfun-component="dialog"][data-openbitfun-part="surface"]',
-].join(', ');
-
+// The overlay stack owns nested-overlay ordering: a registered inner popup is
+// always the top dismissible, so Escape and pointer-outside reach the settings
+// surface only when nothing above it is open. Only genuinely consumed Escapes
+// (IME, modifiers, unsaved-draft guard, search-field clearing) stay local.
 function isEscapeConsumedByInnerControl(event: KeyboardEvent): boolean {
   if (event.defaultPrevented) return true;
   if (event.isComposing || event.keyCode === 229) return true;
   if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return true;
   if (getSettingsDraftSnapshot().pendingNavigation !== null) return true;
-  if (document.querySelector(NESTED_OVERLAY_SELECTOR)) return true;
 
   const target = event.target instanceof HTMLElement ? event.target : null;
   if (!target) return false;
@@ -49,37 +44,45 @@ const SettingsModalOverlay: React.FC<SettingsModalOverlayProps> = ({ isOpen, onC
     void preloadSettingsShell().catch(() => undefined);
   }, [isOpen]);
 
+  // Capture-phase guard: consumed Escapes never surface to the overlay stack.
   useEffect(() => {
     if (!isOpen) return;
 
-    const handleKeyDown = (event: KeyboardEvent) => {
+    const guardConsumedEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
-      if (isEscapeConsumedByInnerControl(event)) return;
-      event.preventDefault();
-      onClose();
+      if (isEscapeConsumedByInnerControl(event)) event.preventDefault();
     };
 
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+    window.addEventListener('keydown', guardConsumedEscape, true);
+    return () => window.removeEventListener('keydown', guardConsumedEscape, true);
+  }, [isOpen]);
 
-  const handleBackdropMouseDown = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
-    if (event.target !== event.currentTarget) return;
+  const handleDismiss = (_reason: OverlayDismissReason) => {
     if (getSettingsDraftSnapshot().pendingNavigation !== null) return;
-    if (document.querySelector(NESTED_OVERLAY_SELECTOR)) return;
     onClose();
-  }, [onClose]);
+  };
 
   if (!isOpen) return null;
 
+  // The Dialog paradigm from the design system: the settings surface becomes a
+  // real modal layer, so the stack owns Escape/pointer-outside ordering (nested
+  // popups always dismiss first), traps and restores focus, and global
+  // hasOverlayLayers() routers see it.
   return (
+    <OverlayLayer
+      open
+      modal
+      surfaceRef={surfaceRef}
+      dismissOnEscape
+      dismissOnPointerOutside
+      onDismiss={handleDismiss}
+    >
     <div
       className="openbitfun-settings-modal"
       role="presentation"
       data-testid="settings-modal-overlay"
       data-openbitfun-scene="settings"
       data-openbitfun-part="modalOverlay"
-      onMouseDown={handleBackdropMouseDown}
     >
       <div
         ref={surfaceRef}
@@ -123,6 +126,7 @@ const SettingsModalOverlay: React.FC<SettingsModalOverlayProps> = ({ isOpen, onC
         </div>
       </div>
     </div>
+    </OverlayLayer>
   );
 };
 

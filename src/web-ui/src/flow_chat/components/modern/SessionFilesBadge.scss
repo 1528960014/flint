@@ -166,7 +166,7 @@
   }
 
   &__review-running-icon {
-    animation: session-files-review-spin 1s linear infinite;
+    animation: flint-spin 1s linear infinite;
     color: color-mix(in srgb, var(--openbitfun-color-accent-default) 72%, var(--openbitfun-color-content-primary));
   }
 
@@ -397,12 +397,6 @@
   100% {
     transform: translateX(105%);
     opacity: 0;
-  }
-}
-
-@keyframes session-files-review-spin {
-  to {
-    transform: rotate(360deg);
   }
 }
 

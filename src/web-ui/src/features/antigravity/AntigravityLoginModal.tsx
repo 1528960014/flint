@@ -186,16 +186,25 @@ export const AntigravityLoginModal: React.FC<AntigravityLoginModalProps> = ({
         <DialogClose />
       </DialogHeader>
 
-      <DialogBody className="openbitfun-antigravity-login-modal__body">
+      <DialogBody>
+        <div
+          data-openbitfun-component="antigravity-login-modal"
+          data-openbitfun-part="root"
+        >
+          <div
+            className="openbitfun-antigravity-login-modal__body"
+            data-openbitfun-component="antigravity-login-modal"
+            data-openbitfun-part="body"
+          >
         {phase === 'starting' && (
-          <div className="openbitfun-antigravity-login-modal__status-box">
+          <div className="openbitfun-antigravity-login-modal__status-box" data-openbitfun-component="antigravity-login-modal" data-openbitfun-part="status">
             <Spinner size="sm" />
             <span>{t('antigravityChip.startingLogin', { defaultValue: '正在生成 Google 授权链接…' })}</span>
           </div>
         )}
 
         {phase === 'verifying' && (
-          <div className="openbitfun-antigravity-login-modal__status-box">
+          <div className="openbitfun-antigravity-login-modal__status-box" data-openbitfun-component="antigravity-login-modal" data-openbitfun-part="status">
             <Spinner size="sm" />
             <span>{t('antigravityChip.verifyingCode', { defaultValue: '正在校验授权码并保存账号…' })}</span>
           </div>
@@ -205,6 +214,8 @@ export const AntigravityLoginModal: React.FC<AntigravityLoginModalProps> = ({
           <form
             id="antigravity-login-modal-form"
             className="openbitfun-antigravity-login-modal__form"
+            data-openbitfun-component="antigravity-login-modal"
+            data-openbitfun-part="form"
             onSubmit={event => void handleSubmit(event)}
           >
             <div className="openbitfun-antigravity-login-modal__step-card">
@@ -274,6 +285,8 @@ export const AntigravityLoginModal: React.FC<AntigravityLoginModalProps> = ({
             className="openbitfun-antigravity-login-modal__alert"
           />
         )}
+          </div>
+        </div>
       </DialogBody>
 
       <DialogFooter>

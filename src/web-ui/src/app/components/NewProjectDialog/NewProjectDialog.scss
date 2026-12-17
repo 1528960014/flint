@@ -116,7 +116,7 @@
   }
 
   &__device-spinner {
-    animation: new-project-dialog-spin 1s linear infinite;
+    animation: flint-spin 1s linear infinite;
   }
 
   // Each choice is a pane with its icon in a soft disc; hover brightens the
@@ -305,11 +305,5 @@
 @media (max-width: 480px) {
   .new-project-dialog__choices {
     grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-@keyframes new-project-dialog-spin {
-  to {
-    transform: rotate(360deg);
   }
 }
