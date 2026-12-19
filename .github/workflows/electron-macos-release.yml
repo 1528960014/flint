@@ -7,6 +7,10 @@ on:
         description: "Release tag (e.g. v1.0.12). Leave empty to build from HEAD using package.json version."
         required: false
         type: string
+      checkout_ref:
+        description: "Optional git ref or commit SHA to build from (defaults to release_tag commit if it exists, otherwise workflow HEAD)."
+        required: false
+        type: string
       arch:
         description: "Target macOS architecture(s) to build."
         required: false
@@ -63,6 +67,7 @@ jobs:
           GITHUB_REF_NAME: ${{ github.ref_name }}
           GITHUB_SHA: ${{ github.sha }}
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          INPUT_CHECKOUT_REF: ${{ inputs.checkout_ref }}
           INPUT_ARCH: ${{ inputs.arch }}
           INPUT_UPLOAD_TO_RELEASE: ${{ inputs.upload_to_release }}
           INPUT_SIGN_AND_NOTARIZE: ${{ inputs.sign_and_notarize }}
@@ -83,7 +88,9 @@ jobs:
             TAG="${INPUT_RELEASE_TAG}"
             VERSION="${TAG#flint-mac-v}"
             VERSION="${VERSION#v}"
-            if git rev-parse --verify --quiet "${TAG}^{commit}" >/dev/null; then
+            if [[ -n "${INPUT_CHECKOUT_REF}" ]]; then
+              CHECKOUT_REF="$(git rev-parse "${INPUT_CHECKOUT_REF}^{commit}")"
+            elif git rev-parse --verify --quiet "${TAG}^{commit}" >/dev/null; then
               CHECKOUT_REF="$(git rev-parse "${TAG}^{commit}")"
             else
               CHECKOUT_REF="${GITHUB_SHA}"
@@ -93,7 +100,11 @@ jobs:
           else
             VERSION="${ROOT_VERSION}"
             TAG="v${VERSION}"
-            CHECKOUT_REF="${GITHUB_SHA}"
+            if [[ -n "${INPUT_CHECKOUT_REF}" ]]; then
+              CHECKOUT_REF="$(git rev-parse "${INPUT_CHECKOUT_REF}^{commit}")"
+            else
+              CHECKOUT_REF="${GITHUB_SHA}"
+            fi
             UPLOAD="${INPUT_UPLOAD_TO_RELEASE:-false}"
             REQUIRE_SIGNING="${INPUT_SIGN_AND_NOTARIZE:-false}"
           fi
