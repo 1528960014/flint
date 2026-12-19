@@ -221,7 +221,10 @@ jobs:
           set -euo pipefail
           pnpm --dir design-system run build:packages
           pnpm run prebuild:web
-          pnpm run build:web
+          pnpm --dir src/web-ui exec vite build
+          node scripts/generate-frontend-revision.mjs
+          pnpm run verify:monaco-assets
+          pnpm run verify:webkit-compatibility
           pnpm run prepare:dsh-profile
           pnpm --dir src/web-ui-next run build
 
