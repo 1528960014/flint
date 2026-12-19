@@ -110,6 +110,8 @@ function generateVersionInfo(buildEnv, options = {}) {
     throw new Error(`Unsupported OPENBITFUN_RELEASE_CHANNEL: ${releaseChannel}`);
   }
 
+  const releaseTag = process.env.OPENBITFUN_RELEASE_TAG?.trim() || undefined;
+
   const versionInfo = {
     name: process.env.OPENBITFUN_PRODUCT_DISPLAY_NAME?.trim() || resolveDefaultProductDisplayName(repoRoot),
     version: readRootPackageVersion(repoRoot),
@@ -117,6 +119,7 @@ function generateVersionInfo(buildEnv, options = {}) {
     buildTimestamp,
     buildEnv,
     releaseChannel,
+    ...(releaseTag ? { releaseTag } : {}),
     isDev,
     ...gitInfo
   };

@@ -15,9 +15,10 @@ Never spawn `camoucat.exe` / `chrome.exe` via shell, and never hand-write raw We
    `fingerprint_browser_launch({ profileId: "agent-default", mode: "automation", url: "https://..." })`
    - Omit `engine` unless the user explicitly asks for another engine.
    - Automation mode **automatically connects Slipwing** (`slipwingConnected: true`).
-2. Call `workflow_run` directly (no `workflow_connect` needed unless `slipwingConnected` is `false`):
+2. Call `workflow_run` directly (no `workflow_connect` needed unless `slipwingConnected` is `false`, and **omit the `browser` parameter** so it uses the connected fingerprint browser):
    `await web.open(url); return await web.read();` (or `web.eval`, `web.click`, `web.fill`, `web.fetchWithCookies`).
-3. Call `fingerprint_browser_stop({ profileId })` only when the task is completely finished.
+3. **Anti-bot / empty-response circuit breaker**: if a target site returns HTTP 200 with `text/plain` 0-byte body (`<pre></pre>`), captcha, or risk-control block twice in a row, **stop retrying `workflow_run` in a loop** — check whether a valid login cookie exists or the exit IP is rate-limited, switch to `headed: true` for manual login / QR scan if reachable, or report the block clearly to the user (e.g., switch IP/proxy or sign in).
+4. Call `fingerprint_browser_stop({ profileId })` only when the task is completely finished.
 
 ## 2. Sites requiring user login / QR scan
 

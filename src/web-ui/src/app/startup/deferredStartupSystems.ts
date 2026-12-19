@@ -1,6 +1,6 @@
 import { manualStage, openUpdateRelease } from '@/infrastructure/api/service-api/appUpdatePolicy';
 import { createStore } from 'zustand/vanilla';
-import type { AppUpdateStatus, StagedUpdateInfo } from '@/infrastructure/api/service-api/AppUpdateAPI';
+import type { AppUpdateStatus, DownloadProgressState, StagedUpdateInfo } from '@/infrastructure/api/service-api/AppUpdateAPI';
 import {
   backgroundTaskScheduler,
   type BackgroundTaskHandle,
@@ -59,6 +59,7 @@ async function preloadDeferredRenderersDefault(): Promise<void> {}
 // a second mutation: applying/discarding "whatever is staged next" is unsafe.
 type UpdateAction = 'check' | 'download' | 'apply' | 'discard';
 export const pendingAppUpdateAction = createStore<UpdateAction | null>(() => null);
+export const activeAppUpdateDownload = createStore<DownloadProgressState | null>(() => null);
 let updateRevision = 0;
 let notice: { matches: (status: AppUpdateStatus) => boolean; dismiss: () => void } | undefined;
 
@@ -97,6 +98,182 @@ export function stagedUpdateKey(stage: StagedPackage | null | undefined): string
 export function updateDownloadInProgress(status: AppUpdateStatus | null): boolean {
   const phase = status?.download?.phase;
   return phase === 'downloading' || phase === 'verifying' || phase === 'extracting';
+}
+
+function isActiveDownloadPhase(phase?: string | null): boolean {
+  return phase === 'downloading' || phase === 'verifying' || phase === 'extracting';
+}
+
+function formatDownloadBytes(bytes?: number | null): string {
+  if (!bytes || bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let value = bytes;
+  let idx = 0;
+  while (value >= 1024 && idx < units.length - 1) {
+    value /= 1024;
+    idx += 1;
+  }
+  return `${value.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
+}
+
+export function formatAppUpdateProgressLabel(
+  progress: DownloadProgressState,
+  t: (key: string, params?: Record<string, unknown>) => string,
+): string {
+  const phaseText = t(`settings/application:updates.phases.${progress.phase}`, {
+    defaultValue: progress.phase,
+  });
+  if (progress.phase !== 'downloading') return phaseText;
+  const loaded = formatDownloadBytes(progress.downloadedBytes);
+  const total = progress.totalBytes && progress.totalBytes > 0
+    ? ` / ${formatDownloadBytes(progress.totalBytes)}`
+    : '';
+  const pct = typeof progress.percent === 'number'
+    ? ` (${Math.round(progress.percent)}%)`
+    : '';
+  return `${phaseText} ${loaded}${total}${pct}`;
+}
+
+let trackedDownloadTaskId: string | null = null;
+
+export async function downloadUpdateWithProgress(
+  releaseTag: string,
+  options?: { assetSize?: number | null; announceStart?: boolean },
+): Promise<AppUpdateStatus> {
+  const [
+    { appUpdateAPI },
+    { notificationService },
+    { i18nService },
+  ] = await Promise.all([
+    import('@/infrastructure/api/service-api/AppUpdateAPI'),
+    import('@/shared/notification-system'),
+    import('@/infrastructure/i18n/core/I18nService'),
+  ]);
+  await i18nService.loadNamespace?.('settings/application');
+
+  const initialTotal = options?.assetSize && options.assetSize > 0 ? options.assetSize : null;
+  const initialProgress: DownloadProgressState = {
+    phase: 'downloading',
+    releaseTag,
+    downloadedBytes: 0,
+    totalBytes: initialTotal,
+    percent: 0,
+  };
+  activeAppUpdateDownload.setState(initialProgress, true);
+
+  let currentTaskId: string | null = null;
+  const progressCtrl = typeof notificationService.progress === 'function'
+    ? notificationService.progress({
+        title: i18nService.t('settings/application:updates.title'),
+        message: formatAppUpdateProgressLabel(initialProgress, (k, p) => i18nService.t(k, p)),
+        initialProgress: 0,
+        progressMode: 'percentage',
+        cancellable: true,
+        onCancel: () => {
+          const id = currentTaskId ?? trackedDownloadTaskId;
+          if (id && typeof appUpdateAPI.cancelDownload === 'function') {
+            void appUpdateAPI.cancelDownload(id).catch(() => undefined);
+          }
+        },
+      })
+    : null;
+
+  let startedNoticeId: string | null = null;
+  if (options?.announceStart !== false && typeof notificationService.info === 'function') {
+    const viewProgressLabel = i18nService.t('settings/application:updates.actions.viewProgress', {
+      defaultValue: '查看进度',
+    });
+    const startedMessage = i18nService.t('settings/application:updates.messages.downloadStarted', {
+      tag: releaseTag,
+      defaultValue: `已开始下载更新 ${releaseTag}，可在「通知」中查看实时进度`,
+    });
+    startedNoticeId = notificationService.info(startedMessage, {
+      title: i18nService.t('settings/application:updates.title'),
+      duration: 5000,
+      actions: typeof notificationService.toggleCenter === 'function'
+        ? [{
+            label: viewProgressLabel,
+            variant: 'primary',
+            onClick: () => notificationService.toggleCenter(true),
+          }]
+        : undefined,
+    });
+  }
+
+  const applyProgress = (progress: DownloadProgressState) => {
+    if (progress.taskId) {
+      currentTaskId = progress.taskId;
+      trackedDownloadTaskId = progress.taskId;
+    }
+    const mergedTotal = progress.totalBytes && progress.totalBytes > 0
+      ? progress.totalBytes
+      : initialTotal;
+    const merged: DownloadProgressState = {
+      ...progress,
+      releaseTag: progress.releaseTag ?? releaseTag,
+      totalBytes: mergedTotal,
+    };
+    if (isActiveDownloadPhase(merged.phase)) {
+      activeAppUpdateDownload.setState(merged, true);
+      const pct = typeof merged.percent === 'number'
+        ? merged.percent
+        : mergedTotal && mergedTotal > 0
+          ? Math.round((merged.downloadedBytes / mergedTotal) * 100)
+          : 0;
+      progressCtrl?.update(
+        pct,
+        formatAppUpdateProgressLabel(merged, (k, p) => i18nService.t(k, p)),
+      );
+    } else {
+      activeAppUpdateDownload.setState(null, true);
+    }
+  };
+
+  let unlisten: (() => void) | undefined;
+  if (typeof appUpdateAPI.onDownloadProgress === 'function') {
+    try {
+      unlisten = await appUpdateAPI.onDownloadProgress((progress) => {
+        if (currentTaskId && progress.taskId && progress.taskId !== currentTaskId) return;
+        applyProgress(progress);
+      });
+    } catch {
+      // Event subscription is best-effort; final status still resolves from downloadUpdate().
+    }
+  }
+
+  try {
+    const result = await appUpdateAPI.downloadUpdate(releaseTag);
+    if (result.download) {
+      if (isActiveDownloadPhase(result.download.phase)) {
+        applyProgress(result.download);
+      } else {
+        activeAppUpdateDownload.setState(null, true);
+      }
+    }
+    if (startedNoticeId && typeof notificationService.dismiss === 'function') {
+      notificationService.dismiss(startedNoticeId);
+      startedNoticeId = null;
+    }
+    if (result.download?.error || result.download?.phase === 'error' || result.download?.phase === 'cancelled') {
+      progressCtrl?.cancel();
+    } else if (!updateDownloadInProgress(result)) {
+      progressCtrl?.complete();
+    }
+    return result;
+  } catch (error) {
+    if (startedNoticeId && typeof notificationService.dismiss === 'function') {
+      notificationService.dismiss(startedNoticeId);
+      startedNoticeId = null;
+    }
+    activeAppUpdateDownload.setState(null, true);
+    progressCtrl?.cancel();
+    throw error;
+  } finally {
+    unlisten?.();
+    if (!isActiveDownloadPhase(activeAppUpdateDownload.getState()?.phase)) {
+      trackedDownloadTaskId = null;
+    }
+  }
 }
 
 async function checkAppUpdatesDefault(signal: AbortSignal): Promise<void> {
@@ -198,7 +375,7 @@ async function checkAppUpdatesDefault(signal: AbortSignal): Promise<void> {
         size: `${Math.max(1, Math.round(release.assetSize / (1024 * 1024)))} MB`,
       }),
       run: async () => {
-        const result = await appUpdateAPI.downloadUpdate(release.tagName);
+        const result = await downloadUpdateWithProgress(release.tagName, { assetSize: release.assetSize });
         if (result.download.error || result.download.phase === 'error') {
           throw new Error(result.download.error || i18nService.t('common:status.error'));
         }

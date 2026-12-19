@@ -201,6 +201,15 @@ export const NotificationCenter: React.FC = () => {
                 />
               </div>
               {progressInfo && <span className="notification-center__item-percentage">{progressInfo}</span>}
+              {isActive && isProgress && notification.cancellable && notification.onCancel && (
+                <button
+                  type="button"
+                  className="notification-center__item-cancel"
+                  onClick={() => notification.onCancel?.()}
+                >
+                  {t('common:actions.cancel')}
+                </button>
+              )}
             </div>
           )}
         </Card>

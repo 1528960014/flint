@@ -186,6 +186,22 @@
     white-space: nowrap;
   }
 
+  &__item-cancel {
+    padding: 0;
+    border: none;
+    background: transparent;
+    font-family: var(--openbitfun-type-meta-font-family);
+    font-size: var(--openbitfun-type-meta-font-size);
+    line-height: var(--openbitfun-type-meta-line-height);
+    color: var(--openbitfun-color-content-muted);
+    cursor: pointer;
+    white-space: nowrap;
+
+    &:hover {
+      color: var(--openbitfun-color-content-primary);
+    }
+  }
+
   &__item-time {
     margin-inline: var(--openbitfun-space-1);
   }

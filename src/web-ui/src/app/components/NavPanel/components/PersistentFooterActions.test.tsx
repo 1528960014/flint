@@ -4,6 +4,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import PersistentFooterActions from './PersistentFooterActions';
+import { activeAppUpdateDownload } from '@/app/startup/deferredStartupSystems';
 import type { VersionInfo } from '@/shared/types/version';
 
 const mockGetVersionInfo = vi.fn<() => VersionInfo>();
@@ -50,12 +51,16 @@ vi.mock('@/infrastructure/api/service-api/AppUpdateAPI', () => ({
   },
 }));
 
+const mockToggleCenter = vi.fn();
 vi.mock('@/shared/notification-system', () => ({
   NotificationButton: () => null,
   notificationService: {
     info: vi.fn(),
+    success: vi.fn(),
     warning: vi.fn(),
     error: vi.fn(),
+    dismiss: vi.fn(),
+    toggleCenter: (open?: boolean) => mockToggleCenter(open),
   },
 }));
 
@@ -95,6 +100,8 @@ describe('PersistentFooterActions', () => {
     mockIsDesktopRuntime.mockReturnValue(false);
     mockGetAppVersion.mockReset();
     mockGetUpdateStatus.mockReset();
+    mockToggleCenter.mockReset();
+    activeAppUpdateDownload.setState(null, true);
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -212,5 +219,45 @@ describe('PersistentFooterActions', () => {
     expect(versionItem?.getAttribute('aria-label')).toMatch(/1\.1\.0$/);
     expect(versionItem?.querySelector('.openbitfun-nav-panel__footer-menu-version-major')?.textContent).toBe('1.1');
     expect(versionItem?.querySelector('.openbitfun-nav-panel__footer-menu-version-patch')?.textContent).toBe('.0');
+  });
+
+  it('shows active update download percentage inside the More menu and opens Notification Center on click', async () => {
+    mockIsDesktopRuntime.mockReturnValue(true);
+    mockGetAppVersion.mockResolvedValue('1.2.0');
+    const downloading = {
+      taskId: 'task-1',
+      phase: 'downloading' as const,
+      releaseTag: 'v1.2.0-preview.20261219-1',
+      downloadedBytes: 45_000_000,
+      totalBytes: 180_000_000,
+      percent: 25,
+    };
+    mockGetUpdateStatus.mockResolvedValue({
+      currentVersion: '1.2.0',
+      installDir: '/app',
+      canSelfUpdate: true,
+      repo: 'YunMengXue42/flint',
+      updateAvailable: true,
+      download: downloading,
+    });
+    activeAppUpdateDownload.setState(downloading, true);
+
+    await act(async () => {
+      root.render(<PersistentFooterActions />);
+    });
+
+    const moreBtn = document.querySelector<HTMLButtonElement>('[data-testid="nav-footer-settings-item"]');
+    await act(async () => {
+      moreBtn!.click();
+    });
+
+    const checkItem = document.querySelector<HTMLElement>('[data-testid="nav-settings-check-updates-item"]');
+    expect(checkItem).not.toBeNull();
+    expect(checkItem?.textContent).toContain('25%');
+
+    await act(async () => {
+      checkItem!.click();
+    });
+    expect(mockToggleCenter).toHaveBeenCalledWith(true);
   });
 });

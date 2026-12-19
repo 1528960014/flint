@@ -981,6 +981,7 @@ impl AcpLiveCoordinator {
 
 const DEFAULT_APP_UPDATE_REPO: &str = "YunMengXue42/flint";
 const DEFAULT_GITHUB_API_BASE: &str = "https://api.github.com";
+const DEFAULT_APP_UPDATE_MIRROR_BASE: &str = "https://leiyuyun.com/dl";
 
 #[derive(Debug, Clone, Default)]
 struct InstalledReleaseMetadata {
@@ -1556,6 +1557,86 @@ fn path_is_within_dir(base_dir: &Path, candidate: &Path) -> bool {
     canon_candidate.starts_with(&canon_base)
 }
 
+fn resolve_update_mirror_base(api_base: &str, repo: &str) -> Option<String> {
+    if let Ok(raw) = std::env::var("FLINT_UPDATE_MIRROR_BASE") {
+        let trimmed = raw.trim().trim_end_matches('/');
+        return (!trimmed.is_empty()).then(|| trimmed.to_string());
+    }
+    if repo.trim().eq_ignore_ascii_case(DEFAULT_APP_UPDATE_REPO)
+        && api_base
+            .trim()
+            .trim_end_matches('/')
+            .eq_ignore_ascii_case(DEFAULT_GITHUB_API_BASE)
+    {
+        Some(DEFAULT_APP_UPDATE_MIRROR_BASE.to_string())
+    } else {
+        None
+    }
+}
+
+fn is_safe_url_path_segment(value: &str) -> bool {
+    let trimmed = value.trim();
+    !trimmed.is_empty()
+        && trimmed != "."
+        && trimmed != ".."
+        && !trimmed.contains('/')
+        && !trimmed.contains('\\')
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn build_electron_asset_download_candidates(
+    release: &RemoteReleaseInfoDto,
+    mirror_base: Option<&str>,
+) -> Vec<String> {
+    let mut urls = Vec::with_capacity(2);
+    if let Some(base) = mirror_base.map(|s| s.trim().trim_end_matches('/')).filter(|s| !s.is_empty()) {
+        if is_safe_url_path_segment(&release.tag_name) && is_safe_url_path_segment(&release.asset_name) {
+            let mirror_url = format!("{base}/{}/{}", release.tag_name.trim(), release.asset_name.trim());
+            if mirror_url != release.asset_url {
+                urls.push(mirror_url);
+            }
+        }
+    }
+    urls.push(release.asset_url.clone());
+    urls
+}
+
+fn build_checksum_candidates(
+    release: &RemoteReleaseInfoDto,
+    mirror_base: Option<&str>,
+) -> Vec<String> {
+    let mut urls = Vec::with_capacity(2);
+    if let Some(checksums_url) = release.checksums_url.as_deref() {
+        urls.push(checksums_url.to_string());
+    }
+    if let Some(base) = mirror_base.map(|s| s.trim().trim_end_matches('/')).filter(|s| !s.is_empty()) {
+        if is_safe_url_path_segment(&release.tag_name) {
+            let mirror_url = format!("{base}/{}/SHA256SUMS.txt", release.tag_name.trim());
+            if !urls.iter().any(|u| u == &mirror_url) {
+                urls.push(mirror_url);
+            }
+        }
+    }
+    urls
+}
+
+fn is_staged_update_already_installed(staged: &Value, installed_release_tag: Option<&str>) -> bool {
+    let Some(installed) = installed_release_tag.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let Some(staged_tag) = staged
+        .get("releaseTag")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return false;
+    };
+    !is_remote_release_newer(Some(installed), staged_tag)
+}
+
 fn inspect_staged_electron_update(stage_root: &Path) -> Option<Value> {
     let stage_dir = stage_root.join("staged");
     let manifest_path = stage_dir.join("staged-update.json");
@@ -1685,7 +1766,16 @@ impl AppUpdateRuntimeState {
         let staged = if is_unpacked_direct {
             None
         } else {
-            inspect_staged_electron_update(&stage_root)
+            inspect_staged_electron_update(&stage_root).and_then(|manifest| {
+                if is_staged_update_already_installed(&manifest, installed.release_tag.as_deref()) {
+                    // The staged package is already installed (or older than the running build);
+                    // remove it so restart never loops back into "update ready to install".
+                    let _ = fs::remove_dir_all(stage_root.join("staged"));
+                    None
+                } else {
+                    Some(manifest)
+                }
+            })
         };
         let update_available = staged.is_some();
         Self {
@@ -1754,25 +1844,54 @@ impl AppUpdateRuntimeState {
 }
 
 async fn publisher_digest(client: &reqwest::Client, release: &RemoteReleaseInfoDto) -> Result<String,String> {
+    publisher_digest_with_mirror(client, release, None).await
+}
+
+async fn publisher_digest_with_mirror(
+    client: &reqwest::Client,
+    release: &RemoteReleaseInfoDto,
+    mirror_base: Option<&str>,
+) -> Result<String, String> {
     // 1. Require publisher SHA256SUMS.txt before downloading the binary.
-    if let Some(checksums_url) = release.checksums_url.as_deref() {
-        let resp = client
-            .get(checksums_url)
-            .send()
-            .await
-            .map_err(|e| format!("Failed to fetch SHA256SUMS.txt: {e}"))?;
+    // Prefer the GitHub publisher URL directly; if unreachable, fall back to the official mirror
+    // only when explicitly configured/eligible.
+    let candidates = build_checksum_candidates(release, mirror_base);
+    if candidates.is_empty() {
+        return Err("No publisher checksum manifest. Open the release page to download manually.".into());
+    }
+    let mut last_err = String::new();
+    for checksums_url in candidates {
+        let resp = match client.get(&checksums_url).send().await {
+            Ok(resp) => resp,
+            Err(e) => {
+                last_err = format!("Failed to fetch SHA256SUMS.txt: {e}");
+                continue;
+            }
+        };
         // A published manifest is a verification promise for the selected asset.
         // Never fall through to unchecked staging if it is unavailable or incomplete.
         if !resp.status().is_success() {
-            return Err(format!("SHA256SUMS.txt returned HTTP {}. Open the release page to verify the package manually.", resp.status()));
+            last_err = format!(
+                "SHA256SUMS.txt returned HTTP {}. Open the release page to verify the package manually.",
+                resp.status()
+            );
+            continue;
         }
-        let text = resp.text().await.map_err(|e| format!("Failed to read SHA256SUMS.txt: {e}"))?;
-        parse_sha256_for_asset(&text, &release.asset_name).ok_or_else(|| {
-            format!("SHA256SUMS.txt has no valid entry for '{}'. Open the release page to verify the package manually.", release.asset_name)
-        })
-    } else {
-        Err("No publisher checksum manifest. Open the release page to download manually.".into())
+        let text = match resp.text().await {
+            Ok(text) => text,
+            Err(e) => {
+                last_err = format!("Failed to read SHA256SUMS.txt: {e}");
+                continue;
+            }
+        };
+        return parse_sha256_for_asset(&text, &release.asset_name).ok_or_else(|| {
+            format!(
+                "SHA256SUMS.txt has no valid entry for '{}'. Open the release page to verify the package manually.",
+                release.asset_name
+            )
+        });
     }
+    Err(last_err)
 }
 
 async fn download_verify_and_stage_electron_update(
@@ -1782,10 +1901,34 @@ async fn download_verify_and_stage_electron_update(
     release: &RemoteReleaseInfoDto,
     app_version: &str,
 ) -> Result<Value, String> {
+    let (api_base, repo) = {
+        let guard = store.app_update.lock().await;
+        (guard.api_base.clone(), guard.repo.clone())
+    };
+    let mirror_base = resolve_update_mirror_base(&api_base, &repo);
+    download_verify_and_stage_electron_update_with_mirror(
+        store,
+        events,
+        stage_root,
+        release,
+        app_version,
+        mirror_base.as_deref(),
+    )
+    .await
+}
+
+async fn download_verify_and_stage_electron_update_with_mirror(
+    store: &InfraExtStore,
+    events: &DaemonEventBus,
+    stage_root: &Path,
+    release: &RemoteReleaseInfoDto,
+    app_version: &str,
+    mirror_base: Option<&str>,
+) -> Result<Value, String> {
     let client = build_updater_http_client(app_version, None)?;
     let safe_asset_name = sanitize_update_asset_filename(&release.asset_name)?;
 
-    let expected_sha256 = publisher_digest(&client, release).await?;
+    let expected_sha256 = publisher_digest_with_mirror(&client, release, mirror_base).await?;
 
     fs::create_dir_all(stage_root)
         .map_err(|e| format!("Failed to create update staging root: {e}"))?;
@@ -1801,87 +1944,149 @@ async fn download_verify_and_stage_electron_update(
         fn drop(&mut self) { let _ = fs::remove_file(&self.0); }
     }
     let _temp_cleanup = TempDownload(temp_part.clone());
+
     // 2. Stream release asset to disk while hashing incrementally.
-    let response = client
-        .get(&release.asset_url)
-        .send()
-        .await
-        .map_err(|e| format!("Failed to download update asset '{}': {e}", release.asset_name))?;
-    if !response.status().is_success() {
-        return Err(format!(
-            "Update download failed with HTTP {} for '{}'",
-            response.status().as_u16(),
-            release.asset_name
-        ));
-    }
-
-    let total_bytes = response
-        .content_length()
-        .or_else(|| (release.asset_size > 0).then_some(release.asset_size));
-    let mut out_file = File::create(&temp_part)
-        .map_err(|e| format!("Failed to create temporary update file: {e}"))?;
-    let mut hasher = Sha256::new();
+    // Prefer the official site mirror (when eligible) and fall back cleanly to GitHub direct.
+    let candidates = build_electron_asset_download_candidates(release, mirror_base);
     let mut downloaded = 0u64;
-    let mut last_percent = 0u8;
-    let mut stream = response.bytes_stream();
+    let mut total_bytes: Option<u64> = None;
+    let mut last_err = String::new();
+    let mut succeeded = false;
 
-    while let Some(chunk_res) = stream.next().await {
-        let chunk = chunk_res.map_err(|e| {
+    for (idx, candidate_url) in candidates.iter().enumerate() {
+        if idx > 0 {
             let _ = fs::remove_file(&temp_part);
-            format!("Update download stream interrupted: {e}")
-        })?;
-        out_file.write_all(&chunk).map_err(|e| {
-            let _ = fs::remove_file(&temp_part);
-            format!("Failed writing downloaded update asset: {e}")
-        })?;
-        hasher.update(&chunk);
-        downloaded += chunk.len() as u64;
-
-        let percent = total_bytes
-            .filter(|t| *t > 0)
-            .map(|t| ((downloaded.saturating_mul(100)) / t).min(100) as u8);
-        if percent.unwrap_or(0) >= last_percent.saturating_add(2)
-            || downloaded == total_bytes.unwrap_or(0)
-        {
-            last_percent = percent.unwrap_or(last_percent);
             let progress = {
                 let mut guard = store.app_update.lock().await;
-                guard.downloaded_bytes = downloaded;
-                guard.total_bytes = total_bytes;
-                guard.percent = percent.map(f64::from);
+                guard.download_phase = "downloading".to_string();
+                guard.downloaded_bytes = 0;
+                guard.total_bytes = (release.asset_size > 0).then_some(release.asset_size);
+                guard.percent = Some(0.0);
                 guard.to_status_json()["download"].clone()
             };
             events.emit(APP_UPDATE_PROGRESS_EVENT, progress);
         }
-    }
-    out_file.flush().map_err(|e| {
-        let _ = fs::remove_file(&temp_part);
-        format!("Failed flushing downloaded update asset: {e}")
-    })?;
-    drop(out_file);
 
-    // 3. Verify SHA-256 checksum & artifact header safety.
-    {
-        let progress = {
-            let mut guard = store.app_update.lock().await;
-            guard.download_phase = "verifying".to_string();
-            guard.downloaded_bytes = downloaded;
-            guard.total_bytes = total_bytes.or(Some(downloaded));
-            guard.percent = Some(100.0);
-            guard.to_status_json()["download"].clone()
+        let response = match client.get(candidate_url).send().await {
+            Ok(resp) => resp,
+            Err(e) => {
+                last_err = format!("Failed to download update asset '{}': {e}", release.asset_name);
+                continue;
+            }
         };
-        events.emit(APP_UPDATE_PROGRESS_EVENT, progress);
+        if !response.status().is_success() {
+            last_err = format!(
+                "Update download failed with HTTP {} for '{}'",
+                response.status().as_u16(),
+                release.asset_name
+            );
+            continue;
+        }
+
+        let candidate_total = response
+            .content_length()
+            .or_else(|| (release.asset_size > 0).then_some(release.asset_size));
+        let mut out_file = match File::create(&temp_part) {
+            Ok(f) => f,
+            Err(e) => {
+                last_err = format!("Failed to create temporary update file: {e}");
+                continue;
+            }
+        };
+        let mut hasher = Sha256::new();
+        let mut candidate_downloaded = 0u64;
+        let mut last_percent = 0u8;
+        let mut last_emit = tokio::time::Instant::now();
+        let mut stream = response.bytes_stream();
+        let mut stream_err: Option<String> = None;
+
+        while let Some(chunk_res) = stream.next().await {
+            let chunk = match chunk_res {
+                Ok(c) => c,
+                Err(e) => {
+                    stream_err = Some(format!("Update download stream interrupted: {e}"));
+                    break;
+                }
+            };
+            if let Err(e) = out_file.write_all(&chunk) {
+                stream_err = Some(format!("Failed writing downloaded update asset: {e}"));
+                break;
+            }
+            hasher.update(&chunk);
+            candidate_downloaded += chunk.len() as u64;
+
+            let percent = candidate_total
+                .filter(|t| *t > 0)
+                .map(|t| ((candidate_downloaded.saturating_mul(100)) / t).min(100) as u8);
+            if percent.unwrap_or(0) >= last_percent.saturating_add(2)
+                || candidate_downloaded == candidate_total.unwrap_or(0)
+                || last_emit.elapsed() >= Duration::from_millis(300)
+            {
+                last_percent = percent.unwrap_or(last_percent);
+                last_emit = tokio::time::Instant::now();
+                let progress = {
+                    let mut guard = store.app_update.lock().await;
+                    guard.downloaded_bytes = candidate_downloaded;
+                    guard.total_bytes = candidate_total;
+                    guard.percent = percent.map(f64::from);
+                    guard.to_status_json()["download"].clone()
+                };
+                events.emit(APP_UPDATE_PROGRESS_EVENT, progress);
+            }
+        }
+        if let Some(err) = stream_err {
+            drop(out_file);
+            let _ = fs::remove_file(&temp_part);
+            last_err = err;
+            continue;
+        }
+        if let Err(e) = out_file.flush() {
+            drop(out_file);
+            let _ = fs::remove_file(&temp_part);
+            last_err = format!("Failed flushing downloaded update asset: {e}");
+            continue;
+        }
+        drop(out_file);
+
+        // 3. Verify SHA-256 checksum & artifact header safety.
+        {
+            let progress = {
+                let mut guard = store.app_update.lock().await;
+                guard.download_phase = "verifying".to_string();
+                guard.downloaded_bytes = candidate_downloaded;
+                guard.total_bytes = candidate_total.or(Some(candidate_downloaded));
+                guard.percent = Some(100.0);
+                guard.to_status_json()["download"].clone()
+            };
+            events.emit(APP_UPDATE_PROGRESS_EVENT, progress);
+        }
+
+        let actual_sha256 = format!("{:x}", hasher.finalize());
+        if !actual_sha256.eq_ignore_ascii_case(&expected_sha256) {
+            let _ = fs::remove_file(&temp_part);
+            last_err = format!(
+                "Downloaded update SHA-256 verification failed (expected {expected_sha256}, got {actual_sha256})"
+            );
+            continue;
+        }
+
+        if let Err(err) = validate_downloaded_artifact_file(&temp_part, &safe_asset_name) {
+            let _ = fs::remove_file(&temp_part);
+            last_err = err;
+            continue;
+        }
+
+        downloaded = candidate_downloaded;
+        total_bytes = candidate_total;
+        succeeded = true;
+        break;
     }
 
-    let actual_sha256 = format!("{:x}", hasher.finalize());
-    if !actual_sha256.eq_ignore_ascii_case(&expected_sha256) {
-        return Err(format!("Downloaded update SHA-256 verification failed (expected {expected_sha256}, got {actual_sha256})"));
+    if !succeeded {
+        return Err(last_err);
     }
-
-    if let Err(err) = validate_downloaded_artifact_file(&temp_part, &safe_asset_name) {
-        let _ = fs::remove_file(&temp_part);
-        return Err(err);
-    }
+    let _ = total_bytes;
+    let actual_sha256 = expected_sha256.to_ascii_lowercase();
 
     // 4. Atomically move into `<stage_root>/staged` with manifest.
     let stage_tmp = stage_root.join(format!("staged.tmp-{}", Uuid::new_v4().simple()));
@@ -9697,7 +9902,9 @@ fn register_config_system_preview_control_commands(
                 state.download_phase = "downloading".into();
                 state.download_release_tag = requested_tag.clone();
                 state.downloaded_bytes = 0;
-                state.total_bytes = None;
+                state.total_bytes = cached
+                    .as_ref()
+                    .and_then(|r| (r.asset_size > 0).then_some(r.asset_size));
                 state.percent = Some(0.0);
                 state.download_error = None;
                 let receipt = state.to_status_json();
@@ -13722,6 +13929,178 @@ mod tests {
         assert!(display.ends_with("Note.md"));
         assert_eq!(rel, PathBuf::from("sub").join("Note.md"));
 
+        store.shutdown_all().await;
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn staged_update_matching_or_older_than_installed_tag_is_pruned() {
+        let base = std::env::temp_dir().join(format!("flint_staged_prune_{}", Uuid::new_v4()));
+        let install_dir = base.join("app");
+        let version_dir = install_dir
+            .join("resources")
+            .join("web-ui")
+            .join("dist");
+        let stage_dir = base.join("updates").join("staged");
+        fs::create_dir_all(&version_dir).unwrap();
+        fs::create_dir_all(&stage_dir).unwrap();
+
+        fs::write(
+            version_dir.join("version.json"),
+            r#"{"version":"1.2.0","releaseTag":"v1.2.0-preview.20261219-2","gitCommit":"dc65632"}"#,
+        )
+        .unwrap();
+
+        let write_staged = |tag: &str| {
+            fs::create_dir_all(&stage_dir).unwrap();
+            let exe = stage_dir.join("Flint-Electron-win-x64-setup.exe");
+            fs::write(&exe, b"MZdummy").unwrap();
+            let manifest = serde_json::json!({
+                "stageDir": stage_dir.to_string_lossy(),
+                "source": "github",
+                "releaseTag": tag,
+                "binarySha256": "a".repeat(64),
+                "binaryBytes": 7,
+                "assetName": "Flint-Electron-win-x64-setup.exe",
+                "assetPath": exe.to_string_lossy(),
+                "checksumVerified": true,
+            });
+            fs::write(stage_dir.join("staged-update.json"), manifest.to_string()).unwrap();
+        };
+
+        // Same version staged after upgrade -> pruned automatically, update_available = false
+        write_staged("v1.2.0-preview.20261219-2");
+        let state = AppUpdateRuntimeState::new("1.2.0", install_dir.to_string_lossy().into_owned(), &base);
+        assert_eq!(state.installed_release_tag.as_deref(), Some("v1.2.0-preview.20261219-2"));
+        assert!(state.staged.is_none());
+        assert!(!state.update_available);
+        assert!(!stage_dir.exists());
+
+        // Older version staged -> pruned automatically
+        write_staged("v1.2.0-preview.20261219-1");
+        let state_older = AppUpdateRuntimeState::new("1.2.0", install_dir.to_string_lossy().into_owned(), &base);
+        assert!(state_older.staged.is_none());
+        assert!(!state_older.update_available);
+
+        // Newer version staged -> preserved
+        write_staged("v1.2.0-preview.20261219-3");
+        let state_newer = AppUpdateRuntimeState::new("1.2.0", install_dir.to_string_lossy().into_owned(), &base);
+        assert!(state_newer.staged.is_some());
+        assert!(state_newer.update_available);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn electron_download_candidates_prefer_site_mirror_with_github_fallback() {
+        let release = RemoteReleaseInfoDto {
+            tag_name: "v1.2.0-preview.20261219-2".to_string(),
+            name: "Flint".to_string(),
+            body: String::new(),
+            html_url: "https://github.com/YunMengXue42/flint/releases/tag/v1.2.0-preview.20261219-2".to_string(),
+            published_at: None,
+            prerelease: true,
+            asset_name: "Flint-Electron-win-x64-20261219-2-setup.exe".to_string(),
+            asset_url: "https://github.com/YunMengXue42/flint/releases/download/v1.2.0-preview.20261219-2/Flint-Electron-win-x64-20261219-2-setup.exe".to_string(),
+            asset_size: 100,
+            checksums_url: Some("https://github.com/YunMengXue42/flint/releases/download/v1.2.0-preview.20261219-2/SHA256SUMS.txt".to_string()),
+            alternative_asset_names: Vec::new(),
+        };
+        let urls = build_electron_asset_download_candidates(&release, Some("https://leiyuyun.com/dl/"));
+        assert_eq!(
+            urls,
+            vec![
+                "https://leiyuyun.com/dl/v1.2.0-preview.20261219-2/Flint-Electron-win-x64-20261219-2-setup.exe".to_string(),
+                release.asset_url.clone(),
+            ]
+        );
+        assert_eq!(
+            build_electron_asset_download_candidates(&release, None),
+            vec![release.asset_url.clone()]
+        );
+        assert!(resolve_update_mirror_base("http://127.0.0.1:9999", DEFAULT_APP_UPDATE_REPO).is_none());
+        assert_eq!(
+            resolve_update_mirror_base(DEFAULT_GITHUB_API_BASE, DEFAULT_APP_UPDATE_REPO).as_deref(),
+            Some(DEFAULT_APP_UPDATE_MIRROR_BASE)
+        );
+        assert!(resolve_update_mirror_base(DEFAULT_GITHUB_API_BASE, "other/fork").is_none());
+    }
+
+    #[tokio::test]
+    async fn update_download_falls_back_from_broken_mirror_to_github_asset() {
+        use sha2::Digest;
+
+        let (base, store, _router, events) = build_test_harness("mirror-fb");
+        let stage_root = base.join("updates");
+        fs::create_dir_all(&stage_root).unwrap();
+
+        let asset_name = "Flint-Electron-win-x64-20261219-2-setup.exe";
+        let mut payload = vec![b'M', b'Z'];
+        payload.extend_from_slice(&vec![0x42u8; 2048]);
+        let expected_sha = format!("{:x}", Sha256::digest(&payload));
+        let sums_body = format!("{expected_sha}  {asset_name}\n");
+        let tag = "v1.2.0-preview.20261219-2";
+
+        let app = axum::Router::new()
+            .route(
+                &format!("/dl/{tag}/{asset_name}"),
+                axum::routing::get(|| async { axum::http::StatusCode::BAD_GATEWAY }),
+            )
+            .route(
+                &format!("/gh/{tag}/{asset_name}"),
+                axum::routing::get({
+                    let payload = payload.clone();
+                    move || {
+                        let payload = payload.clone();
+                        async move { payload }
+                    }
+                }),
+            )
+            .route(
+                &format!("/gh/{tag}/SHA256SUMS.txt"),
+                axum::routing::get({
+                    let sums_body = sums_body.clone();
+                    move || {
+                        let sums_body = sums_body.clone();
+                        async move { sums_body }
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let release = RemoteReleaseInfoDto {
+            tag_name: tag.to_string(),
+            name: "Flint".to_string(),
+            body: String::new(),
+            html_url: format!("http://{addr}/releases/{tag}"),
+            published_at: None,
+            prerelease: true,
+            asset_name: asset_name.to_string(),
+            asset_url: format!("http://{addr}/gh/{tag}/{asset_name}"),
+            asset_size: payload.len() as u64,
+            checksums_url: Some(format!("http://{addr}/gh/{tag}/SHA256SUMS.txt")),
+            alternative_asset_names: Vec::new(),
+        };
+        let mirror = format!("http://{addr}/dl");
+        let _ = store.app_update.lock().await;
+        let staged = download_verify_and_stage_electron_update_with_mirror(
+            &store,
+            &events,
+            &stage_root,
+            &release,
+            "1.2.0",
+            Some(&mirror),
+        )
+        .await
+        .expect("mirror 502 should fall back cleanly to GitHub asset URL");
+        server.abort();
+
+        assert_eq!(staged["binarySha256"].as_str(), Some(expected_sha.as_str()));
+        assert_eq!(staged["binaryBytes"].as_u64(), Some(payload.len() as u64));
         store.shutdown_all().await;
         let _ = fs::remove_dir_all(&base);
     }

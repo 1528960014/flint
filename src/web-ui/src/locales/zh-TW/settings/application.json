@@ -301,6 +301,7 @@
     "actions": {
       "check": "檢查更新",
       "download": "下載更新（{{size}}）",
+      "viewProgress": "檢視進度",
       "openRelease": "在 GitHub 檢視",
       "restartAndApply": "重新啟動並套用更新",
       "discard": "忽略暫存套件"
@@ -321,6 +322,7 @@
       "upToDate": "目前已是最新版本",
       "checkFailed": "檢查更新失敗：{{detail}}",
       "downloadComplete": "更新套件已驗證並暫存，點選「重新啟動並套用更新」生效",
+      "downloadStarted": "已開始下載更新 {{tag}}，可在「通知」中檢視即時進度",
       "downloadFailed": "下載或驗證更新失敗：{{detail}}",
       "restarting": "正在啟動更新腳本並重新啟動 Flint…",
       "applyFailed": "套用更新失敗：{{detail}}",

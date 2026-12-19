@@ -2,6 +2,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useStore } from 'zustand';
 import {
+  activeAppUpdateDownload,
   pendingAppUpdateAction,
   reconcileAppUpdateNotice,
   runAppUpdateAction,
@@ -103,6 +104,7 @@ export const AppUpdateSettingsSection: React.FC = () => {
       if (mounted.current) {
         setStatus(next);
         reconcileAppUpdateNotice(next);
+        activeAppUpdateDownload.setState(updateDownloadInProgress(next) ? next.download : null, true);
       }
     } catch (error) {
       log.error('Failed to load app update status', error);
@@ -153,6 +155,11 @@ export const AppUpdateSettingsSection: React.FC = () => {
       .onDownloadProgress((progress: DownloadProgressState) => {
         if (!active) return;
         setStatus((prev) => (prev ? { ...prev, download: progress } : prev));
+        if (['downloading', 'verifying', 'extracting'].includes(progress.phase)) {
+          activeAppUpdateDownload.setState(progress, true);
+        } else {
+          activeAppUpdateDownload.setState(null, true);
+        }
         if (['ready', 'error', 'cancelled'].includes(progress.phase)) void loadStatus();
       })
       .then((fn) => {

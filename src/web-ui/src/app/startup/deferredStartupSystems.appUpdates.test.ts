@@ -1,12 +1,15 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { AppUpdateStatus } from '@/infrastructure/api/service-api/AppUpdateAPI';
 import { notificationStore } from '@/shared/notification-system/store/NotificationStore';
-import { scheduleDeferredStartupSystems } from './deferredStartupSystems';
+import { activeAppUpdateDownload, downloadUpdateWithProgress, scheduleDeferredStartupSystems } from './deferredStartupSystems';
+import type { DownloadProgressState } from '@/infrastructure/api/service-api/AppUpdateAPI';
 
 const api = vi.hoisted(() => ({
   getStatus: vi.fn<() => Promise<AppUpdateStatus>>(),
   checkForUpdates: vi.fn<() => Promise<AppUpdateStatus>>(),
   downloadUpdate: vi.fn<(tag: string) => Promise<AppUpdateStatus>>(),
+  cancelDownload: vi.fn<(taskId: string) => Promise<void>>(),
+  onDownloadProgress: vi.fn<(cb: (progress: DownloadProgressState) => void) => Promise<() => void>>(),
   applyStagedAndRestart: vi.fn<() => Promise<void>>(),
 }));
 const getOptionalConfig = vi.hoisted(() => vi.fn<(key: string) => Promise<boolean>>());
@@ -48,6 +51,8 @@ const active = () => notificationStore.getState().activeNotifications;
 
 beforeEach(() => {
   vi.resetAllMocks();
+  api.onDownloadProgress.mockResolvedValue(() => undefined);
+  activeAppUpdateDownload.setState(null, true);
   notificationStore.clearActiveNotifications();
   notificationStore.clearHistory();
 });
@@ -98,4 +103,40 @@ it('reports a failed apply from the download-complete notification', async () =>
   expect(active()).toMatchObject([{
     type: 'error', message: 'settings/application:updates.messages.applyFailed: Package is locked',
   }]);
+});
+
+it('tracks download progress in notification center and active download store', async () => {
+  let emitProgress: ((p: DownloadProgressState) => void) | undefined;
+  api.onDownloadProgress.mockImplementation(async cb => {
+    emitProgress = cb;
+    return () => { emitProgress = undefined; };
+  });
+
+  let resolveDownload!: (status: AppUpdateStatus) => void;
+  api.downloadUpdate.mockImplementation(() => new Promise(resolve => { resolveDownload = resolve; }));
+
+  const task = downloadUpdateWithProgress(release.tagName, { assetSize: 1000 });
+  await vi.waitFor(() => {
+    expect(active().some(n => n.variant === 'progress' && n.cancellable)).toBe(true);
+    expect(emitProgress).toBeDefined();
+  });
+  expect(activeAppUpdateDownload.getState()?.phase).toBe('downloading');
+
+  emitProgress?.({
+    taskId: 't-1',
+    phase: 'downloading',
+    releaseTag: release.tagName,
+    downloadedBytes: 420,
+    totalBytes: 1000,
+    percent: 42,
+  });
+
+  expect(activeAppUpdateDownload.getState()?.percent).toBe(42);
+  expect(active().find(n => n.variant === 'progress')?.progress).toBe(42);
+
+  resolveDownload({ ...idle, staged, download: { taskId: 't-1', phase: 'ready', downloadedBytes: 1000, totalBytes: 1000, percent: 100 } });
+  await task;
+
+  expect(activeAppUpdateDownload.getState()).toBeNull();
+  expect(active().some(n => n.variant === 'progress')).toBe(false);
 });

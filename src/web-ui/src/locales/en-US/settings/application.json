@@ -301,6 +301,7 @@
     "actions": {
       "check": "Check for updates",
       "download": "Download update ({{size}})",
+      "viewProgress": "View progress",
       "openRelease": "View on GitHub",
       "restartAndApply": "Restart & apply update",
       "discard": "Discard staged"
@@ -321,6 +322,7 @@
       "upToDate": "Flint is up to date",
       "checkFailed": "Update check failed: {{detail}}",
       "downloadComplete": "Update verified and staged. Click Restart & apply update to finish.",
+      "downloadStarted": "Downloading update {{tag}} in the background. Open Notifications to track progress.",
       "downloadFailed": "Failed to download or verify update: {{detail}}",
       "restarting": "Launching updater and restarting Flint…",
       "applyFailed": "Failed to apply update: {{detail}}",

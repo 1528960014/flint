@@ -1,5 +1,6 @@
 import { manualStage, openUpdateRelease } from '@/infrastructure/api/service-api/appUpdatePolicy';
 import React, { useState, useCallback, useRef, useEffect } from 'react';
+import { useStore } from 'zustand';
 import { LoaderCircle, RefreshCw } from 'lucide-react';
 
 import {
@@ -19,6 +20,12 @@ import NotificationButton from '../../TitleBar/NotificationButton';
 import { getAppearanceOverlayHost } from '@/infrastructure/appearance/runtime/AppearanceOverlayHost';
 import { useAnchoredPopoverPosition } from '@/shared/utils/useAnchoredPopoverPosition';
 import { appUpdateAPI, type AppUpdateStatus } from '@/infrastructure/api/service-api/AppUpdateAPI';
+import {
+  activeAppUpdateDownload,
+  downloadUpdateWithProgress,
+  runAppUpdateAction,
+  updateDownloadInProgress,
+} from '@/app/startup/deferredStartupSystems';
 import { systemAPI } from '@/infrastructure/api/service-api/SystemAPI';
 import { isDesktopRuntime as checkDesktopRuntime, isElectronRuntime } from '@/infrastructure/runtime';
 import { notificationService } from '@/shared/notification-system';
@@ -35,6 +42,7 @@ const PersistentFooterActions: React.FC = () => {
   const [menuClosing, setMenuClosing] = useState(false);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [updateStatus, setUpdateStatus] = useState<AppUpdateStatus | null>(null);
+  const activeDownload = useStore(activeAppUpdateDownload);
   const [nativeVersion, setNativeVersion] = useState<string | null>(null);
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
   const menuPopoverRef = useRef<HTMLDivElement>(null);
@@ -56,6 +64,11 @@ const PersistentFooterActions: React.FC = () => {
       .then((status) => {
         if (!cancelled) {
           setUpdateStatus(status);
+          if (updateDownloadInProgress(status)) {
+            activeAppUpdateDownload.setState(status.download, true);
+          } else if (activeAppUpdateDownload.getState() !== null) {
+            activeAppUpdateDownload.setState(null, true);
+          }
         }
       })
       .catch(() => undefined);
@@ -153,39 +166,51 @@ const PersistentFooterActions: React.FC = () => {
                     }),
                     variant: 'primary',
                     onClick: () => {
-                      void appUpdateAPI
-                        .downloadUpdate(releaseTag)
-                        .then((downloaded) => {
-                          setUpdateStatus(downloaded);
-                          if (downloaded.download.error) throw new Error(downloaded.download.error);
-                          if (!downloaded.staged || downloaded.staged.releaseTag !== releaseTag ||
-                              manualStage(downloaded, isElectronRuntime())) return;
-                          notificationService.success(
-                            i18nService.t('settings/application:updates.messages.downloadComplete'),
-                            {
-                              title: i18nService.t('settings/application:updates.title'),
-                              duration: 0,
-                              actions: [
-                                {
-                                  label: i18nService.t(
-                                    'settings/application:updates.actions.restartAndApply',
-                                  ),
-                                  variant: 'primary',
-                                  onClick: () => {
-                                    void appUpdateAPI.applyStagedAndRestart();
-                                  },
-                                },
-                              ],
-                            },
-                          );
-                        })
-                        .catch((error) => {
-                          notificationService.error(
-                            i18nService.t('settings/application:updates.messages.downloadFailed', {
-                              detail: error instanceof Error ? error.message : String(error),
-                            }),
-                          );
+                      void runAppUpdateAction('download', async () => {
+                        const downloaded = await downloadUpdateWithProgress(releaseTag, {
+                          assetSize: checked.latestRelease?.assetSize,
                         });
+                        setUpdateStatus(downloaded);
+                        if (downloaded.download.error || downloaded.download.phase === 'error') {
+                          throw new Error(downloaded.download.error || i18nService.t('common:status.error'));
+                        }
+                        if (downloaded.download.phase === 'cancelled') return;
+                        if (updateDownloadInProgress(downloaded) || !downloaded.staged || downloaded.staged.releaseTag !== releaseTag) {
+                          return;
+                        }
+                        const isManual = manualStage(downloaded, isElectronRuntime());
+                        notificationService.success(
+                          i18nService.t(isManual
+                            ? 'settings/application:updates.staged.githubTitle'
+                            : 'settings/application:updates.messages.downloadComplete',
+                          isManual ? { tag: releaseTag } : undefined),
+                          {
+                            title: i18nService.t('settings/application:updates.title'),
+                            duration: 0,
+                            actions: [
+                              {
+                                label: i18nService.t(
+                                  isManual
+                                    ? 'settings/application:updates.actions.openRelease'
+                                    : 'settings/application:updates.actions.restartAndApply',
+                                ),
+                                variant: 'primary',
+                                onClick: () => {
+                                  void (isManual
+                                    ? openUpdateRelease(downloaded.repo, releaseTag)
+                                    : appUpdateAPI.applyStagedAndRestart());
+                                },
+                              },
+                            ],
+                          },
+                        );
+                      }).catch((error) => {
+                        notificationService.error(
+                          i18nService.t('settings/application:updates.messages.downloadFailed', {
+                            detail: error instanceof Error ? error.message : String(error),
+                          }),
+                        );
+                      });
                     },
                   },
                 ]
@@ -236,12 +261,27 @@ const PersistentFooterActions: React.FC = () => {
   const versionMatch = /^(\d+\.\d+)(\..*)$/.exec(rawVersion);
   const versionMajorMinor = versionMatch ? versionMatch[1] : rawVersion;
   const versionPatch = versionMatch ? versionMatch[2] : '';
+  const isDownloadingUpdate = Boolean(
+    activeDownload && ['downloading', 'verifying', 'extracting'].includes(activeDownload.phase),
+  );
+  const downloadPercentLabel = isDownloadingUpdate && activeDownload?.phase === 'downloading'
+    ? `${Math.round(activeDownload.percent ?? 0)}%`
+    : null;
   const hasPendingUpdate = Boolean(updateStatus?.staged || updateStatus?.updateAvailable);
-  const updateBadgeLabel = updateStatus?.staged
-    ? t('nav.settingsMenu.stagedUpdateBadge')
-    : updateStatus?.updateAvailable
-      ? t('nav.settingsMenu.updateAvailableBadge')
-      : null;
+  const updateBadgeLabel = isDownloadingUpdate
+    ? (downloadPercentLabel ?? '…')
+    : updateStatus?.staged
+      ? t('nav.settingsMenu.stagedUpdateBadge')
+      : updateStatus?.updateAvailable
+        ? t('nav.settingsMenu.updateAvailableBadge')
+        : null;
+  const checkUpdatesLabel = isDownloadingUpdate && activeDownload
+    ? i18nService.t(`settings/application:updates.phases.${activeDownload.phase}`, {
+        defaultValue: activeDownload.phase,
+      })
+    : checkingUpdates
+      ? t('nav.settingsMenu.checkingUpdates')
+      : t('nav.settingsMenu.checkForUpdates');
 
   return (
     <div className="openbitfun-nav-panel__footer" data-openbitfun-component="nav-panel" data-openbitfun-part="footer">
@@ -315,21 +355,28 @@ const PersistentFooterActions: React.FC = () => {
                 </MenuItem>
                 {isDesktopRuntime && (
                   <MenuItem
-                    leading={checkingUpdates ? (
+                    leading={(checkingUpdates || isDownloadingUpdate) ? (
                       <Icon glyph={LoaderCircle} size="sm" className="openbitfun-notification-btn__spinner" aria-hidden="true" />
                     ) : (
                       <Icon glyph={RefreshCw} size="sm" aria-hidden="true" />
                     )}
                     metadata={updateBadgeLabel ? (
-                      <span className="openbitfun-notification-btn__menu-count">{updateBadgeLabel}</span>
+                      <span className={isDownloadingUpdate ? 'openbitfun-notification-btn__menu-status' : 'openbitfun-notification-btn__menu-count'}>
+                        {updateBadgeLabel}
+                      </span>
                     ) : undefined}
                     disabled={checkingUpdates}
-                    onClick={() => void handleCheckForUpdates()}
+                    onClick={() => {
+                      if (isDownloadingUpdate) {
+                        closeMenu();
+                        notificationService.toggleCenter(true);
+                        return;
+                      }
+                      void handleCheckForUpdates();
+                    }}
                     data-testid="nav-settings-check-updates-item"
                   >
-                    {checkingUpdates
-                      ? t('nav.settingsMenu.checkingUpdates')
-                      : t('nav.settingsMenu.checkForUpdates')}
+                    {checkUpdatesLabel}
                   </MenuItem>
                 )}
                 <MenuItem
