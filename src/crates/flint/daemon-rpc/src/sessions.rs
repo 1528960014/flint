@@ -36,7 +36,7 @@ use crate::config::{
 };
 use crate::{DaemonEventBus, DaemonRouter};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -547,6 +547,39 @@ pub(crate) fn is_internal_runtime_session_id(id: &str) -> bool {
         // WorkerStart may accept a caller-assigned worker id. Only its
         // automatically allocated *session* uses this reserved namespace.
         || id.strip_prefix("flint-bg-worker-").is_some_and(|s| !s.is_empty())
+}
+
+/// Resolve the on-disk kernel session directory for `sid`.
+/// Top-level sessions live directly under `<kernel_root>/<sid>`, while in-process subagent
+/// child sessions (`flint-subagent-*`) live under `<kernel_root>/<parent_sid>/subagents/<sid>`.
+pub(crate) fn resolve_kernel_session_dir(
+    kernel_root: Option<&Path>,
+    sid: &str,
+    parent_sid_hint: Option<&str>,
+) -> Option<PathBuf> {
+    let root = kernel_root?;
+    let direct = root.join(sid);
+    if direct.is_dir() || !flint_harness::extensions::SubagentLinkInfo::is_kernel_child_id(sid) {
+        return Some(direct);
+    }
+    if let Some(parent) = parent_sid_hint
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && validate_session_id(p).is_ok())
+    {
+        let nested = root.join(parent).join("subagents").join(sid);
+        if nested.is_dir() {
+            return Some(nested);
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let candidate = entry.path().join("subagents").join(sid);
+            if candidate.is_dir() {
+                return Some(candidate);
+            }
+        }
+    }
+    Some(direct)
 }
 
 impl SessionMetadata {
@@ -1529,6 +1562,8 @@ pub struct SessionStore {
     io_lock: Arc<Mutex<()>>,
     history_kernel: std::sync::OnceLock<Weak<crate::kernel::DaemonKernelManager>>,
     history_writer: Arc<turn_recovery::WriterInstance>,
+    // A fast native turn may finish before the renderer's first checkpoint.
+    native_completions: Arc<StdMutex<BoundedLruMap<(PathBuf, String, String, usize), u64>>>,
     started_at: SystemTime,
 }
 
@@ -1549,6 +1584,7 @@ impl SessionStore {
             io_lock: Default::default(),
             history_kernel: Default::default(),
             history_writer: Default::default(),
+            native_completions: Arc::new(StdMutex::new(BoundedLruMap::new(1024))),
             started_at: SystemTime::now(),
         }
     }
@@ -1575,6 +1611,7 @@ impl SessionStore {
             io_lock: Default::default(),
             history_kernel: Default::default(),
             history_writer: Default::default(),
+            native_completions: Arc::new(StdMutex::new(BoundedLruMap::new(1024))),
             started_at: SystemTime::now(),
         }
     }
@@ -2109,7 +2146,7 @@ impl SessionStore {
         };
         let bucket_dir = resolved.dir;
         let sid = session_id.to_string();
-        let kernel_dir = self.kernel_sessions_root.get().map(|r| r.join(&sid));
+        let kernel_root = self.kernel_sessions_root.get().cloned();
         let ws_id_fallback = scope.workspace_id.clone();
         let repair = self.history_repair(&bucket_dir, true);
         tokio::task::spawn_blocking(move || {
@@ -2119,6 +2156,12 @@ impl SessionStore {
             if meta.workspace_id.is_none() {
                 meta.workspace_id = ws_id_fallback;
             }
+            let parent_hint = meta
+                .relationship
+                .as_ref()
+                .and_then(|r| r.parent_session_id.as_deref());
+            let kernel_dir =
+                resolve_kernel_session_dir(kernel_root.as_deref(), &sid, parent_hint);
             let (rows, _, _) = project_view(
                 &bucket_dir,
                 &sid,
@@ -2145,10 +2188,19 @@ impl SessionStore {
             return Ok(None);
         };
         let sid = session_id.to_owned();
-        let kernel = self.kernel_sessions_root.get().map(|r| r.join(&sid));
+        let kernel_root = self.kernel_sessions_root.get().cloned();
         let cache = Arc::clone(&self.view_cache);
         let repair = self.history_repair(&resolved.dir, true);
         tokio::task::spawn_blocking(move || {
+            let parent_hint = read_display_metadata(&resolved.dir, &sid)
+                .ok()
+                .flatten()
+                .and_then(|m| m.relationship.and_then(|r| r.parent_session_id));
+            let kernel = resolve_kernel_session_dir(
+                kernel_root.as_deref(),
+                &sid,
+                parent_hint.as_deref(),
+            );
             let mut view = load_view_window(
                 &cache,
                 &resolved.dir,
@@ -2743,6 +2795,86 @@ impl SessionStore {
         Ok(turns)
     }
 
+    pub(crate) async fn complete_native_turn(
+        &self,
+        scope: SessionScope,
+        sid: String,
+        tid: String,
+        index: usize,
+        ended: u64,
+    ) -> Result<(), String> {
+        validate_session_id(&sid)?;
+        let scope = self.enrich_scope(scope).await;
+        let guard = self.io_lock.clone().lock_owned().await;
+        // Use the same bucket selection and serialization boundary as save_session_turn.
+        let bucket = if scope.is_empty() {
+            self.locate_session_dir_async(&scope, &sid).await?
+                .map_or_else(|| self.bucket_dir("default"), |r| r.dir)
+        } else {
+            self.resolve_sessions_dir_async(&scope, false).await?.dir
+        };
+        let count_path = self.navigation_count_path(&bucket);
+        let completions = self.native_completions.clone();
+        let repair = self.history_repair(&bucket, false);
+        tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            let key = (bucket.clone(), sid.clone(), tid.clone(), index);
+            let remember = |time| {
+                completions.lock().unwrap_or_else(|e| e.into_inner()).insert(key, time);
+            };
+            let path = session_turn_path(&bucket, &sid, index);
+            if !path.try_exists().map_err(|e| e.to_string())? {
+                // Never create an empty turn (or resurrect a deleted session).
+                remember(ended);
+                return Ok(());
+            }
+            let _writer = openbitfun_core::service::session::SessionWriteLock::try_acquire_for_operation(
+                &bucket, &sid,
+            ).map_err(|e| format!("Cannot lock native turn: {e}"))?;
+            let raw = fs::read(&path).map_err(|e| e.to_string())?;
+            let stored: StoredDialogTurnFile = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+            let turn = stored.turn;
+            if turn.session_id != sid || turn.turn_id != tid || turn.turn_index != index
+                || stored.schema_version > u32::from(SESSION_STORAGE_SCHEMA_VERSION)
+                || !matches!(turn.status, TurnStatus::InProgress | TurnStatus::Completed)
+                || turn.extra.get("recovery").is_some_and(|v| !v.is_null())
+                || bucket.join(&sid).join("session-revert.json").exists()
+            {
+                return Ok(());
+            }
+            if let Some(owner) = stored.persistence_writer {
+                if owner != repair.writer_id()? {
+                    return Ok(());
+                }
+            }
+            let ended = turn.end_time.filter(|t| *t > 0).unwrap_or(ended.max(turn.start_time));
+            // Patch the original envelope so unknown fields, tool receipts and attachments
+            // survive. Both terminal fields become visible in the same atomic rename.
+            let mut doc: Value = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+            if let Some(obj) = doc.as_object_mut() {
+                obj.remove("persistenceWriter");
+                obj.remove("end_time");
+            }
+            doc["status"] = json!("completed");
+            doc["endTime"] = json!(ended);
+            atomic_write_json(&path, &doc)?;
+            remember(ended);
+            if let Some(mut meta) = read_session_metadata(&bucket, &sid)? {
+                if let Some(head) = meta.last_turn.as_mut().filter(|h| {
+                    h.turn_index == index && h.turn_id == tid
+                        && matches!(h.status, TurnStatus::InProgress | TurnStatus::Completed)
+                }) {
+                    head.status = TurnStatus::Completed;
+                    head.end_time = Some(ended);
+                    meta.last_finished_at = Some(meta.last_finished_at.unwrap_or_default().max(ended));
+                    write_session_metadata(&bucket, &meta)?;
+                    upsert_session_index_entry(&bucket, &count_path, &meta, false, ended)?;
+                }
+            }
+            Ok::<_, String>(())
+        }).await.map_err(|e| format!("Native turn completion task failed: {e}"))?
+    }
+
     async fn save_session_turn(
         &self,
         scope: SessionScope,
@@ -2788,6 +2920,7 @@ impl SessionStore {
             .map_err(|e| format!("Invalid child session relationship: {e}"))?;
 
         let repair = self.history_repair(&bucket_dir, false);
+        let completions = self.native_completions.clone();
         let publication = tokio::task::spawn_blocking(move || {
             let _io_guard = io_guard;
             use openbitfun_core::service::session::{SessionWriteLock, SessionWriteLockError};
@@ -2806,8 +2939,11 @@ impl SessionStore {
                 Err(e) => return Err(format!("Cannot lock turn for persistence: {e}")),
             };
             let existing = read_session_metadata(&bucket_dir, &turn.session_id)?;
+            let completion = completions.lock().unwrap_or_else(|e| e.into_inner())
+                .get(&(bucket_dir.clone(), turn.session_id.clone(), turn.turn_id.clone(), turn.turn_index))
+                .copied();
             if turn.status == TurnStatus::InProgress
-                && !repair.protected(&turn.session_id, &turn.turn_id)
+                && (completion.is_some() || !repair.protected(&turn.session_id, &turn.turn_id))
             {
                 if turn_recovery::history_snapshot(
                     &bucket_dir,
@@ -2833,6 +2969,26 @@ impl SessionStore {
             } else {
                 Some(None)
             };
+            let previous = previous_turn_state.as_ref().and_then(Option::as_ref);
+            if completion.is_some() && previous.is_some_and(|prev| {
+                prev.session_id != turn.session_id || prev.turn_id != turn.turn_id
+                    || prev.turn_index != turn.turn_index
+            }) {
+                // A rewind has reused this ordinal since the kernel finished.
+                return Ok(None);
+            }
+            if turn.status == TurnStatus::InProgress && completion.is_some() {
+                turn.status = TurnStatus::Completed;
+            }
+            if turn.status == TurnStatus::Completed && turn.end_time.unwrap_or_default() == 0 {
+                // A richer final renderer save can arrive after the receipt was evicted
+                // or the daemon restarted. Keep the durable timestamp in that case.
+                turn.end_time = previous.filter(|prev| {
+                    prev.session_id == turn.session_id && prev.turn_id == turn.turn_id
+                        && prev.turn_index == turn.turn_index && prev.status == TurnStatus::Completed
+                }).and_then(|prev| prev.end_time)
+                    .or_else(|| completion.map(|end| end.max(turn.start_time)));
+            }
             let writer = (turn.status == TurnStatus::InProgress)
                 .then(|| repair.writer_id())
                 .transpose()?;
@@ -3289,6 +3445,30 @@ impl SessionStore {
             } else {
                 Some(Value::Object(custom))
             };
+            Ok(())
+        })
+        .await
+        .map(|_| ())
+    }
+
+    /// Persists a session's active harness preset / mode selection (`agent_type`)
+    /// into its on-disk `metadata.json` and rebuilds the bucket index so mode
+    /// switches (e.g. `autopilot`, `plan`, `review`, `freehand`) survive session
+    /// switches and app restarts.
+    pub(crate) async fn persist_session_mode_selection(
+        &self,
+        scope: SessionScope,
+        session_id: &str,
+        mode_id: &str,
+    ) -> Result<(), String> {
+        let mode_owned = mode_id.trim().to_owned();
+        if mode_owned.is_empty() {
+            return Ok(());
+        }
+        self.update_native_selection(scope, session_id, move |metadata| {
+            if !metadata.agent_type.trim().starts_with("acp:") {
+                metadata.agent_type = mode_owned;
+            }
             Ok(())
         })
         .await
@@ -4689,6 +4869,24 @@ fn rebuild_and_write_index(
     write_session_index(bucket_dir, count_path, index)
 }
 
+/// Prefer the native `command` value but keep a single `cmd` for older clients.
+/// Normalize only the presentation copy, never the model's invocation.
+pub(crate) fn normalize_exec_input(tool_name: &str, input: &mut Value) {
+    let args = match tool_name {
+        "ExecCommand" => input,
+        "CallDeferredTool" if input["tool_name"] == "ExecCommand" && input["args"].is_object() => {
+            &mut input["args"]
+        }
+        _ => return,
+    };
+    let Some(obj) = args.as_object_mut() else { return };
+    if let Some(command) = obj.remove("command") {
+        if command.as_str().is_some_and(|s| !s.trim().is_empty()) || !obj.contains_key("cmd") {
+            obj.insert("cmd".into(), command);
+        }
+    }
+}
+
 fn write_session_turn(
     bucket_dir: &Path,
     turn: &mut DialogTurnData,
@@ -4697,6 +4895,12 @@ fn write_session_turn(
     turn.extra.remove("persistenceWriter");
     turn.extra.remove("schema_version");
     turn.extra.remove("schemaVersion");
+    for item in turn.model_rounds.iter_mut().flat_map(|r| &mut r.tool_items) {
+        normalize_exec_input(&item.tool_name, &mut item.tool_call.input);
+        if let Some(ms) = item.tool_result.as_ref().and_then(|r| r.duration_ms) {
+            item.duration_ms = Some(ms);
+        }
+    }
     tool_results::bound_persisted_results(turn);
     let envelope = StoredDialogTurnFile {
         schema_version: SESSION_STORAGE_SCHEMA_VERSION,
@@ -4925,8 +5129,10 @@ fn project_view(
         .as_ref()
         .is_some_and(|last| last.status == TurnStatus::InProgress)
     {
-        for row in turns.iter().filter(|r| r.status == TurnStatus::Cancelled) {
-            if turn_recovery::mark_last_interrupted(meta, row) {
+        for row in turns.iter().filter(|r| {
+            r.status == TurnStatus::Cancelled || turn_recovery::is_repaired(r)
+        }) {
+            if turn_recovery::mark_last_repaired(meta, row) {
                 break;
             }
         }
@@ -7526,6 +7732,42 @@ mod tests {
             "no resurrection by a delayed head save"
         );
         drop(observer);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn persisted_tool_items_use_single_cmd_and_receipt_duration() {
+        use serde_json::json;
+        let root = fresh_temp_root("tool-item-mapping");
+        let store = SessionStore::new(root.clone());
+        let sid = "tool-mapping";
+        let mut turn = sample_turn(sid, "t", 0, "user", "reply");
+        turn["modelRounds"][0]["toolItems"] = json!([
+            {"toolName":"ExecCommand", "toolCall":{"input":{"cmd":"ls","command":"pwd","tty":true}},
+             "durationMs":99, "toolResult":{"success":true,"durationMs":0}},
+            {"toolName":"ExecCommand", "toolCall":{"input":{"command":"ls"}},
+             "toolResult":{"success":false,"duration_ms":42}},
+            {"toolName":"GetToolSpec", "toolCall":{"input":{"names":["A","B"]}},
+             "toolResult":{"success":true,"durationMs":7}},
+            {"toolName":"Bash", "toolCall":{"input":{"command":"id"}}, "durationMs":12}
+        ]);
+        store.save_session_turn(
+            SessionScope::default(),
+            serde_json::from_value(turn).unwrap(),
+            &DaemonEventBus::new(16),
+        ).await.unwrap();
+        let path = session_turn_path(&store.bucket_dir("default"), sid, 0);
+        let disk: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        let items = &disk["modelRounds"][0]["toolItems"];
+        assert_eq!(items[0]["toolCall"]["input"], json!({"cmd":"pwd","tty":true}));
+        assert_eq!(items[1]["toolCall"]["input"], json!({"cmd":"ls"}));
+        assert_eq!(items[2]["toolCall"]["input"], json!({"names":["A","B"]}));
+        for (i, ms) in [0, 42, 7].into_iter().enumerate() {
+            assert_eq!(items[i]["durationMs"], ms);
+            assert_eq!(items[i]["toolResult"]["durationMs"], ms);
+        }
+        assert_eq!(items[3]["toolCall"]["input"], json!({"command":"id"}));
+        assert_eq!(items[3]["durationMs"], 12);
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -10146,6 +10388,28 @@ mod tests {
         let index_after = read_stored_session_index(&bucket_dir).unwrap();
         assert_eq!(index_after.metadata_file_count, 0);
         assert!(index_after.sessions.is_empty());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_kernel_session_dir_finds_nested_subagent_directory() {
+        let root = std::env::temp_dir().join(format!(
+            "flint-subagent-kernel-dir-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let parent_id = "parent-session-1";
+        let child_id = "flint-subagent-0123456789abcdef0123456789abcdef";
+        let nested = root.join(parent_id).join("subagents").join(child_id);
+        fs::create_dir_all(&nested).unwrap();
+
+        // Fast path via parentSessionId hint.
+        let via_hint = resolve_kernel_session_dir(Some(&root), child_id, Some(parent_id));
+        assert_eq!(via_hint.as_deref(), Some(nested.as_path()));
+
+        // Fallback scan when parent hint is absent.
+        let via_scan = resolve_kernel_session_dir(Some(&root), child_id, None);
+        assert_eq!(via_scan.as_deref(), Some(nested.as_path()));
 
         let _ = fs::remove_dir_all(&root);
     }

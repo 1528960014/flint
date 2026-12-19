@@ -25,6 +25,9 @@ pub(super) struct Candidate {
     // run until after the seven-day cutoff.
     pub through: Option<usize>,
     activity_ms: u64,
+    /// High-frequency delegated child sessions (`flint-delegation-*` /
+    /// `subagent-*`) digest strictly after user main sessions, under a quota.
+    pub delegated: bool,
 }
 
 #[derive(Deserialize)]
@@ -89,6 +92,25 @@ impl Policy {
                 &["disabled", "off", "none", "polluted"],
             )
     }
+
+    /// A delegated (not hidden) session: still digestible, but strictly
+    /// lower priority than the user's own conversations.
+    fn delegated(&self) -> bool {
+        one_of(
+            self.session_kind.as_deref(),
+            &["delegation", "delegated", "delegationChild", "delegation_child"],
+        ) || one_of(
+            self.relationship.as_ref().and_then(|r| r.kind.as_deref()),
+            &["delegation", "delegated"],
+        )
+    }
+}
+
+// Delegated child sessions are produced far more frequently than user main
+// sessions. Their session id prefixes are stable allocator artifacts, so the
+// id alone is trusted evidence even when metadata labels are absent.
+fn delegated_session(name: &str, meta: &Metadata) -> bool {
+    name.starts_with("flint-delegation-") || name.starts_with("subagent-") || meta.policy.delegated()
 }
 
 // Do not follow directory links or special files into another session. On
@@ -275,6 +297,7 @@ pub(super) fn candidates(
                 None
             };
             let after_turn_index = cursor.and_then(|c| c.last_digested_turn_index);
+            let delegated = delegated_session(&meta.session_id, &meta);
             let turns = session_dir.join("turns");
             if !plain_dir(&turns) {
                 continue;
@@ -305,12 +328,23 @@ pub(super) fn candidates(
                     after_turn_index,
                     through,
                     activity_ms: activity,
+                    delegated,
                 },
             ));
         }
     }
+    // User main sessions strictly outrank delegation backlogs: the class sorts
+    // ahead of recency and cursor age so a burst of delegated child sessions
+    // can never pin the user's own conversations behind them. Within a class
+    // the oldest-unread, longest-idle session still leads.
     found.sort_unstable_by(|(ta, aa, a), (tb, ab, b)| {
-        (ta, aa, &a.session_id, a.workspace).cmp(&(tb, ab, &b.session_id, b.workspace))
+        (a.delegated, ta, aa, &a.session_id, a.workspace).cmp(&(
+            b.delegated,
+            tb,
+            ab,
+            &b.session_id,
+            b.workspace,
+        ))
     });
     Ok(found.into_iter().map(|(_, _, c)| c).collect())
 }

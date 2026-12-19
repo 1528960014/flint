@@ -5,6 +5,7 @@
 import type { Spark, SparkSurfaceKind } from '@/infrastructure/api/service-api/SparkAPI';
 import {
   MAX_KEEP_ALIVE_APPS,
+  sanitizeSafeCoverUrl,
   useSparkSurfaceStore,
   type SparkPipCorner,
   type SparkSurfaceActionButton,
@@ -292,9 +293,23 @@ export async function handleSparkSurfaceRpc(ctx: SparkSurfaceRpcContext): Promis
         return true;
       }
       lastIslandUpdateAt.set(appId, now);
+      const coverUrl =
+        params.coverUrl === '' || params.coverUrl === null
+          ? ''
+          : sanitizeSafeCoverUrl(asOptionalString(params.coverUrl));
+      const lyricLine =
+        params.lyricLine === '' || params.lyricLine === null
+          ? ''
+          : asOptionalString(params.lyricLine);
+      const subtitle =
+        params.subtitle === '' || params.subtitle === null
+          ? ''
+          : asOptionalString(params.subtitle);
       useSparkSurfaceStore.getState().updateIsland(appId, {
         title: asString(params.title, fallbackTitle),
-        subtitle: asOptionalString(params.subtitle),
+        subtitle,
+        lyricLine,
+        coverUrl,
         accentHex: sanitizeAccentHex(params.accentHex),
         playing: typeof params.playing === 'boolean' ? params.playing : undefined,
         progress: typeof params.progress === 'number' ? params.progress : undefined,
@@ -319,9 +334,23 @@ export async function handleSparkSurfaceRpc(ctx: SparkSurfaceRpcContext): Promis
         return true;
       }
       const actions = parseActionButtons(params.primaryAction ? [params.primaryAction] : undefined);
+      const coverUrl =
+        params.coverUrl === '' || params.coverUrl === null
+          ? ''
+          : sanitizeSafeCoverUrl(asOptionalString(params.coverUrl));
+      const lyricLine =
+        params.lyricLine === '' || params.lyricLine === null
+          ? ''
+          : asOptionalString(params.lyricLine);
+      const subtitle =
+        params.subtitle === '' || params.subtitle === null
+          ? ''
+          : asOptionalString(params.subtitle);
       useSparkSurfaceStore.getState().updateSidebarWidget(appId, {
         title: asString(params.title, fallbackTitle),
-        subtitle: asOptionalString(params.subtitle),
+        subtitle,
+        lyricLine,
+        coverUrl,
         accentHex: sanitizeAccentHex(params.accentHex),
         playing: typeof params.playing === 'boolean' ? params.playing : undefined,
         progress: typeof params.progress === 'number' ? params.progress : undefined,

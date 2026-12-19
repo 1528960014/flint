@@ -482,6 +482,7 @@ pub fn register_all_commands_with_roots(
     );
     let mobile_gateway_root = roots.user_root.clone();
     let collab_root_parent = roots.user_root.clone();
+    let memory_home_dir = roots.memory_home_dir();
     let mcp_server = Arc::new(mcp_orchestration::DaemonMcpOrchestrationServer::new(
         roots,
         Arc::clone(&flint_native_store),
@@ -519,12 +520,13 @@ pub fn register_all_commands_with_roots(
     flint_native::register_flint_native_commands(router, Arc::clone(&flint_native_store));
     ai_tools::register_ai_tools_commands(router, ai_tools_store);
     kernel::register_kernel_commands(router, Arc::clone(&kernel_manager));
-    chat_ai::register_chat_ai_commands_with_runtime(
+    chat_ai::register_chat_ai_commands_with_memory_dir(
         router,
         config_store,
         Arc::clone(&session_store),
         Some(Arc::clone(&extensions_store)),
         Some(Arc::clone(&kernel_manager)),
+        Some(memory_home_dir),
     );
     // Register Wave 2 real subsystems AFTER `chat_ai` so they supersede legacy stubs cleanly.
     flint_native::register_unified_worker_commands(router, Arc::clone(&flint_native_store));

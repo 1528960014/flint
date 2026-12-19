@@ -2,7 +2,7 @@
 //! against a scripted HTTP/1.1 server; no vendor services or environment keys.
 use super::*;
 use crate::ports::EventSinkPort;
-use crate::providers::{ResponseStatus, StreamEvent};
+use crate::providers::{ResponseStatus, StreamEvent, StreamWaitPhase};
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, Response};
 use axum::routing::post;
@@ -20,6 +20,45 @@ const KINDS: [ProviderKind; 4] = [
     ProviderKind::Anthropic,
     ProviderKind::GeminiNative,
 ];
+
+#[test]
+fn provider_user_message_preserves_note_and_user_boundaries() {
+    let user = "  原文\nnext line  ";
+    let parts = ["note one", "第二条", user].map(|text| json!({"type":"input_text", "text":text}));
+    for kind in KINDS {
+        let provider = Provider::new(kind);
+        let msg = provider.user_message(&parts);
+        assert_eq!(msg["role"], "user");
+        match kind {
+            ProviderKind::OpenAiChat => {
+                assert_eq!(msg["content"], format!("note one\n\n第二条\n\n{user}"));
+                assert_eq!(provider.user_message(&parts[2..])["content"], user);
+            }
+            ProviderKind::OpenAiResponses => assert_eq!(msg["content"], json!(parts)),
+            ProviderKind::Anthropic => assert_eq!(msg["content"], json!([
+                {"type":"text", "text":"note one"}, {"type":"text", "text":"第二条"},
+                {"type":"text", "text":user}
+            ])),
+            ProviderKind::GeminiNative => assert_eq!(msg["parts"], json!([
+                {"text":"note one"}, {"text":"第二条"}, {"text":user}
+            ])),
+        }
+    }
+}
+
+#[test]
+fn chat_multimodal_keeps_notes_user_and_image_in_order() {
+    let msg = Provider::new(ProviderKind::OpenAiChat).user_message(&[
+        json!({"type":"input_text", "text":"note"}),
+        json!({"type":"input_text", "text":"question"}),
+        json!({"type":"input_image", "image_url":"data:image/png;base64,AA=="}),
+    ]);
+    assert_eq!(msg["content"], json!([
+        {"type":"text", "text":"note"},
+        {"type":"text", "text":"question"},
+        {"type":"image_url", "image_url":{"url":"data:image/png;base64,AA=="}}
+    ]));
+}
 
 struct Reply {
     response: Response<Body>,
@@ -668,6 +707,7 @@ async fn oversized_and_stalled_proxy_error_bodies_preserve_status_not_partial_se
         let mock = Mock::start(vec![Reply::new(502, "text/plain", body)]).await;
         let mut cfg = config(kind, &mock);
         cfg.stream_idle_timeout_ms = 1000;
+        cfg.stream_first_byte_timeout_ms = 1000;
         let result = tokio::time::timeout(Duration::from_secs(5), call(&mut session(cfg).0))
             .await
             .unwrap();
@@ -764,6 +804,8 @@ async fn stalled_forward_proxy_times_out_before_headers_and_retry_recovers() {
         cfg.request_url = Some("http://model.invalid/wire".into());
         cfg.proxy_url = Some(mock.url.clone());
         cfg.stream_idle_timeout_ms = 1000;
+        // The stalled proxy is a TTFT failure: headers never arrive.
+        cfg.stream_first_byte_timeout_ms = 1000;
         cfg.request_max_retries = 1;
         let (mut sess, _) = session(cfg);
         tokio::time::timeout(Duration::from_secs(8), call(&mut sess))
@@ -773,6 +815,103 @@ async fn stalled_forward_proxy_times_out_before_headers_and_retry_recovers() {
         assert_eq!(mock.bodies().len(), 2, "{kind}");
     });
     futures_util::future::join_all(cases).await;
+}
+
+fn first_stream_event(kind: ProviderKind) -> Value {
+    // One semantic-progress event per wire, then silence: the phase flips to
+    // mid-stream idle right after the first event is processed.
+    match kind {
+        ProviderKind::OpenAiChat => json!({"choices":[{"delta":{"content":"hi"}}]}),
+        ProviderKind::OpenAiResponses => json!({"type":"response.output_text.delta","delta":"hi"}),
+        ProviderKind::Anthropic => json!({"type":"message_start","message":{}}),
+        ProviderKind::GeminiNative => json!({"candidates":[{"content":{"parts":[{"text":"hi"}]}}]}),
+    }
+}
+
+#[tokio::test]
+async fn silent_streams_emit_wait_heartbeats_and_fail_with_phase_specific_diagnosis() {
+    use futures_util::StreamExt;
+    // TTFT phase: headers arrive immediately, but no SSE event ever does.
+    // Every provider must heartbeat (FirstByte) and then fail fast with the
+    // explicit gateway/quota diagnosis instead of idling.
+    for kind in KINDS {
+        let mock = Mock::start(vec![Reply::new(
+            200,
+            "text/event-stream",
+            Body::from_stream(stream::pending::<Result<Bytes, Infallible>>()),
+        )])
+        .await;
+        let mut cfg = config(kind, &mock);
+        cfg.stream_first_byte_timeout_ms = 1_000;
+        cfg.stream_heartbeat_ms = 150;
+        cfg.stream_max_retries = 0; // Direct delivery: heartbeats reach the sink
+        let (mut sess, events) = session(cfg);
+        let result = tokio::time::timeout(Duration::from_secs(5), call(&mut sess)).await.unwrap();
+        assert!(
+            matches!(result, Err(KernelCallError::Model(ref e))
+                if e.body.contains("first-byte timeout") && e.body.contains("quota")),
+            "{kind}: {result:?}"
+        );
+        let heartbeats = events
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    KernelEvent::Stream(StreamEvent::Waiting {
+                        phase: StreamWaitPhase::FirstByte,
+                        waited_ms: 150..=1_100,
+                    })
+                )
+            })
+            .count();
+        assert!(heartbeats >= 3, "kind={kind} heartbeats={heartbeats}");
+    }
+
+    // Mid-stream idle phase: one semantic event arrives, then the stream goes
+    // silent. The diagnosis must switch to the mid-stream idle timeout.
+    for kind in KINDS {
+        let wire = event(first_stream_event(kind));
+        let mock = Mock::start(vec![Reply::new(
+            200,
+            "text/event-stream",
+            Body::from_stream(
+                stream::iter([Ok::<_, Infallible>(Bytes::from(wire))]).chain(stream::pending()),
+            ),
+        )])
+        .await;
+        let mut cfg = config(kind, &mock);
+        cfg.stream_first_byte_timeout_ms = 10_000;
+        cfg.stream_idle_timeout_ms = 1_000;
+        cfg.stream_heartbeat_ms = 150;
+        cfg.stream_max_retries = 0;
+        let (mut sess, events) = session(cfg);
+        let result = tokio::time::timeout(Duration::from_secs(5), call(&mut sess)).await.unwrap();
+        assert!(
+            matches!(result, Err(KernelCallError::Model(ref e))
+                if e.body.contains("stalled without meaningful progress")
+                    && e.body.contains("mid-stream idle timeout")),
+            "{kind}: {result:?}"
+        );
+        let heartbeats = events
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    KernelEvent::Stream(StreamEvent::Waiting {
+                        phase: StreamWaitPhase::MidStreamIdle,
+                        waited_ms: 150..=1_100,
+                    })
+                )
+            })
+            .count();
+        assert!(heartbeats >= 3, "kind={kind} heartbeats={heartbeats}");
+    }
 }
 
 fn embedded_error(kind: ProviderKind, diagnostic: &Value) -> Value {

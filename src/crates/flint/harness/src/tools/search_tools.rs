@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
-use flint_kernel::{GrepMatch, KernelTool, ToolCtx, ToolError, ToolOutput, ToolUpdateSink};
+use flint_kernel::{GrepMatch, KernelTool, PermissionIntent, ToolCtx, ToolError, ToolOutput, ToolUpdateSink};
 
 // ---------------------------------------------------------------------------------------------
 // Glob
@@ -17,6 +17,16 @@ use flint_kernel::{GrepMatch, KernelTool, ToolCtx, ToolError, ToolOutput, ToolUp
 #[derive(Default)]
 pub struct GlobTool;
 
+fn glob_path(input: &Value) -> Result<Option<&str>, ToolError> {
+    match input.get("path") {
+        None => Ok(None),
+        Some(Value::String(path)) if !path.trim().is_empty() && !path.contains('\0') => {
+            Ok(Some(path.trim()))
+        }
+        _ => Err(ToolError::InvalidInput("Glob `path` must be a non-empty string".into())),
+    }
+}
+
 #[async_trait]
 impl KernelTool for GlobTool {
     fn name(&self) -> &str {
@@ -24,14 +34,15 @@ impl KernelTool for GlobTool {
     }
 
     fn description(&self) -> String {
-        "Find files in the workspace matching a glob pattern (e.g. `**/*.rs`, `src/**/*.tsx`). Respects `.gitignore`.".into()
+        "Find files under optional `path` matching a relative glob pattern (e.g. `**/*.rs`, `src/**/*.tsx`). Respects `.gitignore`.".into()
     }
 
     fn input_schema(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
-                "pattern": { "type": "string", "description": "Glob pattern relative to workspace root." },
+                "pattern": { "type": "string", "description": "Glob relative to `path` (default: workspace root). Never put an absolute path here." },
+                "path": { "type": "string", "description": "Optional subdirectory or file path to restrict the search. Results are workspace-relative." },
                 "max_results": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "Maximum paths to return (default 200)." }
             },
             "required": ["pattern"],
@@ -52,6 +63,13 @@ impl KernelTool for GlobTool {
         format!("Find files matching {pat}")
     }
 
+    fn permission_intents(&self, input: &Value, _ctx: &ToolCtx) -> Vec<PermissionIntent> {
+        match glob_path(input) {
+            Ok(Some(path)) => vec![PermissionIntent::ReadPath { path: path.to_owned() }],
+            _ => Vec::new(),
+        }
+    }
+
     async fn execute(
         &self,
         input: Value,
@@ -64,6 +82,9 @@ impl KernelTool for GlobTool {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| ToolError::InvalidInput("Glob requires a non-empty `pattern`".into()))?;
+        flint_kernel::ports::validate_glob_pattern(pattern)
+            .map_err(|e| ToolError::InvalidInput(e.into()))?;
+        let subdir = glob_path(&input)?.map(std::path::Path::new);
         let max_results = input
             .get("max_results")
             .and_then(Value::as_u64)
@@ -73,7 +94,7 @@ impl KernelTool for GlobTool {
         let files = ctx
             .ports
             .workspace
-            .glob(pattern, max_results)
+            .glob_with_policy(pattern, subdir, max_results, ctx.config.permission_policy, ctx.cancel.clone())
             .await
             .map_err(|e| ToolError::Execution(format!("Glob {pattern}: {e}")))?;
 
@@ -302,6 +323,77 @@ mod tests {
             ports: HostPorts::local_default(root),
             cancel: CancellationToken::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn glob_rejects_absolute_patterns_before_workspace_access() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = test_ctx(&dir.path().join("missing"));
+        for pattern in [
+            "/tmp/**/*.rs",
+            r"C:\repo\*.rs",
+            "d:/repo/**/*.rs",
+            r"\\server\share\*.rs",
+            r"\rooted\*.rs",
+            r"\\?\C:\repo\*.rs",
+        ] {
+            let result = GlobTool
+                .execute(json!({"pattern": pattern}), &ctx, flint_kernel::noop_update_sink())
+                .await;
+            assert!(matches!(result, Err(ToolError::InvalidInput(message))
+                if message.contains("`path`") && message.contains("relative")), "{pattern}");
+        }
+    }
+
+    #[tokio::test]
+    async fn glob_path_scopes_matching_and_keeps_workspace_relative_results() {
+        let schema = GlobTool.input_schema();
+        assert_eq!(schema["properties"]["path"]["type"], "string");
+        assert_eq!(schema["required"], json!(["pattern"]));
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = test_ctx(dir.path());
+        for name in [".hidden", "other"] {
+            let nested = dir.path().join(name).join("src");
+            std::fs::create_dir_all(&nested).unwrap();
+            std::fs::write(nested.join("lib.rs"), "needle").unwrap();
+        }
+        for path in [PathBuf::from(".hidden"), dir.path().join(".hidden")] {
+            let out = GlobTool
+                .execute(
+                    json!({"pattern": "src/*.rs", "path": path}),
+                    &ctx,
+                    flint_kernel::noop_update_sink(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(out.structured_result.unwrap()["matches"], json!([".hidden/src/lib.rs"]));
+        }
+    }
+
+    #[tokio::test]
+    async fn glob_explicit_path_requires_read_authority_and_respects_policy() {
+        use flint_kernel::config::BashPermissionPolicy::{AlwaysAsk, AutoApprove, Smart};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        let outside = dir.path().join("repo-other");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("outside.rs"), "").unwrap();
+        let mut ctx = test_ctx(&root);
+        let args = json!({"pattern":"*.rs", "path":outside});
+        assert_eq!(GlobTool.permission_intents(&args, &ctx), vec![
+            PermissionIntent::ReadPath { path: outside.to_string_lossy().into_owned() }
+        ]);
+        for policy in [Smart, AlwaysAsk] {
+            Arc::make_mut(&mut ctx.config).permission_policy = policy;
+            for path in [json!(outside), json!("../repo-other"), json!(""), json!(false), Value::Null] {
+                assert!(GlobTool.execute(json!({"pattern":"*.rs", "path":path}), &ctx,
+                    flint_kernel::noop_update_sink()).await.is_err());
+            }
+        }
+        Arc::make_mut(&mut ctx.config).permission_policy = AutoApprove;
+        let out = GlobTool.execute(args, &ctx, flint_kernel::noop_update_sink()).await.unwrap();
+        assert!(out.content_for_llm.contains("outside.rs"));
     }
 
     fn wire_bytes(out: &ToolOutput) -> usize {

@@ -797,6 +797,34 @@ impl SuperAgentStore {
         Ok(mission.is_some())
     }
 
+    /// Parks a delegation in `waiting` while its bound session still runs
+    /// `wake_on_complete` background jobs. Unlike [`Self::transition_delegation`]
+    /// this also refreshes an already-`waiting` row so repeated defers can
+    /// update the waiting report, and it keeps the mission mapped to `running`.
+    pub fn defer_delegation_to_waiting(&self, id: &str, report: &str) -> Result<bool> {
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = now_rfc3339();
+        let mission: Option<String> = tx.query_row(
+            "UPDATE delegations SET status = 'waiting', last_report = ?2, updated_at = ?3
+             WHERE delegation_id = ?4 AND status IN ('starting', 'running', 'waiting')
+                 AND session_id IS NOT NULL
+             RETURNING mission_id",
+            params!["waiting", report, now, id],
+            |row| row.get(0),
+        )
+        .optional()?;
+        if let Some(mission_id) = mission.as_ref() {
+            tx.execute(
+                "UPDATE missions SET status = 'running', updated_at = ?1 WHERE id = ?2 AND status != 'cancelled'",
+                params![now, mission_id],
+            )?;
+            Self::refresh_mission_on(&tx, mission_id)?;
+        }
+        tx.commit()?;
+        Ok(mission.is_some())
+    }
+
     pub(super) fn claim_runnable_delegations(
         &self,
         epoch: &str,

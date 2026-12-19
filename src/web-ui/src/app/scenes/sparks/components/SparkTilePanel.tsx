@@ -18,6 +18,8 @@ import { useCurrentWorkspace } from '@/infrastructure/contexts/WorkspaceContext'
 import { useI18n } from '@/infrastructure/i18n';
 import { createLogger } from '@/shared/utils/logger';
 import MiniAppRunner from './MiniAppRunner';
+import SparkPortalSlot from './SparkPortalSlot';
+import { useSparkPortalStore } from '../sparkPortalStore';
 import { useMiniAppStore } from '../miniAppStore';
 import { cleanupSparkSurfaces } from '../miniAppLifecycle';
 import { pickLocalizedString } from '../utils/pickLocalizedString';
@@ -35,6 +37,7 @@ export interface SparkTilePanelProps {
 
 const SparkTilePanel: React.FC<SparkTilePanelProps> = ({
   appId,
+  isActive = true,
   workspacePath: boundWorkspacePath,
 }) => {
   const { current: appearance } = useAppearance();
@@ -82,6 +85,7 @@ const SparkTilePanel: React.FC<SparkTilePanelProps> = ({
       api.listen<{ id?: string; sparkId?: string }>(eventName, (payload) => {
         if (matches(payload)) {
           setReloadKey((k) => k + 1);
+          useSparkPortalStore.getState().bumpReloadEpoch(appId);
           void loadApp();
         }
       }),
@@ -150,6 +154,7 @@ const SparkTilePanel: React.FC<SparkTilePanelProps> = ({
               icon={<Icon glyph={RefreshCw} size="sm" />}
               onClick={() => {
                 setReloadKey((k) => k + 1);
+                useSparkPortalStore.getState().bumpReloadEpoch(appId);
                 void loadApp();
               }}
             />
@@ -171,13 +176,23 @@ const SparkTilePanel: React.FC<SparkTilePanelProps> = ({
           </div>
         )}
         {app && (
-          <MiniAppRunner
-            key={`${app.id}-tile-${reloadKey}`}
-            app={app}
-            surface="tile"
-            strictRuntime={app.runtime_profile === 'market_strict'}
-            workspacePath={effectiveWorkspacePath ?? null}
-          />
+          app.spark_surfaces?.background_audio ? (
+            <SparkPortalSlot
+              app={app}
+              surface="tile"
+              isActive={isActive}
+              strictRuntime={app.runtime_profile === 'market_strict'}
+              workspacePath={effectiveWorkspacePath ?? null}
+            />
+          ) : (
+            <MiniAppRunner
+              key={`${app.id}-tile-${reloadKey}`}
+              app={app}
+              surface="tile"
+              strictRuntime={app.runtime_profile === 'market_strict'}
+              workspacePath={effectiveWorkspacePath ?? null}
+            />
+          )
         )}
       </div>
     </div>

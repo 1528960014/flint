@@ -285,14 +285,33 @@ pub fn register_kernel_commands(router: &mut DaemonRouter, manager: Arc<DaemonKe
                     }
                 }
 
-                let preset_override = user_message_metadata
+                let explicit_preset = user_message_metadata
                     .as_ref()
                     .and_then(|m| value_str(m, &["kernelPreset", "kernel_preset"]))
-                    .map(ToString::to_string)
+                    .map(map_agent_type_to_preset)
                     .or_else(|| {
-                        value_str(req, &["presetId", "preset_id", "agentType", "agent_type"])
-                            .map(map_agent_type_to_preset)
+                        value_str(req, &["presetId", "preset_id"]).map(map_agent_type_to_preset)
                     });
+                let preset_override = if let Some(explicit) = explicit_preset {
+                    Some(explicit)
+                } else if let Some(agent_type) = value_str(req, &["agentType", "agent_type"]) {
+                    let mapped = map_agent_type_to_preset(agent_type);
+                    // 前端发消息时默认携带通用 `agentType: "Standard"` / `"Claw"`；
+                    // 若用户此前已通过 `flint_kernel_switch_preset` 切换到其他内置模式（如 `freehand`/`plan`/`code`），
+                    // 绝不能在每轮发消息时被默认 `"standard"` 静默覆盖，防止每轮发生 `freehand <-> standard` 乒乓重置。
+                    let preserve_existing_non_standard = mapped == "standard"
+                        && mgr
+                            .active_or_selected_preset(&session_id)
+                            .await
+                            .is_some_and(|existing| existing != "standard");
+                    if preserve_existing_non_standard {
+                        None
+                    } else {
+                        Some(mapped)
+                    }
+                } else {
+                    None
+                };
 
                 let model_id = value_str(req, &["modelId", "model_id", "modelName", "model_name"])
                     .map(ToString::to_string);
@@ -783,7 +802,12 @@ pub fn register_kernel_commands(router: &mut DaemonRouter, manager: Arc<DaemonKe
                 let mode_id =
                     value_str(req, &["modeId", "mode_id", "presetId", "preset_id", "agentType"])
                         .ok_or_else(|| "Missing 'modeId' parameter".to_string())?;
-                mgr.update_session_mode(session_id, mode_id).await
+                mgr.update_session_mode_in_scope(
+                    crate::sessions::SessionScope::from_value(req),
+                    session_id,
+                    mode_id,
+                )
+                .await
             }
         });
     }

@@ -39,6 +39,9 @@ function createApi(initial: MemoryCloudEmbeddingConfig) {
     model: 'embed-small',
     dimensions: 1536,
   }));
+  const reindexMemories = vi.fn(async () => ({
+    indexedCount: 42,
+  }));
   const api: MemoryWorkbenchApi = {
     listMemories: vi.fn(),
     searchMemories: vi.fn(),
@@ -48,11 +51,18 @@ function createApi(initial: MemoryCloudEmbeddingConfig) {
     forgetMemory: vi.fn(),
     getConsolidationDiff: vi.fn(),
     rollbackConsolidation: vi.fn(),
+    reindexMemories,
     getCloudEmbeddingConfig,
     setCloudEmbeddingConfig,
     testCloudEmbedding,
   };
-  return { api, getCloudEmbeddingConfig, setCloudEmbeddingConfig, testCloudEmbedding };
+  return {
+    api,
+    reindexMemories,
+    getCloudEmbeddingConfig,
+    setCloudEmbeddingConfig,
+    testCloudEmbedding,
+  };
 }
 
 function setNativeValue(element: HTMLInputElement, value: string): void {
@@ -163,6 +173,21 @@ describe('memory cloud embedding settings', () => {
       { timeoutMs: 10000 },
     );
     expect(host.textContent).toContain('embedding.test.success');
+  });
+
+  it('triggers memory reindex and reports the indexed count', async () => {
+    const api = createApi({
+      enabled: true,
+      endpoint: 'https://example.test/v1/embeddings',
+      model: 'text-embedding-3-small',
+      hasApiKey: true,
+      apiKeyMasked: 'sk-****',
+    });
+    await render(api.api);
+
+    await act(async () => button('reindex').click());
+    expect(api.reindexMemories).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain('embedding.reindexSuccess');
   });
 
   it('offers a retry after a failed read and keeps the toggle locked while unavailable', async () => {

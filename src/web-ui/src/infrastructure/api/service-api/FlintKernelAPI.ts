@@ -85,7 +85,10 @@ export interface KernelBranchSwitchedEvent {
 
 /**
  * Canonical built-in Flint Kernel presets (mirrors `flint_harness::HarnessRegistry::with_builtins`).
- * Used as an instant UI fallback before `flint_kernel_list_presets` resolves or in browser/test hosts.
+ * Exactly the six full-scenario core modes; retired modes (`verify`, `swarm`, `code`, `debug`,
+ * `creator`) are remapped onto these by `resolveKernelPresetIdFromMode` and the backend
+ * `map_agent_type_to_preset`. Used as an instant UI fallback before `flint_kernel_list_presets`
+ * resolves or in browser/test hosts.
  */
 export const BUILTIN_KERNEL_PRESETS: readonly HarnessPresetInfo[] = [
   {
@@ -100,47 +103,31 @@ export const BUILTIN_KERNEL_PRESETS: readonly HarnessPresetInfo[] = [
     id: 'plan',
     name: 'Plan',
     description:
-      '方案规划模式：先读代码再一问一答敲定关键决策，沉淀可执行实施方案（.flint/plans/）且绝不改业务代码；拍板后同会话热切到 Standard 或 Verify 严格照计划执行。',
+      '方案规划模式：先读代码/查资料再一问一答敲定关键决策，沉淀可执行实施方案（.flint/plans/）且绝不改业务代码；拍板后可切换至 Standard 或 Autopilot（自动导入规划书）严格执行。',
     readonly: true,
     editableTranscriptProjection: false,
   },
   {
-    id: 'verify',
-    name: 'Verify',
+    id: 'research',
+    name: 'Research',
     description:
-      '自动验收模式：每轮改动后自动跑编译或测试检查，不通过就继续自修直到过关，适合对正确性要求高的严谨改动。',
-    readonly: false,
+      '单模型满血调研模式：内置免 Key 全网/GitHub/arXiv 检索、网页提纯、PDF 按页与图文精读、DeepSearch 滚动底稿反方查证、WideSearch 并行证据卡汇总与报告落盘，源码严格只读。',
+    readonly: true,
     editableTranscriptProjection: false,
   },
   {
-    id: 'debug',
-    name: 'Debug',
+    id: 'review',
+    name: 'Review',
     description:
-      '科学排障模式：先登记复现与假设再动手取证，定位根因后做最小修复并跑回归验收，杜绝盲猜乱改，适合疑难 Bug 与偶发问题排查。',
-    readonly: false,
-    editableTranscriptProjection: false,
-  },
-  {
-    id: 'swarm',
-    name: 'Swarm',
-    description:
-      '多代理协同模式：主会话专注拆解任务、划定不重叠文件边界并并发派发子代理分片实现，最后做跨模块集成验收，适合跨前后端或大范围并行改动。',
-    readonly: false,
+      '冷眼审稿模式：只读审阅代码差异、方案规划或 PDF 文档，并发调用审查与裁决子代理过滤假阳性，输出 P0/P1/P2 分级问题并落盘结构化审稿结论（.flint/reviews/）。',
+    readonly: true,
     editableTranscriptProjection: false,
   },
   {
     id: 'autopilot',
     name: 'Autopilot',
     description:
-      '无人值守模式：设定目标与完成标准后持续自主推进，每轮核对里程碑与验证结果，未达标不提前交差（默认 8 轮熔断），适合大规模迁移与批量修复。',
-    readonly: false,
-    editableTranscriptProjection: false,
-  },
-  {
-    id: 'code',
-    name: 'Code (PTC)',
-    description:
-      '脚本编排模式：内置轻量 TypeScript 沙箱（RunCode），一次用代码串联批量读取、分析与修改，省上下文、提速度，适合大范围重构与批处理。',
+      '无人值守模式：设定目标与完成标准后持续自主推进，每轮核对里程碑并自动跑验收检查，未达标不提前交差，适合大规模迁移与批量修复（已吸收原 Verify 自动验收能力）。',
     readonly: false,
     editableTranscriptProjection: false,
   },
@@ -151,30 +138,6 @@ export const BUILTIN_KERNEL_PRESETS: readonly HarnessPresetInfo[] = [
       '极简高自主模式：极短提示词配通用终端，把决策权充分交给模型并最大化缓存命中，适合偏爱自由发挥或深度探索的复杂任务。',
     readonly: false,
     editableTranscriptProjection: true,
-  },
-  {
-    id: 'research',
-    name: 'Research',
-    description:
-      '只读调研模式：严格禁止修改文件与写操作，专注读代码、查资料、理架构与排障分析，安全无副作用。',
-    readonly: true,
-    editableTranscriptProjection: false,
-  },
-  {
-    id: 'review',
-    name: 'Review',
-    description:
-      '代码审查模式：只读审阅工作区或提交差异，并发调用多视角审查与裁决子代理过滤假阳性，只报高置信度 Bug、竞态与安全隐患并给出最小修复建议。',
-    readonly: true,
-    editableTranscriptProjection: false,
-  },
-  {
-    id: 'creator',
-    name: 'Creator',
-    description:
-      '定制创作模式：专门用来创建和打磨自定义模式预设（.flint/presets）、子代理（.flint/agents）与技能（Skills）。',
-    readonly: false,
-    editableTranscriptProjection: false,
   },
 ];
 

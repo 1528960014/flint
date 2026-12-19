@@ -544,8 +544,25 @@ mod tests {
         assert_eq!(matches.len(), 1, "grep MUST only match safe file, got {matches:?}");
         assert_eq!(matches[0].path, "src/safe.rs");
 
-        let globbed = port.glob("**/*", 100).await.unwrap();
+        let globbed = port.glob("**/*", None, 100).await.unwrap();
         assert_eq!(globbed, vec!["src/safe.rs".to_string()]);
+
+        let scoped = port.glob("*.rs", Some(Path::new("src")), 100).await.unwrap();
+        assert_eq!(scoped, globbed);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&room_mem, ws.join("escape")).unwrap();
+        for policy in [flint_kernel::config::BashPermissionPolicy::Smart,
+                       flint_kernel::config::BashPermissionPolicy::AutoApprove] {
+            for path in [ws.join("src"), PathBuf::from("../room_mem"), PathBuf::from("escape")] {
+                assert!(port.glob_with_policy("**/*", Some(&path), 100, policy,
+                    tokio_util::sync::CancellationToken::new()).await.is_err());
+            }
+            assert_eq!(port.glob_with_policy("*.rs", Some(Path::new("src")), 100, policy,
+                tokio_util::sync::CancellationToken::new()).await.unwrap(), globbed);
+        }
+        for bad in [".git", "../outside", "src/../.git"] {
+            assert!(port.glob("**/*", Some(Path::new(bad)), 100).await.is_err());
+        }
 
         let root_entries = port.read_dir(Path::new(".")).await.unwrap();
         let names: Vec<String> = root_entries.into_iter().map(|e| e.name).collect();

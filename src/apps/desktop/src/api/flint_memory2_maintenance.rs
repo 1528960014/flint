@@ -31,6 +31,10 @@ const SESSION_COOLDOWN_MS: u64 = 3 * 60 * 1_000;
 const MAX_SESSION_AGE_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
 /// Cap sessions digested per supervisor tick to keep background token usage tiny.
 const MAX_SESSIONS_PER_TICK: usize = 2;
+/// While user main sessions are still pending, delegated child sessions
+/// (`flint-delegation-*` / `subagent-*`) consume at most one slot per tick so
+/// a burst of delegated work cannot crowd out the user's own conversations.
+const MAX_DELEGATED_SESSIONS_PER_TICK: usize = 1;
 /// Maximum turns included in one digest prompt.
 const MAX_TURNS_PER_DIGEST: usize = 6;
 /// Maximum total characters fed to the digest model per session batch.
@@ -75,6 +79,8 @@ struct PersistedSessionMetadata {
     session_name: Option<String>,
     #[serde(default)]
     memory_mode: Option<String>,
+    #[serde(default)]
+    session_kind: Option<String>,
     #[serde(default)]
     last_active_at: Option<u64>,
     #[serde(default)]
@@ -152,6 +158,29 @@ struct DigestCandidateSession {
     session_dir: PathBuf,
     last_activity_ms: u64,
     after_turn_index: Option<usize>,
+    delegated: bool,
+}
+
+/// Delegated child sessions are produced far more frequently than user main
+/// sessions, so the stable allocator id prefixes and the optional
+/// `sessionKind` label are the downgrade evidence.
+fn is_delegated_session(session_id: &str, session_kind: Option<&str>) -> bool {
+    let kind = session_kind.map(|s| s.trim().to_ascii_lowercase());
+    matches!(
+        kind.as_deref(),
+        Some("delegation" | "delegated" | "delegationchild" | "delegation_child")
+    ) || session_id.starts_with("flint-delegation-")
+        || session_id.starts_with("subagent-")
+}
+
+/// Delegated sessions may use the full tick only when no user main session is
+/// pending; otherwise they are limited to one slot.
+fn delegated_slot_quota(user_pending: bool) -> usize {
+    if user_pending {
+        MAX_DELEGATED_SESSIONS_PER_TICK
+    } else {
+        MAX_SESSIONS_PER_TICK
+    }
 }
 
 fn now_epoch_ms() -> u64 {
@@ -286,6 +315,10 @@ fn scan_cooled_sessions(
                 workspace_root: ws.root_path.clone(),
                 is_assistant,
                 assistant_id: ws.assistant_id.clone(),
+                delegated: is_delegated_session(
+                    &meta.session_id,
+                    meta.session_kind.as_deref(),
+                ),
                 session_id: meta.session_id,
                 session_name: meta.session_name,
                 session_dir,
@@ -294,9 +327,20 @@ fn scan_cooled_sessions(
             });
         }
     }
-    // Digest the most recently cooled sessions first.
-    candidates.sort_by(|a, b| b.last_activity_ms.cmp(&a.last_activity_ms));
+    // User main sessions strictly outrank delegated child sessions; within a
+    // class the most recently cooled session still leads.
+    order_digest_candidates(&mut candidates);
     candidates
+}
+
+/// User main sessions strictly outrank delegated child sessions; within a
+/// class the most recently cooled session still leads.
+fn order_digest_candidates(candidates: &mut [DigestCandidateSession]) {
+    candidates.sort_by(|a, b| {
+        a.delegated
+            .cmp(&b.delegated)
+            .then_with(|| b.last_activity_ms.cmp(&a.last_activity_ms))
+    });
 }
 
 fn strip_flint_session_context(input: &str) -> String {
@@ -534,11 +578,17 @@ pub(crate) async fn run_cooldown_memory_digest(app: &AppHandle) -> usize {
 
     let mut total_written = 0usize;
     let mut processed = 0usize;
+    let user_pending = candidates.iter().any(|c| !c.delegated);
+    let delegated_quota = delegated_slot_quota(user_pending);
+    let mut delegated_processed = 0usize;
     let mut state_dirty = false;
 
     for candidate in candidates {
         if processed >= MAX_SESSIONS_PER_TICK {
             break;
+        }
+        if candidate.delegated && delegated_processed >= delegated_quota {
+            continue;
         }
         let Some((max_turn_index, transcript)) =
             load_new_completed_turns(&candidate.session_dir, candidate.after_turn_index)
@@ -547,6 +597,9 @@ pub(crate) async fn run_cooldown_memory_digest(app: &AppHandle) -> usize {
         };
 
         processed += 1;
+        if candidate.delegated {
+            delegated_processed += 1;
+        }
         match run_digest_llm(&ai_client, &candidate, &transcript).await {
             Ok(extracted) => {
                 let written = persist_extracted_memories(&candidate, extracted).await;
@@ -908,5 +961,49 @@ mod tests {
         assert!(contains_secret_like_pattern("Use key sk-abc123456"));
         assert!(contains_secret_like_pattern("JWT eyJhbGciOiJIUzI1NiJ9.foo.bar"));
         assert!(!contains_secret_like_pattern("Use https://models.example.com/v1/embeddings with qwen3-vl-embedding-8b"));
+    }
+
+    #[test]
+    fn delegation_detection_and_quota_are_prefix_and_label_driven() {
+        assert!(is_delegated_session("flint-delegation-dlg_00f71127", None));
+        assert!(is_delegated_session("subagent-00f71127", None));
+        assert!(is_delegated_session("plain-id", Some(" Delegation ")));
+        assert!(is_delegated_session("plain-id", Some("delegationChild")));
+        assert!(is_delegated_session("plain-id", Some("delegation_child")));
+        assert!(!is_delegated_session("plain-id", None));
+        assert!(!is_delegated_session("plain-id", Some("normal")));
+        // One delegated slot while a user session is pending; the full tick
+        // once the user backlog is gone.
+        assert_eq!(delegated_slot_quota(true), 1);
+        assert_eq!(delegated_slot_quota(false), MAX_SESSIONS_PER_TICK);
+    }
+
+    #[test]
+    fn digest_ordering_puts_user_sessions_before_delegation_backlog() {
+        let candidate = |id: &str, delegated: bool, activity: u64| DigestCandidateSession {
+            workspace_root: PathBuf::from("/tmp"),
+            is_assistant: false,
+            assistant_id: None,
+            session_id: id.to_string(),
+            session_name: None,
+            session_dir: PathBuf::from("/tmp/session"),
+            last_activity_ms: activity,
+            after_turn_index: None,
+            delegated,
+        };
+        // The delegated children cooled more recently than any user session:
+        // the legacy recency order would have digested them first.
+        let mut candidates = vec![
+            candidate("dlg-newest", true, 900),
+            candidate("dlg-second", true, 800),
+            candidate("user-cold", false, 100),
+            candidate("user-warm", false, 300),
+        ];
+        order_digest_candidates(&mut candidates);
+        let order: Vec<&str> = candidates
+            .iter()
+            .map(|c| c.session_id.as_str())
+            .collect();
+        assert_eq!(order, ["user-warm", "user-cold", "dlg-newest", "dlg-second"]);
     }
 }

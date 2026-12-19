@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 use crate::config::{BashPermissionPolicy, ProviderKind};
 use crate::providers::StreamEvent;
 use crate::session_tree::{CheckpointBoundary, EntryId};
-use crate::shell::{detect_shell, run_shell_command, ShellRunRequest, ShellRunResult};
+use crate::shell::{detect_shell, run_shell_with_filtered_env, ShellRunRequest, ShellRunResult};
 
 // ---------------------------------------------------------------------------------------------
 // 1. WorkspacePort (Local + Remote SSH transparent abstraction)
@@ -87,6 +87,8 @@ pub enum WorkspaceError {
     Io(#[from] std::io::Error),
     #[error("invalid path: {0}")]
     InvalidPath(String),
+    #[error("invalid regex pattern: {0}")]
+    InvalidPattern(String),
     #[error("remote workspace error: {0}")]
     Remote(String),
     #[error("operation cancelled")]
@@ -183,7 +185,34 @@ pub trait WorkspacePort: Send + Sync {
     async fn remove_file(&self, path: &Path) -> Result<(), WorkspaceError>;
     async fn stat(&self, path: &Path) -> Result<WorkspaceStat, WorkspaceError>;
     async fn read_dir(&self, path: &Path) -> Result<Vec<WorkspaceDirEntry>, WorkspaceError>;
-    async fn glob(&self, pattern: &str, max_results: usize) -> Result<Vec<String>, WorkspaceError>;
+    /// Match relative to subdir; report workspace-relative paths like grep.
+    async fn glob(
+        &self,
+        pattern: &str,
+        subdir: Option<&Path>,
+        max_results: usize,
+    ) -> Result<Vec<String>, WorkspaceError>;
+
+    /// Tool entry point. A trusted session may use the provider's normal path
+    /// rules, but cannot relax a capability-scoped provider (e.g. Collab).
+    async fn glob_with_policy(
+        &self,
+        pattern: &str,
+        subdir: Option<&Path>,
+        max_results: usize,
+        policy: BashPermissionPolicy,
+        _cancel: CancellationToken,
+    ) -> Result<Vec<String>, WorkspaceError> {
+        validate_glob_pattern(pattern).map_err(|e| WorkspaceError::InvalidPath(e.into()))?;
+        if policy != BashPermissionPolicy::AutoApprove && subdir.is_some() {
+            // Every workspace provider (local or remote SSH) must enforce path
+            // confinement atomically at its own I/O boundary; never split check
+            // and search across two calls (TOCTOU).
+            return Err(glob_denied());
+        }
+        self.glob(pattern, subdir, max_results).await
+    }
+
     async fn grep(
         &self,
         pattern: &str,
@@ -224,6 +253,74 @@ impl LocalWorkspacePort {
             self.root.join(path)
         }
     }
+}
+
+/// Check both path grammars regardless of the host OS (including UNC/device paths).
+pub fn validate_glob_pattern(pattern: &str) -> Result<(), &'static str> {
+    let pattern = pattern.trim();
+    if pattern.starts_with(['/', '\\'])
+        || matches!(pattern.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic())
+    {
+        return Err("Glob `pattern` must be relative. Put the directory in `path` and use a relative `pattern` such as `**/*.rs`.");
+    }
+    Ok(())
+}
+
+fn glob_denied() -> WorkspaceError {
+    WorkspaceError::InvalidPath("Glob `path` must stay within the authorized workspace".into())
+}
+
+pub mod posix_search;
+
+pub fn skip_search_dir(name: &str) -> bool {
+    matches!(name, ".git" | ".svn" | ".hg" | "node_modules" | "target")
+}
+
+fn search_walk_builder(base: &Path) -> ignore::WalkBuilder {
+    let mut builder = ignore::WalkBuilder::new(base);
+    builder.hidden(false).filter_entry(|entry| {
+        entry.depth() == 0
+            || !entry.file_type().is_some_and(|ft| ft.is_dir())
+            || !entry.file_name().to_str().is_some_and(skip_search_dir)
+    });
+    builder
+}
+
+fn search_files(base: &Path) -> impl Iterator<Item = ignore::DirEntry> {
+    search_walk_builder(base)
+        .build()
+        .flatten()
+        .filter(|entry| entry.file_type().is_some_and(|ft| ft.is_file()))
+}
+
+/// Cap parallel walk workers so a big tree never saturates a small laptop CPU.
+fn search_walk_threads() -> usize {
+    std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(8)
+}
+
+const MAX_GREP_BYTES: u64 = 8 * 1024 * 1024;
+
+// Reuse storage across files. Reject a binary prefix early and check the whole
+// bounded input before emitting any hits, even when the first line matches.
+fn read_search_text(path: &Path, buf: &mut Vec<u8>) -> std::io::Result<bool> {
+    use std::io::Read;
+    let file = std::fs::File::open(path)?;
+    if file.metadata()?.len() > MAX_GREP_BYTES {
+        return Ok(false);
+    }
+    buf.clear();
+    let mut input = file.take(MAX_GREP_BYTES + 1);
+    input.by_ref().take(8192).read_to_end(buf)?;
+    if buf.contains(&0) {
+        return Ok(false);
+    }
+    let prefix = buf.len();
+    input.read_to_end(buf)?;
+    Ok(buf.len() as u64 <= MAX_GREP_BYTES
+        && !buf[prefix..].contains(&0)
+        && std::str::from_utf8(buf).is_ok())
 }
 
 // Count LF terminators, plus one final unterminated line at EOF (str::lines semantics).
@@ -435,22 +532,65 @@ impl WorkspacePort for LocalWorkspacePort {
         Ok(entries)
     }
 
-    async fn glob(&self, pattern: &str, max_results: usize) -> Result<Vec<String>, WorkspaceError> {
+    async fn glob(
+        &self,
+        pattern: &str,
+        subdir: Option<&Path>,
+        max_results: usize,
+    ) -> Result<Vec<String>, WorkspaceError> {
+        self.glob_with_policy(
+            pattern, subdir, max_results, BashPermissionPolicy::Smart, CancellationToken::new(),
+        ).await
+    }
+
+    async fn glob_with_policy(
+        &self,
+        pattern: &str,
+        subdir: Option<&Path>,
+        max_results: usize,
+        policy: BashPermissionPolicy,
+        _cancel: CancellationToken,
+    ) -> Result<Vec<String>, WorkspaceError> {
+        validate_glob_pattern(pattern).map_err(|e| WorkspaceError::InvalidPath(e.into()))?;
         let root = self.root.clone();
+        let base = subdir.map(|s| self.resolve(s)).unwrap_or_else(|| root.clone());
+        let confined = subdir.is_some() && policy != BashPermissionPolicy::AutoApprove;
+        if confined {
+            let raw = subdir.ok_or_else(glob_denied)?.to_string_lossy();
+            if root.as_os_str().is_empty()
+                || raw.split(['/', '\\']).any(|s| s == "..")
+                || (!cfg!(windows) && (raw.contains('\\') || raw.contains(':')))
+                || (root.is_absolute() && !base.starts_with(&root))
+            {
+                return Err(glob_denied());
+            }
+        }
         let pattern = pattern.to_string();
         tokio::task::spawn_blocking(move || {
+            let (root, base) = if confined {
+                let root = root.canonicalize()?;
+                let base = base.canonicalize()?;
+                if !base.starts_with(&root) {
+                    return Err(glob_denied());
+                }
+                (root, base)
+            } else {
+                (root, base)
+            };
             let matcher = globset::Glob::new(&pattern)
                 .map_err(|e| WorkspaceError::InvalidPath(e.to_string()))?
                 .compile_matcher();
             let mut results = Vec::new();
-            for entry in ignore::WalkBuilder::new(&root).hidden(false).build().flatten() {
-                if !entry.file_type().is_some_and(|ft| ft.is_file()) {
-                    continue;
-                }
-                let rel = entry.path().strip_prefix(&root).unwrap_or(entry.path());
-                let rel_str = rel.to_string_lossy().replace('\\', "/");
-                if matcher.is_match(&rel_str) {
-                    results.push(rel_str);
+            for entry in search_files(&base) {
+                let path = entry.path();
+                let candidate = path
+                    .strip_prefix(&base)
+                    .ok()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or_else(|| Path::new(entry.file_name()));
+                if matcher.is_match(candidate) {
+                    let relative = path.strip_prefix(&root).unwrap_or(path);
+                    results.push(relative.to_string_lossy().replace('\\', "/"));
                     if results.len() >= max_results {
                         break;
                     }
@@ -486,47 +626,155 @@ impl WorkspacePort for LocalWorkspacePort {
             use grep_regex::RegexMatcher;
             use grep_searcher::sinks::UTF8;
             use grep_searcher::Searcher;
+            use ignore::{ParallelVisitor, ParallelVisitorBuilder, WalkState};
+            use std::sync::atomic::{AtomicBool, Ordering};
+            use std::sync::{Arc, Mutex};
 
-            let matcher = RegexMatcher::new(&pattern)
-                .map_err(|e| WorkspaceError::InvalidPath(e.to_string()))?;
-            let mut matches = Vec::new();
-            let mut line_truncated = false;
-            let mut searcher = Searcher::new();
+            let matcher = Arc::new(RegexMatcher::new(&pattern).map_err(|e| {
+                let msg = e.to_string();
+                let hint = if msg.contains("look-around") {
+                    " (Rust regex does not support look-around such as (?=...) or (?!...); simplify the pattern or filter matches afterward)"
+                } else {
+                    ""
+                };
+                WorkspaceError::InvalidPattern(format!("{msg}{hint}"))
+            })?);
 
-            for entry in ignore::WalkBuilder::new(&base).hidden(false).build().flatten() {
-                if !entry.file_type().is_some_and(|ft| ft.is_file()) {
-                    continue;
-                }
-                let path = entry.path().to_path_buf();
-                let rel = path
-                    .strip_prefix(&root)
-                    .unwrap_or(&path)
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                let _ = searcher.search_path(
-                    &matcher,
-                    &path,
-                    UTF8(|line_num, line| {
-                        if matches.len() < max_matches {
-                            let preview =
-                                GrepMatch::preview(line.trim_end_matches(&['\r', '\n'][..]));
-                            line_truncated |= matches!(preview, std::borrow::Cow::Owned(_));
-                            matches.push(GrepMatch {
-                                path: rel.clone(),
-                                line_number: line_num,
-                                line_text: preview.into_owned(),
-                            });
-                            Ok(matches.len() < max_matches)
-                        } else {
-                            Ok(false)
-                        }
-                    }),
-                );
-                if matches.len() >= max_matches {
-                    break;
+            #[derive(Default)]
+            struct Accum {
+                matches: Vec<GrepMatch>,
+                line_truncated: bool,
+            }
+
+            /// Shared across workers; `enough` is polled per entry so every
+            /// worker quits its walk as soon as `max_matches` is collected.
+            struct GrepCtx<'a> {
+                matcher: &'a RegexMatcher,
+                root: &'a Path,
+                max_matches: usize,
+                enough: &'a AtomicBool,
+                accum: &'a Mutex<Accum>,
+            }
+
+            struct GrepVisitor<'a> {
+                ctx: &'a GrepCtx<'a>,
+                buf: Vec<u8>,
+                searcher: Searcher,
+                local: Vec<GrepMatch>,
+                line_truncated: bool,
+            }
+
+            impl GrepVisitor<'_> {
+                fn merge(&mut self) {
+                    if self.local.is_empty() && !self.line_truncated {
+                        return;
+                    }
+                    if let Ok(mut acc) = self.ctx.accum.lock() {
+                        acc.matches.append(&mut self.local);
+                        acc.line_truncated |= std::mem::take(&mut self.line_truncated);
+                    }
                 }
             }
-            Ok((matches, line_truncated))
+
+            impl Drop for GrepVisitor<'_> {
+                fn drop(&mut self) {
+                    self.merge();
+                }
+            }
+
+            impl ParallelVisitor for GrepVisitor<'_> {
+                fn visit(&mut self, entry: Result<ignore::DirEntry, ignore::Error>) -> WalkState {
+                    let Ok(entry) = entry else {
+                        return WalkState::Continue; // unreadable entries were always skipped
+                    };
+                    if self.ctx.enough.load(Ordering::Relaxed) {
+                        return WalkState::Quit;
+                    }
+                    if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+                        return WalkState::Continue;
+                    }
+                    let path = entry.path();
+                    if !read_search_text(path, &mut self.buf).unwrap_or(false) {
+                        return WalkState::Continue;
+                    }
+                    let rel = path
+                        .strip_prefix(self.ctx.root)
+                        .unwrap_or(path)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    let Self {
+                        ctx,
+                        buf,
+                        local,
+                        line_truncated,
+                        searcher,
+                    } = self;
+                    let _ = searcher.search_slice(
+                        ctx.matcher,
+                        buf,
+                        UTF8(|line_num, line| {
+                            if local.len() < ctx.max_matches {
+                                let preview =
+                                    GrepMatch::preview(line.trim_end_matches(&['\r', '\n'][..]));
+                                *line_truncated |= matches!(preview, std::borrow::Cow::Owned(_));
+                                local.push(GrepMatch {
+                                    path: rel.clone(),
+                                    line_number: line_num,
+                                    line_text: preview.into_owned(),
+                                });
+                                Ok(true)
+                            } else {
+                                Ok(false)
+                            }
+                        }),
+                    );
+                    if local.len() >= ctx.max_matches {
+                        ctx.enough.store(true, Ordering::Relaxed);
+                        self.merge();
+                        return WalkState::Quit;
+                    }
+                    WalkState::Continue
+                }
+            }
+
+            struct GrepBuilder<'a> {
+                ctx: &'a GrepCtx<'a>,
+            }
+
+            impl<'a> ParallelVisitorBuilder<'a> for GrepBuilder<'a> {
+                fn build(&mut self) -> Box<dyn ParallelVisitor + 'a> {
+                    Box::new(GrepVisitor {
+                        ctx: self.ctx,
+                        buf: Vec::new(),
+                        searcher: Searcher::new(),
+                        local: Vec::new(),
+                        line_truncated: false,
+                    })
+                }
+            }
+
+            let enough = AtomicBool::new(false);
+            let accum = Mutex::new(Accum::default());
+            let ctx = GrepCtx {
+                matcher: &matcher,
+                root: &root,
+                max_matches,
+                enough: &enough,
+                accum: &accum,
+            };
+            let mut builder = GrepBuilder { ctx: &ctx };
+            search_walk_builder(&base)
+                .threads(search_walk_threads())
+                .build_parallel()
+                .visit(&mut builder);
+
+            let mut acc = accum.into_inner().unwrap_or_default();
+            // The parallel walk interleaves files across workers: restore the
+            // deterministic (path, line_number) contract before returning.
+            acc.matches
+                .sort_by(|a, b| (&a.path, a.line_number).cmp(&(&b.path, b.line_number)));
+            acc.matches.truncate(max_matches);
+            Ok((acc.matches, acc.line_truncated))
         })
         .await
         .map_err(|e| WorkspaceError::Remote(e.to_string()))?
@@ -555,7 +803,7 @@ impl WorkspacePort for LocalWorkspacePort {
             env: req.env,
             cancel,
         };
-        let result = run_shell_command(run_req).await?;
+        let result = run_shell_with_filtered_env(run_req).await?;
         #[cfg(windows)]
         let result =
             windows_capture::recover(result, outfile, req.command, req.output_max_chars).await?;
@@ -569,6 +817,162 @@ mod local_write;
 mod grep_tests {
     use super::*;
     use std::borrow::Cow;
+
+    #[test]
+    fn ssh_glob_checks_posix_components_not_string_prefixes() {
+        let root = Path::new("/srv/repo");
+        for bad in ["/srv/repo2", "../other", "/srv/repo/../other", r"..\other", "C:/repo", "//host/share", "link /."] {
+            assert!(posix_search::confined_glob(root, Path::new(bad), "**/*.rs", 10).is_err(), "{bad}");
+        }
+        for path in ["./src/a'b", "/srv/repo/src/a'b"] {
+            let (base, cmd) = posix_search::confined_glob(root, Path::new(path), "**/*.rs", 10).unwrap();
+            assert_eq!(base, "/srv/repo/src/a'b");
+            assert!(cmd.contains("p='./''src'") && cmd.contains("last='./''a'\\''b'"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn local_and_ssh_glob_deny_symlink_roots_and_ancestors() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(outside.join("nested")).unwrap();
+        std::fs::write(outside.join("file"), "").unwrap();
+        symlink(&outside, root.join("link")).unwrap();
+        symlink(outside.join("file"), root.join("file")).unwrap();
+        let ws = LocalWorkspacePort::new(&root);
+        for path in ["link", "link/nested", "file", "src"] {
+            let allowed = path == "src";
+            let path = Path::new(path);
+            assert_eq!(ws.glob("**/*", Some(path), 10).await.is_ok(), allowed);
+            // Exercise the single atomic SSH command against a disposable fixture, no SSH connection.
+            let (base, cmd) = posix_search::confined_glob(&root, path, "**/*", 10).unwrap();
+            let output = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(&cmd)
+                .output()
+                .unwrap();
+            let res = posix_search::checked_confined_output(
+                &base,
+                (
+                    String::from_utf8_lossy(&output.stdout).into_owned(),
+                    String::from_utf8_lossy(&output.stderr).into_owned(),
+                    output.status.code().unwrap(),
+                ),
+            );
+            assert_eq!(res.is_ok(), allowed, "path={}", path.display());
+        }
+    }
+
+    #[tokio::test]
+    async fn searches_prune_descendants_but_not_explicit_roots() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = LocalWorkspacePort::new(dir.path());
+        for name in [".git", ".svn", ".hg", "node_modules", "target", "targeted"] {
+            let nested = dir.path().join("src").join(name);
+            std::fs::create_dir_all(&nested).unwrap();
+            std::fs::write(nested.join("a.txt"), "needle").unwrap();
+        }
+        for (root, expected) in [
+            (None, "src/targeted/a.txt"),
+            (Some(Path::new("src/.git")), "src/.git/a.txt"),
+            (Some(Path::new("src/target")), "src/target/a.txt"),
+            (Some(Path::new("src/.hg/a.txt")), "src/.hg/a.txt"),
+        ] {
+            assert_eq!(ws.glob("**/*.txt", root, 100).await.unwrap(), vec![expected]);
+            let hits = ws.grep("needle", root, 100).await.unwrap();
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].path, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn parallel_grep_orders_matches_by_path_then_line_deterministically() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = LocalWorkspacePort::new(dir.path());
+        // Creation order differs from sorted order, and each file has multiple
+        // hits, so an unordered parallel walk would interleave without the sort.
+        for name in ["zeta.md", "alpha.md", "mid.md"] {
+            std::fs::write(dir.path().join(name), "hit 1\nhit 2\nhit 3\n").unwrap();
+        }
+        std::fs::create_dir_all(dir.path().join("sub")).unwrap();
+        std::fs::write(dir.path().join("sub").join("beta.md"), "hit\n").unwrap();
+        let (hits, clipped) = ws.grep_with_truncation("hit", None, 100).await.unwrap();
+        assert!(!clipped);
+        let got: Vec<_> = hits
+            .iter()
+            .map(|h| (h.path.as_str(), h.line_number))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("alpha.md", 1),
+                ("alpha.md", 2),
+                ("alpha.md", 3),
+                ("mid.md", 1),
+                ("mid.md", 2),
+                ("mid.md", 3),
+                ("sub/beta.md", 1),
+                ("zeta.md", 1),
+                ("zeta.md", 2),
+                ("zeta.md", 3),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn parallel_grep_stops_early_at_max_matches_in_sorted_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = LocalWorkspacePort::new(dir.path());
+        for i in 0..50 {
+            std::fs::write(dir.path().join(format!("f{i:02}.txt")), "needle\nneedle\n").unwrap();
+        }
+        let (hits, clipped) = ws
+            .grep_with_truncation("needle", None, 7)
+            .await
+            .unwrap();
+        assert!(!clipped);
+        assert_eq!(hits.len(), 7);
+        // Which files the early-stopped workers visited is scheduler-dependent;
+        // the (path, line_number) order of whatever is returned must stay stable.
+        assert!(hits.windows(2).all(|w| (&w[0].path, w[0].line_number)
+            < (&w[1].path, w[1].line_number)));
+    }
+
+    #[tokio::test]
+    async fn parallel_grep_zero_max_matches_returns_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "needle\n").unwrap();
+        let ws = LocalWorkspacePort::new(dir.path());
+        let (hits, clipped) = ws.grep_with_truncation("needle", None, 0).await.unwrap();
+        assert!(hits.is_empty() && !clipped);
+    }
+
+    #[tokio::test]
+    async fn grep_skips_late_nul_invalid_utf8_and_oversize_before_emitting_hits() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let ws = LocalWorkspacePort::new(dir.path());
+        for (name, byte) in [("nul", 0u8), ("invalid", 0xff)] {
+            let mut bytes = b"needle\n".to_vec();
+            bytes.extend([b'a'; 9000]);
+            bytes.push(byte);
+            std::fs::write(dir.path().join(name), bytes).unwrap();
+        }
+        let mut file = std::fs::File::create(dir.path().join("large")).unwrap();
+        file.write_all(b"needle\n").unwrap();
+        for _ in 0..MAX_GREP_BYTES / 8192 {
+            file.write_all(&[b'a'; 8192]).unwrap();
+        }
+        drop(file);
+        std::fs::write(dir.path().join("small"), "needle").unwrap();
+        let hits = ws.grep("needle", None, 100).await.unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].path, "small");
+    }
 
     #[test]
     fn preview_borrows_exactly_at_the_scalar_limit() {
@@ -1259,5 +1663,21 @@ impl HostPorts {
             checkpoints: Arc::new(NoopCheckpointPort),
             events: Arc::new(NoopEventSink),
         }
+    }
+}
+
+#[cfg(test)]
+mod grep_error_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn grep_lookaround_regex_reports_invalid_pattern_not_invalid_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let port = LocalWorkspacePort::new(dir.path());
+        let err = port.grep(r"foo(?!bar)", None, 10).await.unwrap_err();
+        let msg = err.to_string();
+        assert!(matches!(err, WorkspaceError::InvalidPattern(_)), "{msg}");
+        assert!(msg.contains("invalid regex pattern"), "{msg}");
+        assert!(msg.contains("look-around"), "{msg}");
     }
 }

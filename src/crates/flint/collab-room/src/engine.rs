@@ -1518,7 +1518,9 @@ impl CollabRoomManager {
                 new_epoch: None,
                 mounted_agents: all_local_grants,
             })?;
-            self.append_local_event_tx(tx, rid.as_str(), meta.current_epoch, &epoch_key, &payload)
+            let env = self.append_local_event_tx(tx, rid.as_str(), meta.current_epoch, &epoch_key, &payload)?;
+            enqueue_pending_broadcast_conn(tx, &env)?;
+            Ok(env)
         })?;
 
         Ok((self.build_summary(&journal)?, env))
@@ -1541,6 +1543,141 @@ impl CollabRoomManager {
             if let Some(allow)=allow_project_memory_read {agent.allow_project_memory_read=allow;}
             Ok(agent)
         })
+    }
+
+    /// Unmount a locally mounted agent, revoke its pending mentions, and broadcast `member.update`.
+    pub fn unmount_agent(
+        &self,
+        room_id: &str,
+        room_agent_id: &str,
+    ) -> CollabRoomResult<(RoomSummaryView, SignedRoomEnvelope)> {
+        let rid = RoomId::parse(room_id)?;
+        let lock = self.room_lock(rid.as_str());
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut journal = self.open_existing_journal(rid.as_str())?;
+        let env = journal.with_immediate_tx(|tx| {
+            let meta = load_meta_conn(tx)?
+                .ok_or_else(|| CollabRoomError::RoomNotFound(room_id.into()))?;
+            let mut member = get_member_conn(tx, &self.device_id())?
+                .filter(|m| m.active && meta.status == "active")
+                .ok_or_else(|| CollabRoomError::PermissionDenied("inactive membership".into()))?;
+            let removed = crate::journal::delete_local_agent_grant_conn(tx, room_agent_id)?;
+            if !removed {
+                return Err(CollabRoomError::InvalidState(format!(
+                    "mounted agent '{room_agent_id}' not found"
+                )));
+            }
+            let remaining = list_local_agent_grants_conn(tx)?;
+            member.mounted_agents = remaining.clone();
+            upsert_member_conn(tx, &member)?;
+            let epoch_key = get_epoch_key_conn(tx, meta.current_epoch)?.ok_or_else(|| {
+                CollabRoomError::MissingEpochKey {
+                    room_id: room_id.to_string(),
+                    epoch: meta.current_epoch,
+                }
+            })?;
+            let payload = RoomEventPayload::member_update(MemberUpdatePayload {
+                action: MemberUpdateAction::Updated,
+                device_id: member.device_id,
+                principal_id: Some(member.principal_id),
+                x25519_pub: Some(member.x25519_pub),
+                display_name: Some(member.display_name),
+                role: member.role,
+                new_epoch: None,
+                mounted_agents: remaining,
+            })?;
+            let env = self.append_local_event_tx(tx, rid.as_str(), meta.current_epoch, &epoch_key, &payload)?;
+            enqueue_pending_broadcast_conn(tx, &env)?;
+            Ok(env)
+        })?;
+        Ok((self.build_summary(&journal)?, env))
+    }
+
+    /// Update room name / description and broadcast `room.meta`.
+    pub fn rename_room(
+        &self,
+        room_id: &str,
+        name: String,
+        description: Option<String>,
+    ) -> CollabRoomResult<(RoomSummaryView, SignedRoomEnvelope)> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() || trimmed.len() > 120 {
+            return Err(CollabRoomError::InvalidState(
+                "room name must be 1..=120 characters".into(),
+            ));
+        }
+        let rid = RoomId::parse(room_id)?;
+        let lock = self.room_lock(rid.as_str());
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut journal = self.open_existing_journal(rid.as_str())?;
+        let env = journal.with_immediate_tx(|tx| {
+            let mut meta = load_meta_conn(tx)?
+                .ok_or_else(|| CollabRoomError::RoomNotFound(room_id.into()))?;
+            let member = get_member_conn(tx, &self.device_id())?
+                .filter(|m| m.active && meta.status == "active")
+                .ok_or_else(|| CollabRoomError::PermissionDenied("inactive membership".into()))?;
+            if !member.role.can_manage_members() {
+                return Err(CollabRoomError::PermissionDenied(
+                    "only room owner or admin can rename the room".into(),
+                ));
+            }
+            meta.name = trimmed.to_string();
+            if let Some(desc) = description {
+                meta.description = desc.trim().to_string();
+            }
+            meta.updated_at = now_unix_secs();
+            save_meta_conn(tx, &meta)?;
+            let epoch_key = get_epoch_key_conn(tx, meta.current_epoch)?.ok_or_else(|| {
+                CollabRoomError::MissingEpochKey {
+                    room_id: room_id.to_string(),
+                    epoch: meta.current_epoch,
+                }
+            })?;
+            let payload = RoomEventPayload::room_meta(RoomMetaPayload {
+                name: meta.name.clone(),
+                description: meta.description.clone(),
+                project_slug: meta.project_slug.clone(),
+                git_collab: meta.git_collab.clone(),
+            })?;
+            let env = self.append_local_event_tx(tx, rid.as_str(), meta.current_epoch, &epoch_key, &payload)?;
+            enqueue_pending_broadcast_conn(tx, &env)?;
+            Ok(env)
+        })?;
+        Ok((self.build_summary(&journal)?, env))
+    }
+
+    /// Persist a relay URL into room metadata so reconnects and invites keep it.
+    pub fn persist_relay_url(&self, room_id: &str, relay_url: &str) -> CollabRoomResult<()> {
+        let trimmed = relay_url.trim();
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+        let rid = RoomId::parse(room_id)?;
+        let lock = self.room_lock(rid.as_str());
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut journal = self.open_existing_journal(rid.as_str())?;
+        journal.with_immediate_tx(|tx| {
+            let Some(mut meta) = load_meta_conn(tx)? else {
+                return Ok(());
+            };
+            meta.relay_urls.retain(|u| u != trimmed);
+            meta.relay_urls.insert(0, trimmed.to_string());
+            meta.updated_at = now_unix_secs();
+            save_meta_conn(tx, &meta)?;
+            Ok(())
+        })
+    }
+
+    /// Permanently delete local room journal & room memory directory.
+    pub fn delete_room(&self, room_id: &str) -> CollabRoomResult<()> {
+        let rid = RoomId::parse(room_id)?;
+        let lock = self.room_lock(rid.as_str());
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = self.room_dir_checked(rid.as_str())?;
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn validate_project_root(&self, path:&Path)->CollabRoomResult<PathBuf> {
@@ -2186,22 +2323,53 @@ impl CollabRoomManager {
 
     /// Mark a local room as `left` without destroying historical ledger data.
     pub fn leave_room(&self, room_id: &str) -> CollabRoomResult<RoomSummaryView> {
+        let (summary, _) = self.leave_room_with_broadcast(room_id)?;
+        Ok(summary)
+    }
+
+    /// Mark a local room as `left` and produce an encrypted `member.update(Left)` envelope if active.
+    pub fn leave_room_with_broadcast(
+        &self,
+        room_id: &str,
+    ) -> CollabRoomResult<(RoomSummaryView, Option<SignedRoomEnvelope>)> {
         let rid = RoomId::parse(room_id)?;
         let lock = self.room_lock(rid.as_str());
         let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut journal = self.open_existing_journal(rid.as_str())?;
-        journal.with_immediate_tx(|tx| {
+        let env = journal.with_immediate_tx(|tx| {
             let mut meta = load_meta_conn(tx)?
                 .ok_or_else(|| CollabRoomError::RoomNotFound(room_id.to_string()))?;
+            let maybe_env = if meta.status == "active" {
+                if let (Some(member), Some(epoch_key)) = (
+                    get_member_conn(tx, &self.device_id())?.filter(|m| m.active),
+                    get_epoch_key_conn(tx, meta.current_epoch)?,
+                ) {
+                    let payload = RoomEventPayload::member_update(MemberUpdatePayload {
+                        action: MemberUpdateAction::Updated,
+                        device_id: member.device_id,
+                        principal_id: Some(member.principal_id),
+                        x25519_pub: None,
+                        display_name: Some(member.display_name),
+                        role: member.role,
+                        new_epoch: None,
+                        mounted_agents: Vec::new(),
+                    })?;
+                    self.append_local_event_tx(tx, rid.as_str(), meta.current_epoch, &epoch_key, &payload).ok()
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             let now = now_unix_secs();
             meta.status = RoomLifecycleStatus::Left.as_str().to_string();
             meta.updated_at = now;
             save_meta_conn(tx, &meta)?;
             clear_pending_join_conn(tx, rid.as_str())?;
             revoke_all_room_mentions_conn(tx, now)?;
-            Ok(())
+            Ok(maybe_env)
         })?;
-        self.build_summary(&journal)
+        Ok((self.build_summary(&journal)?, env))
     }
 
     /// List all local rooms stored under `<collab_root>/rooms/`.

@@ -14,7 +14,7 @@ use axum::{Json, Router};
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 
-use flint_harness::{HarnessRegistry, RUN_CODE_TOOL_NAME};
+use flint_harness::{HarnessRegistry, RunCodeTool, RUN_CODE_TOOL_NAME};
 use flint_kernel::providers::StreamEvent;
 use flint_kernel::transcript::sha256_hex;
 use flint_kernel::{
@@ -318,7 +318,7 @@ async fn bench_ttft_parallel_readonly_wave_and_preset_hotswap_latency() {
                 0,
             ),
             1 => sse_responses_text("Parallel wave finished.", 1400, 1000),
-            // Round 2 (Code PTC preset): batch all 8 file reads in ONE RunCode call
+            // Round 2 (PTC via RunCode): batch all 8 file reads in ONE RunCode call
             2 => sse_responses_tool_calls(
                 &[(
                     "ptc1",
@@ -370,31 +370,34 @@ async fn bench_ttft_parallel_readonly_wave_and_preset_hotswap_latency() {
     );
     assert!(ttft_ms < 250, "expected low TTFT (<250ms), got {ttft_ms}ms");
 
-    // Measure 11-preset hot-swap cycle latency.
+    // Measure 6-preset hot-swap cycle latency (the six full-scenario core modes).
     let swap_t0 = Instant::now();
     for preset in [
         "plan",
-        "verify",
-        "debug",
-        "swarm",
-        "autopilot",
-        "code",
-        "freehand",
         "research",
         "review",
-        "creator",
-        "code",
+        "autopilot",
+        "freehand",
+        "standard",
     ] {
         reg.apply_to_session(&mut session, preset).await.unwrap();
     }
-    let avg_swap_ms = swap_t0.elapsed().as_secs_f64() * 1000.0 / 11.0;
+    let avg_swap_ms = swap_t0.elapsed().as_secs_f64() * 1000.0 / 6.0;
     assert!(
         avg_swap_ms < 25.0,
         "expected fast preset hot-swap (<25ms avg), got {avg_swap_ms:.2}ms"
     );
 
-    // Execute PTC batch turn in `code` preset.
+    // Execute PTC batch turn: RunCode (mounted on `standard`) batches all 8 file reads
+    // into one sandbox call instead of eight separate tool round-trips.
     let ptc_t0 = Instant::now();
+    session.tools().register(
+        ScopeId::new(),
+        Arc::new(RunCodeTool::new(
+            session.tools().clone(),
+            session.extensions().clone(),
+        )),
+    );
     let ptc_out = session.submit_turn("Sum f0..f7 in RunCode", vec![]).await;
     let ptc_ms = ptc_t0.elapsed().as_millis();
     assert!(matches!(ptc_out, KernelTurnOutcome::Completed(_)));

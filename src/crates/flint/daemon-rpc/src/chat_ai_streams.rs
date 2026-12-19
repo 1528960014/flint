@@ -2366,6 +2366,250 @@ pub(crate) async fn try_generate_commit_message_with_llm(
     )
 }
 
+const SESSION_TITLE_LLM_TIMEOUT: Duration = Duration::from_secs(12);
+const SESSION_TITLE_INPUT_MAX_CHARS: usize = 400;
+
+fn truncate_title_input(text: &str, max_chars: usize) -> String {
+    if text.chars().count() > max_chars {
+        format!("{}...", text.chars().take(max_chars).collect::<String>())
+    } else {
+        text.to_string()
+    }
+}
+
+fn strip_think_blocks(raw: &str) -> String {
+    let mut out = raw.to_string();
+    while let Some(start) = out.find("<think>") {
+        let after = start + "<think>".len();
+        if let Some(rel_end) = out[after..].find("</think>") {
+            let end = after + rel_end + "</think>".len();
+            out.replace_range(start..end, "");
+        } else {
+            out.truncate(start);
+            break;
+        }
+    }
+    out
+}
+
+pub(crate) fn sanitize_generated_session_title(raw: &str, max_length: usize) -> Option<String> {
+    let cleaned = strip_think_blocks(raw);
+    let mut title = cleaned
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("")
+        .to_string();
+    loop {
+        let mut trimmed = title
+            .trim()
+            .trim_matches(|ch: char| {
+                matches!(
+                    ch,
+                    '"' | '\'' | '`' | '“' | '”' | '‘' | '’' | '「' | '」' | '《' | '》' | '【' | '】'
+                )
+            })
+            .trim_start_matches(|ch: char| matches!(ch, '#' | '-' | '*' | '>' | ' '))
+            .trim()
+            .to_string();
+        for prefix in ["Session title:", "Title:", "标题：", "标题:"] {
+            if let Some(rest) = trimmed.strip_prefix(prefix) {
+                trimmed = rest.trim().to_string();
+            }
+        }
+        if trimmed.len() == title.len() {
+            break;
+        }
+        title = trimmed;
+    }
+    let title = title
+        .trim_end_matches(|ch: char| {
+            matches!(
+                ch,
+                '。' | '.' | '？' | '?' | '！' | '!' | '，' | ',' | '；' | ';' | '：' | ':' | '…'
+            )
+        })
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if title.is_empty() {
+        return None;
+    }
+    let cap = max_length.clamp(8, 120);
+    if title.chars().count() > cap {
+        Some(title.chars().take(cap).collect::<String>())
+    } else {
+        Some(title)
+    }
+}
+
+fn build_session_title_prompts(
+    user_message: &str,
+    assistant_reply: Option<&str>,
+    max_length: usize,
+    lang_code: Option<&str>,
+) -> (String, String) {
+    let has_cjk = user_message
+        .chars()
+        .any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c));
+    let language_instruction = match lang_code.map(str::trim).unwrap_or("") {
+        code if code.to_ascii_lowercase().starts_with("zh") || (code.is_empty() && has_cjk) => {
+            "Write the title in Simplified Chinese (unless the user explicitly wrote in another language)"
+        }
+        code if code.to_ascii_lowercase().starts_with("en") => {
+            "Write the title in English (unless the user explicitly wrote in another language)"
+        }
+        _ => "Match the language of the user message",
+    };
+
+    let cap = max_length.clamp(8, 120);
+    let system_prompt = format!(
+        "You are a session title generator for a developer/assistant workspace sidebar. Generate a clear, scannable, topic-first title so the user can easily find this conversation later.\n\nRequirements:\n- Length: ideally 6-16 Chinese characters (or 3-7 English words), never exceeding {cap} characters\n- {language_instruction}\n- Extract the concrete subject + action/intent (e.g. 'Spark 首页重做方案', 'Prism 主题断层排查', 'Antigravity 额度查询')\n- Ignore greetings/filler ('你好', '在吗', '请问', '帮我看看', '我发现', 'hi'), leading numbering ('1.'), raw URL schemes ('https://'), and raw local file paths unless a filename is the actual topic\n- When an assistant reply excerpt is provided, synthesize the real task discussed across user and assistant rather than echoing a vague opening\n- Output ONLY the plain title text: no quotes, no brackets, no markdown, no trailing punctuation"
+    );
+
+    let truncated_message = truncate_title_input(user_message.trim(), SESSION_TITLE_INPUT_MAX_CHARS);
+    let assistant_excerpt = assistant_reply
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|reply| truncate_title_input(reply, SESSION_TITLE_INPUT_MAX_CHARS));
+    let user_prompt = match assistant_excerpt {
+        Some(reply) => format!(
+            "User message:\n{truncated_message}\n\nAssistant reply excerpt:\n{reply}\n\nSession title:"
+        ),
+        None => format!("User message:\n{truncated_message}\n\nSession title:"),
+    };
+    (system_prompt, user_prompt)
+}
+
+async fn resolve_session_title_model(
+    config_store: &Arc<ConfigStore>,
+    kernel_manager: Option<&Arc<crate::kernel::DaemonKernelManager>>,
+) -> Option<ResolvedModelConfig> {
+    let explicit_ref = config_store
+        .get_path(Some("ai.task_models.session_title"))
+        .await
+        .ok()
+        .and_then(|val| match val {
+            Value::String(s) => {
+                let t = s.trim().to_string();
+                (!t.is_empty() && !t.eq_ignore_ascii_case("inherit")).then_some(t)
+            }
+            Value::Object(map) => {
+                let mode = map
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if mode == "inherit" {
+                    None
+                } else {
+                    map.get("model_id")
+                        .or_else(|| map.get("modelId"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                }
+            }
+            _ => None,
+        });
+
+    if let Some(ref model_id) = explicit_ref {
+        if let Some(resolved) =
+            resolve_catalog_model(config_store, kernel_manager, &[model_id.as_str()]).await
+        {
+            return Some(resolved);
+        }
+    }
+    resolve_catalog_model(config_store, kernel_manager, &["fast", "economy", "primary"]).await
+}
+
+pub(crate) async fn generate_session_title_with_llm(
+    config_store: &Arc<ConfigStore>,
+    kernel_manager: Option<&Arc<crate::kernel::DaemonKernelManager>>,
+    user_message: &str,
+    assistant_reply: Option<&str>,
+    max_length: usize,
+) -> Option<String> {
+    let trimmed = user_message.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let resolved = resolve_session_title_model(config_store, kernel_manager).await?;
+    ensure_tls_crypto_provider();
+
+    let lang_code = config_store
+        .get_path(Some("app.language"))
+        .await
+        .ok()
+        .and_then(|v| v.as_str().map(ToString::to_string));
+    let (system_prompt, user_prompt) =
+        build_session_title_prompts(trimmed, assistant_reply, max_length, lang_code.as_deref());
+
+    let mut cfg: FreehandConfig =
+        build_kernel_config_from_resolved(&resolved, std::env::temp_dir(), None, Some(512));
+    cfg.stream = true;
+    cfg.parallel_tool_calls = false;
+
+    let provider = Provider::new(cfg.provider);
+    let user_item = provider.user_message(&[json!({
+        "type": "input_text",
+        "text": user_prompt
+    })]);
+    let items = [user_item];
+    let tools: [Value; 0] = [];
+    let mut request_ends = Vec::new();
+    let mut no_stream_options = false;
+    let mut unsupported_reasoning_fields = HashSet::new();
+    let cancel = CancellationToken::new();
+    let session_tag = format!("session-title-{}", Uuid::new_v4());
+    let api_key_ref = cfg.api_key.as_deref();
+
+    let mut raw_text = String::new();
+    let send_result = {
+        let mut before_send = |_info: &flint_kernel::providers::OutgoingRequestInfo<'_>| {};
+        let mut on_stream = |evt: StreamEvent| {
+            if let StreamEvent::TextDelta(text) = evt {
+                raw_text.push_str(&text);
+            }
+        };
+        let mut send_ctx = SendContext {
+            cfg: &cfg,
+            prompt: &system_prompt,
+            items: &items,
+            tools: &tools,
+            session_id: &session_tag,
+            api_key: api_key_ref,
+            request_ends: &mut request_ends,
+            no_stream_options: &mut no_stream_options,
+            unsupported_reasoning_fields: &mut unsupported_reasoning_fields,
+            cancel: cancel.clone(),
+            before_send: &mut before_send,
+            on_stream: &mut on_stream,
+        };
+        tokio::time::timeout(SESSION_TITLE_LLM_TIMEOUT, provider.send(&mut send_ctx)).await
+    };
+
+    let resp = match send_result {
+        Ok(Ok(resp)) => resp,
+        Ok(Err(err)) => {
+            log::warn!("Session title LLM generation failed ({err}); falling back to heuristic");
+            return None;
+        }
+        Err(_) => {
+            log::warn!("Session title LLM generation timed out; falling back to heuristic");
+            return None;
+        }
+    };
+
+    if raw_text.trim().is_empty() {
+        let (_, _, digested) = provider.digest(&resp, false);
+        raw_text = digested;
+    }
+
+    sanitize_generated_session_title(&raw_text, max_length)
+}
+
 // ============================================================================
 // 5. Real Daemon Health & Runtime Statistics Probes
 // ============================================================================

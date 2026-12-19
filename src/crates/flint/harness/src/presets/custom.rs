@@ -1,6 +1,6 @@
 //! Custom user-authored Harness Presets discovered from `.flint/presets/*.json`.
 //!
-//! Allows users (and `CreatorPreset`) to author declarative Harness recipes on disk without
+//! Allows users to author declarative Harness recipes on disk without
 //! recompiling Rust, hot-load them into `HarnessRegistry`, and hot-swap into them mid-session.
 
 use std::collections::HashSet;
@@ -15,8 +15,8 @@ use flint_kernel::{KernelExtension, KernelSession, KernelTool, ToolCallDecision}
 use crate::extensions::{ReadOnlyGuardExtension, VerifyLoopExtension};
 use crate::preset::{HarnessPreset, HarnessPresetInfo};
 use crate::presets::{
-    AutopilotPreset, CodePreset, DebugPreset, FreehandPreset, PlanPreset, ResearchPreset,
-    ReviewPreset, StandardPreset, StandardPresetOptions, SwarmPreset, VerifyPreset,
+    AutopilotPreset, FreehandPreset, PlanPreset, ResearchPreset, ReviewPreset, StandardPreset,
+    StandardPresetOptions,
 };
 
 /// Declarative on-disk specification for a user-authored Harness Preset.
@@ -194,14 +194,16 @@ impl CustomPreset {
         Self { spec, options }
     }
 
+    /// Resolve the base recipe for a custom preset. Retired builtin modes map onto the six
+    /// core modes exactly like `map_agent_type_to_preset` (`verify` -> `autopilot`,
+    /// `code`/`ptc`/`debug`/`swarm`/`creator` -> `standard`) so pre-existing
+    /// `.flint/presets/*.json` files keep loading after the mode slim-down.
     fn base_preset(&self) -> Box<dyn HarnessPreset> {
         match self.spec.base_preset.trim().to_ascii_lowercase().as_str() {
-            "plan" => Box::new(PlanPreset::with_options(self.options.clone())),
-            "verify" => Box::new(VerifyPreset::with_options(self.options.clone())),
-            "debug" => Box::new(DebugPreset::with_options(self.options.clone())),
-            "swarm" => Box::new(SwarmPreset::with_options(self.options.clone())),
-            "autopilot" => Box::new(AutopilotPreset::with_options(self.options.clone())),
-            "code" | "ptc" => Box::new(CodePreset::with_options(self.options.clone())),
+            "plan" | "architect" => Box::new(PlanPreset::with_options(self.options.clone())),
+            "autopilot" | "goal" | "verify" => {
+                Box::new(AutopilotPreset::with_options(self.options.clone()))
+            }
             "freehand" => Box::new(FreehandPreset::new()),
             "research" => Box::new(ResearchPreset::with_options(self.options.clone())),
             "review" => Box::new(ReviewPreset::with_options(self.options.clone())),

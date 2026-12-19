@@ -345,9 +345,11 @@ function TrendChart({ stats, timeZone }: { stats: UsageStatistics; timeZone: str
 
 function UsageDetails({ stats, timeZone }: { stats: UsageStatistics; timeZone: string }) {
   const { t, formatNumber } = useI18n('settings/usage');
-  const cacheHitRate = stats.totalCacheReportedInputTokens > 0
-    ? stats.totalCachedTokens / stats.totalCacheReportedInputTokens
-    : null;
+  const cacheHitRate = typeof stats.cacheHitRate === 'number' && Number.isFinite(stats.cacheHitRate)
+    ? stats.cacheHitRate
+    : stats.totalCacheReportedInputTokens > 0
+      ? stats.totalCachedTokens / stats.totalCacheReportedInputTokens
+      : null;
 
   return (
     <ConfigPageSection

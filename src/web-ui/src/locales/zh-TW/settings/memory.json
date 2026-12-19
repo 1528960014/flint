@@ -43,13 +43,16 @@
     "errors": {
       "loadFailed": "無法讀取雲端嵌入設定：{{error}}",
       "unavailable": "M12 後端尚未串接雲端嵌入介面。",
-      "saveFailed": "儲存失敗：{{error}}"
+      "saveFailed": "儲存失敗：{{error}}",
+      "reindexFailed": "重建索引失敗：{{error}}"
     },
+    "reindexSuccess": "已完成索引重建與向量補齊（共 {{count}} 筆記憶）。",
     "actions": {
       "retry": "重試",
       "save": "儲存設定",
       "saveAndEnable": "儲存並啟用",
-      "test": "測試連線"
+      "test": "測試連線",
+      "reindex": "補齊/重建索引"
     },
     "fields": {
       "endpoint": {

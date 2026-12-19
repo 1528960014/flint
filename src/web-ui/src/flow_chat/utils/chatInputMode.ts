@@ -305,6 +305,43 @@ export function isPrimarySlashActionVisible(params: {
   return params.actionId === 'btw' || params.canLaunchReview;
 }
 
+const KERNEL_PRESET_MODE_IDS = new Set([
+  // The six full-scenario core modes...
+  'plan',
+  'autopilot',
+  'goal',
+  'freehand',
+  'research',
+  'review',
+  // ...and retired builtin modes kept so legacy saved sessions still hydrate
+  // as explicit kernel presets instead of being snapped back to `Claw`
+  // (`resolveKernelPresetIdFromMode` remaps them onto the core six).
+  'verify',
+  'debug',
+  'swarm',
+  'orchestrate',
+  'orchestrator',
+  'code',
+  'ptc',
+  'creator',
+]);
+
+/**
+ * Built-in or custom Flint Kernel preset IDs selected via `KernelPresetSelector`
+ * (other than `standard`). These are valid session execution modes in both normal
+ * and assistant workspaces and must not be snapped back to `Claw` / `Standard`
+ * by legacy workspace-mode hydration.
+ */
+export function isExplicitKernelPresetMode(value: string | null | undefined): boolean {
+  const trimmed = value?.trim().toLowerCase() ?? '';
+  if (!trimmed) return false;
+  if (trimmed.startsWith('kernel:') || trimmed.startsWith('flint:')) {
+    const slug = trimmed.slice(trimmed.indexOf(':') + 1).trim();
+    return slug.length > 0 && slug !== 'standard';
+  }
+  return KERNEL_PRESET_MODE_IDS.has(trimmed);
+}
+
 export function resolveWorkspaceChatInputMode(params: {
   currentMode: string;
   isAssistantWorkspace: boolean;
@@ -312,7 +349,16 @@ export function resolveWorkspaceChatInputMode(params: {
 }): string | null {
   const normalizedSessionMode = normalizeAgentTypeString(params.sessionMode);
 
+  // Respect explicit Flint Kernel preset selections (e.g. `autopilot`, `plan`,
+  // `review`, `freehand`) even inside Assistant workspaces.
+  if (isExplicitKernelPresetMode(normalizedSessionMode)) {
+    return normalizedSessionMode === params.currentMode ? null : normalizedSessionMode;
+  }
+
   if (params.isAssistantWorkspace) {
+    if (!normalizedSessionMode && isExplicitKernelPresetMode(params.currentMode)) {
+      return null;
+    }
     return params.currentMode === 'Claw' ? null : 'Claw';
   }
 
@@ -343,6 +389,16 @@ export function resolveAvailableChatInputMode(params: {
   );
   const normalizedSessionMode = normalizeAgentTypeString(params.sessionMode);
   const synchronizedMode = resolveWorkspaceChatInputMode(params);
+
+  // Explicit Flint Kernel preset bindings (e.g. `autopilot`, `freehand`, `plan`,
+  // `review`) live outside the legacy agent catalog (`availableModeIds`) and are
+  // authoritative in both normal and assistant workspaces.
+  if (isExplicitKernelPresetMode(normalizedSessionMode)) {
+    return synchronizedMode;
+  }
+  if (!normalizedSessionMode && isExplicitKernelPresetMode(params.currentMode)) {
+    return null;
+  }
 
   // A persisted standard-Session mode is an execution binding, not a catalog
   // suggestion. If its source is temporarily unavailable, retain the logical

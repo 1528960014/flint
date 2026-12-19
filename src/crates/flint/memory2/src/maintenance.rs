@@ -29,6 +29,11 @@ pub use periodic::{cleanup_empty_session_dirs, run_consolidation_if_due};
 
 const STATE_FILE: &str = "auto-digest-state.json";
 const MAX_SESSIONS_PER_TICK: usize = 2;
+/// While user main sessions are still pending, delegated child sessions
+/// (`flint-delegation-*` / `subagent-*`) may consume at most one slot per
+/// sweep, so a burst of delegated work can never crowd out the user's own
+/// conversations. With no user backlog the quota widens to the full tick.
+const MAX_DELEGATED_PER_TICK: usize = 1;
 const FAILURE_BACKOFF_MS: u64 = 15 * 60 * 1_000;
 const MAX_MEMORIES_PER_DIGEST: usize = 3;
 const DUPLICATE_SIMILARITY: f32 = 0.85;
@@ -382,11 +387,27 @@ pub async fn run_digest_sweep(
     .await?;
     let mut report = DigestSweepReport::default();
     let mut attempted = HashSet::new();
-    for candidate in candidates {
+    // `candidates` is already ordered user-first by the scan. Delegated child
+    // sessions additionally run under a per-sweep quota whenever a user
+    // session is still pending; backoff, idempotent cursors and slot budgets
+    // are unchanged for both classes.
+    let (user_candidates, delegated_candidates): (Vec<_>, Vec<_>) =
+        candidates.into_iter().partition(|c| !c.delegated);
+    let had_user_backlog = !user_candidates.is_empty();
+    let delegated_quota = if had_user_backlog {
+        MAX_DELEGATED_PER_TICK
+    } else {
+        MAX_SESSIONS_PER_TICK
+    };
+    let mut delegated_attempted = 0usize;
+    for candidate in user_candidates.into_iter().chain(delegated_candidates) {
         if attempted.len() >= MAX_SESSIONS_PER_TICK {
             break;
         }
         let session_id = candidate.session_id.clone();
+        if candidate.delegated && delegated_attempted >= delegated_quota {
+            continue;
+        }
         // Discover the bounded tail even during legacy failure backoff; otherwise a
         // session admitted near day seven could expire before its first retry.
         let backing_off = state
@@ -398,6 +419,7 @@ pub async fn run_digest_sweep(
             continue;
         }
         let workspace = &workspaces[candidate.workspace];
+        let delegated = candidate.delegated;
         let candidate = std::sync::Arc::new(candidate);
         let selected = candidate.clone();
         let outcome = match blocking(move || scan::batch(&selected)).await {
@@ -408,6 +430,9 @@ pub async fn run_digest_sweep(
             Err(_) => Err("read turns"),
         };
         attempted.insert(session_id.clone());
+        if delegated {
+            delegated_attempted += 1;
+        }
         let cursor = state.sessions.entry(session_id.clone()).or_default();
         match outcome {
             Ok(None) => continue, // source changed during the call; rediscover next time

@@ -1848,7 +1848,8 @@
     "requestId": "請求 ID",
     "providerError": "服務商錯誤",
     "copy": "複製",
-    "copied": "已複製"
+    "copied": "已複製",
+    "undeliveredMessage": "訊息未能送達模型服務"
   },
   "deepResearchProtocol": {
     "phaseProgress": "{{current}} / {{total}}",
@@ -2560,7 +2561,20 @@
       "tasks": "任務",
       "collapseList": "收起列表",
       "expandList": "展開列表",
-      "summaryProgress": "{{task}} · {{completed}}/{{total}}"
+      "summaryProgress": "{{task}} · {{completed}}/{{total}}",
+      "autopilotTakeover": "Autopilot 里程碑帳本已接管進度，此清單僅作歷史記錄"
+    },
+    "autopilotGoal": {
+      "goalLocked": "目標已鎖定 · {{goal}} · {{count}} 個里程碑",
+      "goalLockedCount": "目標已鎖定 · {{count}} 個里程碑",
+      "milestoneUpdate": "[{{id}}] 狀態 → {{status}}",
+      "callFailed": "Autopilot 更新未生效",
+      "status": {
+        "pending": "等待",
+        "in_progress": "進行中",
+        "done": "完成",
+        "blocked": "受阻"
+      }
     },
     "snapshot": {
       "fileDiff": "快照檔案差異",
@@ -3919,6 +3933,59 @@
       "dismiss": "關閉提示"
     }
   },
+  "sessionTaskDock": {
+    "modeLabel": {
+      "autopilot": "巡航",
+      "standard": "任務",
+      "plan": "規劃",
+      "review": "審稿",
+      "research": "調研",
+      "freehand": "執行中"
+    },
+    "milestoneProgress": "里程碑 {{completed}}/{{total}}",
+    "taskProgress": "任務 {{completed}}/{{total}}",
+    "goalTitle": "目標",
+    "autopilotPlanLabel": "關聯規劃",
+    "autopilotVerifyModeLabel": "驗收方式",
+    "attentionBlocked": "需人工確認後才會繼續，請查看對話",
+    "stageLabel": "階段",
+    "planStage": {
+      "research": "摸底調研",
+      "weighing": "方案權衡",
+      "persisted": "規劃書已落盤"
+    },
+    "planFilesLabel": "摸底進度",
+    "planFiles": "已摸底 {{count}} 個檔案",
+    "planSearchesLabel": "搜尋次數",
+    "savedPlanLabel": "規劃書",
+    "reviewInspectedLabel": "審稿進度",
+    "reviewInspected": "已查 {{count}} 個檔案",
+    "reviewFindingsLabel": "發現",
+    "reviewFindings": "P0:{{p0}} · P1:{{p1}} · P2:{{p2}}",
+    "reviewVerdictLabel": "結論",
+    "reviewVerdictPass": "通過",
+    "reviewVerdictBlocked": "存在需修復問題",
+    "reviewReportLabel": "審稿報告",
+    "researchSourcesLabel": "來源",
+    "researchSources": "來源 {{count}}",
+    "researchSubagentsLabel": "子代理",
+    "researchSubagents": "子代理 {{count}}",
+    "researchEvidenceLabel": "證據卡",
+    "researchEvidence": "證據 {{count}}",
+    "researchDraftLabel": "滾動底稿",
+    "researchDraftRound": "第 {{count}} 輪",
+    "researchCounterChecked": "已反方查證",
+    "researchReportLabel": "調研報告",
+    "pulseRunning": "執行中 · {{count}} 步",
+    "bgJobs": "背景 {{count}}",
+    "statusDone": "已完成",
+    "statusInProgress": "進行中",
+    "statusPending": "等待",
+    "statusBlocked": "受阻",
+    "statusFailed": "中斷",
+    "statusCancelled": "已取消",
+    "openPanel": "在側欄開啟詳情"
+  },
   "steering": {
     "title": "立即引導",
     "injectedAt": "已在第 {{round}} 輪前插入",
@@ -4175,6 +4242,9 @@
   "kernelPreset": {
     "title": "Flint 模式預設",
     "hotSwapHint": "工作階段內可熱切",
+    "cacheResetHint": "閒置可熱切 · 切換後重建前綴快取",
+    "switchedCacheNotice": "已切換至 {{mode}} 模式，下一輪將重建前綴快取",
+    "lockedHint": "目前輪次正在生成中，結束後即可切換模式",
     "readonlyBadge": "唯讀"
   },
   "kernelBranchTree": {

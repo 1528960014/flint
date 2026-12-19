@@ -148,7 +148,7 @@ mod tests {
         async fn read_dir(&self, _path: &Path) -> Result<Vec<WorkspaceDirEntry>, WorkspaceError> {
             unimplemented!()
         }
-        async fn glob(&self, _p: &str, _m: usize) -> Result<Vec<String>, WorkspaceError> {
+        async fn glob(&self, _p: &str, _path: Option<&Path>, _m: usize) -> Result<Vec<String>, WorkspaceError> {
             unimplemented!()
         }
         async fn grep(

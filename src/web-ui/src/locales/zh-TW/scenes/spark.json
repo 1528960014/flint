@@ -359,5 +359,9 @@
       "confirm": "套用並授予權限"
     },
     "chatLoading": "正在開啟編輯會話..."
+  },
+  "portal": {
+    "activeElsewhere": "正在另一檢視中播放",
+    "switchHere": "切到此檢視"
   }
 }

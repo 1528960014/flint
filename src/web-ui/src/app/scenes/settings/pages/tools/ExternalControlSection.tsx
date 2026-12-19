@@ -45,10 +45,10 @@ export default function ExternalControlSection() {
   return <ConfigPageSection title={t('externalControl.title')}>
     <ConfigPageRow label={t('externalControl.enable')} description={t('externalControl.description')}>
       <Switch aria-label={t('externalControl.enable')} checked={settings?.enabled ?? false}
-        disabled={!settings || busy || Number(port) < 1 || Number(port) > 65535 || !Number.isInteger(Number(port))} onChange={event => void run({ operation: 'setEnabled', enabled: event.target.checked, port: Number(port) })} />
+        disabled={!settings || busy || Number(port) < 1024 || Number(port) > 65535 || !Number.isInteger(Number(port))} onChange={event => void run({ operation: 'setEnabled', enabled: event.target.checked, port: Number(port) })} />
     </ConfigPageRow>
     {settings && !settings.listening && <ConfigPageRow label={t('externalControl.port')}>
-      <Input size="sm" type="number" min={1} max={65535} aria-label={t('externalControl.port')} value={port} onChange={e => setPort(e.target.value)} />
+      <Input size="sm" type="number" min={1024} max={65535} aria-label={t('externalControl.port')} value={port} onChange={e => setPort(e.target.value)} />
     </ConfigPageRow>}
     {(error || settings?.error) && <ConfigPageRow label={error || settings?.error}>
       <Button size="sm" disabled={busy} onClick={() => void run(settings?.enabled && !settings.listening

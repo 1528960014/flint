@@ -1051,6 +1051,75 @@ impl DelegationStatus {
     }
 }
 
+/// Probe for host-managed background jobs bound to a delegated session.
+///
+/// Implemented by the daemon runtime; the orchestrator uses it to keep an
+/// upstream delegation un-settled while its bound session still waits on a
+/// `wake_on_complete` background job: the first turn ends early by design and
+/// the wakeup turn (not the first turn) produces the final deliverable.
+pub trait SessionWakeJobProbe: Send + Sync {
+    /// Job IDs that will still wake `session_id` on completion: running
+    /// `wake_on_complete` jobs plus finished jobs whose wakeup prompt has not
+    /// been committed yet. Non-waking, dismissed, and cancelled jobs are
+    /// excluded so they never block settlement.
+    fn active_wake_jobs(&self, session_id: &str) -> Vec<String>;
+
+    /// Best-effort cancellation of the session's active wake jobs, so mission
+    /// or delegation cancellation leaves neither orphaned processes nor an
+    /// eternal wait.
+    fn cancel_session_jobs(&self, _session_id: &str) {}
+}
+
+/// Default probe: reports no background jobs, so settlement gating is inert.
+pub struct NoSessionWakeJobs;
+
+impl SessionWakeJobProbe for NoSessionWakeJobs {
+    fn active_wake_jobs(&self, _session_id: &str) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+/// Outcome of settling a delegation turn outcome.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DelegationSettlement {
+    /// The requested transition was applied (or had already been applied).
+    Settled,
+    /// The bound session still has active `wake_on_complete` background jobs.
+    /// The delegation is parked in `Waiting` until the background jobs and
+    /// their wakeup turn close; downstream missions and Chief delivery must
+    /// not be released from this state.
+    DeferredToBackgroundJobs {
+        /// IDs of the wake jobs the session is still waiting on.
+        job_ids: Vec<String>,
+    },
+}
+
+/// Marker appended to a deferred delegation's `last_report`.
+pub fn deferred_waiting_suffix(job_ids: &[String]) -> String {
+    format!(
+        "\n[flint: turn ended; waiting for wake_on_complete background job(s): {}]",
+        job_ids.join(", ")
+    )
+}
+
+/// Report persisted while a delegation waits on background jobs: the original
+/// turn report followed by [`deferred_waiting_suffix`].
+pub fn deferred_waiting_report(base: Option<&str>, job_ids: &[String]) -> String {
+    let mut report = base.unwrap_or_default().trim_end().to_string();
+    report.push_str(&deferred_waiting_suffix(job_ids));
+    report
+}
+
+/// Strips [`deferred_waiting_suffix`] from a waiting report, restoring the
+/// original turn report for the final settlement.
+pub fn strip_deferred_waiting_suffix(report: &str) -> String {
+    const MARKER: &str = "\n[flint: turn ended; waiting for wake_on_complete background job(s):";
+    match report.find(MARKER) {
+        Some(idx) => report[..idx].trim_end().to_string(),
+        None => report.trim_end().to_string(),
+    }
+}
+
 /// Safe-to-display projection of the execution overrides in the persisted mandate.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]

@@ -4890,178 +4890,105 @@ pub struct ModeInfoDto {
     pub model: Option<String>,
 }
 
-struct BuiltinSubagentSpec {
-    id: &'static str,
-    name: &'static str,
-    description: &'static str,
+#[derive(Debug, Clone)]
+struct BuiltinSubagentRegistryEntry {
+    id: String,
+    name: String,
+    description: String,
     is_readonly: bool,
     is_review: bool,
-    default_model: &'static str,
-    default_tools: &'static [&'static str],
+    default_model: String,
+    default_tools: Vec<String>,
     exposure: &'static str,
     allowed_parents: &'static [&'static str],
     denied_parents: &'static [&'static str],
     show_in_global_registry: bool,
 }
 
-const BUILTIN_SUBAGENT_SPECS: &[BuiltinSubagentSpec] = &[
-    BuiltinSubagentSpec {
-        id: "Explore",
-        name: "Explore",
-        description: "Read-only codebase exploration and targeted search specialist",
-        is_readonly: true,
-        is_review: false,
-        default_model: "primary",
-        default_tools: &["LS", "Read", "Glob", "Grep"],
-        exposure: "public",
-        allowed_parents: &[],
-        denied_parents: &["SwarmPlanner"],
-        show_in_global_registry: true,
-    },
-    BuiltinSubagentSpec {
-        id: "GeneralPurpose",
-        name: "GeneralPurpose",
-        description: "General-purpose subagent for multi-step coding and analysis tasks",
-        is_readonly: false,
-        is_review: false,
-        default_model: "fast",
-        default_tools: &["LS", "Read", "Glob", "Grep", "Write", "Edit", "ExecCommand"],
-        exposure: "public",
-        allowed_parents: &[],
-        denied_parents: &["SwarmPlanner"],
-        show_in_global_registry: true,
-    },
-    BuiltinSubagentSpec {
-        id: "DeepResearch",
-        name: "DeepResearch",
-        description: "Multi-source research and synthesis subagent",
-        is_readonly: true,
-        is_review: false,
-        default_model: "primary",
-        default_tools: &["LS", "Read", "Glob", "Grep", "WebFetch"],
-        exposure: "public",
-        allowed_parents: &[],
-        denied_parents: &[],
-        show_in_global_registry: true,
-    },
-    BuiltinSubagentSpec {
-        id: "PaperWriting",
-        name: "PaperWriting",
-        description: "Structured long-form technical and academic writing subagent",
-        is_readonly: false,
-        is_review: false,
-        default_model: "primary",
-        default_tools: &["LS", "Read", "Glob", "Grep", "Write", "Edit"],
-        exposure: "public",
-        allowed_parents: &[],
-        denied_parents: &[],
-        show_in_global_registry: true,
-    },
-    BuiltinSubagentSpec {
-        id: "SwarmPlanner",
-        name: "SwarmPlanner",
-        description: "Coordinates task decomposition and delegation across swarm workers",
-        is_readonly: true,
-        is_review: false,
-        default_model: "fast",
-        default_tools: &["LS", "Read", "Glob", "Grep"],
-        exposure: "public",
-        allowed_parents: &[],
-        denied_parents: &["SwarmWorker", "SwarmReviewer"],
-        show_in_global_registry: true,
-    },
-    BuiltinSubagentSpec {
-        id: "SwarmWorker",
-        name: "SwarmWorker",
-        description: "Executes an isolated implementation slice assigned by SwarmPlanner",
-        is_readonly: false,
-        is_review: false,
-        default_model: "fast",
-        default_tools: &["LS", "Read", "Glob", "Grep", "Write", "Edit", "ExecCommand"],
-        exposure: "hidden",
-        allowed_parents: &["SwarmPlanner"],
-        denied_parents: &[],
-        show_in_global_registry: true,
-    },
-    BuiltinSubagentSpec {
-        id: "SwarmReviewer",
-        name: "SwarmReviewer",
-        description: "Reviews swarm worker changes for correctness and regressions",
-        is_readonly: true,
-        is_review: true,
-        default_model: "fast",
-        default_tools: &["LS", "Read", "Glob", "Grep"],
-        exposure: "hidden",
-        allowed_parents: &["SwarmPlanner"],
-        denied_parents: &[],
-        show_in_global_registry: true,
-    },
-    BuiltinSubagentSpec {
-        id: "ResearchSpecialist",
-        name: "ResearchSpecialist",
-        description: "Focused investigation subagent invoked by DeepResearch",
-        is_readonly: true,
-        is_review: false,
-        default_model: "fast",
-        default_tools: &["LS", "Read", "Glob", "Grep", "WebFetch"],
-        exposure: "restricted",
-        allowed_parents: &["DeepResearch"],
-        denied_parents: &[],
-        show_in_global_registry: false,
-    },
-    BuiltinSubagentSpec {
-        id: "ReviewWorker",
-        name: "ReviewWorker",
-        description: "Focused read-only code review worker",
-        is_readonly: true,
-        is_review: true,
-        default_model: "fast",
-        default_tools: &["LS", "Read", "Glob", "Grep"],
-        exposure: "restricted",
-        allowed_parents: &["DeepReview"],
-        denied_parents: &[],
-        show_in_global_registry: false,
-    },
-    BuiltinSubagentSpec {
-        id: "ReviewJudge",
-        name: "ReviewJudge",
-        description: "Consolidates and arbitrates code review findings",
-        is_readonly: true,
-        is_review: true,
-        default_model: "fast",
-        default_tools: &["LS", "Read", "Glob", "Grep"],
-        exposure: "restricted",
-        allowed_parents: &["DeepReview"],
-        denied_parents: &[],
-        show_in_global_registry: false,
-    },
-    BuiltinSubagentSpec {
-        id: "ReviewFixer",
-        name: "ReviewFixer",
-        description: "Applies targeted fixes for verified review findings",
-        is_readonly: false,
-        is_review: false,
-        default_model: "fast",
-        default_tools: &["LS", "Read", "Glob", "Grep", "Write", "Edit"],
-        exposure: "hidden",
-        allowed_parents: &["CodeReview", "DeepReview"],
-        denied_parents: &[],
-        show_in_global_registry: false,
-    },
-    BuiltinSubagentSpec {
-        id: "CodeReview",
-        name: "CodeReview",
-        description: "Read-only code review specialist",
-        is_readonly: true,
-        is_review: true,
-        default_model: "fast",
-        default_tools: &["LS", "Read", "Glob", "Grep"],
-        exposure: "hidden",
-        allowed_parents: &["Standard"],
-        denied_parents: &[],
-        show_in_global_registry: false,
-    },
-];
+/// Build the daemon's built-in subagent registry directly from `flint_harness::builtin_subagent_specs()`
+/// so the Agents settings UI and runtime `SubagentExtension` always share a single source of truth.
+fn builtin_subagent_registry_entries() -> Vec<BuiltinSubagentRegistryEntry> {
+    flint_harness::builtin_subagent_specs()
+        .into_iter()
+        .map(|spec| {
+            let mut default_tools = vec![
+                "Read".to_string(),
+                "Glob".to_string(),
+                "Grep".to_string(),
+                "Ls".to_string(),
+                "FileStats".to_string(),
+            ];
+            if spec.enable_web {
+                default_tools.extend([
+                    "WebSearch".to_string(),
+                    "WebFetch".to_string(),
+                    "ReadPdf".to_string(),
+                    "InspectImage".to_string(),
+                ]);
+            }
+            if !spec.readonly {
+                default_tools.extend([
+                    "Edit".to_string(),
+                    "Write".to_string(),
+                    "Delete".to_string(),
+                    "ExecCommand".to_string(),
+                ]);
+            }
+            let is_review = matches!(
+                spec.id.as_str(),
+                "ReviewWorker" | "ReviewJudge" | "SwarmReviewer"
+            );
+            let (exposure, allowed_parents, denied_parents): (
+                &'static str,
+                &'static [&'static str],
+                &'static [&'static str],
+            ) = match spec.id.as_str() {
+                "Explore" | "GeneralPurpose" | "ResearchSpecialist" | "Verifier" => (
+                    "public",
+                    &[],
+                    &["SwarmPlanner"],
+                ),
+                "SwarmPlanner" => (
+                    "public",
+                    &[],
+                    &["SwarmWorker", "SwarmReviewer"],
+                ),
+                "ReviewWorker" | "ReviewJudge" => (
+                    "restricted",
+                    &["Review", "review", "DeepReview", "Standard", "standard", "Autopilot", "autopilot"],
+                    &[],
+                ),
+                "ReviewFixer" => (
+                    "hidden",
+                    &["Standard", "standard", "Autopilot", "autopilot", "CodeReview", "DeepReview"],
+                    &[],
+                ),
+                "SwarmWorker" | "SwarmReviewer" => (
+                    "hidden",
+                    &["SwarmPlanner", "Standard", "standard", "Autopilot", "autopilot"],
+                    &[],
+                ),
+                _ => ("public", &[], &[]),
+            };
+            let default_model = spec
+                .preferred_model
+                .unwrap_or_else(|| "inherit".to_string());
+            BuiltinSubagentRegistryEntry {
+                id: spec.id,
+                name: spec.name,
+                description: spec.description,
+                is_readonly: spec.readonly,
+                is_review,
+                default_model,
+                default_tools,
+                exposure,
+                allowed_parents,
+                denied_parents,
+                show_in_global_registry: true,
+            }
+        })
+        .collect()
+}
 
 fn validate_agent_identifier(id: &str) -> Result<(), String> {
     let trimmed = id.trim();
@@ -5417,7 +5344,7 @@ fn all_existing_agent_ids(
     ids.insert("deepreview".to_string());
     ids.insert("openbitfun".to_string());
     ids.insert("memoryphase2".to_string());
-    for spec in BUILTIN_SUBAGENT_SPECS {
+    for spec in builtin_subagent_registry_entries() {
         ids.insert(spec.id.to_ascii_lowercase());
     }
     for custom in scan_custom_agents(store, workspace_root) {
@@ -5427,7 +5354,7 @@ fn all_existing_agent_ids(
 }
 
 fn builtin_default_visible_for_parent(
-    spec: &BuiltinSubagentSpec,
+    spec: &BuiltinSubagentRegistryEntry,
     parent_agent_type: Option<&str>,
 ) -> bool {
     let Some(parent) = parent_agent_type else {
@@ -5444,7 +5371,10 @@ fn builtin_default_visible_for_parent(
     }
 }
 
-fn builtin_manageable_for_parent(spec: &BuiltinSubagentSpec, parent_agent_type: &str) -> bool {
+fn builtin_manageable_for_parent(
+    spec: &BuiltinSubagentRegistryEntry,
+    parent_agent_type: &str,
+) -> bool {
     if spec.denied_parents.contains(&parent_agent_type) {
         return false;
     }
@@ -5477,7 +5407,7 @@ async fn load_builtin_subagent_model_overrides(config: &ConfigStore) -> HashMap<
         .unwrap_or_default()
 }
 
-fn extract_model_selection_label(val: &Value) -> Option<String> {
+pub(crate) fn extract_model_selection_label(val: &Value) -> Option<String> {
     if let Some(s) = val.as_str() {
         return Some(s.to_string());
     }
@@ -5513,7 +5443,8 @@ async fn build_subagent_list(
 
     let mut list = Vec::new();
 
-    for spec in BUILTIN_SUBAGENT_SPECS {
+    let builtin_entries = builtin_subagent_registry_entries();
+    for spec in &builtin_entries {
         if let Some(parent) = parent_agent_type {
             if only_manageable && !builtin_manageable_for_parent(spec, parent) {
                 continue;
@@ -5527,7 +5458,7 @@ async fn build_subagent_list(
         }
 
         let default_enabled = builtin_default_visible_for_parent(spec, parent_agent_type);
-        let override_state = overrides.get(spec.id).cloned();
+        let override_state = overrides.get(&spec.id).cloned();
         let (effective_enabled, state_reason) = match override_state.as_deref() {
             Some("enabled") => (true, "enabled_by_user_override"),
             Some("disabled") => (false, "disabled_by_user_override"),
@@ -5546,15 +5477,11 @@ async fn build_subagent_list(
         }
 
         let model_override = builtin_models
-            .get(spec.id)
+            .get(&spec.id)
             .and_then(extract_model_selection_label);
         let model_is_explicit = model_override.is_some();
-        let model = model_override.unwrap_or_else(|| spec.default_model.to_string());
-        let tools: Vec<String> = spec
-            .default_tools
-            .iter()
-            .map(|s| (*s).to_string())
-            .collect();
+        let model = model_override.unwrap_or_else(|| spec.default_model.clone());
+        let tools: Vec<String> = spec.default_tools.clone();
 
         list.push(SubagentInfo {
             key: format!("builtin::builtin::{}", spec.id),
@@ -8276,17 +8203,10 @@ fn register_mcp_commands(router: &mut DaemonRouter, store: Arc<ExtensionsStore>)
                 {
                     return Err(format!("MCP server '{server_id}' not found"));
                 }
-                let snapshot = McpRemoteOAuthSessionSnapshot {
-                    server_id: server_id.clone(),
-                    status: "awaitingBrowser".to_string(),
-                    authorization_url: None,
-                    redirect_uri: None,
-                    message: Some("OAuth session initialized".to_string()),
-                };
-                let mut runtime = store.mcp_runtime.lock().await;
-                runtime.oauth_sessions.insert(server_id, snapshot.clone());
-                serde_json::to_value(snapshot)
-                    .map_err(|e| format!("Failed to serialize OAuth session: {e}"))
+                Err(
+                    "Remote MCP OAuth login is not yet supported by flint-daemon. Configure a Bearer token or custom headers instead."
+                        .to_string(),
+                )
             }
         });
     }
@@ -10745,17 +10665,28 @@ description: Updated
         let ws = root.join("project-a");
         fs::create_dir_all(&ws).unwrap();
 
-        // Built-in subagents are listed out of the box.
+        // Built-in subagents are listed out of the box and stay aligned with `flint-harness`.
         let initial = router
             .dispatch("list_subagents", serde_json::json!({}), events.clone())
             .await
             .result
             .unwrap();
-        assert!(initial
-            .as_array()
-            .unwrap()
+        let initial_arr = initial.as_array().unwrap();
+        assert!(initial_arr
             .iter()
-            .any(|s| s["id"] == "Explore" && s["source"] == "builtin"));
+            .any(|s| s["id"] == "Explore" && s["source"] == "builtin" && s["model"] == "fast"));
+        assert!(initial_arr
+            .iter()
+            .any(|s| s["id"] == "Verifier" && s["source"] == "builtin"));
+        for harness_spec in flint_harness::builtin_subagent_specs() {
+            assert!(
+                initial_arr
+                    .iter()
+                    .any(|s| s["id"] == harness_spec.id && s["source"] == "builtin"),
+                "daemon registry missing flint-harness built-in subagent {}",
+                harness_spec.id
+            );
+        }
 
         // Review subagent rejects writable tools.
         let bad_review = router

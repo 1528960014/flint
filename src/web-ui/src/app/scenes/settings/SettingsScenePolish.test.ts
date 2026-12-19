@@ -91,10 +91,10 @@ describe('Settings visual hierarchy, tokens, and micro-motion contract', () => {
     expect(compile(modalScssPath).css.length).toBeGreaterThan(0);
     expect(modalSource).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
     expect(modalSource).not.toMatch(/\brgba?\(/i);
-    expect(modalSource).toContain('width: min(1060px, calc(100% - 64px));');
-    expect(modalSource).toContain('height: calc(100% - 96px);');
+    expect(modalSource).toContain('width: min(1120px, calc(100% - 48px));');
+    expect(modalSource).toContain('height: calc(100% - 72px);');
     expect(modalSource).toContain('border-radius: 16px;');
-    expect(modalSource).toContain('flex: 0 0 236px;');
+    expect(modalSource).toContain('flex: 0 0 216px;');
     expect(modalSource).toContain('--settings-modal-hairline: 0.5px;');
     expect(modalSource).toContain('260ms var(--flint-ease-arc)');
     expect(modalSource).toContain('transform: translate3d(0, -6px, 0) scale(0.98);');

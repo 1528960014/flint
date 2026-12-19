@@ -427,7 +427,10 @@ const ArchivedSessionsSettingsPage: React.FC = () => {
         setEntries(previous => previous.filter(entry => !deletedEntryKeys.has(archivedEntryIdentityKey(entry))));
       }
       if (failedWorkspaceCount === 0) {
-        notificationService.success(t(sourceCount ? 'nav.sessions.removedSelected' : 'nav.sessions.deleteAllArchivedSucceeded', {
+        const key = onlySources
+          ? 'nav.sessions.removedSelected'
+          : 'nav.sessions.deleteAllArchivedSucceeded';
+        notificationService.success(t(key, {
           count: deletedCount,
         }));
       } else if (deletedCount > 0) {

@@ -1,8 +1,27 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Bot, Check, ChevronDown, Cloud, Copy, Lock, MessageSquare, Reply } from 'lucide-react';
+import {
+  AlertCircle,
+  Bot,
+  Check,
+  ChevronDown,
+  Cloud,
+  Copy,
+  Info,
+  Lock,
+  MessageSquare,
+  Reply,
+  Square,
+  Wrench,
+  X,
+} from 'lucide-react';
 import { StatusPill } from '@openbitfun/ui';
 import { MarkdownRenderer } from '@/infrastructure/markdown/MarkdownRenderer';
-import type { CollabTimelineItem, MemberRecord, MountedAgentInfo } from './types';
+import type {
+  CollabLiveAgentActivity,
+  CollabTimelineItem,
+  MemberRecord,
+  MountedAgentInfo,
+} from './types';
 import {
   asChatData,
   buildReplyPreview,
@@ -32,8 +51,12 @@ export interface CollabMessageListProps {
   members: MemberRecord[];
   localDeviceId: string;
   mountedAgents: MountedAgentInfo[];
+  liveActivities?: CollabLiveAgentActivity[];
+  dotProgressNote?: string | null;
   t: CollabTranslate;
   onReply: (item: CollabTimelineItem) => void;
+  onCancelAgent?: (roomAgentId: string) => void;
+  onDismissActivityError?: (roomAgentId: string) => void;
   roomName?: string;
 }
 
@@ -89,6 +112,22 @@ const CollabMessageRow = React.memo<CollabMessageRowProps>(({
     );
   }
   const { mergedWithPrevious, timeLabel, replyPreview } = vm;
+  if (chat.senderRole === 'system') {
+    return (
+      <article
+        ref={el => registerRow(item.eventId, el)}
+        data-event-id={item.eventId}
+        data-testid="collab-message-row"
+        className="collab-room__message-row collab-room__message-row--system"
+      >
+        <div className="collab-room__system-pill" data-testid="collab-message-body">
+          <Info size={12} aria-hidden="true" />
+          <span className="collab-room__system-text">{chat.bodyMarkdown}</span>
+          <span className="collab-room__message-time">{timeLabel}</span>
+        </div>
+      </article>
+    );
+  }
   const { isAgent, isSelf, senderLabel, avatarText, verifiedAgent } = identity;
   const isDotAgent = Boolean(verifiedAgent && isDotWebhookAgent(verifiedAgent));
   const dotRoleLabel = verifiedAgent && isDotAgent
@@ -217,8 +256,12 @@ export const CollabMessageList: React.FC<CollabMessageListProps> = ({
   members,
   localDeviceId,
   mountedAgents,
+  liveActivities = [],
+  dotProgressNote,
   t,
   onReply,
+  onCancelAgent,
+  onDismissActivityError,
   roomName,
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -267,13 +310,22 @@ export const CollabMessageList: React.FC<CollabMessageListProps> = ({
     });
   }, [items, members, localDeviceId, t]);
 
-  // Stick to bottom on new arrivals ONLY while the user is already at the
-  // bottom; otherwise leave the reading position untouched (smart scroll).
+  const lastEventId = items.length > 0 ? items[items.length - 1].eventId : '';
+  const liveScrollSignature = useMemo(
+    () =>
+      liveActivities
+        .map(a => `${a.roomAgentId}:${a.status}:${a.streamText.length}:${a.toolName ?? ''}`)
+        .join('|') + (dotProgressNote ?? ''),
+    [liveActivities, dotProgressNote],
+  );
+
+  // Stick to bottom on new arrivals or live streaming chunks ONLY while the
+  // user is already at the bottom; never break at the 200-item window ceiling.
   useEffect(() => {
     const el = scrollRef.current;
     if (!el || !atBottomRef.current) return;
     el.scrollTop = el.scrollHeight;
-  }, [items.length]);
+  }, [lastEventId, items.length, liveScrollSignature]);
 
   useEffect(() => () => {
     if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
@@ -331,23 +383,129 @@ export const CollabMessageList: React.FC<CollabMessageListProps> = ({
   }, []);
 
   const busyAgent = useMemo(() => findBusyAgent(mountedAgents), [mountedAgents]);
+  const activeLiveActivities = useMemo(
+    () =>
+      liveActivities.filter(
+        a => a.status === 'thinking' || a.status === 'streaming' || a.status === 'tool',
+      ),
+    [liveActivities],
+  );
+  const errorLiveActivities = useMemo(
+    () => liveActivities.filter(a => a.status === 'error' && Boolean(a.error)),
+    [liveActivities],
+  );
 
-  const thinkingIndicator = busyAgent ? (
-    <div
-      className="collab-room__thinking-indicator"
-      data-testid="collab-agent-thinking"
-      role="status"
-    >
-      <span className="collab-room__thinking-dots" aria-hidden="true">
-        <span />
-        <span />
-        <span />
-      </span>
-      <span>
-        {t("collabRoom.timeline.agentThinking", { name: busyAgent.displayName })}
-      </span>
-    </div>
-  ) : null;
+  const liveActivityBlock = (
+    <>
+      {activeLiveActivities.map(activity => (
+        <article
+          key={`live-${activity.roomAgentId}`}
+          className="collab-room__message-row collab-room__message-row--agent collab-room__live-stream-card"
+          data-testid="collab-agent-thinking"
+          role="status"
+        >
+          <span className="collab-room__avatar collab-room__avatar--agent" aria-hidden="true">
+            <Bot size={13} />
+          </span>
+          <div className="collab-room__message-main">
+            <div className="collab-room__message-head collab-room__live-head">
+              <span className="collab-room__message-author">{activity.displayName}</span>
+              <span className="collab-room__thinking-dots" aria-hidden="true">
+                <span />
+                <span />
+                <span />
+              </span>
+              {activity.status === 'tool' && activity.toolName ? (
+                <span className="collab-room__tool-badge">
+                  <Wrench size={11} aria-hidden="true" />
+                  <span>{t("collabRoom.timeline.agentTool", { tool: activity.toolName })}</span>
+                </span>
+              ) : (
+                <span className="collab-room__message-time">
+                  {t("collabRoom.timeline.agentThinking", { name: activity.displayName })}
+                </span>
+              )}
+              {onCancelAgent && (
+                <button
+                  type="button"
+                  className="collab-room__stop-btn"
+                  data-testid={`collab-stop-agent-${activity.roomAgentId}`}
+                  onClick={() => onCancelAgent(activity.roomAgentId)}
+                >
+                  <Square size={10} aria-hidden="true" />
+                  <span>{t("collabRoom.actions.stopAgent")}</span>
+                </button>
+              )}
+            </div>
+            {activity.streamText && (
+              <div className="collab-room__message-body" data-testid="collab-live-stream-body">
+                <MarkdownRenderer
+                  content={activity.streamText}
+                  className="collab-room__message-markdown"
+                />
+              </div>
+            )}
+          </div>
+        </article>
+      ))}
+      {activeLiveActivities.length === 0 && busyAgent && (
+        <div
+          className="collab-room__thinking-indicator"
+          data-testid="collab-agent-thinking"
+          role="status"
+        >
+          <span className="collab-room__thinking-dots" aria-hidden="true">
+            <span />
+            <span />
+            <span />
+          </span>
+          <span>
+            {t("collabRoom.timeline.agentThinking", { name: busyAgent.displayName })}
+          </span>
+          {onCancelAgent && (
+            <button
+              type="button"
+              className="collab-room__stop-btn"
+              data-testid={`collab-stop-agent-${busyAgent.roomAgentId}`}
+              onClick={() => onCancelAgent(busyAgent.roomAgentId)}
+            >
+              <Square size={10} aria-hidden="true" />
+              <span>{t("collabRoom.actions.stopAgent")}</span>
+            </button>
+          )}
+        </div>
+      )}
+      {dotProgressNote && (
+        <div className="collab-room__thinking-indicator collab-room__dot-progress-pill" role="status">
+          <Cloud size={12} aria-hidden="true" />
+          <span>{dotProgressNote}</span>
+        </div>
+      )}
+      {errorLiveActivities.map(activity => (
+        <div
+          key={`live-err-${activity.roomAgentId}`}
+          className="collab-room__live-error-card"
+          data-testid="collab-agent-error"
+          role="alert"
+        >
+          <AlertCircle size={13} aria-hidden="true" />
+          <span className="collab-room__live-error-text">
+            <strong>{activity.displayName}</strong>: {activity.error}
+          </span>
+          {onDismissActivityError && (
+            <button
+              type="button"
+              className="collab-room__action-btn"
+              aria-label={t("collabRoom.actions.dismiss")}
+              onClick={() => onDismissActivityError(activity.roomAgentId)}
+            >
+              <X size={12} />
+            </button>
+          )}
+        </div>
+      ))}
+    </>
+  );
 
   if (items.length === 0) {
     const mentionable = getMentionableAgents(mountedAgents);
@@ -356,41 +514,43 @@ export const CollabMessageList: React.FC<CollabMessageListProps> = ({
         className="collab-room__scroll collab-room__timeline"
         data-testid="collab-room-timeline"
       >
-        <div className="collab-room__empty">
-          <div className="collab-room__empty-card" data-testid="collab-empty-timeline-card">
-            <span className="collab-room__empty-icon" aria-hidden="true">
-              <MessageSquare size={18} />
-            </span>
-            <h3 className="collab-room__empty-title">
-              {roomName || t("collabRoom.emptyTimelineCard.title")}
-            </h3>
-            <p className="collab-room__empty-desc">{t("collabRoom.emptyTimeline")}</p>
-            <p className="collab-room__empty-hint">
-              {mentionable.length > 0
-                ? t("collabRoom.emptyTimelineCard.hintWithAgents")
-                : t("collabRoom.emptyTimelineCard.hintNoAgents")}
-            </p>
-            <div className="collab-room__empty-badges">
-              <span className="collab-room__badge">
-                <Lock size={11} aria-hidden="true" />
-                <span>{t("collabRoom.inspector.e2eeBadge")}</span>
+        <div className="collab-room__scroll-inner collab-room__scroll-inner--empty">
+          <div className="collab-room__empty">
+            <div className="collab-room__empty-card" data-testid="collab-empty-timeline-card">
+              <span className="collab-room__empty-icon" aria-hidden="true">
+                <MessageSquare size={18} />
               </span>
-              {mentionable.slice(0, 4).map(agent => {
-                const isDot = isDotWebhookAgent(agent);
-                return (
-                  <span
-                    key={agent.roomAgentId}
-                    className={`collab-room__badge ${isDot ? 'collab-room__badge--dot' : 'collab-room__badge--accent'}`}
-                  >
-                    {isDot ? <Cloud size={11} aria-hidden="true" /> : <Bot size={11} aria-hidden="true" />}
-                    <span>@{agent.displayName}</span>
-                  </span>
-                );
-              })}
+              <h3 className="collab-room__empty-title">
+                {roomName || t("collabRoom.emptyTimelineCard.title")}
+              </h3>
+              <p className="collab-room__empty-desc">{t("collabRoom.emptyTimeline")}</p>
+              <p className="collab-room__empty-hint">
+                {mentionable.length > 0
+                  ? t("collabRoom.emptyTimelineCard.hintWithAgents")
+                  : t("collabRoom.emptyTimelineCard.hintNoAgents")}
+              </p>
+              <div className="collab-room__empty-badges">
+                <span className="collab-room__badge">
+                  <Lock size={11} aria-hidden="true" />
+                  <span>{t("collabRoom.inspector.e2eeBadge")}</span>
+                </span>
+                {mentionable.slice(0, 4).map(agent => {
+                  const isDot = isDotWebhookAgent(agent);
+                  return (
+                    <span
+                      key={agent.roomAgentId}
+                      className={`collab-room__badge ${isDot ? 'collab-room__badge--dot' : 'collab-room__badge--accent'}`}
+                    >
+                      {isDot ? <Cloud size={11} aria-hidden="true" /> : <Bot size={11} aria-hidden="true" />}
+                      <span>@{agent.displayName}</span>
+                    </span>
+                  );
+                })}
+              </div>
             </div>
           </div>
+          {liveActivityBlock}
         </div>
-        {thinkingIndicator}
       </div>
     );
   }
@@ -402,30 +562,32 @@ export const CollabMessageList: React.FC<CollabMessageListProps> = ({
       data-testid="collab-room-timeline"
       onScroll={handleScroll}
     >
-      {rows.map(vm => (
-        <React.Fragment key={vm.item.eventId}>
-          {vm.dayDividerLabel && (
-            <div
-              className="collab-room__day-divider"
-              role="separator"
-              data-testid="collab-day-divider"
-            >
-              <span className="collab-room__day-divider-pill">{vm.dayDividerLabel}</span>
-            </div>
-          )}
-          <CollabMessageRow
-            vm={vm}
-            t={t}
-            highlighted={vm.item.eventId === highlightEventId}
-            copied={vm.item.eventId === copiedEventId}
-            registerRow={registerRow}
-            onCopy={handleCopyMessage}
-            onReply={onReply}
-            onJumpToMessage={handleJumpToMessage}
-          />
-        </React.Fragment>
-      ))}
-      {thinkingIndicator}
+      <div className="collab-room__scroll-inner">
+        {rows.map(vm => (
+          <React.Fragment key={vm.item.eventId}>
+            {vm.dayDividerLabel && (
+              <div
+                className="collab-room__day-divider"
+                role="separator"
+                data-testid="collab-day-divider"
+              >
+                <span className="collab-room__day-divider-pill">{vm.dayDividerLabel}</span>
+              </div>
+            )}
+            <CollabMessageRow
+              vm={vm}
+              t={t}
+              highlighted={vm.item.eventId === highlightEventId}
+              copied={vm.item.eventId === copiedEventId}
+              registerRow={registerRow}
+              onCopy={handleCopyMessage}
+              onReply={onReply}
+              onJumpToMessage={handleJumpToMessage}
+            />
+          </React.Fragment>
+        ))}
+        {liveActivityBlock}
+      </div>
       {showJumpPill && (
         <button
           type="button"

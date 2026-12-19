@@ -1551,7 +1551,7 @@ fn tool_collab_read_thread(
     let sub_secret = sub_rec.as_ref().and_then(|s| s.signing_secret.clone());
     drop(store);
 
-    let thread_filter = (task.thread_key != "main").then_some(task.thread_key.as_str());
+    let thread_filter = Some(task.thread_key.as_str());
     let detail = svc
         .manager
         .get_room_detail(&task.room_id, thread_filter, limit)

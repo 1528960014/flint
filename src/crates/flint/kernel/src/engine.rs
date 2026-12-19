@@ -21,7 +21,7 @@ use tokio::sync::Semaphore;
 
 use crate::calltrace::{trace_dir_for_session, CallTrace};
 use crate::compaction::{
-    effective_threshold, estimate_context_tokens, fold_aged_tool_outputs, is_context_overflow,
+    effective_threshold, estimate_context_tokens, fold_aged_tool_outputs_up_to, is_context_overflow,
     make_usage_checkpoint, prepare_at_boundary, resolve_settings, serialize_for_summary,
     summary_item, summary_prompt_text, EpistemicDecayPolicy, SUMMARY_SYSTEM,
 };
@@ -96,6 +96,42 @@ pub enum KernelTurnOutcome {
     StoppedMaxCost(String),
     ContextFull(String),
     Error(String),
+}
+
+/// Durable terminal evidence, independent of mutable session counters, model
+/// usage and follow-up turns. Never derive a path component from a raw turn ID.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct TurnReceipt {
+    pub session_id: String,
+    pub turn_id: String,
+    pub status: String,
+    pub has_final_response: bool,
+    /// Zero only for legacy receipts without a terminal timestamp.
+    #[serde(default)]
+    pub ended_at_ms: u64,
+    pub error: Option<String>,
+}
+
+impl TurnReceipt {
+    pub fn path(session_dir: &Path, turn_id: &str) -> PathBuf {
+        let key = crate::transcript::sha256_hex(turn_id.as_bytes());
+        session_dir.join(".state/turn-receipts").join(format!("{key}.json"))
+    }
+
+    pub fn new(session_id: &str, turn_id: &str, outcome: &KernelTurnOutcome) -> Self {
+        use KernelTurnOutcome::*;
+        Self {
+            session_id: session_id.to_owned(),
+            turn_id: turn_id.to_owned(),
+            status: outcome.status_str().to_owned(),
+            ended_at_ms: crate::session_tree::unix_now_ms(),
+            has_final_response: matches!(outcome, Completed(s) | StoppedMaxTurns(s) | StoppedMaxCost(s) if !s.is_empty()),
+            error: match outcome {
+                Error(s) | Aborted(s) | ContextFull(s) => Some(s.clone()),
+                _ => None,
+            },
+        }
+    }
 }
 
 impl KernelTurnOutcome {
@@ -240,6 +276,30 @@ enum BatchObservation {
 const HARD_FAILURE_LOOP_ROUNDS: u32 = 3;
 /// Number of consecutive read-only rounds producing zero new evidence before nudging.
 const STAGNANT_EVIDENCE_ROUNDS: u32 = 2;
+/// 同一工具连续报错软提醒/强升级阈值（不受文件改动或微调入参清零）。
+const CONSECUTIVE_TOOL_FAILURE_SOFT_THRESHOLD: u32 = 3;
+const CONSECUTIVE_TOOL_FAILURE_HARD_THRESHOLD: u32 = 6;
+/// 单轮连续工具回合软/强收敛预算护栏（防止模型埋头跑 70~90 轮不汇报）。
+const TURN_TOOL_ROUNDS_SOFT_BUDGET: u32 = 25;
+const TURN_TOOL_ROUNDS_HARD_BUDGET: u32 = 45;
+
+/// 判断工具输出是否属于有效失败（涵盖显式 `is_error` 及 Slipwing/MCP 常见的 `{"ok":false,...}` 软错误）。
+fn is_effective_tool_failure(output: &ToolOutput) -> bool {
+    if output.is_error {
+        return true;
+    }
+    if output
+        .structured_result
+        .as_ref()
+        .and_then(|v| v.get("ok"))
+        .and_then(Value::as_bool)
+        == Some(false)
+    {
+        return true;
+    }
+    let trimmed = output.content_for_llm.trim_start();
+    trimmed.starts_with("{\"ok\":false") || trimmed.starts_with("{\"ok\": false")
+}
 
 #[derive(Default)]
 struct TurnBatchTracker {
@@ -258,25 +318,98 @@ struct TurnBatchTracker {
     /// Recent normalized batch fingerprints for catching periodic A -> B -> A -> B oscillation.
     recent_batches: Vec<u64>,
     oscillation_advised: bool,
+    /// 以下三个跨批次进度字段不会因 `PossibleFileChange` 被清空，专门兜住盲猜/长跑失控场景。
+    tool_rounds_in_turn: u32,
+    budget_nudge_stage: u8,
+    consecutive_tool_failures: HashMap<String, u32>,
+    tool_failure_nudge_stage: HashMap<String, u8>,
 }
 
 impl TurnBatchTracker {
+    /// 仅重置依赖工作区快照的精确比对基线，保留跨轮工具连败与预算计数。
+    fn reset_evidence_baseline(&mut self, generation: u64) {
+        self.generation = generation;
+        self.seen.clear();
+        self.failures_since_evidence.clear();
+        self.advised.clear();
+        self.escalated_failure_rounds = 0;
+        self.hard_failure_advised = false;
+        self.stagnant_evidence_rounds = 0;
+        self.stagnant_evidence_advised = false;
+        self.recent_batches.clear();
+        self.oscillation_advised = false;
+    }
+
+    /// 跨文件变更与微调入参的进度熔断检测：追踪同工具连败次数与单轮工具回合预算。
+    fn observe_progress(&mut self, outcomes: &[(String, bool)]) -> Option<String> {
+        if outcomes.is_empty() {
+            return None;
+        }
+        self.tool_rounds_in_turn = self.tool_rounds_in_turn.saturating_add(1);
+
+        let mut hard_failing_tool: Option<(String, u32)> = None;
+        let mut soft_failing_tool: Option<(String, u32)> = None;
+
+        for (tool_name, failed) in outcomes {
+            if *failed {
+                let streak = self
+                    .consecutive_tool_failures
+                    .entry(tool_name.clone())
+                    .and_modify(|c| *c = c.saturating_add(1))
+                    .or_insert(1);
+                let count = *streak;
+                let stage = *self.tool_failure_nudge_stage.get(tool_name).unwrap_or(&0);
+                if count >= CONSECUTIVE_TOOL_FAILURE_HARD_THRESHOLD && stage < 2 {
+                    hard_failing_tool = Some((tool_name.clone(), count));
+                } else if count >= CONSECUTIVE_TOOL_FAILURE_SOFT_THRESHOLD && stage < 1 {
+                    soft_failing_tool = Some((tool_name.clone(), count));
+                }
+            } else {
+                self.consecutive_tool_failures.remove(tool_name);
+                self.tool_failure_nudge_stage.remove(tool_name);
+            }
+        }
+
+        if let Some((tool, count)) = hard_failing_tool {
+            self.tool_failure_nudge_stage.insert(tool.clone(), 2);
+            return Some(format!(
+                "`{tool}` has failed {count} times in a row during this turn. Stop retrying or guessing variations of this call; step back, switch to a fundamentally different approach, or concisely report the exact blocker to the user."
+            ));
+        }
+        if let Some((tool, count)) = soft_failing_tool {
+            self.tool_failure_nudge_stage.insert(tool.clone(), 1);
+            return Some(format!(
+                "`{tool}` has failed {count} consecutive times. Stop trial-and-error guessing; inspect its tool schema/docs (`GetToolSpec` / `workflow_guide` / reference implementation) or revise your strategy before calling it again."
+            ));
+        }
+
+        if self.tool_rounds_in_turn >= TURN_TOOL_ROUNDS_HARD_BUDGET && self.budget_nudge_stage < 2 {
+            self.budget_nudge_stage = 2;
+            return Some(format!(
+                "You have executed {} consecutive tool rounds in a single turn. Pause further exploration now, summarize verified progress and remaining blockers clearly for the user, and move any long-running work to `job_start`.",
+                self.tool_rounds_in_turn
+            ));
+        }
+        if self.tool_rounds_in_turn >= TURN_TOOL_ROUNDS_SOFT_BUDGET && self.budget_nudge_stage < 1 {
+            self.budget_nudge_stage = 1;
+            return Some(format!(
+                "You have executed {} tool rounds in this turn. Check whether you are converging on the user's actual request; avoid open-ended trial-and-error, offload slow commands to `job_start`, or share a concise progress update.",
+                self.tool_rounds_in_turn
+            ));
+        }
+        None
+    }
+
     fn feedback(&mut self, generation: u64, batch: &[BatchObservation]) -> Option<&'static str> {
         // The shared epoch can also advance *between* model batches (nested or
         // background tool execution). Never compare failures across that gap.
         if self.generation != generation {
-            *self = Self {
-                generation,
-                ..Self::default()
-            };
+            self.reset_evidence_baseline(generation);
         }
         if batch.contains(&BatchObservation::PossibleFileChange) {
             // Start a fresh file generation. A sibling failure in a mixed batch
             // is not necessarily an observation of the *post*-write workspace.
-            *self = Self {
-                generation,
-                ..Self::default()
-            };
+            self.reset_evidence_baseline(generation);
             return None;
         }
         if batch.is_empty() {
@@ -421,6 +554,10 @@ impl BatchCompletion {
         static FOOTER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
             regex::Regex::new(r"(?m)^\[exit (-?\d+), \d+(?:\.\d+)?s\]\z").unwrap()
         });
+        static ELAPSED_MS_JSON: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r#""elapsed_ms"\s*:\s*\d+"#).unwrap()
+        });
+        let failed = is_effective_tool_failure(&output);
         let mut text = output
             .content_for_llm
             .trim_end_matches(['\r', '\n'])
@@ -434,12 +571,19 @@ impl BatchCompletion {
             text = text.replace(path, "<output archive>");
         }
         let text = FOOTER.replace(&text, "[exit $1]");
+        let text = ELAPSED_MS_JSON.replace_all(&text, "\"elapsed_ms\":0");
         if let Some(fields) = output
             .structured_result
             .as_mut()
             .and_then(Value::as_object_mut)
         {
-            for key in ["duration_s", "duration_ms", "wall_time_seconds"] {
+            for key in [
+                "duration_s",
+                "duration_ms",
+                "wall_time_seconds",
+                "elapsed_ms",
+                "timestamp_ms",
+            ] {
                 if fields.get(key).is_some_and(Value::is_number) {
                     fields.remove(key);
                 }
@@ -457,11 +601,11 @@ impl BatchCompletion {
         let key = batch_digest(&(
             name,
             self.input,
-            text,
+            text.as_ref(),
             output.structured_result,
             output.images,
         ));
-        if output.is_error {
+        if failed {
             BatchObservation::Failure(key)
         } else {
             BatchObservation::Evidence(key)
@@ -665,6 +809,7 @@ impl KernelSession {
                 meta.last_context_tokens = receipt.tokens_after;
                 meta.compaction_usage = None;
                 meta.last_model_usage = None;
+                meta.epistemic_decay_cutoff = 0;
             }
         }
         if let Some(sid) = explicit_session_id
@@ -946,6 +1091,7 @@ impl KernelSession {
         self.prev_cached_tokens = 0;
         self.compaction_backoff = CompactionBackoff::default();
         self.meta.compaction_usage = None;
+        self.meta.epistemic_decay_cutoff = 0;
         self.meta.last_model_usage = None;
         self.extensions.run_on_branch_switch(&new_leaf).await;
         self.meta.last_context_tokens = self.context_size(&self.tree.active_wire_items(self.config.provider));
@@ -1004,6 +1150,17 @@ impl KernelSession {
             items, self.meta.compaction_usage.as_ref())
     }
 
+    fn record_terminal(&self, turn_id: &str, outcome: &KernelTurnOutcome) {
+        if self.tree.path().is_none() {
+            return;
+        }
+        let path = TurnReceipt::path(&self.session_dir, turn_id);
+        let receipt = TurnReceipt::new(&self.session_id, turn_id, outcome);
+        if let Err(error) = write_json_atomic(&path, &receipt) {
+            self.ports.events.emit(KernelEvent::Log(format!("Failed to save terminal turn receipt: {error}")));
+        }
+    }
+
     fn save_meta(&self) {
         let path = self.session_dir.join(".state").join("meta.json");
         if self.tree.path().is_some() {
@@ -1014,8 +1171,15 @@ impl KernelSession {
     }
 
     fn effective_system_prompt(&self) -> String {
-        self.extensions
-            .render_system_prompt(&self.base_system_prompt)
+        let mut prompt = self.extensions.render_system_prompt(&self.base_system_prompt);
+        if self.tools.get("ExecCommand").is_some() {
+            prompt.push_str("\n\n");
+            prompt.push_str(&crate::shell::exec_shell_hint(
+                self.ports.workspace.is_remote(),
+                self.config.shell_executable.as_deref(),
+            ));
+        }
+        prompt
     }
 
     /// Execute one interactive user turn, automatically draining any queued follow-up turns
@@ -1088,18 +1252,36 @@ impl KernelSession {
             Some(epoch) => self.queue.reset_cancel_since(epoch),
             None => self.queue.reset_cancel(),
         };
+        let turn_index = self.meta.turn.saturating_add(1);
+        let turn_id = requested_turn_id
+            .map(|id| id.trim().to_string())
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(|| {
+                format!("turn_{turn_index}_{}", &uuid::Uuid::new_v4().simple().to_string()[..8])
+            });
+        // Reject reuse before admitting even a startup-cancelled attempt. Never
+        // publish a replacement receipt for an attempt that was not admitted.
+        if self.tree.path().is_some() {
+            if let Err(error) = std::fs::remove_file(TurnReceipt::path(&self.session_dir, &turn_id)) {
+                if !matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) {
+                    let _ = self.queue.close_steering();
+                    let message = format!("Cannot clear old turn receipt: {error}");
+                    self.ports.events.emit(KernelEvent::TurnCompleted {
+                        session_id: self.session_id.clone(),
+                        turn_id,
+                        status: "error".into(),
+                        summary: message.clone(),
+                    });
+                    return KernelTurnOutcome::Error(message);
+                }
+            }
+        }
         if cancel.is_cancelled() {
-            let turn_id = requested_turn_id
-                .map(|id| id.trim().to_string())
-                .filter(|id| !id.is_empty())
-                .unwrap_or_else(|| {
-                    format!(
-                        "turn_{}_{}",
-                        self.meta.turn.saturating_add(1),
-                        &uuid::Uuid::new_v4().simple().to_string()[..8]
-                    )
-                });
             let _ = self.queue.close_steering();
+            self.record_terminal(&turn_id, &KernelTurnOutcome::Cancelled);
             self.ports.events.emit(KernelEvent::TurnCompleted {
                 session_id: self.session_id.clone(),
                 turn_id,
@@ -1108,17 +1290,7 @@ impl KernelSession {
             });
             return KernelTurnOutcome::Cancelled;
         }
-        self.meta.turn += 1;
-        let turn_index = self.meta.turn;
-        let turn_id = requested_turn_id
-            .map(|id| id.trim().to_string())
-            .filter(|id| !id.is_empty())
-            .unwrap_or_else(|| {
-                format!(
-                    "turn_{turn_index}_{}",
-                    &uuid::Uuid::new_v4().simple().to_string()[..8]
-                )
-            });
+        self.meta.turn = turn_index;
 
         // Capture user authorship before extensions prepend notes or rewrite the request.
         let user_facts = Some(crate::compaction::FactReceipt::submitted(&user_text));
@@ -1139,13 +1311,15 @@ impl KernelSession {
                 turn_id: turn_id.clone(),
                 turn_index,
             });
+            let outcome = KernelTurnOutcome::Aborted(reason.clone());
+            self.record_terminal(&turn_id, &outcome);
             self.ports.events.emit(KernelEvent::TurnCompleted {
                 session_id: self.session_id.clone(),
                 turn_id,
                 status: "aborted".to_string(),
-                summary: reason.clone(),
+                summary: reason,
             });
-            return KernelTurnOutcome::Aborted(reason);
+            return outcome;
         }
 
         self.queue.open_steering();
@@ -1233,6 +1407,22 @@ impl KernelSession {
             let system_prompt = self.effective_system_prompt();
             let wire_tools = self.tools.wire_tool_specs();
             let mut wire_items = self.tree.active_wire_items(self.config.provider);
+            let decay_policy = EpistemicDecayPolicy::default();
+
+            // 先按粘性截止点静默应用先前已激活的 epistemic-decay 折叠，确保：
+            // 1) 已折叠前缀在后续轮次中字节恒定，不会展开破坏 Prompt Cache；
+            // 2) `estimate_context_tokens` 与上轮 `record_usage` 记录的 `compaction_usage.prefix` 口径一致。
+            if self.meta.epistemic_decay_cutoff > wire_items.len() {
+                self.meta.epistemic_decay_cutoff = 0;
+            }
+            if self.meta.epistemic_decay_cutoff > 0 {
+                let _ = fold_aged_tool_outputs_up_to(
+                    &mut wire_items,
+                    self.config.provider,
+                    decay_policy,
+                    self.meta.epistemic_decay_cutoff,
+                );
+            }
 
             // Auto-compaction check if enabled.
             let comp_settings = resolve_settings(&self.config);
@@ -1278,23 +1468,28 @@ impl KernelSession {
                 }
             }
 
-            // Ephemeral read-only epistemic decay folding for aged oversized tool outputs when
-            // context pressure is elevated (>=85% of threshold). Never mutates `SessionTree`.
+            // 仅当上下文压力再次逼近阈值（>=85%）且可折叠区间有推进时，单调推进粘性截止点。
+            // 绝不改写 `SessionTree`，也绝不在低压轮次展开已折叠区间。
             if decay_eligible_est.is_some() {
-                let decay = fold_aged_tool_outputs(
-                    &mut wire_items,
-                    self.config.provider,
-                    EpistemicDecayPolicy::default(),
-                );
-                if decay.folded_outputs > 0 {
-                    self.meta.epistemic_decay_folds = self
-                        .meta
-                        .epistemic_decay_folds
-                        .saturating_add(decay.folded_outputs as u64);
-                    self.ports.events.emit(KernelEvent::Log(format!(
-                        "[harness] epistemic_decay_folded outputs={} chars_reclaimed={}",
-                        decay.folded_outputs, decay.chars_reclaimed
-                    )));
+                let target_cutoff = wire_items.len().saturating_sub(decay_policy.protect_recent_items);
+                if target_cutoff > self.meta.epistemic_decay_cutoff {
+                    let decay = fold_aged_tool_outputs_up_to(
+                        &mut wire_items,
+                        self.config.provider,
+                        decay_policy,
+                        target_cutoff,
+                    );
+                    if decay.folded_outputs > 0 {
+                        self.meta.epistemic_decay_cutoff = target_cutoff;
+                        self.meta.epistemic_decay_folds = self
+                            .meta
+                            .epistemic_decay_folds
+                            .saturating_add(decay.folded_outputs as u64);
+                        self.ports.events.emit(KernelEvent::Log(format!(
+                            "[harness] epistemic_decay_folded outputs={} chars_reclaimed={} cutoff={}",
+                            decay.folded_outputs, decay.chars_reclaimed, target_cutoff
+                        )));
+                    }
                 }
             }
 
@@ -1464,11 +1659,11 @@ impl KernelSession {
             }
 
             // Execute tool batch (concurrent read-only / serial mutating) + checkpoint.
-            let batch = match self
+            let (batch, batch_outcomes) = match self
                 .execute_tool_batch(&turn_id, tool_calls, cancel.clone())
                 .await
             {
-                Ok(observations) => observations,
+                Ok(res) => res,
                 Err(error) => break KernelTurnOutcome::Error(error),
             };
             if self.config.status_line
@@ -1504,16 +1699,18 @@ impl KernelSession {
             if steered > 0 {
                 batch_tracker = TurnBatchTracker::default();
             } else if !cancel.is_cancelled() {
-                if let Some(feedback) =
-                    batch_tracker.feedback(self.extensions.workspace_generation(), &batch)
-                {
+                let exact_feedback = batch_tracker
+                    .feedback(self.extensions.workspace_generation(), &batch)
+                    .map(str::to_owned);
+                let progress_feedback = batch_tracker.observe_progress(&batch_outcomes);
+                if let Some(feedback) = exact_feedback.or(progress_feedback) {
                     self.meta.loop_interventions = self.meta.loop_interventions.saturating_add(1);
                     self.ports.events.emit(KernelEvent::Log(format!(
                         "[harness] loop_intervention count={}",
                         self.meta.loop_interventions
                     )));
                     if let Err(error) =
-                        self.append_turn_feedback(&turn_id, "[batch-feedback]", feedback)
+                        self.append_turn_feedback(&turn_id, "[batch-feedback]", &feedback)
                     {
                         break KernelTurnOutcome::Error(format!(
                             "Failed to persist batch feedback: {error}"
@@ -1531,6 +1728,7 @@ impl KernelSession {
             self.queue.requeue_steering_as_follow_up(leftover_steering);
         }
 
+        self.record_terminal(&turn_id, &outcome);
         self.meta.status = outcome.status_str().to_string();
         self.meta.finish_summary = Some(outcome.summary_text().to_string());
         self.meta.elapsed_s = (unix_now_secs() - self.meta.t0).max(0.0);
@@ -1616,7 +1814,7 @@ impl KernelSession {
         turn_id: &str,
         calls: Vec<ExtractedToolCall>,
         cancel: tokio_util::sync::CancellationToken,
-    ) -> Result<Vec<BatchObservation>, String> {
+    ) -> Result<(Vec<BatchObservation>, Vec<(String, bool)>), String> {
         let mut checkpoint = BatchCheckpoint::begin(
             self,
             turn_id,
@@ -1624,7 +1822,11 @@ impl KernelSession {
         )?;
         let generation = self.extensions.workspace_generation();
         let mut observations = Vec::with_capacity(calls.len());
+        let mut outcomes: Vec<(String, bool)> = Vec::with_capacity(calls.len());
+        let mut attached_images: Vec<Value> = Vec::new();
+        let mut image_sources: Vec<String> = Vec::new();
 
+        let preview_limit = batch_preview_limit(self.config.tool_output_max_chars, calls.len());
         let max_conc = self.config.max_concurrent_tools.max(1);
         let cfg_arc = Arc::new(self.config.clone());
 
@@ -1711,7 +1913,7 @@ impl KernelSession {
                 let truncated_info = guard_tool_output_for_context(
                     &mut output,
                     &mut completion,
-                    self.config.tool_output_max_chars,
+                    preview_limit,
                     self.tree.path().is_some().then_some(self.session_dir.as_path()),
                 );
                 if let Some((orig_chars, kept_chars)) = truncated_info {
@@ -1725,19 +1927,30 @@ impl KernelSession {
                         "[harness] tool_output_truncated tool={tool_name} orig_chars={orig_chars} kept_chars={kept_chars}"
                     )));
                 }
-                let duration_ms = match completion.event.as_ref() {
-                    Some(KernelEvent::ToolCompleted { duration_ms, .. }) => *duration_ms,
-                    _ => 0,
+                let (duration_ms, effective_tool) = match completion.event.as_ref() {
+                    Some(KernelEvent::ToolCompleted {
+                        duration_ms,
+                        effective_tool_name,
+                        ..
+                    }) => (
+                        *duration_ms,
+                        effective_tool_name
+                            .clone()
+                            .unwrap_or_else(|| tool_name.clone()),
+                    ),
+                    _ => (0, tool_name.clone()),
                 };
+                let failed = is_effective_tool_failure(&output);
                 self.meta.tool_latency_ms_total = self
                     .meta
                     .tool_latency_ms_total
                     .saturating_add(duration_ms);
-                if output.is_error {
+                if failed {
                     self.meta.tool_errors = self.meta.tool_errors.saturating_add(1);
                 }
                 self.telemetry
-                    .record_tool(&tool_name, duration_ms, output.is_error);
+                    .record_tool(&effective_tool, duration_ms, failed);
+                outcomes.push((effective_tool, failed));
                 checkpoint.commit_result(
                     &mut self.tree,
                     call_id,
@@ -1746,8 +1959,17 @@ impl KernelSession {
                     completion.fact_receipt.take(),
                 )?;
                 self.meta.tool_calls += 1;
-                if tool_name == "bash" {
+                if tool_name == "bash" || tool_name == "ExecCommand" {
                     self.meta.bash_calls += 1;
+                }
+                if !failed && !output.images.is_empty() {
+                    let cap = crate::image_budget::DEFAULT_MAX_IMAGES_PER_REQUEST;
+                    let remaining = cap.saturating_sub(attached_images.len());
+                    if remaining > 0 {
+                        let take = output.images.len().min(remaining);
+                        attached_images.extend(output.images.iter().take(take).cloned());
+                        image_sources.push(tool_name.clone());
+                    }
                 }
                 if self.extensions.workspace_generation() == generation {
                     observations.push(completion.observation(&tool_name, output));
@@ -1758,10 +1980,35 @@ impl KernelSession {
             }
         }
         checkpoint.finish()?;
-        if self.extensions.workspace_generation() != generation {
-            return Ok(vec![BatchObservation::PossibleFileChange]);
+        if !attached_images.is_empty() {
+            let count = attached_images.len();
+            let sources = image_sources.join(", ");
+            let note = format!(
+                "[Tool visual attachment: {count} image(s) from {sources}. Inspect directly; historical images will be downgraded automatically on later turns.]"
+            );
+            let mut parts = Vec::with_capacity(count + 1);
+            parts.push(json!({ "type": "input_text", "text": note }));
+            parts.extend(attached_images);
+            let wire = Provider::new(self.config.provider).user_message(&parts);
+            self.meta.images = self.meta.images.saturating_add(count as u64);
+            self.tree
+                .append_wire_item_with_receipt(
+                    Some(turn_id.to_string()),
+                    self.config.provider,
+                    wire,
+                    Some(DisplayHint {
+                        role: Some("user".into()),
+                        preview: Some(format!("[tool visual attachment: {count} image(s)]")),
+                        tool_name: None,
+                    }),
+                    None,
+                )
+                .map_err(|err| format!("Failed to persist tool visual attachment: {err}"))?;
         }
-        Ok(observations)
+        if self.extensions.workspace_generation() != generation {
+            return Ok((vec![BatchObservation::PossibleFileChange], outcomes));
+        }
+        Ok((observations, outcomes))
     }
 
     fn record_usage(
@@ -1946,6 +2193,7 @@ impl KernelSession {
             self.compaction_backoff = CompactionBackoff::default();
             self.prev_cached_tokens = 0;
             self.meta.compaction_usage = None;
+            self.meta.epistemic_decay_cutoff = 0;
             self.meta.last_model_usage = None;
             self.meta.last_context_tokens = after;
             if let Err(error) = self.extensions.project_compacted_context(&next) {
@@ -2627,6 +2875,15 @@ async fn run_one_tool_call(
 
     // Synthetic deferred-tool schema loader (keeps top-level `tools` cache-immutable).
     if call.name == GET_TOOL_SPEC_NAME {
+        // Synthetic calls bypass invoke_registered_tool_with_completion. Publish
+        // the request itself: the response need not contain all requested names.
+        ports.events.emit(KernelEvent::ToolStarted {
+            call_id: call.call_id.clone(),
+            tool_name: call.name.clone(),
+            effective_tool_name: None,
+            input: raw_input.clone(),
+            description: call.name.clone(),
+        });
         let out = tools.handle_get_tool_spec(&raw_input);
         let completion = KernelEvent::ToolCompleted {
             call_id: call.call_id.clone(),
@@ -2718,6 +2975,25 @@ fn is_call_concurrency_safe(tools: &ToolRegistry, call: &ExtractedToolCall) -> b
     tools
         .get(&call.name)
         .is_some_and(|t| t.concurrency_safe(&parsed))
+}
+
+// Bound a fan-out to two full previews worth of payload, retaining a usable
+// minimum per result plus archive notices. Count the whole batch, not waves,
+// so scheduling and concurrency settings cannot change persisted history.
+fn batch_preview_limit(per_tool: usize, calls: usize) -> usize {
+    if calls <= 2 {
+        return per_tool;
+    }
+    (per_tool.saturating_mul(2) / calls).max(2048).min(per_tool)
+}
+
+#[test]
+fn fanout_preview_budget_preserves_small_limits_and_disabled_guard() {
+    assert_eq!(batch_preview_limit(40_000, 1), 40_000);
+    assert_eq!(batch_preview_limit(40_000, 10), 8_000);
+    assert_eq!(batch_preview_limit(40_000, 100), 2048);
+    assert_eq!(batch_preview_limit(400, 10), 400);
+    assert_eq!(batch_preview_limit(0, 10), 0);
 }
 
 /// Enforce the kernel-wide `tool_output_max_chars` budget before persisting any tool output
@@ -2868,6 +3144,45 @@ mod tests {
     use axum::{Json, Router};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn get_tool_spec_starts_with_original_names_before_batch_completion() {
+        #[derive(Default)]
+        struct Capture(std::sync::Mutex<Vec<KernelEvent>>);
+        impl crate::ports::EventSinkPort for Capture {
+            fn emit(&self, event: KernelEvent) {
+                self.0.lock().unwrap().push(event);
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let events = Arc::new(Capture::default());
+        let mut ports = HostPorts::local_default(dir.path());
+        ports.events = events.clone();
+        let input = json!({"names": ["MissingA", "MissingB"]});
+        let (_, _, _, batch) = run_one_tool_call(
+            ExtractedToolCall {
+                call_id: "spec-1".into(),
+                name: GET_TOOL_SPEC_NAME.into(),
+                arguments: input.to_string(),
+                invalid: None,
+            },
+            ToolRegistry::new(),
+            ExtensionRuntime::new(),
+            ports,
+            Arc::new(KernelConfig::default()),
+            "session".into(),
+            dir.path().to_path_buf(),
+            "turn".into(),
+            tokio_util::sync::CancellationToken::new(),
+        ).await;
+        assert!(matches!(events.0.lock().unwrap().as_slice(),
+            [KernelEvent::ToolStarted { call_id, tool_name, input: params, .. }]
+                if call_id == "spec-1" && tool_name == GET_TOOL_SPEC_NAME && params == &input
+        ));
+        assert!(matches!(batch.event, Some(KernelEvent::ToolCompleted { call_id, .. })
+            if call_id == "spec-1"));
+    }
 
     struct EchoTool;
 
@@ -3060,6 +3375,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn retry_cannot_reuse_id_when_receipt_cleanup_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = KernelConfig::default();
+        cfg.workdir = dir.path().to_path_buf();
+        let mut session = KernelSession::open(
+            dir.path().join("sess"), "test", "system", cfg, HostPorts::local_default(dir.path()),
+        ).unwrap();
+        // A directory reliably fails remove_file even when tests run as root.
+        let blocked = TurnReceipt::path(session.session_dir(), "retry");
+        std::fs::create_dir_all(&blocked).unwrap();
+        let before = session.meta().turn;
+        let outcome = session.submit_turn_with_id(Some("retry".into()), "retry", vec![]).await;
+        assert!(matches!(outcome, KernelTurnOutcome::Error(s) if s.contains("Cannot clear old turn receipt")));
+        assert_eq!(session.meta().turn, before);
+        assert!(blocked.is_dir());
+    }
+
+    #[tokio::test]
     async fn compact_now_on_tiny_session_returns_false_cleanly() {
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = KernelConfig::default();
@@ -3130,6 +3463,117 @@ mod tests {
         assert_eq!(q.pending_steering_count(), 0);
         // Cancelled before start must not advance meta.turn.
         assert_eq!(session.meta().turn, 2);
+    }
+
+    #[tokio::test]
+    async fn tool_output_images_are_forwarded_as_multimodal_attachment() {
+        struct ImageReturningTool;
+        #[async_trait]
+        impl KernelTool for ImageReturningTool {
+            fn name(&self) -> &str {
+                "InspectChart"
+            }
+            fn description(&self) -> String {
+                "Returns a chart image".into()
+            }
+            fn input_schema(&self) -> Value {
+                json!({ "type": "object", "properties": {} })
+            }
+            async fn execute(
+                &self,
+                _input: Value,
+                _ctx: &ToolCtx,
+                _on_update: ToolUpdateSink,
+            ) -> Result<ToolOutput, ToolError> {
+                Ok(ToolOutput {
+                    content_for_llm: "Attached chart.png".into(),
+                    images: vec![json!({
+                        "type": "input_image",
+                        "image_url": "data:image/png;base64,iVBORw0KGgo="
+                    })],
+                    ..Default::default()
+                })
+            }
+        }
+
+        let step = Arc::new(AtomicUsize::new(0));
+        let saw_image = Arc::new(AtomicUsize::new(0));
+        let step_c = Arc::clone(&step);
+        let saw_image_c = Arc::clone(&saw_image);
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move |Json(req): Json<Value>| {
+                let step = Arc::clone(&step_c);
+                let saw_image = Arc::clone(&saw_image_c);
+                async move {
+                    let s = step.fetch_add(1, Ordering::SeqCst);
+                    if s == 0 {
+                        return Json(json!({
+                            "id": "img-1",
+                            "model": "mock-vision",
+                            "choices": [{
+                                "index": 0,
+                                "message": {
+                                    "role": "assistant",
+                                    "content": null,
+                                    "tool_calls": [{
+                                        "id": "call_img_1",
+                                        "type": "function",
+                                        "function": { "name": "InspectChart", "arguments": "{}" }
+                                    }]
+                                },
+                                "finish_reason": "tool_calls"
+                            }],
+                            "usage": { "prompt_tokens": 50, "completion_tokens": 10 }
+                        }));
+                    }
+                    let req_str = req.to_string();
+                    if req_str.contains("data:image/png;base64,iVBORw0KGgo=") {
+                        saw_image.fetch_add(1, Ordering::SeqCst);
+                    }
+                    Json(json!({
+                        "id": "img-2",
+                        "model": "mock-vision",
+                        "choices": [{
+                            "index": 0,
+                            "message": { "role": "assistant", "content": "Chart shows upward trend." },
+                            "finish_reason": "stop"
+                        }],
+                        "usage": { "prompt_tokens": 120, "completion_tokens": 12 }
+                    }))
+                }
+            }),
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = KernelConfig::default();
+        cfg.provider = ProviderKind::OpenAiChat;
+        cfg.model = "mock-vision".into();
+        cfg.api_base = format!("http://{addr}/v1");
+        cfg.stream = false;
+        cfg.workdir = dir.path().to_path_buf();
+
+        let ports = HostPorts::local_default(dir.path());
+        let mut session =
+            KernelSession::open(dir.path().join("sess"), "research", "Researcher", cfg, ports)
+                .unwrap();
+        session
+            .tools()
+            .register(ScopeId::new(), Arc::new(ImageReturningTool));
+
+        let outcome = session.submit_turn("inspect the chart", vec![]).await;
+        assert_eq!(
+            outcome,
+            KernelTurnOutcome::Completed("Chart shows upward trend.".into())
+        );
+        assert_eq!(saw_image.load(Ordering::SeqCst), 1);
+        assert_eq!(session.meta().images, 1);
     }
 }
 

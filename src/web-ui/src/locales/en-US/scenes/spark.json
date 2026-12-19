@@ -360,5 +360,9 @@
       "cancel": "Back to preview",
       "confirm": "Apply and grant permissions"
     }
+  },
+  "portal": {
+    "activeElsewhere": "Playing in another surface",
+    "switchHere": "Show here"
   }
 }

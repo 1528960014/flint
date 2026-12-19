@@ -2,7 +2,7 @@
  * SidebarSparkWidget — compact 44px declarative strip docked at the bottom of NavPanel
  * (`surface: sidebar_widget`). Zero iframes; pure state projection from sparkSurfaceStore.
  */
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Pause, Play, X } from 'lucide-react';
 import {
   deliverSparkSurfaceAction,
@@ -14,10 +14,17 @@ import './SidebarSparkWidget.scss';
 export const SidebarSparkWidget: React.FC = () => {
   const widget = useSparkSurfaceStore((state) => state.sidebarWidget);
   const dismissSidebarWidget = useSparkSurfaceStore((state) => state.dismissSidebarWidget);
+  const [failedCoverUrl, setFailedCoverUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    setFailedCoverUrl(null);
+  }, [widget?.coverUrl]);
 
   if (!widget) return null;
 
   const accent = widget.accentHex || 'var(--openbitfun-color-accent-default)';
+  const coverUrl = widget.coverUrl && widget.coverUrl !== failedCoverUrl ? widget.coverUrl : undefined;
+  const secondaryLine = widget.lyricLine?.trim() || widget.subtitle;
   const bars = widget.spectrum && widget.spectrum.length > 0
     ? widget.spectrum.slice(0, 4)
     : widget.playing
@@ -49,10 +56,20 @@ export const SidebarSparkWidget: React.FC = () => {
           }}
           title="点击打开 Spark 主舞台，右键塞进分屏"
         >
-          <span className="sidebar-spark-widget__title">{widget.title}</span>
-          {widget.subtitle && (
-            <span className="sidebar-spark-widget__subtitle">{widget.subtitle}</span>
+          {coverUrl && (
+            <img
+              src={coverUrl}
+              alt=""
+              className="sidebar-spark-widget__cover"
+              onError={() => setFailedCoverUrl(coverUrl)}
+            />
           )}
+          <span className="sidebar-spark-widget__text">
+            <span className="sidebar-spark-widget__title">{widget.title}</span>
+            {secondaryLine && (
+              <span className="sidebar-spark-widget__subtitle">{secondaryLine}</span>
+            )}
+          </span>
         </button>
 
         <div className="sidebar-spark-widget__controls" data-openbitfun-component="spark-surfaces" data-openbitfun-part="sidebarControls">

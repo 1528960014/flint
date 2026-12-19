@@ -360,5 +360,9 @@
       "confirm": "应用并授予权限"
     },
     "chatLoading": "正在打开编辑会话..."
+  },
+  "portal": {
+    "activeElsewhere": "正在另一视图中播放",
+    "switchHere": "切到此视图"
   }
 }

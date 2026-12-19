@@ -4,6 +4,9 @@ export type KernelSource = 'bundled' | 'managedRelease' | 'localImport';
 
 export type LaunchMode = 'login' | 'cdp';
 
+/** Browser engine backing the managed fingerprint browser kernel. */
+export type BrowserEngineKind = 'camoufox' | 'chromium';
+
 export interface FingerprintProfile {
   id: string;
   name: string;
@@ -49,6 +52,11 @@ export interface RunningBrowserInstance {
   cdpPort?: number | null;
   cdpUrl?: string | null;
   wsEndpoint?: string | null;
+  engine?: BrowserEngineKind | null;
+  /** WebDriver BiDi endpoint for camoufox instances (absent for chromium). */
+  bidiUrl?: string | null;
+  /** `"bidi"` for camoufox instances, `"cdp"` for chromium instances. */
+  protocol?: string | null;
   userDataDir: string;
   startedAt: string;
 }
@@ -88,6 +96,12 @@ export interface FingerprintBrowserStatus {
   installing: boolean;
   profiles: FingerprintProfile[];
   runningInstances: RunningBrowserInstance[];
+  /** Engine actually backing the running kernel (may be the fallback). */
+  engine?: BrowserEngineKind | null;
+  /** Engine the user configured; differs from `engine` while a fallback is active. */
+  configuredEngine?: BrowserEngineKind | null;
+  /** Idle recycle timeout from config (0 = disabled). */
+  idleTimeoutSecs?: number | null;
   error?: string | null;
 }
 
@@ -104,9 +118,9 @@ export const fingerprintBrowserAPI = {
     });
   },
 
-  importLocal(path: string): Promise<FingerprintBrowserStatus> {
+  importLocal(path: string, engine?: BrowserEngineKind): Promise<FingerprintBrowserStatus> {
     return api.invoke<FingerprintBrowserStatus>('fingerprint_browser_import_local', {
-      request: { path },
+      request: engine ? { path, engine } : { path },
     });
   },
 
@@ -120,6 +134,8 @@ export const fingerprintBrowserAPI = {
     enabled?: boolean;
     useWithSlipwing?: boolean;
     downloadMirrorPrefix?: string | null;
+    engine?: BrowserEngineKind;
+    idleTimeoutSecs?: number;
   }): Promise<FingerprintBrowserStatus> {
     return api.invoke<FingerprintBrowserStatus>('fingerprint_browser_update_settings', {
       request: patch,

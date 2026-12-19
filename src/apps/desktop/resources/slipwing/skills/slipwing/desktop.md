@@ -1,11 +1,20 @@
-# Desktop apps: single commands and windows without controls
+# Desktop apps: scripts, single commands and windows without controls
 
-`desktop.*` in a script covers most work. This file is for what scripts do not.
+## Common script calls (`workflow_run`)
+
+```js
+await desktop.launch("Typora", { activate: true }); // resolves Start-menu/program names directly; omit activate for background
+await desktop.windows();                            // [{id, app, title, minimized, focused}]
+await desktop.apps("word");                         // installed apps matching "word"
+await desktop.read(window);                         // controls by name; {all:true} or {picture:true}
+await desktop.click(window, "Save");                // or desktop.fill / desktop.select / desktop.check / desktop.drop
+```
 
 ## Opening an app
 
-`launch` takes a Start-menu name (`Calculator`, `计算器`, `Google Chrome`), an app id or a program file name (`chrome`).
-Unsure of the name: `slipwing desktop list-apps --installed --app WORD`. A name with several matches is refused with
+`desktop.launch(nameOrId, { args, activate })` takes a Start-menu name (`Calculator`, `计算器`, `Typora`, `Google Chrome`), an app id or a program file name (`chrome`) — never scan disks for `.exe` first.
+Pass `{ activate: true }` when the user asked to open an app to view/use it on screen; leave it false (default) for background automation so focus stays with the user.
+Unsure of the name: `desktop.apps("WORD")` (or `slipwing desktop list-apps --installed --app WORD`). A name with several matches is refused with
 `AMBIGUOUS_TARGET` and the candidates; use one of their ids. An app that already runs is attached to, not started again.
 
 ## Single commands

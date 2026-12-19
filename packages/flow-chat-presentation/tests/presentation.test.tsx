@@ -48,6 +48,25 @@ function player(attention: 'ambient' | 'prominent' = 'prominent') {
   return { clock, output, render, toggle, change, copy };
 }
 
+describe('ExecCommand command text', () => {
+  it.each([
+    { input: { command: '  pwd  ' }, expected: '  pwd  ' },
+    { input: { cmd: 'ls' }, expected: 'ls' },
+    { input: { command: 'pwd', cmd: 'ls' }, expected: 'pwd' },
+    { input: { command: '', cmd: 'ls' }, expected: 'ls' },
+    { input: { command: '  ', cmd: 'ls' }, expected: 'ls' },
+    { input: { command: '', cmd: '  ' }, expected: '' },
+    { input: {}, expected: '' },
+  ])('selects display and copy text for $input', ({ input, expected }) => {
+    const card = buildExecCommandCardModel({
+      id: 'exec', toolName: 'ExecCommand', status: 'running', toolCall: { input },
+    }, t);
+    expect(card.primaryText).toBe(expected);
+    expect(card.copyText).toBe(expected);
+    expect(card.copyDisabled).toBe(expected === '');
+  });
+});
+
 describe('shared raw-input scenario playback', () => {
   it('uses one ambient Shell surface across collapse and expansion with an accessible detail control', () => {
     const p = player('ambient');
@@ -163,7 +182,7 @@ describe('shared raw-input scenario playback', () => {
     expect(container.querySelector('[data-openbitfun-part="processing"]')).toBeNull();
     expect(p.change).not.toHaveBeenCalled();
     p.toggle();
-    expect(p.output.mock.lastCall?.[0].maxRows).toBe(15);
+    expect(p.output.mock.lastCall?.[0].maxRows).toBe(2);
   });
 
   it('preserves manual expansion through completion; replay restores the collapsed default', () => {
@@ -172,11 +191,11 @@ describe('shared raw-input scenario playback', () => {
     p.render(steps[2]);
     expect(container.querySelector(expandedSurface)).toBeNull();
     p.toggle();
-    expect(p.output.mock.lastCall?.[0].maxRows).toBe(15);
+    expect(p.output.mock.lastCall?.[0].maxRows).toBe(1);
     p.render(steps[3]);
     act(() => p.clock.advanceTo(SCENARIO_EPOCH + 1500));
     expect(container.querySelector(expandedSurface)).not.toBeNull();
-    expect(p.output.mock.lastCall?.[0].maxRows).toBe(15);
+    expect(p.output.mock.lastCall?.[0].maxRows).toBe(2);
     expect(p.change.mock.calls.map(([open]) => open)).toEqual([true]);
     p.render({ ...steps[3], at: 1500 }, 'reloaded-history');
     expect(container.querySelector(expandedSurface)).toBeNull();

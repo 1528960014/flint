@@ -41,6 +41,8 @@ pub(super) fn command_env(ctx: &ToolCtx) -> HashMap<String, String> {
         }
         if cfg!(windows) {
             add_windows_python_defaults(&mut base, policy);
+            let shell = flint_kernel::shell::detect_shell(ctx.config.shell_executable.as_deref());
+            flint_kernel::shell::add_msys_defaults(&mut base, policy, shell.flavor);
         }
     }
     let mut env = filter_env(&base, policy);

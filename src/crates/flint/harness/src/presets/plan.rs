@@ -6,7 +6,7 @@
 //! - Provides scoped `ListPlans` and `SavePlan` tools limited strictly to `<workspace>/.flint/plans/<slug>.md`,
 //!   recording locked user decisions alongside concrete implementation steps.
 //! - Steers context compaction via `PlanSessionExtension` so locked user decisions and saved plan
-//!   paths are never dropped before hot-swapping to `standard` or `verify` to execute.
+//!   paths are never dropped before switching to `standard` or `autopilot` to execute.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -27,8 +27,8 @@ use crate::extensions::{
 use crate::preset::{HarnessPreset, HarnessPresetInfo};
 use crate::presets::StandardPresetOptions;
 use crate::tools::{
-    AskUserQuestionTool, FileStatsTool, GlobTool, GrepTool, LsTool, ReadTool, TodoListState,
-    TodoWriteTool, WebFetchTool,
+    AskUserQuestionTool, EagerWebFetchTool, FileStatsTool, GlobTool, GrepTool, InspectImageTool,
+    LsTool, ReadPdfTool, ReadTool, TodoListState, TodoWriteTool, WebFetchTool, WebSearchTool,
 };
 
 pub const LIST_PLANS_TOOL: &str = "ListPlans";
@@ -44,7 +44,7 @@ Strict boundaries:
 - NEVER modify application source code, configs, or run shell commands. You may only read/search files, dispatch read-only subagents (`Explore`, `ResearchSpecialist`, `SwarmPlanner`), ask structured questions (`AskUserQuestion`), update your task checklist (`TodoWrite`), and persist plans via `SavePlan` under `.flint/plans/<slug>.md`.
 
 Collaborative Q&A workflow:
-1. **Discover facts first**: Use `Glob`, `Grep`, `Ls`, `Read`, or read-only `Explore` subagents to inspect the real codebase before asking questions. Never ask the user about facts you can directly read from files.
+1. **Discover facts first**: Use `Glob`, `Grep`, `Ls`, `Read`, `WebSearch`, `WebFetch`, `ReadPdf`, or read-only `Explore` / `ResearchSpecialist` subagents to inspect the real codebase, specs, and external references before asking questions. Never ask the user about facts you can directly read from files.
 2. **Focused back-and-forth (`AskUserQuestion`)**: Do NOT overwhelm the user with a giant wall of 8-10 open-ended text questions at once. Instead, resolve genuine product, UX, scope, or architecture forks in short interactive rounds (1-3 concrete questions per round) via `AskUserQuestion`, providing concise options with your recommended choice first and brief trade-offs.
 3. **Honor every user decision**: Once the user chooses an option or states a preference, treat it as a locked decision. Do not silently override or re-litigate it unless you uncover a concrete technical blocker (and if so, explain the blocker and ask again).
 4. **Persist the finalized plan (`SavePlan`)**: Once ambiguities are resolved, call `SavePlan` to save a structured Markdown plan in `.flint/plans/<slug>.md` containing:
@@ -52,7 +52,7 @@ Collaborative Q&A workflow:
    - Locked user decisions (exact Q&A choices so downstream execution follows them strictly)
    - Ordered implementation steps with concrete file paths
    - Risks & verification criteria
-5. **Smooth handoff**: Present a concise summary of the saved plan and invite the user either to refine any decision further or to hot-swap this exact session to `Standard` or `Verify` mode to execute strictly according to the plan.
+5. **Smooth handoff**: Present a concise summary of the saved plan and invite the user either to refine any decision further or to switch to `Standard` or `Autopilot` mode (in this session or a fresh one; `Autopilot` can import `.flint/plans/<slug>.md` directly via `planPath`) to execute strictly according to the plan.
 
 Reply in the user's language (e.g. Chinese when the user writes in Chinese).";
 
@@ -469,7 +469,7 @@ impl KernelTool for SavePlanTool {
         Ok(ToolOutput {
             content_for_llm: format!(
                 "Saved implementation plan `{}` to `{rel_path}` ({} locked decisions, {} steps).\n\
-                 Ask the user if any decision needs adjustment; once confirmed, they can hot-swap this session to `Standard` or `Verify` to execute strictly according to `{rel_path}`.",
+                 Ask the user if any decision needs adjustment; once confirmed, switch to `Standard` or `Autopilot` (which can import `{rel_path}` directly via `planPath`) to execute strictly according to `{rel_path}`.",
                 parsed.title.trim(),
                 parsed.decisions.len(),
                 non_empty_steps
@@ -628,49 +628,6 @@ impl crate::extensions::McpToolInvoker for PlanMcp {
     }
 }
 
-/// Promotes `WebFetchTool` to `ToolExposure::Eager` inside `PlanPreset`.
-struct EagerWebFetchTool(WebFetchTool);
-
-#[async_trait]
-impl KernelTool for EagerWebFetchTool {
-    fn name(&self) -> &str {
-        self.0.name()
-    }
-
-    fn description(&self) -> String {
-        self.0.description()
-    }
-
-    fn input_schema(&self) -> Value {
-        self.0.input_schema()
-    }
-
-    fn exposure(&self) -> ToolExposure {
-        ToolExposure::Eager
-    }
-
-    fn concurrency_safe(&self, input: &Value) -> bool {
-        self.0.concurrency_safe(input)
-    }
-
-    fn permission_intents(&self, input: &Value, ctx: &ToolCtx) -> Vec<PermissionIntent> {
-        self.0.permission_intents(input, ctx)
-    }
-
-    fn display_description(&self, input: &Value) -> String {
-        self.0.display_description(input)
-    }
-
-    async fn execute(
-        &self,
-        input: Value,
-        ctx: &ToolCtx,
-        on_update: ToolUpdateSink,
-    ) -> Result<ToolOutput, ToolError> {
-        self.0.execute(input, ctx, on_update).await
-    }
-}
-
 #[derive(Default)]
 pub struct PlanPreset {
     todo_state: TodoListState,
@@ -696,7 +653,7 @@ impl HarnessPreset for PlanPreset {
         HarnessPresetInfo {
             id: "plan".to_string(),
             name: "Plan".to_string(),
-            description: "方案规划模式：先读代码再一问一答敲定关键决策，沉淀可执行实施方案（.flint/plans/）且绝不改业务代码；拍板后同会话热切到 Standard 或 Verify 严格照计划执行。".to_string(),
+            description: "方案规划模式：先读代码/查资料再一问一答敲定关键决策，沉淀可执行实施方案（.flint/plans/）且绝不改业务代码；拍板后可切换至 Standard 或 Autopilot（自动导入规划书）严格执行。".to_string(),
             readonly: true,
             editable_transcript_projection: false,
         }
@@ -713,7 +670,10 @@ impl HarnessPreset for PlanPreset {
             Arc::new(FileStatsTool),
             Arc::new(GlobTool),
             Arc::new(GrepTool),
+            Arc::new(WebSearchTool::eager()),
             Arc::new(EagerWebFetchTool(WebFetchTool)),
+            Arc::new(ReadPdfTool::deferred()),
+            Arc::new(InspectImageTool::deferred()),
             Arc::new(TodoWriteTool::new(self.todo_state.clone())),
             Arc::new(AskUserQuestionTool),
         ]
@@ -752,6 +712,9 @@ impl HarnessPreset for PlanPreset {
                 }
                 if let Some(callback) = &self.options.subagent_on_session_linked {
                     subagent_ext = subagent_ext.with_on_session_linked(Arc::clone(callback));
+                }
+                if let Some(resolver) = &self.options.subagent_model_override {
+                    subagent_ext = subagent_ext.with_model_override_resolver(Arc::clone(resolver));
                 }
                 Arc::new(subagent_ext)
             },

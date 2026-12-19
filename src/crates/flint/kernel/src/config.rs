@@ -435,7 +435,19 @@ pub struct FreehandConfig {
     /// Retries after a response starts but fails or has no protocol terminator.
     pub stream_max_retries: u32,
     pub unbounded_connection_retries: bool,
+    /// Time (ms) without receiving response headers or the first meaningful stream
+    /// event before treating the model call as hung. This is the TTFT guard: a
+    /// stuck gateway, rate limit or exhausted quota fails fast here instead of
+    /// blocking for the full idle budget. Before the first event, the tighter of
+    /// this and `stream_idle_timeout_ms` fires (`0` falls back to idle only).
+    #[serde(default = "default_stream_first_byte_timeout_ms")]
+    pub stream_first_byte_timeout_ms: u64,
     pub stream_idle_timeout_ms: u64,
+    /// Interval (ms) between gentle `StreamEvent::Waiting` heartbeats while the
+    /// upstream stays silent (no headers, no first event, or mid-stream stall).
+    /// Hosts use them to show "still waiting" instead of a frozen UI (`0` disables).
+    #[serde(default = "default_stream_heartbeat_ms")]
+    pub stream_heartbeat_ms: u64,
     /// Maximum time (ms) allowed while continuously assembling streamed tool-call arguments
     /// before treating the stream as wedged and retrying (`0` disables this guard).
     #[serde(default = "default_stream_tool_input_timeout_ms")]
@@ -460,6 +472,18 @@ pub struct FreehandConfig {
 
 fn default_stream_tool_input_timeout_ms() -> u64 {
     600_000
+}
+
+fn default_stream_first_byte_timeout_ms() -> u64 {
+    90_000
+}
+
+fn default_stream_heartbeat_ms() -> u64 {
+    25_000
+}
+
+fn default_stream_idle_timeout_ms() -> u64 {
+    120_000
 }
 
 fn default_max_concurrent_tools() -> usize {
@@ -516,7 +540,9 @@ impl Default for FreehandConfig {
             request_max_retries: 4,
             stream_max_retries: 5,
             unbounded_connection_retries: true,
-            stream_idle_timeout_ms: 300_000,
+            stream_first_byte_timeout_ms: default_stream_first_byte_timeout_ms(),
+            stream_idle_timeout_ms: default_stream_idle_timeout_ms(),
+            stream_heartbeat_ms: default_stream_heartbeat_ms(),
             stream_tool_input_timeout_ms: default_stream_tool_input_timeout_ms(),
             stream_max_duration_ms: None,
             max_concurrent_tools: default_max_concurrent_tools(),
@@ -610,6 +636,10 @@ pub struct SessionMeta {
     /// Number of aged tool outputs folded via read-only epistemic decay on outgoing requests.
     #[serde(default)]
     pub epistemic_decay_folds: u64,
+    /// 粘性 epistemic-decay 折叠截止下标（单调推进，仅在 compaction 或切分支时归零），
+    /// 避免上下文在 85% 阈值附近时奇偶轮反复折叠/展开而击碎 Prompt Cache 前缀。
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub epistemic_decay_cutoff: usize,
     /// Cumulative wall-clock duration (ms) spent executing tools in this session.
     #[serde(default)]
     pub tool_latency_ms_total: u64,
@@ -717,10 +747,15 @@ impl Default for SessionMeta {
             tool_output_chars_saved: 0,
             loop_interventions: 0,
             epistemic_decay_folds: 0,
+            epistemic_decay_cutoff: 0,
             tool_latency_ms_total: 0,
             tool_errors: 0,
         }
     }
+}
+
+fn is_zero_usize(v: &usize) -> bool {
+    *v == 0
 }
 
 /// Current UNIX timestamp in seconds (f64).

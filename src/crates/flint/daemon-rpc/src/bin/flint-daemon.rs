@@ -179,6 +179,15 @@ async fn async_main() {
     register_default_commands(&mut router, env!("CARGO_PKG_VERSION"));
     let router = Arc::new(router);
 
+    // 幂等播种/热升级内置 Spark（与旧 Tauri 入口 app_state.rs 对齐；后台执行不阻塞冷启动）。
+    if let Some(spark_manager) = flint_spark_runtime::try_get_global_spark_manager() {
+        tokio::spawn(async move {
+            if let Err(error) = flint_spark_runtime::seed_builtin_sparks(&spark_manager).await {
+                eprintln!("[flint-daemon] builtin spark seed failed: {error}");
+            }
+        });
+    }
+
     let events = DaemonEventBus::new(4096);
     let watchdog = maybe_spawn_parent_pid_watchdog(Arc::clone(&router), events.clone());
     let server_res = run_stdio_server(Arc::clone(&router), events).await;

@@ -637,8 +637,8 @@ function createDesktop({ call, step, warn, note = () => {}, picture: makePicture
     windows: filter => step('desktop.windows', filter ?? '', () => windows(filter)),
     apps: filter => step('desktop.apps', filter ?? '', async () =>
       (await ad(['list-apps', '--installed', ...(filter ? ['--app', filter] : [])], { timeout: 30000 })).installed_apps),
-    launch: (app, { args = [] } = {}) => step('desktop.launch', app, async () => {
-      const launched = await ad(['launch', app, ...args.map(arg => '--arg=' + arg)], { timeout: 60000 });
+    launch: (app, { args = [], activate = false } = {}) => step('desktop.launch', app, async () => {
+      const launched = await ad(['launch', app, ...(activate ? ['--activate'] : []), ...args.map(arg => '--arg=' + arg)], { timeout: 60000 });
       found.clear();
       views.clear();
       if (launched.window?.id) last = launched.window.id;

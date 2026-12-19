@@ -106,4 +106,35 @@ describe('Spark 3.0 M2 declarative Island and SidebarWidget surfaces', () => {
 
     unregister();
   });
+
+  it('renders album cover thumbnails and live lyricLine on SparkIsland and SidebarSparkWidget', () => {
+    useSparkSurfaceStore.getState().updateIsland('builtin-flint-wave', {
+      title: '夜曲',
+      subtitle: '周杰伦',
+      lyricLine: '为你弹奏萧邦的夜曲',
+      coverUrl: 'http://127.0.0.1:45123/cover/track1?token=abc',
+      playing: true,
+    });
+    useSparkSurfaceStore.getState().updateSidebarWidget('builtin-flint-wave', {
+      title: '夜曲',
+      subtitle: '周杰伦',
+      lyricLine: '为你弹奏萧邦的夜曲',
+      coverUrl: 'http://127.0.0.1:45123/cover/track1?token=abc',
+      playing: true,
+    });
+
+    act(() => {
+      root.render(
+        <>
+          <SparkIsland />
+          <SidebarSparkWidget />
+        </>,
+      );
+    });
+
+    expect(container.textContent).toContain('为你弹奏萧邦的夜曲');
+    const covers = container.querySelectorAll<HTMLImageElement>('img.spark-island__cover, img.sidebar-spark-widget__cover');
+    expect(covers.length).toBe(2);
+    expect(covers[0].src).toBe('http://127.0.0.1:45123/cover/track1?token=abc');
+  });
 });

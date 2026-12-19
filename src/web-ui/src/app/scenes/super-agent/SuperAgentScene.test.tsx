@@ -1677,7 +1677,7 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
       selectExecutionField(editor, 'reasoningEffort', 'max');
       selectExecutionField(editor, 'serviceTier', 'flex');
       selectExecutionField(editor, 'fastMode', 'false');
-      typeText(editor.querySelector('[name="presetId"]')!, 'verify');
+      typeText(editor.querySelector('[name="presetId"]')!, 'research');
     });
 
     // Append a 3rd downstream step directly on canvas, then launch
@@ -1689,7 +1689,7 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
     });
     const savedSteps = upsertSpy.mock.lastCall![0].steps;
     expect(savedSteps[0]).toMatchObject({
-      id: 's1', reasoningEffort: 'max', serviceTier: 'flex', fastMode: false, presetId: 'verify',
+      id: 's1', reasoningEffort: 'max', serviceTier: 'flex', fastMode: false, presetId: 'research',
     });
     expect(savedSteps[1].fastMode).toBeUndefined();
     expect(launchSpy).toHaveBeenCalledWith('draft_chief_1');

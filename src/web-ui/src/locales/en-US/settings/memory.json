@@ -43,13 +43,16 @@
     "errors": {
       "loadFailed": "Could not load cloud embedding settings: {{error}}",
       "unavailable": "The M12 backend does not expose cloud embedding commands yet.",
-      "saveFailed": "Could not save: {{error}}"
+      "saveFailed": "Could not save: {{error}}",
+      "reindexFailed": "Reindex failed: {{error}}"
     },
+    "reindexSuccess": "Index rebuilt and vectors backfilled ({{count}} memories).",
     "actions": {
       "retry": "Retry",
       "save": "Save settings",
       "saveAndEnable": "Save and enable",
-      "test": "Test connection"
+      "test": "Test connection",
+      "reindex": "Rebuild / backfill index"
     },
     "fields": {
       "endpoint": {

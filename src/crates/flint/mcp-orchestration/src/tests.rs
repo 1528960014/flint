@@ -1802,6 +1802,7 @@ fn background_job_tools_validate_and_dispatch_through_mcp_surface() {
                 "sessionId": arguments["sessionId"],
                 "title": arguments["title"],
                 "workspacePath": arguments["workspacePath"],
+                "shell": arguments["shell"],
                 "status": "running",
             }))
         }
@@ -1844,6 +1845,30 @@ fn background_job_tools_validate_and_dispatch_through_mcp_surface() {
     );
     assert_eq!(started["id"], json!("job-test1"));
     assert_eq!(started["workspacePath"], json!("/tmp/ws"));
+
+    let bash_started = call(
+        &tools,
+        "job_start",
+        json!({
+            "sessionId": "sess-1",
+            "title": "Remote bash gate",
+            "command": "echo ok && true",
+            "shell": "bash"
+        }),
+    );
+    assert_eq!(bash_started["shell"], json!("bash"));
+
+    let invalid_shell = call_error(
+        &tools,
+        "job_start",
+        json!({
+            "sessionId": "sess-1",
+            "title": "Bad shell",
+            "command": "echo hi",
+            "shell": "zsh"
+        }),
+    );
+    assert_eq!(invalid_shell.code, error_code::INVALID_PARAMS);
 
     let status = call(
         &tools,
@@ -1916,6 +1941,57 @@ fn fingerprint_browser_tools_validate_and_dispatch_through_mcp_surface() {
         json!({ "profileId": "acct-a" }),
     );
     assert_eq!(stopped["stopped"], json!(true));
+}
+
+#[test]
+fn fingerprint_browser_launch_accepts_optional_engine_field() {
+    struct EchoFingerprintBrowser;
+    impl crate::FingerprintBrowserBackend for EchoFingerprintBrowser {
+        fn fingerprint_browser_status(&self, _arguments: Value) -> Result<Value, McpToolError> {
+            Ok(json!({}))
+        }
+        fn fingerprint_browser_list_profiles(
+            &self,
+            _arguments: Value,
+        ) -> Result<Value, McpToolError> {
+            Ok(json!([]))
+        }
+        fn fingerprint_browser_launch(&self, arguments: Value) -> Result<Value, McpToolError> {
+            Ok(json!({ "echo": arguments }))
+        }
+        fn fingerprint_browser_stop(&self, arguments: Value) -> Result<Value, McpToolError> {
+            Ok(json!({ "profileId": arguments["profileId"], "stopped": true }))
+        }
+    }
+
+    let tools = tools().with_fingerprint_browser(Arc::new(EchoFingerprintBrowser));
+
+    // The optional engine, automation mode alias, and connectSlipwing fields pass through untouched.
+    let launched = call(
+        &tools,
+        "fingerprint_browser_launch",
+        json!({
+            "profileId": "acct-a",
+            "mode": "automation",
+            "engine": "camoufox",
+            "connectSlipwing": false
+        }),
+    );
+    assert_eq!(launched["echo"]["mode"], json!("automation"));
+    assert_eq!(launched["echo"]["engine"], json!("camoufox"));
+    assert_eq!(launched["echo"]["connectSlipwing"], json!(false));
+
+    // A call without the engine field stays valid, so older callers are unaffected.
+    let plain = call(&tools, "fingerprint_browser_launch", json!({ "profileId": "acct-a" }));
+    assert!(plain["echo"].get("engine").is_none());
+
+    // An unknown engine is refused on the tool surface itself.
+    let bad_engine = call_error(
+        &tools,
+        "fingerprint_browser_launch",
+        json!({ "profileId": "acct-a", "engine": "weird" }),
+    );
+    assert_eq!(bad_engine.code, error_code::INVALID_PARAMS);
 }
 
 #[cfg(feature = "flint-memory2")]

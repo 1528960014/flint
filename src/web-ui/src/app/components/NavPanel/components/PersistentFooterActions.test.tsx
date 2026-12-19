@@ -4,6 +4,12 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import PersistentFooterActions from './PersistentFooterActions';
+import type { VersionInfo } from '@/shared/types/version';
+
+const mockGetVersionInfo = vi.fn<() => VersionInfo>();
+const mockIsDesktopRuntime = vi.fn<() => boolean>(() => false);
+const mockGetAppVersion = vi.fn<() => Promise<string>>();
+const mockGetUpdateStatus = vi.fn();
 
 vi.mock('@/infrastructure/i18n', () => ({
   useI18n: () => ({
@@ -14,25 +20,32 @@ vi.mock('@/infrastructure/i18n', () => ({
   },
 }));
 
-vi.mock('@/shared/utils/version', () => ({
-  getVersionInfo: () => ({
-    name: 'Flint',
-    version: '1.0.12',
-    buildDate: '2026-12-06T00:00:00.000Z',
-    buildTimestamp: 0,
-    isDev: false,
-    buildEnv: 'production',
-    releaseChannel: 'stable',
-  }),
-}));
+vi.mock('@/shared/utils/version', async () => {
+  const actual = await vi.importActual<typeof import('@/shared/utils/version')>('@/shared/utils/version');
+  return {
+    ...actual,
+    getVersionInfo: () => mockGetVersionInfo(),
+  };
+});
 
-vi.mock('@/infrastructure/services/runtime/desktopRuntime', () => ({
-  isTauriDesktopRuntime: () => false,
+vi.mock('@/infrastructure/runtime', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/infrastructure/runtime')>();
+  return {
+    ...actual,
+    isDesktopRuntime: () => mockIsDesktopRuntime(),
+    isElectronRuntime: () => false,
+  };
+});
+
+vi.mock('@/infrastructure/api/service-api/SystemAPI', () => ({
+  systemAPI: {
+    getAppVersion: () => mockGetAppVersion(),
+  },
 }));
 
 vi.mock('@/infrastructure/api/service-api/AppUpdateAPI', () => ({
   appUpdateAPI: {
-    getStatus: vi.fn(),
+    getStatus: () => mockGetUpdateStatus(),
     checkForUpdates: vi.fn(),
   },
 }));
@@ -70,6 +83,18 @@ describe('PersistentFooterActions', () => {
 
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    mockGetVersionInfo.mockReturnValue({
+      name: 'Flint',
+      version: '1.0.12',
+      buildDate: '2026-12-06T00:00:00.000Z',
+      buildTimestamp: Date.parse('2026-12-06T00:00:00.000Z'),
+      isDev: false,
+      buildEnv: 'production',
+      releaseChannel: 'stable',
+    });
+    mockIsDesktopRuntime.mockReturnValue(false);
+    mockGetAppVersion.mockReset();
+    mockGetUpdateStatus.mockReset();
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -114,5 +139,78 @@ describe('PersistentFooterActions', () => {
     });
     window.removeEventListener('nav:show-about', onShowAbout);
     expect(onShowAbout).toHaveBeenCalledTimes(1);
+  });
+
+  it('merges desktop systemAPI.getAppVersion() so the menu never gets stuck on 0.0.0', async () => {
+    mockGetVersionInfo.mockReturnValue({
+      name: 'Flint',
+      version: '0.0.0',
+      buildDate: '',
+      buildTimestamp: 0,
+      isDev: false,
+      buildEnv: 'production',
+      releaseChannel: 'stable',
+    });
+    mockIsDesktopRuntime.mockReturnValue(true);
+    mockGetAppVersion.mockResolvedValue('1.1.0');
+    mockGetUpdateStatus.mockResolvedValue({
+      currentVersion: '1.1.0',
+      installDir: '/app',
+      canSelfUpdate: false,
+      repo: 'YunMengXue42/flint',
+      updateAvailable: false,
+      download: { phase: 'idle', downloadedBytes: 0 },
+    });
+
+    await act(async () => {
+      root.render(<PersistentFooterActions />);
+    });
+
+    const moreBtn = document.querySelector<HTMLButtonElement>('[data-testid="nav-footer-settings-item"]');
+    await act(async () => {
+      moreBtn!.click();
+    });
+
+    const versionItem = document.querySelector<HTMLButtonElement>('[data-testid="nav-settings-version-item"]');
+    expect(mockGetAppVersion).toHaveBeenCalledTimes(1);
+    expect(versionItem?.getAttribute('aria-label')).toMatch(/1\.1\.0$/);
+    expect(versionItem?.querySelector('.openbitfun-nav-panel__footer-menu-version-major')?.textContent).toBe('1.1');
+    expect(versionItem?.querySelector('.openbitfun-nav-panel__footer-menu-version-patch')?.textContent).toBe('.0');
+  });
+
+  it('falls back to appUpdateAPI currentVersion when systemAPI.getAppVersion() fails', async () => {
+    mockGetVersionInfo.mockReturnValue({
+      name: 'Flint',
+      version: '0.0.0',
+      buildDate: '',
+      buildTimestamp: 0,
+      isDev: false,
+      buildEnv: 'production',
+      releaseChannel: 'stable',
+    });
+    mockIsDesktopRuntime.mockReturnValue(true);
+    mockGetAppVersion.mockRejectedValue(new Error('ipc unavailable'));
+    mockGetUpdateStatus.mockResolvedValue({
+      currentVersion: '1.1.0',
+      installDir: '/app',
+      canSelfUpdate: false,
+      repo: 'YunMengXue42/flint',
+      updateAvailable: false,
+      download: { phase: 'idle', downloadedBytes: 0 },
+    });
+
+    await act(async () => {
+      root.render(<PersistentFooterActions />);
+    });
+
+    const moreBtn = document.querySelector<HTMLButtonElement>('[data-testid="nav-footer-settings-item"]');
+    await act(async () => {
+      moreBtn!.click();
+    });
+
+    const versionItem = document.querySelector<HTMLButtonElement>('[data-testid="nav-settings-version-item"]');
+    expect(versionItem?.getAttribute('aria-label')).toMatch(/1\.1\.0$/);
+    expect(versionItem?.querySelector('.openbitfun-nav-panel__footer-menu-version-major')?.textContent).toBe('1.1');
+    expect(versionItem?.querySelector('.openbitfun-nav-panel__footer-menu-version-patch')?.textContent).toBe('.0');
   });
 });

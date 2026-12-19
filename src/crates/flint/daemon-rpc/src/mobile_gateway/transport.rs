@@ -39,32 +39,67 @@ use crate::mobile_gateway::{
 };
 use crate::{DaemonEventBus, DaemonRouter};
 
+const MAX_QR_LAN_URLS: usize = 8;
+
+fn is_virtual_container_interface(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    [
+        "docker", "br-", "veth", "virbr", "cni", "flannel", "kube", "podman", "cali", "tunl",
+    ]
+    .iter()
+    .any(|prefix| lower.starts_with(prefix))
+}
+
 /// Discover LAN WebSocket URLs (`ws://<ipv4>:<port>/mobile/v1`) for QR code generation.
+/// Prioritizes the primary outbound LAN address and non-virtual interfaces, and caps
+/// the list so pairing QR codes remain scannable even on multi-NIC / container hosts.
 pub(crate) fn discover_lan_urls(port: u16) -> Vec<String> {
     if port == 0 {
         return Vec::new();
     }
-    let mut ips = BTreeSet::new();
+    let mut ordered = Vec::new();
+    let mut seen = BTreeSet::new();
+    let push_ip = |v4: std::net::Ipv4Addr,
+                   ordered: &mut Vec<std::net::Ipv4Addr>,
+                   seen: &mut BTreeSet<std::net::Ipv4Addr>| {
+        if !v4.is_loopback() && !v4.is_link_local() && !v4.is_unspecified() && seen.insert(v4) {
+            ordered.push(v4);
+        }
+    };
+
+    if let Ok(IpAddr::V4(v4)) = local_ip_address::local_ip() {
+        push_ip(v4, &mut ordered, &mut seen);
+    }
+
+    let mut primary_ifaces = BTreeSet::new();
+    let mut secondary_ifaces = BTreeSet::new();
     if let Ok(ifaces) = local_ip_address::list_afinet_netifas() {
-        for (_name, ip) in ifaces {
+        for (name, ip) in ifaces {
             if let IpAddr::V4(v4) = ip {
                 if !v4.is_loopback() && !v4.is_link_local() && !v4.is_unspecified() {
-                    ips.insert(v4);
+                    if is_virtual_container_interface(&name) {
+                        secondary_ifaces.insert(v4);
+                    } else {
+                        primary_ifaces.insert(v4);
+                    }
                 }
             }
         }
     }
-    if ips.is_empty() {
-        if let Ok(IpAddr::V4(v4)) = local_ip_address::local_ip() {
-            if !v4.is_loopback() && !v4.is_link_local() && !v4.is_unspecified() {
-                ips.insert(v4);
-            }
+    for v4 in primary_ifaces {
+        push_ip(v4, &mut ordered, &mut seen);
+    }
+    if ordered.is_empty() {
+        for v4 in secondary_ifaces {
+            push_ip(v4, &mut ordered, &mut seen);
         }
     }
-    if ips.is_empty() {
+    if ordered.is_empty() {
         return vec![format!("ws://127.0.0.1:{port}/mobile/v1")];
     }
-    ips.into_iter()
+    ordered
+        .into_iter()
+        .take(MAX_QR_LAN_URLS)
         .map(|ip| format!("ws://{ip}:{port}/mobile/v1"))
         .collect()
 }

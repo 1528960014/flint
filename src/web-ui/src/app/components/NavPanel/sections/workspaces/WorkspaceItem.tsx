@@ -255,8 +255,14 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
       ? resolveAssistantName(workspace, t('shared:agents.Claw'))
       : workspace.name;
   const assistantHarnessBadge = useMemo(
-    () => resolveHarnessBadge(workspace.harnessType),
-    [workspace.harnessType],
+    () =>
+      workspace.workspaceKind === WorkspaceKind.Assistant
+        ? resolveHarnessBadge(workspace.harnessType || 'builtin', {
+            includeBuiltin: true,
+            builtinLabel: 'Flint',
+          })
+        : resolveHarnessBadge(workspace.harnessType),
+    [workspace.workspaceKind, workspace.harnessType],
   );
   const relatedPathCount = workspace.relatedPaths?.length ?? 0;
   const workspaceIsRemote = isRemoteWorkspace(workspace);

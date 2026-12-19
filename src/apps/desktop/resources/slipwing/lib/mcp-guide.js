@@ -5,10 +5,10 @@ const skill = require('./skill-command');
 /** Sent with `initialize`: what an agent needs before its first call. */
 const INSTRUCTIONS = [
   'Slipwing operates Windows desktop apps and web pages for the user, in the background by default.',
-  'Call workflow_guide once before the first workflow_run; it maps the guide\'s commands to these tools, and its part',
-  'argument reads the other parts it names (chrome, desktop, human, jobs, routines, watches). Then check',
-  'workflow_routine_list for a saved routine; otherwise write the whole task as one script for workflow_run instead of',
-  'many small calls. Leave mode, allow_input and allow_final out unless the user asked for them in this request or agreed',
+  'Simple tasks (e.g. desktop.launch("AppName", { activate: true }), desktop.windows(), web.open/read/click/fill) can call',
+  'workflow_run directly without scanning disks or fetching the full guide first; call workflow_guide (or its part: chrome,',
+  'desktop, human, jobs, routines, watches) when you need advanced modes or options. Check workflow_routine_list for',
+  'recurring workflows; otherwise write the whole task as one script for workflow_run instead of many small calls. Leave mode, allow_input and allow_final out unless the user asked for them in this request or agreed',
   'in this chat. Ask the user before anything that sends, submits, pays, deletes or posts. INPUT_NOT_ALLOWED and',
   'FINAL_NOT_ALLOWED mean nothing was sent: ask, then run only the remaining steps with the flag. INPUT_BUSY means another',
   'task had the mouse and keyboard and nothing was sent: run the remaining steps when it is done. When a reply carries',
@@ -35,6 +35,13 @@ const TOOL_MAP = [
   'A reply is the same JSON as on the command line, in structuredContent. Single agent-desktop and agent-browser',
   'commands, `space --login`, `view` and `tap` have no tool: do that work in a workflow_run script with desktop.cmd,',
   'web.cmd or flow("view", {...}), or ask the user to run it.',
+  'Wisp engine (Camoufox over WebDriver BiDi): `connect --cdp ws://127.0.0.1:PORT/session` (or the word bidi with',
+  'FLINT_WISP_BIDI_URL set) switches web steps to it with auto-retry on cold-start transient BiDi errors. Wisp natively',
+  'supports reading (web.open/read/text/eval/url/title/table/waitText/value/box), full DOM interactions by name or @eN/@mN',
+  'ref (web.click/dblclick/fill/type/select/check/uncheck/press/hover/focus/scroll), Set-of-Mark visual overlays',
+  '(web.mark()/web.unmark()), structured action batching with selfHeal context (web.batch(actions)), plus',
+  'web.setResourcePolicy("data_only"), web.networkTapStart/Read/Stop(patterns), and web.fetchWithCookies(url).',
+  'FLINT_WISP_IDLE_TIMEOUT_MS (default 180000) is how long an idle browser connection stays open.',
 ].join('\n');
 
 /** What workflow_guide returns: the main part with the tool map and the script helpers, or one other part. */

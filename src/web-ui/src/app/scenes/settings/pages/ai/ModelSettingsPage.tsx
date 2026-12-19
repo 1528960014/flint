@@ -3852,7 +3852,7 @@ const ModelSettingsPage: React.FC = () => {
               align="center"
               compact
               label={tMedia('title')}
-              hint={t('mediaMovedHint', { defaultValue: '图像生成、语音输入（STT）与实时语音通话已拆分至独立页面管理' })}
+              hint={t('mediaMovedHint', { defaultValue: '图像生成与语音输入（STT）已拆分至独立页面管理' })}
             >
               <Button
                 size="sm"
@@ -3871,6 +3871,17 @@ const ModelSettingsPage: React.FC = () => {
           className="openbitfun-model-settings__tab-panel"
         >
           <ConfigPageSection title={t('acquisition.subscriptions')}>
+            <ConfigPageRow
+              label={t('subscriptionAuth.sectionTitle', { defaultValue: '订阅账号直连' })}
+              description={
+                isZh
+                  ? 'flint-daemon 暂不支持订阅 OAuth 登录与额度轮询；请优先使用「API 与网关」或「外部智能体（ACP）」。'
+                  : 'Subscription OAuth login and quota polling are not yet implemented in flint-daemon. Use API keys or External Agents (ACP) instead.'
+              }
+              compact
+            >
+              {null}
+            </ConfigPageRow>
             <ConfigPageRow multiline className="openbitfun-model-settings__acquisition-row"
               label={(
                 <div className="openbitfun-model-settings__import-row">

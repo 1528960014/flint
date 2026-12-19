@@ -11,6 +11,8 @@ import {
   Icon,
   IconButton,
   Input,
+  SearchField,
+  SegmentedControl,
   StatusPill,
   Tooltip,
   captureConfirmationAnchor,
@@ -201,6 +203,8 @@ const McpSettingsPage: React.FC = () => {
 
   const [authDialogServer, setAuthDialogServer] = useState<MCPServerInfo | null>(null);
   const [authDialogOpen, setAuthDialogOpen] = useState(false);
+  const [serverQuery, setServerQuery] = useState('');
+  const [serverFilter, setServerFilter] = useState<'all' | 'running' | 'attention' | 'stopped'>('all');
   const [authValue, setAuthValue] = useState('');
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [oauthSession, setOauthSession] = useState<MCPRemoteOAuthSessionSnapshot | null>(null);
@@ -1060,6 +1064,41 @@ const McpSettingsPage: React.FC = () => {
     [tMcp],
   );
 
+  const visibleServers = useMemo(() => {
+    const q = serverQuery.trim().toLowerCase();
+    return servers.filter((server) => {
+      if (serverFilter === 'running' && (isStopped(server.status) || isNeedsAuth(server.status))) {
+        return false;
+      }
+      if (serverFilter === 'attention' && !isNeedsAuth(server.status) && !/fail|error/i.test(server.status)) {
+        return false;
+      }
+      if (serverFilter === 'stopped' && !isStopped(server.status)) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        server.name.toLowerCase().includes(q) ||
+        server.id.toLowerCase().includes(q) ||
+        server.transport.toLowerCase().includes(q) ||
+        (server.url ?? '').toLowerCase().includes(q) ||
+        (server.command ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [serverFilter, serverQuery, servers]);
+
+  const serverFilterCounts = useMemo(() => {
+    let running = 0;
+    let attention = 0;
+    let stopped = 0;
+    for (const s of servers) {
+      if (isNeedsAuth(s.status) || /fail|error/i.test(s.status)) attention += 1;
+      if (isStopped(s.status)) stopped += 1;
+      else if (!isNeedsAuth(s.status)) running += 1;
+    }
+    return { all: servers.length, running, attention, stopped };
+  }, [servers]);
+
   const sectionExtra = (
     <div className="mcp-settings-page__header-actions">
       <Button
@@ -1155,8 +1194,44 @@ const McpSettingsPage: React.FC = () => {
           )}
 
           {desktopConfigAvailable && servers.length > 0 && (
-            <div className="mcp-settings-page__list" data-testid="mcp-server-list">
-              {servers.map((server) => {
+            <>
+              {servers.length >= 2 && (
+                <div className="mcp-settings-page__toolbar" data-testid="mcp-filter-toolbar">
+                  <SearchField
+                    size="sm"
+                    value={serverQuery}
+                    onChange={(event) => setServerQuery(event.target.value)}
+                    placeholder={tMcp('actions.searchPlaceholder', { defaultValue: '搜索服务名 / ID / 传输方式…' })}
+                    aria-label={tMcp('actions.searchPlaceholder', { defaultValue: '搜索服务名 / ID / 传输方式…' })}
+                  />
+                  <SegmentedControl
+                    variant="pills"
+                    tone="neutral"
+                    size="sm"
+                    aria-label={tMcp('section.serverList.title')}
+                    value={serverFilter}
+                    onValueChange={(value) => setServerFilter(value as 'all' | 'running' | 'attention' | 'stopped')}
+                    options={[
+                      { value: 'all', label: tMcp('filter.all', { count: serverFilterCounts.all, defaultValue: `全部 (${serverFilterCounts.all})` }) },
+                      { value: 'running', label: tMcp('filter.running', { count: serverFilterCounts.running, defaultValue: `运行中 (${serverFilterCounts.running})` }) },
+                      ...(serverFilterCounts.attention > 0
+                        ? [{ value: 'attention', label: tMcp('filter.attention', { count: serverFilterCounts.attention, defaultValue: `待处理 (${serverFilterCounts.attention})` }) }]
+                        : []),
+                      { value: 'stopped', label: tMcp('filter.stopped', { count: serverFilterCounts.stopped, defaultValue: `已停用 (${serverFilterCounts.stopped})` }) },
+                    ]}
+                  />
+                </div>
+              )}
+              {visibleServers.length === 0 ? (
+                <div className="mcp-settings-page__empty" data-testid="mcp-filter-empty">
+                  <p>{tMcp('filter.noMatches', { defaultValue: '没有匹配的 MCP 服务' })}</p>
+                  <Button size="sm" variant="outline" onClick={() => { setServerQuery(''); setServerFilter('all'); }}>
+                    {tMcp('filter.clear', { defaultValue: '清除筛选' })}
+                  </Button>
+                </div>
+              ) : (
+                <div className="mcp-settings-page__list" data-testid="mcp-server-list">
+                  {visibleServers.map((server) => {
                 const isExpanded = expandedServerIds.has(server.id);
                 const pendingAction = authDialogOpen && authDialogServer?.id === server.id && oauthStarting
                   ? 'authorize'
@@ -1452,7 +1527,9 @@ const McpSettingsPage: React.FC = () => {
                   </div>
                 );
               })}
-            </div>
+                </div>
+              )}
+            </>
           )}
         </ConfigPageSection>
       </ConfigPageContent>

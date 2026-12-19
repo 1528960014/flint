@@ -33,6 +33,9 @@ struct StreamState {
     round_started_at: Option<Instant>,
     round_ttft_ms: Option<u64>,
     pending_turn_meta: Option<TurnStartMetadata>,
+    /// Snapshot of the running turn's original input, set at `TurnStarted` and
+    /// consumed by the `dialog-turn-failed` emitter.
+    active_turn_input: Option<(String, TurnStartMetadata)>,
     active_compression_id: Option<String>,
 }
 
@@ -102,6 +105,7 @@ impl EventSinkPort for DesktopEventBridge {
                         ..Default::default()
                     }
                 } else { st.pending_turn_meta.take().unwrap_or_default() };
+                st.active_turn_input = Some((turn_id.clone(), meta.clone()));
                 self.emit_raw(
                     "agentic://dialog-turn-started",
                     json!({
@@ -457,14 +461,40 @@ impl EventSinkPort for DesktopEventBridge {
                         );
                     }
                     "error" | "aborted" | "context_full" => {
-                        self.emit_raw(
-                            "agentic://dialog-turn-failed",
-                            json!({
-                                "sessionId": session_id,
-                                "turnId": turn_id,
-                                "error": summary,
-                            }),
-                        );
+                        // Desktop turns run strictly serially on this bridge, so
+                        // the snapshot (started turn) or the pending admission
+                        // metadata (0-round first-packet failure) always belongs
+                        // to the failing turn.
+                        let failure_input = if turn_duration_ms.is_some() {
+                            st.active_turn_input
+                                .take()
+                                .filter(|(id, _)| id == &turn_id)
+                                .map(|(_, meta)| meta)
+                        } else {
+                            st.active_turn_input = None;
+                            st.pending_turn_meta.take()
+                        };
+                        let mut payload = json!({
+                            "sessionId": session_id,
+                            "turnId": turn_id,
+                            "error": summary,
+                        });
+                        if let Some(meta) = failure_input {
+                            if !meta.user_input.trim().is_empty() {
+                                payload["userInput"] = json!(meta.user_input);
+                            }
+                            if meta
+                                .original_user_input
+                                .as_deref()
+                                .is_some_and(|s| !s.trim().is_empty())
+                            {
+                                payload["originalUserInput"] = json!(meta.original_user_input);
+                            }
+                            if let Some(metadata) = meta.user_message_metadata {
+                                payload["userMessageMetadata"] = metadata;
+                            }
+                        }
+                        self.emit_raw("agentic://dialog-turn-failed", payload);
                     }
                     _ => {
                         self.emit_raw(
@@ -570,5 +600,115 @@ mod tests {
                 "agentic://dialog-turn-completed",
             ]
         );
+    }
+
+    fn failed_payloads<'a>(
+        events: &'a [(String, Value)],
+    ) -> impl Iterator<Item = &'a Value> {
+        events
+            .iter()
+            .filter(|(name, _)| name == "agentic://dialog-turn-failed")
+            .map(|(_, payload)| payload)
+    }
+
+    #[test]
+    fn failed_turn_payload_carries_admission_user_input_on_first_packet_failure() {
+        let log = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+        let log_c = Arc::clone(&log);
+        let bridge = DesktopEventBridge::with_publisher(
+            "sess_failed_1",
+            Arc::new(move |name, val| {
+                log_c.lock().unwrap().push((name.to_string(), val));
+            }),
+        );
+        bridge.set_next_turn_metadata(TurnStartMetadata {
+            user_input: "帮我查一下天气".into(),
+            user_message_metadata: Some(json!({ "kind": "btw" })),
+            ..Default::default()
+        });
+
+        // First-packet failure: the kernel settles the turn without TurnStarted.
+        bridge.emit(KernelEvent::TurnCompleted {
+            session_id: "sess_failed_1".into(),
+            turn_id: "t0".into(),
+            status: "error".into(),
+            summary: "tls handshake eof".into(),
+        });
+
+        let events = log.lock().unwrap();
+        let payload = failed_payloads(&events).next().expect("failed event");
+        assert_eq!(payload["userInput"], "帮我查一下天气");
+        assert_eq!(payload["userMessageMetadata"]["kind"], "btw");
+        assert!(payload.get("originalUserInput").is_none());
+    }
+
+    #[test]
+    fn failed_turn_payload_carries_snapshotted_user_input_after_turn_started() {
+        let log = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+        let log_c = Arc::clone(&log);
+        let bridge = DesktopEventBridge::with_publisher(
+            "sess_failed_2",
+            Arc::new(move |name, val| {
+                log_c.lock().unwrap().push((name.to_string(), val));
+            }),
+        );
+        bridge.set_next_turn_metadata(TurnStartMetadata {
+            user_input: "second prompt".into(),
+            original_user_input: Some(" second prompt ".into()),
+            ..Default::default()
+        });
+        bridge.emit(KernelEvent::TurnStarted {
+            manual_compaction: false,
+            session_id: "sess_failed_2".into(),
+            turn_id: "t1".into(),
+            turn_index: 1,
+        });
+        bridge.emit(KernelEvent::TurnCompleted {
+            session_id: "sess_failed_2".into(),
+            turn_id: "t1".into(),
+            status: "error".into(),
+            summary: "boom".into(),
+        });
+
+        let events = log.lock().unwrap();
+        let payload = failed_payloads(&events).next().expect("failed event");
+        assert_eq!(payload["userInput"], "second prompt");
+        assert_eq!(payload["originalUserInput"], " second prompt ");
+    }
+
+    #[test]
+    fn successful_turn_payload_stays_free_of_user_input_fields() {
+        let log = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+        let log_c = Arc::clone(&log);
+        let bridge = DesktopEventBridge::with_publisher(
+            "sess_ok",
+            Arc::new(move |name, val| {
+                log_c.lock().unwrap().push((name.to_string(), val));
+            }),
+        );
+        bridge.set_next_turn_metadata(TurnStartMetadata {
+            user_input: "hello".into(),
+            ..Default::default()
+        });
+        bridge.emit(KernelEvent::TurnStarted {
+            manual_compaction: false,
+            session_id: "sess_ok".into(),
+            turn_id: "t1".into(),
+            turn_index: 1,
+        });
+        bridge.emit(KernelEvent::TurnCompleted {
+            session_id: "sess_ok".into(),
+            turn_id: "t1".into(),
+            status: "completed".into(),
+            summary: "ok".into(),
+        });
+
+        let events = log.lock().unwrap();
+        let completed = events
+            .iter()
+            .find(|(name, _)| name == "agentic://dialog-turn-completed")
+            .map(|(_, payload)| payload)
+            .expect("completed event");
+        assert!(completed.get("userInput").is_none());
     }
 }

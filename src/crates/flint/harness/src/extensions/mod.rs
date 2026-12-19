@@ -22,6 +22,7 @@ pub use skills::{default_skill_roots, discover_skills, DiscoveredSkill, SkillsEx
 pub use spark::SparkExtension;
 pub use subagent::{
     ChildEventSinkFactory, SubagentExtension, SubagentLinkCallback, SubagentLinkInfo,
+    SubagentModelOverrideResolver,
 };
 pub use super_agent::SuperAgentExtension;
 pub use transcript_projection::TranscriptProjectionExtension;

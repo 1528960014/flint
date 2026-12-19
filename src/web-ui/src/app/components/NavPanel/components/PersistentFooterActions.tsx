@@ -19,9 +19,10 @@ import NotificationButton from '../../TitleBar/NotificationButton';
 import { getAppearanceOverlayHost } from '@/infrastructure/appearance/runtime/AppearanceOverlayHost';
 import { useAnchoredPopoverPosition } from '@/shared/utils/useAnchoredPopoverPosition';
 import { appUpdateAPI, type AppUpdateStatus } from '@/infrastructure/api/service-api/AppUpdateAPI';
+import { systemAPI } from '@/infrastructure/api/service-api/SystemAPI';
 import { isDesktopRuntime as checkDesktopRuntime, isElectronRuntime } from '@/infrastructure/runtime';
 import { notificationService } from '@/shared/notification-system';
-import { getVersionInfo } from '@/shared/utils/version';
+import { getVersionInfo, resolveEffectiveVersion } from '@/shared/utils/version';
 import { moduleRegistry, SETTINGS_MODULE_ID } from '@/app/scenes/modules';
 import ThemeQuickSwitcher from './ThemeQuickSwitcher';
 
@@ -34,6 +35,7 @@ const PersistentFooterActions: React.FC = () => {
   const [menuClosing, setMenuClosing] = useState(false);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [updateStatus, setUpdateStatus] = useState<AppUpdateStatus | null>(null);
+  const [nativeVersion, setNativeVersion] = useState<string | null>(null);
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
   const menuPopoverRef = useRef<HTMLDivElement>(null);
   const isDesktopRuntime = checkDesktopRuntime();
@@ -61,6 +63,22 @@ const PersistentFooterActions: React.FC = () => {
       cancelled = true;
     };
   }, [menuOpen, isDesktopRuntime]);
+
+  useEffect(() => {
+    if (!menuOpen || !isDesktopRuntime || nativeVersion !== null) return;
+    let cancelled = false;
+    void systemAPI
+      .getAppVersion()
+      .then((currentVersion) => {
+        if (!cancelled && typeof currentVersion === 'string' && currentVersion.trim()) {
+          setNativeVersion(currentVersion.trim());
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [menuOpen, isDesktopRuntime, nativeVersion]);
 
   const closeMenu = useCallback(() => {
     setMenuClosing(true);
@@ -209,7 +227,12 @@ const PersistentFooterActions: React.FC = () => {
     enableToolbarMode();
   };
 
-  const rawVersion = getVersionInfo().version.replace(/^v/i, '');
+  const versionInfo = getVersionInfo();
+  const rawVersion = resolveEffectiveVersion(
+    versionInfo,
+    nativeVersion,
+    updateStatus?.currentVersion,
+  ).replace(/^v/i, '');
   const versionMatch = /^(\d+\.\d+)(\..*)$/.exec(rawVersion);
   const versionMajorMinor = versionMatch ? versionMatch[1] : rawVersion;
   const versionPatch = versionMatch ? versionMatch[2] : '';

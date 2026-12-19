@@ -2,9 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   deliverSparkSurfaceAction,
   registerSparkSurfaceDispatcher,
+  sanitizeSafeCoverUrl,
   supportsSparkSurface,
   useSparkSurfaceStore,
 } from './sparkSurfaceStore';
+import { useSparkPortalStore } from './sparkPortalStore';
 import { sparkSearchProvider } from '@/app/global-search/providers/sparkSearchProvider';
 import { sparkAPI, type SparkMeta } from '@/infrastructure/api/service-api/SparkAPI';
 
@@ -172,5 +174,49 @@ describe('Spark 3.0 M1 surface store, command queuing, and global search', () =>
 
     releaseTile();
     expect(useSparkSurfaceStore.getState().visibleSurfaceCounts['flint-wave']).toBeUndefined();
+  });
+
+  it('sanitizes island/sidebar coverUrl safely and manages single-instance portal slots', () => {
+    expect(sanitizeSafeCoverUrl('http://127.0.0.1:43210/cover/abc?token=1')).toBe(
+      'http://127.0.0.1:43210/cover/abc?token=1',
+    );
+    expect(sanitizeSafeCoverUrl('https://cdn.example.com/a.jpg')).toBe('https://cdn.example.com/a.jpg');
+    expect(sanitizeSafeCoverUrl('javascript:alert(1)')).toBeUndefined();
+    expect(sanitizeSafeCoverUrl('http://evil.example.com/a.jpg')).toBeUndefined();
+
+    useSparkPortalStore.getState().resetAll();
+    const fakeApp = { id: 'builtin-flint-wave', name: 'Flint Wave' } as unknown as import('@/infrastructure/api/service-api/SparkAPI').Spark;
+    useSparkPortalStore.getState().registerSlot(
+      { slotId: 'slot-stage', appId: 'builtin-flint-wave', surface: 'stage', app: fakeApp, isActive: true, strictRuntime: false, workspacePath: null },
+      null,
+    );
+    expect(useSparkPortalStore.getState().activeSlotByApp['builtin-flint-wave']).toBe('slot-stage');
+
+    useSparkPortalStore.getState().registerSlot(
+      { slotId: 'slot-tile', appId: 'builtin-flint-wave', surface: 'tile', app: fakeApp, isActive: true, strictRuntime: false, workspacePath: null },
+      null,
+    );
+    expect(useSparkPortalStore.getState().activeSlotByApp['builtin-flint-wave']).toBe('slot-tile');
+
+    // 当 tile 被隐藏（isActive=false）时，活跃槽位自动切回 stage，绝不把固定浮层滞留在不可见视图上
+    useSparkPortalStore.getState().registerSlot(
+      { slotId: 'slot-tile', appId: 'builtin-flint-wave', surface: 'tile', app: fakeApp, isActive: false, strictRuntime: false, workspacePath: null },
+      null,
+    );
+    expect(useSparkPortalStore.getState().activeSlotByApp['builtin-flint-wave']).toBe('slot-stage');
+
+    // 当所有槽位均隐藏（切走 tab）时，activeSlotByApp 清空，reloadEpoch 保持不变不触发重挂
+    useSparkPortalStore.getState().bumpReloadEpoch('builtin-flint-wave');
+    expect(useSparkPortalStore.getState().reloadEpochByApp['builtin-flint-wave']).toBe(1);
+    useSparkPortalStore.getState().registerSlot(
+      { slotId: 'slot-stage', appId: 'builtin-flint-wave', surface: 'stage', app: fakeApp, isActive: false, strictRuntime: false, workspacePath: null },
+      null,
+    );
+    expect(useSparkPortalStore.getState().activeSlotByApp['builtin-flint-wave']).toBeUndefined();
+    expect(useSparkPortalStore.getState().reloadEpochByApp['builtin-flint-wave']).toBe(1);
+
+    useSparkPortalStore.getState().unregisterSlot('builtin-flint-wave', 'slot-stage');
+    useSparkPortalStore.getState().unregisterSlot('builtin-flint-wave', 'slot-tile');
+    expect(useSparkPortalStore.getState().slotsByApp['builtin-flint-wave']).toBeUndefined();
   });
 });

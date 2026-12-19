@@ -3,7 +3,7 @@
 
 use super::{
     check_json_reply, classify_reqwest_error, parse_retry_after, parse_retry_after_ms_from_body,
-    ProviderError, SendContext, StreamWatchdog,
+    ProviderError, SendContext, StreamEvent, StreamWaitPhase, StreamWatchdog,
 };
 use eventsource_stream::{Event, EventStreamError};
 use futures_util::TryStreamExt;
@@ -15,27 +15,58 @@ use serde_json::Value;
 use std::{sync::OnceLock, time::Duration};
 use tokio_util::sync::CancellationToken;
 
+use super::StreamCallback;
+
 const MAX_ERROR_BYTES: usize = 64 * 1024;
 
 /// Bound time to headers (including a proxy that accepts the socket but never forwards
-/// the request). Do not put a request-wide deadline on a healthy, long-lived SSE stream.
+/// the request). This is the TTFT phase: a silent gateway fails at the first-byte
+/// budget, not the full idle budget. Emit gentle waiting heartbeats so hosts can
+/// show "still waiting" instead of a frozen UI. Do not put a request-wide deadline
+/// on a healthy, long-lived SSE stream.
 pub(super) async fn send_http(
     req: RequestBuilder,
     url: &str,
     ctx: &mut SendContext<'_>,
 ) -> Result<Response, ProviderError> {
-    let timeout = Duration::from_millis(ctx.cfg.stream_idle_timeout_ms.max(1000));
-    let mut resp = tokio::select! {
-        biased;
-        _ = ctx.cancel.cancelled() => return Err(ProviderError::Cancelled),
-        res = tokio::time::timeout(timeout, req.send()) => match res {
-            Ok(res) => res.map_err(|err| classify_reqwest_error(&err.without_url(), url))?,
-            Err(_) => return Err(ProviderError::Network {
-                message: "timed out waiting for model response headers".into(),
-                is_connection_failure: true,
-                is_localhost_refused: false,
-                is_ssl_cert: false,
-            }),
+    let timeout = StreamWatchdog::header_wait_timeout(ctx.cfg);
+    let heartbeat = (ctx.cfg.stream_heartbeat_ms > 0)
+        .then(|| Duration::from_millis(ctx.cfg.stream_heartbeat_ms.max(10)));
+    let started = tokio::time::Instant::now();
+    let deadline = started + timeout;
+    let mut send = Box::pin(req.send());
+    let mut next_heartbeat = heartbeat.map(|interval| started + interval);
+    let mut resp = loop {
+        let tick = next_heartbeat.unwrap_or(deadline).min(deadline);
+        tokio::select! {
+            biased;
+            _ = ctx.cancel.cancelled() => return Err(ProviderError::Cancelled),
+            res = &mut send => {
+                break res.map_err(|err| classify_reqwest_error(&err.without_url(), url))?;
+            }
+            _ = tokio::time::sleep_until(tick) => {
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(ProviderError::Network {
+                        message: format!(
+                            "timed out waiting for model response headers after {:.1}s (first-byte timeout; the upstream gateway may be unresponsive, rate-limited, or out of quota)",
+                            timeout.as_secs_f64()
+                        ),
+                        is_connection_failure: true,
+                        is_localhost_refused: false,
+                        is_ssl_cert: false,
+                    });
+                }
+                let Some(interval) = heartbeat else {
+                    continue;
+                };
+                (ctx.on_stream)(StreamEvent::Waiting {
+                    phase: StreamWaitPhase::FirstByte,
+                    waited_ms: tokio::time::Instant::now()
+                        .saturating_duration_since(started)
+                        .as_millis() as u64,
+                });
+                next_heartbeat = Some(tokio::time::Instant::now() + interval);
+            }
         }
     };
     if resp.status().is_success() {
@@ -43,6 +74,9 @@ pub(super) async fn send_http(
     }
     let status = resp.status().as_u16();
     let hint = parse_retry_after(resp.headers());
+    // Reading an error body is a post-headers operation: keep it on the idle
+    // budget (the pre-split behavior), not on the TTFT budget.
+    let body_timeout = Duration::from_millis(ctx.cfg.stream_idle_timeout_ms.max(1000));
     let read = async {
         let mut bytes = Vec::new();
         while let Some(chunk) = resp
@@ -61,7 +95,7 @@ pub(super) async fn send_http(
     let body = tokio::select! {
         biased;
         _ = ctx.cancel.cancelled() => return Err(ProviderError::Cancelled),
-        result = tokio::time::timeout(timeout, read) =>
+        result = tokio::time::timeout(body_timeout, read) =>
             result.unwrap_or(Err("timed out reading HTTP error body")).unwrap_or_else(str::to_owned),
     };
     Err(ProviderError::HttpStatus {
@@ -147,9 +181,10 @@ pub(super) fn sse_bytes(
 
 pub(super) async fn next_sse<S>(
     stream: &mut S,
-    watchdog: &StreamWatchdog,
+    watchdog: &mut StreamWatchdog,
     cancel: &CancellationToken,
     footer_deadline: Option<tokio::time::Instant>,
+    on_stream: &mut StreamCallback<'_>,
 ) -> Result<Option<Event>, ProviderError>
 where
     S: Stream<Item = Result<Event, EventStreamError<reqwest::Error>>> + Unpin,
@@ -165,21 +200,40 @@ where
     } else if let Some(err) = watchdog.check_expired() {
         return Err(err);
     }
-    tokio::select! {
-        biased;
-        _ = cancel.cancelled() => Err(ProviderError::Cancelled),
-        _ = tokio::time::sleep_until(footer_deadline.unwrap_or_else(|| watchdog.next_deadline())) =>
-            if footer_deadline.is_some() { Ok(None) } else { Err(watchdog.timeout_error()) },
-        item = stream.next() => match item.transpose() {
-            Ok(ev) => Ok(ev),
-            // A transport failure after a semantic finish can only lose optional usage.
-            Err(EventStreamError::Transport(_)) if footer_deadline.is_some() => Ok(None),
-            Err(err) => Err(ProviderError::StreamInterrupted(match err {
-                EventStreamError::Utf8(_) => "invalid UTF-8 in SSE stream".into(),
-                EventStreamError::Parser(_) => "malformed SSE frame".into(),
-                EventStreamError::Transport(e) => format!("SSE read error: {}", e.without_url()),
-            })),
-        },
+    loop {
+        let deadline = footer_deadline.unwrap_or_else(|| watchdog.next_deadline());
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
+            _ = tokio::time::sleep_until(deadline) => {
+                if footer_deadline.is_some() {
+                    return Ok(None);
+                }
+                if let Some(err) = watchdog.check_expired() {
+                    return Err(err);
+                }
+                // The fired deadline was a heartbeat tick, not a hard budget:
+                // gently tell the host we are still waiting and re-arm. If the
+                // timer woke slightly early before the heartbeat tick elapsed,
+                // loop back and re-arm rather than emitting a spurious timeout.
+                if let Some((phase, waited_ms)) = watchdog.due_heartbeat() {
+                    watchdog.mark_heartbeat_sent();
+                    (on_stream)(StreamEvent::Waiting { phase, waited_ms });
+                }
+            }
+            item = stream.next() => {
+                return match item.transpose() {
+                    Ok(ev) => Ok(ev),
+                    // A transport failure after a semantic finish can only lose optional usage.
+                    Err(EventStreamError::Transport(_)) if footer_deadline.is_some() => Ok(None),
+                    Err(err) => Err(ProviderError::StreamInterrupted(match err {
+                        EventStreamError::Utf8(_) => "invalid UTF-8 in SSE stream".into(),
+                        EventStreamError::Parser(_) => "malformed SSE frame".into(),
+                        EventStreamError::Transport(e) => format!("SSE read error: {}", e.without_url()),
+                    })),
+                };
+            }
+        }
     }
 }
 

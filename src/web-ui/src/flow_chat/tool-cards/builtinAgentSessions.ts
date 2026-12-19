@@ -16,9 +16,9 @@ export function resolveBuiltinAgentSessions(toolItem: FlowToolItem, sessions: Fl
     if (!['Task', 'AgentSpawn', 'AgentFork', 'AgentSendInput'].includes(effective.toolName)) continue;
     const input = runtimeToolRecord(effective.toolCall?.input);
     const data = runtimeToolRecord(effective.toolResult?.result);
-    const agent = builtinText(data.agent_id, input.agent_id);
+    const agent = builtinText(data.agent_id, input.agent_id, data.agent_type, data.subagent, input.agent, input.agent_type);
     if (!agent) continue;
-    const session = builtinText(effective.subagentSessionId, data.session_id)
+    const session = builtinText(effective.subagentSessionId, data.session_id, data.child_session_id)
       ?? findProjectedSession({ sessions }, { parentSessionId, parentToolIds: new Set([candidate.id, candidate.toolCall.id]) })?.sessionId;
     if (session) links[agent] = session;
     else if (['AgentSpawn', 'AgentFork'].includes(effective.toolName)) delete links[agent];

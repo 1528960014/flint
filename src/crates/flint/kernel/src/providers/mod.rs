@@ -27,6 +27,27 @@ use crate::calltrace::encode_request;
 use crate::config::{FreehandConfig, ProviderKind, FREEHAND_VERSION};
 use crate::pricing::TurnUsage;
 
+/// Phase of an upstream wait reported by [`StreamEvent::Waiting`] heartbeats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamWaitPhase {
+    /// No response headers or first semantic event yet (TTFT phase).
+    FirstByte,
+    /// The stream started but has been silent mid-response.
+    MidStreamIdle,
+    /// A tool-call argument stream has been assembling without progress.
+    ToolInput,
+}
+
+impl StreamWaitPhase {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FirstByte => "first_byte",
+            Self::MidStreamIdle => "mid_stream_idle",
+            Self::ToolInput => "tool_input",
+        }
+    }
+}
+
 /// Events emitted live while streaming a single model call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StreamEvent {
@@ -35,6 +56,13 @@ pub enum StreamEvent {
     ReasoningDelta(String),
     ReasoningPartDone,
     OutputItemDone,
+    /// Gentle heartbeat while the upstream stays silent for a while. Purely
+    /// informational for hosts ("still waiting", not frozen); it is never
+    /// journalled as reply content and never treated as protocol progress.
+    Waiting {
+        phase: StreamWaitPhase,
+        waited_ms: u64,
+    },
     Completed,
 }
 
@@ -590,16 +618,23 @@ const SSE_TAIL_TIMEOUT: Duration = Duration::from_millis(200);
 const SSE_TAIL_CHUNKS: usize = 16;
 const SSE_TAIL_BYTES: usize = 16 * 1024;
 
-/// Three-layer transport watchdog shared by all SSE provider streams:
-/// 1. Semantic progress stall guard (keepalive `ping` / empty chunks do NOT reset it).
-/// 2. Continuous tool-argument assembly timeout guard (catches wedged JSON argument streams).
-/// 3. Optional total hard wall-clock duration guard (prevents endless slow-drip streams).
+/// Four-layer transport watchdog shared by all SSE provider streams:
+/// 1. TTFT guard: time to response headers / first semantic event (distinct
+///    diagnosis: stuck gateway, rate limit or exhausted quota — not a slow reply).
+/// 2. Semantic progress stall guard after the stream started (keepalive `ping`
+///    / empty chunks do NOT reset it).
+/// 3. Continuous tool-argument assembly timeout guard (catches wedged JSON argument streams).
+/// 4. Optional total hard wall-clock duration guard (prevents endless slow-drip streams).
 #[derive(Debug, Clone)]
 pub(crate) struct StreamWatchdog {
     started_at: tokio::time::Instant,
     last_progress_at: tokio::time::Instant,
+    last_heartbeat_at: tokio::time::Instant,
+    first_event_seen: bool,
     tool_input_started_at: Option<tokio::time::Instant>,
+    first_byte_timeout: Option<Duration>,
     idle_timeout: Duration,
+    heartbeat_interval: Option<Duration>,
     tool_input_timeout: Option<Duration>,
     max_duration: Option<Duration>,
 }
@@ -608,6 +643,14 @@ impl StreamWatchdog {
     pub(crate) fn from_config(cfg: &FreehandConfig) -> Self {
         let now = tokio::time::Instant::now();
         let idle_timeout = Duration::from_millis(cfg.stream_idle_timeout_ms.max(1000));
+        // `0` disables the dedicated TTFT guard and falls back to the idle budget.
+        let first_byte_timeout = (cfg.stream_first_byte_timeout_ms > 0)
+            .then(|| Duration::from_millis(cfg.stream_first_byte_timeout_ms.max(1000)));
+        let heartbeat_interval = (cfg.stream_heartbeat_ms > 0).then(|| {
+            // No 1s floor here (unlike timeouts): short cadences are legitimate
+            // for tests and responsive UIs; only zero disables the heartbeat.
+            Duration::from_millis(cfg.stream_heartbeat_ms.max(10))
+        });
         let tool_input_timeout = (cfg.stream_tool_input_timeout_ms > 0)
             .then(|| Duration::from_millis(cfg.stream_tool_input_timeout_ms.max(1000)));
         let max_duration = cfg
@@ -617,16 +660,53 @@ impl StreamWatchdog {
         Self {
             started_at: now,
             last_progress_at: now,
+            last_heartbeat_at: now,
+            first_event_seen: false,
             tool_input_started_at: None,
+            first_byte_timeout,
             idle_timeout,
+            heartbeat_interval,
             tool_input_timeout,
             max_duration,
         }
     }
 
-    /// Earliest active deadline across all three watchdog timers.
+    /// Header-wait budget for `send_http`: the earlier of the TTFT guard and the
+    /// legacy idle budget (pre-first-byte, they race; the tighter one fires).
+    pub(crate) fn header_wait_timeout(cfg: &FreehandConfig) -> Duration {
+        let idle = Duration::from_millis(cfg.stream_idle_timeout_ms.max(1000));
+        if cfg.stream_first_byte_timeout_ms > 0 {
+            Duration::from_millis(cfg.stream_first_byte_timeout_ms.max(1000)).min(idle)
+        } else {
+            idle
+        }
+    }
+
+    /// Effective no-progress budget for the current phase: pre-first-byte, the
+    /// TTFT guard refines the idle budget downward (the tighter fires); after
+    /// the first semantic event, only the idle budget applies.
+    fn no_progress_timeout(&self) -> Duration {
+        if self.first_event_seen {
+            self.idle_timeout
+        } else {
+            self.first_byte_timeout
+                .map_or(self.idle_timeout, |ttft| ttft.min(self.idle_timeout))
+        }
+    }
+
+    fn current_phase(&self) -> StreamWaitPhase {
+        if self.tool_input_started_at.is_some() {
+            StreamWaitPhase::ToolInput
+        } else if self.first_event_seen {
+            StreamWaitPhase::MidStreamIdle
+        } else {
+            StreamWaitPhase::FirstByte
+        }
+    }
+
+    /// Earliest active deadline across all timers, including the next heartbeat tick.
     pub(crate) fn next_deadline(&self) -> tokio::time::Instant {
-        let mut deadline = self.last_progress_at + self.idle_timeout;
+        let mut deadline = self.last_progress_at + self.no_progress_timeout();
         if let (Some(tool_start), Some(tool_limit)) =
             (self.tool_input_started_at, self.tool_input_timeout)
         {
@@ -635,32 +715,71 @@ impl StreamWatchdog {
         if let Some(max_dur) = self.max_duration {
             deadline = deadline.min(self.started_at + max_dur);
         }
+        if let Some(interval) = self.heartbeat_interval {
+            deadline = deadline.min(self.last_heartbeat_at + interval);
+        }
         deadline
     }
 
-    /// Record meaningful content/protocol progress (resets stall timer).
+    /// Record meaningful content/protocol progress (resets stall and heartbeat timers).
     pub(crate) fn mark_progress(&mut self) {
-        self.last_progress_at = tokio::time::Instant::now();
+        let now = tokio::time::Instant::now();
+        self.first_event_seen = true;
+        self.last_progress_at = now;
+        self.last_heartbeat_at = now;
     }
 
     /// Start (or restart) the tool-call argument assembly timer for a new tool call.
     pub(crate) fn begin_tool_input(&mut self) {
         let now = tokio::time::Instant::now();
+        self.first_event_seen = true;
         self.last_progress_at = now;
+        self.last_heartbeat_at = now;
         self.tool_input_started_at = Some(now);
     }
 
     /// Record tool-call argument assembly progress (starts/keeps tool-input duration timer).
     pub(crate) fn mark_tool_input_progress(&mut self) {
         let now = tokio::time::Instant::now();
+        self.first_event_seen = true;
         self.last_progress_at = now;
+        self.last_heartbeat_at = now;
         self.tool_input_started_at.get_or_insert(now);
     }
 
     /// Mark completion of the current tool-call argument assembly phase.
     pub(crate) fn mark_tool_input_done(&mut self) {
-        self.last_progress_at = tokio::time::Instant::now();
+        let now = tokio::time::Instant::now();
+        self.first_event_seen = true;
+        self.last_progress_at = now;
+        self.last_heartbeat_at = now;
         self.tool_input_started_at = None;
+    }
+
+    /// A wait heartbeat is due when the upstream has been silent long enough.
+    /// `waited_ms` counts the whole silence (since the last semantic event), not
+    /// just since the previous heartbeat.
+    pub(crate) fn due_heartbeat(&self) -> Option<(StreamWaitPhase, u64)> {
+        let interval = self.heartbeat_interval?;
+        let now = tokio::time::Instant::now();
+        if now.saturating_duration_since(self.last_heartbeat_at) < interval {
+            return None;
+        }
+        let waited_ms = now.saturating_duration_since(self.last_progress_at).as_millis() as u64;
+        Some((self.current_phase(), waited_ms))
+    }
+
+    /// Consume the due heartbeat and re-arm the next tick on a steady cadence.
+    pub(crate) fn mark_heartbeat_sent(&mut self) {
+        if let Some(interval) = self.heartbeat_interval {
+            let now = tokio::time::Instant::now();
+            // Advance on a steady grid so a starved loop never stacks heartbeats.
+            self.last_heartbeat_at = self
+                .last_heartbeat_at
+                .checked_add(interval)
+                .filter(|next| *next > now)
+                .unwrap_or(now);
+        }
     }
 
     /// Return a retryable `StreamInterrupted` error if any watchdog budget is exhausted.
@@ -684,16 +803,25 @@ impl StreamWatchdog {
                 )));
             }
         }
-        if now.saturating_duration_since(self.last_progress_at) >= self.idle_timeout {
-            return Some(ProviderError::StreamInterrupted(format!(
-                "stream stalled without meaningful progress for {:.1}s",
-                self.idle_timeout.as_secs_f64()
-            )));
+        let limit = self.no_progress_timeout();
+        if now.saturating_duration_since(self.last_progress_at) >= limit {
+            return Some(ProviderError::StreamInterrupted(if self.first_event_seen {
+                format!(
+                    "stream stalled without meaningful progress for {:.1}s (mid-stream idle timeout; the upstream likely dropped the connection)",
+                    limit.as_secs_f64()
+                )
+            } else {
+                format!(
+                    "no response headers or first stream event within {:.1}s (first-byte timeout; the upstream gateway may be unresponsive, rate-limited, or out of quota)",
+                    limit.as_secs_f64()
+                )
+            }));
         }
         None
     }
 
     /// Error returned when `tokio::time::timeout_at(self.next_deadline(), ...)` fires.
+    #[cfg(test)]
     pub(crate) fn timeout_error(&self) -> ProviderError {
         self.check_expired()
             .unwrap_or_else(|| ProviderError::StreamInterrupted("stream idle timeout".to_string()))
@@ -1181,17 +1309,27 @@ mod model_http_pool_tests {
     #[tokio::test(start_paused = true)]
     async fn stream_watchdog_catches_ping_only_stall_tool_input_wedge_and_max_duration() {
         let cfg = FreehandConfig {
+            stream_first_byte_timeout_ms: 2_000,
             stream_idle_timeout_ms: 2_000,
             stream_tool_input_timeout_ms: 3_000,
             stream_max_duration_ms: Some(10_000),
+            stream_heartbeat_ms: 0,
             ..Default::default()
         };
         let wd = StreamWatchdog::from_config(&cfg);
         assert!(wd.check_expired().is_none());
 
-        // Advancing without meaningful progress triggers the stall guard even if pings arrived.
+        // No first semantic event yet: the TTFT guard fires (keepalive pings are
+        // not semantic progress) with an explicit gateway/quota diagnosis.
         tokio::time::advance(Duration::from_millis(2_100)).await;
-        let err = wd.check_expired().expect("should stall");
+        let err = wd.check_expired().expect("should expire the ttft budget");
+        assert!(err.to_string().contains("first-byte timeout"));
+
+        // After the first meaningful event the no-progress guard switches to mid-stream idle.
+        let mut wd = StreamWatchdog::from_config(&cfg);
+        wd.mark_progress();
+        tokio::time::advance(Duration::from_millis(2_100)).await;
+        let err = wd.check_expired().expect("should stall mid-stream");
         assert!(err.to_string().contains("stalled without meaningful progress"));
 
         // Meaningful progress resets stall timer; continuous tool-input chunks still hit tool guard.
@@ -1228,6 +1366,87 @@ mod model_http_pool_tests {
         }
         let err = wd.check_expired().expect("should trigger max duration");
         assert!(err.to_string().contains("max duration"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stream_watchdog_heartbeats_are_phased_cadenced_and_never_mask_expiry() {
+        let cfg = FreehandConfig {
+            ..Default::default()
+        }; // ttft 90s, idle 120s, heartbeat 25s
+        let mut wd = StreamWatchdog::from_config(&cfg);
+        tokio::time::advance(Duration::from_millis(24_999)).await;
+        assert!(wd.due_heartbeat().is_none());
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert!(matches!(
+            wd.due_heartbeat(),
+            Some((StreamWaitPhase::FirstByte, 25_000))
+        ));
+        wd.mark_heartbeat_sent();
+        assert!(wd.due_heartbeat().is_none());
+        tokio::time::advance(Duration::from_millis(25_000)).await;
+        assert!(matches!(
+            wd.due_heartbeat(),
+            Some((StreamWaitPhase::FirstByte, 50_000))
+        ));
+
+        // The first semantic event switches the phase and re-arms the heartbeat.
+        wd.mark_heartbeat_sent();
+        wd.mark_progress();
+        assert!(wd.due_heartbeat().is_none());
+        tokio::time::advance(Duration::from_millis(25_000)).await;
+        assert!(matches!(
+            wd.due_heartbeat(),
+            Some((StreamWaitPhase::MidStreamIdle, 25_000))
+        ));
+
+        // An open tool-input assembly reports the tool phase on the same cadence.
+        wd.mark_heartbeat_sent();
+        wd.begin_tool_input();
+        tokio::time::advance(Duration::from_millis(25_000)).await;
+        assert!(matches!(
+            wd.due_heartbeat(),
+            Some((StreamWaitPhase::ToolInput, 25_000))
+        ));
+
+        // Heartbeats never mask a hard deadline: TTFT expiry wins with quota diagnosis.
+        let ttft_cfg = FreehandConfig {
+            stream_first_byte_timeout_ms: 2_000,
+            ..Default::default()
+        };
+        let wd = StreamWatchdog::from_config(&ttft_cfg);
+        tokio::time::advance(Duration::from_millis(2_100)).await;
+        let msg = wd
+            .check_expired()
+            .expect("ttft expires")
+            .to_string();
+        assert!(msg.contains("first-byte timeout") && msg.contains("quota"), "{msg}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stream_watchdog_heartbeat_tick_is_the_earliest_deadline_until_progress() {
+        let cfg = FreehandConfig {
+            stream_heartbeat_ms: 5_000,
+            ..Default::default()
+        };
+        let wd = StreamWatchdog::from_config(&cfg);
+        assert_eq!(wd.next_deadline(), wd.started_at + Duration::from_millis(5_000));
+        assert!(wd.next_deadline() < wd.started_at + wd.idle_timeout);
+
+        // Progress pushes the tick out, but never past the phase budget.
+        let mut wd = StreamWatchdog::from_config(&cfg);
+        wd.mark_progress();
+        assert_eq!(
+            wd.next_deadline(),
+            wd.last_progress_at + Duration::from_millis(5_000)
+        );
+
+        // Disabling heartbeats restores the pure hard-deadline behavior.
+        let cfg = FreehandConfig {
+            stream_heartbeat_ms: 0,
+            ..Default::default()
+        };
+        let wd = StreamWatchdog::from_config(&cfg);
+        assert_eq!(wd.next_deadline(), wd.started_at + wd.first_byte_timeout.unwrap());
     }
 
     #[test]

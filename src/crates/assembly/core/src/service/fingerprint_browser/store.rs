@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::flags::{generate_random_seed, host_default_platform, sanitize_disable_spoofing};
 use super::types::{
-    FingerprintProfile, FingerprintProfileUpsert, KernelManifest, KernelSource,
+    BrowserEngineKind, FingerprintProfile, FingerprintProfileUpsert, KernelManifest, KernelSource,
     DEFAULT_FINGERPRINT_BRAND, DEFAULT_FINGERPRINT_PROFILE_ID,
 };
 
@@ -26,6 +26,21 @@ fn default_doc_version() -> u32 {
 
 pub fn resolve_runtime_root(user_data_dir: &Path) -> PathBuf {
     user_data_dir.join("runtimes").join("fingerprint-chromium")
+}
+
+/// Per-engine runtime root: `<user_data_dir>/runtimes/<engine>/`.
+///
+/// Chromium keeps the legacy `runtimes/fingerprint-chromium` directory so
+/// existing installs keep working; camoufox installs under
+/// `runtimes/camoufox/<version>/` with its own `active.json`.
+pub fn resolve_engine_runtime_root(
+    user_data_dir: &Path,
+    engine: BrowserEngineKind,
+) -> PathBuf {
+    match engine {
+        BrowserEngineKind::Chromium => resolve_runtime_root(user_data_dir),
+        BrowserEngineKind::Camoufox => user_data_dir.join("runtimes").join("camoufox"),
+    }
 }
 
 pub fn resolve_profiles_root(user_data_dir: &Path) -> PathBuf {
@@ -74,7 +89,14 @@ fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String>
 }
 
 pub fn load_active_manifest(user_data_dir: &Path) -> Option<KernelManifest> {
-    let path = resolve_runtime_root(user_data_dir).join(ACTIVE_MANIFEST_FILE);
+    load_active_manifest_for_engine(user_data_dir, BrowserEngineKind::Chromium)
+}
+
+pub fn load_active_manifest_for_engine(
+    user_data_dir: &Path,
+    engine: BrowserEngineKind,
+) -> Option<KernelManifest> {
+    let path = resolve_engine_runtime_root(user_data_dir, engine).join(ACTIVE_MANIFEST_FILE);
     let raw = std::fs::read_to_string(path).ok()?;
     let manifest: KernelManifest = serde_json::from_str(&raw).ok()?;
     if Path::new(&manifest.executable_path).is_file() {
@@ -88,12 +110,27 @@ pub fn save_active_manifest(
     user_data_dir: &Path,
     manifest: &KernelManifest,
 ) -> Result<(), String> {
-    let path = resolve_runtime_root(user_data_dir).join(ACTIVE_MANIFEST_FILE);
+    save_active_manifest_for_engine(user_data_dir, BrowserEngineKind::Chromium, manifest)
+}
+
+pub fn save_active_manifest_for_engine(
+    user_data_dir: &Path,
+    engine: BrowserEngineKind,
+    manifest: &KernelManifest,
+) -> Result<(), String> {
+    let path = resolve_engine_runtime_root(user_data_dir, engine).join(ACTIVE_MANIFEST_FILE);
     atomic_write_json(&path, manifest)
 }
 
 pub fn remove_active_manifest(user_data_dir: &Path) -> Result<(), String> {
-    let path = resolve_runtime_root(user_data_dir).join(ACTIVE_MANIFEST_FILE);
+    remove_active_manifest_for_engine(user_data_dir, BrowserEngineKind::Chromium)
+}
+
+pub fn remove_active_manifest_for_engine(
+    user_data_dir: &Path,
+    engine: BrowserEngineKind,
+) -> Result<(), String> {
+    let path = resolve_engine_runtime_root(user_data_dir, engine).join(ACTIVE_MANIFEST_FILE);
     if path.exists() {
         std::fs::remove_file(path).map_err(|e| e.to_string())?;
     }
@@ -481,6 +518,59 @@ mod tests {
 
         store.delete_profile(&created.id, true).unwrap();
         assert_eq!(store.ensure_default_and_list().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn engine_runtime_roots_and_manifests_stay_isolated() {
+        let tmp = TempDir::new();
+
+        assert_eq!(
+            resolve_engine_runtime_root(&tmp.0, BrowserEngineKind::Chromium),
+            tmp.0.join("runtimes").join("fingerprint-chromium")
+        );
+        assert_eq!(
+            resolve_engine_runtime_root(&tmp.0, BrowserEngineKind::Camoufox),
+            tmp.0.join("runtimes").join("camoufox")
+        );
+
+        let camoufox_manifest = KernelManifest {
+            version: "1350.5.1".to_string(),
+            tag: "v1350.5.1".to_string(),
+            executable_path: tmp
+                .0
+                .join("runtimes")
+                .join("camoufox")
+                .join("1350.5.1")
+                .join("camoufox.exe")
+                .to_string_lossy()
+                .to_string(),
+            install_dir: tmp
+                .0
+                .join("runtimes")
+                .join("camoufox")
+                .join("1350.5.1")
+                .to_string_lossy()
+                .to_string(),
+            source: KernelSource::ManagedRelease,
+            source_url: Some("https://github.com/daijro/camoufox/releases/download/v1350.5.1/camoufox-1350.5.1-win64.zip".to_string()),
+            sha256: None,
+            installed_at: "2026-12-18T00:00:00Z".to_string(),
+        };
+        std::fs::create_dir_all(std::path::Path::new(&camoufox_manifest.executable_path).parent().unwrap()).unwrap();
+        std::fs::write(&camoufox_manifest.executable_path, b"fake-camoufox").unwrap();
+
+        save_active_manifest_for_engine(&tmp.0, BrowserEngineKind::Camoufox, &camoufox_manifest)
+            .unwrap();
+        assert!(tmp.0.join("runtimes").join("camoufox").join("active.json").is_file());
+
+        let loaded = load_active_manifest_for_engine(&tmp.0, BrowserEngineKind::Camoufox).unwrap();
+        assert_eq!(loaded, camoufox_manifest);
+
+        // Chromium root stays untouched (no active.json yet).
+        assert!(load_active_manifest_for_engine(&tmp.0, BrowserEngineKind::Chromium).is_none());
+
+        remove_active_manifest_for_engine(&tmp.0, BrowserEngineKind::Camoufox).unwrap();
+        assert!(load_active_manifest_for_engine(&tmp.0, BrowserEngineKind::Camoufox).is_none());
     }
 
     #[test]

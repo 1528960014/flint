@@ -487,12 +487,31 @@ impl McpServer {
             .find(|tool| tool.name == name)
         {
             validate_against_schema(&definition.input_schema, &arguments).map_err(|detail| {
-                McpToolError::invalid_params(format!("Invalid arguments for {name}: {detail}"))
+                let hint = argument_schema_hint(name, &detail);
+                McpToolError::invalid_params(format!("Invalid arguments for {name}: {detail}{hint}"))
                     .with_data(json!({ "tool": name }))
             })?;
         }
         let result = self.provider.call_tool(name, &arguments)?;
         Ok(result.into_content())
+    }
+}
+
+/// Actionable hint appended to common schema validation mistakes made by models.
+pub fn argument_schema_hint(tool: &str, detail: &str) -> &'static str {
+    match tool {
+        "job_start" if detail.contains("unexpected property description") => {
+            " (use `title` instead of `description`)"
+        }
+        "job_start" if detail.contains("missing required property sessionId") => {
+            " (pass the active Flint sessionId)"
+        }
+        "job_status" if detail.contains("unexpected property tail") => {
+            " (use `tailLines` instead of `tail`)"
+        }
+        "memory_search" if detail.contains("queries") => " (use singular `query` string)",
+        "memory_search" if detail.contains("scopes") => " (use singular `scope` string)",
+        _ => "",
     }
 }
 

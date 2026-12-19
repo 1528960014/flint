@@ -19,6 +19,10 @@ import {
 } from 'electron';
 import fsSync from 'node:fs';
 import { handOffInstaller } from './installerHandoff.ts';
+import {
+  detectUserDataInsideInstallDir,
+  formatInstallDirGuardBlockDialog,
+} from './installDirGuard.ts';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -48,6 +52,7 @@ import {
   syncLegacyThemesDirectory,
   type StartupHostSideEffects,
 } from './startupBootstrap.ts';
+import { createQuitWatchdog, resolveQuitWatchdogTimeoutMs } from './quitWatchdog.ts';
 import {
   DESKTOP_CARD_WINDOW_PREFIX,
   DISPLAY_FRAME_INTERVAL_MAX_MS,
@@ -92,6 +97,7 @@ export {
 export const MAIN_WINDOW_SHOW_FALLBACK_MS = 1_500;
 const TRAY_STARTUP_FALLBACK_MS = 5_000;
 const electronProcessStartMs = Date.now();
+const quitWatchdogTimeoutMs = resolveQuitWatchdogTimeoutMs(process.env);
 
 export interface RevealableWindowLike {
   once(event: 'ready-to-show' | 'closed', listener: () => void): unknown;
@@ -182,14 +188,64 @@ let trayController: FlintTrayController | null = null;
 let preventSleepBlockerId: number | null = null;
 // before-quit starts a cancellable close; will-quit is the first point at
 // which Electron guarantees that every renderer accepted its beforeunload.
+export const DEFAULT_MAIN_CLOSE_STALL_MS = 8_000;
+export type MainCloseStallStage = 'retry' | 'destroy-crashed' | 'destroy';
+
 export function createQuitLifecycle(host: {
   quit: () => void;
   cleanup: () => Promise<void>;
   exit: (restart: boolean) => void;
+  /** Bounded hard-exit watchdog, armed once the quit becomes irreversible. */
+  watchdog?: { arm(reason?: string): void };
+  /** Synchronous diagnostic sink; evidence must survive a forced exit. */
+  log?: (message: string) => void;
+  /** Per-stage bound for the main-close stall fallback (default 8s). */
+  mainCloseStallMs?: number;
+  /** Bounded fallback when the main renderer stalls/crashes during before-quit. */
+  onMainCloseStall?: (closeMain: () => void, stage: MainCloseStallStage) => void;
 }) {
   let phase: 'running' | 'requested' | 'checking-main' | 'closing' | 'cleanup' = 'running';
   let restart = false;
   let afterCleanup: (() => Promise<void>) | undefined;
+  let mainCloseStallTimer: NodeJS.Timeout | null = null;
+
+  const clearMainCloseStall = (): void => {
+    if (mainCloseStallTimer !== null) {
+      clearTimeout(mainCloseStallTimer);
+      mainCloseStallTimer = null;
+    }
+  };
+
+  const armMainCloseStall = (closeMain: () => void): void => {
+    clearMainCloseStall();
+    const onStall = host.onMainCloseStall;
+    if (!onStall) return;
+    const stageMs = Math.max(1_000, host.mainCloseStallMs ?? DEFAULT_MAIN_CLOSE_STALL_MS);
+    const fire = (stage: MainCloseStallStage): void => {
+      mainCloseStallTimer = null;
+      if (phase !== 'checking-main') return;
+      host.log?.(
+        `[flint:quit] main window close stalled (stage=${stage}); renderer may be hung or crashed`,
+      );
+      try {
+        onStall(closeMain, stage);
+      } catch (error) {
+        host.log?.(
+          `[flint:quit] main close stall handler failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      if (stage === 'retry') {
+        mainCloseStallTimer = setTimeout(() => fire('destroy-crashed'), stageMs);
+      } else if (stage === 'destroy-crashed') {
+        mainCloseStallTimer = setTimeout(() => fire('destroy'), stageMs);
+      }
+      // The terminal 'destroy' stage re-arms nothing; stay null-safe.
+      mainCloseStallTimer?.unref();
+    };
+    mainCloseStallTimer = setTimeout(() => fire('retry'), stageMs);
+    mainCloseStallTimer?.unref();
+  };
+
   return {
     get closingWindows() { return phase === 'checking-main' || phase === 'closing' || phase === 'cleanup'; },
     get committed() { return phase === 'cleanup'; },
@@ -212,9 +268,13 @@ export function createQuitLifecycle(host: {
       event.preventDefault();
       if (phase === 'checking-main') return;
       phase = 'checking-main';
+      // A renderer that never answers beforeunload (e.g. crashed) must not
+      // hold the quit hostage forever; arm the bounded stall fallback.
+      armMainCloseStall(closeMain);
       setImmediate(() => { if (phase === 'checking-main') closeMain(); });
     },
     mainClosed() {
+      clearMainCloseStall();
       if (phase !== 'checking-main') return;
       phase = 'closing';
       setImmediate(() => { if (phase === 'closing') host.quit(); });
@@ -231,6 +291,7 @@ export function createQuitLifecycle(host: {
           // For will-prevent-unload, preventDefault overrides the renderer's veto.
           event.preventDefault();
         } else {
+          clearMainCloseStall();
           phase = 'running';
           restart = false;
           afterCleanup = undefined;
@@ -241,25 +302,65 @@ export function createQuitLifecycle(host: {
       event.preventDefault();
       if (phase === 'cleanup') return;
       phase = 'cleanup';
+      clearMainCloseStall();
+      host.log?.(`[flint:quit] will-quit received; shutdown committed (restart=${restart})`);
+      // From here on the process lifetime is owned by this async chain plus
+      // the watchdog; preventDefault'ed will-quit will not fire again.
+      host.watchdog?.arm('will-quit cleanup committed');
       try {
         await host.cleanup();
+        host.log?.('[flint:quit] host cleanup settled; running post-exit handoff');
         await afterCleanup?.();
+        host.log?.('[flint:quit] post-exit handoff settled');
       } catch (error) {
+        host.log?.(
+          `[flint:quit] shutdown or post-exit handoff failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
         console.warn('[flint:quit] Shutdown or post-exit handoff failed:', error);
       } finally {
         afterCleanup = undefined;
+        host.log?.(`[flint:quit] shutdown sequence settled; exiting (restart=${restart})`);
         host.exit(restart);
       }
     },
   };
 }
 
+const quitWatchdog = createQuitWatchdog({
+  timeoutMs: quitWatchdogTimeoutMs,
+  // Forced-exit evidence must survive process death: log synchronously.
+  log: message => appendElectronMainLogLineSync('warn', message),
+  exitNow: () => app.exit(0),
+  hardExit: () => process.exit(0),
+});
+
 const quitLifecycle = createQuitLifecycle({
   quit: () => app.quit(),
   cleanup: () => cleanupProcessResourcesAsync(),
   exit: restart => {
     if (restart) app.relaunch();
+    appendElectronMainLogLineSync('info', `[flint:quit] calling app.exit(0) (relaunch=${restart})`);
     app.exit(0);
+  },
+  watchdog: quitWatchdog,
+  log: message => appendElectronMainLogLineSync('info', message),
+  onMainCloseStall: (closeMain, stage) => {
+    const win = mainWindow;
+    if (!win || win.isDestroyed()) return;
+    if (stage === 'retry') {
+      // One polite retry; a busy renderer may simply need another turn.
+      closeMain();
+      return;
+    }
+    if (stage === 'destroy-crashed') {
+      // A crashed renderer can never answer beforeunload (and cannot be showing
+      // a user dialog), so destroying it can never race a user decision.
+      if (win.webContents.isCrashed()) win.destroy();
+      return;
+    }
+    // Last resort: a renderer hung for 3x the stall bound is holding the quit
+    // hostage forever; force-close it so 'closed' can complete the lifecycle.
+    win.destroy();
   },
 });
 let isMainWindowTransientGeometry = false;
@@ -1243,6 +1344,23 @@ export function handleHostEventSideEffects(
         openExternal: url => shell.openExternal(url),
         requestInstallerQuit: async (installer, sha256) => {
           if (isSmokeTestMode || process.platform !== 'win32') return;
+          if (app.isPackaged) {
+            const guard = detectUserDataInsideInstallDir(path.dirname(process.execPath));
+            if (guard.blocked) {
+              const copy = formatInstallDirGuardBlockDialog(guard, currentAppLocale);
+              console.warn(
+                `[flint:update] Blocked installer handoff to protect user data (${guard.reason}: ${guard.matchedPath})`,
+              );
+              await dialog.showMessageBox({
+                type: 'error',
+                title: copy.title,
+                message: copy.message,
+                detail: copy.detail,
+                buttons: ['OK'],
+              });
+              return;
+            }
+          }
           const strings = resolveTrayStrings(currentAppLocale);
           const { response } = await dialog.showMessageBox({
             type: 'question', message: strings.quitApp, detail: path.basename(installer),
@@ -2494,6 +2612,18 @@ function appendElectronMainLogLine(level: string, message: string): void {
   appendLogFile(sessionLogPaths?.electron, 'electron', level, message);
 }
 
+// Quit-path evidence must survive a forced exit: thread-pooled appends can be
+// dropped by process.exit(), so the shutdown stages append synchronously.
+function appendElectronMainLogLineSync(level: string, message: string): void {
+  const filePath = sessionLogPaths?.electron;
+  if (!filePath) return;
+  try {
+    fsSync.appendFileSync(filePath, formatElectronLogLine('electron', level, message));
+  } catch {
+    // Best-effort persistence; never crash the quit path on logging.
+  }
+}
+
 function appendDaemonLogLine(level: string, message: string): void {
   appendLogFile(sessionLogPaths?.daemon, 'daemon', level, message);
 }
@@ -3042,11 +3172,18 @@ function cleanupNonDaemonProcessResources(): void {
 }
 
 async function cleanupProcessResourcesAsync(graceMs: number = 3000): Promise<void> {
-  appendElectronMainLogLine('info', 'Shutting down Electron host and flint-daemon');
+  appendElectronMainLogLineSync('info', 'Shutting down Electron host and flint-daemon');
   try {
+    appendElectronMainLogLineSync(
+      'info',
+      'cleanup: releasing native resources (watchdog/tray/overlay/power-save)',
+    );
     cleanupNonDaemonProcessResources();
+    appendElectronMainLogLineSync('info', 'cleanup: native resources released');
   } finally {
+    appendElectronMainLogLineSync('info', `cleanup: stopping flint-daemon (grace=${graceMs}ms)`);
     await daemonClient.stopAndWait(graceMs);
+    appendElectronMainLogLineSync('info', 'cleanup: flint-daemon stop sequence settled');
   }
 }
 
@@ -3128,8 +3265,10 @@ function bootstrapElectronMain(): void {
 
   // Signals, tray, updater, restart, and native menu quit share the same veto.
   const onTerminationSignal = (): void => {
-    if (isSmokeTestMode) void cleanupProcessResourcesAsync().finally(() => app.exit(0));
-    else app.quit();
+    if (isSmokeTestMode) {
+      quitWatchdog.arm('termination signal');
+      void cleanupProcessResourcesAsync().finally(() => app.exit(0));
+    } else app.quit();
   };
   process.on('SIGINT', onTerminationSignal);
   process.on('SIGTERM', onTerminationSignal);

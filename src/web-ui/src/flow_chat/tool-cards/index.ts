@@ -68,6 +68,10 @@ import { ExecControlToolCard } from './ExecControlToolCard';
 import { OpenBitFunControlToolCard } from './OpenBitFunControlToolCard';
 import { BuiltinToolCard } from './BuiltinToolCard';
 import { GenerateImageToolCard } from './GenerateImageToolCard';
+import {
+  AutopilotGoalToolCard,
+  isAutopilotMilestoneCardToolName,
+} from './AutopilotGoalToolCard';
 
 const CodeReviewToolCard = lazyWithRecovery(() =>
   import('./CodeReviewToolCard').then(module => ({ default: module.CodeReviewToolCard }))
@@ -237,6 +241,12 @@ export function getToolCardComponent(toolName: string) {
   // to the dedicated SubagentElementDealStrip-backed worker card.
   if (isOrchestrationWorkerToolName(toolName)) {
     return OrchestrationWorkerToolCard;
+  }
+
+  // Autopilot milestone events use the compact single-line timeline card,
+  // even when delivered through the MCP `mcp__server__tool` naming form.
+  if (isAutopilotMilestoneCardToolName(toolName)) {
+    return AutopilotGoalToolCard;
   }
 
   // Check MCP tools (prefix: mcp__).

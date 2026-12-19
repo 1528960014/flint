@@ -3235,6 +3235,76 @@ function normalizeDialogErrorDetail(event: any): AiErrorDetail {
   return normalizeAiErrorDetail(detail, event.error);
 }
 
+/**
+ * Materialize a minimal 0-round error turn when a DialogTurnFailed arrives for
+ * a turn the projection does not know yet (host-queue submissions have no
+ * optimistic turn and rely on the host's DialogTurnStarted, which may never
+ * arrive for a first-packet connection failure). The failed event payload may
+ * carry the original user input; fall back to a localized placeholder.
+ */
+function materializeMissingFailedTurn(
+  context: FlowChatContext,
+  session: Session,
+  event: any,
+  failure: {
+    sessionId: string;
+    turnId: string;
+    terminalError: string;
+    errorDetail: AiErrorDetail;
+  },
+): DialogTurn | undefined {
+  const rawUserInput = event?.userInput ?? event?.user_input;
+  const rawOriginalUserInput = event?.originalUserInput ?? event?.original_user_input;
+  // Only real typed input may be resent via Retry. Anything else (localized
+  // placeholder or a metadata-derived display string) must be flagged so the
+  // failure card never resends fabricated content as a new user message.
+  const hasRealUserInput = [rawUserInput, rawOriginalUserInput].some(
+    value => typeof value === 'string' && value.trim().length > 0,
+  );
+  const userMessageMetadata = event?.userMessageMetadata ?? event?.user_message_metadata;
+  const displayContent = resolveDialogTurnDisplayContent(
+    rawUserInput,
+    rawOriginalUserInput,
+    userMessageMetadata,
+  );
+  const now = Date.now();
+  const turn: DialogTurn = {
+    id: failure.turnId,
+    sessionId: failure.sessionId,
+    agentType: session.mode,
+    userMessage: {
+      id: `user_${now}_${Math.random().toString(36).slice(2, 8)}`,
+      content: displayContent || i18nService.t('flow-chat:turnFailure.undeliveredMessage'),
+      timestamp: now,
+      metadata: userMessageMetadata && typeof userMessageMetadata === 'object'
+        ? userMessageMetadata as Record<string, unknown>
+        : undefined,
+    },
+    modelRounds: [],
+    status: 'error',
+    startTime: now,
+    endTime: now,
+    error: failure.terminalError,
+    errorDetail: failure.errorDetail,
+    undeliveredUserMessage: !hasRealUserInput,
+  };
+  try {
+    context.flowChatStore.addDialogTurn(failure.sessionId, turn);
+    log.warn('Materialized a 0-round error turn for DialogTurnFailed without DialogTurnStarted', {
+      sessionId: failure.sessionId,
+      turnId: failure.turnId,
+    });
+    return turn;
+  } catch (err) {
+    log.warn('Failed to materialize a 0-round error turn', {
+      sessionId: failure.sessionId,
+      turnId: failure.turnId,
+      error: err,
+    });
+    return undefined;
+  }
+}
+
 function handleDialogTurnFailed(context: FlowChatContext, event: any): void {
   const { sessionId, turnId, error } = event;
   const errorDetail = normalizeDialogErrorDetail(event);
@@ -3259,12 +3329,34 @@ function handleDialogTurnFailed(context: FlowChatContext, event: any): void {
   clearRuntimeStatus(context, sessionId, turnId);
   
   const store = FlowChatStore.getInstance();
-  const session = store.getState().sessions.get(sessionId);
+  let session = store.getState().sessions.get(sessionId);
   
   if (!session) {
     log.debug('Session not found (dialog turn failed)', { sessionId });
     return;
   }
+
+  const terminalError = typeof error === 'string' && error.trim()
+    ? error
+    : errorDetail.rawMessage || errorDetail.providerMessage || 'Execution failed';
+
+  // 0-round first-packet failures (e.g. a TLS/connect error before the model
+  // produced any output) can arrive without the host's DialogTurnStarted ever
+  // materializing the turn: host-queue submissions carry no optimistic turn.
+  // Swallowing the event here left the transcript blank and the session stuck
+  // on PROCESSING, so materialize a minimal 0-round error turn instead.
+  if (!session.dialogTurns.some(turn => turn.id === turnId)) {
+    const materialized = materializeMissingFailedTurn(context, session, event, {
+      sessionId,
+      turnId,
+      terminalError,
+      errorDetail,
+    });
+    if (materialized) {
+      session = store.getState().sessions.get(sessionId) ?? session;
+    }
+  }
+
   const ownsSessionSettlement = eventOwnsLatestSessionTurn(session, sessionId, turnId);
   
   if (ownsSessionSettlement) {
@@ -3276,9 +3368,6 @@ function handleDialogTurnFailed(context: FlowChatContext, event: any): void {
   const dialogTurn = session.dialogTurns.find(turn => turn.id === turnId);
   if (dialogTurn) {
     const runtimeOwnsTurnPersistence = Boolean(dialogTurn.recovery);
-    const terminalError = typeof error === 'string' && error.trim()
-      ? error
-      : errorDetail.rawMessage || errorDetail.providerMessage || 'Execution failed';
     context.flowChatStore.updateDialogTurn(sessionId, turnId, turn => ({
       ...settleDialogTurnToTerminalStatus(turn, 'error', Date.now(), terminalError, {
         preserveTerminalOutcome: false,

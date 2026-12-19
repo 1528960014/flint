@@ -654,14 +654,36 @@ impl ChiefMemoryBridge {
         }
     }
 
+    async fn read_effective_vector_secret(
+        &self,
+        provider_kind: VectorProviderKind,
+    ) -> Result<Option<String>> {
+        let primary = self
+            .secrets
+            .get(CHIEF_VECTOR_SECRET_NAME)
+            .await
+            .map_err(|e| anyhow!("read vector embedding secret: {e}"))?
+            .filter(|v| !v.trim().is_empty());
+        if primary.is_some() || provider_kind != VectorProviderKind::CloudOpenAi {
+            return Ok(primary);
+        }
+        // Unify key management: fall back to Memory 2.0's cloud embedding key in the
+        // same encrypted vault so users do not have to paste the same key twice.
+        let fallback = self
+            .secrets
+            .get(flint_memory2::CLOUD_EMBEDDING_SECRET_NAME)
+            .await
+            .map_err(|e| anyhow!("read fallback cloud embedding secret: {e}"))?
+            .filter(|v| !v.trim().is_empty());
+        Ok(fallback)
+    }
+
     pub async fn get_vector_config(&self) -> Result<VectorModelConfig> {
         let path = self.vector_config_path();
         let persisted = run_blocking(move || Ok(Self::read_persisted_vector_config(&path))).await?;
         let secret = self
-            .secrets
-            .get(CHIEF_VECTOR_SECRET_NAME)
-            .await
-            .map_err(|e| anyhow!("read vector embedding secret: {e}"))?;
+            .read_effective_vector_secret(persisted.provider_kind)
+            .await?;
         let has_api_key = secret
             .as_ref()
             .map(|v| !v.trim().is_empty())
@@ -730,10 +752,8 @@ impl ChiefMemoryBridge {
             return Ok(Arc::clone(provider));
         }
         let api_key = self
-            .secrets
-            .get(CHIEF_VECTOR_SECRET_NAME)
-            .await
-            .map_err(|e| anyhow!("read vector secret: {e}"))?
+            .read_effective_vector_secret(cfg.provider_kind)
+            .await?
             .unwrap_or_default();
         let settings = CloudEmbeddingSettings {
             enabled: true,

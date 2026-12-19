@@ -11,6 +11,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::future::{pending, Future};
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -87,10 +88,17 @@ pub type ChildEventSinkFactory =
 /// allowing hosts to emit `agentic://subagent-session-linked`.
 pub type SubagentLinkCallback = Arc<dyn Fn(SubagentLinkInfo) + Send + Sync>;
 
+/// Optional async resolver returning a user-configured model override for a subagent ID
+/// (e.g. `ai.agent_model_selections.subagents.builtin.<id>`). Returning `Some("inherit")`
+/// explicitly pins the child to the parent session model, bypassing `spec.preferred_model`.
+pub type SubagentModelOverrideResolver =
+    Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = Option<String>> + Send>> + Send + Sync>;
+
 #[derive(Clone)]
 struct SubagentRuntimeState {
     catalog: Arc<HashMap<String, SubagentSpec>>,
     model_catalog: Option<Arc<dyn ModelCatalogPort>>,
+    model_override_resolver: Option<SubagentModelOverrideResolver>,
     limiter: Arc<Semaphore>,
     background_tasks: Arc<Mutex<BackgroundTasks>>,
     child_event_sink_factory: Option<ChildEventSinkFactory>,
@@ -99,6 +107,7 @@ struct SubagentRuntimeState {
 
 struct BackgroundTaskEntry {
     subagent_id: String,
+    child_session_id: String,
     waiter: oneshot::Sender<CancellationToken>,
     result: mpsc::Receiver<ChildResult>,
 }
@@ -126,6 +135,7 @@ impl BackgroundTasks {
         registry: &Arc<Mutex<Self>>,
         id: String,
         subagent_id: String,
+        child_session_id: String,
         waiter: oneshot::Sender<CancellationToken>,
         run: impl Future<Output = ChildResult> + Send + 'static,
     ) {
@@ -135,6 +145,7 @@ impl BackgroundTasks {
             id.clone(),
             BackgroundTaskEntry {
                 subagent_id,
+                child_session_id,
                 waiter,
                 result,
             },
@@ -192,6 +203,19 @@ impl BackgroundTasks {
         })
     }
 
+    fn take_running(&mut self, id: &str) -> Option<BackgroundTaskEntry> {
+        self.expire();
+        self.running.remove(id)
+    }
+
+    fn finished_entry_info(&mut self, id: &str) -> Option<(String, String)> {
+        self.expire();
+        self.finished
+            .iter()
+            .find(|(_, key, _)| key == id)
+            .map(|(_, _, task)| (task.subagent_id.clone(), task.child_session_id.clone()))
+    }
+
     fn list(&mut self) -> Vec<Value> {
         self.expire();
         self.running
@@ -200,7 +224,13 @@ impl BackgroundTasks {
             .chain(self.finished.iter().map(|(_, id, task)| (id, task, true)))
             .map(|(id, task, finished)| {
                 json!({
-                    "task_id": id, "subagent": task.subagent_id, "finished": finished,
+                    "task_id": id,
+                    "bg_task_id": id,
+                    "subagent": task.subagent_id,
+                    "agent_type": task.subagent_id,
+                    "child_session_id": task.child_session_id,
+                    "session_id": task.child_session_id,
+                    "finished": finished,
                 })
             })
             .collect()
@@ -248,8 +278,10 @@ struct SubagentRunResult {
 
 async fn resolve_child_config(
     parent_cfg: &KernelConfig,
+    spec_id: &str,
     requested_model: Option<&str>,
     spec_model: Option<&str>,
+    model_override_resolver: Option<&SubagentModelOverrideResolver>,
     model_catalog: Option<&Arc<dyn ModelCatalogPort>>,
 ) -> KernelConfig {
     let mut child = parent_cfg.clone();
@@ -261,16 +293,39 @@ async fn resolve_child_config(
     );
     child.compaction.enabled = false;
 
-    let selector = requested_model
+    let explicit = requested_model
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("inherit"))
-        .or_else(|| {
-            spec_model
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("inherit"))
-        });
+        .map(str::to_owned);
 
-    if let (Some(sel), Some(cat)) = (selector, model_catalog) {
+    let user_override = if explicit.is_none() {
+        match model_override_resolver {
+            Some(resolver) => resolver(spec_id.to_owned())
+                .await
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty()),
+            None => None,
+        }
+    } else {
+        None
+    };
+
+    let selector = if explicit.is_some() {
+        explicit
+    } else if let Some(ov) = user_override {
+        if ov.eq_ignore_ascii_case("inherit") {
+            None
+        } else {
+            Some(ov)
+        }
+    } else {
+        spec_model
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("inherit"))
+            .map(str::to_owned)
+    };
+
+    if let (Some(sel), Some(cat)) = (selector.as_deref(), model_catalog) {
         if let Some(resolved) = cat.resolve_model(sel).await {
             resolved.apply_to(&mut child);
         }
@@ -280,6 +335,7 @@ async fn resolve_child_config(
 
 async fn execute_child_subagent(
     spec: SubagentSpec,
+    child_id: String,
     prompt: String,
     parent_ctx: ToolCtx,
     requested_model: Option<String>,
@@ -287,7 +343,7 @@ async fn execute_child_subagent(
     state: SubagentRuntimeState,
     waiter: oneshot::Receiver<CancellationToken>,
 ) -> ChildResult {
-    // A background spawn has no cancellation owner until AgentWait claims it.
+    // A background spawn has no cancellation owner until AgentWait or AgentInterrupt claims it.
     // Once attached, observe that waiter's token in the worker itself, even
     // while the tool future is not being polled.
     let cancelled = async {
@@ -305,8 +361,10 @@ async fn execute_child_subagent(
             .map_err(|err| ToolError::Execution(err.to_string()))?;
         let config = resolve_child_config(
             &parent_ctx.config,
+            &spec.id,
             requested_model.as_deref(),
             spec.preferred_model.as_deref(),
+            state.model_override_resolver.as_ref(),
             state.model_catalog.as_ref(),
         )
         .await;
@@ -319,7 +377,6 @@ async fn execute_child_subagent(
     };
     let model_used = child_cfg.model.clone();
 
-    let child_id = format!("flint-subagent-{}", uuid::Uuid::new_v4().simple());
     let link = SubagentLinkInfo {
         parent_session_id: parent_ctx.session_id.clone(),
         parent_turn_id: parent_ctx.turn_id.clone(),
@@ -511,6 +568,7 @@ impl KernelTool for AgentSpawnTool {
     fn concurrency_safe(&self, input: &Value) -> bool {
         input
             .get("agent")
+            .or_else(|| input.get("agent_type"))
             .and_then(Value::as_str)
             .and_then(|id| self.state.catalog.get(id))
             .is_some_and(|s| s.readonly)
@@ -519,6 +577,7 @@ impl KernelTool for AgentSpawnTool {
     fn permission_intents(&self, input: &Value, _ctx: &ToolCtx) -> Vec<PermissionIntent> {
         let preset_id = input
             .get("agent")
+            .or_else(|| input.get("agent_type"))
             .and_then(Value::as_str)
             .unwrap_or("unknown")
             .to_string();
@@ -541,6 +600,7 @@ impl KernelTool for AgentSpawnTool {
     ) -> Result<ToolOutput, ToolError> {
         let agent_id = input
             .get("agent")
+            .or_else(|| input.get("agent_type"))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -572,10 +632,12 @@ impl KernelTool for AgentSpawnTool {
             )));
         };
 
+        let child_id = format!("flint-subagent-{}", uuid::Uuid::new_v4().simple());
         let task_id = background.then(|| format!("bg_{}", uuid::Uuid::new_v4().simple()));
         let (waiter, owner) = oneshot::channel();
         let run = execute_child_subagent(
             spec,
+            child_id.clone(),
             prompt,
             ctx.clone(),
             model_id,
@@ -588,18 +650,23 @@ impl KernelTool for AgentSpawnTool {
                 &self.state.background_tasks,
                 task_id.clone(),
                 agent_id.to_string(),
+                child_id.clone(),
                 waiter,
                 run,
             );
             return Ok(ToolOutput {
                 content_for_llm: format!(
-                    "Started background subagent `{}` with task_id `{task_id}`. Call `AgentWait` to collect its result.",
+                    "Started background subagent `{}` with task_id `{task_id}` (session `{child_id}`). Call `AgentWait` to collect its result or `AgentInterrupt` to cancel it.",
                     agent_id
                 ),
                 structured_result: Some(json!({
                     "task_id": task_id,
+                    "bg_task_id": task_id,
                     "subagent": agent_id,
-                    "status": "running",
+                    "agent_type": agent_id,
+                    "child_session_id": child_id,
+                    "session_id": child_id,
+                    "status": "started",
                 })),
                 ..Default::default()
             });
@@ -616,7 +683,9 @@ impl KernelTool for AgentSpawnTool {
             ),
             structured_result: Some(json!({
                 "subagent": res.subagent_id,
+                "agent_type": res.subagent_id,
                 "child_session_id": res.child_session_id,
+                "session_id": res.child_session_id,
                 "status": res.status,
                 "model": res.model,
                 "tool_calls": res.tool_calls,
@@ -626,6 +695,31 @@ impl KernelTool for AgentSpawnTool {
             ..Default::default()
         })
     }
+}
+
+fn extract_requested_task_ids(input: &Value) -> Vec<String> {
+    let mut ids = Vec::new();
+    let mut push_unique = |raw: &str| {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && !ids.iter().any(|existing| existing == trimmed) {
+            ids.push(trimmed.to_string());
+        }
+    };
+    for key in ["task_id", "bg_task_id"] {
+        if let Some(s) = input.get(key).and_then(Value::as_str) {
+            push_unique(s);
+        }
+    }
+    for key in ["task_ids", "bg_task_ids"] {
+        if let Some(arr) = input.get(key).and_then(Value::as_array) {
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    push_unique(s);
+                }
+            }
+        }
+    }
+    ids
 }
 
 struct AgentWaitTool {
@@ -639,16 +733,29 @@ impl KernelTool for AgentWaitTool {
     }
 
     fn description(&self) -> String {
-        format!("Claim a background AgentSpawn result. Unclaimed results expire after {} minutes; only the latest {} are retained.", BACKGROUND_RESULT_TTL.as_secs() / 60, MAX_BACKGROUND_RESULTS)
+        format!(
+            "Claim one or more background AgentSpawn results concurrently (`task_id` or `task_ids`). Unclaimed results expire after {} minutes; only the latest {} are retained.",
+            BACKGROUND_RESULT_TTL.as_secs() / 60,
+            MAX_BACKGROUND_RESULTS
+        )
     }
 
     fn input_schema(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
-                "task_id": { "type": "string", "description": "Task ID returned by `AgentSpawn`." }
+                "task_id": { "type": "string", "description": "Single task ID returned by `AgentSpawn`." },
+                "task_ids": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Batch of task IDs returned by `AgentSpawn` to await concurrently."
+                },
+                "bg_task_ids": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Alias for `task_ids`."
+                }
             },
-            "required": ["task_id"],
             "additionalProperties": false
         })
     }
@@ -663,43 +770,257 @@ impl KernelTool for AgentWaitTool {
         ctx: &ToolCtx,
         _on_update: ToolUpdateSink,
     ) -> Result<ToolOutput, ToolError> {
-        let task_id = input
-            .get("task_id")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| ToolError::InvalidInput("AgentWait requires `task_id`".into()))?;
+        let requested_ids = extract_requested_task_ids(&input);
+        if requested_ids.is_empty() {
+            return Err(ToolError::InvalidInput(
+                "AgentWait requires `task_id` or non-empty `task_ids`".into(),
+            ));
+        }
 
-        let Some(mut entry) = self.state.background_tasks.lock().unwrap().take(task_id) else {
-            return Ok(ToolOutput::error(format!(
-                "No background subagent task found for task_id `{task_id}`."
-            )));
+        let claimed: Vec<(String, Option<BackgroundTaskEntry>)> = {
+            let mut guard = self.state.background_tasks.lock().unwrap();
+            requested_ids
+                .iter()
+                .map(|id| (id.clone(), guard.take(id)))
+                .collect()
         };
 
-        let res = wait_for_child(&ctx.cancel, entry.waiter, async {
-            entry.result.recv().await.ok_or_else(|| {
-                ToolError::Execution(format!(
-                    "Background subagent `{}` lost its result",
-                    entry.subagent_id
-                ))
-            })?
-        })
-        .await?;
-        Ok(ToolOutput {
-            content_for_llm: format!(
-                "[Subagent {} | task_id={} | status={} | tool_calls={}]\n{}",
-                res.subagent_id, task_id, res.status, res.tool_calls, res.summary
-            ),
-            structured_result: Some(json!({
+        if claimed.len() == 1 && claimed[0].1.is_none() {
+            return Ok(ToolOutput::error(format!(
+                "No background subagent task found for task_id `{}`.",
+                claimed[0].0
+            )));
+        }
+
+        let futures = claimed.into_iter().map(|(task_id, entry)| {
+            let cancel = ctx.cancel.clone();
+            async move {
+                let Some(mut entry) = entry else {
+                    return Ok::<(String, Result<SubagentRunResult, String>), ToolError>((
+                        task_id.clone(),
+                        Err(format!("No background subagent task found for task_id `{task_id}`.")),
+                    ));
+                };
+                match wait_for_child(&cancel, entry.waiter, async {
+                    entry.result.recv().await.ok_or_else(|| {
+                        ToolError::Execution(format!(
+                            "Background subagent `{}` lost its result",
+                            entry.subagent_id
+                        ))
+                    })?
+                })
+                .await
+                {
+                    Ok(res) => Ok((task_id, Ok(res))),
+                    Err(ToolError::Cancelled) => Err(ToolError::Cancelled),
+                    Err(err) => Ok((task_id, Err(err.to_string()))),
+                }
+            }
+        });
+
+        let outcomes = futures_util::future::join_all(futures).await;
+        let mut results_json = Vec::with_capacity(outcomes.len());
+        let mut llm_sections = Vec::with_capacity(outcomes.len());
+        let mut any_error = false;
+        let mut single_ok: Option<(String, SubagentRunResult)> = None;
+
+        for outcome in outcomes {
+            let (task_id, result) = outcome?;
+            match result {
+                Ok(res) => {
+                    if res.status == "error" {
+                        any_error = true;
+                    }
+                    llm_sections.push(format!(
+                        "[Subagent {} | task_id={} | status={} | tool_calls={}]\n{}",
+                        res.subagent_id, task_id, res.status, res.tool_calls, res.summary
+                    ));
+                    results_json.push(json!({
+                        "task_id": task_id,
+                        "bg_task_id": task_id,
+                        "subagent": res.subagent_id,
+                        "agent_type": res.subagent_id,
+                        "child_session_id": res.child_session_id,
+                        "session_id": res.child_session_id,
+                        "status": res.status,
+                        "model": res.model,
+                        "tool_calls": res.tool_calls,
+                        "summary": res.summary,
+                    }));
+                    if requested_ids.len() == 1 {
+                        single_ok = Some((task_id, res));
+                    }
+                }
+                Err(err_msg) => {
+                    any_error = true;
+                    llm_sections.push(format!("[task_id={task_id} | status=error]\n{err_msg}"));
+                    results_json.push(json!({
+                        "task_id": task_id,
+                        "bg_task_id": task_id,
+                        "status": "error",
+                        "error": err_msg,
+                    }));
+                }
+            }
+        }
+
+        let structured = if let Some((task_id, res)) = single_ok {
+            json!({
                 "task_id": task_id,
+                "bg_task_id": task_id,
                 "subagent": res.subagent_id,
+                "agent_type": res.subagent_id,
                 "child_session_id": res.child_session_id,
+                "session_id": res.child_session_id,
                 "status": res.status,
                 "model": res.model,
                 "tool_calls": res.tool_calls,
                 "summary": res.summary,
-            })),
-            is_error: res.status == "error",
+                "results": results_json,
+            })
+        } else {
+            json!({
+                "status": if any_error { "partial_error" } else { "completed" },
+                "results": results_json,
+            })
+        };
+
+        Ok(ToolOutput {
+            content_for_llm: llm_sections.join("\n\n"),
+            structured_result: Some(structured),
+            is_error: any_error,
+            ..Default::default()
+        })
+    }
+}
+
+struct AgentInterruptTool {
+    state: SubagentRuntimeState,
+}
+
+#[async_trait]
+impl KernelTool for AgentInterruptTool {
+    fn name(&self) -> &str {
+        "AgentInterrupt"
+    }
+
+    fn description(&self) -> String {
+        "Cancel one or more running background subagents (`task_id` or `task_ids`) cleanly without interrupting the parent turn.".into()
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "task_id": { "type": "string", "description": "Running background task ID to cancel." },
+                "task_ids": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Batch of running background task IDs to cancel."
+                },
+                "bg_task_ids": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Alias for `task_ids`."
+                }
+            },
+            "additionalProperties": false
+        })
+    }
+
+    fn exposure(&self) -> ToolExposure {
+        ToolExposure::Deferred
+    }
+
+    fn concurrency_safe(&self, _input: &Value) -> bool {
+        false
+    }
+
+    async fn execute(
+        &self,
+        input: Value,
+        _ctx: &ToolCtx,
+        _on_update: ToolUpdateSink,
+    ) -> Result<ToolOutput, ToolError> {
+        let requested_ids = extract_requested_task_ids(&input);
+        if requested_ids.is_empty() {
+            return Err(ToolError::InvalidInput(
+                "AgentInterrupt requires `task_id` or non-empty `task_ids`".into(),
+            ));
+        }
+
+        let mut interrupted = 0usize;
+        let mut results = Vec::with_capacity(requested_ids.len());
+        let mut single_session_id: Option<String> = None;
+
+        for task_id in &requested_ids {
+            let entry = {
+                let mut guard = self.state.background_tasks.lock().unwrap();
+                guard.take_running(task_id)
+            };
+            if let Some(entry) = entry {
+                let cancel = CancellationToken::new();
+                cancel.cancel();
+                let _ = entry.waiter.send(cancel);
+                interrupted += 1;
+                if requested_ids.len() == 1 {
+                    single_session_id = Some(entry.child_session_id.clone());
+                }
+                results.push(json!({
+                    "task_id": task_id,
+                    "bg_task_id": task_id,
+                    "subagent": entry.subagent_id,
+                    "agent_type": entry.subagent_id,
+                    "child_session_id": entry.child_session_id,
+                    "session_id": entry.child_session_id,
+                    "status": "interrupted",
+                }));
+            } else {
+                let finished_info = self
+                    .state
+                    .background_tasks
+                    .lock()
+                    .unwrap()
+                    .finished_entry_info(task_id);
+                if let Some((subagent_id, child_session_id)) = finished_info {
+                    if requested_ids.len() == 1 {
+                        single_session_id = Some(child_session_id.clone());
+                    }
+                    results.push(json!({
+                        "task_id": task_id,
+                        "bg_task_id": task_id,
+                        "subagent": subagent_id,
+                        "agent_type": subagent_id,
+                        "child_session_id": child_session_id,
+                        "session_id": child_session_id,
+                        "status": "already_finished",
+                    }));
+                } else {
+                    results.push(json!({
+                        "task_id": task_id,
+                        "bg_task_id": task_id,
+                        "status": "not_found",
+                    }));
+                }
+            }
+        }
+
+        let mut payload = json!({
+            "action": "interrupt",
+            "interrupted_background_tasks": interrupted,
+            "results": results,
+        });
+        if let (Some(sid), Some(obj)) = (single_session_id, payload.as_object_mut()) {
+            obj.insert("child_session_id".into(), Value::String(sid.clone()));
+            obj.insert("session_id".into(), Value::String(sid));
+        }
+
+        Ok(ToolOutput {
+            content_for_llm: format!(
+                "Interrupted {interrupted}/{} background subagent task(s).",
+                requested_ids.len()
+            ),
+            structured_result: Some(payload),
             ..Default::default()
         })
     }
@@ -708,6 +1029,7 @@ impl KernelTool for AgentWaitTool {
 pub struct SubagentExtension {
     workspace_root: PathBuf,
     model_catalog: Option<Arc<dyn ModelCatalogPort>>,
+    model_override_resolver: Option<SubagentModelOverrideResolver>,
     max_concurrency: usize,
     readonly_only: bool,
     allowed_agents: Option<Vec<String>>,
@@ -724,6 +1046,7 @@ impl SubagentExtension {
         Self {
             workspace_root,
             model_catalog,
+            model_override_resolver: None,
             max_concurrency: max_concurrency.max(1),
             readonly_only: false,
             allowed_agents: None,
@@ -759,6 +1082,12 @@ impl SubagentExtension {
         self
     }
 
+    /// Configures an optional async resolver for user-configured subagent model overrides.
+    pub fn with_model_override_resolver(mut self, resolver: SubagentModelOverrideResolver) -> Self {
+        self.model_override_resolver = Some(resolver);
+        self
+    }
+
     /// Configures a callback notified whenever a child subagent session is opened and linked
     /// to its parent turn (e.g. to emit `agentic://subagent-session-linked`).
     pub fn with_on_session_linked(mut self, callback: SubagentLinkCallback) -> Self {
@@ -785,6 +1114,7 @@ impl KernelExtension for SubagentExtension {
         let state = SubagentRuntimeState {
             catalog,
             model_catalog: self.model_catalog.clone(),
+            model_override_resolver: self.model_override_resolver.clone(),
             limiter: Arc::new(Semaphore::new(self.max_concurrency)),
             background_tasks: Arc::new(Mutex::new(BackgroundTasks::new(
                 BACKGROUND_RESULT_TTL,
@@ -799,7 +1129,10 @@ impl KernelExtension for SubagentExtension {
         ctx.register_tool(Arc::new(AgentSpawnTool {
             state: state.clone(),
         }));
-        ctx.register_tool(Arc::new(AgentWaitTool { state }));
+        ctx.register_tool(Arc::new(AgentWaitTool {
+            state: state.clone(),
+        }));
+        ctx.register_tool(Arc::new(AgentInterruptTool { state }));
         Ok(())
     }
 }
@@ -869,6 +1202,7 @@ mod tests {
                         .collect(),
                 ),
                 model_catalog: None,
+                model_override_resolver: None,
                 limiter: Arc::new(Semaphore::new(4)),
                 background_tasks: Arc::new(Mutex::new(BackgroundTasks::new(
                     BACKGROUND_RESULT_TTL,
@@ -1046,7 +1380,13 @@ mod tests {
             let (release, gate) = oneshot::channel();
             let (waiter, _owner) = oneshot::channel();
             let id = id.to_owned();
-            BackgroundTasks::spawn(&tasks, id.clone(), "Explore".into(), waiter, async move {
+            BackgroundTasks::spawn(
+                &tasks,
+                id.clone(),
+                "Explore".into(),
+                format!("flint-subagent-{id}"),
+                waiter,
+                async move {
                 gate.await.unwrap();
                 Ok(SubagentRunResult {
                     subagent_id: "Explore".into(),
@@ -1416,5 +1756,180 @@ mod tests {
             .unwrap();
         assert!(spawn_out.is_error);
         assert!(spawn_out.content_for_llm.contains("Unknown subagent"));
+    }
+
+    #[tokio::test]
+    async fn batch_agent_wait_and_single_task_interrupt_work_without_cancelling_parent() {
+        let mut h = GatedChildren::new().await;
+        let spawn = AgentSpawnTool {
+            state: h.state.clone(),
+        };
+        let wait = AgentWaitTool {
+            state: h.state.clone(),
+        };
+        let interrupt = AgentInterruptTool {
+            state: h.state.clone(),
+        };
+
+        let mut spawned = Vec::new();
+        for _ in 0..3 {
+            let out = spawn
+                .execute(
+                    json!({ "agent": "Explore", "prompt": "scout", "background": true }),
+                    &h.ctx,
+                    noop_update_sink(),
+                )
+                .await
+                .unwrap();
+            let res = out.structured_result.unwrap();
+            assert_eq!(res["status"], "started");
+            assert_eq!(res["bg_task_id"], res["task_id"]);
+            assert_eq!(res["agent_type"], "Explore");
+            assert!(SubagentLinkInfo::is_kernel_child_id(
+                res["child_session_id"].as_str().unwrap()
+            ));
+            assert_eq!(res["session_id"], res["child_session_id"]);
+            spawned.push((
+                res["task_id"].as_str().unwrap().to_string(),
+                res["child_session_id"].as_str().unwrap().to_string(),
+            ));
+        }
+
+        // Wait until all 3 child HTTP requests are in flight.
+        let r1 = next(&mut h.requests).await;
+        let r2 = next(&mut h.requests).await;
+        let r3 = next(&mut h.requests).await;
+
+        // Interrupt only the third child; parent stays active.
+        let int_out = interrupt
+            .execute(json!({ "task_id": spawned[2].0 }), &h.ctx, noop_update_sink())
+            .await
+            .unwrap();
+        assert!(!int_out.is_error);
+        let int_res = int_out.structured_result.unwrap();
+        assert_eq!(int_res["interrupted_background_tasks"], 1);
+        assert_eq!(int_res["child_session_id"], spawned[2].1);
+        assert_eq!(next(&mut h.completed).await.1, "cancelled");
+
+        // Release remaining 2 and collect them concurrently in one batch AgentWait.
+        let _ = r1.send(());
+        let _ = r2.send(());
+        let _ = r3.send(());
+
+        let wait_out = wait
+            .execute(
+                json!({ "task_ids": [spawned[0].0, spawned[1].0] }),
+                &h.ctx,
+                noop_update_sink(),
+            )
+            .await
+            .unwrap();
+        assert!(!wait_out.is_error);
+        let wait_res = wait_out.structured_result.unwrap();
+        let results = wait_res["results"].as_array().unwrap();
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0]["bg_task_id"], spawned[0].0);
+        assert_eq!(results[0]["child_session_id"], spawned[0].1);
+        assert_eq!(results[1]["bg_task_id"], spawned[1].0);
+        assert_eq!(results[1]["child_session_id"], spawned[1].1);
+    }
+
+    #[tokio::test]
+    async fn resolve_child_config_respects_user_model_override_and_inherit_pin() {
+        use flint_kernel::{ModelCatalogEntry, ResolvedModelConfig};
+
+        struct StubCatalog;
+        #[async_trait]
+        impl ModelCatalogPort for StubCatalog {
+            async fn list_models(&self) -> Vec<ModelCatalogEntry> {
+                Vec::new()
+            }
+            async fn default_model_id(&self) -> Option<String> {
+                Some("primary-m".into())
+            }
+            async fn resolve_model(&self, model_id: &str) -> Option<ResolvedModelConfig> {
+                Some(ResolvedModelConfig {
+                    usage_labels: Default::default(),
+                    id: model_id.to_string(),
+                    model_name: format!("resolved-{model_id}"),
+                    provider: ProviderKind::OpenAiChat,
+                    api_base: "http://127.0.0.1/v1".into(),
+                    request_url: None,
+                    api_key: None,
+                    custom_headers: Default::default(),
+                    skip_ssl_verify: false,
+                    proxy_url: None,
+                    proxy_username: None,
+                    proxy_password: None,
+                    context_window: None,
+                    max_output_tokens: None,
+                    default_reasoning_effort: None,
+                    catalog_request: None,
+                })
+            }
+        }
+
+        let parent = KernelConfig {
+            model: "parent-m".into(),
+            ..Default::default()
+        };
+        let cat: Arc<dyn ModelCatalogPort> = Arc::new(StubCatalog);
+        let override_custom: SubagentModelOverrideResolver = Arc::new(|id| {
+            Box::pin(async move {
+                match id.as_str() {
+                    "Explore" => Some("user-custom".into()),
+                    "Verifier" => Some("inherit".into()),
+                    _ => None,
+                }
+            })
+        });
+
+        // 1. User override beats built-in spec.preferred_model ("fast").
+        let cfg1 = resolve_child_config(
+            &parent,
+            "Explore",
+            None,
+            Some("fast"),
+            Some(&override_custom),
+            Some(&cat),
+        )
+        .await;
+        assert_eq!(cfg1.model, "resolved-user-custom");
+
+        // 2. Explicit AgentSpawn model_id beats user override.
+        let cfg2 = resolve_child_config(
+            &parent,
+            "Explore",
+            Some("explicit-m"),
+            Some("fast"),
+            Some(&override_custom),
+            Some(&cat),
+        )
+        .await;
+        assert_eq!(cfg2.model, "resolved-explicit-m");
+
+        // 3. User override = "inherit" pins parent model, bypassing spec.preferred_model ("fast").
+        let cfg3 = resolve_child_config(
+            &parent,
+            "Verifier",
+            None,
+            Some("fast"),
+            Some(&override_custom),
+            Some(&cat),
+        )
+        .await;
+        assert_eq!(cfg3.model, "parent-m");
+
+        // 4. Without override, spec.preferred_model applies.
+        let cfg4 = resolve_child_config(
+            &parent,
+            "ReviewJudge",
+            None,
+            Some("primary"),
+            Some(&override_custom),
+            Some(&cat),
+        )
+        .await;
+        assert_eq!(cfg4.model, "resolved-primary");
     }
 }

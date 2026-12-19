@@ -17,7 +17,8 @@ use crate::types::{
     DispatchMissionRequest, DistillCooldownRequest, HandoffOutcome, MergeReview,
     MissionArtifactKind, MissionKind, MissionStatus, ProactiveAlert, ProactiveAlertKind,
     ProactiveAlertStatus, RecordMissionArtifactRequest, ReinforceSquadRequest, ResumeWorkerRequest,
-    SessionReusePolicy, UpdateAssistantProfileRequest, UpsertWorkflowDraftRequest,
+    SessionReusePolicy, SessionWakeJobProbe, UpdateAssistantProfileRequest,
+    UpsertWorkflowDraftRequest,
     VectorModelConfig, VectorModelConfigWrite, VectorProviderKind, WorkerHandoff, WorkerMandate,
     WorkerRunRecord, WorkerRunStatus, WorkflowDraftStatus, WorkflowDraftStep, AUTO_REUSE_MAX_TURNS,
 };
@@ -3521,4 +3522,325 @@ fn dispatch_and_workflow_draft_propagate_reasoning_effort_service_tier_fast_mode
     assert_eq!(draft.steps[0].service_tier.as_deref(), Some("priority"));
     assert_eq!(draft.steps[0].fast_mode, Some(true));
     assert_eq!(draft.steps[0].preset_id.as_deref(), Some("code"));
+}
+
+// ---------------------------------------------------------------------------
+// Wake-job settlement gating: a delegation whose turn ends while its session
+// still runs wake_on_complete background jobs must park in Waiting instead of
+// settling Completed, and must only release downstream after the wakeup turn.
+// ---------------------------------------------------------------------------
+
+struct FakeWakeProbe {
+    jobs: std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>,
+    cancelled: std::sync::Mutex<Vec<String>>,
+}
+
+impl FakeWakeProbe {
+    fn with_jobs(jobs: &[(&str, &[&str])]) -> Arc<Self> {
+        Arc::new(Self {
+            jobs: std::sync::Mutex::new(
+                jobs.iter()
+                    .map(|(session, ids)| {
+                        (
+                            session.to_string(),
+                            ids.iter().map(|id| id.to_string()).collect::<Vec<_>>(),
+                        )
+                    })
+                    .collect(),
+            ),
+            cancelled: std::sync::Mutex::new(Vec::new()),
+        })
+    }
+
+    fn clear_session(&self, session: &str) {
+        self.jobs.lock().unwrap().remove(session);
+    }
+
+    fn cancelled(&self) -> Vec<String> {
+        self.cancelled.lock().unwrap().clone()
+    }
+}
+
+impl SessionWakeJobProbe for FakeWakeProbe {
+    fn active_wake_jobs(&self, session_id: &str) -> Vec<String> {
+        self.jobs
+            .lock()
+            .unwrap()
+            .get(session_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn cancel_session_jobs(&self, session_id: &str) {
+        self.cancelled.lock().unwrap().push(session_id.to_string());
+        self.jobs.lock().unwrap().remove(session_id);
+    }
+}
+
+fn dispatch_upstream_downstream(
+    coord: &SuperAgentCoordinator,
+    launched: &Mutex<Vec<String>>,
+) -> (DelegationRecord, DelegationRecord) {
+    let upstream = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "assistant-a".into(),
+            title: "Build prototype".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let downstream = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "assistant-b".into(),
+            title: "Review prototype".into(),
+            depends_on_mission_ids: vec![upstream.mission.id.clone()],
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(launched.lock().unwrap().len(), 1);
+    (upstream.delegation.unwrap(), downstream.delegation.unwrap())
+}
+
+fn bind_session(store: &SuperAgentStore, delegation_id: &str, session: &str) {
+    assert!(store
+        .bind_delegation(
+            delegation_id,
+            DelegationBinding {
+                target_workspace_id: "ws",
+                project_workspace_id: None,
+                session_id: session,
+                turn_id: "turn",
+                engine: "standard",
+                reused_session: false,
+            },
+        )
+        .unwrap());
+}
+
+#[test]
+fn turn_end_with_active_wake_job_defers_settlement_and_holds_downstream() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let launched = Arc::new(Mutex::new(Vec::new()));
+    let probe = FakeWakeProbe::with_jobs(&[("sess-a", &["job_1", "job_2"])]);
+    let coord = sb
+        .coord
+        .clone()
+        .with_session_probe(probe.clone())
+        .with_delegation_launch_hook({
+            let launched = Arc::clone(&launched);
+            Arc::new(move |record, _path, _mandate| {
+                launched.lock().unwrap().push(record.mission_id);
+            })
+        });
+    let (upstream_del, _down_del) = dispatch_upstream_downstream(&coord, &launched);
+    bind_session(&sb.store, &upstream_del.delegation_id, "sess-a");
+
+    let settlement = coord
+        .settle_delegation_turn(
+            &upstream_del.delegation_id,
+            DelegationStatus::Completed,
+            Some("Turn one report"),
+        )
+        .unwrap();
+    assert_eq!(
+        settlement,
+        crate::DelegationSettlement::DeferredToBackgroundJobs {
+            job_ids: vec!["job_1".into(), "job_2".into()]
+        }
+    );
+
+    let deferred = sb
+        .store
+        .get_delegation(&upstream_del.delegation_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(deferred.status, DelegationStatus::Waiting);
+    let report = deferred.last_report.as_deref().unwrap();
+    assert!(report.starts_with("Turn one report"), "report: {report}");
+    assert!(report.contains("job_1") && report.contains("job_2"));
+
+    // Mission stays active and downstream stays queued: no early release.
+    let mission = sb.store.get_mission(&deferred.mission_id).unwrap().unwrap();
+    assert_eq!(mission.status, MissionStatus::Running);
+    assert_eq!(launched.lock().unwrap().len(), 1);
+    let downstream_rows = sb.store.claim_runnable_delegations("test-epoch").unwrap();
+    assert!(downstream_rows.is_empty(), "downstream must stay queued");
+}
+
+#[test]
+fn deferred_delegation_settles_and_releases_downstream_after_wake_jobs_close() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let launched = Arc::new(Mutex::new(Vec::new()));
+    let probe = FakeWakeProbe::with_jobs(&[("sess-a", &["job_1"])]);
+    let coord = sb
+        .coord
+        .clone()
+        .with_session_probe(probe.clone())
+        .with_delegation_launch_hook({
+            let launched = Arc::clone(&launched);
+            Arc::new(move |record, _path, _mandate| {
+                launched.lock().unwrap().push(record.mission_id);
+            })
+        });
+    let (upstream_del, down_del) = dispatch_upstream_downstream(&coord, &launched);
+    bind_session(&sb.store, &upstream_del.delegation_id, "sess-a");
+    assert_eq!(
+        coord
+            .settle_delegation_turn(
+                &upstream_del.delegation_id,
+                DelegationStatus::Completed,
+                Some("Turn one report"),
+            )
+            .unwrap(),
+        crate::DelegationSettlement::DeferredToBackgroundJobs {
+            job_ids: vec!["job_1".into()]
+        }
+    );
+
+    // A new wake job appearing during the wakeup turn re-defers.
+    probe.clear_session("sess-a");
+    probe
+        .jobs
+        .lock()
+        .unwrap()
+        .insert("sess-a".into(), vec!["job_2".into()]);
+    assert!(!coord
+        .settle_deferred_delegation(&upstream_del.delegation_id)
+        .unwrap());
+    assert_eq!(
+        sb.store
+            .get_delegation(&upstream_del.delegation_id)
+            .unwrap()
+            .unwrap()
+            .status,
+        DelegationStatus::Waiting
+    );
+
+    // Wake jobs closed (and the wakeup turn settled): settlement releases the
+    // downstream mission (schedule() claims and launches it).
+    probe.clear_session("sess-a");
+    assert!(coord
+        .settle_deferred_delegation(&upstream_del.delegation_id)
+        .unwrap());
+    let settled = sb
+        .store
+        .get_delegation(&upstream_del.delegation_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(settled.status, DelegationStatus::Completed);
+    // The waiting marker is stripped: the final report is the turn report.
+    assert_eq!(settled.last_report.as_deref(), Some("Turn one report"));
+    assert_eq!(launched.lock().unwrap().as_slice(), &[
+        upstream_del.mission_id.clone(),
+        down_del.mission_id.clone()
+    ]);
+    let unlocked = sb
+        .store
+        .get_delegation(&down_del.delegation_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(unlocked.status, DelegationStatus::Starting);
+}
+
+#[test]
+fn deferred_settlement_ignores_non_waiting_delegations_and_unknown_ids() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let launched = Arc::new(Mutex::new(Vec::new()));
+    let probe = FakeWakeProbe::with_jobs(&[]);
+    let coord = sb
+        .coord
+        .clone()
+        .with_session_probe(probe.clone())
+        .with_delegation_launch_hook({
+            let launched = Arc::clone(&launched);
+            Arc::new(move |record, _path, _mandate| {
+                launched.lock().unwrap().push(record.mission_id);
+            })
+        });
+    let (upstream_del, _down_del) = dispatch_upstream_downstream(&coord, &launched);
+    // No wake jobs at all: Completed settles immediately (non-wake jobs never
+    // block settlement, mirrored daemon-side by the probe's filter).
+    bind_session(&sb.store, &upstream_del.delegation_id, "sess-a");
+    assert_eq!(
+        coord
+            .settle_delegation_turn(
+                &upstream_del.delegation_id,
+                DelegationStatus::Completed,
+                Some("Done"),
+            )
+            .unwrap(),
+        crate::DelegationSettlement::Settled
+    );
+    // Settled delegations and unknown ids are untouched by the re-settlement.
+    assert!(!coord
+        .settle_deferred_delegation(&upstream_del.delegation_id)
+        .unwrap());
+    assert!(!coord.settle_deferred_delegation("dlg_missing").unwrap());
+}
+
+#[test]
+fn unbound_delegation_settles_without_gating_and_cancel_releases_waiting() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let launched = Arc::new(Mutex::new(Vec::new()));
+    let probe = FakeWakeProbe::with_jobs(&[("sess-x", &["job_1"])]);
+    let coord = sb
+        .coord
+        .clone()
+        .with_session_probe(probe.clone())
+        .with_delegation_launch_hook({
+            let launched = Arc::clone(&launched);
+            Arc::new(move |record, _path, _mandate| {
+                launched.lock().unwrap().push(record.mission_id);
+            })
+        });
+    let (upstream_del, _down_del) = dispatch_upstream_downstream(&coord, &launched);
+    // Session not bound yet (spawn failure path): no gating is possible.
+    assert_eq!(
+        coord
+            .settle_delegation_turn(
+                &upstream_del.delegation_id,
+                DelegationStatus::Completed,
+                Some("Turn report"),
+            )
+            .unwrap(),
+        crate::DelegationSettlement::Settled
+    );
+
+    // A waiting delegation is cancellable: no deadlock, jobs torn down.
+    let waiting = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "assistant-c".into(),
+            title: "Deferred task".into(),
+            ..Default::default()
+        })
+        .unwrap()
+        .delegation
+        .unwrap();
+    bind_session(&sb.store, &waiting.delegation_id, "sess-x");
+    assert!(sb
+        .store
+        .defer_delegation_to_waiting(&waiting.delegation_id, "waiting on job_1")
+        .unwrap());
+    assert!(coord
+        .transition_delegation(
+            &waiting.delegation_id,
+            DelegationStatus::Cancelled,
+            Some("user cancelled"),
+        )
+        .unwrap());
+    assert_eq!(
+        sb.store
+            .get_delegation(&waiting.delegation_id)
+            .unwrap()
+            .unwrap()
+            .status,
+        DelegationStatus::Cancelled
+    );
+    // The probe's cancel contract: dropping the session's jobs unblocks the
+    // wait (the daemon cascade is wired in the flint_native stop handler).
+    probe.cancel_session_jobs("sess-x");
+    assert!(probe.active_wake_jobs("sess-x").is_empty());
+    assert_eq!(probe.cancelled(), vec!["sess-x".to_string()]);
 }

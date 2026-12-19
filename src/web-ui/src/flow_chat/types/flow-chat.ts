@@ -355,6 +355,12 @@ export interface DialogTurn {
   };
   /** Whether the turn produced a final assistant response visible to the user. */
   hasFinalResponse?: boolean;
+  /**
+   * True when this error turn was materialized from a failure event without the
+   * original user input (the user message holds a localized placeholder).
+   * Retry must never resend the placeholder as a new user message.
+   */
+  undeliveredUserMessage?: boolean;
 }
 
 declare const localTurnIndexBrand: unique symbol;

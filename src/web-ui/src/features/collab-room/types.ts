@@ -222,6 +222,56 @@ export interface CollabRemoveMemberParams {
   targetDeviceId: string;
 }
 
+export interface CollabUnmountAgentParams {
+  roomId: string;
+  roomAgentId: string;
+}
+
+export interface CollabRenameRoomParams {
+  roomId: string;
+  name: string;
+  description?: string;
+}
+
+export interface CollabDeleteRoomParams {
+  roomId: string;
+}
+
+export interface CollabCancelMentionParams {
+  roomId: string;
+  roomAgentId?: string;
+}
+
+export type CollabAgentStatusPhase =
+  | 'thinking'
+  | 'streaming'
+  | 'tool'
+  | 'idle'
+  | 'cancelled'
+  | 'error';
+
+export interface CollabAgentStatusEvent {
+  roomId: string;
+  roomAgentId: string;
+  displayName?: string;
+  threadKey?: string;
+  eventId?: string;
+  status: CollabAgentStatusPhase;
+  delta?: string;
+  toolName?: string;
+  error?: string;
+}
+
+export interface CollabLiveAgentActivity {
+  roomAgentId: string;
+  displayName: string;
+  status: CollabAgentStatusPhase;
+  streamText: string;
+  toolName?: string;
+  error?: string;
+  updatedAt: number;
+}
+
 export interface DotBridgeStatus {
   running: boolean;
   bindHost: string;

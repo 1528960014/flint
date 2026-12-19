@@ -25,14 +25,25 @@ export function resolveAgentWaitAvatarTargets(
   const result = readToolRecord(waitResult);
   const outcomes = new Map((Array.isArray(result.results) ? result.results : []).map(value => {
     const outcome = readToolRecord(value);
-    return [toolString(outcome.bg_task_id), outcome] as const;
+    const id = toolString(outcome.bg_task_id) || toolString(outcome.task_id);
+    return [id, outcome] as const;
   }));
-  const requestedIds = taskIds(input?.bg_task_ids ?? input?.background_task_ids);
+  const requestedIds = taskIds([
+    ...(Array.isArray(input?.bg_task_ids) ? input.bg_task_ids : input?.bg_task_ids ? [input.bg_task_ids] : []),
+    ...(Array.isArray(input?.background_task_ids) ? input.background_task_ids : input?.background_task_ids ? [input.background_task_ids] : []),
+    ...(Array.isArray(input?.task_ids) ? input.task_ids : input?.task_ids ? [input.task_ids] : []),
+    input?.task_id,
+    input?.bg_task_id,
+  ]);
   if (requestedIds.length === 0) {
     requestedIds.push(...taskIds(result?.pending_bg_task_ids));
+    for (const directId of taskIds([result?.bg_task_id, result?.task_id])) {
+      if (!requestedIds.includes(directId)) requestedIds.push(directId);
+    }
     if (Array.isArray(result?.results)) {
       for (const outcome of result.results) {
-        const id = toolString(readToolRecord(outcome).bg_task_id);
+        const rec = readToolRecord(outcome);
+        const id = toolString(rec.bg_task_id) || toolString(rec.task_id);
         if (id && !requestedIds.includes(id)) requestedIds.push(id);
       }
     }
@@ -51,12 +62,15 @@ export function resolveAgentWaitAvatarTargets(
         if (candidate.type !== 'tool') continue;
         const item = projectEffectiveToolItem(candidate);
         const data = readToolRecord(item.toolResult?.result);
-        const bgTaskId = toolString(data.bg_task_id);
+        const bgTaskId = toolString(data.bg_task_id) || toolString(data.task_id);
         if (!requested.has(bgTaskId) || targetsByTaskId.has(bgTaskId)) continue;
         const subagentSessionId = resolveInteractionAgentSessionId(item, parentSession, context);
         targetsByTaskId.set(bgTaskId, {
           id: bgTaskId,
-          agentId: toolString(data.agent_id) || toolString(readInteractionInput(item).agent_id),
+          agentId: toolString(data.agent_id)
+            || toolString(readInteractionInput(item).agent_id)
+            || toolString(data.agent_type)
+            || toolString(data.subagent),
           sessionId: subagentSessionId || undefined,
           parentToolCallId: context?.sessions.get(subagentSessionId)?.parentToolCallId || item.toolCall?.id || item.id,
         });
@@ -67,10 +81,17 @@ export function resolveAgentWaitAvatarTargets(
   const seenIdentities = new Set<string>();
   return requestedIds.flatMap(id => {
     const target = targetsByTaskId.get(id);
-    const agentId = target?.agentId || toolString(outcomes.get(id)?.agent_id);
-    const identityKey = target?.sessionId ? `session:${target.sessionId}` : agentId ? `agent:${agentId}` : `task:${id}`;
+    const outcome = outcomes.get(id);
+    const directResultSessionId = toolString(outcome?.session_id ?? outcome?.child_session_id)
+      || (requestedIds.length === 1 ? toolString(result.session_id ?? result.child_session_id) : '');
+    const sessionId = target?.sessionId || directResultSessionId || undefined;
+    const agentId = target?.agentId
+      || toolString(outcome?.agent_id)
+      || toolString(outcome?.agent_type)
+      || toolString(outcome?.subagent);
+    const identityKey = sessionId ? `session:${sessionId}` : agentId ? `agent:${agentId}` : `task:${id}`;
     if (seenIdentities.has(identityKey)) return [];
     seenIdentities.add(identityKey);
-    return [{ id, sessionId: target?.sessionId, parentToolCallId: target?.parentToolCallId }];
+    return [{ id, sessionId, parentToolCallId: target?.parentToolCallId }];
   });
 }

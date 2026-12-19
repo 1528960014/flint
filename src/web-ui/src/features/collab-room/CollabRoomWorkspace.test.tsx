@@ -372,6 +372,7 @@ describe('CollabRoomWorkspace (UI interaction tests)', () => {
   let root: Root;
 
   beforeEach(() => {
+    window.localStorage?.removeItem('flint.collabRoom.drafts.v1');
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -1094,6 +1095,7 @@ describe('CollabRoomWorkspace (lane B: chrome, drawer, modal, assistant picker)'
   let root: Root;
 
   beforeEach(() => {
+    window.localStorage?.removeItem('flint.collabRoom.drafts.v1');
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -1304,6 +1306,7 @@ describe('CollabRoomWorkspace (native Dot Webhook bridge & multi-Dot UI)', () =>
   let root: Root;
 
   beforeEach(() => {
+    window.localStorage?.removeItem('flint.collabRoom.drafts.v1');
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -1405,9 +1408,13 @@ describe('CollabRoomWorkspace (native Dot Webhook bridge & multi-Dot UI)', () =>
     );
     expect(container.querySelector('[data-testid="collab-dot-item-dot2"]')).toBeTruthy();
 
-    // Delete Dot-2.
+    // Delete Dot-2 (requires two-step inline confirmation to prevent accidental clicks).
     await act(async () => {
       (container.querySelector('[data-testid="collab-dot-delete-dot2"]') as HTMLButtonElement).click();
+    });
+    expect(client.deleteDotEndpoint).not.toHaveBeenCalled();
+    await act(async () => {
+      (container.querySelector('[data-testid="collab-dot-delete-confirm-dot2"]') as HTMLButtonElement).click();
     });
     expect(client.deleteDotEndpoint).toHaveBeenCalledWith({ endpointSlug: 'dot2' });
     expect(container.querySelector('[data-testid="collab-dot-item-dot2"]')).toBeNull();
@@ -1604,5 +1611,174 @@ describe('CollabRoomWorkspace (native Dot Webhook bridge & multi-Dot UI)', () =>
       threadKey: 'main',
     });
     expect(container.querySelector('[data-testid="collab-hop-breaker-banner"]')).toBeNull();
+  });
+});
+
+describe('CollabRoomWorkspace (wave 2 & 3: live streaming, room lifecycle, incremental sync)', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    window.localStorage?.removeItem('flint.collabRoom.drafts.v1');
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+    document.querySelectorAll('[data-openbitfun-overlay-host="true"]').forEach(node => node.remove());
+  });
+
+  it('streams live agent tokens, tool status, error feedback, and stops via cancelMention', async () => {
+    const { client } = createMockApi();
+    const statusListeners = new Set<(evt: import('./types').CollabAgentStatusEvent) => void>();
+    client.onAgentStatus = vi.fn(cb => {
+      statusListeners.add(cb);
+      return () => statusListeners.delete(cb);
+    });
+    client.cancelMention = vi.fn(async () => ({ cancelled: 1 }));
+
+    await act(async () => {
+      root.render(<CollabRoomWorkspace api={client} />);
+    });
+
+    await act(async () => {
+      for (const cb of statusListeners) {
+        cb({
+          roomId: 'rm_phase1_001',
+          roomAgentId: 'dev_alic:arch-1',
+          displayName: 'ArchBot',
+          status: 'thinking',
+        });
+        cb({
+          roomId: 'rm_phase1_001',
+          roomAgentId: 'dev_alic:arch-1',
+          displayName: 'ArchBot',
+          status: 'streaming',
+          delta: 'Analyzing ',
+        });
+        cb({
+          roomId: 'rm_phase1_001',
+          roomAgentId: 'dev_alic:arch-1',
+          displayName: 'ArchBot',
+          status: 'streaming',
+          delta: 'protocol...',
+        });
+      }
+    });
+
+    expect(container.querySelector('[data-testid="collab-live-stream-body"]')?.textContent).toContain(
+      'Analyzing protocol...',
+    );
+
+    await act(async () => {
+      for (const cb of statusListeners) {
+        cb({
+          roomId: 'rm_phase1_001',
+          roomAgentId: 'dev_alic:arch-1',
+          displayName: 'ArchBot',
+          status: 'tool',
+          toolName: 'ReadFile',
+        });
+      }
+    });
+    expect(container.textContent).toContain('collabRoom.timeline.agentTool');
+
+    const stopBtn = container.querySelector(
+      '[data-testid="collab-stop-agent-dev_alic:arch-1"]',
+    ) as HTMLButtonElement;
+    expect(stopBtn).toBeTruthy();
+    await act(async () => {
+      stopBtn.click();
+    });
+    expect(client.cancelMention).toHaveBeenCalledWith({
+      roomId: 'rm_phase1_001',
+      roomAgentId: 'dev_alic:arch-1',
+    });
+
+    await act(async () => {
+      for (const cb of statusListeners) {
+        cb({
+          roomId: 'rm_phase1_001',
+          roomAgentId: 'dev_alic:arch-1',
+          displayName: 'ArchBot',
+          status: 'error',
+          error: 'Model rate limited',
+        });
+      }
+    });
+    expect(container.querySelector('[data-testid="collab-agent-error"]')?.textContent).toContain(
+      'Model rate limited',
+    );
+  });
+
+  it('supports renaming room, unmounting local agent, deleting room, and incremental message append', async () => {
+    const { client } = createMockApi();
+    client.renameRoom = vi.fn(async ({ roomId, name }) => makeSummary({ roomId, name }));
+    client.unmountAgent = vi.fn(async ({ roomId }) => makeSummary({ roomId }));
+    client.deleteRoom = vi.fn(async ({ roomId }) => ({ deleted: true, roomId }));
+
+    await act(async () => {
+      root.render(<CollabRoomWorkspace api={client} />);
+    });
+
+    const initialGetRoomCalls = (client.getRoom as ReturnType<typeof vi.fn>).mock.calls.length;
+    const composer = container.querySelector('textarea')!;
+    await act(async () => {
+      setNativeValue(composer, 'Incremental message check');
+    });
+    await act(async () => {
+      composer.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    // Incremental merge appends message immediately without refetching 200 messages.
+    expect((client.getRoom as ReturnType<typeof vi.fn>).mock.calls.length).toBe(initialGetRoomCalls);
+    expect(container.textContent).toContain('Incremental message check');
+
+    // Open inspector to test rename, unmount, and 2-step delete.
+    await act(async () => {
+      (container.querySelector('[data-testid="collab-inspector-toggle"]') as HTMLButtonElement).click();
+    });
+
+    await act(async () => {
+      (container.querySelector('[data-testid="collab-room-rename"]') as HTMLButtonElement).click();
+    });
+    const renameInput = container.querySelector(
+      '.collab-room__rename-form input',
+    ) as HTMLInputElement;
+    await act(async () => {
+      setNativeValue(renameInput, 'Renamed Engine Room');
+    });
+    await act(async () => {
+      renameInput.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(client.renameRoom).toHaveBeenCalledWith({
+      roomId: 'rm_phase1_001',
+      name: 'Renamed Engine Room',
+    });
+
+    const unmountBtn = container.querySelector(
+      '[data-testid="collab-unmount-agent-dev_alic:arch-1"]',
+    ) as HTMLButtonElement;
+    expect(unmountBtn).toBeTruthy();
+    await act(async () => {
+      unmountBtn.click();
+    });
+    expect(client.unmountAgent).toHaveBeenCalledWith({
+      roomId: 'rm_phase1_001',
+      roomAgentId: 'dev_alic:arch-1',
+    });
+
+    await act(async () => {
+      (container.querySelector('[data-testid="collab-room-delete"]') as HTMLButtonElement).click();
+    });
+    expect(client.deleteRoom).not.toHaveBeenCalled();
+    await act(async () => {
+      (container.querySelector('[data-testid="collab-room-delete-confirm"]') as HTMLButtonElement).click();
+    });
+    expect(client.deleteRoom).toHaveBeenCalledWith({ roomId: 'rm_phase1_001' });
   });
 });

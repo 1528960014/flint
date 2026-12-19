@@ -150,6 +150,60 @@ fn find_windows_git_bash() -> Option<PathBuf> {
     None
 }
 
+/// Apply before filter_env so an explicit allowlist or exclusion still wins.
+pub fn add_msys_defaults(base: &mut HashMap<String, String>, policy: Option<&ShellEnvPolicy>, flavor: ShellFlavor) {
+    if flavor != ShellFlavor::Bash { return; }
+    for (key, value) in [("MSYS_NO_PATHCONV", "1"), ("MSYS2_ARG_CONV_EXCL", "*")] {
+        if policy.is_some_and(|p| p.set.keys().any(|k| k.eq_ignore_ascii_case(key))) {
+            base.retain(|k, _| !k.eq_ignore_ascii_case(key));
+        } else if !base.keys().any(|k| k.eq_ignore_ascii_case(key)) {
+            base.insert(key.into(), value.into());
+        }
+    }
+}
+
+pub fn exec_shell_hint(remote: bool, executable: Option<&str>) -> String {
+    if remote {
+        return "ExecCommand: remote SSH login shell; use POSIX quoting and paths, not local Windows syntax.".into();
+    }
+    let shell = detect_shell(executable);
+    render_shell_hint(&shell, cfg!(windows))
+}
+
+fn render_shell_hint(shell: &ResolvedShell, windows: bool) -> String {
+    let rules = match shell.flavor {
+        ShellFlavor::PowerShell => "Use PowerShell syntax, single-quote literal paths and redirect to $null.",
+        ShellFlavor::Bash if windows => "Use Bash syntax, /dev/null (not nul), /c/... for Bash and C:/... for native tools. Single-quote nested powershell.exe -Command '...' to protect $_ and $variables.",
+        ShellFlavor::Bash => "Use POSIX paths, single-quote literals and redirect to /dev/null.",
+    };
+    format!("ExecCommand: {}. {rules}", shell.label)
+}
+
+#[test]
+fn msys_defaults_respect_policy_and_shell_selection() {
+    let mut base = HashMap::new();
+    add_msys_defaults(&mut base, None, ShellFlavor::PowerShell);
+    assert!(base.is_empty());
+    add_msys_defaults(&mut base, None, ShellFlavor::Bash);
+    assert_eq!(base["MSYS_NO_PATHCONV"], "1");
+    assert_eq!(base["MSYS2_ARG_CONV_EXCL"], "*");
+    let policy = ShellEnvPolicy {
+        exclude: vec!["MSYS2_*".into()],
+        set: HashMap::from([("msys_no_pathconv".into(), "0".into())]),
+        ..Default::default()
+    };
+    add_msys_defaults(&mut base, Some(&policy), ShellFlavor::Bash);
+    assert_eq!(filter_env(&base, Some(&policy)), policy.set);
+    assert!(exec_shell_hint(false, Some("pwsh")).contains("$null"));
+    let mut bash = detect_shell(Some("bash"));
+    let unix = render_shell_hint(&bash, false);
+    assert!(unix.contains("bash -lc") && unix.contains("/dev/null") && !unix.contains("powershell.exe"));
+    bash.label = "Git Bash (bash -lc)".into();
+    let win = render_shell_hint(&bash, true);
+    assert!(win.contains("Git Bash") && win.contains("$_") && win.contains("C:/"));
+    assert!(exec_shell_hint(true, Some("pwsh")).contains("remote SSH"));
+}
+
 /// Simple case-insensitive `*`/`?` glob matching for environment variable names.
 fn glob_match_ci(pattern: &str, text: &str) -> bool {
     let p: Vec<char> = pattern.to_ascii_uppercase().chars().collect();
@@ -250,7 +304,15 @@ pub struct ShellRunResult {
 
 /// Execute a command in `workdir`, streaming combined stdout+stderr to `outfile` with true
 /// process-tree termination on timeout or cancellation.
-pub async fn run_shell_command(req: ShellRunRequest<'_>) -> std::io::Result<ShellRunResult> {
+pub async fn run_shell_command(mut req: ShellRunRequest<'_>) -> std::io::Result<ShellRunResult> {
+    if cfg!(windows) {
+        add_msys_defaults(&mut req.env, None, req.shell.flavor);
+    }
+    run_shell_with_filtered_env(req).await
+}
+
+/// WorkspacePort callers supply a final environment: never undo policy exclusions.
+pub(crate) async fn run_shell_with_filtered_env(req: ShellRunRequest<'_>) -> std::io::Result<ShellRunResult> {
     if req.cancel.is_cancelled() {
         return Ok(ShellRunResult {
             exit_code: -1,

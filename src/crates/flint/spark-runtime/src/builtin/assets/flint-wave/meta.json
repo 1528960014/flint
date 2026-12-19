@@ -1,49 +1,97 @@
 {
   "id": "builtin-flint-wave",
-  "name": "Flint Wave · 氛围音乐",
-  "description": "多表面氛围音乐播放器：柔和 Lo-Fi 合成与本地音频播放、后台保活、顶部 8 柱音律灵动岛、侧栏迷你条及 AI 切歌。",
-  "icon": "Music",
+  "name": "Flint Wave · 声学音乐台",
+  "description": "Spark 3.0 标杆级多表面音乐台：本地无损/多目录曲库、ID3/FLAC 封面与 LRC 歌词、Apple 风格真实频谱波形、多轨氛围声景混音、零断音后台保活、灵动岛/侧栏投影与 AI DJ 对话控歌。",
+  "icon": "skeuo:music_player",
   "category": "media",
-  "tags": ["音乐", "灵动岛", "后台保活", "Spark 3.0", "内置"],
-  "version": 1,
+  "tags": ["音乐", "无损", "灵动岛", "波形", "声景", "后台保活", "Spark 3.0", "内置"],
+  "version": 2,
   "created_at": 0,
   "updated_at": 0,
   "permissions": {
-    "node": { "enabled": false, "max_memory_mb": 64, "timeout_ms": 5000 }
+    "fs": {
+      "read": ["*"],
+      "write": ["{appdata}"]
+    },
+    "net": {
+      "allow": ["*"]
+    },
+    "node": {
+      "enabled": true,
+      "max_memory_mb": 160,
+      "timeout_ms": 20000
+    }
   },
-  "ai_context": null,
+  "i18n": {
+    "locales": {
+      "en-US": {
+        "name": "Flint Wave",
+        "description": "Multi-surface acoustic music studio with local lossless library, embedded art & LRC lyrics, Apple-style real spectrum waves, ambience mixer, gapless background playback, island/sidebar projection, and AI DJ tools.",
+        "tags": ["music", "lossless", "island", "spectrum", "ambience", "audio", "spark-3", "built-in"]
+      },
+      "zh-CN": {
+        "name": "Flint Wave · 声学音乐台",
+        "description": "Spark 3.0 标杆级多表面音乐台：本地无损/多目录曲库、ID3/FLAC 封面与 LRC 歌词、Apple 风格真实频谱波形、多轨氛围声景混音、零断音后台保活、灵动岛/侧栏投影与 AI DJ 对话控歌。",
+        "tags": ["音乐", "无损", "灵动岛", "波形", "声景", "后台保活", "Spark 3.0", "内置"]
+      },
+      "zh-TW": {
+        "name": "Flint Wave · 聲學音樂台",
+        "description": "Spark 3.0 標竿級多表面音樂台：本機無損/多目錄曲庫、ID3/FLAC 封面與 LRC 歌詞、Apple 風格真實頻譜波形、多軌氛圍聲景混音、零斷音背景保活、靈動島/側欄投影與 AI DJ 對話控歌。",
+        "tags": ["音樂", "無損", "靈動島", "波形", "聲景", "背景保活", "Spark 3.0", "內建"]
+      }
+    }
+  },
   "spark_surfaces": {
     "surfaces": ["stage", "tile", "island", "sidebar_widget", "command"],
     "background_audio": true,
     "commands": [
-      { "id": "toggle", "title": "播放 / 暂停音乐", "description": "切换 Flint Wave 播放状态", "action": "wave.toggle", "surface": "island", "keywords": ["音乐", "play", "pause", "听歌"] },
-      { "id": "next", "title": "下一首", "description": "切换到下一首氛围曲目", "action": "wave.next", "surface": "island", "keywords": ["切歌", "next", "下一首"] }
+      {
+        "id": "toggle",
+        "title": "播放 / 暂停音乐",
+        "description": "切换 Flint Wave 播放状态",
+        "action": "wave.toggle",
+        "surface": "island",
+        "keywords": ["音乐", "play", "pause", "听歌", "wave"]
+      },
+      {
+        "id": "next",
+        "title": "下一首",
+        "description": "切换到下一首曲目",
+        "action": "wave.next",
+        "surface": "island",
+        "keywords": ["切歌", "next", "下一首"]
+      },
+      {
+        "id": "prev",
+        "title": "上一首",
+        "description": "切换到上一首曲目",
+        "action": "wave.prev",
+        "surface": "island",
+        "keywords": ["上一首", "prev"]
+      },
+      {
+        "id": "ambience",
+        "title": "开启专注雨声氛围",
+        "description": "在 Flint Wave 中开启细雨 + 深夜 Lo-Fi 氛围声景",
+        "action": "wave.setAmbience",
+        "surface": "island",
+        "keywords": ["雨声", "白噪音", "专注", "氛围", "ambience", "lofi"]
+      }
     ],
     "agent_tools": [
+      { "name": "wave.getState", "description": "获取当前播放曲目、进度、当前歌词、播放模式、音量、氛围混音与曲库概览" },
       { "name": "wave.play", "description": "开始或恢复音乐播放" },
       { "name": "wave.pause", "description": "暂停音乐播放" },
+      { "name": "wave.toggle", "description": "切换播放或暂停状态" },
       { "name": "wave.next", "description": "切换到下一首曲目" },
       { "name": "wave.prev", "description": "切换到上一首曲目" },
-      { "name": "wave.toggle", "description": "切换播放或暂停状态" }
+      { "name": "wave.seek", "description": "跳转到指定播放位置（支持 seconds 秒数或 ratio 0~1 比例）", "parameters": { "seconds": "number (optional)", "ratio": "number (optional)" } },
+      { "name": "wave.setVolume", "description": "设置主音量（0~1）", "parameters": { "volume": "number" } },
+      { "name": "wave.setPlayMode", "description": "设置播放模式：sequence / shuffle / single", "parameters": { "mode": "string" } },
+      { "name": "wave.search", "description": "按歌名、歌手或专辑检索当前曲库与氛围声景", "parameters": { "query": "string" } },
+      { "name": "wave.playQuery", "description": "按关键词或 trackId 立即播放匹配的曲目", "parameters": { "query": "string (optional)", "trackId": "string (optional)" } },
+      { "name": "wave.createPlaylist", "description": "根据歌名或曲目 ID 列表新建或更新自定义歌单", "parameters": { "name": "string", "trackIds": "string[] (optional)", "query": "string (optional)", "autoplay": "boolean (optional)" } },
+      { "name": "wave.setAmbience", "description": "调节四轨氛围声景混音（rain/vinyl/warm/pad，范围 0~1，支持 preset: focus/rainy/midnight/off）", "parameters": { "preset": "string (optional)", "rain": "number (optional)", "vinyl": "number (optional)", "warm": "number (optional)", "pad": "number (optional)" } }
     ]
-  },
-  "i18n": {
-    "locales": {
-      "zh-CN": {
-        "name": "Flint Wave · 氛围音乐",
-        "description": "多表面氛围音乐播放器：柔和 Lo-Fi 合成与本地音频播放、后台保活、顶部 8 柱音律灵动岛、侧栏迷你条及 AI 切歌。",
-        "tags": ["音乐", "灵动岛", "后台保活", "Spark 3.0", "内置"]
-      },
-      "en-US": {
-        "name": "Flint Wave",
-        "description": "Multi-surface ambient music player with Lo-Fi synth, local audio, background keep-alive, top spectrum island, sidebar mini-strip, and AI track control.",
-        "tags": ["music", "island", "audio", "spark-3", "built-in"]
-      },
-      "zh-TW": {
-        "name": "Flint Wave · 氛圍音樂",
-        "description": "多表面氛圍音樂播放器：柔和 Lo-Fi 合成與本地音訊播放、背景保活、頂部 8 柱音律靈動島、側欄迷你條與 AI 切歌。",
-        "tags": ["音樂", "靈動島", "背景保活", "Spark 3.0", "內置"]
-      }
-    }
   }
 }

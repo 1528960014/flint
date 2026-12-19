@@ -194,7 +194,25 @@ pub(crate) fn fuse_ranked(
                 (None, None) => MemoryMatchKind::Keyword,
             };
             let base_score = if use_rrf {
-                slot.lane_score
+                // Embedding-absence compensation. An entry that matched FTS but has no
+                // stored vector yet (a freshly remembered entry before the async
+                // prompt embedding or the background backfill reaches it) is not
+                // semantically dissimilar — its semantic relevance is unknown, not
+                // low. Mirror its keyword rank into the semantic lane as an
+                // equivalent, non-punishing baseline so it competes on equal footing
+                // with fully indexed entries instead of being pinned to a single
+                // RRF lane. Entries that already carry a vector (and therefore a
+                // real semantic verdict, even a below-cutoff one) are never boosted.
+                match slot.keyword_rank {
+                    Some(rank)
+                        if slot.semantic_rank.is_none()
+                            && !vectors.contains_key(&slot.entry.id) =>
+                    {
+                        slot.lane_score
+                            + options.semantic_weight / (options.rrf_k + rank as f32)
+                    }
+                    _ => slot.lane_score,
+                }
             } else if let Some(score) = slot.keyword_score {
                 score
             } else {
@@ -524,5 +542,92 @@ mod tests {
             },
         );
         assert_eq!(hits[0].entry.id, "real");
+    }
+
+    /// Fully indexed old entries carry two RRF lanes; a freshly remembered entry
+    /// has no vector yet. The keyword-rank mirror must keep the fresh FTS hit in
+    /// the Top 3, and must vanish as soon as the entry owns a vector.
+    #[test]
+    fn unindexed_fresh_keyword_hit_survives_fusion_against_indexed_entries() {
+        let fresh = make_entry(
+            "fresh",
+            "Flint 内置引擎 5 个核心模式 精简定案",
+            MemoryDurability::Evergreen,
+            "2026-12-18T00:00:00Z",
+        );
+        let mut indexed = Vec::new();
+        for n in 1..=4 {
+            indexed.push(make_entry(
+                &format!("old{n}"),
+                &format!("hybrid lane filler number {n}"),
+                MemoryDurability::Evergreen,
+                "2026-01-01T00:00:00Z",
+            ));
+        }
+        let vector_missed = make_entry(
+            "vector-missed",
+            "has a vector but the semantic lane never ranks it",
+            MemoryDurability::Evergreen,
+            "2026-01-01T00:00:00Z",
+        );
+        // Keyword lane: fresh is the best FTS hit, indexed entries follow.
+        let keyword = std::iter::once(KeywordHit {
+            entry: fresh.clone(),
+            score: 9.0,
+            rank: 1,
+        })
+        .chain(
+            indexed
+                .iter()
+                .enumerate()
+                .map(|(n, entry)| KeywordHit {
+                    entry: entry.clone(),
+                    score: 8.0 - n as f32,
+                    rank: n + 2,
+                }),
+        )
+        .chain(std::iter::once(KeywordHit {
+            entry: vector_missed.clone(),
+            score: 6.0,
+            rank: 6,
+        }))
+        .collect::<Vec<_>>();
+        // Semantic lane: every indexed entry ranks high; the fresh entry is absent.
+        let semantic = indexed
+            .iter()
+            .enumerate()
+            .map(|(n, entry)| SemanticCandidate {
+                entry: entry.clone(),
+                similarity: 0.9,
+                rank: n + 1,
+            })
+            .collect::<Vec<_>>();
+        let vectors = indexed
+            .iter()
+            .chain(std::iter::once(&vector_missed))
+            .map(|entry| (entry.id.clone(), vec![1.0f32, 0.0]))
+            .collect::<HashMap<_, _>>();
+
+        let options = HybridOptions {
+            limit: 6,
+            ..HybridOptions::default()
+        };
+        let hits = fuse(keyword.clone(), semantic.clone(), &vectors, &options);
+        assert!(
+            hits.iter().take(3).any(|hit| hit.entry.id == "fresh"),
+            "a fresh FTS hit without a vector must stay in the Top 3, got {:?}",
+            hits.iter().map(|h| h.entry.id.clone()).collect::<Vec<_>>()
+        );
+
+        // Control: the same keyword hit with a stored vector gets no mirror, so
+        // the fully indexed hybrid entries keep their lead.
+        let mut vectors_with_fresh = vectors.clone();
+        vectors_with_fresh.insert("fresh".to_string(), vec![0.0f32, 1.0]);
+        let hits = fuse(keyword, semantic, &vectors_with_fresh, &options);
+        assert!(
+            hits.iter().take(4).all(|hit| hit.entry.id != "fresh"),
+            "an entry with a real (missed) semantic verdict must not be compensated, got {:?}",
+            hits.iter().map(|h| h.entry.id.clone()).collect::<Vec<_>>()
+        );
     }
 }

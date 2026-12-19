@@ -101,12 +101,26 @@ impl CollabAgentInvoker for DaemonKernelCollabInvoker {
             .unwrap_or_else(|| DaemonEventBus::new(32));
 
         let turn_id = format!("collab_turn_{}", uuid::Uuid::new_v4().simple());
+        let resolved_model = kernel
+            .resolve_collab_assistant_model(&invocation.assistant_id)
+            .await;
+        let prompt = match invocation.role_preset.as_deref() {
+            Some("builder") => format!(
+                "[Mounted role focus: Builder / Implementation specialist]\n{}",
+                invocation.wrapped_peer_message
+            ),
+            Some("reviewer") => format!(
+                "[Mounted role focus: Independent Code Reviewer — focus on bugs, risks, and edge cases]\n{}",
+                invocation.wrapped_peer_message
+            ),
+            _ => invocation.wrapped_peer_message,
+        };
         let outcome = kernel
             .run_collab_readonly_turn(
                 invocation.local_session_id.clone(),
                 Some(turn_id),
-                invocation.wrapped_peer_message,
-                None,
+                prompt,
+                resolved_model,
                 room_ctx,
                 events,
             )
@@ -272,6 +286,37 @@ impl CollabBridge {
 
     pub async fn leave_room(&self, room_id: &str) -> Result<RoomSummaryView, String> {
         self.runtime.leave_room(room_id).await
+    }
+
+    pub async fn unmount_agent(
+        &self,
+        room_id: &str,
+        room_agent_id: &str,
+    ) -> Result<RoomSummaryView, String> {
+        self.runtime.unmount_agent(room_id, room_agent_id).await
+    }
+
+    pub async fn rename_room(
+        &self,
+        room_id: &str,
+        name: String,
+        description: Option<String>,
+    ) -> Result<RoomSummaryView, String> {
+        self.runtime.rename_room(room_id, name, description).await
+    }
+
+    pub async fn delete_room(&self, room_id: &str) -> Result<(), String> {
+        self.runtime.delete_room(room_id).await
+    }
+
+    pub async fn cancel_mention(
+        &self,
+        room_id: &str,
+        room_agent_id: Option<&str>,
+    ) -> usize {
+        self.runtime
+            .cancel_room_mentions_for_agent(room_id, room_agent_id)
+            .await
     }
 
     pub async fn send_message(
@@ -492,6 +537,28 @@ struct RemoveMemberRequest {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+struct UnmountAgentRequest {
+    room_id: String,
+    room_agent_id: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct RenameRoomRequest {
+    room_id: String,
+    name: String,
+    description: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct CancelMentionRequest {
+    room_id: String,
+    room_agent_id: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 struct CreateRoomRpcRequest {
     name: String,
     description: Option<String>,
@@ -517,9 +584,13 @@ const ALL_COLLAB_COMMANDS: &[&str] = &[
     "collab_create_invite",
     "collab_join_room",
     "collab_leave_room",
+    "collab_delete_room",
+    "collab_rename_room",
     "collab_send_message",
     "collab_mount_agent",
+    "collab_unmount_agent",
     "collab_update_agent_tier",
+    "collab_cancel_mention",
     "collab_connect_room",
     "collab_remove_member",
     "collab_dot_bridge_status",
@@ -548,7 +619,10 @@ pub fn register_collab_commands(router: &mut DaemonRouter, bridge: Arc<CollabBri
         let b = Arc::clone(&bridge);
         router.register("collab_list_rooms", move |_params, _events| {
             let b = Arc::clone(&b);
-            async move { to_val(b.list_rooms()?) }
+            async move {
+                b.touch_owner_activity();
+                to_val(b.list_rooms()?)
+            }
         });
     }
     {
@@ -556,6 +630,7 @@ pub fn register_collab_commands(router: &mut DaemonRouter, bridge: Arc<CollabBri
         router.register("collab_get_room", move |params, _events| {
             let b = Arc::clone(&b);
             async move {
+                b.touch_owner_activity();
                 let req: GetRoomRequest = parse_req(&params)?;
                 to_val(b.get_room(
                     &req.room_id,
@@ -620,6 +695,52 @@ pub fn register_collab_commands(router: &mut DaemonRouter, bridge: Arc<CollabBri
             async move {
                 let req: RoomIdRequest = parse_req(&params)?;
                 to_val(b.leave_room(&req.room_id).await?)
+            }
+        });
+    }
+    {
+        let b = Arc::clone(&bridge);
+        router.register("collab_delete_room", move |params, _events| {
+            let b = Arc::clone(&b);
+            async move {
+                let req: RoomIdRequest = parse_req(&params)?;
+                b.delete_room(&req.room_id).await?;
+                Ok(serde_json::json!({ "deleted": true, "roomId": req.room_id }))
+            }
+        });
+    }
+    {
+        let b = Arc::clone(&bridge);
+        router.register("collab_rename_room", move |params, _events| {
+            let b = Arc::clone(&b);
+            async move {
+                b.touch_owner_activity();
+                let req: RenameRoomRequest = parse_req(&params)?;
+                to_val(b.rename_room(&req.room_id, req.name, req.description).await?)
+            }
+        });
+    }
+    {
+        let b = Arc::clone(&bridge);
+        router.register("collab_unmount_agent", move |params, _events| {
+            let b = Arc::clone(&b);
+            async move {
+                b.touch_owner_activity();
+                let req: UnmountAgentRequest = parse_req(&params)?;
+                to_val(b.unmount_agent(&req.room_id, &req.room_agent_id).await?)
+            }
+        });
+    }
+    {
+        let b = Arc::clone(&bridge);
+        router.register("collab_cancel_mention", move |params, _events| {
+            let b = Arc::clone(&b);
+            async move {
+                let req: CancelMentionRequest = parse_req(&params)?;
+                let cancelled = b
+                    .cancel_mention(&req.room_id, req.room_agent_id.as_deref())
+                    .await;
+                Ok(serde_json::json!({ "cancelled": cancelled }))
             }
         });
     }

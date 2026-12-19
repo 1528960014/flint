@@ -1274,7 +1274,7 @@ impl<B: OrchestrationBackend> ToolProvider for FlintOrchestrationTools<B> {
                  Optional modelId overrides the target assistant's model (e.g. 'gpt-6.2-astra-2' or 'provider-a/glm-5.3-flash'). \
                  Optional reasoningEffort sets thinking intensity (e.g. 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'auto'). \
                  Optional serviceTier sets provider speed/service tier (e.g. 'priority', 'ultra_fast', 'fast', 'flex', 'default', 'auto') and fastMode (boolean) toggles ACP fast-mode / kernel priority tier. \
-                 Optional presetId selects a Flint kernel harness preset (e.g. 'standard', 'freehand', 'code', 'verify', 'research', 'creator'). \
+                 Optional presetId selects a Flint kernel harness preset (one of the six full-scenario core modes: 'standard', 'plan', 'research', 'review', 'autopilot', 'freehand'; retired modes like 'code'/'verify' map to 'standard'/'autopilot'). \
                  Only L0 worktree write workers (callerTier='assistant' with coder/frontend/verifier) require a Git repository workspacePath.",
                 super::protocol::object_schema(
                     props(vec![
@@ -1478,12 +1478,12 @@ impl<B: OrchestrationBackend> ToolProvider for FlintOrchestrationTools<B> {
             tools.push(McpToolDefinition::new(
                 "job_start",
                 "Start a detached host-managed background command bound to a Flint session so long \
-                 builds, tests, or remote scripts run without blocking chat. On Windows, `command` \
-                 executes in Windows PowerShell 5.1 (`powershell.exe -NoProfile -NonInteractive \
-                 -Command ...`), so use PowerShell syntax (do not pass raw Bash syntax like \
-                 `for ...; do` or `&&` unless explicitly wrapped in `bash -lc`). Returns immediately \
-                 with jobId; end your turn so the user can keep chatting freely. Flint automatically \
-                 wakes the session on completion when wakeOnComplete is true (default).",
+                 builds, tests, or remote scripts run without blocking chat. On Windows, default \
+                 `shell` (`auto` / `powershell`) executes in Windows PowerShell 5.1 (`powershell.exe \
+                 -NoProfile -NonInteractive -Command ...`); pass `shell: \"bash\"` to run Bash \
+                 scripts directly in Git Bash with `MSYS_NO_PATHCONV=1` and UTF-8 stdio. Returns \
+                 immediately with jobId; end your turn so the user can keep chatting freely. Flint \
+                 automatically wakes the session on completion when wakeOnComplete is true (default).",
                 super::protocol::object_schema(
                     props(vec![
                         ("sessionId", schema::non_empty_string()),
@@ -1491,6 +1491,13 @@ impl<B: OrchestrationBackend> ToolProvider for FlintOrchestrationTools<B> {
                         ("command", schema::non_empty_string()),
                         ("cwd", schema::string()),
                         ("workspacePath", schema::string()),
+                        (
+                            "shell",
+                            json!({
+                                "type": "string",
+                                "enum": ["auto", "powershell", "bash"]
+                            }),
+                        ),
                         ("onCompletePrompt", schema::string()),
                         ("wakeOnComplete", schema::boolean()),
                     ]),
@@ -1500,11 +1507,14 @@ impl<B: OrchestrationBackend> ToolProvider for FlintOrchestrationTools<B> {
             tools.push(McpToolDefinition::new(
                 "job_status",
                 "Read live status, exit code, log path, and recent output lines of a detached \
-                 background job without interrupting it.",
+                 background job without interrupting it. Pass your own sessionId when re-reading \
+                 a finished job so its stale queued wakeup notification is retracted instead of \
+                 waking the session again.",
                 super::protocol::object_schema(
                     props(vec![
                         ("jobId", schema::non_empty_string()),
                         ("tailLines", schema::integer(1)),
+                        ("sessionId", schema::string()),
                     ]),
                     &["jobId"],
                 ),
@@ -1534,27 +1544,42 @@ impl<B: OrchestrationBackend> ToolProvider for FlintOrchestrationTools<B> {
         if self.fingerprint_browser.is_some() {
             tools.push(McpToolDefinition::new(
                 "fingerprint_browser_status",
-                "Inspect Flint's managed open-source fingerprint Chromium kernel status, \
-                 Slipwing integration state, and currently running isolated browser profiles.",
+                "Inspect Flint's managed fingerprint browser kernel status (Camoufox WebDriver BiDi \
+                 by default, or Chromium CDP fallback), Slipwing integration state, and currently \
+                 running isolated profiles.",
                 super::protocol::object_schema(props(vec![]), &[]),
             ));
             tools.push(McpToolDefinition::new(
                 "fingerprint_browser_list_profiles",
                 "List isolated fingerprint browser profiles (id, name, seed, platform, brand, \
-                 proxy, and running CDP status) so an agent can select an isolated identity.",
+                 proxy, and running status) so an agent can select an isolated identity.",
                 super::protocol::object_schema(props(vec![]), &[]),
             ));
             tools.push(McpToolDefinition::new(
                 "fingerprint_browser_launch",
-                "Launch an isolated fingerprint Chromium profile in CDP automation mode (returns \
-                 cdpUrl and wsEndpoint for Slipwing workflow_connect(cdp=...) or Playwright) or \
-                 headed login mode so the user can sign in once with the exact same fingerprint.",
+                "Launch an isolated managed fingerprint browser profile (Camoufox WebDriver BiDi by \
+                 default, or Chromium CDP when configured). In automation mode (`mode: \"cdp\"` or \
+                 `\"automation\"`, the default), Flint automatically binds Slipwing to the launched \
+                 profile (`slipwingConnected: true`) so you can call `workflow_run` (`web.open`, \
+                 `web.read`, `web.eval`, `web.click`, `web.fetchWithCookies`) directly without \
+                 calling `workflow_connect`. Use `mode: \"login\"` only for manual headed sign-in \
+                 (no debugging port). For long batch scripts via `job_start`, import the returned \
+                 `wispHelperPath` instead of hand-writing raw BiDi WebSockets or spawning \
+                 `camoucat.exe` manually.",
                 super::protocol::object_schema(
                     props(vec![
                         ("profileId", schema::string()),
-                        ("mode", json!({ "type": "string", "enum": ["cdp", "login"] })),
+                        (
+                            "mode",
+                            json!({ "type": "string", "enum": ["cdp", "automation", "login"] }),
+                        ),
                         ("headed", schema::boolean()),
                         ("url", schema::string()),
+                        (
+                            "engine",
+                            json!({ "type": "string", "enum": ["camoufox", "chromium"] }),
+                        ),
+                        ("connectSlipwing", schema::boolean()),
                     ]),
                     &[],
                 ),
@@ -1578,8 +1603,11 @@ impl<B: OrchestrationBackend> ToolProvider for FlintOrchestrationTools<B> {
         if let Some(definition) = self.list_tools().into_iter().find(|tool| tool.name == name) {
             super::protocol::validate_against_schema(&definition.input_schema, arguments).map_err(
                 |detail| {
-                    McpToolError::invalid_params(format!("Invalid arguments for {name}: {detail}"))
-                        .with_data(json!({ "tool": name }))
+                    let hint = super::protocol::argument_schema_hint(name, &detail);
+                    McpToolError::invalid_params(format!(
+                        "Invalid arguments for {name}: {detail}{hint}"
+                    ))
+                    .with_data(json!({ "tool": name }))
                 },
             )?;
         }

@@ -5,8 +5,8 @@ use crate::api::app_state::AppState;
 use crate::fingerprint_browser_runtime::{self, PreviewTargetInfo};
 use crate::slipwing_runtime;
 use openbitfun_core::service::fingerprint_browser::{
-    FingerprintBrowserStatus, FingerprintProfile, FingerprintProfileUpsert, LaunchMode,
-    RunningBrowserInstance,
+    BrowserEngineKind, FingerprintBrowserStatus, FingerprintProfile, FingerprintProfileUpsert,
+    LaunchMode, RunningBrowserInstance,
 };
 use serde::Deserialize;
 use tauri::{AppHandle, State};
@@ -22,6 +22,8 @@ pub struct FingerprintBrowserInstallRequest {
 #[serde(rename_all = "camelCase")]
 pub struct FingerprintBrowserImportLocalRequest {
     pub path: String,
+    #[serde(default)]
+    pub engine: Option<BrowserEngineKind>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -40,6 +42,10 @@ pub struct FingerprintBrowserUpdateSettingsRequest {
     pub use_with_slipwing: Option<bool>,
     #[serde(default)]
     pub download_mirror_prefix: Option<Option<String>>,
+    #[serde(default)]
+    pub engine: Option<BrowserEngineKind>,
+    #[serde(default)]
+    pub idle_timeout_secs: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -137,8 +143,12 @@ pub async fn fingerprint_browser_import_local(
     state: State<'_, AppState>,
     request: FingerprintBrowserImportLocalRequest,
 ) -> Result<FingerprintBrowserStatus, String> {
-    fingerprint_browser_runtime::import_local_executable(&state.config_service, &request.path)
-        .await?;
+    fingerprint_browser_runtime::import_local_executable(
+        &state.config_service,
+        &request.path,
+        request.engine,
+    )
+    .await?;
     resync_slipwing_best_effort(&state).await;
     fingerprint_browser_runtime::get_status(&state.config_service).await
 }
@@ -164,6 +174,8 @@ pub async fn fingerprint_browser_update_settings(
         request.enabled,
         request.use_with_slipwing,
         request.download_mirror_prefix,
+        request.engine,
+        request.idle_timeout_secs,
     )
     .await?;
     resync_slipwing_best_effort(&state).await;

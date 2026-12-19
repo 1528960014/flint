@@ -1,6 +1,9 @@
 use std::path::Path;
+use std::time::Instant;
 
-use super::types::{FingerprintProfile, DEFAULT_FINGERPRINT_BRAND};
+use serde_json::Value;
+
+use super::types::{BrowserEngineKind, FingerprintProfile, LaunchMode, DEFAULT_FINGERPRINT_BRAND};
 
 pub const VALID_PLATFORMS: [&str; 3] = ["windows", "macos", "linux"];
 pub const VALID_BRANDS: [&str; 4] = ["Chrome", "Edge", "Opera", "Vivaldi"];
@@ -238,10 +241,185 @@ pub fn build_slipwing_browser_env(
     env
 }
 
+/// Loopback WebDriver BiDi session endpoint for a debugging port.
+pub fn bidi_url_for_port(port: u16) -> String {
+    format!("ws://127.0.0.1:{port}/session")
+}
+
+/// Builds the `CAMOU_CONFIG_*` fingerprint environment for a profile.
+///
+/// Camoufox accepts its spoofing configuration as JSON in numbered
+/// `CAMOU_CONFIG_1..N` environment variables (2 KiB chunks per its native C++
+/// engine loader). Profile fields map to Camoufox config keys:
+/// `platform` → `os`, `lang` → `locale`, plus `timezone`, `fingerprint` (seed)
+/// and `proxy`. Empty/invalid fields are omitted so Camoufox randomizes them.
+pub fn build_camoufox_config_json(profile: &FingerprintProfile) -> String {
+    use serde_json::json;
+
+    let mut config = serde_json::Map::new();
+
+    let seed = if profile.seed == 0 {
+        100_001
+    } else {
+        profile.seed & 0x7FFF_FFFF
+    };
+    config.insert("fingerprint".to_string(), json!([seed]));
+
+    if let Some(platform) = non_empty_trimmed(profile.platform.as_deref()) {
+        let lower = platform.to_ascii_lowercase();
+        if VALID_PLATFORMS.contains(&lower.as_str()) {
+            config.insert("os".to_string(), json!(lower));
+        }
+    }
+
+    if let Some(lang) = non_empty_trimmed(profile.lang.as_deref()) {
+        config.insert("locale".to_string(), json!(lang));
+    }
+
+    if let Some(timezone) = non_empty_trimmed(profile.timezone.as_deref()) {
+        config.insert("timezone".to_string(), json!(timezone));
+    }
+
+    if let Some(proxy) = non_empty_trimmed(profile.proxy_server.as_deref()) {
+        config.insert("proxy".to_string(), json!(proxy));
+    }
+
+    serde_json::to_string(&Value::Object(config)).unwrap_or_default()
+}
+
+/// Splits a serialized Camoufox config into 2 KiB `CAMOU_CONFIG_1..N` chunks.
+///
+/// Chunking respects UTF-8 `char_boundary` so multi-byte locale values never
+/// split mid-character, and a single-chunk config still uses the numbered
+/// `CAMOU_CONFIG_1` name required by the engine loader.
+pub fn encode_camou_config_env(config_json: &str) -> Vec<(String, String)> {
+    const CAMOU_CONFIG_CHUNK_BYTES: usize = 2048;
+    let bytes = config_json.as_bytes();
+    if bytes.is_empty() {
+        return Vec::new();
+    }
+    let mut chunks = Vec::new();
+    let mut start = 0usize;
+    while start < bytes.len() {
+        let mut end = (start + CAMOU_CONFIG_CHUNK_BYTES).min(bytes.len());
+        while end < bytes.len() && !config_json.is_char_boundary(end) {
+            end -= 1;
+        }
+        chunks.push(config_json[start..end].to_string());
+        start = end;
+    }
+    chunks
+        .into_iter()
+        .enumerate()
+        .map(|(idx, chunk)| (format!("CAMOU_CONFIG_{}", idx + 1), chunk))
+        .collect()
+}
+
+/// Native launch plan for a managed Camoufox instance: Firefox-style args plus
+/// the `CAMOU_CONFIG_*` fingerprint environment variables.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CamoufoxLaunchPlan {
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
+/// Builds the native Camoufox launch arguments and fingerprint environment.
+///
+/// - `--profile <user_data_dir>` keeps every login/cookie inside the isolated
+///   per-profile data dir;
+/// - `--remote-debugging-port <port>` exposes the WebDriver BiDi endpoint
+///   (only in CDP/automation mode; headed login windows stay closed);
+/// - `--headless` is passed only for headless automation runs;
+/// - `--no-remote` avoids attaching to any pre-existing Firefox instance.
+pub fn build_camoufox_launch_plan(
+    profile: &FingerprintProfile,
+    user_data_dir: &Path,
+    port: Option<u16>,
+    mode: LaunchMode,
+    headless: bool,
+) -> CamoufoxLaunchPlan {
+    let mut args = vec![
+        "--profile".to_string(),
+        user_data_dir.to_string_lossy().to_string(),
+        "--no-remote".to_string(),
+        "--no-first-run".to_string(),
+    ];
+
+    // Headed login windows never expose a debugging endpoint.
+    if mode == LaunchMode::Cdp {
+        if let Some(port) = port {
+            args.push("--remote-debugging-port".to_string());
+            args.push(port.to_string());
+        }
+    }
+
+    if headless {
+        args.push("--headless".to_string());
+    }
+
+    let config_json = build_camoufox_config_json(profile);
+    let env = encode_camou_config_env(&config_json);
+
+    CamoufoxLaunchPlan { args, env }
+}
+
+/// Engine-aware extension of [`build_slipwing_browser_env`].
+///
+/// - `Chromium`: delegates to the legacy `AGENT_BROWSER_*` channel unchanged.
+/// - `Camoufox`: injects the Wisp BiDi channel (`FLINT_WISP_ENGINE`,
+///   `FLINT_WISP_BIDI_URL` when a managed instance's debug port is known, and
+///   `FLINT_WISP_PROFILE_ID`) instead of the CDP-only `AGENT_BROWSER_*` vars.
+pub fn build_slipwing_browser_env_for_engine(
+    engine: BrowserEngineKind,
+    executable_path: &Path,
+    profile: &FingerprintProfile,
+    bidi_port: Option<u16>,
+) -> Vec<(String, String)> {
+    match engine {
+        BrowserEngineKind::Chromium => build_slipwing_browser_env(executable_path, profile),
+        BrowserEngineKind::Camoufox => {
+            let mut env = vec![
+                ("FLINT_WISP_ENGINE".to_string(), "camoufox".to_string()),
+                (
+                    "FLINT_WISP_PROFILE_ID".to_string(),
+                    profile.id.clone(),
+                ),
+            ];
+            if let Some(port) = bidi_port {
+                env.push((
+                    "FLINT_WISP_BIDI_URL".to_string(),
+                    bidi_url_for_port(port),
+                ));
+            }
+            env
+        }
+    }
+}
+
+/// Deterministic idle-recycle predicate.
+///
+/// Recycles a running instance when `idle_timeout_secs > 0` and at least that
+/// many seconds elapsed since `last_used_at`. `idle_timeout_secs == 0` disables
+/// recycling entirely. Pure function of `(last_used_at, timeout, now)` so it is
+/// unit-testable without sleeping or spawning browsers.
+pub fn should_recycle_idle_instance(
+    last_used_at: Instant,
+    idle_timeout_secs: u64,
+    now: Instant,
+) -> bool {
+    if idle_timeout_secs == 0 {
+        return false;
+    }
+    now.checked_duration_since(last_used_at)
+        .map(|elapsed| elapsed.as_secs() >= idle_timeout_secs)
+        .unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::PathBuf;
+    use std::time::Duration;
 
     fn sample_profile() -> FingerprintProfile {
         FingerprintProfile {
@@ -361,6 +539,180 @@ mod tests {
             assert!(seed > 0);
             assert!(seed <= i32::MAX as u32);
         }
+    }
+
+    #[test]
+    fn camoufox_launch_plan_builds_native_args_and_config_env() {
+        let plan = build_camoufox_launch_plan(
+            &sample_profile(),
+            &PathBuf::from("C:/tmp/cam-profile"),
+            Some(9333),
+            LaunchMode::Cdp,
+            true,
+        );
+        assert_eq!(plan.args[0], "--profile");
+        assert_eq!(plan.args[1], "C:/tmp/cam-profile");
+        assert!(plan.args.contains(&"--no-remote".to_string()));
+        assert!(plan.args.contains(&"--headless".to_string()));
+        let port_idx = plan
+            .args
+            .iter()
+            .position(|a| a == "--remote-debugging-port")
+            .expect("remote debugging port flag present");
+        assert_eq!(plan.args[port_idx + 1], "9333");
+
+        let config: serde_json::Value =
+            serde_json::from_str(&plan.env[0].1).expect("CAMOU_CONFIG_1 is valid JSON");
+        assert_eq!(config["fingerprint"], serde_json::json!([42_019]));
+        assert_eq!(config["os"], "windows");
+        assert_eq!(config["locale"], "zh-CN");
+        assert_eq!(config["timezone"], "Asia/Shanghai");
+        assert_eq!(config["proxy"], "http://127.0.0.1:7890");
+        assert_eq!(plan.env.len(), 1);
+        assert_eq!(plan.env[0].0, "CAMOU_CONFIG_1");
+
+        // Headed login mode: no debugging port, no --headless.
+        let login = build_camoufox_launch_plan(
+            &sample_profile(),
+            &PathBuf::from("C:/tmp/cam-profile"),
+            Some(9333),
+            LaunchMode::Login,
+            false,
+        );
+        assert!(!login.args.iter().any(|a| a == "--headless"));
+        assert!(!login
+            .args
+            .iter()
+            .any(|a| a == "--remote-debugging-port" || a == "9333"));
+    }
+
+    #[test]
+    fn camoufox_config_json_omits_invalid_or_empty_profile_fields() {
+        let mut profile = sample_profile();
+        profile.platform = Some("Android".to_string());
+        profile.lang = Some("  ".to_string());
+        profile.timezone = Some("Asia/Shanghai\n--evil".to_string());
+        profile.proxy_server = None;
+        profile.seed = 0;
+        let config: serde_json::Value =
+            serde_json::from_str(&build_camoufox_config_json(&profile)).unwrap();
+        assert!(config.get("os").is_none(), "invalid platform omitted");
+        assert!(config.get("locale").is_none(), "blank locale omitted");
+        assert!(config.get("timezone").is_none(), "newline timezone omitted");
+        assert!(config.get("proxy").is_none(), "missing proxy omitted");
+        // Zero seed falls back to a deterministic non-zero value.
+        assert_eq!(config["fingerprint"], serde_json::json!([100_001]));
+    }
+
+    #[test]
+    fn camou_config_env_chunks_at_2kib_on_char_boundaries() {
+        // Build a config JSON larger than 2 KiB with multi-byte characters so a
+        // naive byte split would land mid-character.
+        let long_locale = "zh-CN".repeat(500);
+        let mut profile = sample_profile();
+        profile.lang = Some(long_locale.clone());
+        let config_json = build_camoufox_config_json(&profile);
+        assert!(config_json.len() > 2048);
+
+        let env = encode_camou_config_env(&config_json);
+        assert!(env.len() >= 2, "oversized config splits into CAMOU_CONFIG_1..N");
+        for (idx, (name, chunk)) in env.iter().enumerate() {
+            assert_eq!(name.as_str(), format!("CAMOU_CONFIG_{}", idx + 1));
+            assert!(chunk.len() <= 2048, "chunk {idx} exceeds 2 KiB");
+            assert!(std::str::from_utf8(chunk.as_bytes()).is_ok(), "chunk split mid-char");
+        }
+        let joined: String = env.into_iter().map(|(_, v)| v).collect();
+        assert_eq!(joined, config_json, "chunks concatenate back losslessly");
+
+        // Small config: exactly one numbered chunk.
+        let small = encode_camou_config_env("{\"fingerprint\":[1]}");
+        assert_eq!(small, vec![("CAMOU_CONFIG_1".to_string(), "{\"fingerprint\":[1]}".to_string())]);
+        assert!(encode_camou_config_env("").is_empty());
+    }
+
+    #[test]
+    fn slipwing_env_builds_dual_channel_for_engine_kinds() {
+        let profile = sample_profile();
+
+        // Chromium keeps the legacy AGENT_BROWSER_* channel untouched.
+        let chromium = build_slipwing_browser_env_for_engine(
+            BrowserEngineKind::Chromium,
+            &PathBuf::from("C:/fp/chrome.exe"),
+            &profile,
+            Some(9333),
+        );
+        let chromium_map: std::collections::HashMap<_, _> = chromium.into_iter().collect();
+        assert!(chromium_map.contains_key("AGENT_BROWSER_EXECUTABLE_PATH"));
+        assert!(chromium_map.contains_key("AGENT_BROWSER_ARGS"));
+        assert!(!chromium_map.contains_key("FLINT_WISP_ENGINE"));
+
+        // Camoufox switches to the Wisp BiDi channel with the running port.
+        let camoufox = build_slipwing_browser_env_for_engine(
+            BrowserEngineKind::Camoufox,
+            &PathBuf::from("C:/fp/camoufox.exe"),
+            &profile,
+            Some(9333),
+        );
+        let camoufox_map: std::collections::HashMap<_, _> = camoufox.into_iter().collect();
+        assert_eq!(
+            camoufox_map.get("FLINT_WISP_ENGINE").map(String::as_str),
+            Some("camoufox")
+        );
+        assert_eq!(
+            camoufox_map.get("FLINT_WISP_BIDI_URL").map(String::as_str),
+            Some("ws://127.0.0.1:9333/session")
+        );
+        assert_eq!(
+            camoufox_map.get("FLINT_WISP_PROFILE_ID").map(String::as_str),
+            Some("agent-default")
+        );
+        assert!(!camoufox_map.contains_key("AGENT_BROWSER_EXECUTABLE_PATH"));
+        assert!(!camoufox_map.contains_key("AGENT_BROWSER_ARGS"));
+
+        // Without a running instance the BiDi URL is omitted but the channel keys stay.
+        let no_port = build_slipwing_browser_env_for_engine(
+            BrowserEngineKind::Camoufox,
+            &PathBuf::from("C:/fp/camoufox.exe"),
+            &profile,
+            None,
+        );
+        let no_port_map: std::collections::HashMap<_, _> = no_port.into_iter().collect();
+        assert!(no_port_map.contains_key("FLINT_WISP_ENGINE"));
+        assert!(no_port_map.contains_key("FLINT_WISP_PROFILE_ID"));
+        assert!(!no_port_map.contains_key("FLINT_WISP_BIDI_URL"));
+    }
+
+    #[test]
+    fn idle_recycle_predicate_is_deterministic_and_zero_disables() {
+        let started = Instant::now();
+        assert!(!should_recycle_idle_instance(started, 300, started));
+        assert!(!should_recycle_idle_instance(
+            started,
+            300,
+            started + Duration::from_secs(299)
+        ));
+        assert!(should_recycle_idle_instance(
+            started,
+            300,
+            started + Duration::from_secs(300)
+        ));
+        assert!(should_recycle_idle_instance(
+            started,
+            1,
+            started + Duration::from_secs(1)
+        ));
+        // Timeout 0 disables recycling no matter how long the instance idles.
+        assert!(!should_recycle_idle_instance(
+            started,
+            0,
+            started + Duration::from_secs(86_400)
+        ));
+        // `now` before `last_used_at` never recycles.
+        assert!(!should_recycle_idle_instance(
+            started + Duration::from_secs(10),
+            1,
+            started
+        ));
     }
 
     #[test]

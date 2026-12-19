@@ -156,7 +156,7 @@ const AgentSpawnCard: React.FC<ToolCardProps> = ({
   const { toolCall, status } = toolItem;
   const toolId = toolItem.id ?? toolCall?.id;
   const params = toolItem.partialParams ?? toolCall?.input;
-  const inputAgentType = readString(params, 'agent_type', 'agentType');
+  const inputAgentType = readString(params, 'agent', 'agent_type', 'agentType');
   const selectLinkedSession = useCallback((state: FlowChatState) => {
     const { sessions } = state;
     return resolveInteractionAgentSessionId(toolItem, sessionId ? sessions.get(sessionId) : undefined,
@@ -211,9 +211,10 @@ const AgentSpawnCard: React.FC<ToolCardProps> = ({
     : undefined;
   // A successful spawn receipt completes the launch, not the background task.
   // Keep the active display until the child's first turn supplies its lifecycle.
+  const launchResultStatus = readToolRecord(toolItem.toolResult?.result).status;
   const launchStarted = (status === 'completed' || status === 'confirmed')
     && toolItem.toolResult?.success !== false
-    && readToolRecord(toolItem.toolResult?.result).status === 'started';
+    && (launchResultStatus === 'started' || launchResultStatus === 'running');
   const awaitingFirstTurn = !linkedSession?.dialogTurns.length
     && (!linkedSession || linkedLifecycle === 'idle');
   const lifecycle = awaitingFirstTurn && (status === 'running' || launchStarted)

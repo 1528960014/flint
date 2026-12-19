@@ -59,6 +59,9 @@ impl Generations<'_> {
             StreamEvent::ReasoningDelta(s) => StreamPreviewEvent::ReasoningDelta(s),
             StreamEvent::ReasoningPartDone => StreamPreviewEvent::ReasoningPartDone,
             StreamEvent::OutputItemDone => StreamPreviewEvent::OutputItemDone,
+            // Waiting heartbeats are transport diagnostics, not reply content:
+            // never a host preview and never part of the reconciled draft.
+            StreamEvent::Waiting { .. } => return Ok(()),
             // The adapter can still fail/cancel after seeing a terminal frame.
             StreamEvent::Completed => return Ok(()),
         };
@@ -292,11 +295,19 @@ impl<'a> StreamReplay<'a> {
 
     pub(crate) fn next(&mut self, mut event: StreamEvent) -> Result<(), ReplayError> {
         use StreamEvent::{ReasoningDelta, TextDelta};
-        if let Delivery::Generations(g) = &mut self.delivery {
-            return g.next(&mut self.draft, event);
-        }
         if matches!(self.delivery, Delivery::Silent) {
             return Ok(());
+        }
+        // Waiting heartbeats are transient diagnostics for live hosts: never
+        // journalled into the draft or preview, so a retry never replays or
+        // reconciles them, yet they still reach the event sink in every
+        // foreground delivery mode (including Generations and Staged).
+        if let StreamEvent::Waiting { .. } = event {
+            self.sink.emit(KernelEvent::Stream(event));
+            return Ok(());
+        }
+        if let Delivery::Generations(g) = &mut self.delivery {
+            return g.next(&mut self.draft, event);
         }
         if event == StreamEvent::Completed {
             self.completed = true; // publish only once the adapter actually returns Ok

@@ -660,4 +660,45 @@ describe('resolveAvailableChatInputMode', () => {
       }),
     ).toBeNull();
   });
+
+  it('preserves explicit Flint Kernel presets such as autopilot in assistant workspaces and draft sessions', () => {
+    // Switching an existing assistant session to autopilot must stay on autopilot, never snap back to Standard/Claw.
+    expect(
+      resolveAvailableChatInputMode({
+        currentMode: 'autopilot',
+        isAssistantWorkspace: true,
+        sessionMode: 'autopilot',
+        availableModeIds: ['Standard'],
+      }),
+    ).toBeNull();
+
+    // Hydrating an assistant session persisted as autopilot must sync composer to autopilot.
+    expect(
+      resolveAvailableChatInputMode({
+        currentMode: 'Standard',
+        isAssistantWorkspace: true,
+        sessionMode: 'autopilot',
+        availableModeIds: ['Standard'],
+      }),
+    ).toBe('autopilot');
+
+    // Picking autopilot on a fresh draft session (normal or assistant) must not snap back to Standard.
+    expect(
+      resolveAvailableChatInputMode({
+        currentMode: 'autopilot',
+        isAssistantWorkspace: true,
+        sessionMode: undefined,
+        availableModeIds: ['Standard'],
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveAvailableChatInputMode({
+        currentMode: 'autopilot',
+        isAssistantWorkspace: false,
+        sessionMode: undefined,
+        availableModeIds: ['Standard'],
+      }),
+    ).toBeNull();
+  });
 });

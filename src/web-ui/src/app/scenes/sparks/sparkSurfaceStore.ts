@@ -14,6 +14,8 @@ export interface SparkIslandProjection {
   appId: string;
   title: string;
   subtitle?: string;
+  lyricLine?: string;
+  coverUrl?: string;
   accentHex?: string;
   playing?: boolean;
   progress?: number;
@@ -28,6 +30,8 @@ export interface SparkSidebarWidgetProjection {
   appId: string;
   title: string;
   subtitle?: string;
+  lyricLine?: string;
+  coverUrl?: string;
   accentHex?: string;
   playing?: boolean;
   progress?: number;
@@ -83,6 +87,31 @@ function sanitizeAccentHex(value?: string): string | undefined {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
   return SAFE_ACCENT_HEX_RE.test(trimmed) ? trimmed : undefined;
+}
+
+// 仅放行安全图片 URL（本地回环代理、HTTPS 或内联图片 data URI），杜绝 javascript: 注入。
+const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif|avif);base64,[A-Za-z0-9+/=]+$/i;
+const MAX_COVER_URL_LEN = 262_144;
+
+export function sanitizeSafeCoverUrl(value?: string): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > MAX_COVER_URL_LEN) return undefined;
+  if (SAFE_DATA_IMAGE_RE.test(trimmed)) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.username || parsed.password) return undefined;
+    if (parsed.protocol === 'https:') return parsed.toString();
+    if (
+      parsed.protocol === 'http:'
+      && (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost')
+    ) {
+      return parsed.toString();
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
 }
 
 function sanitizeProgress(value?: number): number | undefined {
@@ -144,6 +173,11 @@ export const useSparkSurfaceStore = create<SparkSurfaceState>((set, get) => ({
           appId,
           title: String(patch.title || prev?.title || appId).slice(0, 80),
           subtitle: patch.subtitle !== undefined ? String(patch.subtitle).slice(0, 120) : prev?.subtitle,
+          lyricLine: patch.lyricLine !== undefined ? String(patch.lyricLine).slice(0, 120) : prev?.lyricLine,
+          coverUrl:
+            patch.coverUrl !== undefined
+              ? (patch.coverUrl ? sanitizeSafeCoverUrl(patch.coverUrl) : undefined)
+              : prev?.coverUrl,
           accentHex: patch.accentHex !== undefined ? sanitizeAccentHex(patch.accentHex) : prev?.accentHex,
           progress: patch.progress !== undefined ? sanitizeProgress(patch.progress) : prev?.progress,
           spectrum: patch.spectrum !== undefined ? sanitizeSpectrum(patch.spectrum) : prev?.spectrum,
@@ -200,6 +234,11 @@ export const useSparkSurfaceStore = create<SparkSurfaceState>((set, get) => ({
           appId,
           title: String(patch.title || prev?.title || appId).slice(0, 80),
           subtitle: patch.subtitle !== undefined ? String(patch.subtitle).slice(0, 100) : prev?.subtitle,
+          lyricLine: patch.lyricLine !== undefined ? String(patch.lyricLine).slice(0, 100) : prev?.lyricLine,
+          coverUrl:
+            patch.coverUrl !== undefined
+              ? (patch.coverUrl ? sanitizeSafeCoverUrl(patch.coverUrl) : undefined)
+              : prev?.coverUrl,
           accentHex: patch.accentHex !== undefined ? sanitizeAccentHex(patch.accentHex) : prev?.accentHex,
           progress: patch.progress !== undefined ? sanitizeProgress(patch.progress) : prev?.progress,
           spectrum: patch.spectrum !== undefined ? sanitizeSpectrum(patch.spectrum) : prev?.spectrum,

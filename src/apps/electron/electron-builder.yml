@@ -97,6 +97,7 @@ nsis:
   createStartMenuShortcut: true
   installerIcon: ../desktop/icons/openbitfun-app-icon.ico
   uninstallerIcon: ../desktop/icons/openbitfun-app-icon.ico
+  include: nsis/installer.nsh
 
 portable:
   artifactName: "${productName}-${version}-${arch}-portable.${ext}"

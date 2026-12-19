@@ -56,6 +56,9 @@ export const AboutDialog: React.FC<AboutDialogProps> = ({
   );
   const licenseName = license.type === 'MIT' ? 'MIT License' : license.type;
   const branded = version.name !== 'Flint';
+  const formattedBuildDate = formatBuildDate(version.buildDate);
+  const gitCommit = version.gitCommit?.trim() || null;
+  const gitBranch = version.gitBranch?.trim() || null;
 
   let releaseLabel = t('about.stableBuild');
   if (displayedVersion.endsWith('-dev')) {
@@ -172,8 +175,13 @@ export const AboutDialog: React.FC<AboutDialogProps> = ({
                         <span>{t('about.buildDate')}</span>
                       </dt>
                       <dd className="openbitfun-about-dialog__info-value-group">
-                        <span className="openbitfun-about-dialog__info-value" data-openbitfun-component="about-dialog" data-openbitfun-part="infoValue">
-                          {formatBuildDate(version.buildDate)}
+                        <span
+                          className="openbitfun-about-dialog__info-value"
+                          data-openbitfun-component="about-dialog"
+                          data-openbitfun-part="infoValue"
+                          data-testid="about-build-date-value"
+                        >
+                          {formattedBuildDate}
                         </span>
                       </dd>
                     </dl>
@@ -189,10 +197,11 @@ export const AboutDialog: React.FC<AboutDialogProps> = ({
                           className="openbitfun-about-dialog__info-value openbitfun-about-dialog__info-value--mono"
                           data-openbitfun-component="about-dialog"
                           data-openbitfun-part="infoValue"
+                          data-testid="about-commit-value"
                         >
-                          {version.gitCommit ?? t('about.notAvailable')}
+                          {gitCommit ?? t('about.notAvailable')}
                         </span>
-                        {version.gitCommit ? (
+                        {gitCommit ? (
                           <span
                             className="openbitfun-about-dialog__copy-action"
                             data-openbitfun-component="about-dialog"
@@ -203,7 +212,7 @@ export const AboutDialog: React.FC<AboutDialogProps> = ({
                                 size="xs"
                                 variant="quiet"
                                 icon={<Icon name={copiedItem === 'commit' ? 'check-line' : 'duplicate'} size="sm" />}
-                                onClick={() => void copyToClipboard(version.gitCommit ?? '', 'commit')}
+                                onClick={() => void copyToClipboard(gitCommit, 'commit')}
                                 aria-label={t('about.copyCommit')}
                               />
                             </Tooltip>
@@ -224,9 +233,9 @@ export const AboutDialog: React.FC<AboutDialogProps> = ({
                           data-openbitfun-component="about-dialog"
                           data-openbitfun-part="infoValue"
                           data-testid="about-branch-value"
-                          title={version.gitBranch}
+                          title={gitBranch ?? undefined}
                         >
-                          {version.gitBranch ?? t('about.notAvailable')}
+                          {gitBranch ?? t('about.notAvailable')}
                         </span>
                       </dd>
                     </dl>

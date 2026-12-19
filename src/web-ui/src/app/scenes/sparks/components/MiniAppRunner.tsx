@@ -13,10 +13,12 @@ import {
   updateMiniAppAgentSurfaceStatus,
 } from '../agent/miniAppAgentSurfaceRegistry';
 import { registerSparkSurfaceDispatcher, useSparkSurfaceStore } from '../sparkSurfaceStore';
+import { registerSparkPortalSurfaceNotifier } from '../sparkPortalStore';
 
 interface MiniAppRunnerProps {
   app: Spark;
   surface?: SparkSurfaceKind;
+  portalManaged?: boolean;
   runScope?: MiniAppRunScope;
   strictRuntime?: boolean;
   workspacePath?: string | null;
@@ -27,6 +29,7 @@ interface MiniAppRunnerProps {
 const MiniAppRunner: React.FC<MiniAppRunnerProps> = ({
   app,
   surface = 'stage',
+  portalManaged = false,
   runScope,
   strictRuntime = false,
   workspacePath,
@@ -54,10 +57,11 @@ const MiniAppRunner: React.FC<MiniAppRunnerProps> = ({
   // Only the user-visible installed runner is Agent-controllable. A draft
   // preview shares the app id but is a different surface, and unmounting must
   // remove the surface so no stale handle answers for a closed tab.
+  // 单实例常驻托管模式由各个 SparkPortalSlot 维护可见计数，避免重复计数。
   useEffect(() => {
-    if (runKind !== 'active' || surface === 'island') return undefined;
+    if (runKind !== 'active' || surface === 'island' || portalManaged) return undefined;
     return useSparkSurfaceStore.getState().registerVisibleSurface(app.id);
-  }, [app.id, runKind, surface]);
+  }, [app.id, portalManaged, runKind, surface]);
 
   useEffect(() => {
     if (runKind !== 'active' || !surfaceFrame) return undefined;
@@ -89,6 +93,20 @@ const MiniAppRunner: React.FC<MiniAppRunnerProps> = ({
       );
     });
   }, [app.id, runKind, surfaceFrame]);
+
+  useEffect(() => {
+    if (runKind !== 'active' || !portalManaged || !surfaceFrame) return undefined;
+    return registerSparkPortalSurfaceNotifier(app.id, (nextSurface) => {
+      surfaceFrame.contentWindow?.postMessage(
+        {
+          type: 'openbitfun:event',
+          event: 'spark:surface-change',
+          payload: { surface: nextSurface },
+        },
+        '*',
+      );
+    });
+  }, [app.id, portalManaged, runKind, surfaceFrame]);
 
   useEffect(() => {
     if (!chromeActionRef) return;

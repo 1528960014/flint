@@ -337,6 +337,8 @@ async fn rule_and_current_topic_lanes_survive_a_crowded_keyword_pool() {
 
 // A loopback OpenAI-compatible provider with two orthogonal vectors. Capture
 // every input to distinguish a query embedding from a hidden document backfill.
+type VectorRule = Arc<dyn Fn(&str) -> [f32; 2] + Send + Sync>;
+
 struct Gateway {
     address: SocketAddr,
     calls: Arc<Mutex<Vec<String>>>,
@@ -346,6 +348,16 @@ struct Gateway {
 
 impl Gateway {
     fn start() -> Self {
+        Self::with_rule(Arc::new(|text: &str| {
+            if text == "spectral" || text.starts_with("Never turn") {
+                [1., 0.]
+            } else {
+                [0., 1.]
+            }
+        }))
+    }
+
+    fn with_rule(rule: VectorRule) -> Self {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let address = listener.local_addr().unwrap();
         let stop = Arc::new(AtomicBool::new(false));
@@ -379,11 +391,7 @@ impl Gateway {
                 for text in payload["input"].as_array().unwrap() {
                     let text = text.as_str().unwrap();
                     seen.lock().unwrap().push(text.to_owned());
-                    let v = if text == "spectral" || text.starts_with("Never turn") {
-                        [1., 0.]
-                    } else {
-                        [0., 1.]
-                    };
+                    let v = rule(text);
                     data.push(serde_json::json!({"embedding":v}));
                 }
                 let body = serde_json::json!({"data":data}).to_string();
@@ -682,5 +690,136 @@ async fn v2_index_is_read_without_migration_then_adopted_by_a_writer() {
         )
         .unwrap(),
         1
+    );
+}
+
+/// Hard regression for the embedding-absence compensation: a library of fully
+/// indexed old memories must not suppress a freshly written, not-yet-embedded
+/// entry that the query matches lexically. The new entry must stay in the Top 3.
+#[tokio::test]
+async fn fresh_unindexed_entry_still_ranks_in_top3_over_indexed_entries() {
+    let dir = TempDir::new().unwrap();
+    let gateway = Gateway::with_rule(Arc::new(|text: &str| {
+        // The query and every old hybrid entry share one direction; noise is
+        // orthogonal. The fresh entry is never embedded at all.
+        if text.contains("quasar") {
+            [1., 0.]
+        } else {
+            [0., 1.]
+        }
+    }));
+    let roots = MemoryRoots::new(dir.path().join("memory"));
+    let mut entries = (1..=450)
+        .map(|n| {
+            fact(
+                &format!("noise{n:03}"),
+                "Routine gauge reading",
+                MemoryDurability::Evergreen,
+            )
+        })
+        .collect::<Vec<_>>();
+    for n in 1..=3 {
+        let mut old = fact(
+            &format!("old-hybrid{n}"),
+            &format!("Never turn the quasar calibration ring by hand {n}"),
+            MemoryDurability::Evergreen,
+        );
+        old.updated_at = "2010-01-01T00:00:00Z".into();
+        entries.push(old);
+    }
+    put(&roots.global_root.join(MEMORY_INDEX_FILE_NAME), &entries, 0);
+    let e = engine(&roots);
+    e.set_cloud_embedding_config(CloudEmbeddingConfigWrite {
+        enabled: true,
+        endpoint: format!("http://{}/v1", gateway.address),
+        model: "fixture-model".into(),
+        api_key: None,
+    })
+    .await
+    .unwrap();
+    e.reindex().await.unwrap();
+    assert_eq!(gateway.take().len(), 453, "all old entries are indexed");
+
+    // The freshly written entry has no vector: it was captured after the last
+    // backfill and the prompt embedding never ran for it.
+    let mut fresh = fact(
+        "fresh",
+        "spectral 精简定案 quasar",
+        MemoryDurability::Evergreen,
+    );
+    fresh.updated_at = "2026-12-18T00:00:00Z".into();
+    entries.push(fresh);
+    put(&roots.global_root.join(MEMORY_INDEX_FILE_NAME), &entries, 0);
+
+    let request = MemorySearchRequest {
+        query: "quasar".into(),
+        limit: Some(5),
+        ..Default::default()
+    };
+    let hits = e.search(request).await.unwrap().hits;
+    let ids = hits
+        .iter()
+        .map(|hit| hit.entry.id.as_str())
+        .collect::<Vec<_>>();
+    assert!(
+        ids.iter().take(3).any(|id| *id == "fresh"),
+        "the fresh unindexed entry must stay in the Top 3, got {ids:?}"
+    );
+}
+
+/// `memory_remember` indexes the new entry immediately: one bounded prompt
+/// embedding lands in the vector store right after the write, so a search
+/// moments later can rank it semantically without an explicit reindex.
+#[tokio::test]
+async fn remember_promptly_indexes_the_new_entry() {
+    let dir = TempDir::new().unwrap();
+    let gateway = Gateway::start();
+    let roots = MemoryRoots::new(dir.path().join("memory"));
+    let e = engine(&roots);
+    e.set_cloud_embedding_config(CloudEmbeddingConfigWrite {
+        enabled: true,
+        endpoint: format!("http://{}/v1", gateway.address),
+        model: "fixture-model".into(),
+        api_key: None,
+    })
+    .await
+    .unwrap();
+
+    let remembered = e
+        .remember(MemoryRememberRequest {
+            text: "Never turn the calibration ring by hand.".into(),
+            scope: Some(MemoryScope::Global),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    // The detached prompt embedding runs concurrently. Wait for the vector row
+    // in the index database instead of churning shared snapshot caches with
+    // repeated searches, then verify semantic retrievability exactly once.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let stored: i64 = Connection::open(&roots.index_db)
+            .unwrap()
+            .query_row("SELECT count(*) FROM embeddings", [], |r| r.get(0))
+            .unwrap();
+        if stored > 0 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the remembered entry was never promptly embedded"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let hits = e.search(query("spectral")).await.unwrap().hits;
+    assert_eq!(hits[0].entry.id, remembered.id);
+    assert_eq!(hits[0].matched_by, MemoryMatchKind::Semantic);
+    assert!(
+        gateway
+            .take()
+            .iter()
+            .any(|text| text == "Never turn the calibration ring by hand."),
+        "the prompt embedding must embed the remembered text itself"
     );
 }

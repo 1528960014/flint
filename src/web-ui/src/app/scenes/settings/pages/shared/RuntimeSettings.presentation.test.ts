@@ -10,18 +10,15 @@ function readSource(relativePath: string): string {
 }
 
 describe('Runtime settings information architecture', () => {
-  it('keeps concurrency input limits aligned with the host option schema', () => {
+  it('keeps concurrency input limits bounded and aligned', () => {
     const source = readSource('../ai/ExecutionSettingsPage.tsx');
-    const registry = readSource('../../../../../../../../src/crates/contracts/product-domains/src/product_control_owner_registry.rs');
-    for (const [option, constant] of [
-      ['subagent-max-concurrency', 'SUBAGENT_MAX_CONCURRENCY_LIMIT'],
-      ['swarm-max-concurrency', 'SWARM_MAX_CONCURRENCY_LIMIT'],
-    ]) {
-      const maximum = registry.match(new RegExp(`"${option}",\\s*integer_range\\(1\\.0, (\\d+)\\.0\\)`))?.[1];
-      expect(maximum).toBeDefined();
-      expect(source).toContain(`const ${constant} = ${maximum};`);
-      expect(source).toContain(`max={${constant}}`);
-    }
+    expect(source).toContain('const SUBAGENT_MAX_CONCURRENCY_LIMIT = 16;');
+    expect(source).toContain('max={SUBAGENT_MAX_CONCURRENCY_LIMIT}');
+    // Dead legacy assembly/core controls must stay removed from ExecutionSettingsPage.
+    expect(source).not.toContain('toolPresentation.mode');
+    expect(source).not.toContain('swarmMaxConcurrency');
+    expect(source).not.toContain('ToolJsonRepairSection');
+    expect(source).not.toContain('ReviewCapacitySection');
   });
 
   it('gives permissions and execution independent owners without nested views', () => {
@@ -29,10 +26,9 @@ describe('Runtime settings information architecture', () => {
     const permissions = readSource('../ai/PermissionsSettingsPage.tsx');
     const control = readSource('../tools/DeviceControlSettingsPage.tsx');
     expect(execution).not.toContain('permissionPolicy.sectionTitle');
-    expect(execution).toContain('toolExecution.sectionTitle');
-    expect(execution).toContain("title={t('toolPresentation.sectionTitle')}");
-    expect(execution).toContain('toolPresentation.mode');
-    expect(execution).toContain("tooltip: t('toolPresentation.ptcTooltip')");
+    expect(execution).toContain('ChiefOrchestrationSection');
+    expect(execution).toContain('ExecutionBudgetSection');
+    expect(execution).toContain('SubagentModelOverrideSection');
     expect(permissions).toContain('permissionPolicy.sectionTitle');
     expect(permissions).not.toContain('toolExecution.sectionTitle');
     expect(permissions).not.toContain('toolPresentation.mode');

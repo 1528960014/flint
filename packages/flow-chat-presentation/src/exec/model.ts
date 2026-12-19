@@ -78,7 +78,9 @@ export function buildExecCommandCardModel(
 ): ExecProcessCardModel {
   const input = toolItem.toolCall?.input ?? {};
   const result = parseExecProcessResult(toolItem.toolResult?.result);
-  const cmd = typeof input.cmd === 'string' ? input.cmd : '';
+  const cmd = [input.command, input.cmd].find(
+    (value): value is string => typeof value === 'string' && value.trim().length > 0,
+  ) ?? '';
 
   return {
     kind: 'command',

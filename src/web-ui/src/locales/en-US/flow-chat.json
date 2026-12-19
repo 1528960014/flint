@@ -1848,7 +1848,8 @@
     "requestId": "Request ID",
     "providerError": "Provider error",
     "copy": "Copy",
-    "copied": "Copied"
+    "copied": "Copied",
+    "undeliveredMessage": "The message could not be delivered to the model service"
   },
   "deepResearchProtocol": {
     "phaseProgress": "{{current}} / {{total}}",
@@ -2560,7 +2561,20 @@
       "tasks": "Tasks",
       "collapseList": "Collapse list",
       "expandList": "Expand list",
-      "summaryProgress": "{{task}} · {{completed}}/{{total}}"
+      "summaryProgress": "{{task}} · {{completed}}/{{total}}",
+      "autopilotTakeover": "The Autopilot milestone ledger owns progress; this list is historical"
+    },
+    "autopilotGoal": {
+      "goalLocked": "Goal locked · {{goal}} · {{count}} milestone(s)",
+      "goalLockedCount": "Goal locked · {{count}} milestone(s)",
+      "milestoneUpdate": "[{{id}}] status → {{status}}",
+      "callFailed": "Autopilot update did not take effect",
+      "status": {
+        "pending": "Pending",
+        "in_progress": "In progress",
+        "done": "Done",
+        "blocked": "Blocked"
+      }
     },
     "snapshot": {
       "fileDiff": "Snapshot File Diff",
@@ -3919,6 +3933,59 @@
       "dismiss": "Dismiss"
     }
   },
+  "sessionTaskDock": {
+    "modeLabel": {
+      "autopilot": "Autopilot",
+      "standard": "Task",
+      "plan": "Plan",
+      "review": "Review",
+      "research": "Research",
+      "freehand": "Running"
+    },
+    "milestoneProgress": "Milestones {{completed}}/{{total}}",
+    "taskProgress": "Tasks {{completed}}/{{total}}",
+    "goalTitle": "Goal",
+    "autopilotPlanLabel": "Linked plan",
+    "autopilotVerifyModeLabel": "Acceptance",
+    "attentionBlocked": "Paused for your confirmation; check the conversation",
+    "stageLabel": "Stage",
+    "planStage": {
+      "research": "Exploring",
+      "weighing": "Weighing options",
+      "persisted": "Plan saved"
+    },
+    "planFilesLabel": "Explored",
+    "planFiles": "{{count}} file(s) explored",
+    "planSearchesLabel": "Searches",
+    "savedPlanLabel": "Plan file",
+    "reviewInspectedLabel": "Coverage",
+    "reviewInspected": "{{count}} file(s) inspected",
+    "reviewFindingsLabel": "Findings",
+    "reviewFindings": "P0:{{p0}} · P1:{{p1}} · P2:{{p2}}",
+    "reviewVerdictLabel": "Verdict",
+    "reviewVerdictPass": "Pass",
+    "reviewVerdictBlocked": "Fixable issues found",
+    "reviewReportLabel": "Review report",
+    "researchSourcesLabel": "Sources",
+    "researchSources": "Sources {{count}}",
+    "researchSubagentsLabel": "Subagents",
+    "researchSubagents": "Subagents {{count}}",
+    "researchEvidenceLabel": "Evidence",
+    "researchEvidence": "Evidence {{count}}",
+    "researchDraftLabel": "Rolling draft",
+    "researchDraftRound": "Round {{count}}",
+    "researchCounterChecked": "Counter-checked",
+    "researchReportLabel": "Research report",
+    "pulseRunning": "Running · {{count}} steps",
+    "bgJobs": "{{count}} bg job(s)",
+    "statusDone": "Done",
+    "statusInProgress": "In progress",
+    "statusPending": "Pending",
+    "statusBlocked": "Blocked",
+    "statusFailed": "Interrupted",
+    "statusCancelled": "Cancelled",
+    "openPanel": "Open details in the side panel"
+  },
   "steering": {
     "title": "Steer",
     "injectedAt": "Injected before round {{round}}",
@@ -4175,6 +4242,9 @@
   "kernelPreset": {
     "title": "Flint Preset",
     "hotSwapHint": "Hot-swap in session",
+    "cacheResetHint": "Switchable while idle · rebuilds prompt cache",
+    "switchedCacheNotice": "Switched to {{mode}} mode; prompt cache will rebuild on the next turn",
+    "lockedHint": "Mode switching is paused while a response is generating",
     "readonlyBadge": "Read-only"
   },
   "kernelBranchTree": {

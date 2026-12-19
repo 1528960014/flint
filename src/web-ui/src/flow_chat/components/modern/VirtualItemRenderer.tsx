@@ -131,7 +131,7 @@ export const VirtualItemRenderer = React.memo<VirtualItemRendererProps>(
           );
 
         case 'turn-failure-notice':
-          return <TurnFailureNoticeItem error={item.data.error} errorDetail={item.data.errorDetail} />;
+          return <TurnFailureNoticeItem error={item.data.error} errorDetail={item.data.errorDetail} turnId={item.turnId} />;
 
         case 'image-analyzing':
           return (

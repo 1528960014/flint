@@ -10,19 +10,14 @@ function readSource(): string {
 }
 
 describe('Memory settings presentation', () => {
-  it('uses the shared settings section for advanced controls', () => {
+  it('keeps legacy Codex rollout knobs out of the Memory 2.0 UI', () => {
     const source = readSource();
-    const advancedStart = source.indexOf("title={t('sections.advanced.title')}");
-    const advancedEnd = source.indexOf('</ConfigPageSection>', advancedStart);
-    const advancedSection = source.slice(advancedStart, advancedEnd);
 
-    expect(advancedStart).toBeGreaterThan(-1);
-    expect(advancedEnd).toBeGreaterThan(advancedStart);
     expect(source).not.toContain("import '@/infrastructure/config/components/MemoriesConfig.scss';");
     expect(source).not.toContain('<details');
-    expect(advancedSection).not.toContain("description={t('sections.advanced.description')}");
-    expect(advancedSection).toContain('aria-expanded={advancedOpen}');
-    expect(advancedSection).toContain('{advancedOpen && (');
+    expect(source).not.toContain('fields.maxRolloutsPerStartup.label');
+    expect(source).not.toContain('fields.extractModel.label');
+    expect(source).not.toContain('fields.generateForBtwSessions.label');
   });
 
   it('places memory actions in Basics instead of the page header', () => {

@@ -137,6 +137,8 @@ export const CollabDotInspectorSection: React.FC<CollabDotInspectorSectionProps>
   const [draftError, setDraftError] = useState<string>('');
   const [savingDraft, setSavingDraft] = useState<boolean>(false);
   const [busySlug, setBusySlug] = useState<string | null>(null);
+  const [confirmDeleteSlug, setConfirmDeleteSlug] = useState<string | null>(null);
+  const bridgeFormDirtyRef = useRef<boolean>(false);
 
   // One-click copy bundle modal state (Portal)
   const [bundleSlug, setBundleSlug] = useState<string | null>(null);
@@ -151,7 +153,7 @@ export const CollabDotInspectorSection: React.FC<CollabDotInspectorSectionProps>
   const bundleReqGenRef = useRef<number>(0);
 
   useEffect(() => {
-    if (bridgeStatus) {
+    if (bridgeStatus && !bridgeFormDirtyRef.current) {
       setPortInput(String(bridgeStatus.configuredPort || bridgeStatus.bindPort || 18793));
       setPublicUrlInput(bridgeStatus.publicBaseUrl ?? '');
     }
@@ -252,6 +254,7 @@ export const CollabDotInspectorSection: React.FC<CollabDotInspectorSectionProps>
       port: validPort,
       publicBaseUrl: publicUrlInput.trim(),
     });
+    bridgeFormDirtyRef.current = false;
   };
 
   const handleSubmitEndpoint = async (e: React.FormEvent) => {
@@ -315,6 +318,7 @@ export const CollabDotInspectorSection: React.FC<CollabDotInspectorSectionProps>
 
   const handleDelete = async (endpointSlug: string) => {
     setBusySlug(endpointSlug);
+    setConfirmDeleteSlug(null);
     try {
       await onDeleteEndpoint(endpointSlug);
       if (bundleSlug === endpointSlug) {
@@ -417,18 +421,30 @@ export const CollabDotInspectorSection: React.FC<CollabDotInspectorSectionProps>
           className="collab-room__meta-body"
           onSubmit={e => void handleSaveBridgeConfig(e)}
         >
-          <Input
-            value={portInput}
-            onChange={e => setPortInput(e.target.value)}
-            placeholder={t('collabRoom.dot.bridge.portPlaceholder')}
-            aria-label={t('collabRoom.dot.bridge.portLabel')}
-          />
-          <Input
-            value={publicUrlInput}
-            onChange={e => setPublicUrlInput(e.target.value)}
-            placeholder={t('collabRoom.dot.bridge.publicUrlPlaceholder')}
-            aria-label={t('collabRoom.dot.bridge.publicUrlLabel')}
-          />
+          <div className="collab-room__field">
+            <label className="collab-room__field-label">{t('collabRoom.dot.bridge.portLabel')}</label>
+            <Input
+              value={portInput}
+              onChange={e => {
+                bridgeFormDirtyRef.current = true;
+                setPortInput(e.target.value);
+              }}
+              placeholder={t('collabRoom.dot.bridge.portPlaceholder')}
+              aria-label={t('collabRoom.dot.bridge.portLabel')}
+            />
+          </div>
+          <div className="collab-room__field">
+            <label className="collab-room__field-label">{t('collabRoom.dot.bridge.publicUrlLabel')}</label>
+            <Input
+              value={publicUrlInput}
+              onChange={e => {
+                bridgeFormDirtyRef.current = true;
+                setPublicUrlInput(e.target.value);
+              }}
+              placeholder={t('collabRoom.dot.bridge.publicUrlPlaceholder')}
+              aria-label={t('collabRoom.dot.bridge.publicUrlLabel')}
+            />
+          </div>
           <Button type="submit" size="sm" variant="secondary" disabled={bridgeBusy}>
             {t('collabRoom.dot.bridge.saveConfig')}
           </Button>
@@ -524,18 +540,40 @@ export const CollabDotInspectorSection: React.FC<CollabDotInspectorSectionProps>
                   >
                     <Pencil size={12} aria-hidden="true" />
                   </Button>
-                  <Button
-                    size="sm"
-                    variant="quiet"
-                    disabled={isBusy}
-                    data-testid={`collab-dot-delete-${endpoint.endpointSlug}`}
-                    aria-label={t('collabRoom.dot.actions.deleteEndpoint', {
-                      name: endpoint.displayName,
-                    })}
-                    onClick={() => void handleDelete(endpoint.endpointSlug)}
-                  >
-                    <Trash2 size={12} aria-hidden="true" />
-                  </Button>
+                  {confirmDeleteSlug === endpoint.endpointSlug ? (
+                    <span className="collab-room__danger-inline">
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        disabled={isBusy}
+                        data-testid={`collab-dot-delete-confirm-${endpoint.endpointSlug}`}
+                        onClick={() => void handleDelete(endpoint.endpointSlug)}
+                      >
+                        {t('collabRoom.actions.confirmDelete')}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="quiet"
+                        disabled={isBusy}
+                        onClick={() => setConfirmDeleteSlug(null)}
+                      >
+                        {t('collabRoom.actions.cancel')}
+                      </Button>
+                    </span>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="quiet"
+                      disabled={isBusy}
+                      data-testid={`collab-dot-delete-${endpoint.endpointSlug}`}
+                      aria-label={t('collabRoom.dot.actions.deleteEndpoint', {
+                        name: endpoint.displayName,
+                      })}
+                      onClick={() => setConfirmDeleteSlug(endpoint.endpointSlug)}
+                    >
+                      <Trash2 size={12} aria-hidden="true" />
+                    </Button>
+                  )}
                 </div>
               </li>
             );
@@ -644,70 +682,103 @@ export const CollabDotInspectorSection: React.FC<CollabDotInspectorSectionProps>
                 className="collab-room__form collab-room__dot-modal-form"
                 onSubmit={e => void handleSubmitEndpoint(e)}
               >
-                <Input
-                  value={endpointDraft.displayName}
-                  onChange={e =>
-                    setEndpointDraft(prev => (prev ? { ...prev, displayName: e.target.value } : prev))
-                  }
-                  placeholder={t('collabRoom.dot.forms.displayNamePlaceholder')}
-                  aria-label={t('collabRoom.dot.forms.displayNameLabel')}
-                />
-                <Input
-                  value={endpointDraft.endpointSlug}
-                  disabled={endpointDraft.mode === 'edit'}
-                  onChange={e =>
-                    setEndpointDraft(prev =>
-                      prev ? { ...prev, endpointSlug: e.target.value } : prev,
-                    )
-                  }
-                  placeholder={t('collabRoom.dot.forms.slugPlaceholder')}
-                  aria-label={t('collabRoom.dot.forms.slugLabel')}
-                />
-                <Select
-                  size="sm"
-                  width="full"
-                  aria-label={t('collabRoom.dot.forms.rolePresetLabel')}
-                  value={endpointDraft.rolePreset}
-                  options={roleOptions}
-                  onValueChange={val =>
-                    setEndpointDraft(prev =>
-                      prev ? { ...prev, rolePreset: normalizeDotRolePreset(String(val)) } : prev,
-                    )
-                  }
-                />
-                <Input
-                  value={endpointDraft.workspaceHint}
-                  onChange={e =>
-                    setEndpointDraft(prev =>
-                      prev ? { ...prev, workspaceHint: e.target.value } : prev,
-                    )
-                  }
-                  placeholder={t('collabRoom.dot.forms.workspaceHintPlaceholder')}
-                  aria-label={t('collabRoom.dot.forms.workspaceHintLabel')}
-                />
-                <Input
-                  value={endpointDraft.branchHint}
-                  onChange={e =>
-                    setEndpointDraft(prev =>
-                      prev ? { ...prev, branchHint: e.target.value } : prev,
-                    )
-                  }
-                  placeholder={t('collabRoom.dot.forms.branchHintPlaceholder')}
-                  aria-label={t('collabRoom.dot.forms.branchHintLabel')}
-                />
-                <Input
-                  value={endpointDraft.maxHops}
-                  onChange={e =>
-                    setEndpointDraft(prev => (prev ? { ...prev, maxHops: e.target.value } : prev))
-                  }
-                  placeholder={t('collabRoom.dot.forms.maxHopsPlaceholder')}
-                  aria-label={t('collabRoom.dot.forms.maxHopsLabel')}
-                />
-                <Button type="submit" size="sm" variant="primary" disabled={savingDraft}>
-                  {endpointDraft.mode === 'create'
-                    ? t('collabRoom.dot.forms.createSubmit')
-                    : t('collabRoom.dot.forms.saveSubmit')}
-                </Button>
+                <div className="collab-room__field-row">
+                  <div className="collab-room__field">
+                    <label className="collab-room__field-label">{t('collabRoom.dot.forms.displayNameLabel')}</label>
+                    <Input
+                      value={endpointDraft.displayName}
+                      onChange={e =>
+                        setEndpointDraft(prev => (prev ? { ...prev, displayName: e.target.value } : prev))
+                      }
+                      placeholder={t('collabRoom.dot.forms.displayNamePlaceholder')}
+                      aria-label={t('collabRoom.dot.forms.displayNameLabel')}
+                    />
+                  </div>
+                  <div className="collab-room__field">
+                    <label className="collab-room__field-label">{t('collabRoom.dot.forms.slugLabel')}</label>
+                    <Input
+                      value={endpointDraft.endpointSlug}
+                      disabled={endpointDraft.mode === 'edit'}
+                      onChange={e =>
+                        setEndpointDraft(prev =>
+                          prev ? { ...prev, endpointSlug: e.target.value } : prev,
+                        )
+                      }
+                      placeholder={t('collabRoom.dot.forms.slugPlaceholder')}
+                      aria-label={t('collabRoom.dot.forms.slugLabel')}
+                    />
+                  </div>
+                </div>
+                <div className="collab-room__field-row">
+                  <div className="collab-room__field">
+                    <label className="collab-room__field-label">{t('collabRoom.dot.forms.rolePresetLabel')}</label>
+                    <Select
+                      size="sm"
+                      width="full"
+                      aria-label={t('collabRoom.dot.forms.rolePresetLabel')}
+                      value={endpointDraft.rolePreset}
+                      options={roleOptions}
+                      onValueChange={val =>
+                        setEndpointDraft(prev =>
+                          prev ? { ...prev, rolePreset: normalizeDotRolePreset(String(val)) } : prev,
+                        )
+                      }
+                    />
+                  </div>
+                  <div className="collab-room__field">
+                    <label className="collab-room__field-label">{t('collabRoom.dot.forms.maxHopsLabel')}</label>
+                    <Input
+                      value={endpointDraft.maxHops}
+                      onChange={e =>
+                        setEndpointDraft(prev => (prev ? { ...prev, maxHops: e.target.value } : prev))
+                      }
+                      placeholder={t('collabRoom.dot.forms.maxHopsPlaceholder')}
+                      aria-label={t('collabRoom.dot.forms.maxHopsLabel')}
+                    />
+                  </div>
+                </div>
+                <div className="collab-room__field">
+                  <label className="collab-room__field-label">{t('collabRoom.dot.forms.workspaceHintLabel')}</label>
+                  <Input
+                    value={endpointDraft.workspaceHint}
+                    onChange={e =>
+                      setEndpointDraft(prev =>
+                        prev ? { ...prev, workspaceHint: e.target.value } : prev,
+                      )
+                    }
+                    placeholder={t('collabRoom.dot.forms.workspaceHintPlaceholder')}
+                    aria-label={t('collabRoom.dot.forms.workspaceHintLabel')}
+                  />
+                </div>
+                <div className="collab-room__field">
+                  <label className="collab-room__field-label">{t('collabRoom.dot.forms.branchHintLabel')}</label>
+                  <Input
+                    value={endpointDraft.branchHint}
+                    onChange={e =>
+                      setEndpointDraft(prev =>
+                        prev ? { ...prev, branchHint: e.target.value } : prev,
+                      )
+                    }
+                    placeholder={t('collabRoom.dot.forms.branchHintPlaceholder')}
+                    aria-label={t('collabRoom.dot.forms.branchHintLabel')}
+                  />
+                </div>
+                <div className="collab-room__form-footer">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="quiet"
+                    disabled={savingDraft}
+                    onClick={() => setEndpointDraft(null)}
+                  >
+                    {t('collabRoom.actions.cancel')}
+                  </Button>
+                  <Button type="submit" size="sm" variant="primary" disabled={savingDraft}>
+                    {endpointDraft.mode === 'create'
+                      ? t('collabRoom.dot.forms.createSubmit')
+                      : t('collabRoom.dot.forms.saveSubmit')}
+                  </Button>
+                </div>
               </form>
             </div>
           </div>

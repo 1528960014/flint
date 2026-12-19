@@ -93,6 +93,7 @@
     island: true,
     sidebar_widget: true,
     command: true,
+    background: true,
   };
 
   function resolveSurface() {
@@ -113,6 +114,7 @@
   var _rpcSeq = 0;
   var _pendingRpc = {};
   var _surfaceActionListeners = [];
+  var _surfaceChangeListeners = [];
   var _busEventListeners = [];
 
   function callHostRpc(method, params) {
@@ -208,6 +210,18 @@
         try {
           _busEventListeners[bi](busPayload);
         } catch (_busErr) {}
+      }
+      return;
+    }
+    if (msg.type === 'openbitfun:event' && msg.event === 'spark:surface-change') {
+      var nextSurface = msg.payload && msg.payload.surface;
+      if (nextSurface && VALID_SURFACES[nextSurface]) {
+        document.documentElement.setAttribute('data-spark-surface', nextSurface);
+        for (var si = 0; si < _surfaceChangeListeners.length; si++) {
+          try {
+            _surfaceChangeListeners[si](nextSurface);
+          } catch (_sErr) {}
+        }
       }
       return;
     }
@@ -316,6 +330,14 @@
       return function () {
         var idx = _surfaceActionListeners.indexOf(listener);
         if (idx >= 0) _surfaceActionListeners.splice(idx, 1);
+      };
+    },
+    onSurfaceChange: function (listener) {
+      if (typeof listener !== 'function') return function () {};
+      _surfaceChangeListeners.push(listener);
+      return function () {
+        var idx = _surfaceChangeListeners.indexOf(listener);
+        if (idx >= 0) _surfaceChangeListeners.splice(idx, 1);
       };
     },
   };

@@ -46,7 +46,26 @@
 
 .spark-island__orb.is-live,
 .spark-island__dot.is-live {
-  box-shadow: 0 0 10px var(--spark-island-accent, #e4a85d);
+  box-shadow: 0 0 10px var(--spark-island-accent, var(--openbitfun-color-accent-default));
+}
+
+.spark-island__cover {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--openbitfun-radius-sm, 6px);
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid color-mix(in srgb, var(--spark-island-accent, var(--openbitfun-color-accent-default)) 38%, transparent);
+}
+
+.spark-island__cover.is-live {
+  box-shadow: 0 0 10px color-mix(in srgb, var(--spark-island-accent, var(--openbitfun-color-accent-default)) 42%, transparent);
+}
+
+.spark-island__cover--mini {
+  width: 16px;
+  height: 16px;
+  border-radius: var(--openbitfun-radius-xs, 4px);
 }
 
 .spark-island__meta {

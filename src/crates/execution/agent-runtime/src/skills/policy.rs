@@ -128,8 +128,8 @@ mod tests {
     use crate::skills::catalog::BUILTIN_SKILL_SPECS;
 
     #[test]
-    fn all_seven_zero_baggage_skills_default_enabled_in_standard_coding_modes() {
-        assert_eq!(BUILTIN_SKILL_SPECS.len(), 7);
+    fn all_builtin_skills_default_enabled_in_standard_coding_modes() {
+        assert_eq!(BUILTIN_SKILL_SPECS.len(), 8);
         for spec in BUILTIN_SKILL_SPECS {
             assert_eq!(
                 resolve_builtin_default_enabled(spec.dir_name, STANDARD_HARNESS_CONFIG_ID),

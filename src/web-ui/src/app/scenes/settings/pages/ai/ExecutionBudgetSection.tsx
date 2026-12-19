@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { NumberInput, Select } from '@openbitfun/ui';
+import { NumberInput } from '@openbitfun/ui';
 import { useTranslation } from 'react-i18next';
 import {
   ConfigPageRow,
@@ -12,42 +12,26 @@ import { createLogger } from '@/shared/utils/logger';
 
 const log = createLogger('ExecutionBudgetSection');
 const DEFAULT_MAX_ROUNDS = 128;
-const DEFAULT_MAX_TURN_TOKENS = 20_000_000;
-
-const TOKEN_BUDGET_OPTIONS = [
-  { value: '5000000', label: '5M Tokens' },
-  { value: '10000000', label: '10M Tokens' },
-  { value: '20000000', label: '20M Tokens' },
-  { value: '50000000', label: '50M Tokens' },
-  { value: '100000000', label: '100M Tokens' },
-];
 
 const ExecutionBudgetSection: React.FC = () => {
   const { t } = useTranslation('settings');
   const notification = useNotification();
-  const seed = useConfigSeed(['ai.max_rounds', 'ai.max_turn_tokens']);
+  const seed = useConfigSeed(['ai.max_rounds']);
 
   const [maxRounds, setMaxRounds] = useState<number>(() => {
     const v = seed.get<number | null>('ai.max_rounds', null);
     return typeof v === 'number' && v >= 1 ? v : DEFAULT_MAX_ROUNDS;
-  });
-  const [maxTurnTokens, setMaxTurnTokens] = useState<number>(() => {
-    const v = seed.get<number | null>('ai.max_turn_tokens', null);
-    return typeof v === 'number' && v >= 1_000_000 ? v : DEFAULT_MAX_TURN_TOKENS;
   });
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (seed.loaded) return;
     let active = true;
-    void Promise.all([
-      configManager.getOptionalConfig<number>('ai.max_rounds'),
-      configManager.getOptionalConfig<number>('ai.max_turn_tokens'),
-    ])
-      .then(([rounds, tokens]) => {
+    void configManager
+      .getOptionalConfig<number>('ai.max_rounds')
+      .then((rounds) => {
         if (!active) return;
         if (typeof rounds === 'number' && rounds >= 1) setMaxRounds(rounds);
-        if (typeof tokens === 'number' && tokens >= 1_000_000) setMaxTurnTokens(tokens);
       })
       .catch(() => undefined);
     return () => {
@@ -70,33 +54,13 @@ const ExecutionBudgetSection: React.FC = () => {
     }
   }, [notification, t]);
 
-  const saveTokens = useCallback(async (raw: string | number | (string | number)[]) => {
-    const parsed = Number.parseInt(String(Array.isArray(raw) ? raw[0] : raw), 10);
-    if (!Number.isFinite(parsed) || parsed < 1_000_000) return;
-    setMaxTurnTokens(parsed);
-    setSaving(true);
-    try {
-      await configManager.setConfig('ai.max_turn_tokens', parsed);
-      notification.success(t('executionBudget.saved', { defaultValue: '已保存执行预算护栏' }));
-    } catch (error) {
-      log.error('Failed to save ai.max_turn_tokens', error);
-      notification.error(t('executionBudget.saveFailed', { defaultValue: '保存执行预算失败' }));
-    } finally {
-      setSaving(false);
-    }
-  }, [notification, t]);
-
-  const tokenOptions = TOKEN_BUDGET_OPTIONS.some((o) => Number(o.value) === maxTurnTokens)
-    ? TOKEN_BUDGET_OPTIONS
-    : [...TOKEN_BUDGET_OPTIONS, { value: String(maxTurnTokens), label: `${Math.round(maxTurnTokens / 1_000_000)}M Tokens` }];
-
   return (
     <ConfigPageSection
       title={t('executionBudget.title', { defaultValue: '单任务执行预算护栏' })}
     >
       <ConfigPageRow
         label={t('executionBudget.maxRounds', { defaultValue: '最大推理轮次' })}
-        hint={t('executionBudget.maxRoundsDesc', { defaultValue: '默认 128 轮，达到上限后自动暂停并交还控制权（max_rounds）' })}
+        hint={t('executionBudget.maxRoundsDesc', { defaultValue: '达到上限后自动暂停并交还控制权（ai.max_rounds，对新会话生效）' })}
         align="center"
         compact
       >
@@ -109,20 +73,6 @@ const ExecutionBudgetSection: React.FC = () => {
           step={8}
           disabled={saving}
           onValueChange={(val) => void saveRounds(val)}
-        />
-      </ConfigPageRow>
-      <ConfigPageRow
-        label={t('executionBudget.maxTurnTokens', { defaultValue: '单任务 Token 上限' })}
-        hint={t('executionBudget.maxTurnTokensDesc', { defaultValue: '默认 20M Tokens，超出预算时强制中断该轮（max_turn_tokens）' })}
-        align="center"
-        compact
-      >
-        <Select
-          size="sm"
-          value={String(maxTurnTokens)}
-          disabled={saving}
-          options={tokenOptions}
-          onValueChange={(val) => void saveTokens(val)}
         />
       </ConfigPageRow>
     </ConfigPageSection>

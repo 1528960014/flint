@@ -18,6 +18,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use async_trait::async_trait;
+use flint_kernel::config::BashPermissionPolicy;
+use flint_kernel::ports::posix_search;
 use flint_kernel::shell::ShellRunResult;
 use flint_kernel::transcript::truncate_middle;
 use flint_kernel::{
@@ -29,12 +31,39 @@ use tokio_util::sync::CancellationToken;
 
 use super::{has_explicit_ssh_scope, value_str, NATIVE_SSH_UNBOUND};
 
+#[async_trait]
+trait SshCommandTransport: Send + Sync {
+    async fn is_connected(&self, connection_id: &str) -> bool;
+    async fn execute_command(
+        &self,
+        connection_id: &str,
+        command: &str,
+    ) -> Result<(String, String, i32), String>;
+}
+
+#[async_trait]
+impl SshCommandTransport for SSHConnectionManager {
+    async fn is_connected(&self, connection_id: &str) -> bool {
+        SSHConnectionManager::is_connected(self, connection_id).await
+    }
+
+    async fn execute_command(
+        &self,
+        connection_id: &str,
+        command: &str,
+    ) -> Result<(String, String, i32), String> {
+        SSHConnectionManager::execute_command(self, connection_id, command)
+            .await
+            .map_err(|e| e.to_string())
+    }
+}
+
 /// Remote SSH `WorkspacePort` bound to an authenticated, already-connected SSH session.
 pub(crate) struct DaemonRemoteSshWorkspacePort {
     connection_id: String,
     root: PathBuf,
     root_posix: String,
-    ssh_manager: SSHConnectionManager,
+    ssh_transport: Arc<dyn SshCommandTransport>,
     remote_file_service: RemoteFileService,
 }
 
@@ -45,13 +74,27 @@ impl DaemonRemoteSshWorkspacePort {
         ssh_manager: SSHConnectionManager,
         remote_file_service: RemoteFileService,
     ) -> Self {
+        Self::with_transport(
+            connection_id,
+            remote_root,
+            Arc::new(ssh_manager),
+            remote_file_service,
+        )
+    }
+
+    fn with_transport(
+        connection_id: impl Into<String>,
+        remote_root: impl Into<String>,
+        ssh_transport: Arc<dyn SshCommandTransport>,
+        remote_file_service: RemoteFileService,
+    ) -> Self {
         let root_posix = normalize_remote_root(&remote_root.into());
         let root = PathBuf::from(&root_posix);
         Self {
             connection_id: connection_id.into(),
             root,
             root_posix,
-            ssh_manager,
+            ssh_transport,
             remote_file_service,
         }
     }
@@ -61,7 +104,7 @@ impl DaemonRemoteSshWorkspacePort {
     }
 
     async fn ensure_connected(&self) -> Result<(), WorkspaceError> {
-        if !self.ssh_manager.is_connected(&self.connection_id).await {
+        if !self.ssh_transport.is_connected(&self.connection_id).await {
             return Err(WorkspaceError::Remote(format!(
                 "SSH connection '{}' is no longer connected",
                 self.connection_id
@@ -102,6 +145,23 @@ pub(crate) fn resolve_remote_posix_path(root_posix: &str, path: &Path) -> String
 
 pub(crate) fn posix_shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+fn search_output(
+    operation: &str,
+    base: &str,
+    response: Result<(String, String, i32), impl std::fmt::Display>,
+) -> Result<String, WorkspaceError> {
+    let output = response.map_err(|e| WorkspaceError::Remote(e.to_string()))?;
+    posix_search::checked_output(operation, base, output)
+}
+
+fn search_confined_output(
+    base: &str,
+    response: Result<(String, String, i32), impl std::fmt::Display>,
+) -> Result<String, WorkspaceError> {
+    let output = response.map_err(|e| WorkspaceError::Remote(e.to_string()))?;
+    posix_search::checked_confined_output(base, output)
 }
 
 #[async_trait]
@@ -194,25 +254,62 @@ impl WorkspacePort for DaemonRemoteSshWorkspacePort {
         Ok(out)
     }
 
-    async fn glob(&self, pattern: &str, max_results: usize) -> Result<Vec<String>, WorkspaceError> {
+    async fn glob(
+        &self,
+        pattern: &str,
+        subdir: Option<&Path>,
+        max_results: usize,
+    ) -> Result<Vec<String>, WorkspaceError> {
+        let base = subdir
+            .map(|s| self.resolve_remote(s))
+            .unwrap_or_else(|| self.root_posix.clone());
+        let cmd = posix_search::glob(&base, pattern, max_results)?;
         self.ensure_connected().await?;
-        let root_q = posix_shell_quote(&self.root_posix);
-        let pat_q = posix_shell_quote(pattern);
-        let cmd = format!(
-            "cd {root_q} && (command -v rg >/dev/null 2>&1 && rg --files -g {pat_q} || find . -type f -path './'{pat_q} | sed 's|^\\./||') | head -n {max_results}"
-        );
-        let (stdout, _stderr, _code) = self
-            .ssh_manager
-            .execute_command(&self.connection_id, &cmd)
-            .await
-            .map_err(|e| WorkspaceError::Remote(e.to_string()))?;
+        let response = self.ssh_transport.execute_command(&self.connection_id, &cmd).await;
+        let stdout = search_output("glob", &base, response)?;
         Ok(stdout
             .lines()
             .map(str::trim)
             .filter(|l| !l.is_empty())
             .take(max_results)
-            .map(ToString::to_string)
+            .map(|file| posix_search::result_path(&self.root_posix, &base, file))
             .collect())
+    }
+
+    async fn glob_with_policy(
+        &self,
+        pattern: &str,
+        subdir: Option<&Path>,
+        max_results: usize,
+        policy: BashPermissionPolicy,
+        cancel: CancellationToken,
+    ) -> Result<Vec<String>, WorkspaceError> {
+        if cancel.is_cancelled() {
+            return Err(WorkspaceError::Cancelled);
+        }
+        if policy != BashPermissionPolicy::AutoApprove {
+            if let Some(path) = subdir {
+                // Single remote command atomically verifies path confinement and searches.
+                let (base, cmd) = posix_search::confined_glob(&self.root, path, pattern, max_results)?;
+                self.ensure_connected().await?;
+                let response = tokio::select! {
+                    _ = cancel.cancelled() => return Err(WorkspaceError::Cancelled),
+                    res = self.ssh_transport.execute_command(&self.connection_id, &cmd) => res,
+                };
+                let stdout = search_confined_output(&base, response)?;
+                return Ok(stdout
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .take(max_results)
+                    .map(|file| posix_search::result_path(&self.root_posix, &base, file))
+                    .collect());
+            }
+        }
+        tokio::select! {
+            _ = cancel.cancelled() => Err(WorkspaceError::Cancelled),
+            res = self.glob(pattern, subdir, max_results) => res,
+        }
     }
 
     async fn grep(
@@ -225,16 +322,9 @@ impl WorkspacePort for DaemonRemoteSshWorkspacePort {
         let base = subdir
             .map(|s| self.resolve_remote(s))
             .unwrap_or_else(|| self.root_posix.clone());
-        let base_q = posix_shell_quote(&base);
-        let pat_q = posix_shell_quote(pattern);
-        let cmd = format!(
-            "cd {base_q} && (command -v rg >/dev/null 2>&1 && rg -n --no-heading --color=never -e {pat_q} . || grep -rnE -- {pat_q} .) | head -n {max_matches}"
-        );
-        let (stdout, _stderr, _code) = self
-            .ssh_manager
-            .execute_command(&self.connection_id, &cmd)
-            .await
-            .map_err(|e| WorkspaceError::Remote(e.to_string()))?;
+        let cmd = posix_search::grep(&base, pattern, max_matches);
+        let response = self.ssh_transport.execute_command(&self.connection_id, &cmd).await;
+        let stdout = search_output("grep", &base, response)?;
 
         let mut matches = Vec::new();
         for line in stdout.lines() {
@@ -244,7 +334,7 @@ impl WorkspacePort for DaemonRemoteSshWorkspacePort {
             let text = parts.next().unwrap_or("");
             if let Ok(line_number) = num_str.trim().parse::<u64>() {
                 matches.push(GrepMatch {
-                    path: file.trim_start_matches("./").to_string(),
+                    path: posix_search::result_path(&self.root_posix, &base, file),
                     line_number,
                     line_text: text.to_string(),
                 });
@@ -280,7 +370,7 @@ impl WorkspacePort for DaemonRemoteSshWorkspacePort {
             }
             res = tokio::time::timeout(
                 std::time::Duration::from_secs(req.timeout_s.max(1)),
-                self.ssh_manager.execute_command(&self.connection_id, &remote_cmd),
+                self.ssh_transport.execute_command(&self.connection_id, &remote_cmd),
             ) => res,
         };
 
@@ -433,6 +523,23 @@ mod unit_tests {
     use super::*;
 
     #[test]
+    fn ssh_search_only_accepts_clean_responses() {
+        for op in ["glob", "grep"] {
+            let decode = |out: &str, err: &str, code| {
+                search_output(op, "/repo", Ok::<_, &str>((out.into(), err.into(), code)))
+            };
+            assert_eq!(decode("", "", 0).unwrap(), "");
+            assert_eq!(decode("hit\n", "", 0).unwrap(), "hit\n");
+            assert!(decode("", "", 1).is_err());
+            for code in [0, 2] {
+                let err = decode("partial", "Permission denied", code).unwrap_err();
+                assert!(matches!(err, WorkspaceError::Remote(msg) if msg.contains("Permission denied")));
+            }
+            assert!(search_output(op, "/repo", Err("disconnected")).is_err());
+        }
+    }
+
+    #[test]
     fn resolves_remote_posix_paths_cleanly() {
         assert_eq!(
             resolve_remote_posix_path("/home/dev/repo", Path::new(".")),
@@ -490,5 +597,201 @@ mod unit_tests {
 
         let local = serde_json::json!({ "workspacePath": "/tmp/local" });
         assert!(require_native_execution_scope(&local).await.is_ok());
+    }
+
+    struct MockSshTransport {
+        connected: bool,
+        commands: std::sync::Mutex<Vec<String>>,
+        handler: Box<dyn Fn(&str) -> Result<(String, String, i32), String> + Send + Sync>,
+    }
+
+    impl MockSshTransport {
+        fn new(
+            connected: bool,
+            handler: impl Fn(&str) -> Result<(String, String, i32), String> + Send + Sync + 'static,
+        ) -> Arc<Self> {
+            Arc::new(Self {
+                connected,
+                commands: std::sync::Mutex::new(Vec::new()),
+                handler: Box::new(handler),
+            })
+        }
+
+        fn call_count(&self) -> usize {
+            self.commands.lock().unwrap().len()
+        }
+    }
+
+    #[async_trait]
+    impl SshCommandTransport for MockSshTransport {
+        async fn is_connected(&self, _connection_id: &str) -> bool {
+            self.connected
+        }
+
+        async fn execute_command(
+            &self,
+            _connection_id: &str,
+            command: &str,
+        ) -> Result<(String, String, i32), String> {
+            self.commands.lock().unwrap().push(command.to_owned());
+            (self.handler)(command)
+        }
+    }
+
+    fn make_adapter(
+        root: &str,
+        transport: Arc<MockSshTransport>,
+    ) -> DaemonRemoteSshWorkspacePort {
+        DaemonRemoteSshWorkspacePort::with_transport(
+            "conn-test",
+            root,
+            transport,
+            RemoteFileService::new(Arc::new(tokio::sync::RwLock::new(None))),
+        )
+    }
+
+    #[tokio::test]
+    async fn real_adapter_search_contract_distinguishes_empty_matches_from_errors() {
+        // Clean 0-match response -> Ok(vec![]) for glob, confined glob, and grep.
+        let empty = MockSshTransport::new(true, |_| Ok((String::new(), String::new(), 0)));
+        let port = make_adapter("/srv/repo", empty.clone());
+        assert_eq!(port.glob("**/*.rs", None, 20).await.unwrap(), Vec::<String>::new());
+        assert_eq!(
+            port.glob_with_policy("**/*.rs", Some(Path::new("src")), 20, BashPermissionPolicy::Smart, CancellationToken::new())
+                .await
+                .unwrap(),
+            Vec::<String>::new()
+        );
+        assert!(port.grep("needle", None, 20).await.unwrap().is_empty());
+        assert_eq!(empty.call_count(), 3);
+
+        // Non-zero exit code with empty stderr must fail, never return empty Ok.
+        let nonzero = MockSshTransport::new(true, |_| Ok((String::new(), String::new(), 1)));
+        let port = make_adapter("/srv/repo", nonzero);
+        assert!(matches!(port.glob("**/*.rs", None, 20).await, Err(WorkspaceError::Remote(_))));
+        assert!(matches!(
+            port.glob_with_policy("**/*.rs", Some(Path::new("src")), 20, BashPermissionPolicy::Smart, CancellationToken::new()).await,
+            Err(WorkspaceError::Remote(_))
+        ));
+        assert!(matches!(port.grep("needle", None, 20).await, Err(WorkspaceError::Remote(_))));
+
+        // Exit 0 or non-zero with stderr (even with partial stdout) must fail loudly.
+        for code in [0, 2] {
+            let dirty = MockSshTransport::new(true, move |_| {
+                Ok(("./a.rs:1:hit\n".into(), "Permission denied".into(), code))
+            });
+            let port = make_adapter("/srv/repo", dirty);
+            assert!(matches!(
+                port.glob("**/*.rs", None, 20).await,
+                Err(WorkspaceError::Remote(msg)) if msg.contains("Permission denied")
+            ));
+            assert!(matches!(
+                port.glob_with_policy("**/*.rs", Some(Path::new("src")), 20, BashPermissionPolicy::Smart, CancellationToken::new()).await,
+                Err(WorkspaceError::Remote(msg)) if msg.contains("Permission denied")
+            ));
+            assert!(matches!(
+                port.grep("hit", None, 20).await,
+                Err(WorkspaceError::Remote(msg)) if msg.contains("Permission denied")
+            ));
+        }
+
+        // Transport error and disconnected state must fail closed.
+        let transport_err = MockSshTransport::new(true, |_| Err("channel closed".into()));
+        let port = make_adapter("/srv/repo", transport_err);
+        assert!(matches!(port.glob("**/*.rs", None, 20).await, Err(WorkspaceError::Remote(m)) if m.contains("channel closed")));
+        assert!(matches!(port.grep("hit", None, 20).await, Err(WorkspaceError::Remote(m)) if m.contains("channel closed")));
+
+        let disconnected = MockSshTransport::new(false, |_| Ok((String::new(), String::new(), 0)));
+        let port = make_adapter("/srv/repo", disconnected.clone());
+        assert!(matches!(
+            port.glob_with_policy("**/*.rs", Some(Path::new("src")), 20, BashPermissionPolicy::Smart, CancellationToken::new()).await,
+            Err(WorkspaceError::Remote(m)) if m.contains("no longer connected")
+        ));
+        assert_eq!(disconnected.call_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn real_adapter_confined_glob_uses_single_atomic_ssh_command() {
+        let single_hit = MockSshTransport::new(true, |cmd| {
+            assert!(cmd.contains("pwd -P"), "confined glob must verify physical path atomically");
+            Ok(("./nested/lib.rs\n".into(), String::new(), 0))
+        });
+        let port = make_adapter("/srv/repo", single_hit.clone());
+        let matches = port
+            .glob_with_policy("**/*.rs", Some(Path::new("src")), 20, BashPermissionPolicy::Smart, CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(matches, vec!["src/nested/lib.rs"]);
+        assert_eq!(single_hit.call_count(), 1, "confined glob must perform check+search in one SSH call");
+
+        // Confinement denial exit code maps to WorkspaceError::InvalidPath in one call.
+        let denied = MockSshTransport::new(true, |_| {
+            Ok((String::new(), String::new(), posix_search::CONFINED_DENIED_EXIT))
+        });
+        let port = make_adapter("/srv/repo", denied.clone());
+        assert!(matches!(
+            port.glob_with_policy("**/*.rs", Some(Path::new("link")), 20, BashPermissionPolicy::Smart, CancellationToken::new()).await,
+            Err(WorkspaceError::InvalidPath(_))
+        ));
+        assert_eq!(denied.call_count(), 1);
+
+        // Pre-cancelled token aborts before issuing any remote command.
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let never = MockSshTransport::new(true, |_| panic!("cancelled glob must not execute remote command"));
+        let port = make_adapter("/srv/repo", never.clone());
+        assert!(matches!(
+            port.glob_with_policy("**/*.rs", Some(Path::new("src")), 20, BashPermissionPolicy::Smart, cancel).await,
+            Err(WorkspaceError::Cancelled)
+        ));
+        assert_eq!(never.call_count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn real_adapter_confined_glob_executes_atomically_against_posix_filesystem() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(outside.join("secret.rs"), "secret\n").unwrap();
+        symlink(&outside, root.join("link")).unwrap();
+
+        let sh_runner = MockSshTransport::new(true, |cmd| {
+            let output = std::process::Command::new("/bin/sh")
+                .args(["-c", cmd])
+                .output()
+                .map_err(|e| e.to_string())?;
+            Ok((
+                String::from_utf8_lossy(&output.stdout).into_owned(),
+                String::from_utf8_lossy(&output.stderr).into_owned(),
+                output.status.code().unwrap_or(125),
+            ))
+        });
+        let port = make_adapter(root.to_str().unwrap(), sh_runner.clone());
+
+        let found = port
+            .glob_with_policy("**/*.rs", Some(Path::new("src")), 10, BashPermissionPolicy::Smart, CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(found, vec!["src/main.rs"]);
+        assert_eq!(sh_runner.call_count(), 1);
+
+        let empty = port
+            .glob_with_policy("**/*.nomatch", Some(Path::new("src")), 10, BashPermissionPolicy::Smart, CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(empty.is_empty());
+        assert_eq!(sh_runner.call_count(), 2);
+
+        let err = port
+            .glob_with_policy("**/*.rs", Some(Path::new("link")), 10, BashPermissionPolicy::Smart, CancellationToken::new())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, WorkspaceError::InvalidPath(_)));
+        assert_eq!(sh_runner.call_count(), 3);
     }
 }

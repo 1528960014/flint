@@ -38,7 +38,11 @@ const BackupImportSettingsPage: React.FC = () => {
       anchor.download = `flint-config-backup-${new Date().toISOString().slice(0, 10)}.json`;
       anchor.click();
       URL.revokeObjectURL(url);
-      notification.success(t('backupImport.exportSuccess', { defaultValue: '已导出 Flint 配置备份文件' }));
+      notification.warning(
+        t('backupImport.exportPlaintextWarning', {
+          defaultValue: '已导出 Flint 配置备份（注意：文件包含明文 API Key / 凭证，请勿公开分享）',
+        }),
+      );
     } catch (error) {
       log.error('Failed to export config', error);
       notification.error(error instanceof Error ? error.message : t('backupImport.exportFailed', { defaultValue: '导出配置失败' }));
@@ -51,11 +55,20 @@ const BackupImportSettingsPage: React.FC = () => {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
+    const confirmed = await confirmDanger(
+      t('backupImport.importConfirmTitle', { defaultValue: '确认导入配置备份？' }),
+      t('backupImport.importConfirmMessage', {
+        fileName: file.name,
+        defaultValue: `导入「${file.name}」将合并覆盖当前全局设置（系统会自动先生成可回滚备份）。确认继续？`,
+      }),
+    );
+    if (!confirmed) return;
     setBusy('import');
     try {
       const text = await file.text();
       const parsed = JSON.parse(text) as ConfigExport;
       await configManager.importConfig(parsed);
+      configManager.clearCache();
       notification.success(t('backupImport.importSuccess', { defaultValue: '配置已导入并生效' }));
     } catch (error) {
       log.error('Failed to import config', error);
@@ -123,7 +136,7 @@ const BackupImportSettingsPage: React.FC = () => {
         >
           <ConfigPageRow
             label={t('backupImport.exportLabel', { defaultValue: '导出全局配置' })}
-            description={t('backupImport.exportDesc', { defaultValue: '将当前模型结构、快捷键、工作区与偏好导出为 JSON 备份' })}
+            description={t('backupImport.exportDescPlaintext', { defaultValue: '将当前模型结构、快捷键、工作区与偏好导出为 JSON 备份（含明文 API Key/凭证，请妥善保管）' })}
             align="center"
           >
             <Button

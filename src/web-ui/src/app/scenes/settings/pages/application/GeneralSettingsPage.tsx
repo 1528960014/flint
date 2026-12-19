@@ -4,7 +4,7 @@ import type { CloseBehavior } from '@/infrastructure/api/service-api/SystemAPI';
 import { systemAPI } from '@/infrastructure/api/service-api/SystemAPI';
 import { ConfigLoadingState, ConfigMessage, ConfigPageRow, ConfigPageSection, ConfigRetryState } from '@/infrastructure/config/components/common';
 import { configManager } from '@/infrastructure/config/services/ConfigManager';
-import { isDesktopRuntime } from '@/infrastructure/runtime';
+import { isDesktopRuntime, isMacOSDesktopRuntime } from '@/infrastructure/runtime';
 import { createLogger } from '@/shared/utils/logger';
 import { Button, Select, Switch } from '@openbitfun/ui';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
@@ -208,6 +208,7 @@ function PreventSleepSetting() {
 function WindowBehaviorSetting() {
   const { t } = useTranslation('settings/application');
   const isDesktop = isDesktopRuntime();
+  const isMacOS = isMacOSDesktopRuntime();
   const seed = useConfigSeed(['app.close_button_behavior']);
   const [behavior, setBehavior] = useState<CloseBehavior>(seed.get<CloseBehavior | null>('app.close_button_behavior', null) ?? 'minimize_to_tray');
   const [loading, setLoading] = useState(!seed.loaded);
@@ -273,7 +274,7 @@ function WindowBehaviorSetting() {
     [behavior, showMessage, t]
   );
 
-  if (!isDesktop) return null;
+  if (!isDesktop || isMacOS) return null;
 
   if (loading) {
     return <ConfigLoadingState label={t('windowBehavior.messages.loading')} rows={1} />;

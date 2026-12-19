@@ -61,6 +61,7 @@ vi.mock('@openbitfun/ui', () => ({
 import NavBar from './NavBar';
 
 const navBarSource = readFileSync(resolve(process.cwd(), 'src/app/components/NavBar/NavBar.tsx'), 'utf8');
+const navBarStyleSource = readFileSync(resolve(process.cwd(), 'src/app/components/NavBar/NavBar.scss'), 'utf8');
 const sceneTopBarSource = readFileSync(resolve(process.cwd(), 'src/app/components/SceneTopBar/SceneTopBar.tsx'), 'utf8');
 
 describe('NavBar window-drag hot zone', () => {
@@ -106,5 +107,10 @@ describe('NavBar window-drag hot zone', () => {
     const button = container.querySelector('.openbitfun-nav-bar__panel-toggle')!;
     mouseDown(button);
     expect(runtimeMocks.startNativeWindowDragging).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the NavBar brand left-aligned with sidebar navigation rows', () => {
+    expect(navBarStyleSource).toContain('padding-inline-start: var(--openbitfun-space-2);');
+    expect(navBarStyleSource).not.toContain('justify-self: center;');
   });
 });

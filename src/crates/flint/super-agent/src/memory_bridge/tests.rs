@@ -241,3 +241,31 @@ async fn chief_search_yields_while_an_independent_writer_holds_sqlite() -> Resul
     assert_eq!(response.hits[0].matched_by, "hybrid");
     Ok(())
 }
+
+#[tokio::test]
+async fn chief_vector_config_falls_back_to_memory2_cloud_embedding_secret() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let secrets = Arc::new(InMemorySecretStore::new());
+    secrets
+        .set(flint_memory2::CLOUD_EMBEDDING_SECRET_NAME, "sk-shared-cloud-9999")
+        .await?;
+
+    let bridge = ChiefMemoryBridge::new(
+        SuperAgentStore::at(dir.path().join("ledger.db")),
+        dir.path().join("chief"),
+        secrets,
+    );
+    let saved = bridge
+        .set_vector_config(VectorModelConfigWrite {
+            enabled: true,
+            provider_kind: VectorProviderKind::CloudOpenAi,
+            endpoint: "https://example.test/v1/embeddings".into(),
+            model: "qwen3-vl-embedding-8b".into(),
+            dimensions: Some(4096),
+            api_key: None,
+        })
+        .await?;
+    assert!(saved.has_api_key, "should fall back to Memory 2.0 cloud embedding key");
+    assert_eq!(saved.api_key_masked.as_deref(), Some("sk…9999"));
+    Ok(())
+}

@@ -1,6 +1,6 @@
 {
   "name": "@flint/electron-shell",
-  "version": "0.1.0",
+  "version": "1.2.0",
   "author": "OpenBitFun Team",
   "private": true,
   "type": "module",

@@ -1,37 +1,97 @@
-<div class="wave-app sk-app">
-  <div class="wave-hero sk-card">
-    <div class="wave-hero-top">
-      <div class="wave-cover" id="wave-cover"></div>
-      <div class="wave-meta">
-        <div class="wave-title" id="wave-title">Midnight Mica (Lo-Fi)</div>
-        <div class="wave-artist" id="wave-artist">Flint Ambient Lab</div>
+<div class="wave-shell" id="wave-shell">
+  <div class="wave-ambient-glow" aria-hidden="true"></div>
+
+  <header class="wave-topbar">
+    <div class="wave-brand">
+      <span class="wave-brand-dot" aria-hidden="true"></span>
+      <span class="wave-brand-name">Flint Wave</span>
+      <span class="wave-format-tag sk-mono" id="wave-format-tag">SYNTH</span>
+    </div>
+    <div class="wave-top-actions">
+      <button type="button" class="wave-pill-btn" id="btn-add-folder">+ 音乐目录</button>
+      <button type="button" class="wave-pill-btn wave-stage-only" id="btn-add-files">+ 音频</button>
+      <button type="button" class="wave-pill-btn is-on" id="btn-island">灵动岛</button>
+      <button type="button" class="wave-pill-btn is-on wave-stage-only" id="btn-sidebar">侧栏条</button>
+      <button type="button" class="wave-pill-btn wave-stage-only" id="btn-tile">塞进分屏</button>
+      <button type="button" class="wave-pill-btn wave-tile-only" id="btn-stage">展开舞台</button>
+    </div>
+  </header>
+
+  <main class="wave-grid">
+    <!-- 左栏：声学主舞台（封面、实时频谱/歌词、声波进度条与精雕播控） -->
+    <section class="wave-stage-col">
+      <div class="wave-hero-card">
+        <div class="wave-artwork-row">
+          <div class="wave-cover-box" id="wave-cover-box">
+            <span class="wave-cover-disc" aria-hidden="true"></span>
+          </div>
+          <div class="wave-now-meta">
+            <h1 class="wave-now-title" id="wave-title">雨夜暖胶 · Midnight Vinyl</h1>
+            <p class="wave-now-artist" id="wave-artist">Flint Acoustic Lab · 声景原创</p>
+            <p class="wave-tile-lyric" id="wave-tile-lyric">Flint Acoustic Lab</p>
+            <div class="wave-seg-row">
+              <div class="wave-seg" role="tablist">
+                <button type="button" class="wave-seg-btn is-active" data-stage-tab="wave">声波</button>
+                <button type="button" class="wave-seg-btn" data-stage-tab="lyrics">歌词</button>
+              </div>
+              <button type="button" class="wave-pill-btn wave-pill-btn--subtle" id="btn-visual-mode">声波柱</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="wave-canvas-stage" id="wave-viz-pane">
+          <canvas id="wave-spectrum-canvas" class="wave-spectrum-canvas"></canvas>
+        </div>
+
+        <div class="wave-lyrics-stage" id="wave-lyrics-box" hidden></div>
+
+        <div class="wave-scrub-section">
+          <div class="wave-progress-wrap" id="wave-progress-wrap" role="slider" aria-label="播放进度">
+            <canvas id="wave-progress-canvas" class="wave-progress-canvas"></canvas>
+            <div class="wave-hover-tip sk-mono" id="wave-hover-tip" hidden>0:00</div>
+          </div>
+          <div class="wave-time-row sk-mono">
+            <span id="wave-time-cur">0:00</span>
+            <span id="wave-time-total">持续流</span>
+          </div>
+        </div>
+
+        <div class="wave-transport">
+          <div class="wave-transport-left">
+            <button type="button" class="wave-icon-btn" id="btn-mode" title="循环模式">顺序</button>
+            <button type="button" class="wave-icon-btn" id="btn-fav" title="红心收藏" aria-label="红心收藏">♡</button>
+          </div>
+          <div class="wave-transport-center">
+            <button type="button" class="wave-icon-btn" id="btn-prev" title="上一首" aria-label="上一首">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="2.5" height="14" rx="1"/><polygon points="19 5 9 12 19 19"/></svg>
+            </button>
+            <button type="button" class="wave-play-btn" id="btn-toggle" title="播放" aria-label="播放">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><polygon points="7 4.5 20 12 7 19.5"/></svg>
+            </button>
+            <button type="button" class="wave-icon-btn" id="btn-next" title="下一首" aria-label="下一首">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 5 15 12 5 19"/><rect x="16.5" y="5" width="2.5" height="14" rx="1"/></svg>
+            </button>
+          </div>
+          <div class="wave-transport-right">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+              <path d="M15.5 8.5a5 5 0 0 1 0 7"/>
+            </svg>
+            <input type="range" id="wave-volume" class="wave-range wave-volume-range" min="0" max="100" value="78" aria-label="音量" />
+          </div>
+        </div>
       </div>
-      <div class="wave-eq" id="wave-eq" aria-hidden="true"></div>
-    </div>
+    </section>
 
-    <div class="wave-progress" id="wave-progress">
-      <div class="wave-progress-fill" id="wave-progress-fill"></div>
-    </div>
-
-    <div class="wave-controls">
-      <span class="wave-time sk-mono" id="wave-time">0:00 / 3:18</span>
-      <div class="wave-btns">
-        <button class="sk-btn sk-btn-ghost sk-btn-sm" id="btn-prev" title="上一首">⏮</button>
-        <button class="sk-btn sk-btn-primary sk-btn-sm" id="btn-toggle">▶ 播放</button>
-        <button class="sk-btn sk-btn-ghost sk-btn-sm" id="btn-next" title="下一首">⏭</button>
+    <!-- 右栏：曲库 / 队列 / 歌单 / 声景混音台 -->
+    <aside class="wave-panel-col">
+      <div class="wave-panel-tabs" role="tablist">
+        <button type="button" class="wave-tab-btn is-active" data-panel-tab="library">曲库</button>
+        <button type="button" class="wave-tab-btn" data-panel-tab="queue">队列</button>
+        <button type="button" class="wave-tab-btn" data-panel-tab="playlists">歌单</button>
+        <button type="button" class="wave-tab-btn" data-panel-tab="ambience">声景</button>
       </div>
-    </div>
-  </div>
-
-  <div class="wave-toolbar">
-    <label class="sk-btn sk-btn-ghost sk-btn-sm">
-      选本地音频
-      <input type="file" id="audio-file" accept="audio/*" hidden />
-    </label>
-    <button class="sk-btn sk-btn-ghost sk-btn-sm" id="btn-island">灵动岛: 开</button>
-    <button class="sk-btn sk-btn-ghost sk-btn-sm" id="btn-sidebar">侧栏条: 开</button>
-    <button class="sk-btn sk-btn-ghost sk-btn-sm sk-full-only" id="btn-tile">塞进分屏</button>
-  </div>
-
-  <div class="wave-tracks sk-list" id="wave-tracks"></div>
+      <div class="wave-panel-body" id="wave-panel-body"></div>
+    </aside>
+  </main>
 </div>

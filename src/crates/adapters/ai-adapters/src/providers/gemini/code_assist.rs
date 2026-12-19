@@ -866,6 +866,154 @@ struct AvailableModelsResponse {
 struct AvailableModel {
     #[serde(default, rename = "displayName")]
     display_name: Option<String>,
+    #[serde(default, rename = "modelProvider")]
+    model_provider: Option<String>,
+    #[serde(default, rename = "isInternal")]
+    is_internal: bool,
+    #[serde(default, rename = "quotaInfo")]
+    quota_info: Option<AvailableModelQuotaInfo>,
+}
+
+#[derive(Deserialize)]
+struct AvailableModelQuotaInfo {
+    #[serde(default, rename = "remainingFraction")]
+    remaining_fraction: Option<f64>,
+    #[serde(default, rename = "resetTime")]
+    reset_time: Option<String>,
+}
+
+/// 单个 Antigravity 模型从 `v1internal:fetchAvailableModels` 返回的实时配额信息。
+#[derive(Debug, Clone, PartialEq)]
+pub struct AntigravityModelQuota {
+    pub id: String,
+    pub display_name: Option<String>,
+    pub model_provider: Option<String>,
+    pub is_internal: bool,
+    pub remaining_fraction: f64,
+    pub reset_time: Option<String>,
+}
+
+fn build_antigravity_quota_http_client(proxy_url: Option<&str>) -> Result<reqwest::Client> {
+    openbitfun_services_core::tls_provider::ensure_ring_crypto_provider();
+    let mut builder = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(15));
+    if let Some(proxy) = proxy_url.map(str::trim).filter(|value| !value.is_empty()) {
+        builder = builder.proxy(reqwest::Proxy::all(proxy).context("configure Antigravity proxy")?);
+    }
+    builder
+        .build()
+        .context("build Antigravity quota HTTP client")
+}
+
+/// 通过官方 `v1internal:fetchAvailableModels` 接口拉取账号下各可用模型的 `quotaInfo`。
+/// 当 `agy usage` 因地区/资格前置门禁退出、但账号模型仍可对话时，作为配额查询兜底。
+pub async fn fetch_antigravity_model_quotas(
+    access_token: &str,
+    proxy_url: Option<&str>,
+) -> Result<Vec<AntigravityModelQuota>> {
+    let token = access_token.trim();
+    if token.is_empty() {
+        return Err(anyhow!("Antigravity access token is empty"));
+    }
+    let client = build_antigravity_quota_http_client(proxy_url)?;
+    fetch_antigravity_model_quotas_at(
+        &client,
+        token,
+        &[ANTIGRAVITY_DAILY_BASE, ANTIGRAVITY_SANDBOX_BASE],
+    )
+    .await
+}
+
+async fn fetch_antigravity_model_quotas_at(
+    client: &reqwest::Client,
+    access_token: &str,
+    endpoints: &[&str],
+) -> Result<Vec<AntigravityModelQuota>> {
+    let os = if std::env::consts::OS == "macos" {
+        "darwin"
+    } else {
+        std::env::consts::OS
+    };
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        other => other,
+    };
+    let user_agent = format!("antigravity/1.5.32 {os}/{arch}");
+    let body = serde_json::json!({});
+    let mut last_error = None;
+
+    for endpoint in endpoints {
+        let url = format!("{endpoint}{AVAILABLE_MODELS_ENDPOINT}");
+        let response = match client
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .header("Authorization", format!("Bearer {access_token}"))
+            .header("User-Agent", &user_agent)
+            .timeout(Duration::from_secs(10))
+            .json(&body)
+            .send()
+            .await
+        {
+            Ok(response) => response,
+            Err(error) => {
+                last_error = Some(anyhow!(error).context("fetch Antigravity model quotas"));
+                continue;
+            }
+        };
+
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            let error = code_assist_error("Antigravity model quota lookup", status.as_u16(), &body);
+            if status.as_u16() == 404 || status.is_server_error() {
+                last_error = Some(error);
+                continue;
+            }
+            return Err(error);
+        }
+
+        let payload = response
+            .json::<AvailableModelsResponse>()
+            .await
+            .context("parse Antigravity model quotas")?;
+
+        let quotas: Vec<AntigravityModelQuota> = payload
+            .models
+            .into_iter()
+            .filter_map(|(id, model)| {
+                let info = model.quota_info?;
+                let remaining_fraction = info.remaining_fraction.filter(|v| v.is_finite())?;
+                Some(AntigravityModelQuota {
+                    id,
+                    display_name: model
+                        .display_name
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty()),
+                    model_provider: model
+                        .model_provider
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty()),
+                    is_internal: model.is_internal,
+                    remaining_fraction,
+                    reset_time: info
+                        .reset_time
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty()),
+                })
+            })
+            .collect();
+
+        if quotas.is_empty() {
+            return Err(anyhow!(
+                "Antigravity returned no model quota info for this account"
+            ));
+        }
+        return Ok(quotas);
+    }
+
+    Err(last_error.unwrap_or_else(|| anyhow!("No Antigravity model endpoint was available")))
 }
 
 async fn list_antigravity_models(
@@ -1049,8 +1197,9 @@ pub(crate) async fn list_models(client: &AIClient) -> Result<Vec<RemoteModelInfo
 mod tests {
     use super::{
         antigravity_metadata, apply_antigravity_thinking, default_tier, extract_project,
-        resolve_antigravity_model, should_try_next_discovery_endpoint, AiProviderError,
-        CodeAssistTier, LoadCodeAssistResponse,
+        fetch_antigravity_model_quotas_at, resolve_antigravity_model,
+        should_try_next_discovery_endpoint, AiProviderError, CodeAssistTier,
+        LoadCodeAssistResponse,
     };
 
     #[tokio::test]
@@ -1635,5 +1784,87 @@ mod tests {
             request["tools"][0]["functionDeclarations"][0]["parameters"]["required"],
             serde_json::json!(["_placeholder"])
         );
+    }
+
+    #[tokio::test]
+    async fn fetches_antigravity_model_quotas_with_endpoint_fallback_and_filters_missing_quota() {
+        use axum::{
+            http::{HeaderMap, StatusCode},
+            routing::post,
+            Json, Router,
+        };
+        use tokio::net::TcpListener;
+
+        let app = Router::new()
+            .route(
+                "/unavailable/v1internal:fetchAvailableModels",
+                post(|| async { StatusCode::NOT_FOUND }),
+            )
+            .route(
+                "/live/v1internal:fetchAvailableModels",
+                post(|headers: HeaderMap| async move {
+                    assert_eq!(
+                        headers.get("authorization").and_then(|v| v.to_str().ok()),
+                        Some("Bearer test-oauth-token")
+                    );
+                    Json(serde_json::json!({
+                        "models": {
+                            "gemini-3-flash": {
+                                "displayName": "Gemini 3 Flash",
+                                "modelProvider": "MODEL_PROVIDER_GOOGLE",
+                                "quotaInfo": {
+                                    "remainingFraction": 0.00878,
+                                    "resetTime": "2026-12-18T18:49:16Z"
+                                }
+                            },
+                            "claude-sonnet-5-5-high": {
+                                "displayName": "Claude Sonnet 5.5 (High)",
+                                "modelProvider": "MODEL_PROVIDER_ANTHROPIC",
+                                "quotaInfo": {
+                                    "remainingFraction": 1.0,
+                                    "resetTime": "2026-12-18T23:20:44Z"
+                                }
+                            },
+                            "claude-opus-5-5-disabled": {
+                                "displayName": "Claude Opus 5.5",
+                                "modelProvider": "MODEL_PROVIDER_ANTHROPIC"
+                            }
+                        }
+                    }))
+                }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let unavailable = format!("http://{addr}/unavailable");
+        let live = format!("http://{addr}/live");
+        let quotas = fetch_antigravity_model_quotas_at(
+            &client,
+            "test-oauth-token",
+            &[unavailable.as_str(), live.as_str()],
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(quotas.len(), 2);
+        assert_eq!(quotas[0].id, "claude-sonnet-5-5-high");
+        assert_eq!(
+            quotas[0].model_provider.as_deref(),
+            Some("MODEL_PROVIDER_ANTHROPIC")
+        );
+        assert_eq!(quotas[0].remaining_fraction, 1.0);
+        assert_eq!(quotas[1].id, "gemini-3-flash");
+        assert_eq!(
+            quotas[1].model_provider.as_deref(),
+            Some("MODEL_PROVIDER_GOOGLE")
+        );
+        assert!((quotas[1].remaining_fraction - 0.00878).abs() < 1e-6);
+
+        server.abort();
     }
 }

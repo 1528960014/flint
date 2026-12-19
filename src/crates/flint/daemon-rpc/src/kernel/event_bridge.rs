@@ -28,6 +28,7 @@ struct ActiveExecCommand {
 #[derive(Default)]
 pub(super) struct StreamState {
     pub(super) active_turn_id: String,
+    active_history: Option<(crate::sessions::SessionScope, usize)>,
     active_round_id: String,
     active_round_has_tools: bool,
     active_is_subagent: bool,
@@ -37,6 +38,9 @@ pub(super) struct StreamState {
     round_started_at: Option<Instant>,
     round_ttft_ms: Option<u64>,
     pending_turn_meta: Option<TurnStartMetadata>,
+    /// Snapshot of the running turn's original input, set at `TurnStarted` and
+    /// consumed by the `dialog-turn-failed` emitter for started-then-failed turns.
+    active_turn_input: Option<(String, TurnStartMetadata)>,
     next_pending_token: u64,
     pub(super) pending_turns: Vec<PendingTurn>,
     active_compression_id: Option<String>,
@@ -48,6 +52,10 @@ pub(super) struct PendingTurn {
     token: u64,
     pub(super) id: Option<String>,
     pub(super) cancelled: bool,
+    /// Original user input captured at submission. Used to attribute
+    /// `agentic://dialog-turn-failed` back to the real prompt when the kernel
+    /// fails a turn before `TurnStarted` (0-round first-packet failures).
+    pub(super) turn_input: Option<TurnStartMetadata>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -71,6 +79,36 @@ impl Drop for PendingTurnGuard {
     }
 }
 
+fn background_command(params: &Value) -> &str {
+    value_str(params, &["command", "cmd"]).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::{background_command, normalize_tool_params};
+    use serde_json::json;
+
+    #[test]
+    fn background_command_prefers_nonblank_command() {
+        let params = json!({"command": "pwd", "cmd": "ls"});
+        assert_eq!(background_command(&params), "pwd");
+        assert_eq!(background_command(&json!({"command": "  ", "cmd": "ls"})), "ls");
+    }
+
+    #[test]
+    fn deferred_exec_emits_one_command_field() {
+        for (command, expected) in [("pwd", "pwd"), ("  ", "ls")] {
+            let params = normalize_tool_params(
+                "CallDeferredTool",
+                Some("ExecCommand"),
+                json!({"command": command, "cmd": "ls", "tty": true}),
+            );
+            assert_eq!(params["args"], json!({"cmd": expected, "tty": true}));
+            assert_eq!(background_command(&params["args"]), expected);
+        }
+    }
+}
+
 fn normalize_tool_params(
     tool_name: &str,
     effective_tool_name: Option<&str>,
@@ -79,17 +117,6 @@ fn normalize_tool_params(
     let effective = effective_tool_name
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let target_name = effective.unwrap_or(tool_name);
-
-    if target_name == "ExecCommand" {
-        if let Some(obj) = input.as_object_mut() {
-            if !obj.contains_key("cmd") {
-                if let Some(cmd) = obj.get("command").cloned() {
-                    obj.insert("cmd".to_string(), cmd);
-                }
-            }
-        }
-    }
 
     if tool_name == "CallDeferredTool" {
         if let Some(eff) = effective {
@@ -107,7 +134,7 @@ fn normalize_tool_params(
                 } else {
                     json!({ "value": input })
                 };
-                return json!({
+                input = json!({
                     "tool_name": eff,
                     "args": args,
                 });
@@ -115,6 +142,7 @@ fn normalize_tool_params(
         }
     }
 
+    crate::sessions::normalize_exec_input(tool_name, &mut input);
     input
 }
 
@@ -129,6 +157,7 @@ pub struct DaemonEventBridge {
     pub(super) state: StdMutex<StreamState>,
     pub(super) execution_queue: std::sync::OnceLock<DualInputQueue>,
     history_store: Weak<SessionStore>,
+    completion_task: StdMutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl DaemonEventBridge {
@@ -149,6 +178,7 @@ impl DaemonEventBridge {
             state: StdMutex::new(StreamState::default()),
             execution_queue: Default::default(),
             history_store: Weak::new(),
+            completion_task: Default::default(),
         }
     }
 
@@ -166,6 +196,16 @@ impl DaemonEventBridge {
             state: StdMutex::new(StreamState::default()),
             execution_queue: Default::default(),
             history_store: Weak::new(),
+            completion_task: Default::default(),
+        }
+    }
+
+    pub(super) async fn flush_completion(&self) {
+        let task = self.completion_task.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(task) = task {
+            if let Err(err) = task.await {
+                log::warn!("Native turn completion task failed: {err}");
+            }
         }
     }
 
@@ -270,7 +310,13 @@ impl DaemonEventBridge {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string);
-            st.pending_turns.push(PendingTurn { token: tok, id: tid, cancelled: false });
+            // Bind the admission metadata to THIS turn: `set_next_turn_metadata`
+            // is called immediately before submission, so whatever is pending
+            // belongs to the turn admitted here. Keeping it per-entry prevents a
+            // queued later turn's input from being misattributed when this turn
+            // fails before `TurnStarted`.
+            let turn_input = st.pending_turn_meta.take();
+            st.pending_turns.push(PendingTurn { token: tok, id: tid, cancelled: false, turn_input });
             tok
         } else {
             0
@@ -300,6 +346,17 @@ impl DaemonEventBridge {
         self.emit_raw(
             "agentic://session-history-changed",
             json!({ "sessionId": effective_sid, "settledTurnId": turn_id }),
+        );
+    }
+
+    fn emit_idle_and_history(&self, turn_id: &str) {
+        self.emit_raw(
+            "agentic://session-state-changed",
+            json!({ "sessionId": self.session_id, "newState": "Idle" }),
+        );
+        self.emit_raw(
+            "agentic://session-history-changed",
+            json!({ "sessionId": self.session_id, "settledTurnId": turn_id }),
         );
     }
 
@@ -615,8 +672,11 @@ impl EventSinkPort for DaemonEventBridge {
                 // to FlowChat's 0-based `turnIndex` storage convention.
                 let effective_sid = self.session_id.clone();
                 let zero_based_turn_index = turn_index.saturating_sub(1);
+                let mut admitted_input: Option<TurnStartMetadata> = None;
                 if let Some(i) = st.pending_turns.iter().position(|p| p.id.as_deref() == Some(&turn_id)) {
-                    if st.pending_turns.remove(i).cancelled {
+                    let mut removed = st.pending_turns.remove(i);
+                    admitted_input = removed.turn_input.take();
+                    if removed.cancelled {
                         if let Some(queue) = self.execution_queue.get() { queue.current_token().cancel(); }
                     }
                 }
@@ -635,7 +695,15 @@ impl EventSinkPort for DaemonEventBridge {
                         user_message_metadata: Some(json!({ "kind": "manual_compaction" })),
                         ..Default::default()
                     }
-                } else { st.pending_turn_meta.take().unwrap_or_default() };
+                } else {
+                    admitted_input
+                        // Child bridges set admission metadata without going
+                        // through `begin_pending_turn`; keep the unbound slot as
+                        // the fallback.
+                        .or_else(|| st.pending_turn_meta.take())
+                        .unwrap_or_default()
+                };
+                st.active_turn_input = Some((turn_id.clone(), meta.clone()));
                 st.active_is_subagent = self.is_subagent()
                     || meta.user_message_metadata.as_ref()
                         .and_then(|m| m.pointer("/sessionRelationship/kind"))
@@ -643,16 +711,18 @@ impl EventSinkPort for DaemonEventBridge {
                 if meta.workspace_id.is_some() {
                     st.active_workspace_id = meta.workspace_id.clone();
                 }
-                if let (Some(store), Ok(index @ 1..)) = (
-                    self.history_store.upgrade(),
-                    usize::try_from(zero_based_turn_index),
-                ) {
+                st.active_history = usize::try_from(zero_based_turn_index).ok().map(|index| {
                     let scope = crate::sessions::SessionScope {
                         workspace_id: st.active_workspace_id.clone(),
                         workspace_path: meta.workspace_path.clone(),
                         remote_connection_id: meta.remote_connection_id.clone(),
                         ..Default::default()
                     };
+                    (scope, index)
+                });
+                if let (Some(store), Some((scope, index @ 1..))) =
+                    (self.history_store.upgrade(), st.active_history.clone())
+                {
                     let (sid, tid) = (effective_sid.clone(), turn_id.clone());
                     tokio::spawn(async move {
                         if let Err(err) = store.repair_before_turn(scope, sid, tid, index).await {
@@ -777,6 +847,21 @@ impl EventSinkPort for DaemonEventBridge {
                         }),
                     );
                 }
+                StreamEvent::Waiting { phase, waited_ms } => {
+                    // Gentle wait heartbeat: let the host show "still waiting"
+                    // instead of a frozen UI during a silent upstream.
+                    self.emit_raw(
+                        "agentic://stream-waiting",
+                        json!({
+                            "sessionId": self.session_id,
+                            "turnId": st.active_turn_id,
+                            "roundId": st.active_round_id,
+                            "phase": phase.as_str(),
+                            "waitedMs": waited_ms,
+                            "subagentParentInfo": self.subagent_parent_json(),
+                        }),
+                    );
+                }
                 _ => {}
             },
             KernelEvent::ToolStarted {
@@ -804,12 +889,15 @@ impl EventSinkPort for DaemonEventBridge {
                     .filter(|s| !s.is_empty())
                     .unwrap_or(tool_name.as_str());
                 let bg_exec_started = if matches!(target_tool, "ExecCommand" | "Bash") {
-                    let cmd_str = value_str(&normalized_params, &["cmd", "command"])
-                        .unwrap_or("")
-                        .to_string();
-                    let workdir = value_str(&normalized_params, &["workdir", "cwd"])
+                    let exec_params = if tool_name == "CallDeferredTool" {
+                        &normalized_params["args"]
+                    } else {
+                        &normalized_params
+                    };
+                    let cmd_str = background_command(exec_params).to_string();
+                    let workdir = value_str(exec_params, &["workdir", "cwd"])
                         .map(ToString::to_string);
-                    let tty = value_bool(&normalized_params, &["tty"]).unwrap_or(false);
+                    let tty = value_bool(exec_params, &["tty"]).unwrap_or(false);
                     let started_at_sec = now_unix_secs();
                     let exec_session_id =
                         EXEC_COMMAND_SESSION_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -1154,9 +1242,38 @@ impl EventSinkPort for DaemonEventBridge {
                     .turn_started_at
                     .take()
                     .map(|t| t.elapsed().as_millis() as u64);
+                // Attribute the original user input so a 0-round first-packet
+                // failure can be materialized with the real prompt instead of a
+                // placeholder. Started turns use the `TurnStarted` snapshot;
+                // never-started turns use the admission metadata bound to the
+                // failing pending entry (unbound metadata only for child bridges
+                // with no queued turns, so a queued later turn's input can never
+                // leak onto this event).
+                let failure_input = if turn_duration_ms.is_some() {
+                    st.active_turn_input
+                        .take()
+                        .filter(|(id, _)| id == &turn_id)
+                        .map(|(_, meta)| meta)
+                } else {
+                    st.active_turn_input = None;
+                    let bound = st
+                        .pending_turns
+                        .iter_mut()
+                        .find(|p| p.id.as_deref() == Some(&turn_id))
+                        .and_then(|p| p.turn_input.take());
+                    bound.or_else(|| {
+                        st.pending_turns
+                            .is_empty()
+                            .then(|| st.pending_turn_meta.take())
+                            .flatten()
+                    })
+                };
                 if turn_duration_ms.is_none() {
                     st.pending_turns.retain(|p| p.id.as_deref() != Some(&turn_id));
                 }
+                let history = st.active_history.take().filter(|_| {
+                    status == "completed" && st.active_turn_id == turn_id
+                });
                 st.active_turn_id.clear();
                 st.active_compression_id = None;
                 st.deferred_tools.clear();
@@ -1197,14 +1314,27 @@ impl EventSinkPort for DaemonEventBridge {
                         );
                     }
                     "error" | "aborted" | "context_full" => {
-                        self.emit_raw(
-                            "agentic://dialog-turn-failed",
-                            json!({
-                                "sessionId": effective_sid,
-                                "turnId": turn_id,
-                                "error": summary,
-                            }),
-                        );
+                        let mut payload = json!({
+                            "sessionId": effective_sid,
+                            "turnId": turn_id,
+                            "error": summary,
+                        });
+                        if let Some(meta) = failure_input {
+                            if !meta.user_input.trim().is_empty() {
+                                payload["userInput"] = json!(meta.user_input);
+                            }
+                            if meta
+                                .original_user_input
+                                .as_deref()
+                                .is_some_and(|s| !s.trim().is_empty())
+                            {
+                                payload["originalUserInput"] = json!(meta.original_user_input);
+                            }
+                            if let Some(metadata) = meta.user_message_metadata {
+                                payload["userMessageMetadata"] = metadata;
+                            }
+                        }
+                        self.emit_raw("agentic://dialog-turn-failed", payload);
                     }
                     _ => {
                         let finish_reason = match status.as_str() {
@@ -1223,23 +1353,29 @@ impl EventSinkPort for DaemonEventBridge {
                         if !summary.is_empty() {
                             payload["finalText"] = json!(summary);
                         }
+                        if let (Some((scope, index)), Some(store)) = (history, self.history_store.upgrade()) {
+                            let ended = now_unix_ms();
+                            payload["endTime"] = json!(ended);
+                            let mut sink = Self::with_publisher(&effective_sid, self.publisher.clone());
+                            sink.journal = self.journal.clone();
+                            // The kernel sink is synchronous. Keep disk IO off its state lock,
+                            // and publish the terminal sequence only after the atomic write.
+                            let task = tokio::spawn(async move {
+                                if let Err(err) = store.complete_native_turn(
+                                    scope, effective_sid.clone(), turn_id.clone(), index, ended,
+                                ).await {
+                                    log::warn!("Cannot persist completion for {effective_sid}/{turn_id}: {err}");
+                                }
+                                sink.emit_raw("agentic://dialog-turn-completed", payload);
+                                sink.emit_idle_and_history(&turn_id);
+                            });
+                            *self.completion_task.lock().unwrap_or_else(|e| e.into_inner()) = Some(task);
+                            return;
+                        }
                         self.emit_raw("agentic://dialog-turn-completed", payload);
                     }
                 }
-                self.emit_raw(
-                    "agentic://session-state-changed",
-                    json!({
-                        "sessionId": effective_sid,
-                        "newState": "Idle",
-                    }),
-                );
-                self.emit_raw(
-                    "agentic://session-history-changed",
-                    json!({
-                        "sessionId": effective_sid,
-                        "settledTurnId": turn_id,
-                    }),
-                );
+                self.emit_idle_and_history(&turn_id);
             }
             KernelEvent::CacheBreak {
                 round,

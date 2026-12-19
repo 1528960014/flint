@@ -431,9 +431,10 @@ mod tests {
     }
 
     #[test]
-    fn embeds_exactly_seven_zero_baggage_builtin_skills() {
+    fn embeds_expected_zero_baggage_builtin_skills() {
         let expected = [
             "commit-push-pr",
+            "fingerprint-browser",
             "plan-work",
             "spark-dev",
             "systematic-debugging",

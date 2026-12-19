@@ -50,15 +50,19 @@
       background: var(--openbitfun-color-surface-canvas);
 
       // 768px reading rail, aligned with the flow-chat transcript benchmark:
-      // on wide panes the topic filter, timeline, and composer share one
-      // centered column instead of letting single chat lines stretch edge to edge.
+      // topic filter, hop banner, and composer share one centered column while
+      // the timeline scroller spans full width so the scrollbar sits on the
+      // right pane edge and side gutters stay scrollable.
       > .collab-room__mentions-bar,
       > .collab-room__hop-banner,
-      > .collab-room__scroll,
       > .collab-room__composer {
         inline-size: 100%;
         max-inline-size: 48rem;
         margin-inline: auto;
+      }
+
+      > .collab-room__scroll {
+        inline-size: 100%;
       }
 
       > .collab-room__composer {
@@ -183,7 +187,21 @@
   &__timeline {
     position: relative;
     gap: var(--openbitfun-space-1);
-    padding: var(--openbitfun-space-5) var(--openbitfun-space-3) var(--openbitfun-space-5);
+    padding: var(--openbitfun-space-5) var(--openbitfun-space-4) var(--openbitfun-space-5);
+  }
+
+  &__scroll-inner {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-1);
+    inline-size: 100%;
+    max-inline-size: 48rem;
+    margin-inline: auto;
+
+    &--empty {
+      flex: 1 1 auto;
+      justify-content: center;
+    }
   }
 
   &__topic-bar {
@@ -311,6 +329,36 @@
       background: color-mix(in srgb, var(--openbitfun-color-surface-subtle) 70%, transparent);
       border-color: var(--flint-hairline);
     }
+
+    &--system {
+      justify-content: center;
+      padding: var(--openbitfun-space-1) var(--openbitfun-space-3);
+
+      &:hover,
+      &:focus-within {
+        background: transparent;
+        border-color: transparent;
+      }
+    }
+  }
+
+  &__system-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    max-inline-size: min(36rem, 100%);
+    padding: var(--openbitfun-space-1) var(--openbitfun-space-3);
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+    border-radius: var(--openbitfun-radius-pill);
+    background: color-mix(in srgb, var(--openbitfun-color-surface-subtle) 85%, transparent);
+    color: var(--openbitfun-color-content-secondary);
+    font-size: var(--openbitfun-type-code-meta-font-size);
+    line-height: var(--openbitfun-type-modifier-leading-support-line-height);
+  }
+
+  &__system-text {
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
   }
 
   &__avatar {
@@ -440,7 +488,7 @@
       padding: 0.1em 0.38em;
       border: var(--openbitfun-border-width-default) solid var(--flint-hairline-elevated);
       border-radius: var(--openbitfun-radius-sm);
-      background: color-mix(in srgb, var(--openbitfun-component-markdown-code-background) 86%, transparent);
+      background: color-mix(in srgb, var(--openbitfun-color-surface-tertiary) 86%, transparent);
       font-family: var(--openbitfun-type-code-sm-font-family);
       font-size: var(--openbitfun-type-code-sm-font-size);
     }
@@ -619,6 +667,72 @@
     }
   }
 
+  &__live-stream-card {
+    margin-block-start: var(--openbitfun-space-2);
+  }
+
+  &__live-head {
+    padding-inline-end: 0;
+  }
+
+  &__tool-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--openbitfun-space-1);
+    padding: 0 var(--openbitfun-space-2);
+    border: var(--openbitfun-border-width-default) solid color-mix(in srgb, var(--openbitfun-color-status-info-border) 50%, transparent);
+    border-radius: var(--openbitfun-radius-pill);
+    background: color-mix(in srgb, var(--openbitfun-color-status-info-surface) 80%, transparent);
+    color: var(--openbitfun-color-status-info-content);
+    font-family: var(--openbitfun-type-code-meta-font-family);
+    font-size: var(--openbitfun-type-micro-font-size);
+    line-height: var(--openbitfun-type-modifier-leading-support-line-height);
+  }
+
+  &__stop-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--openbitfun-space-1);
+    margin-inline-start: auto;
+    padding: 1px var(--openbitfun-space-2);
+    border: var(--openbitfun-border-width-default) solid color-mix(in srgb, var(--openbitfun-color-status-danger-content) 32%, var(--flint-hairline));
+    border-radius: var(--openbitfun-radius-pill);
+    background: color-mix(in srgb, var(--openbitfun-color-status-danger-surface) 75%, transparent);
+    color: var(--openbitfun-color-status-danger-content);
+    font-size: var(--openbitfun-type-micro-font-size);
+    font-weight: var(--openbitfun-type-label-sm-font-weight);
+    cursor: pointer;
+    transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy);
+
+    &:hover {
+      background: var(--openbitfun-color-status-danger-surface);
+    }
+  }
+
+  &__dot-progress-pill {
+    border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 28%, var(--flint-hairline));
+    color: var(--openbitfun-color-accent-default);
+  }
+
+  &__live-error-card {
+    display: flex;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    margin-block-start: var(--openbitfun-space-2);
+    padding: var(--openbitfun-space-2) var(--openbitfun-space-3);
+    border: var(--openbitfun-border-width-default) solid color-mix(in srgb, var(--openbitfun-color-status-danger-content) 28%, var(--flint-hairline));
+    border-radius: var(--openbitfun-radius-md);
+    background: var(--openbitfun-color-status-danger-surface);
+    color: var(--openbitfun-color-status-danger-content);
+    font-size: var(--openbitfun-type-support-font-size);
+  }
+
+  &__live-error-text {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+  }
+
   // Frosted floating scroll-to-bottom capsule.
   &__scroll-bottom {
     position: sticky;
@@ -632,6 +746,7 @@
     inline-size: fit-content;
     margin-inline: auto;
     padding: var(--openbitfun-space-1) var(--openbitfun-space-3);
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline-elevated);
     border-radius: var(--openbitfun-radius-pill);
     background: var(--flint-glass-floating);
     color: var(--openbitfun-color-content-primary);
@@ -1031,11 +1146,85 @@
   }
 
   &__notice {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--openbitfun-space-2);
     padding: var(--openbitfun-space-2) var(--openbitfun-space-4);
     border-block-end: var(--openbitfun-border-width-default) solid var(--flint-hairline);
     background: var(--openbitfun-color-status-danger-surface);
     color: var(--openbitfun-color-status-danger-content);
     font-size: var(--openbitfun-type-support-font-size);
+  }
+
+  &__notice-text {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+  }
+
+  &__rail-search {
+    padding: var(--openbitfun-space-2) var(--openbitfun-space-3) 0;
+  }
+
+  &__field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-inline-size: 0;
+  }
+
+  &__field-label {
+    color: var(--openbitfun-color-content-secondary);
+    font-size: var(--openbitfun-type-code-meta-font-size);
+    font-weight: var(--openbitfun-type-label-sm-font-weight);
+    line-height: var(--openbitfun-type-modifier-leading-ui-line-height);
+  }
+
+  &__field-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--openbitfun-space-2);
+  }
+
+  &__agent-controls {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--openbitfun-space-1);
+    flex-shrink: 0;
+  }
+
+  &__danger-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--openbitfun-space-1);
+  }
+
+  &__room-manage-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    padding-block-start: var(--openbitfun-space-2);
+    border-block-start: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+  }
+
+  &__rename-form {
+    display: flex;
+    align-items: center;
+    gap: var(--openbitfun-space-1);
+  }
+
+  &__retry-box {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--openbitfun-space-3);
+    max-inline-size: 24rem;
+    padding: var(--openbitfun-space-5);
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+    border-radius: var(--openbitfun-radius-lg);
+    background: var(--openbitfun-color-surface-raised);
   }
 
   // Ping-pong hop circuit-breaker banner (centered in reading rail).
@@ -1127,6 +1316,25 @@
 
   &__composer-textarea {
     min-inline-size: 0;
+
+    // Blend seamlessly inside the floating composer island (no double border box)
+    // and cap growth so pasting long snippets never crushes the chat timeline.
+    &,
+    textarea {
+      border: none !important;
+      background: transparent !important;
+      box-shadow: none !important;
+      outline: none !important;
+      padding-inline: var(--openbitfun-space-1);
+      max-block-size: 10rem;
+      overflow-y: auto;
+    }
+  }
+
+  &__composer-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
   }
 
   &__composer-footer {
@@ -1826,14 +2034,33 @@
     }
   }
 
-  // Narrow windows (e.g. thirds of a 1080p/1440p display) must not crush the
-  // middle timeline: below ~1080px the fixed side lanes shed width first,
-  // with floors that keep their own controls usable.
-  @media (max-width: 1080px) {
-    grid-template-columns: clamp(10.5rem, 20vw, 17.5rem) minmax(0, 1fr);
+  // Medium windows (< 1280px): keep center reading rail generous by floating
+  // the optional right inspector drawer over the right edge instead of
+  // squeezing the timeline into a narrow column.
+  @media (max-width: 1280px) {
+    position: relative;
 
     &--inspector-open {
-      grid-template-columns: clamp(10.5rem, 20vw, 17.5rem) minmax(0, 1fr) clamp(12rem, 22vw, 19.5rem);
+      grid-template-columns: 16.5rem minmax(0, 1fr);
+
+      .collab-room__pane--right {
+        position: absolute;
+        inset-block: var(--openbitfun-layout-toolbar-md-height) 0;
+        inset-inline-end: 0;
+        z-index: 6;
+        inline-size: min(21rem, 88vw);
+        box-shadow: var(--flint-shadow-floating);
+      }
+    }
+  }
+
+  // Narrow windows (e.g. thirds of a 1080p/1440p display) must not crush the
+  // middle timeline: below ~1080px the left rail sheds width gracefully.
+  @media (max-width: 1080px) {
+    grid-template-columns: clamp(11rem, 22vw, 16rem) minmax(0, 1fr);
+
+    &--inspector-open {
+      grid-template-columns: clamp(11rem, 22vw, 16rem) minmax(0, 1fr);
     }
 
     &__welcome-features {
@@ -2128,6 +2355,26 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: var(--openbitfun-space-2);
+  }
+
+  .collab-room__field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-inline-size: 0;
+  }
+
+  .collab-room__field-label {
+    color: var(--openbitfun-color-content-secondary);
+    font-size: var(--openbitfun-type-code-meta-font-size);
+    font-weight: var(--openbitfun-type-label-sm-font-weight);
+    line-height: var(--openbitfun-type-modifier-leading-ui-line-height);
+  }
+
+  .collab-room__field-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: var(--openbitfun-space-2);
   }
 

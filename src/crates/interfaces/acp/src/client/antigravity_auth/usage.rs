@@ -1,16 +1,21 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
+use openbitfun_core::infrastructure::ai::providers::gemini::code_assist::{
+    fetch_antigravity_model_quotas, AntigravityModelQuota,
+};
 use openbitfun_services_core::{json_store::JsonFileStore, process_manager::create_tokio_command};
 use serde::{Deserialize, Serialize};
 use tokio::fs;
 use tokio::sync::Mutex;
 use tokio::time;
 
-use super::presence::{file_identity, file_token, Presence, APP_DATA, FORCE_FILE_STORE, TOKEN_FILE};
+use super::presence::{
+    file_identity, file_token, Presence, APP_DATA, FORCE_FILE_STORE, TOKEN_FILE,
+};
 use super::{AntigravityAuth, Credential, ADC_ID, NATIVE_ID};
 use crate::client::config::AcpClientConfig;
 use crate::client::requirements::apply_command_environment;
@@ -83,7 +88,8 @@ pub(super) struct UsageCache {
 }
 
 fn should_persist_usage_status(status: &str) -> bool {
-    matches!(status, "ok" | "signed_out" | "unsupported")
+    // 地区/资格受限（unsupported）会随出口代理或账号状态恢复，不永久落盘锁死
+    matches!(status, "ok" | "signed_out")
 }
 
 impl UsageCache {
@@ -106,6 +112,9 @@ impl UsageCache {
             return;
         }
         for (account_id, mut snapshot) in disk_entries {
+            if !should_persist_usage_status(&snapshot.status) {
+                continue;
+            }
             if !state.entries.contains_key(&account_id) {
                 snapshot.cached = true;
                 state.entries.insert(
@@ -145,7 +154,9 @@ impl UsageCache {
                 }
             }
         }
-        let _ = JsonFileStore.write_atomic_strict(cache_path, &persisted).await;
+        let _ = JsonFileStore
+            .write_atomic_strict(cache_path, &persisted)
+            .await;
     }
 
     pub(super) async fn snapshot_all(
@@ -480,7 +491,9 @@ impl AntigravityAuth {
     }
 
     pub(super) async fn cached_usages(&self) -> HashMap<String, AntigravityUsageSnapshot> {
-        self.usage_cache.snapshot_all(&self.usage_cache_path()).await
+        self.usage_cache
+            .snapshot_all(&self.usage_cache_path())
+            .await
     }
 
     pub async fn usage(
@@ -603,7 +616,8 @@ impl AntigravityAuth {
                 status: "signed_out",
                 account_id: None,
                 email: None,
-                message: "Flint 已与本机 Antigravity 客户端隔离，请在 Flint 内添加独立账号。".into(),
+                message: "Flint 已与本机 Antigravity 客户端隔离，请在 Flint 内添加独立账号。"
+                    .into(),
             };
         }
 
@@ -686,6 +700,7 @@ impl AntigravityAuth {
         apply_command_environment(&mut command, Some(&config.env));
         command.env(AGY_CLI_DISABLE_AUTO_UPDATE, "true");
 
+        let mut refreshed_token_path: Option<PathBuf> = None;
         if let Some(src_token) = token_path {
             let usage_home = self
                 .root
@@ -716,11 +731,12 @@ impl AntigravityAuth {
                     message: Some("无法读取当前账号的 OAuth 凭据文件。".into()),
                 };
             }
+            refreshed_token_path = Some(dst_token.clone());
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(&dst_token, std::fs::Permissions::from_mode(0o600))
-                    .await;
+                let _ =
+                    fs::set_permissions(&dst_token, std::fs::Permissions::from_mode(0o600)).await;
             }
             // `agy usage` reads `$HOME/.gemini/antigravity-cli/antigravity-oauth-token`
             // and ignores GEMINI_HOME, so isolate HOME/USERPROFILE and force file storage.
@@ -783,8 +799,294 @@ impl AntigravityAuth {
             return parse_usage_json(&stdout, Some(account_id), account_email, checked_at);
         }
 
+        // `agy usage` 会在拿到模型列表后额外执行资格/地区门禁并退出，但此时 token 往往已刷新且
+        // `fetchAvailableModels` 仍返回真实模型配额；这里自动兜底查询，解决“模型能用却查不到配额”。
+        if should_try_model_quota_fallback(&stderr) {
+            let access_token = match refreshed_token_path.as_deref() {
+                Some(path) => read_oauth_access_token(path).await,
+                None => None,
+            };
+            let access_token = match access_token {
+                Some(tok) => Some(tok),
+                None => match token_path {
+                    Some(path) => read_oauth_access_token(path).await,
+                    None => None,
+                },
+            };
+            if let Some(access_token) = access_token {
+                let proxy_url = resolve_proxy_from_config(config);
+                if let Ok(quotas) =
+                    fetch_antigravity_model_quotas(&access_token, proxy_url.as_deref()).await
+                {
+                    if let Some(snapshot) = build_usage_snapshot_from_model_quotas(
+                        &quotas,
+                        Some(account_id.clone()),
+                        account_email.clone(),
+                        checked_at.clone(),
+                        Utc::now(),
+                    ) {
+                        return snapshot;
+                    }
+                }
+            }
+        }
+
         classify_usage_stderr(&stderr, Some(account_id), account_email, checked_at)
     }
+}
+
+#[derive(Deserialize)]
+struct OAuthTokenFile {
+    #[serde(default)]
+    access_token: Option<String>,
+    #[serde(default)]
+    token: Option<OAuthNestedToken>,
+}
+
+#[derive(Deserialize)]
+struct OAuthNestedToken {
+    #[serde(default)]
+    access_token: Option<String>,
+}
+
+async fn read_oauth_access_token(path: &Path) -> Option<String> {
+    let bytes = fs::read(path).await.ok()?;
+    parse_oauth_access_token(&bytes)
+}
+
+fn parse_oauth_access_token(bytes: &[u8]) -> Option<String> {
+    let parsed: OAuthTokenFile = serde_json::from_slice(bytes).ok()?;
+    parsed
+        .token
+        .and_then(|nested| nested.access_token)
+        .or(parsed.access_token)
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+fn resolve_proxy_from_config(config: &AcpClientConfig) -> Option<String> {
+    const KEYS: [&str; 6] = [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+    ];
+    for key in KEYS {
+        if let Some(value) = config
+            .env
+            .get(key)
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty())
+        {
+            return Some(value.to_string());
+        }
+    }
+    None
+}
+
+fn is_auth_failure_stderr(stderr_lower: &str) -> bool {
+    stderr_lower.contains("please sign in")
+        || stderr_lower.contains("not signed in")
+        || stderr_lower.contains("invalid_grant")
+        || stderr_lower.contains("token expired")
+        || stderr_lower.contains("unauthorized")
+}
+
+fn is_update_required_stderr(stderr_lower: &str) -> bool {
+    stderr_lower.contains("unexpected argument")
+        || stderr_lower.contains("unknown command")
+        || stderr_lower.contains("unrecognized")
+}
+
+fn is_eligibility_stderr(stderr_lower: &str) -> bool {
+    stderr_lower.contains("eligibility check failed")
+        || stderr_lower.contains("not eligible")
+        || stderr_lower.contains("not currently available in your location")
+        || stderr_lower.contains("verify your account")
+        || stderr_lower.contains("validation_required")
+        || stderr_lower.contains("accounts.google.com/v3/signin/continue")
+}
+
+pub(super) fn should_try_model_quota_fallback(stderr: &str) -> bool {
+    let stderr_lower = stderr.to_lowercase();
+    !is_auth_failure_stderr(&stderr_lower) && !is_update_required_stderr(&stderr_lower)
+}
+
+fn classify_model_group(model: &AntigravityModelQuota) -> Option<(u8, &'static str, &'static str)> {
+    let provider = model
+        .model_provider
+        .as_deref()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    let id_lower = model.id.to_ascii_lowercase();
+    if provider == "MODEL_PROVIDER_GOOGLE" || (provider.is_empty() && id_lower.contains("gemini")) {
+        Some((0, "Gemini Models", "gemini"))
+    } else if provider == "MODEL_PROVIDER_ANTHROPIC"
+        || provider == "MODEL_PROVIDER_OPENAI"
+        || id_lower.contains("claude")
+        || id_lower.contains("gpt")
+    {
+        Some((1, "Claude and GPT models", "3p"))
+    } else if !provider.is_empty() {
+        Some((2, "Other Models", "other"))
+    } else {
+        None
+    }
+}
+
+pub(super) fn build_usage_snapshot_from_model_quotas(
+    models: &[AntigravityModelQuota],
+    account_id: Option<String>,
+    account_email: Option<String>,
+    checked_at: String,
+    now: DateTime<Utc>,
+) -> Option<AntigravityUsageSnapshot> {
+    struct WindowAggregate {
+        min_remaining: f64,
+        earliest_reset: Option<DateTime<Utc>>,
+    }
+
+    struct GroupAggregate {
+        name: &'static str,
+        id_prefix: &'static str,
+        model_names: BTreeSet<String>,
+        timed_windows: HashMap<&'static str, WindowAggregate>,
+        untimed_min_remaining: Option<f64>,
+    }
+
+    let mut grouped: BTreeMap<u8, GroupAggregate> = BTreeMap::new();
+
+    for model in models {
+        if model.is_internal
+            || model.id.to_ascii_lowercase().starts_with("tab_")
+            || !model.remaining_fraction.is_finite()
+        {
+            continue;
+        }
+        let Some((rank, group_name, id_prefix)) = classify_model_group(model) else {
+            continue;
+        };
+        let entry = grouped.entry(rank).or_insert_with(|| GroupAggregate {
+            name: group_name,
+            id_prefix,
+            model_names: BTreeSet::new(),
+            timed_windows: HashMap::new(),
+            untimed_min_remaining: None,
+        });
+        if let Some(display) = model
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            entry.model_names.insert(display.to_string());
+        }
+
+        let parsed_reset = model
+            .reset_time
+            .as_deref()
+            .and_then(|raw| DateTime::parse_from_rfc3339(raw.trim()).ok())
+            .filter(|dt| dt.timestamp() > 0)
+            .map(|dt| dt.with_timezone(&Utc));
+
+        if let Some(reset_dt) = parsed_reset {
+            let delta_secs = reset_dt.signed_duration_since(now).num_seconds();
+            let window = if delta_secs > 24 * 3600 {
+                "weekly"
+            } else {
+                "5h"
+            };
+            entry
+                .timed_windows
+                .entry(window)
+                .and_modify(|agg| {
+                    if model.remaining_fraction < agg.min_remaining {
+                        agg.min_remaining = model.remaining_fraction;
+                    }
+                    agg.earliest_reset = match agg.earliest_reset {
+                        Some(current) => Some(current.min(reset_dt)),
+                        None => Some(reset_dt),
+                    };
+                })
+                .or_insert(WindowAggregate {
+                    min_remaining: model.remaining_fraction,
+                    earliest_reset: Some(reset_dt),
+                });
+        } else {
+            entry.untimed_min_remaining = Some(match entry.untimed_min_remaining {
+                Some(current) => current.min(model.remaining_fraction),
+                None => model.remaining_fraction,
+            });
+        }
+    }
+
+    let mut groups = Vec::new();
+    for (_, group) in grouped {
+        let mut buckets = Vec::new();
+        if !group.timed_windows.is_empty() {
+            for (window, agg) in group.timed_windows {
+                let remaining_percent = clamp_percent(agg.min_remaining * 100.0);
+                let used_percent = clamp_percent((1.0 - agg.min_remaining) * 100.0);
+                buckets.push(AntigravityUsageBucket {
+                    id: format!("{}-{window}", group.id_prefix),
+                    name: match window {
+                        "5h" => "Five Hour Limit Remaining".to_string(),
+                        "weekly" => "Weekly Limit Remaining".to_string(),
+                        _ => "Quota".to_string(),
+                    },
+                    window: window.to_string(),
+                    remaining_percent,
+                    used_percent,
+                    resets_at: agg.earliest_reset.map(|dt| dt.to_rfc3339()),
+                    window_duration_mins: window_duration_mins(window),
+                });
+            }
+        } else if let Some(fraction) = group.untimed_min_remaining {
+            let remaining_percent = clamp_percent(fraction * 100.0);
+            let used_percent = clamp_percent((1.0 - fraction) * 100.0);
+            buckets.push(AntigravityUsageBucket {
+                id: format!("{}-5h", group.id_prefix),
+                name: "Five Hour Limit Remaining".to_string(),
+                window: "5h".to_string(),
+                remaining_percent,
+                used_percent,
+                resets_at: None,
+                window_duration_mins: window_duration_mins("5h"),
+            });
+        }
+
+        if buckets.is_empty() {
+            continue;
+        }
+        buckets.sort_by_key(|b| window_sort_rank(&b.window));
+        let description = if group.model_names.is_empty() {
+            None
+        } else {
+            let preview: Vec<String> = group.model_names.into_iter().take(8).collect();
+            Some(format!("Models within this group: {}", preview.join(", ")))
+        };
+        groups.push(AntigravityUsageGroup {
+            name: group.name.to_string(),
+            description,
+            buckets,
+        });
+    }
+
+    if groups.is_empty() {
+        return None;
+    }
+
+    Some(AntigravityUsageSnapshot {
+        status: "ok".into(),
+        account_id,
+        account_email,
+        groups,
+        checked_at,
+        cached: false,
+        message: None,
+    })
 }
 
 pub(super) fn classify_usage_stderr(
@@ -794,12 +1096,7 @@ pub(super) fn classify_usage_stderr(
     checked_at: String,
 ) -> AntigravityUsageSnapshot {
     let stderr_lower = stderr.to_lowercase();
-    if stderr_lower.contains("please sign in")
-        || stderr_lower.contains("not signed in")
-        || stderr_lower.contains("invalid_grant")
-        || stderr_lower.contains("token expired")
-        || stderr_lower.contains("unauthorized")
-    {
+    if is_auth_failure_stderr(&stderr_lower) {
         return AntigravityUsageSnapshot {
             status: "signed_out".into(),
             account_id,
@@ -810,10 +1107,7 @@ pub(super) fn classify_usage_stderr(
             message: Some("当前账号登录凭据已失效，请重新登录。".into()),
         };
     }
-    if stderr_lower.contains("eligibility check failed")
-        || stderr_lower.contains("not eligible")
-        || stderr_lower.contains("not currently available in your location")
-    {
+    if is_eligibility_stderr(&stderr_lower) {
         return AntigravityUsageSnapshot {
             status: "unsupported".into(),
             account_id,
@@ -826,10 +1120,7 @@ pub(super) fn classify_usage_stderr(
             ),
         };
     }
-    if stderr_lower.contains("unexpected argument")
-        || stderr_lower.contains("unknown command")
-        || stderr_lower.contains("unrecognized")
-    {
+    if is_update_required_stderr(&stderr_lower) {
         return AntigravityUsageSnapshot {
             status: "update_required".into(),
             account_id,
@@ -981,8 +1272,27 @@ mod tests {
             "2026-12-12T03:20:00Z".into(),
         );
         assert_eq!(ineligible.status, "unsupported");
-        assert!(should_persist_usage_status(&ineligible.status));
-        assert!(ineligible.message.as_deref().unwrap_or("").contains("不支持"));
+        // unsupported 不再落盘永久锁死，防止换代理或恢复后无法自动刷新
+        assert!(!should_persist_usage_status(&ineligible.status));
+        assert!(ineligible
+            .message
+            .as_deref()
+            .unwrap_or("")
+            .contains("不支持"));
+        assert!(should_try_model_quota_fallback(
+            "Error: Eligibility check failed: not currently available in your location"
+        ));
+
+        let verify = classify_usage_stderr(
+            "https://accounts.google.com/v3/signin/continue?plt=abc&continue=https://developers.google.com/gemini-code-assist/auth/auth_success_gemini",
+            Some("acct-verify".into()),
+            None,
+            "2026-12-19T02:20:00Z".into(),
+        );
+        assert_eq!(verify.status, "unsupported");
+        assert!(should_try_model_quota_fallback(
+            "https://accounts.google.com/v3/signin/continue?plt=abc"
+        ));
 
         let expired = classify_usage_stderr(
             "Error: oauth2: token expired or invalid_grant",
@@ -991,6 +1301,10 @@ mod tests {
             "2026-12-12T03:20:00Z".into(),
         );
         assert_eq!(expired.status, "signed_out");
+        assert!(should_persist_usage_status(&expired.status));
+        assert!(!should_try_model_quota_fallback(
+            "Error: oauth2: token expired or invalid_grant"
+        ));
 
         let unknown = classify_usage_stderr(
             "Error: proxy connection refused on 127.0.0.1:7890",
@@ -1004,5 +1318,123 @@ mod tests {
             .as_deref()
             .unwrap_or("")
             .contains("proxy connection refused"));
+    }
+
+    #[test]
+    fn builds_usage_snapshot_from_model_quotas_for_ineligible_accounts() {
+        let now = DateTime::parse_from_rfc3339("2026-12-18T18:20:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let models = vec![
+            // tab_* 内部补全模型应被忽略，不能把真实 0.9% 污染成 100%
+            AntigravityModelQuota {
+                id: "tab_flash_lite_preview".into(),
+                display_name: None,
+                model_provider: Some("MODEL_PROVIDER_GOOGLE".into()),
+                is_internal: false,
+                remaining_fraction: 1.0,
+                reset_time: None,
+            },
+            AntigravityModelQuota {
+                id: "gemini-3-flash".into(),
+                display_name: Some("Gemini 3 Flash".into()),
+                model_provider: Some("MODEL_PROVIDER_GOOGLE".into()),
+                is_internal: false,
+                remaining_fraction: 0.008782866,
+                reset_time: Some("2026-12-18T18:49:16Z".into()),
+            },
+            AntigravityModelQuota {
+                id: "gemini-nano-banana-3".into(),
+                display_name: Some("Nano Banana 3".into()),
+                model_provider: Some("MODEL_PROVIDER_GOOGLE".into()),
+                is_internal: false,
+                remaining_fraction: 0.5,
+                reset_time: Some("2026-12-25T18:20:45Z".into()),
+            },
+            AntigravityModelQuota {
+                id: "claude-sonnet-5-5-high".into(),
+                display_name: Some("Claude Sonnet 5.5 (High)".into()),
+                model_provider: Some("MODEL_PROVIDER_ANTHROPIC".into()),
+                is_internal: false,
+                remaining_fraction: 1.0,
+                reset_time: Some("2026-12-18T23:20:44Z".into()),
+            },
+        ];
+
+        let snapshot = build_usage_snapshot_from_model_quotas(
+            &models,
+            Some("acct-6c".into()),
+            Some("user@gmail.com".into()),
+            "2026-12-18T18:20:00Z".into(),
+            now,
+        )
+        .expect("should build snapshot from model quotas");
+
+        assert_eq!(snapshot.status, "ok");
+        assert_eq!(snapshot.groups.len(), 2);
+        assert_eq!(snapshot.groups[0].name, "Gemini Models");
+        assert_eq!(snapshot.groups[0].buckets.len(), 2);
+        // 5h 排在 weekly 之前，且反映 0.9% 真实剩余
+        assert_eq!(snapshot.groups[0].buckets[0].window, "5h");
+        assert_eq!(snapshot.groups[0].buckets[0].remaining_percent, 0.9);
+        assert_eq!(snapshot.groups[0].buckets[1].window, "weekly");
+        assert_eq!(snapshot.groups[0].buckets[1].remaining_percent, 50.0);
+
+        assert_eq!(snapshot.groups[1].name, "Claude and GPT models");
+        assert_eq!(snapshot.groups[1].buckets.len(), 1);
+        assert_eq!(snapshot.groups[1].buckets[0].window, "5h");
+        assert_eq!(snapshot.groups[1].buckets[0].remaining_percent, 100.0);
+    }
+
+    #[test]
+    fn parses_nested_and_top_level_oauth_access_token() {
+        let nested = br#"{"token":{"access_token":"ya29.nested"},"auth_method":"consumer"}"#;
+        assert_eq!(
+            parse_oauth_access_token(nested).as_deref(),
+            Some("ya29.nested")
+        );
+        let flat = br#"{"access_token":"ya29.flat"}"#;
+        assert_eq!(parse_oauth_access_token(flat).as_deref(), Some("ya29.flat"));
+        assert_eq!(parse_oauth_access_token(br#"{"token":{}}"#), None);
+    }
+
+    #[tokio::test]
+    async fn usage_cache_skips_legacy_unsupported_entries_from_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache_path = dir.path().join("usage-cache.json");
+        let legacy = serde_json::json!({
+            "acct-stale-unsupported": {
+                "status": "unsupported",
+                "accountId": "acct-stale-unsupported",
+                "groups": [],
+                "checkedAt": "2026-12-16T17:49:02Z",
+                "cached": true,
+                "message": "legacy"
+            },
+            "acct-ok": {
+                "status": "ok",
+                "accountId": "acct-ok",
+                "groups": [{
+                    "name": "Gemini Models",
+                    "buckets": [{
+                        "id": "gemini-5h",
+                        "name": "Five Hour Limit Remaining",
+                        "window": "5h",
+                        "remainingPercent": 80.0,
+                        "usedPercent": 20.0
+                    }]
+                }],
+                "checkedAt": "2026-12-18T17:16:03Z",
+                "cached": true
+            }
+        });
+        tokio::fs::write(&cache_path, serde_json::to_vec(&legacy).unwrap())
+            .await
+            .unwrap();
+
+        let cache = UsageCache::default();
+        let all = cache.snapshot_all(&cache_path).await;
+        assert!(!all.contains_key("acct-stale-unsupported"));
+        assert!(all.contains_key("acct-ok"));
     }
 }

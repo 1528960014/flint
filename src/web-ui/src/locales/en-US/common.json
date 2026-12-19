@@ -2005,7 +2005,8 @@
       "today": "Today",
       "yesterday": "Yesterday",
       "scrollToBottom": "Back to latest",
-      "agentThinking": "{{name}} is thinking…"
+      "agentThinking": "{{name}} is thinking…",
+      "agentTool": "Running {{tool}}…"
     },
     "message": {
       "selfBadge": "You",
@@ -2028,19 +2029,36 @@
       "createRoom": "New Room",
       "joinRoom": "Join Room",
       "send": "Send",
+      "stopAgent": "Stop",
+      "cancel": "Cancel",
+      "confirm": "Confirm",
+      "retry": "Retry",
+      "dismiss": "Dismiss",
       "reconnect": "Reconnect Relay",
       "generateInvite": "Generate Invite Token",
       "copyInvite": "Copy Invite Token",
       "copied": "Copied",
-      "mountAgent": "Mount Assistant"
+      "mountAgent": "Mount Assistant",
+      "unmountAgent": "Unmount Assistant",
+      "renameRoom": "Rename Room",
+      "saveRename": "Save Name",
+      "leaveRoom": "Leave Room",
+      "confirmLeaveRoom": "Confirm Leave",
+      "deleteRoom": "Delete Room",
+      "confirmDeleteRoom": "Confirm Delete",
+      "removeMember": "Remove Member",
+      "confirmRemoveMember": "Confirm Remove",
+      "confirmDelete": "Confirm Delete"
     },
     "forms": {
-      "roomNamePlaceholder": "Room name",
+      "searchRoomsPlaceholder": "Filter rooms…",
+      "roomNamePlaceholder": "e.g. Core Engine Room",
       "roomNameLabel": "Room name",
+      "advancedRelaySummary": "Advanced: Custom Relay URL (optional)",
       "relayUrlPlaceholder": "Relay URL (e.g. wss://relay.example.com/v2/room)",
       "relayUrlLabel": "Relay URL",
       "displayNamePlaceholder": "Your display name",
-      "displayNameLabel": "Display name",
+      "displayNameLabel": "Your display name",
       "createSubmit": "Create Encrypted Room",
       "inviteUriPlaceholder": "Paste flint-collab:v1:... invite token",
       "inviteUriLabel": "Invite token",
@@ -2052,7 +2070,7 @@
       "assistantIdLabel": "Assistant ID",
       "agentNamePlaceholder": "Agent display name in room",
       "agentNameLabel": "Agent display name",
-      "agentTierLabel": "Access tier",
+      "agentTierLabel": "Online access tier",
       "agentOfflineTierLabel": "Offline access tier"
     },
     "topics": {
@@ -2093,9 +2111,15 @@
       "joinRoomFailed": "Failed to join collab room.",
       "createInviteFailed": "Failed to create invite token.",
       "mountAgentFailed": "Failed to mount local assistant.",
+      "unmountAgentFailed": "Failed to unmount local assistant.",
       "updateTierFailed": "Failed to update access tier.",
       "sendMessageFailed": "Failed to send encrypted message.",
-      "connectFailed": "Failed to connect to relay."
+      "connectFailed": "Failed to connect to relay.",
+      "renameRoomFailed": "Failed to rename room.",
+      "leaveRoomFailed": "Failed to leave room.",
+      "deleteRoomFailed": "Failed to delete room.",
+      "removeMemberFailed": "Failed to remove member.",
+      "cancelMentionFailed": "Failed to stop assistant reply."
     },
     "dot": {
       "heading": "Cloud Dot Bridge",

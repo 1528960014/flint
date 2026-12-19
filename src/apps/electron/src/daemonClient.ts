@@ -760,9 +760,14 @@ export class FlintDaemonClient {
 
     if (!child || hasExited(child)) {
       cleanup?.();
+      this.options.onLog?.('info', 'flint-daemon shutdown: not running; nothing to stop');
       return Promise.resolve();
     }
 
+    this.options.onLog?.(
+      'info',
+      `flint-daemon shutdown: daemon_shutdown sent; waiting up to ${graceMs}ms for exit`,
+    );
     try {
       if (child.stdin.writable && !child.stdin.destroyed && !child.stdin.writableEnded) {
         const shutdownFrame: DaemonRequestFrame = {
@@ -779,11 +784,19 @@ export class FlintDaemonClient {
 
     const promise = (async () => {
       try {
-        if (await waitForDaemonExit(child, graceMs, unrefTimers)) return;
+        if (await waitForDaemonExit(child, graceMs, unrefTimers)) {
+          this.options.onLog?.('info', 'flint-daemon shutdown: exit confirmed (graceful)');
+          return;
+        }
+        this.options.onLog?.(
+          'warn',
+          'flint-daemon shutdown: grace expired; force terminating',
+        );
         await forceTerminateDaemon(child);
         if (!await waitForDaemonExit(child, 2_000, unrefTimers)) {
           throw new Error('Daemon exit was not confirmed after forced termination');
         }
+        this.options.onLog?.('warn', 'flint-daemon shutdown: exit confirmed (forced)');
       } finally {
         cleanup?.();
       }

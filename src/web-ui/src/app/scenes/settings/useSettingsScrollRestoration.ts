@@ -1,9 +1,9 @@
 import { useLayoutEffect, type RefObject } from 'react';
-import type { SettingsPageId, SettingsSectionId } from './settingsTypes';
+import type { SettingsPageId, SettingsSectionId, SettingsViewId } from './settingsTypes';
 
 // Presentation only, bounded by the settings destinations in the current activation.
 let scrollEpoch: number | undefined;
-const scrollPositions = new Map<SettingsPageId, number>();
+const scrollPositions = new Map<string, number>();
 
 export function useSettingsScrollRestoration(
   root: RefObject<HTMLDivElement>,
@@ -12,6 +12,7 @@ export function useSettingsScrollRestoration(
   ready: boolean,
   sectionId: SettingsSectionId | null,
   requestId: number,
+  viewId?: SettingsViewId | null,
 ) {
   useLayoutEffect(() => {
     if (scrollEpoch !== epoch) {
@@ -20,16 +21,17 @@ export function useSettingsScrollRestoration(
     }
     if (!ready || !root.current) return;
     const container = root.current;
+    const storageKey = `${pageId}::${viewId ?? ''}`;
     let viewport: HTMLElement | null = null;
     let following = sectionId === null;
-    const saved = scrollPositions.get(pageId) ?? 0;
+    const saved = scrollPositions.get(storageKey) ?? 0;
     const restore = () => {
       if (following && viewport) viewport.scrollTop = saved;
     };
     const stop = () => { following = false; };
     const save = () => {
-      if (viewport && scrollEpoch === epoch && !following) {
-        scrollPositions.set(pageId, viewport.scrollTop);
+      if (viewport && scrollEpoch === epoch && !following && sectionId === null) {
+        scrollPositions.set(storageKey, viewport.scrollTop);
       }
     };
     const events = ['wheel', 'pointerdown', 'touchstart', 'keydown'] as const;
@@ -57,5 +59,5 @@ export function useSettingsScrollRestoration(
       resize?.disconnect();
       events.forEach(event => container.removeEventListener(event, stop));
     };
-  }, [root, pageId, epoch, ready, sectionId, requestId]);
+  }, [root, pageId, epoch, ready, sectionId, requestId, viewId]);
 }

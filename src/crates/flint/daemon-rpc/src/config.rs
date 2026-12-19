@@ -774,17 +774,17 @@ fn load_config_file(path: &Path) -> (Value, ConfigLoadState) {
 /// Preserve the actual file, not the cache (which is empty for malformed JSON).
 /// Restoring the backup over the config file recovers even unknown fields and
 /// non-UTF-8 bytes. Never replace an earlier backup, including on a retry.
-fn backup_before_full_reset(path: &Path) -> Result<PathBuf, String> {
+fn backup_before_change(path: &Path, label: &str) -> Result<PathBuf, String> {
     let original = fs::read(path).map_err(|err| {
-        format!("Reset aborted: cannot read '{}' for rollback backup: {err}", path.display())
+        format!("Operation aborted: cannot read '{}' for rollback backup: {err}", path.display())
     })?;
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let dir = parent.join("backups");
     fs::create_dir_all(&dir).map_err(|err| {
-        format!("Reset aborted: cannot create backup directory '{}': {err}", dir.display())
+        format!("Operation aborted: cannot create backup directory '{}': {err}", dir.display())
     })?;
     let backup = dir.join(format!(
-        "app_pre-reset_{}_{}.json",
+        "app_{label}_{}_{}.json",
         chrono::Utc::now().format("%Y%m%d_%H%M%S"),
         uuid::Uuid::new_v4().simple()
     ));
@@ -797,7 +797,7 @@ fn backup_before_full_reset(path: &Path) -> Result<PathBuf, String> {
         options.mode(0o600);
     }
     let mut file = options.open(&backup).map_err(|err| {
-        format!("Reset aborted: cannot create rollback backup '{}': {err}", backup.display())
+        format!("Operation aborted: cannot create rollback backup '{}': {err}", backup.display())
     })?;
     let result = (|| -> std::io::Result<()> {
         file.write_all(&original)?;
@@ -817,11 +817,112 @@ fn backup_before_full_reset(path: &Path) -> Result<PathBuf, String> {
     if let Err(err) = result {
         let _ = fs::remove_file(&backup);
         return Err(format!(
-            "Reset aborted: cannot write and verify rollback backup '{}': {err}",
+            "Operation aborted: cannot write and verify rollback backup '{}': {err}",
             backup.display()
         ));
     }
     Ok(backup)
+}
+
+fn backup_before_full_reset(path: &Path) -> Result<PathBuf, String> {
+    backup_before_change(path, "pre-reset")
+        .map_err(|err| err.replacen("Operation aborted:", "Reset aborted:", 1))
+}
+
+pub(crate) fn is_sensitive_config_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "keyboard" | "hotkey" | "hotkeys" | "keyword" | "keywords" | "keybinding" | "keybindings"
+    ) {
+        return false;
+    }
+    lower.contains("secret")
+        || lower.contains("token")
+        || lower.contains("password")
+        || lower.contains("passphrase")
+        || lower.contains("credential")
+        || lower.contains("authorization")
+        || lower.contains("bearer")
+        || lower.contains("cookie")
+        || lower.contains("api_key")
+        || lower.contains("apikey")
+        || lower.contains("webhook")
+        || (lower.contains("key")
+            && !lower.contains("keyboard")
+            && !lower.contains("hotkey")
+            && !lower.contains("keyword")
+            && !lower.contains("keybinding"))
+}
+
+pub(crate) fn redact_sensitive_config(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut out = Map::new();
+            for (k, v) in map {
+                if is_sensitive_config_key(k) {
+                    out.insert(k.clone(), Value::String("[REDACTED]".to_string()));
+                } else {
+                    out.insert(k.clone(), redact_sensitive_config(v));
+                }
+            }
+            Value::Object(out)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(redact_sensitive_config).collect()),
+        other => other.clone(),
+    }
+}
+
+pub(crate) fn redact_config_value_for_path(path: &str, value: &Value) -> Value {
+    if path
+        .split('.')
+        .any(|segment| !segment.is_empty() && is_sensitive_config_key(segment))
+    {
+        return Value::String("[REDACTED]".to_string());
+    }
+    redact_sensitive_config(value)
+}
+
+fn find_redacted_overwrite(existing: Option<&Value>, incoming: &Value, path: &str) -> Option<String> {
+    match incoming {
+        Value::String(s) if s == "[REDACTED]" => {
+            if let Some(Value::String(old)) = existing {
+                if !old.is_empty() && old != "[REDACTED]" {
+                    return Some(path.to_string());
+                }
+            }
+            None
+        }
+        Value::Object(map) => {
+            let existing_obj = existing.and_then(Value::as_object);
+            for (k, v) in map {
+                let child_path = if path.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{path}.{k}")
+                };
+                if let Some(hit) =
+                    find_redacted_overwrite(existing_obj.and_then(|o| o.get(k)), v, &child_path)
+                {
+                    return Some(hit);
+                }
+            }
+            None
+        }
+        Value::Array(items) => {
+            let existing_arr = existing.and_then(Value::as_array);
+            for (idx, item) in items.iter().enumerate() {
+                let child_path = format!("{path}[{idx}]");
+                if let Some(hit) =
+                    find_redacted_overwrite(existing_arr.and_then(|a| a.get(idx)), item, &child_path)
+                {
+                    return Some(hit);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
 }
 
 /// Thread-safe, atomically persisted JSON configuration store.
@@ -968,10 +1069,99 @@ impl ConfigStore {
             "config://changed",
             serde_json::json!({
                 "path": trimmed,
-                "value": value,
+                "value": redact_config_value_for_path(trimmed, &value),
             }),
         );
         Ok(())
+    }
+
+    /// Atomically validate, back up, merge, and commit top-level config entries.
+    /// Rejects `[REDACTED]` placeholders that would overwrite live secrets and
+    /// never leaves a partially written config file on validation or I/O error.
+    pub async fn import_atomic(
+        &self,
+        updates: &Map<String, Value>,
+        events: &DaemonEventBus,
+    ) -> Result<(Vec<String>, Option<PathBuf>), String> {
+        let _io_guard = self.io_lock.lock().await;
+        self.ensure_writable_locked().await?;
+        let (next, imported_keys) = {
+            let guard = self.state.lock().await;
+            let mut candidate = guard.data.clone();
+            let mut keys = Vec::with_capacity(updates.len());
+            for (key, value) in updates {
+                let trimmed = key.trim();
+                if trimmed.is_empty() {
+                    return Err("Imported configuration contains an empty key".to_string());
+                }
+                let existing = get_by_dot_path(&guard.data, trimmed);
+                if let Some(hit) = find_redacted_overwrite(existing, value, trimmed) {
+                    return Err(format!(
+                        "Refusing to overwrite live value at '{hit}' with '[REDACTED]' placeholder"
+                    ));
+                }
+                set_by_dot_path(&mut candidate, trimmed, value.clone())?;
+                keys.push(trimmed.to_string());
+            }
+            if let Some(ai) = candidate.get("ai") {
+                if !ai.is_object() {
+                    return Err("Invalid imported configuration: 'ai' must be an object".to_string());
+                }
+                if let Some(models) = ai.get("models") {
+                    if !models.is_array() {
+                        return Err(
+                            "Invalid imported configuration: 'ai.models' must be an array"
+                                .to_string(),
+                        );
+                    }
+                }
+                if let Some(policy) = ai.get("compaction").filter(|p| !p.is_null()) {
+                    serde_json::from_value::<flint_kernel::CompactionConfig>(policy.clone())
+                        .map_err(|err| format!("Invalid ai.compaction configuration: {err}"))?;
+                }
+            }
+            if let Some(level) = candidate
+                .pointer("/app/logging/level")
+                .and_then(Value::as_str)
+            {
+                const VALID_LEVELS: &[&str] = &["trace", "debug", "info", "warn", "error", "off"];
+                if !VALID_LEVELS.contains(&level.to_ascii_lowercase().as_str()) {
+                    return Err(format!(
+                        "Invalid imported configuration: unknown app.logging.level '{level}'"
+                    ));
+                }
+            }
+            (candidate, keys)
+        };
+        let disk_path = self.path.clone();
+        let disk_value = next.clone();
+        let backup = tokio::task::spawn_blocking(move || {
+            let backup = if disk_path.exists() {
+                Some(backup_before_change(&disk_path, "pre-import")?)
+            } else {
+                None
+            };
+            atomic_write_json(&disk_path, &disk_value)?;
+            Ok::<_, String>(backup)
+        })
+        .await
+        .map_err(|err| format!("Config import write task failed: {err}"))??;
+        {
+            let mut guard = self.state.lock().await;
+            guard.data = next;
+            guard.load_state = ConfigLoadState::Loaded;
+        }
+        drop(_io_guard);
+        self.sync_global_config_manager().await;
+
+        events.emit(
+            "config://changed",
+            serde_json::json!({
+                "path": Value::Null,
+                "importedKeys": imported_keys,
+            }),
+        );
+        Ok((imported_keys, backup))
     }
 
     pub async fn reset_path(
@@ -1522,6 +1712,76 @@ mod tests {
         let saved: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(saved["ai"]["defaultModel"], "gemini");
         assert_eq!(saved["app"]["language"], "zh-CN");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn import_atomic_backs_up_validates_and_redacts_changed_events() {
+        let dir = std::env::temp_dir().join(format!(
+            "flint-daemon-config-import-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("app.json");
+        fs::write(
+            &path,
+            r#"{"ai":{"api_key":"sk-live-secret","models":[]},"app":{"language":"zh-CN"}}"#,
+        )
+        .unwrap();
+
+        let store = ConfigStore::new(path.clone());
+        let events = DaemonEventBus::new(16);
+        let mut rx = events.subscribe();
+
+        // Key sensitivity preserves harmless UI words and redacts secrets.
+        assert!(!is_sensitive_config_key("keybindings"));
+        assert!(!is_sensitive_config_key("keyboard"));
+        assert!(is_sensitive_config_key("api_key"));
+        assert!(is_sensitive_config_key("authorization"));
+        assert!(is_sensitive_config_key("cookie"));
+        assert_eq!(
+            redact_config_value_for_path("ai.api_key", &Value::String("sk-live".into())),
+            Value::String("[REDACTED]".into())
+        );
+
+        // set_path emits redacted payload.
+        store
+            .set_path("ai.api_key", Value::String("sk-new-secret".into()), &events)
+            .await
+            .unwrap();
+        let evt = rx.try_recv().unwrap();
+        assert_eq!(evt.event, "config://changed");
+        assert_eq!(evt.payload["value"], Value::String("[REDACTED]".into()));
+
+        // import_atomic refuses [REDACTED] overwriting a live secret.
+        let mut bad_redact = Map::new();
+        bad_redact.insert(
+            "ai".to_string(),
+            serde_json::json!({"api_key": "[REDACTED]", "models": []}),
+        );
+        let err = store.import_atomic(&bad_redact, &events).await.unwrap_err();
+        assert!(err.contains("[REDACTED]"));
+
+        // import_atomic refuses invalid ai shape without partial writes.
+        let mut bad_shape = Map::new();
+        bad_shape.insert("app".to_string(), serde_json::json!({"language": "en-US"}));
+        bad_shape.insert("ai".to_string(), Value::String("not-an-object".into()));
+        assert!(store.import_atomic(&bad_shape, &events).await.is_err());
+        let persisted: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(persisted["app"]["language"], "zh-CN");
+        assert_eq!(persisted["ai"]["api_key"], "sk-new-secret");
+
+        // Valid import creates a pre-import backup and commits atomically.
+        let mut valid = Map::new();
+        valid.insert("app".to_string(), serde_json::json!({"language": "en-US", "logging": {"level": "debug"}}));
+        let (keys, backup) = store.import_atomic(&valid, &events).await.unwrap();
+        assert_eq!(keys, vec!["app".to_string()]);
+        assert!(backup.expect("expected pre-import backup").exists());
+        let after: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(after["app"]["language"], "en-US");
+        assert_eq!(after["app"]["logging"]["level"], "debug");
 
         let _ = fs::remove_dir_all(&dir);
     }

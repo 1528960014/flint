@@ -881,6 +881,9 @@ impl DaemonAcpBridge {
         let tid = turn_id.to_string();
         let cid = client_id.to_string();
         let user_text = content.to_string();
+        // The UI/journal only ever see `display` for this turn, so that is what a
+        // retry must resend.
+        let failure_user_input = display.to_string();
         tokio::spawn(async move {
             if is_first_turn || pending_history_seed.is_some() {
                 let mut prefix_blocks = Vec::new();
@@ -912,6 +915,7 @@ impl DaemonAcpBridge {
                     session_storage_path: storage_path,
                     timeout_seconds: None,
                     had_pending_history_seed,
+                    user_input: Some(failure_user_input),
                 },
             )
             .await;
@@ -1428,6 +1432,7 @@ impl DaemonAcpBridge {
                     session_storage_path,
                     timeout_seconds: request.timeout_seconds,
                     had_pending_history_seed,
+                    user_input: Some(request.prompt.clone()),
                 },
             )
             .await;
@@ -2686,6 +2691,10 @@ struct AcpStreamTurnParams {
     session_storage_path: Option<PathBuf>,
     timeout_seconds: Option<u64>,
     had_pending_history_seed: bool,
+    /// Original user-facing input for `dialog-turn-failed` attribution. The turn
+    /// is already materialized by `dialog-turn-started`, so this only enriches
+    /// the failed event payload; omitted when unknown.
+    user_input: Option<String>,
 }
 
 enum AcpTurnOutcome {
@@ -2730,6 +2739,7 @@ async fn execute_acp_stream_turn(
         session_storage_path,
         timeout_seconds,
         had_pending_history_seed,
+        user_input,
     } = params;
 
     let mut current_round_id: Option<String> = None;
@@ -2975,14 +2985,22 @@ async fn execute_acp_stream_turn(
             };
             terminal = Some((
                 "agentic://dialog-turn-failed",
-                json!({
-                    "sessionId": session_id,
-                    "turnId": turn_id,
-                    "error": error_string,
-                    "errorCategory": detail.as_ref().map(|d| &d.category),
-                    "errorDetail": detail,
-                    "subagentParentInfo": Value::Null,
-                }),
+                {
+                    let mut payload = json!({
+                        "sessionId": session_id,
+                        "turnId": turn_id,
+                        "error": error_string,
+                        "errorCategory": detail.as_ref().map(|d| &d.category),
+                        "errorDetail": detail,
+                        "subagentParentInfo": Value::Null,
+                    });
+                    if let Some(text) =
+                        user_input.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                    {
+                        payload["userInput"] = json!(text);
+                    }
+                    payload
+                },
             ));
             AcpTurnOutcome::Failed(error_string)
         }
@@ -3829,6 +3847,7 @@ fn register_acp_session_and_turn_commands(
                             session_storage_path,
                             timeout_seconds,
                             had_pending_history_seed,
+                            user_input: Some(user_input.clone()),
                         },
                     )
                     .await;

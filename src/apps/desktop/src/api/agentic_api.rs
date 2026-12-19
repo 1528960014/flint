@@ -3388,6 +3388,7 @@ pub async fn get_memory_paths(state: State<'_, AppState>) -> Result<MemoryPathsR
 
 #[tauri::command]
 pub async fn set_session_memory_mode(
+    runtime: State<'_, DesktopRuntimeContext>,
     request: SetSessionMemoryModeRequest,
 ) -> Result<SetSessionMemoryModeResponse, String> {
     let session_id = request.session_id.trim();
@@ -3409,6 +3410,20 @@ pub async fn set_session_memory_mode(
         request.remote_ssh_host.as_deref(),
     )
     .await?;
+
+    runtime
+        .session_application()
+        .ensure_workspace_runtime_ownership(desktop_session_scope(
+            request.workspace_id.clone(),
+            request
+                .workspace_path
+                .clone()
+                .unwrap_or_else(|| storage_path.to_string_lossy().to_string()),
+            request.remote_connection_id.clone(),
+            request.remote_ssh_host.clone(),
+        ))
+        .await
+        .map_err(|error| error.to_string())?;
 
     let sessions_dir = openbitfun_core::service::workspace_runtime::get_workspace_runtime_service_arc()
         .context_for_local_workspace(&storage_path)

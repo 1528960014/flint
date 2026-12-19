@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, IconButton, Input, StatusPill, Switch } from '@openbitfun/ui';
-import { Eye, EyeOff, FlaskConical, Save } from 'lucide-react';
+import { Eye, EyeOff, FlaskConical, RefreshCw, Save } from 'lucide-react';
 import { ConfigPageRow } from '@/infrastructure/config/components/common';
 import {
   CloudEmbeddingTestTimeoutError,
@@ -49,6 +49,7 @@ export function MemoryEmbeddingSettings({ api }: MemoryEmbeddingSettingsProps) {
   const [maskedKey, setMaskedKey] = useState('');
   const [showKey, setShowKey] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [reindexing, setReindexing] = useState(false);
   const [notice, setNotice] = useState('');
   const [testState, setTestState] = useState<TestState>({ kind: 'idle' });
 
@@ -172,6 +173,26 @@ export function MemoryEmbeddingSettings({ api }: MemoryEmbeddingSettingsProps) {
       writeConfig,
       writeConfig.enabled ? t('embedding.saved') : t('embedding.savedOff'),
     );
+  };
+
+  const handleReindex = async () => {
+    if (!activeApi.reindexMemories || reindexing || saving || status !== 'ready') {
+      return;
+    }
+    setReindexing(true);
+    setNotice('');
+    try {
+      const result = await activeApi.reindexMemories();
+      setNotice(t('embedding.reindexSuccess', { count: result.indexedCount }));
+    } catch (error) {
+      if (error instanceof MemoryWorkbenchUnavailableError) {
+        setNotice(t('embedding.errors.unavailable'));
+      } else {
+        setNotice(t('embedding.errors.reindexFailed', { error: errorMessage(error) }));
+      }
+    } finally {
+      setReindexing(false);
+    }
   };
 
   const handleTest = async () => {
@@ -365,6 +386,19 @@ export function MemoryEmbeddingSettings({ api }: MemoryEmbeddingSettingsProps) {
               )}
             </div>
             <div className="memory-embedding__action-buttons">
+              {config.enabled && activeApi.reindexMemories && (
+                <Button
+                  data-testid="memory-embedding-reindex"
+                  variant="outline"
+                  size="sm"
+                  leadingIcon={<RefreshCw size={14} aria-hidden />}
+                  disabled={status !== 'ready' || saving || reindexing}
+                  loading={reindexing}
+                  onClick={() => void handleReindex()}
+                >
+                  {t('embedding.actions.reindex')}
+                </Button>
+              )}
               <Button
                 data-testid="memory-embedding-test"
                 variant="outline"

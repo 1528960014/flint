@@ -21,6 +21,10 @@ const host = process.env.TAURI_DEV_HOST;
 const requireFromWebUi = createRequire(path.join(__dirname, 'package.json'));
 const { port: devPort, hmrPort } = resolveDevServerPorts();
 const { visualizeDevGuide } = requireFromWebUi('../../scripts/visualize-dev-kit.cjs');
+const {
+  generateVersionInfo,
+  ensureFreshVersionFiles,
+} = requireFromWebUi('../../scripts/generate-version.cjs');
 const designSystemUiSourceDirectory = path.resolve(
   __dirname,
   '../../design-system/packages/ui/src',
@@ -345,10 +349,24 @@ export default defineConfig(({ mode, command }) => {
     warnIfNativeWatchUnreliable();
   }
 
+  const repoRoot = path.resolve(__dirname, '../..');
+  const versionBuildEnv =
+    mode === 'development' || command === 'serve'
+      ? 'development'
+      : mode === 'preview'
+        ? 'preview'
+        : 'production';
+  // 构建或开发启动时确保版本元数据文件新鲜存在，同时通过 define 内联到 JS 产物，
+  // 避免打包态因缺失 version-injection.html 而退化为 0.0.0 + Epoch 0。
+  const buildVersionInfo = process.env.VITEST
+    ? generateVersionInfo(versionBuildEnv, { repoRoot })
+    : ensureFreshVersionFiles(versionBuildEnv, repoRoot, { repoRoot });
+
   return {
     base,
     define: {
-      'import.meta.env.OPENBITFUN_VISUALIZE_DEV_KIT': command === 'serve' && !!visualizeDevGuide(path.resolve(__dirname, '../..')),
+      'import.meta.env.OPENBITFUN_VISUALIZE_DEV_KIT': command === 'serve' && !!visualizeDevGuide(repoRoot),
+      __FLINT_BUILD_VERSION_INFO__: JSON.stringify(buildVersionInfo),
     },
     // Independent dev ports must not replace each other's optimized deps.
     // In-process generators use their own config and cache directory.

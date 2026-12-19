@@ -21,11 +21,14 @@ use openbitfun_core::infrastructure::try_get_path_manager_arc;
 use openbitfun_core::service::config::types::AIConfig;
 use openbitfun_core::service::config::ConfigService;
 use openbitfun_core::service::fingerprint_browser::{
-    build_chromium_launch_args, build_slipwing_browser_env, load_active_manifest,
-    remove_active_manifest, resolve_effective_executable_with_bundled, resolve_profiles_root,
-    resolve_runtime_root, save_active_manifest, FingerprintBrowserDownloadProgress,
-    FingerprintBrowserStatus, FingerprintProfile, FingerprintProfileStore,
-    FingerprintProfileUpsert, KernelManifest, KernelSource, LaunchMode, RunningBrowserInstance,
+    bidi_url_for_port, build_camoufox_launch_plan, build_chromium_launch_args,
+    build_slipwing_browser_env_for_engine, load_active_manifest_for_engine,
+    remove_active_manifest_for_engine, resolve_effective_executable_with_bundled,
+    resolve_engine_runtime_root, resolve_profiles_root, resolve_runtime_root,
+    save_active_manifest_for_engine, should_recycle_idle_instance,
+    FingerprintBrowserDownloadProgress, FingerprintBrowserStatus, FingerprintProfile,
+    FingerprintProfileStore, FingerprintProfileUpsert, KernelManifest, KernelSource, LaunchMode,
+    RunningBrowserInstance, BrowserEngineKind, BROWSER_PROTOCOL_BIDI, BROWSER_PROTOCOL_CDP,
     DEFAULT_FINGERPRINT_PROFILE_ID,
 };
 use openbitfun_core::util::process_manager;
@@ -47,10 +50,17 @@ pub struct PreviewTargetInfo {
 pub const FINGERPRINT_BROWSER_PROGRESS_EVENT: &str = "fingerprint-browser:download-progress";
 const GITHUB_RELEASES_API: &str =
     "https://api.github.com/repos/adryfish/fingerprint-chromium/releases?per_page=10";
+// `daijro/camoufox` was renamed to `daijro/camoucat` (GitHub redirects the
+// old API path, but asset names changed to `camoucat-<ver>-...` too).
+const CAMOUFOX_GITHUB_RELEASES_API: &str =
+    "https://api.github.com/repos/daijro/camoucat/releases?per_page=10";
+const CAMOUFOX_REPO_LABEL: &str = "daijro/camoucat";
 
 struct ManagedChild {
     child: Child,
     info: RunningBrowserInstance,
+    /// Idle clock: recycled when older than the configured `idle_timeout_secs`.
+    last_used_at: Instant,
 }
 
 pub struct FingerprintBrowserRuntime {
@@ -70,18 +80,54 @@ impl FingerprintBrowserRuntime {
         self.installing.load(Ordering::SeqCst)
     }
 
+    fn running_bidi_port(&self, profile_id: &str) -> Option<u16> {
+        let map = self.instances.lock().ok()?;
+        match map.get(profile_id) {
+            Some(managed) if managed.info.effective_engine() == BrowserEngineKind::Camoufox => {
+                managed.info.cdp_port
+            }
+            _ => None,
+        }
+    }
+
     fn prune_and_list_running(&self) -> Vec<RunningBrowserInstance> {
+        self.prune_and_list_running_with_timeout(0)
+    }
+
+    /// Prunes exited instances and recycles instances idle beyond
+    /// `idle_timeout_secs` (0 disables). Profile data dirs stay on disk.
+    fn prune_and_list_running_with_timeout(&self, idle_timeout_secs: u64) -> Vec<RunningBrowserInstance> {
+        let now = Instant::now();
         let Ok(mut map) = self.instances.lock() else {
             return Vec::new();
         };
         map.retain(|_, managed| match managed.child.try_wait() {
             Ok(Some(_)) => false,
-            Ok(None) => true,
+            Ok(None) => {
+                if should_recycle_idle_instance(managed.last_used_at, idle_timeout_secs, now) {
+                    info!(
+                        "Recycling idle fingerprint browser profile '{}' after {}s without use",
+                        managed.info.profile_id, idle_timeout_secs
+                    );
+                    let _ = managed.child.kill();
+                    let _ = managed.child.wait();
+                    return false;
+                }
+                true
+            }
             Err(_) => false,
         });
         let mut list: Vec<_> = map.values().map(|m| m.info.clone()).collect();
         list.sort_by(|a, b| a.profile_id.cmp(&b.profile_id));
         list
+    }
+
+    fn touch_profile(&self, profile_id: &str) {
+        if let Ok(mut map) = self.instances.lock() {
+            if let Some(managed) = map.get_mut(profile_id) {
+                managed.last_used_at = Instant::now();
+            }
+        }
     }
 
     pub fn stop_profile(&self, profile_id: &str) -> Result<bool, String> {
@@ -181,11 +227,62 @@ fn resolve_effective_kernel(
     user_data_dir: &Path,
     custom_executable_path: Option<&str>,
 ) -> Option<(PathBuf, KernelSource, Option<String>)> {
-    resolve_effective_executable_with_bundled(
-        user_data_dir,
-        custom_executable_path,
-        resolve_bundled_executable(),
-    )
+    resolve_effective_kernel_for_engine(user_data_dir, BrowserEngineKind::Chromium, custom_executable_path)
+        .map(|(exe, src, ver, _)| (exe, src, ver))
+}
+
+/// Engine-aware desktop kernel resolution (mirrors the daemon runtime):
+/// custom import → per-engine managed install → chromium fallback for
+/// camoufox configs → legacy `state.json` import.
+fn resolve_effective_kernel_for_engine(
+    user_data_dir: &Path,
+    engine: BrowserEngineKind,
+    custom_executable_path: Option<&str>,
+) -> Option<(PathBuf, KernelSource, Option<String>, BrowserEngineKind)> {
+    if let Some(custom) = custom_executable_path
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let path = PathBuf::from(custom);
+        if path.is_file() {
+            // An import is only valid for its own engine: never launch a
+            // Chromium binary as the Camoufox kernel (or vice versa).
+            match detect_engine_from_path(&path) {
+                Some(detected) if detected != engine => {
+                    warn!(
+                        "Ignoring fingerprint browser custom executable '{}' detected as {detected} while {engine} is configured",
+                        path.display()
+                    );
+                }
+                _ => {
+                    return Some((
+                        path,
+                        KernelSource::LocalImport,
+                        Some("local".to_string()),
+                        engine,
+                    ));
+                }
+            }
+        }
+    }
+    if let Some(manifest) = load_active_manifest_for_engine(user_data_dir, engine) {
+        return Some((
+            PathBuf::from(&manifest.executable_path),
+            manifest.source,
+            Some(manifest.version),
+            engine,
+        ));
+    }
+    if engine == BrowserEngineKind::Camoufox {
+        if let Some((exe, src, ver)) = resolve_effective_executable_with_bundled(
+            user_data_dir,
+            None,
+            resolve_bundled_executable(),
+        ) {
+            return Some((exe, src, ver, BrowserEngineKind::Chromium));
+        }
+    }
+    None
 }
 
 /// Computes Slipwing / `agent-browser` environment variables when the fingerprint
@@ -196,16 +293,25 @@ pub fn resolve_slipwing_env_for_config(ai: &AIConfig) -> Vec<(String, String)> {
         return Vec::new();
     }
     let user_data_dir = resolve_user_data_dir();
-    let Some((executable, _, _)) =
-        resolve_effective_kernel(&user_data_dir, cfg.custom_executable_path.as_deref())
-    else {
+    let Some((executable, _, _, effective_engine)) = resolve_effective_kernel_for_engine(
+        &user_data_dir,
+        cfg.engine,
+        cfg.custom_executable_path.as_deref(),
+    ) else {
         return Vec::new();
     };
     let store = FingerprintProfileStore::new(user_data_dir);
     let Ok(profile) = store.resolve_default_profile(&cfg.default_profile_id) else {
         return Vec::new();
     };
-    build_slipwing_browser_env(&executable, &profile)
+    // Refresh the idle clock on active Slipwing/Wisp env resolution so
+    // long-running automation tasks are never reaped mid-session.
+    let runtime = global_fingerprint_browser_runtime();
+    runtime.touch_profile(&profile.id);
+    // A running camoufox instance of the same profile exposes its live
+    // WebDriver BiDi port so the Wisp driver can attach to it directly.
+    let bidi_port = runtime.running_bidi_port(&profile.id);
+    build_slipwing_browser_env_for_engine(effective_engine, &executable, &profile, bidi_port)
 }
 
 /// Non-blocking startup bootstrap: if the fingerprint browser is enabled with
@@ -272,17 +378,22 @@ pub async fn get_status(
     let store = FingerprintProfileStore::new(user_data_dir.clone());
     let profiles = store.ensure_default_and_list()?;
 
-    let effective =
-        resolve_effective_kernel(&user_data_dir, cfg.custom_executable_path.as_deref());
+    let effective = resolve_effective_kernel_for_engine(
+        &user_data_dir,
+        cfg.engine,
+        cfg.custom_executable_path.as_deref(),
+    );
     let installed = effective.is_some();
-    let (executable_path, kernel_source, kernel_version) = match effective {
-        Some((exe, src, ver)) => (Some(exe.to_string_lossy().to_string()), Some(src), ver),
-        None => (None, None, None),
+    let (executable_path, kernel_source, kernel_version, status_engine) = match effective {
+        Some((exe, src, ver, engine)) => {
+            (Some(exe.to_string_lossy().to_string()), Some(src), ver, engine)
+        }
+        None => (None, None, None, cfg.engine),
     };
 
     let slipwing_injected = installed && cfg.enabled && cfg.use_with_slipwing;
     let runtime = global_fingerprint_browser_runtime();
-    let running_instances = runtime.prune_and_list_running();
+    let running_instances = runtime.prune_and_list_running_with_timeout(cfg.idle_timeout_secs);
 
     let default_profile_id = if profiles.iter().any(|p| p.id == cfg.default_profile_id) {
         cfg.default_profile_id
@@ -306,6 +417,9 @@ pub async fn get_status(
         installing: runtime.is_installing(),
         profiles,
         running_instances,
+        engine: Some(status_engine),
+        configured_engine: Some(cfg.engine),
+        idle_timeout_secs: Some(cfg.idle_timeout_secs),
         error: None,
     })
 }
@@ -370,6 +484,8 @@ pub async fn update_settings(
     enabled: Option<bool>,
     use_with_slipwing: Option<bool>,
     download_mirror_prefix: Option<Option<String>>,
+    engine: Option<BrowserEngineKind>,
+    idle_timeout_secs: Option<u64>,
 ) -> Result<(), String> {
     let mut ai: AIConfig = config_service
         .get_config(Some("ai"))
@@ -385,6 +501,29 @@ pub async fn update_settings(
         ai.fingerprint_browser.download_mirror_prefix = mirror_opt
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+    }
+    if let Some(next_engine) = engine {
+        if next_engine != ai.fingerprint_browser.engine {
+            // A custom import is engine-specific: a Chromium binary cannot
+            // serve as the Camoufox kernel and vice versa. Drop conflicting
+            // imports so the switch takes effect instead of launching the
+            // wrong engine.
+            let conflicting = ai
+                .fingerprint_browser
+                .custom_executable_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .and_then(|custom| detect_engine_from_path(Path::new(custom)))
+                .is_some_and(|detected| detected != next_engine);
+            if conflicting {
+                ai.fingerprint_browser.custom_executable_path = None;
+            }
+            ai.fingerprint_browser.engine = next_engine;
+        }
+    }
+    if let Some(idle) = idle_timeout_secs {
+        ai.fingerprint_browser.idle_timeout_secs = idle;
     }
     config_service
         .set_config("ai.fingerprint_browser", ai.fingerprint_browser)
@@ -440,25 +579,51 @@ fn find_chromium_executable(path: &Path) -> Option<PathBuf> {
 pub async fn import_local_executable(
     config_service: &Arc<ConfigService>,
     raw_path: &str,
+    engine_override: Option<BrowserEngineKind>,
 ) -> Result<String, String> {
     let trimmed = raw_path.trim();
     if trimmed.is_empty() {
         return Err("Local executable path cannot be empty".to_string());
     }
-    let resolved = find_chromium_executable(Path::new(trimmed)).ok_or_else(|| {
-        format!(
-            "Could not find Chromium executable (`chrome.exe` / `chrome`) at: {}",
-            trimmed
-        )
-    })?;
-    let canonical = dunce::canonicalize(&resolved).unwrap_or(resolved);
-    let canonical_str = canonical.to_string_lossy().to_string();
+    let path = Path::new(trimmed);
 
     let mut ai: AIConfig = config_service
         .get_config(Some("ai"))
         .await
         .map_err(|e| e.to_string())?;
+    // Resolve the engine this import belongs to: explicit request wins,
+    // otherwise the configured engine, otherwise auto-detect from the path
+    // (mirrors the daemon runtime).
+    let mut target_engine = engine_override.unwrap_or(ai.fingerprint_browser.engine);
+    if let Some(detected) = detect_engine_from_path(path) {
+        if let Some(explicit) = engine_override {
+            if explicit != detected {
+                return Err(format!(
+                    "Import path points to a {detected} kernel but the request asked for {explicit}"
+                ));
+            }
+        } else if detected != ai.fingerprint_browser.engine {
+            target_engine = detected;
+        }
+    }
+
+    let resolved = match target_engine {
+        BrowserEngineKind::Camoufox => find_camoufox_executable(path),
+        BrowserEngineKind::Chromium => find_chromium_executable(path),
+    }
+    .ok_or_else(|| match target_engine {
+        BrowserEngineKind::Camoufox => format!(
+            "Could not find Camoufox executable (`camoufox.exe` / `firefox.exe`) at: {trimmed}"
+        ),
+        BrowserEngineKind::Chromium => format!(
+            "Could not find Chromium executable (`chrome.exe` / `chrome`) at: {trimmed}"
+        ),
+    })?;
+    let canonical = dunce::canonicalize(&resolved).unwrap_or(resolved);
+    let canonical_str = canonical.to_string_lossy().to_string();
+
     ai.fingerprint_browser.custom_executable_path = Some(canonical_str.clone());
+    ai.fingerprint_browser.engine = target_engine;
     ai.fingerprint_browser.enabled = true;
     config_service
         .set_config("ai.fingerprint_browser", ai.fingerprint_browser)
@@ -466,7 +631,7 @@ pub async fn import_local_executable(
         .map_err(|e| e.to_string())?;
 
     info!(
-        "Imported local fingerprint Chromium executable: {}",
+        "Imported local fingerprint {target_engine} executable: {}",
         canonical_str
     );
     Ok(canonical_str)
@@ -480,14 +645,21 @@ pub async fn uninstall_kernel(
     runtime.stop_all();
 
     let user_data_dir = resolve_user_data_dir();
-    if let Some(manifest) = load_active_manifest(&user_data_dir) {
+    let engine = {
+        let ai: AIConfig = config_service
+            .get_config(Some("ai"))
+            .await
+            .map_err(|e| e.to_string())?;
+        ai.fingerprint_browser.engine
+    };
+    if let Some(manifest) = load_active_manifest_for_engine(&user_data_dir, engine) {
         let install_dir = PathBuf::from(&manifest.install_dir);
-        let runtime_root = resolve_runtime_root(&user_data_dir);
+        let runtime_root = resolve_engine_runtime_root(&user_data_dir, engine);
         if install_dir.starts_with(&runtime_root) && install_dir.exists() {
             let _ = std::fs::remove_dir_all(&install_dir);
         }
     }
-    remove_active_manifest(&user_data_dir)?;
+    remove_active_manifest_for_engine(&user_data_dir, engine)?;
 
     let mut ai: AIConfig = config_service
         .get_config(Some("ai"))
@@ -496,8 +668,9 @@ pub async fn uninstall_kernel(
     if clear_custom_path {
         ai.fingerprint_browser.custom_executable_path = None;
     }
-    let still_has_exe = resolve_effective_kernel(
+    let still_has_exe = resolve_effective_kernel_for_engine(
         &user_data_dir,
+        ai.fingerprint_browser.engine,
         ai.fingerprint_browser.custom_executable_path.as_deref(),
     )
     .is_some();
@@ -510,7 +683,7 @@ pub async fn uninstall_kernel(
         .await
         .map_err(|e| e.to_string())?;
 
-    info!("Uninstalled managed fingerprint Chromium kernel");
+    info!("Uninstalled managed {engine} kernel");
     Ok(())
 }
 
@@ -545,6 +718,156 @@ fn asset_matches_host(name: &str) -> bool {
     {
         lower.ends_with("_macos.dmg")
     }
+}
+
+/// Matches `daijro/camoucat` (formerly `daijro/camoufox`) release assets for
+/// the current host (portable `.zip` only, `camoufox-`/`camoucat-` prefixed;
+/// Windows requires `win` + `x86_64`/`win64`/`x64`, rejecting source bundles,
+/// signature sidecars, installers, and non-x64 arches; Linux accepts the real
+/// `lin.` marker plus legacy `linux`).
+fn camoufox_asset_matches(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if !(lower.starts_with("camoufox-") || lower.starts_with("camoucat-")) {
+        return false;
+    }
+    if !lower.ends_with(".zip") {
+        return false;
+    }
+    const COMMON_BANNED: [&str; 13] = [
+        "source",
+        "sig",
+        "sha256",
+        "sha512",
+        "checksum",
+        "sums",
+        "sbom",
+        "installer",
+        "setup",
+        "tar",
+        ".json",
+        ".txt",
+        "dmg",
+    ];
+    if COMMON_BANNED.iter().any(|banned| lower.contains(banned)) {
+        return false;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        const WIN_BANNED: [&str; 9] = [
+            "android",
+            "arm64",
+            "aarch64",
+            "i686",
+            "win32",
+            "lin.",
+            "linux",
+            "mac.",
+            "darwin",
+        ];
+        lower.contains("win")
+            && (lower.contains("x86_64") || lower.contains("win64") || lower.contains("x64"))
+            && !WIN_BANNED.iter().any(|banned| lower.contains(banned))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        const LINUX_BANNED: [&str; 6] = ["android", "arm64", "aarch64", "i686", "win", "mac."];
+        (lower.contains("lin.") || lower.contains("linux"))
+            && lower.contains("x86_64")
+            && !LINUX_BANNED.iter().any(|banned| lower.contains(banned))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        const MAC_BANNED: [&str; 4] = ["android", "win", "lin.", "linux"];
+        (lower.contains("mac.") || lower.contains("macos"))
+            && !MAC_BANNED.iter().any(|banned| lower.contains(banned))
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "linux"), not(target_os = "macos")))]
+    {
+        false
+    }
+}
+
+/// Detects which engine an executable path points at by its file name
+/// (mirrors the daemon runtime helper).
+fn detect_engine_from_file_name(name: &str) -> Option<BrowserEngineKind> {
+    let lower = name.to_ascii_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+    const CAMOUFOX_STEMS: [&str; 3] = ["camoufox", "camoucat", "firefox"];
+    const CHROMIUM_STEMS: [&str; 6] = [
+        "chrome",
+        "chromium",
+        "chromium-browser",
+        "google-chrome",
+        "google chrome",
+        "googlechrome",
+    ];
+    if CAMOUFOX_STEMS.contains(&stem) {
+        Some(BrowserEngineKind::Camoufox)
+    } else if CHROMIUM_STEMS.contains(&stem) {
+        Some(BrowserEngineKind::Chromium)
+    } else {
+        None
+    }
+}
+
+/// Detects the engine of a user-supplied file or directory path.
+fn detect_engine_from_path(path: &Path) -> Option<BrowserEngineKind> {
+    if path.is_file() {
+        let name = path.file_name().and_then(|n| n.to_str())?;
+        return detect_engine_from_file_name(name);
+    }
+    if !path.is_dir() {
+        return None;
+    }
+    if find_camoufox_executable(path).is_some() {
+        return Some(BrowserEngineKind::Camoufox);
+    }
+    if find_chromium_executable(path).is_some() {
+        return Some(BrowserEngineKind::Chromium);
+    }
+    None
+}
+
+/// Locates a Camoufox / Firefox executable inside a file or extracted directory.
+fn find_camoufox_executable(path: &Path) -> Option<PathBuf> {
+    if path.is_file() {
+        return Some(path.to_path_buf());
+    }
+    if !path.is_dir() {
+        return None;
+    }
+
+    #[cfg(target_os = "windows")]
+    let target_names: &[&str] = &["camoufox.exe", "camoucat.exe", "firefox.exe"];
+    #[cfg(all(not(target_os = "windows")))]
+    let target_names: &[&str] = &["camoufox", "camoucat", "firefox"];
+
+    let mut queue = std::collections::VecDeque::new();
+    queue.push_back((path.to_path_buf(), 0usize));
+    while let Some((dir, depth)) = queue.pop_front() {
+        if depth > 4 {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let entry_path = entry.path();
+            if entry_path.is_file() {
+                if let Some(name) = entry_path.file_name().and_then(|n| n.to_str()) {
+                    if target_names
+                        .iter()
+                        .any(|target| name.eq_ignore_ascii_case(target))
+                    {
+                        return Some(entry_path);
+                    }
+                }
+            } else if entry_path.is_dir() {
+                queue.push_back((entry_path, depth + 1));
+            }
+        }
+    }
+    None
 }
 
 fn apply_mirror_prefix(url: &str, mirror_prefix: Option<&str>) -> String {
@@ -669,11 +992,19 @@ pub async fn install_latest_kernel(
         .get_config(Some("ai"))
         .await
         .map_err(|e| e.to_string())?;
+    let engine = ai.fingerprint_browser.engine;
     let mirror = mirror_override
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .or(ai.fingerprint_browser.download_mirror_prefix.as_deref());
+
+    let (releases_api, repo_label) = match engine {
+        BrowserEngineKind::Camoufox => (CAMOUFOX_GITHUB_RELEASES_API, CAMOUFOX_REPO_LABEL),
+        BrowserEngineKind::Chromium => {
+            (GITHUB_RELEASES_API, "adryfish/fingerprint-chromium")
+        }
+    };
 
     emit_progress(
         app.as_ref(),
@@ -683,7 +1014,7 @@ pub async fn install_latest_kernel(
             downloaded_bytes: 0,
             total_bytes: None,
             percent: None,
-            message: Some("正在查询 adryfish/fingerprint-chromium 最新版本...".to_string()),
+            message: Some(format!("正在查询 {repo_label} 最新版本...")),
         },
     );
 
@@ -694,7 +1025,7 @@ pub async fn install_latest_kernel(
         .map_err(|e| format!("Failed to initialize HTTP client: {e}"))?;
 
     let releases: Vec<GitHubRelease> = client
-        .get(GITHUB_RELEASES_API)
+        .get(releases_api)
         .send()
         .await
         .map_err(|e| format!("Failed to query GitHub Releases: {e}"))?
@@ -704,22 +1035,25 @@ pub async fn install_latest_kernel(
         .await
         .map_err(|e| format!("Failed to parse GitHub Releases response: {e}"))?;
 
+    let asset_filter = |name: &str| match engine {
+        BrowserEngineKind::Camoufox => camoufox_asset_matches(name),
+        BrowserEngineKind::Chromium => asset_matches_host(name),
+    };
+
     let (release_tag, asset_name, asset_url, asset_size) = releases
         .into_iter()
         .filter(|r| !r.draft)
         .find_map(|r| {
             r.assets
                 .into_iter()
-                .find(|a| asset_matches_host(&a.name))
+                .find(|a| asset_filter(&a.name))
                 .map(|a| (r.tag_name, a.name, a.browser_download_url, a.size))
         })
-        .ok_or_else(|| {
-            "No matching adryfish/fingerprint-chromium release asset found for this OS".to_string()
-        })?;
+        .ok_or_else(|| format!("No matching {repo_label} release asset found for this OS"))?;
 
     let download_url = apply_mirror_prefix(&asset_url, mirror);
     let user_data_dir = resolve_user_data_dir();
-    let runtime_root = resolve_runtime_root(&user_data_dir);
+    let runtime_root = resolve_engine_runtime_root(&user_data_dir, engine);
     let staging_dir = runtime_root.join(format!(".staging-{}", uuid::Uuid::new_v4().simple()));
     std::fs::create_dir_all(&staging_dir).map_err(|e| e.to_string())?;
     let archive_path = staging_dir.join(&asset_name);
@@ -799,8 +1133,17 @@ pub async fn install_latest_kernel(
             .await
             .map_err(|e| e.to_string())??;
 
-        let extracted_exe = find_chromium_executable(&extract_dir).ok_or_else(|| {
-            "Extracted archive did not contain a recognizable Chromium executable".to_string()
+        let extracted_exe = match engine {
+            BrowserEngineKind::Camoufox => find_camoufox_executable(&extract_dir),
+            BrowserEngineKind::Chromium => find_chromium_executable(&extract_dir),
+        }
+        .ok_or_else(|| match engine {
+            BrowserEngineKind::Camoufox => {
+                "Extracted archive did not contain a recognizable Camoufox executable (`camoufox.exe` / `firefox.exe`)".to_string()
+            }
+            BrowserEngineKind::Chromium => {
+                "Extracted archive did not contain a recognizable Chromium executable".to_string()
+            }
         })?;
         let rel_exe = extracted_exe
             .strip_prefix(&extract_dir)
@@ -827,7 +1170,7 @@ pub async fn install_latest_kernel(
             sha256: None,
             installed_at: chrono::Utc::now().to_rfc3339(),
         };
-        save_active_manifest(&user_data_dir, &manifest)?;
+        save_active_manifest_for_engine(&user_data_dir, engine, &manifest)?;
 
         // Enable managed fingerprint browser automatically on successful install.
         let mut next_ai: AIConfig = config_service
@@ -854,8 +1197,8 @@ pub async fn install_latest_kernel(
         );
 
         info!(
-            "Installed fingerprint-chromium {} at {}",
-            manifest.version, manifest.executable_path
+            "Installed {} {} at {}",
+            engine, manifest.version, manifest.executable_path
         );
         Ok(manifest)
     }
@@ -915,6 +1258,20 @@ async fn probe_cdp_ws_endpoint(port: u16, timeout: Duration) -> Option<String> {
     None
 }
 
+/// TCP loopback readiness probe for the Camoufox WebDriver BiDi debugging port
+/// (Firefox serves no Chromium-style `/json/version` endpoint).
+async fn probe_bidi_port_ready(port: u16, timeout: Duration) -> bool {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if tokio::net::TcpStream::connect(addr).await.is_ok() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
 pub async fn launch_profile(
     config_service: &Arc<ConfigService>,
     profile_id: Option<&str>,
@@ -927,12 +1284,13 @@ pub async fn launch_profile(
         .await
         .map_err(|e| e.to_string())?;
     let user_data_dir = resolve_user_data_dir();
-    let (executable, _, _) = resolve_effective_kernel(
+    let (executable, _, _, effective_engine) = resolve_effective_kernel_for_engine(
         &user_data_dir,
+        ai.fingerprint_browser.engine,
         ai.fingerprint_browser.custom_executable_path.as_deref(),
     )
     .ok_or_else(|| {
-        "Fingerprint Chromium kernel is not installed. Please install or import it in Settings -> Browser & Desktop Control.".to_string()
+        "Fingerprint browser kernel is not installed. Please install or import it in Settings -> Browser & Desktop Control.".to_string()
     })?;
 
     let store = FingerprintProfileStore::new(user_data_dir);
@@ -945,13 +1303,16 @@ pub async fn launch_profile(
     })?;
 
     let runtime = global_fingerprint_browser_runtime();
-    let _ = runtime.prune_and_list_running();
+    let _ = runtime.prune_and_list_running_with_timeout(ai.fingerprint_browser.idle_timeout_secs);
 
     // Reuse an already-running compatible instance for the same profile.
     if let Ok(map) = runtime.instances.lock() {
         if let Some(existing) = map.get(&profile.id) {
             if existing.info.mode == mode && (mode == LaunchMode::Cdp || existing.info.headed == headed) {
-                return Ok(existing.info.clone());
+                let info = existing.info.clone();
+                drop(map);
+                runtime.touch_profile(&profile.id);
+                return Ok(info);
             }
         }
     }
@@ -969,37 +1330,76 @@ pub async fn launch_profile(
         LaunchMode::Cdp => Some(allocate_loopback_port()?),
         LaunchMode::Login => None,
     };
-    let args = build_chromium_launch_args(
-        &profile,
-        &profile_dir,
-        cdp_port,
-        !effective_headed,
-        initial_url,
-    );
+
+    let headless = !effective_headed;
+    let (args, engine_env) = if effective_engine == BrowserEngineKind::Camoufox {
+        let plan = build_camoufox_launch_plan(&profile, &profile_dir, cdp_port, mode, headless);
+        let mut args = plan.args;
+        // Firefox-style positional initial navigation URL (sanitized upstream).
+        if let Some(url) = initial_url.map(str::trim).filter(|s| !s.is_empty() && !s.starts_with('-')) {
+            args.push(url.to_string());
+        }
+        (args, plan.env)
+    } else {
+        (
+            build_chromium_launch_args(
+                &profile,
+                &profile_dir,
+                cdp_port,
+                headless,
+                initial_url,
+            ),
+            Vec::new(),
+        )
+    };
 
     let mut cmd = process_manager::create_command(&executable);
     cmd.args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    for (key, value) in &engine_env {
+        cmd.env(key, value);
+    }
 
     let child = cmd
         .spawn()
         .map_err(|e| format!("Failed to spawn fingerprint Chromium: {e}"))?;
     let pid = child.id();
 
-    let (cdp_url, ws_endpoint) = if let Some(port) = cdp_port {
+    let (cdp_url, ws_endpoint, bidi_url, protocol) = if let Some(port) = cdp_port {
         let base_url = format!("http://127.0.0.1:{port}");
-        let ws = probe_cdp_ws_endpoint(port, Duration::from_secs(15)).await;
-        if ws.is_none() {
-            warn!(
-                "Fingerprint Chromium profile '{}' started (pid {}) on port {}, but /json/version did not respond within 15s",
-                profile.id, pid, port
-            );
+        if effective_engine == BrowserEngineKind::Camoufox {
+            let ready = probe_bidi_port_ready(port, Duration::from_secs(15)).await;
+            if !ready {
+                warn!(
+                    "Camoufox profile '{}' started (pid {}) on port {}, but the WebDriver BiDi port was not ready within 15s",
+                    profile.id, pid, port
+                );
+            }
+            (
+                Some(base_url),
+                None,
+                ready.then(|| bidi_url_for_port(port)),
+                Some(BROWSER_PROTOCOL_BIDI.to_string()),
+            )
+        } else {
+            let ws = probe_cdp_ws_endpoint(port, Duration::from_secs(15)).await;
+            if ws.is_none() {
+                warn!(
+                    "Fingerprint Chromium profile '{}' started (pid {}) on port {}, but /json/version did not respond within 15s",
+                    profile.id, pid, port
+                );
+            }
+            (
+                Some(base_url),
+                ws,
+                None,
+                Some(BROWSER_PROTOCOL_CDP.to_string()),
+            )
         }
-        (Some(base_url), ws)
     } else {
-        (None, None)
+        (None, None, None, Some(BROWSER_PROTOCOL_CDP.to_string()))
     };
 
     let info = RunningBrowserInstance {
@@ -1011,6 +1411,9 @@ pub async fn launch_profile(
         cdp_port,
         cdp_url,
         ws_endpoint,
+        engine: Some(effective_engine),
+        bidi_url,
+        protocol,
         user_data_dir: profile_dir.to_string_lossy().to_string(),
         started_at: chrono::Utc::now().to_rfc3339(),
     };
@@ -1021,13 +1424,14 @@ pub async fn launch_profile(
             ManagedChild {
                 child,
                 info: info.clone(),
+                last_used_at: Instant::now(),
             },
         );
     }
 
     info!(
-        "Launched fingerprint Chromium profile '{}' ({:?}, pid {}, cdp={:?})",
-        info.profile_id, info.mode, info.pid, info.cdp_url
+        "Launched fingerprint browser profile '{}' ({:?}, engine {}, pid {}, cdp={:?})",
+        info.profile_id, info.mode, effective_engine, info.pid, info.cdp_url
     );
     Ok(info)
 }

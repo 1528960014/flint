@@ -783,5 +783,56 @@ fn fold_aged_tool_outputs_folds_old_oversized_results_and_preserves_recent_acros
     );
 }
 
+#[test]
+fn sticky_epistemic_decay_cutoff_preserves_usage_checkpoint_and_prevents_flip_flop() {
+    use crate::compaction::{
+        estimate_context_tokens, fold_aged_tool_outputs_up_to, make_usage_checkpoint,
+        EpistemicDecayPolicy,
+    };
+    let mut cfg = crate::FreehandConfig::default();
+    cfg.provider = ProviderKind::OpenAiChat;
+    cfg.model = "Qwen3.8-Flash-Next-Uncensored".into();
+    let policy = EpistemicDecayPolicy {
+        protect_recent_items: 2,
+        min_fold_chars: 1_000,
+        folded_max_chars: 300,
+    };
+    let huge: String = (0..120)
+        .map(|i| format!("line-{i:03}: 中文日志输出内容用于验证粘性折叠前缀稳定性"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    // 第 N 轮：触发粘性折叠，锁定 cutoff = 2，并用折叠后的 wire_items 生成 usage checkpoint。
+    let raw_round_n = vec![
+        json!({"role": "user", "content": "开始任务"}),
+        json!({"role": "tool", "tool_call_id": "t1", "content": huge}),
+        json!({"role": "assistant", "content": "继续"}),
+        json!({"role": "tool", "tool_call_id": "t2", "content": "ok"}),
+    ];
+    let mut wire_n = raw_round_n.clone();
+    let cutoff = wire_n.len() - policy.protect_recent_items;
+    let first_decay = fold_aged_tool_outputs_up_to(&mut wire_n, cfg.provider, policy, cutoff);
+    assert_eq!(first_decay.folded_outputs, 1);
+    let measured_tokens = 140_000u64;
+    let cp = make_usage_checkpoint(&cfg, "sys", &[], &wire_n, measured_tokens);
+
+    // 第 N+1 轮：新增一条 assistant + tool 消息，先按粘性 cutoff 重放折叠再估算上下文。
+    let mut wire_n1 = raw_round_n;
+    wire_n1.push(json!({"role": "assistant", "content": "下一步"}));
+    wire_n1.push(json!({"role": "tool", "tool_call_id": "t3", "content": huge}));
+    let replay = fold_aged_tool_outputs_up_to(&mut wire_n1, cfg.provider, policy, cutoff);
+    assert_eq!(replay.folded_outputs, 1);
+
+    // 前缀必须与上一轮 checkpoint 100% 字节一致，从而命中精确 token 而非回退到粗略估算。
+    assert_eq!(&wire_n1[..wire_n.len()], &wire_n[..]);
+    let est = estimate_context_tokens(&cfg, "sys", &[], &wire_n1, Some(&cp));
+    assert!(
+        est > measured_tokens,
+        "粘性折叠后前缀应命中 checkpoint 精确基准 ({measured_tokens}) 并叠加增量，实际={est}"
+    );
+    // 后续新增的旧工具输出在 cutoff 未推进前保持原样，不破坏后缀缓存。
+    assert_eq!(wire_n1[5]["content"].as_str().unwrap(), huge);
+}
+
 #[path = "compaction_manifest_tests.rs"]
 mod manifest;

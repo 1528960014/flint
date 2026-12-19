@@ -330,7 +330,7 @@ const RemoteDevicesSettingsPage: React.FC = () => {
               {remoteStatus && typeof remoteStatus.remote_control_allowed === 'boolean' && (
                 <ConfigPageRow
                   label={t('remoteDevices.companion.allowControl', { defaultValue: '允许远端设备操控本机' })}
-                  description={t('remoteDevices.companion.allowControlDesc', { defaultValue: '关闭时已配对设备仅可只读查看，不可下发写指令' })}
+                  description={t('remoteDevices.companion.allowControlLegacyDesc', { defaultValue: '仅作用于旧版 Relay 连接；关闭时旧版远端客户端不可下发写指令（不影响新版手机网关）' })}
                   align="center"
                 >
                   <Switch
@@ -407,7 +407,6 @@ const RemoteDevicesSettingsPage: React.FC = () => {
                 options={[
                   { value: 'Agent', label: 'SSH Agent' },
                   { value: 'PrivateKey', label: t('remoteDevices.ssh.authPrivateKey', { defaultValue: '私钥文件' }) },
-                  { value: 'Password', label: t('remoteDevices.ssh.authPassword', { defaultValue: '密码' }) },
                 ]}
                 onValueChange={(val) => setDraftAuthKind(String(Array.isArray(val) ? val[0] : val) as SimpleAuthKind)}
               />

@@ -101,19 +101,42 @@ async fn presets_discovery_returns_builtin_presets() {
     let presets: Vec<HarnessPresetInfo> =
         serde_json::from_value(resp.result.unwrap()).unwrap();
     let ids: Vec<&str> = presets.iter().map(|p| p.id.as_str()).collect();
-    assert!(ids.contains(&"standard"));
-    assert!(ids.contains(&"plan"));
-    assert!(ids.contains(&"verify"));
-    assert!(ids.contains(&"debug"));
-    assert!(ids.contains(&"swarm"));
-    assert!(ids.contains(&"autopilot"));
-    assert!(ids.contains(&"code"));
-    assert!(ids.contains(&"freehand"));
-    assert!(ids.contains(&"research"));
-    assert!(ids.contains(&"review"));
-    assert!(ids.contains(&"creator"));
+    // Exactly the six full-scenario core modes, no retired extras.
+    assert_eq!(
+        ids,
+        vec!["standard", "plan", "research", "review", "autopilot", "freehand"]
+    );
 
     let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn retired_agent_types_map_onto_the_six_core_presets() {
+    // Core modes stay identity-mapped.
+    for core in ["standard", "plan", "research", "review", "autopilot", "freehand"] {
+        assert_eq!(map_agent_type_to_preset(core), core);
+    }
+    // Aliases keep their existing targets.
+    assert_eq!(map_agent_type_to_preset("claw"), "standard");
+    assert_eq!(map_agent_type_to_preset("architect"), "plan");
+    assert_eq!(map_agent_type_to_preset("goal"), "autopilot");
+    // Retired modes map smoothly so old sessions and saved configs never break.
+    assert_eq!(map_agent_type_to_preset("verify"), "autopilot");
+    assert_eq!(map_agent_type_to_preset("flint:verify"), "autopilot");
+    for retired in ["code", "ptc", "debug", "swarm", "orchestrate", "orchestrator", "creator"] {
+        assert_eq!(
+            map_agent_type_to_preset(retired),
+            "standard",
+            "retired mode `{retired}`"
+        );
+        assert_eq!(
+            map_agent_type_to_preset(&format!("kernel:{retired}")),
+            "standard",
+            "retired mode `kernel:{retired}`"
+        );
+    }
+    // Custom preset IDs pass through untouched.
+    assert_eq!(map_agent_type_to_preset("rust-auditor"), "rust-auditor");
 }
 
 #[tokio::test]
@@ -1450,6 +1473,187 @@ fn event_bridge_enforces_canonical_session_id_and_zero_based_turn_index() {
     assert_eq!(bridge.active_turn_id(), None);
 }
 
+fn capture_failed_events(log: &Arc<StdMutex<Vec<(String, Value)>>>) -> Vec<Value> {
+    log.lock()
+        .unwrap()
+        .iter()
+        .filter(|(name, _)| name == "agentic://dialog-turn-failed")
+        .map(|(_, payload)| payload.clone())
+        .collect()
+}
+
+#[test]
+fn dialog_turn_failed_carries_bound_user_input_on_first_packet_failure() {
+    let captured: Arc<StdMutex<Vec<(String, Value)>>> = Arc::new(StdMutex::new(Vec::new()));
+    let captured_clone = Arc::clone(&captured);
+    let publisher: RawEventPublisher = Arc::new(move |name, payload| {
+        captured_clone
+            .lock()
+            .unwrap()
+            .push((name.to_string(), payload));
+    });
+    let bridge = Arc::new(DaemonEventBridge::with_publisher("flowchat-failed-1", publisher));
+    bridge.set_next_turn_metadata(TurnStartMetadata {
+        user_input: "帮我查一下天气".to_string(),
+        user_message_metadata: Some(json!({ "kind": "btw" })),
+        ..Default::default()
+    });
+    let _pending = bridge.begin_pending_turn(Some("turn-first-packet"));
+
+    // 0-round first-packet failure: the kernel settles the turn without TurnStarted.
+    bridge.emit(KernelEvent::TurnCompleted {
+        session_id: "kernel-internal".to_string(),
+        turn_id: "turn-first-packet".to_string(),
+        status: "error".to_string(),
+        summary: "tls handshake eof".to_string(),
+    });
+
+    let failed = capture_failed_events(&captured);
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0]["userInput"], "帮我查一下天气");
+    assert_eq!(failed[0]["userMessageMetadata"]["kind"], "btw");
+    assert!(failed[0].get("originalUserInput").is_none());
+}
+
+#[test]
+fn dialog_turn_failed_after_start_carries_snapshotted_user_input() {
+    let captured: Arc<StdMutex<Vec<(String, Value)>>> = Arc::new(StdMutex::new(Vec::new()));
+    let captured_clone = Arc::clone(&captured);
+    let publisher: RawEventPublisher = Arc::new(move |name, payload| {
+        captured_clone
+            .lock()
+            .unwrap()
+            .push((name.to_string(), payload));
+    });
+    let bridge = Arc::new(DaemonEventBridge::with_publisher("flowchat-failed-2", publisher));
+    bridge.set_next_turn_metadata(TurnStartMetadata {
+        user_input: "second prompt".to_string(),
+        original_user_input: Some(" second prompt ".to_string()),
+        ..Default::default()
+    });
+    let _pending = bridge.begin_pending_turn(Some("turn-live"));
+    bridge.emit(KernelEvent::TurnStarted {
+        manual_compaction: false,
+        session_id: "kernel-internal".to_string(),
+        turn_id: "turn-live".to_string(),
+        turn_index: 1,
+    });
+    bridge.emit(KernelEvent::TurnCompleted {
+        session_id: "kernel-internal".to_string(),
+        turn_id: "turn-live".to_string(),
+        status: "error".to_string(),
+        summary: "boom".to_string(),
+    });
+
+    let failed = capture_failed_events(&captured);
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0]["userInput"], "second prompt");
+    assert_eq!(failed[0]["originalUserInput"], " second prompt ");
+}
+
+#[test]
+fn dialog_turn_failed_does_not_misattribute_a_queued_turns_input() {
+    let captured: Arc<StdMutex<Vec<(String, Value)>>> = Arc::new(StdMutex::new(Vec::new()));
+    let captured_clone = Arc::clone(&captured);
+    let publisher: RawEventPublisher = Arc::new(move |name, payload| {
+        captured_clone
+            .lock()
+            .unwrap()
+            .push((name.to_string(), payload));
+    });
+    let bridge = Arc::new(DaemonEventBridge::with_publisher("flowchat-failed-3", publisher));
+    // turn-queued runs first with no admission metadata; a later turn is queued
+    // behind it carrying its own prompt.
+    let _pending_first = bridge.begin_pending_turn(Some("turn-queued"));
+    bridge.set_next_turn_metadata(TurnStartMetadata {
+        user_input: "queued prompt".to_string(),
+        ..Default::default()
+    });
+    let _pending_second = bridge.begin_pending_turn(Some("turn-second"));
+
+    bridge.emit(KernelEvent::TurnCompleted {
+        session_id: "kernel-internal".to_string(),
+        turn_id: "turn-queued".to_string(),
+        status: "error".to_string(),
+        summary: "stuck before start".to_string(),
+    });
+    // The queued turn's own failure must still carry its own input.
+    bridge.emit(KernelEvent::TurnCompleted {
+        session_id: "kernel-internal".to_string(),
+        turn_id: "turn-second".to_string(),
+        status: "error".to_string(),
+        summary: "also failed".to_string(),
+    });
+
+    let failed = capture_failed_events(&captured);
+    assert_eq!(failed.len(), 2);
+    // No input was bound to the first turn: omit the field instead of leaking
+    // the queued turn's prompt onto its event.
+    assert!(failed[0].get("userInput").is_none());
+    assert_eq!(failed[1]["userInput"], "queued prompt");
+}
+
+#[test]
+fn dialog_turn_failed_falls_back_to_unbound_child_bridge_metadata() {
+    let captured: Arc<StdMutex<Vec<(String, Value)>>> = Arc::new(StdMutex::new(Vec::new()));
+    let captured_clone = Arc::clone(&captured);
+    let publisher: RawEventPublisher = Arc::new(move |name, payload| {
+        captured_clone
+            .lock()
+            .unwrap()
+            .push((name.to_string(), payload));
+    });
+    let bridge = Arc::new(DaemonEventBridge::with_publisher("flowchat-failed-4", publisher));
+    // Child bridges set admission metadata without going through begin_pending_turn.
+    bridge.set_next_turn_metadata(TurnStartMetadata {
+        user_input: "child prompt".to_string(),
+        ..Default::default()
+    });
+
+    bridge.emit(KernelEvent::TurnCompleted {
+        session_id: "kernel-internal".to_string(),
+        turn_id: "turn-child".to_string(),
+        status: "error".to_string(),
+        summary: "failed before start".to_string(),
+    });
+
+    let failed = capture_failed_events(&captured);
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0]["userInput"], "child prompt");
+}
+
+#[test]
+fn bridge_preserves_spec_names_and_normalizes_deferred_exec_once() {
+    let captured = Arc::new(StdMutex::new(Vec::new()));
+    let sink = Arc::clone(&captured);
+    let bridge = DaemonEventBridge::with_publisher("mapping", Arc::new(move |name, payload| {
+        if name == "agentic://tool-event" {
+            sink.lock().unwrap().push(payload["toolEvent"].clone());
+        }
+    }));
+    let spec = json!({"names":["WebFetch","Search"]});
+    for (id, name, effective, input) in [
+        ("spec", "GetToolSpec", None, spec.clone()),
+        ("raw", "CallDeferredTool", Some("ExecCommand"), json!({"command":"pwd"})),
+        ("wrapped", "CallDeferredTool", Some("ExecCommand"),
+            json!({"tool_name":"ExecCommand","args":{"cmd":"pwd","command":"pwd"}})),
+    ] {
+        bridge.emit(KernelEvent::ToolStarted {
+            call_id: id.into(),
+            tool_name: name.into(),
+            effective_tool_name: effective.map(str::to_owned),
+            input,
+            description: name.into(),
+        });
+    }
+    let events = captured.lock().unwrap();
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[0]["params"], spec);
+    for event in &events[1..] {
+        assert_eq!(event["params"], json!({"tool_name":"ExecCommand","args":{"cmd":"pwd"}}));
+    }
+}
+
 #[test]
 fn deferred_tool_wrapping_exec_cmd_mirror_retry_and_journal_backfill() {
     let captured: Arc<StdMutex<Vec<(String, Value)>>> = Arc::new(StdMutex::new(Vec::new()));
@@ -1548,7 +1752,8 @@ fn deferred_tool_wrapping_exec_cmd_mirror_retry_and_journal_backfill() {
         .iter()
         .find(|(n, p)| n == "agentic://tool-event" && p["toolEvent"]["tool_id"] == "c-exec" && p["toolEvent"]["event_type"] == "Started")
         .unwrap();
-    assert_eq!(exec_started.1["toolEvent"]["params"]["cmd"], "ls -la");
+    assert_eq!(exec_started.1["toolEvent"]["params"],
+        json!({"cmd":"ls -la", "description":"List files"}));
 
     let exec_failed = events
         .iter()
@@ -1866,6 +2071,77 @@ async fn native_delegation_selection_roundtrips_through_tier_only_reuse_and_cold
 }
 
 #[tokio::test]
+async fn native_completion_is_durable_before_publication_and_survives_late_checkpoints() {
+    let base = make_temp_base("native-completion");
+    let (_, mgr) = build_test_manager(&base);
+    let events = DaemonEventBus::new(32);
+    let mut router = DaemonRouter::new();
+    crate::sessions::register_session_commands_with_kernel(
+        &mut router,
+        mgr.session_store.clone(),
+        Some(mgr.clone()),
+    );
+    for (sid, save_first) in [("checkpoint-first", true), ("completion-first", false)] {
+        let dir = mgr.session_store.root_dir().join("workspaces/default").join(sid);
+        let path = dir.join("turns/turn-0000.json");
+        let published = Arc::new(StdMutex::new(None));
+        let snapshot = published.clone();
+        let observed_path = path.clone();
+        let publisher: RawEventPublisher = Arc::new(move |name, payload| {
+            if name == "agentic://dialog-turn-completed" {
+                let disk = fs::read(&observed_path).ok()
+                    .map(|raw| serde_json::from_slice::<Value>(&raw).unwrap());
+                *snapshot.lock().unwrap() = Some((payload, disk));
+            }
+        });
+        let bridge = Arc::new(
+            DaemonEventBridge::with_publisher(sid, publisher).with_history_store(&mgr.session_store),
+        );
+        mgr.bridges.insert(sid.into(), bridge.clone());
+        let save = |receipt: &str| {
+            router.dispatch("save_session_turn", json!({"turnData": {
+                "sessionId": sid, "turnId": "native", "turnIndex": 0,
+                "startTime": 1, "status": "inprogress", "customReceipt": receipt
+            }}), events.clone())
+        };
+        bridge.emit(KernelEvent::TurnStarted {
+            session_id: "kernel-internal".into(), turn_id: "native".into(),
+            turn_index: 1, manual_compaction: false,
+        });
+        if save_first {
+            assert!(save("keep").await.error.is_none());
+        }
+        bridge.emit(KernelEvent::TurnCompleted {
+            session_id: "kernel-internal".into(), turn_id: "native".into(),
+            status: "completed".into(), summary: "done".into(),
+        });
+        bridge.flush_completion().await;
+        let (payload, at_event) = published.lock().unwrap().take().unwrap();
+        let ended = payload["endTime"].as_u64().unwrap();
+        assert!(ended > 0);
+        if save_first {
+            let doc = at_event.unwrap();
+            assert_eq!(doc["status"], "completed");
+            assert_eq!(doc["endTime"], ended);
+        } else {
+            assert!(at_event.is_none());
+            assert!(save("keep").await.error.is_none());
+        }
+        assert!(save("stale").await.error.is_none());
+        let doc: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(doc["status"], "completed");
+        assert_eq!(doc["endTime"], ended);
+        assert_eq!(doc["customReceipt"], "keep");
+        assert!(doc.get("persistenceWriter").is_none());
+        let meta: Value = serde_json::from_slice(&fs::read(dir.join("metadata.json")).unwrap()).unwrap();
+        assert_eq!(meta["lastTurn"]["status"], "completed");
+        assert_eq!(meta["lastTurn"]["endTime"], ended);
+        assert_eq!(meta["lastFinishedAt"], ended);
+    }
+    let _ = fs::remove_dir_all(base);
+}
+
+#[tokio::test]
 async fn new_turn_repairs_only_orphans_not_active_or_admitted_turns() {
     let base = make_temp_base("turn-history-owner");
     let (_, mgr) = build_test_manager(&base);
@@ -1949,8 +2225,9 @@ async fn new_turn_repairs_only_orphans_not_active_or_admitted_turns() {
         status: "completed".into(),
         summary: String::new(),
     });
+    bridge.flush_completion().await;
     let rows = load().await.result.unwrap();
-    assert_eq!(rows[1]["status"], "cancelled");
+    assert_eq!(rows[1]["status"], "completed");
     assert_eq!(rows[2]["status"], "cancelled");
     let _ = fs::remove_dir_all(base);
 }
@@ -2746,6 +3023,8 @@ async fn chief_context_and_orchestration_tool_invoker_wire_into_kernel_sessions(
     assert!(rendered_prompt.contains("Chief-of-Staff Orchestration Rules"));
     assert!(rendered_prompt.contains("Coder"));
     assert!(rendered_prompt.contains("assistant-coder"));
+    assert!(rendered_prompt.contains(&format!("workspace: `{}`", coder_dir.display())));
+    assert!(!rendered_prompt.contains(&format!("workspace: `{}`", chief_dir.display())));
 
     let tool = guard
         .tools()
@@ -3261,4 +3540,212 @@ async fn high_risk_shell_command_bypasses_session_grant_and_flags_warning() {
     assert!(saw_high_risk, "high-risk command should have queued an approval request");
     let decision = handle.await.unwrap();
     assert!(matches!(decision, ApprovalDecision::Deny(_)));
+}
+
+#[tokio::test]
+async fn kernel_session_injects_persona_and_session_id_and_backfills_job_start_session_id() {
+    let base = make_temp_base("persona-job-backfill");
+    let assistant_dir = base.join("assistant-ws");
+    fs::create_dir_all(&assistant_dir).unwrap();
+    fs::write(assistant_dir.join("SOUL.md"), "# SOUL\n保持简洁务实。").unwrap();
+    fs::write(assistant_dir.join("USER.md"), "# USER\n偏好非阻塞后台任务。").unwrap();
+    let ws_path = base.join("workspaces.json");
+    fs::write(
+        &ws_path,
+        serde_json::to_string_pretty(&json!({
+            "format_version": 1,
+            "product_id": "flint",
+            "workspaces": {
+                "ws-asst-1": {
+                    "id": "ws-asst-1",
+                    "name": "哈基米",
+                    "rootPath": assistant_dir.to_string_lossy(),
+                    "workspaceType": "Other",
+                    "workspaceKind": "assistant",
+                    "isAvailable": true,
+                    "assistantId": "94180596",
+                    "openedAt": "2026-01-01T00:00:00Z",
+                    "lastAccessed": "2026-01-01T00:00:00Z",
+                    "tags": ["assistant"]
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let config_store = Arc::new(ConfigStore::new(base.join("config").join("app.json")));
+    let workspace_store = Arc::new(WorkspaceStore::new(ws_path));
+    let session_store = Arc::new(SessionStore::new(base.join("sessions")));
+    let manager = Arc::new(DaemonKernelManager::new(
+        base.clone(),
+        Arc::clone(&config_store),
+        workspace_store,
+        session_store,
+    ));
+    let events = DaemonEventBus::new(32);
+    seed_test_config(&config_store, &events).await;
+    let captured_sid = Arc::new(std::sync::Mutex::new(None::<String>));
+    let captured_sid_clone = Arc::clone(&captured_sid);
+    let invoker: OrchestrationToolInvoker = Arc::new(move |name, args, _workdir, _sid| {
+        let captured = Arc::clone(&captured_sid_clone);
+        Box::pin(async move {
+            assert_eq!(name, "job_start");
+            let sid = args
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .map(ToString::to_string);
+            *captured.lock().unwrap() = sid.clone();
+            Ok(json!({ "ok": true, "sessionId": sid }))
+        })
+    });
+    manager.attach_orchestration_invoker(
+        vec![OrchestrationToolDef {
+            name: "job_start".to_string(),
+            description: "Start a background job.".to_string(),
+            input_schema: json!({ "type": "object" }),
+            eager: false,
+            concurrency_safe: false,
+        }],
+        invoker,
+    );
+
+    manager
+        .open_session(
+            OpenKernelSessionRequest {
+                session_id: "sess-persona-1".to_string(),
+                workspace_path: Some(assistant_dir.to_string_lossy().into_owned()),
+                workspace_id: Some("ws-asst-1".to_string()),
+                remote_connection_id: None,
+                preset_id: Some("standard".to_string()),
+                model_id: Some("gpt-primary".to_string()),
+                reasoning_effort: None,
+                service_tier: None,
+                permission_policy: None,
+                assistant_id: Some("94180596".to_string()),
+                is_assistant_workspace: Some(true),
+                inject_chief_context: None,
+                legacy_session_dir: None,
+            },
+            events,
+        )
+        .await
+        .unwrap();
+
+    let sess = manager
+        .sessions
+        .get("sess-persona-1")
+        .map(|e| Arc::clone(e.value()))
+        .unwrap();
+    let guard = sess.lock().await;
+    let rendered = guard.extensions().render_system_prompt("BASE");
+    assert!(rendered.contains("保持简洁务实"), "应注入 SOUL.md 内容");
+    assert!(rendered.contains("偏好非阻塞后台任务"), "应注入 USER.md 内容");
+    assert!(
+        rendered.contains("Current Flint Session ID: `sess-persona-1`"),
+        "应注入当前会话 ID 供 job_start 使用"
+    );
+
+    // 省略 sessionId 调用 job_start 时应自动回填当前会话 ID。
+    let tool = guard.tools().get("job_start").expect("job_start must be mounted");
+    let ctx = ToolCtx {
+        session_id: guard.session_id().to_string(),
+        session_dir: guard.session_dir().to_path_buf(),
+        turn_id: "t1".to_string(),
+        call_id: "c1".to_string(),
+        config: Arc::new(guard.config().clone()),
+        ports: guard.ports().clone(),
+        cancel: tokio_util::sync::CancellationToken::new(),
+    };
+    let out = tool
+        .execute(
+            json!({ "title": "test", "command": "echo hi" }),
+            &ctx,
+            Arc::new(|_| {}),
+        )
+        .await
+        .unwrap();
+    assert!(!out.is_error);
+    assert_eq!(
+        captured_sid.lock().unwrap().as_deref(),
+        Some("sess-persona-1")
+    );
+}
+
+#[tokio::test]
+async fn switch_preset_is_idempotent_and_preserved_against_default_standard_agent_type() {
+    let base = make_temp_base("preset-preserve");
+    let ws_dir = base.join("ws");
+    fs::create_dir_all(&ws_dir).unwrap();
+    let config_store = Arc::new(ConfigStore::new(base.join("config").join("app.json")));
+    let workspace_store = Arc::new(WorkspaceStore::new(base.join("workspaces.json")));
+    let session_store = Arc::new(SessionStore::new(base.join("sessions")));
+    let manager = Arc::new(DaemonKernelManager::new(
+        base.clone(),
+        Arc::clone(&config_store),
+        workspace_store,
+        session_store,
+    ));
+    let events = DaemonEventBus::new(32);
+    seed_test_config(&config_store, &events).await;
+
+    manager
+        .open_session(
+            OpenKernelSessionRequest {
+                session_id: "sess-mode-keep".to_string(),
+                workspace_path: Some(ws_dir.to_string_lossy().into_owned()),
+                workspace_id: None,
+                remote_connection_id: None,
+                preset_id: Some("standard".to_string()),
+                model_id: Some("gpt-primary".to_string()),
+                reasoning_effort: None,
+                service_tier: None,
+                permission_policy: None,
+                assistant_id: None,
+                is_assistant_workspace: None,
+                inject_chief_context: None,
+                legacy_session_dir: None,
+            },
+            events.clone(),
+        )
+        .await
+        .unwrap();
+
+    // 切到 freehand，再次切到 freehand 应幂等不重复写 mode_switch。
+    let s1 = manager.switch_preset("sess-mode-keep", "freehand").await.unwrap();
+    assert_eq!(s1.preset_id, "freehand");
+    let s2 = manager.switch_preset("sess-mode-keep", "freehand").await.unwrap();
+    assert_eq!(s2.preset_id, "freehand");
+    assert_eq!(
+        manager.active_or_selected_preset("sess-mode-keep").await.as_deref(),
+        Some("freehand")
+    );
+
+    let jsonl = fs::read_to_string(base.join("kernel_sessions").join("sess-mode-keep").join("session.jsonl")).unwrap();
+    let mode_switches = jsonl.lines().filter(|l| l.contains("\"kind\":\"mode_switch\"")).count();
+    assert_eq!(mode_switches, 1, "重复切到相同 preset 不应写冗余 mode_switch");
+
+    // 模拟 ensureReady 不带 preset_id 再次 open_session：应保持 freehand，不切回 standard。
+    let s3 = manager
+        .open_session(
+            OpenKernelSessionRequest {
+                session_id: "sess-mode-keep".to_string(),
+                workspace_path: Some(ws_dir.to_string_lossy().into_owned()),
+                workspace_id: None,
+                remote_connection_id: None,
+                preset_id: None,
+                model_id: None,
+                reasoning_effort: None,
+                service_tier: None,
+                permission_policy: None,
+                assistant_id: None,
+                is_assistant_workspace: None,
+                inject_chief_context: None,
+                legacy_session_dir: None,
+            },
+            events,
+        )
+        .await
+        .unwrap();
+    assert_eq!(s3.preset_id, "freehand");
 }

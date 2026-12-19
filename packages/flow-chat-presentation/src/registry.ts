@@ -82,8 +82,23 @@ export type CompatibilityToolNameForOwner<Owner extends 'standard' | 'product'> 
 /** Current tools whose request/result records use DefaultToolCard rather than a dedicated view. */
 export const genericToolNames: ReadonlySet<string> = new Set([
   'AgentControl',
+  'FileStats',
   'ListWorkspaces',
   'SparkBrowser',
+  'item_add',
+  'item_cancel',
+  'item_close',
+  'item_comment',
+  'item_create',
+  'item_done',
+  'item_link',
+  'item_list',
+  'item_set',
+  'item_show',
+  'item_update',
+  'memory_forget',
+  'memory_remember',
+  'memory_search',
 ]);
 
 export const dedicatedToolNames: ReadonlySet<string> = new Set(Object.keys(toolPresentationRegistry));

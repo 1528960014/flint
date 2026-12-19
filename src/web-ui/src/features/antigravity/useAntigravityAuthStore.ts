@@ -23,6 +23,7 @@ import {
 } from './antigravityAuthApi';
 import {
   fetchAntigravityUsage,
+  getCachedAntigravityUsage,
   seedCachedAntigravityUsages,
 } from './antigravityUsageApi';
 import {
@@ -211,7 +212,10 @@ function maybeAutoProbeActiveUsage(): void {
   if (!activeId) return;
   const activeAccount = state.snapshot.accounts.find(account => account.id === activeId);
   if (!activeAccount || activeAccount.authKind !== 'google_oauth') return;
-  if (activeAccount.usage && activeAccount.usage.status !== 'unavailable') return;
+  // 历史磁盘被动缓存的 unsupported 不锁死自动探测；仅当本会话已实测过才跳过重复探测
+  const staleCachedUnsupported = activeAccount.usage?.status === 'unsupported'
+    && !getCachedAntigravityUsage(activeId, { surfaceId });
+  if (activeAccount.usage && activeAccount.usage.status !== 'unavailable' && !staleCachedUnsupported) return;
   void state.refreshAccountUsage(activeId, { force: false });
 }
 

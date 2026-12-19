@@ -396,6 +396,8 @@ impl ItemStore {
     }
 
     fn connect(&self) -> Result<Connection> {
+        static INIT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
         if let Some(parent) = self.path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
@@ -405,26 +407,57 @@ impl ItemStore {
         db.pragma_update(None, "foreign_keys", true)?;
         // Avoid acquiring a schema write lock for every list or watcher read.
         let schema: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if schema == 0 {
-            let mode: String = db.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
-            if !mode.eq_ignore_ascii_case("wal") {
-                bail!("Flint Items database does not support WAL: {mode}");
-            }
-        }
         if schema < 3 {
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            // Another process may have migrated while we waited for the lock.
-            let schema: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+            // Serialize concurrent first-time WAL transitions and schema migrations
+            // in-process; SQLite's `PRAGMA journal_mode=WAL` can return SQLITE_BUSY
+            // immediately despite `busy_timeout` when many threads open a fresh DB.
+            let _init_guard = INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let schema: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
             if schema == 0 {
-                tx.execute_batch(MIGRATE_V1)?;
-            }
-            if schema < 2 {
-                tx.execute_batch(MIGRATE_V2)?;
+                let mut mode = String::new();
+                let mut last_err = None;
+                for attempt in 0..20 {
+                    match db.query_row("PRAGMA journal_mode=WAL", [], |row| row.get::<_, String>(0)) {
+                        Ok(m) => {
+                            mode = m;
+                            last_err = None;
+                            break;
+                        }
+                        Err(rusqlite::Error::SqliteFailure(err, _))
+                            if matches!(
+                                err.code,
+                                rusqlite::ErrorCode::DatabaseBusy
+                                    | rusqlite::ErrorCode::DatabaseLocked
+                            ) && attempt < 19 =>
+                        {
+                            last_err = Some(rusqlite::Error::SqliteFailure(err, None));
+                            std::thread::sleep(Duration::from_millis(25));
+                        }
+                        Err(err) => return Err(err.into()),
+                    }
+                }
+                if let Some(err) = last_err {
+                    return Err(err.into());
+                }
+                if !mode.eq_ignore_ascii_case("wal") {
+                    bail!("Flint Items database does not support WAL: {mode}");
+                }
             }
             if schema < 3 {
-                tx.execute_batch(MIGRATE_V3)?;
+                let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                // Another process may have migrated while we waited for the lock.
+                let schema: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+                if schema == 0 {
+                    tx.execute_batch(MIGRATE_V1)?;
+                }
+                if schema < 2 {
+                    tx.execute_batch(MIGRATE_V2)?;
+                }
+                if schema < 3 {
+                    tx.execute_batch(MIGRATE_V3)?;
+                }
+                tx.commit()?;
             }
-            tx.commit()?;
         }
         Ok(db)
     }

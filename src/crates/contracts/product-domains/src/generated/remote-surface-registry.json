@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "digest": "fnv1a64:1132c9573527727d",
+  "digest": "fnv1a64:a6bbe60d18f4a465",
   "retiredCommandPrefixes": [
     {
       "prefix": "lsp_",
@@ -429,14 +429,15 @@
     },
     {
       "id": "acknowledge_external_ecosystems_command",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
-        "kind": "proxied"
+        "kind": "retired",
+        "reason": "the external source service has been retired"
       },
       "cliPeer": {
         "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
+        "reason": "the external source service has been retired"
       }
     },
     {
@@ -536,37 +537,41 @@
     },
     {
       "id": "apply_external_hook_import_command",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
-        "kind": "proxied"
+        "kind": "retired",
+        "reason": "the external source service has been retired"
       },
       "cliPeer": {
         "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
+        "reason": "the external source service has been retired"
       }
     },
     {
       "id": "apply_external_mcp_import_command",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
-        "kind": "proxied"
+        "kind": "retired",
+        "reason": "the external source service has been retired"
       },
       "cliPeer": {
         "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
+        "reason": "the external source service has been retired"
       }
     },
     {
       "id": "apply_external_source_control_action_command",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
-        "kind": "proxied"
+        "kind": "retired",
+        "reason": "the external source service has been retired"
       },
       "cliPeer": {
-        "kind": "handled"
+        "kind": "unsupported",
+        "reason": "the external source service has been retired"
       }
     },
     {
@@ -602,6 +607,18 @@
       },
       "cliPeer": {
         "kind": "handled"
+      }
+    },
+    {
+      "id": "browser_webview_set_agent_target_state",
+      "surface": "host_invoke_only",
+      "remoteWorkspace": "LocalOnly",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
       }
     },
     {
@@ -768,24 +785,28 @@
     },
     {
       "id": "choose_external_mcp_conflict_command",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
-        "kind": "proxied"
+        "kind": "retired",
+        "reason": "the external source service has been retired"
       },
       "cliPeer": {
-        "kind": "handled"
+        "kind": "unsupported",
+        "reason": "the external source service has been retired"
       }
     },
     {
       "id": "choose_external_subagent_conflict_command",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
-        "kind": "proxied"
+        "kind": "retired",
+        "reason": "the external source service has been retired"
       },
       "cliPeer": {
-        "kind": "handled"
+        "kind": "unsupported",
+        "reason": "the external source service has been retired"
       }
     },
     {
@@ -1143,175 +1164,7 @@
       }
     },
     {
-      "id": "computer_use_control_preview",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LocalOnly",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no browser or OS automation runtime"
-      }
-    },
-    {
-      "id": "computer_use_control_status",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LocalOnly",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no browser or OS automation runtime"
-      }
-    },
-    {
-      "id": "computer_use_control_stop",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LocalOnly",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no browser or OS automation runtime"
-      }
-    },
-    {
       "id": "computer_use_get_status",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LocalOnly",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no browser or OS automation runtime"
-      }
-    },
-    {
-      "id": "computer_use_open_system_settings",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LocalOnly",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no browser or OS automation runtime"
-      }
-    },
-    {
-      "id": "computer_use_request_permission",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LocalOnly",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no browser or OS automation runtime"
-      }
-    },
-    {
-      "id": "computer_use_request_permissions",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LocalOnly",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no browser or OS automation runtime"
-      }
-    },
-    {
-      "id": "computer_use_share_control",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LocalOnly",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no browser or OS automation runtime"
-      }
-    },
-    {
-      "id": "computer_use_share_forget_grant",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LocalOnly",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no browser or OS automation runtime"
-      }
-    },
-    {
-      "id": "computer_use_share_grants",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LocalOnly",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no browser or OS automation runtime"
-      }
-    },
-    {
-      "id": "computer_use_share_input",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LocalOnly",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no browser or OS automation runtime"
-      }
-    },
-    {
-      "id": "computer_use_share_observe",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LocalOnly",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no browser or OS automation runtime"
-      }
-    },
-    {
-      "id": "computer_use_share_request",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LocalOnly",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no browser or OS automation runtime"
-      }
-    },
-    {
-      "id": "computer_use_share_start",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LocalOnly",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no browser or OS automation runtime"
-      }
-    },
-    {
-      "id": "computer_use_share_targets",
       "surface": "tauri_command",
       "remoteWorkspace": "LocalOnly",
       "peer": {
@@ -1448,18 +1301,6 @@
       },
       "cliPeer": {
         "kind": "handled"
-      }
-    },
-    {
-      "id": "create_miniapp",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
       }
     },
     {
@@ -1640,18 +1481,6 @@
     },
     {
       "id": "delete_mcp_server",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "delete_miniapp",
       "surface": "tauri_command",
       "remoteWorkspace": "LegacyUnaudited",
       "peer": {
@@ -2232,14 +2061,15 @@
     },
     {
       "id": "expand_external_prompt_command_command",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
-        "kind": "proxied"
+        "kind": "retired",
+        "reason": "the external source service has been retired"
       },
       "cliPeer": {
         "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
+        "reason": "the external source service has been retired"
       }
     },
     {
@@ -2321,6 +2151,162 @@
       "cliPeer": {
         "kind": "unsupported",
         "reason": "the CLI peer host has no handler for this command"
+      }
+    },
+    {
+      "id": "fingerprint_browser_close_preview_target",
+      "surface": "tauri_command",
+      "remoteWorkspace": "LocalOnly",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "fingerprint_browser_delete_profile",
+      "surface": "tauri_command",
+      "remoteWorkspace": "LocalOnly",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "fingerprint_browser_get_status",
+      "surface": "tauri_command",
+      "remoteWorkspace": "LocalOnly",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "fingerprint_browser_import_local",
+      "surface": "tauri_command",
+      "remoteWorkspace": "LocalOnly",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "fingerprint_browser_install",
+      "surface": "tauri_command",
+      "remoteWorkspace": "LocalOnly",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "fingerprint_browser_launch_profile",
+      "surface": "tauri_command",
+      "remoteWorkspace": "LocalOnly",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "fingerprint_browser_open_preview_target",
+      "surface": "tauri_command",
+      "remoteWorkspace": "LocalOnly",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "fingerprint_browser_open_runtime_dir",
+      "surface": "tauri_command",
+      "remoteWorkspace": "LocalOnly",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "fingerprint_browser_set_default_profile",
+      "surface": "tauri_command",
+      "remoteWorkspace": "LocalOnly",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "fingerprint_browser_stop_profile",
+      "surface": "tauri_command",
+      "remoteWorkspace": "LocalOnly",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "fingerprint_browser_uninstall",
+      "surface": "tauri_command",
+      "remoteWorkspace": "LocalOnly",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "fingerprint_browser_update_settings",
+      "surface": "tauri_command",
+      "remoteWorkspace": "LocalOnly",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "fingerprint_browser_upsert_profile",
+      "surface": "tauri_command",
+      "remoteWorkspace": "LocalOnly",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
       }
     },
     {
@@ -2855,6 +2841,366 @@
       "id": "flint_mcp_server_status",
       "surface": "tauri_command",
       "remoteWorkspace": "LocalOnly",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "flint_spark_agent_cancel",
+      "surface": "tauri_command",
+      "remoteWorkspace": "LocalOnly",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "flint_spark_agent_cancel_stale_runs",
+      "surface": "tauri_command",
+      "remoteWorkspace": "LocalOnly",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "flint_spark_agent_ensure_session",
+      "surface": "tauri_command",
+      "remoteWorkspace": "LocalOnly",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "flint_spark_agent_run",
+      "surface": "tauri_command",
+      "remoteWorkspace": "LocalOnly",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "flint_spark_agent_turn_text",
+      "surface": "tauri_command",
+      "remoteWorkspace": "LocalOnly",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "flint_spark_ai",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteUnsupported",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "flint_spark_bundle_export",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteUnsupported",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "flint_spark_bundle_import",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteUnsupported",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "flint_spark_bundle_inspect",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteUnsupported",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "flint_spark_bus_authorize",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteUnsupported",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "flint_spark_create",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteUnsupported",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "flint_spark_db_execute",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteUnsupported",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "flint_spark_db_query",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteUnsupported",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "flint_spark_delete",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteUnsupported",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "flint_spark_draft",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteUnsupported",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "flint_spark_get",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteUnsupported",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "flint_spark_list",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteUnsupported",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "flint_spark_manage",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteUnsupported",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "flint_spark_pip_close",
+      "surface": "tauri_command",
+      "remoteWorkspace": "LocalOnly",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "flint_spark_pip_open",
+      "surface": "tauri_command",
+      "remoteWorkspace": "LocalOnly",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "flint_spark_pip_snap",
+      "surface": "tauri_command",
+      "remoteWorkspace": "LocalOnly",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "flint_spark_render_slide_page",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteUnsupported",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "flint_spark_snapshot_capture",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteUnsupported",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "flint_spark_snapshot_list",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteUnsupported",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "flint_spark_snapshot_rollback",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteUnsupported",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "flint_spark_storage",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteUnsupported",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "flint_spark_surface_mark_ready",
+      "surface": "tauri_command",
+      "remoteWorkspace": "LocalOnly",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "flint_spark_surface_report_result",
+      "surface": "tauri_command",
+      "remoteWorkspace": "LocalOnly",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "flint_spark_update",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteUnsupported",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "flint_spark_worker",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteUnsupported",
       "peer": {
         "kind": "controller_local"
       },
@@ -3705,71 +4051,80 @@
     },
     {
       "id": "get_external_ecosystem_awareness_command",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
-        "kind": "proxied"
+        "kind": "retired",
+        "reason": "the external source service has been retired"
       },
       "cliPeer": {
         "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
+        "reason": "the external source service has been retired"
       }
     },
     {
       "id": "get_external_hook_catalog",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
-        "kind": "proxied"
+        "kind": "retired",
+        "reason": "the external source service has been retired"
       },
       "cliPeer": {
         "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
+        "reason": "the external source service has been retired"
       }
     },
     {
       "id": "get_external_hook_import_snapshot",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
-        "kind": "proxied"
+        "kind": "retired",
+        "reason": "the external source service has been retired"
       },
       "cliPeer": {
         "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
+        "reason": "the external source service has been retired"
       }
     },
     {
       "id": "get_external_source_control_snapshot",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
-        "kind": "proxied"
+        "kind": "retired",
+        "reason": "the external source service has been retired"
       },
       "cliPeer": {
-        "kind": "handled"
+        "kind": "unsupported",
+        "reason": "the external source service has been retired"
       }
     },
     {
       "id": "get_external_source_discovery_snapshot",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
-        "kind": "proxied"
+        "kind": "retired",
+        "reason": "the external source service has been retired"
       },
       "cliPeer": {
-        "kind": "handled"
+        "kind": "unsupported",
+        "reason": "the external source service has been retired"
       }
     },
     {
       "id": "get_external_source_snapshot",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
-        "kind": "proxied"
+        "kind": "retired",
+        "reason": "the external source service has been retired"
       },
       "cliPeer": {
-        "kind": "handled"
+        "kind": "unsupported",
+        "reason": "the external source service has been retired"
       }
     },
     {
@@ -3890,14 +4245,15 @@
     },
     {
       "id": "get_instruction_source_catalog",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
-        "kind": "proxied"
+        "kind": "retired",
+        "reason": "the external source service has been retired"
       },
       "cliPeer": {
         "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
+        "reason": "the external source service has been retired"
       }
     },
     {
@@ -3985,54 +4341,6 @@
       }
     },
     {
-      "id": "get_miniapp",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "get_miniapp_draft_storage",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "get_miniapp_storage",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "get_miniapp_versions",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
       "id": "get_mode_skill_configs",
       "surface": "tauri_command",
       "remoteWorkspace": "LegacyUnaudited",
@@ -4100,14 +4408,15 @@
     },
     {
       "id": "get_native_prompt_command_conflicts_command",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
-        "kind": "proxied"
+        "kind": "retired",
+        "reason": "the external source service has been retired"
       },
       "cliPeer": {
         "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
+        "reason": "the external source service has been retired"
       }
     },
     {
@@ -4549,14 +4858,15 @@
     },
     {
       "id": "get_workspace_reference_snapshot",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
-        "kind": "proxied"
+        "kind": "retired",
+        "reason": "the external source service has been retired"
       },
       "cliPeer": {
         "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
+        "reason": "the external source service has been retired"
       }
     },
     {
@@ -4905,30 +5215,6 @@
       "cliPeer": {
         "kind": "unsupported",
         "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
-      }
-    },
-    {
-      "id": "grant_miniapp_path",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "grant_miniapp_workspace",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
       }
     },
     {
@@ -5297,8 +5583,8 @@
     },
     {
       "id": "list_miniapps",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
+      "surface": "host_invoke_only",
+      "remoteWorkspace": "WorkspaceAgnostic",
       "peer": {
         "kind": "proxied"
       },
@@ -5375,14 +5661,15 @@
     },
     {
       "id": "list_removed_external_sessions",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
-        "kind": "proxied"
+        "kind": "retired",
+        "reason": "the external source service has been retired"
       },
       "cliPeer": {
         "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
+        "reason": "the external source service has been retired"
       }
     },
     {
@@ -5607,7 +5894,7 @@
     },
     {
       "id": "mark_miniapp_web_surface_ready",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "WorkspaceAgnostic",
       "peer": {
         "kind": "controller_local"
@@ -5774,284 +6061,8 @@
       }
     },
     {
-      "id": "miniapp_agent_cancel",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "miniapp_agent_cancel_stale_runs",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "miniapp_agent_ensure_session",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LocalOnly",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "miniapp_agent_run",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "miniapp_agent_turn_text",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "miniapp_ai_cancel",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "miniapp_ai_chat",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "miniapp_ai_complete",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "miniapp_ai_list_models",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "miniapp_apply_draft",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "miniapp_create_draft",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "miniapp_decline_builtin_update",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "miniapp_dialog_message",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "miniapp_discard_draft",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "miniapp_draft_host_call",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "miniapp_draft_worker_call",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "miniapp_draft_worker_stop",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "miniapp_get_customization_metadata",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "miniapp_get_draft",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "miniapp_host_call",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "miniapp_import_from_path",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "miniapp_install_deps",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "miniapp_permission_diff_for_draft",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
       "id": "miniapp_presentation",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "LocalOnly",
       "peer": {
         "kind": "controller_local"
@@ -6059,83 +6070,11 @@
       "cliPeer": {
         "kind": "unsupported",
         "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
-      }
-    },
-    {
-      "id": "miniapp_recompile",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "miniapp_rename",
-      "surface": "tauri_command",
-      "remoteWorkspace": "WorkspaceAgnostic",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "miniapp_render_slide_page",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "miniapp_runtime_status",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "miniapp_set_draft_permissions",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "miniapp_set_icon",
-      "surface": "tauri_command",
-      "remoteWorkspace": "WorkspaceAgnostic",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
       }
     },
     {
       "id": "miniapp_shell_call",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "LocalOnly",
       "peer": {
         "kind": "controller_local"
@@ -6146,63 +6085,15 @@
       }
     },
     {
-      "id": "miniapp_sync_draft_from_fs",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "miniapp_sync_from_fs",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "miniapp_worker_call",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
       "id": "miniapp_worker_list_running",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
+      "surface": "host_invoke_only",
+      "remoteWorkspace": "WorkspaceAgnostic",
       "peer": {
         "kind": "proxied"
       },
       "cliPeer": {
         "kind": "soft_empty",
         "reason": "MiniApps are a desktop-hosted runtime; the CLI peer host reports an empty catalog so hydrate succeeds"
-      }
-    },
-    {
-      "id": "miniapp_worker_stop",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
       }
     },
     {
@@ -6219,14 +6110,15 @@
     },
     {
       "id": "mutate_external_hook_import_command",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
-        "kind": "proxied"
+        "kind": "retired",
+        "reason": "the external source service has been retired"
       },
       "cliPeer": {
         "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
+        "reason": "the external source service has been retired"
       }
     },
     {
@@ -6358,26 +6250,28 @@
     },
     {
       "id": "plan_external_hook_import_command",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
-        "kind": "proxied"
+        "kind": "retired",
+        "reason": "the external source service has been retired"
       },
       "cliPeer": {
         "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
+        "reason": "the external source service has been retired"
       }
     },
     {
       "id": "plan_external_mcp_import_command",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
-        "kind": "proxied"
+        "kind": "retired",
+        "reason": "the external source service has been retired"
       },
       "cliPeer": {
         "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
+        "reason": "the external source service has been retired"
       }
     },
     {
@@ -6674,7 +6568,7 @@
     },
     {
       "id": "remote_connect_configure_bot",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "WorkspaceAgnostic",
       "peer": {
         "kind": "controller_local"
@@ -6686,7 +6580,7 @@
     },
     {
       "id": "remote_connect_get_bot_verbose_mode",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "WorkspaceAgnostic",
       "peer": {
         "kind": "controller_local"
@@ -6710,7 +6604,7 @@
     },
     {
       "id": "remote_connect_get_form_state",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "WorkspaceAgnostic",
       "peer": {
         "kind": "controller_local"
@@ -6770,7 +6664,7 @@
     },
     {
       "id": "remote_connect_set_bot_verbose_mode",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "WorkspaceAgnostic",
       "peer": {
         "kind": "controller_local"
@@ -6782,7 +6676,7 @@
     },
     {
       "id": "remote_connect_set_form_state",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "WorkspaceAgnostic",
       "peer": {
         "kind": "controller_local"
@@ -6830,7 +6724,7 @@
     },
     {
       "id": "remote_connect_stop_bot",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "WorkspaceAgnostic",
       "peer": {
         "kind": "controller_local"
@@ -6842,7 +6736,7 @@
     },
     {
       "id": "remote_connect_weixin_qr_poll",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "WorkspaceAgnostic",
       "peer": {
         "kind": "controller_local"
@@ -6854,7 +6748,7 @@
     },
     {
       "id": "remote_connect_weixin_qr_start",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "WorkspaceAgnostic",
       "peer": {
         "kind": "controller_local"
@@ -7114,7 +7008,7 @@
     },
     {
       "id": "report_miniapp_web_result",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "WorkspaceAgnostic",
       "peer": {
         "kind": "controller_local"
@@ -7256,14 +7150,15 @@
     },
     {
       "id": "restore_removed_external_session",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
-        "kind": "proxied"
+        "kind": "retired",
+        "reason": "the external source service has been retired"
       },
       "cliPeer": {
         "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
+        "reason": "the external source service has been retired"
       }
     },
     {
@@ -7324,13 +7219,15 @@
     },
     {
       "id": "reveal_external_source_location",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
-        "kind": "proxied"
+        "kind": "retired",
+        "reason": "the external source service has been retired"
       },
       "cliPeer": {
-        "kind": "handled"
+        "kind": "unsupported",
+        "reason": "the external source service has been retired"
       }
     },
     {
@@ -7391,18 +7288,6 @@
       "cliPeer": {
         "kind": "unsupported",
         "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
-      }
-    },
-    {
-      "id": "rollback_miniapp",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
       }
     },
     {
@@ -7770,112 +7655,132 @@
     },
     {
       "id": "set_external_mcp_server_decision_command",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
-        "kind": "proxied"
+        "kind": "retired",
+        "reason": "the external source service has been retired"
       },
       "cliPeer": {
-        "kind": "handled"
+        "kind": "unsupported",
+        "reason": "the external source service has been retired"
       }
     },
     {
       "id": "set_external_mcp_servers_enabled_command",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
-        "kind": "proxied"
+        "kind": "retired",
+        "reason": "the external source service has been retired"
       },
       "cliPeer": {
-        "kind": "handled"
+        "kind": "unsupported",
+        "reason": "the external source service has been retired"
       }
     },
     {
       "id": "set_external_source_conflict_choice_command",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
-        "kind": "proxied"
+        "kind": "retired",
+        "reason": "the external source service has been retired"
       },
       "cliPeer": {
-        "kind": "handled"
+        "kind": "unsupported",
+        "reason": "the external source service has been retired"
       }
     },
     {
       "id": "set_external_source_enabled_command",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
-        "kind": "proxied"
+        "kind": "retired",
+        "reason": "the external source service has been retired"
       },
       "cliPeer": {
-        "kind": "handled"
+        "kind": "unsupported",
+        "reason": "the external source service has been retired"
       }
     },
     {
       "id": "set_external_subagent_activation_command",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
-        "kind": "proxied"
+        "kind": "retired",
+        "reason": "the external source service has been retired"
       },
       "cliPeer": {
-        "kind": "handled"
+        "kind": "unsupported",
+        "reason": "the external source service has been retired"
       }
     },
     {
       "id": "set_external_subagent_model_binding_command",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
-        "kind": "proxied"
+        "kind": "retired",
+        "reason": "the external source service has been retired"
       },
       "cliPeer": {
-        "kind": "handled"
+        "kind": "unsupported",
+        "reason": "the external source service has been retired"
       }
     },
     {
       "id": "set_external_subagents_enabled_command",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
-        "kind": "proxied"
+        "kind": "retired",
+        "reason": "the external source service has been retired"
       },
       "cliPeer": {
-        "kind": "handled"
+        "kind": "unsupported",
+        "reason": "the external source service has been retired"
       }
     },
     {
       "id": "set_external_tool_conflict_choice_command",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
-        "kind": "proxied"
+        "kind": "retired",
+        "reason": "the external source service has been retired"
       },
       "cliPeer": {
-        "kind": "handled"
+        "kind": "unsupported",
+        "reason": "the external source service has been retired"
       }
     },
     {
       "id": "set_external_tool_target_decision_command",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
-        "kind": "proxied"
+        "kind": "retired",
+        "reason": "the external source service has been retired"
       },
       "cliPeer": {
-        "kind": "handled"
+        "kind": "unsupported",
+        "reason": "the external source service has been retired"
       }
     },
     {
       "id": "set_external_tool_targets_enabled_command",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
-        "kind": "proxied"
+        "kind": "retired",
+        "reason": "the external source service has been retired"
       },
       "cliPeer": {
-        "kind": "handled"
+        "kind": "unsupported",
+        "reason": "the external source service has been retired"
       }
     },
     {
@@ -7927,30 +7832,6 @@
       }
     },
     {
-      "id": "set_miniapp_draft_storage",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "set_miniapp_storage",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
       "id": "set_mode_skill_disabled",
       "surface": "tauri_command",
       "remoteWorkspace": "LegacyUnaudited",
@@ -7964,14 +7845,15 @@
     },
     {
       "id": "set_native_prompt_command_conflict_choice_command",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
-        "kind": "proxied"
+        "kind": "retired",
+        "reason": "the external source service has been retired"
       },
       "cliPeer": {
         "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
+        "reason": "the external source service has been retired"
       }
     },
     {
@@ -8081,7 +7963,43 @@
       }
     },
     {
+      "id": "slipwing_browser_connect",
+      "surface": "tauri_command",
+      "remoteWorkspace": "LocalOnly",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "slipwing_browser_disconnect",
+      "surface": "tauri_command",
+      "remoteWorkspace": "LocalOnly",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
       "id": "slipwing_open_data_dir",
+      "surface": "tauri_command",
+      "remoteWorkspace": "LocalOnly",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "slipwing_set_default_browser",
       "surface": "tauri_command",
       "remoteWorkspace": "LocalOnly",
       "peer": {
@@ -8118,7 +8036,7 @@
     },
     {
       "id": "spark_bundle_export",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
         "kind": "controller_local"
@@ -8130,7 +8048,7 @@
     },
     {
       "id": "spark_bundle_import",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
         "kind": "controller_local"
@@ -8142,7 +8060,7 @@
     },
     {
       "id": "spark_bundle_inspect",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
         "kind": "controller_local"
@@ -8153,44 +8071,8 @@
       }
     },
     {
-      "id": "spark_db_execute",
-      "surface": "tauri_command",
-      "remoteWorkspace": "RemoteUnsupported",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "spark_db_query",
-      "surface": "tauri_command",
-      "remoteWorkspace": "RemoteUnsupported",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "spark_flint_bus_authorize",
-      "surface": "tauri_command",
-      "remoteWorkspace": "RemoteUnsupported",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
       "id": "spark_pip_close",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
         "kind": "controller_local"
@@ -8202,7 +8084,7 @@
     },
     {
       "id": "spark_pip_open",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
         "kind": "controller_local"
@@ -8214,7 +8096,7 @@
     },
     {
       "id": "spark_pip_snap",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
         "kind": "controller_local"
@@ -8222,42 +8104,6 @@
       "cliPeer": {
         "kind": "unsupported",
         "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
-      }
-    },
-    {
-      "id": "spark_snapshot_capture",
-      "surface": "tauri_command",
-      "remoteWorkspace": "RemoteUnsupported",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "spark_snapshot_list",
-      "surface": "tauri_command",
-      "remoteWorkspace": "RemoteUnsupported",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "spark_snapshot_rollback",
-      "surface": "tauri_command",
-      "remoteWorkspace": "RemoteUnsupported",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
       }
     },
     {
@@ -8981,29 +8827,19 @@
     },
     {
       "id": "update_external_integration_policy_command",
-      "surface": "tauri_command",
+      "surface": "host_invoke_only",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
-        "kind": "proxied"
+        "kind": "retired",
+        "reason": "the external source service has been retired"
       },
       "cliPeer": {
-        "kind": "handled"
+        "kind": "unsupported",
+        "reason": "the external source service has been retired"
       }
     },
     {
       "id": "update_mcp_remote_auth",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the CLI peer host has no handler for this command"
-      }
-    },
-    {
-      "id": "update_miniapp",
       "surface": "tauri_command",
       "remoteWorkspace": "LegacyUnaudited",
       "peer": {

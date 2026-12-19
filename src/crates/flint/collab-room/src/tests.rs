@@ -1560,3 +1560,92 @@ fn dot_bridge_store_crud_hops_idempotency_hmac_and_slug_guard() {
         "endpoint_slug MUST reject URLs so secrets/URLs never enter E2EE room events"
     );
 }
+
+#[test]
+fn main_thread_filter_and_room_lifecycle_unmount_rename_delete() {
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = CollabRoomManager::open(dir.path()).unwrap();
+    let room = mgr
+        .create_room(CreateRoomInput {
+            name: "Initial Name".into(),
+            description: "Old desc".into(),
+            project_slug: None,
+            relay_urls: vec![],
+            git_collab: None,
+            owner_display_name: "Alice".into(),
+        })
+        .unwrap();
+
+    // Post one main-thread message (thread_id = None) and one topic message.
+    mgr.post_chat_message(
+        &room.room_id,
+        PostMessageInput {
+            thread_id: None,
+            body_markdown: "hello main thread".into(),
+            mentions: vec![],
+            reply_to_event_id: None,
+            sender_role: SenderRole::Human,
+            sender_agent_id: None,
+            sender_display_name: Some("Alice".into()),
+        },
+    )
+    .unwrap();
+    mgr.post_chat_message(
+        &room.room_id,
+        PostMessageInput {
+            thread_id: Some("topic-a".into()),
+            body_markdown: "hello topic a".into(),
+            mentions: vec![],
+            reply_to_event_id: None,
+            sender_role: SenderRole::Human,
+            sender_agent_id: None,
+            sender_display_name: Some("Alice".into()),
+        },
+    )
+    .unwrap();
+
+    // "main" filter MUST return the main-thread message and NOT topic-a.
+    let main_detail = mgr.get_room_detail(&room.room_id, Some("main"), 50).unwrap();
+    let main_bodies: Vec<String> = main_detail
+        .timeline
+        .iter()
+        .filter_map(|i| i.payload.as_chat_message().map(|c| c.body_markdown))
+        .collect();
+    assert_eq!(main_bodies, vec!["hello main thread".to_string()]);
+
+    // Rename room.
+    let (renamed, _) = mgr
+        .rename_room(&room.room_id, "Refined Room".into(), Some("New desc".into()))
+        .unwrap();
+    assert_eq!(renamed.name, "Refined Room");
+    assert_eq!(renamed.description, "New desc");
+
+    // Mount then unmount agent cleanly.
+    let aid = format!("{}:helper", &mgr.device_id()[..8]);
+    mgr.mount_agent(
+        &room.room_id,
+        MountedAgentInfo {
+            room_agent_id: aid.clone(),
+            principal_id: mgr.device_id(),
+            assistant_id: "helper".into(),
+            display_name: "Helper".into(),
+            engine_type: "standard".into(),
+            role_tags: vec![],
+            access_tier: RoomAccessTier::ReadOnly,
+            offline_access_tier: RoomAccessTier::Observe,
+            status: AgentStatus::Idle,
+            priority: 100,
+            allow_project_memory_read: false,
+            role_preset: Some("reviewer".into()),
+            endpoint_slug: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(mgr.list_local_agent_grants(&room.room_id).unwrap().len(), 1);
+    mgr.unmount_agent(&room.room_id, &aid).unwrap();
+    assert!(mgr.list_local_agent_grants(&room.room_id).unwrap().is_empty());
+
+    // Delete room permanently removes it from list_rooms.
+    mgr.delete_room(&room.room_id).unwrap();
+    assert!(mgr.list_rooms().unwrap().is_empty());
+}

@@ -2,7 +2,7 @@
  * SparkIsland — declarative top floating capsule surface (`surface: island`).
  * Renders zero iframes: subscribes purely to lightweight projection state from sparkSurfaceStore.
  */
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
@@ -53,6 +53,11 @@ export const SparkIsland: React.FC = () => {
   const pip = useSparkSurfaceStore((state) => state.pip);
   const setIslandCollapsed = useSparkSurfaceStore((state) => state.setIslandCollapsed);
   const dismissIsland = useSparkSurfaceStore((state) => state.dismissIsland);
+  const [failedCoverUrl, setFailedCoverUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    setFailedCoverUrl(null);
+  }, [island?.coverUrl]);
 
   useEffect(() => {
     if (!isDesktopRuntime()) return undefined;
@@ -113,6 +118,10 @@ export const SparkIsland: React.FC = () => {
   if (!island) return pipControlStrip;
 
   const accent = island.accentHex || 'var(--openbitfun-color-accent-default)';
+  const coverUrl = island.coverUrl && island.coverUrl !== failedCoverUrl ? island.coverUrl : undefined;
+  const secondaryLine = island.lyricLine?.trim()
+    ? island.lyricLine.trim()
+    : [island.subtitle, island.timeText].filter(Boolean).join(' · ');
   const bars = island.spectrum && island.spectrum.length > 0
     ? island.spectrum.slice(0, 8)
     : island.playing
@@ -143,7 +152,16 @@ export const SparkIsland: React.FC = () => {
             onClick={() => setIslandCollapsed(false)}
             title="展开灵动岛"
           >
-            <span className={`spark-island__dot${island.playing ? ' is-live' : ''}`} />
+            {coverUrl ? (
+              <img
+                src={coverUrl}
+                alt=""
+                className="spark-island__cover spark-island__cover--mini"
+                onError={() => setFailedCoverUrl(coverUrl)}
+              />
+            ) : (
+              <span className={`spark-island__dot${island.playing ? ' is-live' : ''}`} />
+            )}
             <span className="spark-island__pill-title">{island.title}</span>
             <span className="spark-island__eq spark-island__eq--mini" aria-hidden="true">
               {bars.slice(0, 4).map((v, idx) => (
@@ -196,12 +214,21 @@ export const SparkIsland: React.FC = () => {
           }}
           title="点击打开主舞台，右键塞进分屏"
         >
-          <span className={`spark-island__orb${island.playing ? ' is-live' : ''}`} />
+          {coverUrl ? (
+            <img
+              src={coverUrl}
+              alt=""
+              className={`spark-island__cover${island.playing ? ' is-live' : ''}`}
+              onError={() => setFailedCoverUrl(coverUrl)}
+            />
+          ) : (
+            <span className={`spark-island__orb${island.playing ? ' is-live' : ''}`} />
+          )}
           <span className="spark-island__meta">
             <span className="spark-island__title">{island.title}</span>
-            {(island.subtitle || island.timeText) && (
+            {secondaryLine && (
               <span className="spark-island__subtitle">
-                {[island.subtitle, island.timeText].filter(Boolean).join(' · ')}
+                {secondaryLine}
               </span>
             )}
           </span>

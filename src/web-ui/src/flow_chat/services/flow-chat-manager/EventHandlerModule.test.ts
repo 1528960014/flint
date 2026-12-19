@@ -1719,6 +1719,67 @@ describe('handleDialogTurnFailed', () => {
     }
     expect(context.userCancelledSessionIds.has('session-1')).toBe(false);
   });
+
+  it('materializes a 0-round error turn when the failed turn is unknown (host-queue first-packet failure)', async () => {
+    const store = FlowChatStore.getInstance();
+    // Host-queue submissions carry no optimistic turn: the session has zero
+    // turns until the host's DialogTurnStarted arrives. A first-packet
+    // connection failure can therefore land before any turn exists.
+    store.createSession('session-1', {});
+    const context = createFlowChatContext();
+    await stateMachineManager.transition('session-1', SessionExecutionEvent.START, {
+      taskId: 'session-1',
+      dialogTurnId: 'turn-unknown',
+    });
+
+    __test_only__.handleDialogTurnFailed(context, {
+      sessionId: 'session-1',
+      turnId: 'turn-unknown',
+      error: 'could not reach the service: error sending request: client error (Connect): tls handshake eof',
+      errorDetail: {
+        category: 'unknown',
+        rawMessage: 'could not reach the service: error sending request: client error (Connect): tls handshake eof',
+        retryable: false,
+      },
+      userInput: '帮我查一下天气',
+    });
+
+    const turn = store.getState().sessions.get('session-1')
+      ?.dialogTurns.find(item => item.id === 'turn-unknown');
+    expect(turn).toMatchObject({
+      status: 'error',
+      modelRounds: [],
+      error: expect.stringContaining('tls handshake eof'),
+      errorDetail: { category: 'unknown' },
+    });
+    expect(turn?.userMessage.content).toBe('帮我查一下天气');
+    // A real user input arrived with the failure event: resending it via Retry is safe.
+    expect(turn?.undeliveredUserMessage).toBeFalsy();
+    // The session must settle instead of staying stuck on PROCESSING.
+    expect(stateMachineManager.getCurrentState('session-1')).toBe(SessionExecutionState.IDLE);
+  });
+
+  it('falls back to a localized placeholder message when the failure event carries no user input', () => {
+    const store = FlowChatStore.getInstance();
+    store.createSession('session-1', {});
+    const context = createFlowChatContext();
+    const translate = vi.spyOn(i18nService, 't');
+
+    __test_only__.handleDialogTurnFailed(context, {
+      sessionId: 'session-1',
+      turnId: 'turn-unknown',
+      error: 'boom',
+    });
+
+    const turn = store.getState().sessions.get('session-1')
+      ?.dialogTurns.find(item => item.id === 'turn-unknown');
+    expect(turn?.status).toBe('error');
+    expect(translate).toHaveBeenCalledWith('flow-chat:turnFailure.undeliveredMessage');
+    expect(turn?.userMessage.content.length).toBeGreaterThan(0);
+    // Placeholder turns must be flagged so Retry never resends the fabricated
+    // placeholder content as a new user message.
+    expect(turn?.undeliveredUserMessage).toBe(true);
+  });
 });
 
 async function startStreamingMachine(): Promise<void> {

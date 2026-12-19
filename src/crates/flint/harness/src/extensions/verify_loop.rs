@@ -1,5 +1,6 @@
-//! Settlement gate for VerifyPreset. A shell exit is evidence only for an
-//! identified check on the observed workspace generation; a reminder is not proof.
+//! Settlement gate for `AutopilotPreset` (originally built for the retired `verify` preset). A
+//! shell exit is evidence only for an identified check on the observed workspace generation; a
+//! reminder is not proof.
 
 use std::sync::{Arc, Mutex};
 
@@ -16,6 +17,21 @@ use flint_kernel::{
 
 pub const CONFIGURE_VERIFY_CHECKS_TOOL: &str = "ConfigureVerifyChecks";
 const DEFAULT_MAX_VERIFY_ROUNDS: usize = 3;
+
+/// Settlement strictness for turns that changed the workspace without registered checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VerifyGateMode {
+    /// Demand registered checks after workspace mutations (default; `verify`/`code` presets).
+    #[default]
+    Strict,
+    /// Accept settlement without registered checks (Autopilot `auto`/`artifact`/`none` modes and
+    /// non-code tasks). Explicitly registered commands still run strictly in this mode.
+    Lenient,
+}
+
+/// Gate mode cell shared between a `VerifyLoopExtension` and its preset (e.g. Autopilot's goal
+/// extension flips it when a run selects an acceptance mode).
+pub type SharedVerifyGate = Arc<Mutex<VerifyGateMode>>;
 
 /// The exact registered command is the check ID, not a guess based on a tool name,
 /// substring of a command, or the model's description of what it ran.
@@ -78,6 +94,7 @@ struct VerifyState {
     clean_generation: Option<u64>,
     active_check: Option<String>,
     last_checks: Vec<CheckEvidence>,
+    gate: SharedVerifyGate,
 }
 
 impl VerifyState {
@@ -108,8 +125,17 @@ impl VerifyState {
         ))
     }
 
+    fn gate_mode(&self) -> VerifyGateMode {
+        self.gate.lock().map(|gate| *gate).unwrap_or(VerifyGateMode::Strict)
+    }
+
     fn without_checks(&mut self) -> AfterTurnDecision {
         if self.clean_generation == Some(self.generation) {
+            AfterTurnDecision::Settle
+        } else if self.gate_mode() == VerifyGateMode::Lenient {
+            // Non-code and Autopilot artifact/none runs settle on their own acceptance evidence;
+            // a missing check registration must never dead-lock them into repair rounds.
+            self.clean_generation = Some(self.generation);
             AfterTurnDecision::Settle
         } else {
             self.unverified("No check is registered for these changes. Register the relevant test, build or lint command with ConfigureVerifyChecks so it can run on the latest files.")
@@ -159,11 +185,25 @@ impl VerifyLoopExtension {
             clean_generation: Some(0),
             active_check: None,
             last_checks: Vec::new(),
+            gate: Arc::new(Mutex::new(VerifyGateMode::Strict)),
         };
         state.set_commands(initial_commands);
         Self {
             state: Arc::new(Mutex::new(state)),
         }
+    }
+
+    /// Share a gate-mode cell with the owning preset (Autopilot flips it per acceptance mode).
+    pub fn with_gate_cell(self, gate: SharedVerifyGate) -> Self {
+        if let Ok(mut state) = self.state.lock() {
+            state.gate = gate;
+        }
+        self
+    }
+
+    /// The live gate-mode cell backing this extension.
+    pub fn gate_cell(&self) -> Option<SharedVerifyGate> {
+        self.state.lock().ok().map(|state| Arc::clone(&state.gate))
     }
 
     pub fn default_config() -> Self {
@@ -216,6 +256,17 @@ impl KernelExtension for VerifyLoopExtension {
             .and_then(|s| s.parse::<usize>().ok())
         {
             state.max_rounds = max.clamp(1, 8);
+        }
+        if ctx
+            .config
+            .metadata
+            .get("verify_gate_mode")
+            .is_some_and(|raw| raw.trim().eq_ignore_ascii_case("lenient"))
+        {
+            // Host-selected lenient settlement (non-code workspaces without check commands).
+            if let Ok(mut gate) = state.gate.lock() {
+                *gate = VerifyGateMode::Lenient;
+            }
         }
         ctx.register_tool(Arc::new(ConfigureVerifyChecksTool {
             state: Arc::clone(&self.state),
@@ -280,6 +331,10 @@ impl KernelExtension for VerifyLoopExtension {
 
     fn validate_settlement(&self) -> Result<(), String> {
         let state = self.state.lock().expect("verify state");
+        if state.commands.is_empty() && state.gate_mode() == VerifyGateMode::Lenient {
+            // Lenient gates settle on their own acceptance evidence even after fresh mutations.
+            return Ok(());
+        }
         if state.clean_generation == Some(state.generation)
             && (state.commands.is_empty() || state.suite_is_current())
         {
@@ -503,6 +558,27 @@ mod tests {
             .await;
         assert!(matches!(
             ext.after_turn("t", "", 2).await,
+            AfterTurnDecision::ContinueWithFeedback(_)
+        ));
+    }
+
+    #[test]
+    fn lenient_gate_never_demands_check_registration_for_non_code_work() {
+        let gate: SharedVerifyGate = Arc::new(Mutex::new(VerifyGateMode::Lenient));
+        let ext = VerifyLoopExtension::default_config().with_gate_cell(Arc::clone(&gate));
+        let mut s = ext.state.lock().unwrap();
+        s.observed_mutation();
+        assert!(matches!(s.without_checks(), AfterTurnDecision::Settle));
+        assert_eq!(s.clean_generation, Some(s.generation));
+        drop(s);
+        assert!(ext.validate_settlement().is_ok());
+
+        // Flipping the shared cell back to strict restores the demanding gate.
+        *gate.lock().unwrap() = VerifyGateMode::Strict;
+        let mut s = ext.state.lock().unwrap();
+        s.observed_mutation();
+        assert!(matches!(
+            s.without_checks(),
             AfterTurnDecision::ContinueWithFeedback(_)
         ));
     }

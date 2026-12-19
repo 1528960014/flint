@@ -421,6 +421,7 @@ describe('CollabRoomStateMachine: timestamps, identity/isSelf, dual-Dot mention 
     it('drops stale out-of-order room snapshots, deduplicates repeated message events, and converges connection/presence state across disconnect/reconnect', async () => {
       let connectionListener: ((snapshot: CollabRoomConnectionSnapshot) => void) | null = null;
       let presenceListener: ((evt: { roomId: string; onlinePeers: PeerPresence[] }) => void) | null = null;
+      let roomUpdatedListener: ((payload: { roomId: string }) => void) | null = null;
       let messageListener: ((item: CollabTimelineItem) => void) | null = null;
       let dotProgressListener: ((evt: CollabDotProgressEvent) => void) | null = null;
 
@@ -517,7 +518,12 @@ describe('CollabRoomStateMachine: timestamps, identity/isSelf, dual-Dot mention 
           updatedAt: 1797000200,
         })),
         getDotPromptTemplates: vi.fn(async () => []),
-        onRoomUpdated: vi.fn(() => () => {}),
+        onRoomUpdated: vi.fn(cb => {
+          roomUpdatedListener = cb;
+          return () => {
+            roomUpdatedListener = null;
+          };
+        }),
         onMessage: vi.fn(cb => {
           messageListener = cb;
           return () => {
@@ -581,15 +587,28 @@ describe('CollabRoomStateMachine: timestamps, identity/isSelf, dual-Dot mention 
       });
       expect(container.textContent).toContain('collabRoom.connection.connected');
 
-      // Enqueue explicit responses for two duplicate message events:
+      // Duplicate live message events deduplicate incrementally in memory without
+      // triggering redundant full room refetches.
+      await act(async () => {
+        messageListener?.(msg2);
+        messageListener?.(msg2);
+      });
+      expect(api.getRoom).toHaveBeenCalledTimes(1);
+      expect(
+        Array.from(container.querySelectorAll('[data-testid="collab-message-row"]')).map(r =>
+          r.getAttribute('data-event-id'),
+        ),
+      ).toEqual(['evt_1', 'evt_2']);
+
+      // Enqueue explicit responses for two room-updated full refreshes:
       // request #1 stalls with an older snapshot ([msg1]), while request #2 resolves first with [msg1, msg2].
       nextGetRoomResponses = [
         async () => await staleSecondCall.promise,
         async () => makeSnapshot([msg1, msg2], true),
       ];
       await act(async () => {
-        messageListener?.(msg2);
-        messageListener?.(msg2);
+        roomUpdatedListener?.({ roomId: 'rm_reconnect' });
+        roomUpdatedListener?.({ roomId: 'rm_reconnect' });
       });
       expect(api.getRoom).toHaveBeenCalledTimes(3);
       expect(nextGetRoomResponses).toHaveLength(0);

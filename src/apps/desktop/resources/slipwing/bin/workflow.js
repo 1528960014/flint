@@ -16,6 +16,7 @@ const { typePage } = require('../lib/page-input');
 const { wheelPage, pointerPage, physicalPointer } = require('../lib/page-pointer');
 const { recordStep, readSteps } = require('../lib/flow-record');
 const { connect, disconnect, webPerform, withRoute, chromeFlags } = require('../lib/web-page');
+const { closeAll: closeAllWisp } = require('../lib/wisp-bidi');
 const { runScript, api } = require('../lib/script-run');
 const { foregroundInterruption } = require('../lib/script-call');
 const { space, spaceFlags } = require('../lib/space');
@@ -340,7 +341,13 @@ async function main() {
     space: () => space(browserBinary(), values),
     read: () => readPage(browserBinary(), values.url ?? ''),
   };
-  const data = await (own[command] ?? (() => perform(command, values)))();
+  let data;
+  try {
+    data = await (own[command] ?? (() => perform(command, values)))();
+  } finally {
+    // 命令退出前兜底关闭所有 Wisp BiDi 会话，避免短命子进程挂起或占死浏览器会话槽位
+    await closeAllWisp().catch(() => {});
+  }
   if (process.env.AGENT_DESKTOP_RECORD) recordStep(process.env.AGENT_DESKTOP_RECORD, command, values);
   console.log(JSON.stringify({ ok: true, data }));
   if (command === 'run' || command === 'routine' || command === 'job') leave(0);
@@ -465,7 +472,7 @@ async function perform(command, values, check) {
   if (web) return web;
   let data;
   switch (command) {
-    case 'connect': data = connect(browserBinary(), values); break;
+    case 'connect': data = await connect(optionalBrowserBinary(), values); break;
     case 'disconnect': data = disconnect(); break;
     case 'current': {
       const page = await current(ad, values);

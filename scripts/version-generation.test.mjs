@@ -63,9 +63,41 @@ test('publishes the branded name to both the document title and frontend metadat
 
 test('fails instead of reusing stale metadata when build environment is missing', () => {
   const outputRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'openbitfun-version-missing-'));
-  const result = run(['--output-root', outputRoot]);
-  assert.notEqual(result.status, 0);
-  assert.match(`${result.stdout}\n${result.stderr}`, /Expected --build-env/);
+  try {
+    const result = run(['--output-root', outputRoot]);
+    assert.notEqual(result.status, 0);
+    assert.match(`${result.stdout}\n${result.stderr}`, /Expected --build-env/);
+  } finally {
+    fs.rmSync(outputRoot, { recursive: true, force: true });
+  }
+});
+
+test('ensureFreshVersionFiles generates missing files, reuses fresh metadata, and refreshes stale version', async () => {
+  const { createRequire } = await import('node:module');
+  const req = createRequire(import.meta.url);
+  const { ensureFreshVersionFiles } = req('./generate-version.cjs');
+  const outputRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'openbitfun-version-fresh-'));
+  try {
+    const first = ensureFreshVersionFiles('production', outputRoot, { repoRoot: root, maxAgeMs: 60_000 });
+    assert.equal(first.version, expectedVersion);
+    assert.equal(fs.existsSync(path.join(outputRoot, 'src/web-ui/src/generated/version.ts')), true);
+    assert.equal(fs.existsSync(path.join(outputRoot, 'src/web-ui/src/generated/version-injection.html')), true);
+    assert.equal(fs.existsSync(path.join(outputRoot, 'src/web-ui/public/version.json')), true);
+
+    const second = ensureFreshVersionFiles('production', outputRoot, { repoRoot: root, maxAgeMs: 60_000 });
+    assert.equal(second.buildTimestamp, first.buildTimestamp);
+
+    // Simulate stale metadata left behind from an older version (e.g. 1.0.12)
+    const stalePath = path.join(outputRoot, 'src/web-ui/public/version.json');
+    fs.writeFileSync(stalePath, JSON.stringify({ ...first, version: '0.9.0' }, null, 2), 'utf8');
+
+    const refreshed = ensureFreshVersionFiles('production', outputRoot, { repoRoot: root, maxAgeMs: 60_000 });
+    assert.equal(refreshed.version, expectedVersion);
+    const writtenJson = JSON.parse(fs.readFileSync(stalePath, 'utf8'));
+    assert.equal(writtenJson.version, expectedVersion);
+  } finally {
+    fs.rmSync(outputRoot, { recursive: true, force: true });
+  }
 });
 
 function run(args, extraEnv = {}) {

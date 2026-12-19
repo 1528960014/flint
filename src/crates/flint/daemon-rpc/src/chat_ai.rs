@@ -2,7 +2,7 @@
 //! Dialog Queue, Tools, Session Lifecycle, Permissions, Checkpoints, Workers, Stream &
 //! Commit Message JSON-RPC command pack for `flint-daemon-rpc`.
 //!
-//! All 111 commands registered here are strictly non-overlapping with `lib.rs`,
+//! All 112 commands registered here are strictly non-overlapping with `lib.rs`,
 //! `config.rs`, `i18n.rs`, `workspace.rs`, `filesystem.rs`, `git.rs`, `sessions.rs`,
 //! `system.rs`, `terminal.rs`, `extensions.rs`, `flint_native.rs`, `ai_tools.rs`,
 //! and `kernel.rs`.
@@ -54,7 +54,7 @@ const MAX_TERMINAL_TURN_PROMPTS: usize = 200;
 const MAX_TERMINAL_WORKERS: usize = 200;
 const MAX_FINISHED_BACKGROUND_COMMANDS: usize = 64;
 
-/// Canonical list of all 111 command names registered by [`register_chat_ai_commands`].
+/// Canonical list of all 112 command names registered by [`register_chat_ai_commands`].
 pub const CHAT_AI_COMMAND_NAMES: &[&str] = &[
     // 1. AI / Model Catalog / Routing / Health (18)
     "get_model_configs",
@@ -106,7 +106,7 @@ pub const CHAT_AI_COMMAND_NAMES: &[&str] = &[
     "flint_channel_sync_test_connection",
     "flint_channel_sync_preview",
     "flint_channel_sync_apply",
-    // 3. Agentic Session, Queues, Tools, Goals, Permissions, Checkpoints, Workers, Streams, Commit (63)
+    // 3. Agentic Session, Queues, Tools, Goals, Permissions, Checkpoints, Workers, Streams, Commit (64)
     "manage_dialog_queue",
     "control_deep_review_queue",
     "list_background_command_activities",
@@ -156,6 +156,7 @@ pub const CHAT_AI_COMMAND_NAMES: &[&str] = &[
     "flint_turn_enqueue_or_steer",
     "flint_turn_queue_list",
     "flint_turn_queue_cancel",
+    "flint_turn_queue_cancel_bg_job",
     "flint_turn_queue_set_mode",
     "flint_worker_list",
     "flint_worker_dispatch",
@@ -1247,6 +1248,10 @@ struct FlintTurnQueuePrompt {
     // for remote ACP cannot be rerouted into a local kernel after restart.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     requires_remote_workspace: bool,
+    // Background jobs whose wakeup notification this prompt carries. Lets a
+    // `job_status` re-read retract the queued wake of an already-seen job.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    bg_job_ids: Vec<String>,
 }
 
 impl FlintTurnQueuePrompt {
@@ -1412,6 +1417,7 @@ struct ChatAiRuntimeState {
 /// Thread-safe, disk-backed store for all `chat_ai` daemon RPC domains.
 pub struct ChatAiStore {
     base_dir: PathBuf,
+    memory_home_dir: Option<PathBuf>,
     config_store: Arc<ConfigStore>,
     sessions_store: Arc<SessionStore>,
     extensions_store: std::sync::Mutex<Option<Arc<crate::extensions::ExtensionsStore>>>,
@@ -1489,6 +1495,7 @@ impl ChatAiStore {
 
         Self {
             base_dir,
+            memory_home_dir: None,
             config_store,
             sessions_store,
             extensions_store: std::sync::Mutex::new(None),
@@ -1498,6 +1505,11 @@ impl ChatAiStore {
             state: Mutex::new(runtime),
             io_lock: Mutex::new(()),
         }
+    }
+
+    pub fn with_memory_home_dir(mut self, dir: PathBuf) -> Self {
+        self.memory_home_dir = Some(dir);
+        self
     }
 
     pub fn attach_extensions_store(&self, extensions: Arc<crate::extensions::ExtensionsStore>) {
@@ -1895,8 +1907,16 @@ impl ChatAiStore {
             .and_then(|m| get_non_empty_str(m, &["kernelPreset", "kernel_preset"]))
             .map(ToOwned::to_owned)
             .or_else(|| {
-                (!agent_type.trim().is_empty())
-                    .then(|| crate::kernel::map_agent_type_to_preset(agent_type))
+                let trimmed = agent_type.trim();
+                if trimmed.is_empty() {
+                    return None;
+                }
+                if trimmed.eq_ignore_ascii_case("claw") {
+                    if let Some(selected) = km.selected_mode_for_session(session_id) {
+                        return Some(selected);
+                    }
+                }
+                Some(crate::kernel::map_agent_type_to_preset(trimmed))
             });
 
         let legacy_session_dir = self
@@ -2213,7 +2233,9 @@ impl ChatAiStore {
     }
 
     fn memories_root_dir(&self) -> PathBuf {
-        self.base_dir.join("memory")
+        self.memory_home_dir
+            .clone()
+            .unwrap_or_else(|| self.base_dir.join("memory"))
     }
 
     async fn load_session_metadata_and_turns(
@@ -3366,7 +3388,7 @@ fn register_credentials_and_auth_commands(router: &mut DaemonRouter, store: Arc<
                 Ok(json!({
                     "account_id": account_id,
                     "provider": provider,
-                    "state": if connected { "known" } else { "unknown" },
+                    "state": "unknown",
                     "credential_revision": 1,
                     "observed_at": now_unix_ms() / 1000,
                     "valid_until": Value::Null,
@@ -3375,7 +3397,11 @@ fn register_credentials_and_auth_commands(router: &mut DaemonRouter, store: Arc<
                     "windows": [],
                     "details": Value::Null,
                     "display": Value::Null,
-                    "error": Value::Null
+                    "error": if connected {
+                        Value::String("Subscription quota polling is not yet implemented in flint-daemon.".to_string())
+                    } else {
+                        Value::Null
+                    }
                 }))
             }
         });
@@ -3386,62 +3412,11 @@ fn register_credentials_and_auth_commands(router: &mut DaemonRouter, store: Arc<
         router.register("start_subscription_account_login", move |params, _events| {
             let store = Arc::clone(&store);
             async move {
-                let req = unwrap_request(&params);
-                let provider = get_non_empty_str(req, &["provider"])
-                    .ok_or_else(|| "Missing 'provider' parameter".to_string())?
-                    .to_string();
-                let account_id = get_non_empty_str(req, &["accountId", "account_id"])
-                    .unwrap_or(&provider)
-                    .to_string();
-                let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
-                    .map(ToOwned::to_owned)
-                    .unwrap_or_else(|| Uuid::new_v4().to_string());
-                let method = get_non_empty_str(req, &["method"])
-                    .unwrap_or("browser")
-                    .to_string();
-                let authorization_url = format!(
-                    "https://auth.flint.local/subscription/{provider}/authorize?session={session_id}"
-                );
-                let user_code = (method == "device").then(|| {
-                    let raw = Uuid::new_v4().simple().to_string();
-                    format!("{}-{}", &raw[..4].to_ascii_uppercase(), &raw[4..8].to_ascii_uppercase())
-                });
-                let instructions = format!(
-                    "Complete sign-in for {provider} ({account_id}) in your browser."
-                );
-
-                let record = SubscriptionLoginSessionRecord {
-                    provider: provider.clone(),
-                    session_id: session_id.clone(),
-                    account_id: account_id.clone(),
-                    status: "pending".to_string(),
-                    method: Some(method.clone()),
-                    authorization_url: Some(authorization_url.clone()),
-                    user_code: user_code.clone(),
-                    instructions: Some(instructions.clone()),
-                    error: None,
-                    account: None,
-                };
-                let key = format!("{provider}:{session_id}");
-                let mut guard = store.state.lock().await;
-                let _ = find_or_create_subscription_instance_mut(
-                    &mut guard.subscriptions.instances,
-                    &provider,
-                    &account_id,
-                );
-                guard.subscription_logins.insert_with_prefer_evict(
-                    key,
-                    record,
-                    |s| s.status != "pending",
-                );
-                Ok(json!({
-                    "provider": provider,
-                    "session_id": session_id,
-                    "method": method,
-                    "authorization_url": authorization_url,
-                    "user_code": user_code,
-                    "instructions": instructions,
-                }))
+                let _ = (&store, &params);
+                Err(
+                    "Subscription OAuth login is not yet implemented in flint-daemon. Please configure an API key or use External Agents (ACP)."
+                        .to_string(),
+                )
             }
         });
     }
@@ -3451,52 +3426,11 @@ fn register_credentials_and_auth_commands(router: &mut DaemonRouter, store: Arc<
         router.register("start_subscription_login", move |params, _events| {
             let store = Arc::clone(&store);
             async move {
-                let req = unwrap_request(&params);
-                let provider = get_non_empty_str(req, &["provider"])
-                    .ok_or_else(|| "Missing 'provider' parameter".to_string())?
-                    .to_string();
-                let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
-                    .map(ToOwned::to_owned)
-                    .unwrap_or_else(|| Uuid::new_v4().to_string());
-                let method = get_non_empty_str(req, &["method"])
-                    .unwrap_or("browser")
-                    .to_string();
-                let authorization_url = format!(
-                    "https://auth.flint.local/subscription/{provider}/authorize?session={session_id}"
-                );
-                let user_code = (method == "device").then(|| {
-                    let raw = Uuid::new_v4().simple().to_string();
-                    format!("{}-{}", &raw[..4].to_ascii_uppercase(), &raw[4..8].to_ascii_uppercase())
-                });
-                let instructions = format!("Complete sign-in for {provider} in your browser.");
-
-                let record = SubscriptionLoginSessionRecord {
-                    provider: provider.clone(),
-                    session_id: session_id.clone(),
-                    account_id: provider.clone(),
-                    status: "pending".to_string(),
-                    method: Some(method.clone()),
-                    authorization_url: Some(authorization_url.clone()),
-                    user_code: user_code.clone(),
-                    instructions: Some(instructions.clone()),
-                    error: None,
-                    account: None,
-                };
-                let key = format!("{provider}:{session_id}");
-                store
-                    .state
-                    .lock()
-                    .await
-                    .subscription_logins
-                    .insert_with_prefer_evict(key, record, |s| s.status != "pending");
-                Ok(json!({
-                    "provider": provider,
-                    "session_id": session_id,
-                    "method": method,
-                    "authorization_url": authorization_url,
-                    "user_code": user_code,
-                    "instructions": instructions,
-                }))
+                let _ = (&store, &params);
+                Err(
+                    "Subscription OAuth login is not yet implemented in flint-daemon. Please configure an API key or use External Agents (ACP)."
+                        .to_string(),
+                )
             }
         });
     }
@@ -4663,6 +4597,11 @@ impl CompatToolWorkspace {
     }
 
     fn operand(&self, tool_name: &str, input: &Value) -> Result<PathBuf, String> {
+        if tool_name == "Glob" {
+            if let Some(pattern) = get_non_empty_str(input, &["pattern"]) {
+                flint_kernel::ports::validate_glob_pattern(pattern)?;
+            }
+        }
         let (fields, required): (&[&str], bool) = match tool_name {
             "Read" | "Edit" | "Write" | "Delete" | "FileStats" | "GetFileDiff" => (&["file_path", "path"], true),
             "Ls" => (&["path", "directory"], false),
@@ -4753,7 +4692,7 @@ fn execute_safe_builtin_tool(
     input: &Value,
     workspace: &CompatToolWorkspace,
 ) -> Result<Value, String> {
-    const SAFE_SKIP_DIRS: &[&str] = &[".git", "node_modules", "target", "dist", "build"];
+    const SAFE_SKIP_DIRS: &[&str] = &[".git", ".svn", ".hg", "node_modules", "target", "dist", "build"];
     const MAX_TRAVERSE_FILES: usize = 5_000;
     const MAX_GREP_FILE_BYTES: u64 = 1_048_576;
 
@@ -4814,15 +4753,24 @@ fn execute_safe_builtin_tool(
                 .unwrap_or(200)
                 .clamp(1, 1000);
             let search_root = resolved;
-            if !search_root.is_dir() {
+            if !search_root.is_dir() && !search_root.is_file() {
                 return Err(format!(
-                    "Glob search root is not a directory: '{}'",
+                    "Glob search root is not a directory or file: '{}'",
                     search_root.display()
                 ));
             }
             let match_filename_only = !pattern.contains('/');
             let mut matches = Vec::new();
-            let mut stack = vec![search_root.clone()];
+            let mut stack = Vec::new();
+            if search_root.is_file() {
+                let name = search_root.file_name().unwrap_or_default().to_string_lossy();
+                if simple_glob_match(&pattern, &name) {
+                    matches.push(search_root.strip_prefix(&workspace.root).unwrap_or(&search_root)
+                        .to_string_lossy().replace('\\', "/"));
+                }
+            } else {
+                stack.push(search_root.clone());
+            }
             let mut visited = 0usize;
             let mut seen_dirs = BTreeSet::new();
             while let Some(dir) = stack.pop() {
@@ -4865,7 +4813,8 @@ fn execute_safe_builtin_tool(
                             simple_glob_match(&pattern, &rel)
                         };
                         if hit {
-                            matches.push(rel);
+                            matches.push(path.strip_prefix(&workspace.root).unwrap_or(&path)
+                                .to_string_lossy().replace('\\', "/"));
                         }
                     }
                 }
@@ -4937,12 +4886,15 @@ fn execute_safe_builtin_tool(
                 let Ok(meta) = fs::metadata(&path) else {
                     continue;
                 };
-                if meta.len() > MAX_GREP_FILE_BYTES {
+                if !meta.is_file() || meta.len() > MAX_GREP_FILE_BYTES {
                     continue;
                 }
                 let Ok(content) = fs::read_to_string(&path) else {
                     continue;
                 };
+                if content.as_bytes().contains(&0) {
+                    continue;
+                }
                 let rel = path
                     .strip_prefix(&workspace.root)
                     .unwrap_or(&path)
@@ -7278,8 +7230,46 @@ fn register_permissions_and_checkpoints_commands(
                     .to_string();
                 let user_message =
                     get_str(req, &["userMessage", "user_message"]).unwrap_or("New Session");
+                let assistant_reply = get_str(req, &["assistantReply", "assistant_reply"]);
                 let max_length = get_usize(req, &["maxLength", "max_length"]).unwrap_or(24);
-                let title = build_fallback_session_title(user_message, max_length);
+                let force_ai = get_bool(req, &["forceAi", "force_ai"]).unwrap_or(false);
+
+                let enabled = store
+                    .config_store
+                    .get_path(Some("app.ai_experience.enable_session_title_generation"))
+                    .await
+                    .ok()
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                let allow_ai = force_ai || enabled;
+
+                let (title, method) = if allow_ai {
+                    let kernel_manager = store
+                        .kernel_manager
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone();
+                    match chat_ai_streams::generate_session_title_with_llm(
+                        &store.config_store,
+                        kernel_manager.as_ref(),
+                        user_message,
+                        assistant_reply,
+                        max_length,
+                    )
+                    .await
+                    {
+                        Some(ai_title) => (ai_title, "ai"),
+                        None => (
+                            build_fallback_session_title(user_message, max_length),
+                            "fallback",
+                        ),
+                    }
+                } else {
+                    (
+                        build_fallback_session_title(user_message, max_length),
+                        "fallback",
+                    )
+                };
 
                 // Update persisted metadata through SessionStore's serialized
                 // lock + index pipeline, preserving any user-edited title.
@@ -7298,7 +7288,7 @@ fn register_permissions_and_checkpoints_commands(
                     json!({
                         "sessionId": session_id,
                         "title": final_title,
-                        "method": "fallback",
+                        "method": method,
                         "timestamp": now_unix_ms()
                     }),
                 );
@@ -7473,6 +7463,70 @@ fn normalize_composer_draft(draft: Option<Value>) -> Option<Value> {
     Some(Value::Object(map))
 }
 
+/// Extracts the structured header block (bracketed origin plus Title/Job ID/
+/// Status/Log lines) from a background wake prompt, dropping the log tail and
+/// the per-job wake instructions that only make sense in the job's own turn.
+fn bg_wake_structured_header(content: &str) -> String {
+    content
+        .lines()
+        .take_while(|line| !line.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Coalesces queued background-job wakeups so a session is woken once per
+/// batch instead of once per job: the new notification's structured header is
+/// folded into the oldest still-pending background prompt of the same session
+/// (jobIds, titles, statuses, and exit codes are all preserved). Returns the
+/// id of the prompt the notification was folded into, if any.
+fn merge_or_enqueue_bg_wakeup(
+    prompts: &mut Vec<FlintTurnQueuePrompt>,
+    prompt: FlintTurnQueuePrompt,
+) -> Option<String> {
+    let is_bg_wake = prompt.origin.as_deref() == Some(crate::mcp_orchestration::BG_JOB_WAKEUP_ORIGIN)
+        && prompt.mode == "queue";
+    if !is_bg_wake {
+        prompts.push(prompt);
+        return None;
+    }
+    let target = prompts.iter_mut().find(|item| {
+        item.session_id == prompt.session_id
+            && item.status == "pending"
+            && item.origin.as_deref() == Some(crate::mcp_orchestration::BG_JOB_WAKEUP_ORIGIN)
+    });
+    let Some(target) = target else {
+        prompts.push(prompt);
+        return None;
+    };
+    let merged_id = target.id.clone();
+    target
+        .content
+        .push_str("\n\n---\n[Merged background job notification]\n");
+    target.content.push_str(&bg_wake_structured_header(&prompt.content));
+    if let Some(value) = prompt
+        .composer_draft
+        .as_ref()
+        .and_then(|draft| draft.get("value"))
+        .and_then(Value::as_str)
+    {
+        if let Some(obj) = target.composer_draft.as_mut().and_then(Value::as_object_mut) {
+            let combined = match obj.get("value").and_then(Value::as_str) {
+                Some(existing) if !existing.trim().is_empty() => {
+                    format!("{existing}\u{ff1b}{value}")
+                }
+                _ => value.to_string(),
+            };
+            obj.insert("value".to_string(), Value::String(combined));
+        }
+    }
+    for job_id in prompt.bg_job_ids {
+        if !target.bg_job_ids.contains(&job_id) {
+            target.bg_job_ids.push(job_id);
+        }
+    }
+    Some(merged_id)
+}
+
 fn register_orchestration_and_stream_commands(
     router: &mut DaemonRouter,
     store: Arc<ChatAiStore>,
@@ -7503,6 +7557,8 @@ fn register_orchestration_and_stream_commands(
                     other => return Err(format!("Invalid turn queue mode: '{other}'")),
                 };
                 let origin = get_non_empty_str(req, &["origin"]).map(ToOwned::to_owned);
+                let bg_job_id =
+                    get_non_empty_str(req, &["bgJobId", "bg_job_id"]).map(ToOwned::to_owned);
                 let composer_draft = normalize_composer_draft(
                     req.get("composerDraft")
                         .or_else(|| req.get("composer_draft"))
@@ -7545,6 +7601,7 @@ fn register_orchestration_and_stream_commands(
                     workspace_id: workspace_id.clone(),
                     workspace_path: workspace_path.clone(),
                     requires_remote_workspace,
+                    bg_job_ids: bg_job_id.into_iter().collect(),
                 };
 
                 let has_runtime = store.get_kernel_manager().is_some()
@@ -7556,7 +7613,9 @@ fn register_orchestration_and_stream_commands(
                     store.ensure_queue_drain_watcher(events.clone());
                 }
                 // Simultaneous deliveries always go through the single-flight drain.
-                if has_runtime && !prompt.is_delivery() {
+                let wake = crate::mcp_orchestration::WakeCommit::current(prompt.origin.as_deref(), &session_id);
+                // Background notifications must commit to the queue before any idle fast path.
+                if has_runtime && !prompt.is_delivery() && wake.is_none() {
                     let is_busy = store.is_session_actively_running(&session_id);
                     let (agent_type, ws_id, ws_path, _, _) = store
                         .resolve_session_routing_info(
@@ -7627,9 +7686,28 @@ fn register_orchestration_and_stream_commands(
                     }
                 }
 
-                let prompt_id = prompt.id.clone();
+                let mut merged_into_id: Option<String> = None;
                 let mut guard = store.state.lock().await;
-                guard.turn_queue.prompts.push(prompt.clone());
+                if let Some(cap) = wake {
+                    let merged_slot = &mut merged_into_id;
+                    if !cap
+                        .commit(|| {
+                            *merged_slot = merge_or_enqueue_bg_wakeup(
+                                &mut guard.turn_queue.prompts,
+                                prompt.clone(),
+                            );
+                        })
+                        .await
+                    {
+                        return Ok(Value::Null);
+                    }
+                } else {
+                    merged_into_id =
+                        merge_or_enqueue_bg_wakeup(&mut guard.turn_queue.prompts, prompt.clone());
+                }
+                // The effective prompt is the enqueued one: a coalesced wake
+                // folds into the existing pending notification.
+                let prompt_id = merged_into_id.unwrap_or_else(|| prompt.id.clone());
                 guard.turn_queue.prune_terminal();
                 let pending_for_session: Vec<FlintTurnQueuePrompt> = guard
                     .turn_queue
@@ -7740,6 +7818,66 @@ fn register_orchestration_and_stream_commands(
                 } else {
                     Ok(Value::Bool(false))
                 }
+            }
+        });
+    }
+
+    // 3b. flint_turn_queue_cancel_bg_job — retracts still-pending background
+    // wake notifications after the owning session re-read the job via
+    // job_status. A coalesced wake prompt only dies once its last job id is
+    // retracted, so sibling notifications stay queued.
+    {
+        let store = Arc::clone(&store);
+        router.register("flint_turn_queue_cancel_bg_job", move |params, events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let session_id = get_non_empty_str(req, &["sessionId", "session_id"])
+                    .ok_or_else(|| "Missing 'sessionId' parameter".to_string())?
+                    .to_string();
+                let job_id = get_non_empty_str(req, &["bgJobId", "bg_job_id"])
+                    .ok_or_else(|| "Missing 'bgJobId' parameter".to_string())?
+                    .to_string();
+                let mut guard = store.state.lock().await;
+                let mut cancelled_prompts: Vec<String> = Vec::new();
+                let mut retracted_prompts = 0usize;
+                for item in &mut guard.turn_queue.prompts {
+                    if item.session_id == session_id
+                        && item.status == "pending"
+                        && item.origin.as_deref()
+                            == Some(crate::mcp_orchestration::BG_JOB_WAKEUP_ORIGIN)
+                        && item.bg_job_ids.iter().any(|id| id == &job_id)
+                    {
+                        item.bg_job_ids.retain(|id| id != &job_id);
+                        retracted_prompts += 1;
+                        if item.bg_job_ids.is_empty() {
+                            item.status = "cancelled".to_string();
+                            cancelled_prompts.push(item.id.clone());
+                        }
+                    }
+                }
+                if retracted_prompts == 0 {
+                    return Ok(json!({ "cancelled": [], "retractedPrompts": 0 }));
+                }
+                guard.turn_queue.prune_terminal();
+                let published: Vec<FlintTurnQueuePrompt> = guard
+                    .turn_queue
+                    .prompts
+                    .iter()
+                    .filter(|p| p.session_id == session_id && p.status != "cancelled")
+                    .map(FlintTurnQueuePrompt::public_view)
+                    .collect();
+                drop(guard);
+                store
+                    .persist_state_json("turn_queue.json", "turn queue", |s| {
+                        to_json(&s.turn_queue, "turn queue")
+                    })
+                    .await?;
+                events.emit("flint://turn-queue-updated", json!(published));
+                Ok(json!({
+                    "cancelled": cancelled_prompts,
+                    "retractedPrompts": retracted_prompts,
+                }))
             }
         });
     }
@@ -8770,7 +8908,7 @@ fn register_git_commit_commands(router: &mut DaemonRouter, store: Arc<ChatAiStor
 // Public Registration Entrypoints
 // ============================================================================
 
-/// Registers all 111 `chat_ai` daemon JSON-RPC commands using an explicit [`ChatAiStore`].
+/// Registers all 112 `chat_ai` daemon JSON-RPC commands using an explicit [`ChatAiStore`].
 pub fn register_chat_ai_commands_with_store(router: &mut DaemonRouter, store: Arc<ChatAiStore>) {
     register_ai_catalog_commands(router, Arc::clone(&store));
     register_credentials_and_auth_commands(router, Arc::clone(&store));
@@ -8782,7 +8920,7 @@ pub fn register_chat_ai_commands_with_store(router: &mut DaemonRouter, store: Ar
     register_git_commit_commands(router, store);
 }
 
-/// Registers all 111 `chat_ai` daemon JSON-RPC commands backed by `config_store`
+/// Registers all 112 `chat_ai` daemon JSON-RPC commands backed by `config_store`
 /// and `sessions_store`.
 pub fn register_chat_ai_commands(
     router: &mut DaemonRouter,
@@ -8808,7 +8946,29 @@ pub fn register_chat_ai_commands_with_runtime(
     extensions_store: Option<Arc<crate::extensions::ExtensionsStore>>,
     kernel_manager: Option<Arc<crate::kernel::DaemonKernelManager>>,
 ) {
-    let store = Arc::new(ChatAiStore::from_stores(config_store, sessions_store));
+    register_chat_ai_commands_with_memory_dir(
+        router,
+        config_store,
+        sessions_store,
+        extensions_store,
+        kernel_manager,
+        None,
+    );
+}
+
+pub fn register_chat_ai_commands_with_memory_dir(
+    router: &mut DaemonRouter,
+    config_store: Arc<ConfigStore>,
+    sessions_store: Arc<SessionStore>,
+    extensions_store: Option<Arc<crate::extensions::ExtensionsStore>>,
+    kernel_manager: Option<Arc<crate::kernel::DaemonKernelManager>>,
+    memory_home_dir: Option<PathBuf>,
+) {
+    let mut raw_store = ChatAiStore::from_stores(config_store, sessions_store);
+    if let Some(dir) = memory_home_dir {
+        raw_store = raw_store.with_memory_home_dir(dir);
+    }
+    let store = Arc::new(raw_store);
     if let Some(ext) = extensions_store {
         store.attach_extensions_store(ext);
     }
@@ -9127,8 +9287,172 @@ mod tests {
         assert!(data.prompts[0].require_native_local_scope().is_err());
     }
 
+    // -----------------------------------------------------------------------
+    // Background wake queue denoise: merge + retraction
+    // -----------------------------------------------------------------------
+
+    fn bg_wake_prompt_fixture(session: &str, job_id: &str, status: &str) -> FlintTurnQueuePrompt {
+        FlintTurnQueuePrompt {
+            id: format!("prompt-{job_id}"),
+            session_id: session.to_string(),
+            content: format!(
+                "[Flint Background Job {status}]\nTitle: {job_id}\nJob ID: {job_id}\n\
+                 Status: {status} (exit code: 1, duration: 1s)\nLog file: {job_id}.log\n\
+                 \nRecent output (tail):\n```\nout\n```\n"
+            ),
+            mode: "queue".to_string(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            status: "pending".to_string(),
+            origin: Some(crate::mcp_orchestration::BG_JOB_WAKEUP_ORIGIN.to_string()),
+            delivery_ids: None,
+            composer_draft: Some(json!({
+                "value": format!("\u{540e}\u{53f0}\u{4efb}\u{52a1}{status}\u{ff1a}{job_id}"),
+                "contexts": [],
+                "pendingLargePastes": {},
+            })),
+            image_contexts: Vec::new(),
+            workspace_id: None,
+            workspace_path: None,
+            requires_remote_workspace: false,
+            bg_job_ids: vec![job_id.to_string()],
+        }
+    }
+
     #[test]
-    fn registers_all_111_unique_commands_without_overlap_with_default_router() {
+    fn bg_wake_structured_header_extracts_only_identity_block() {
+        let content = "[Flint Background Job Failed]\nTitle: build\nJob ID: job_abc\n\
+                       Status: failed (exit code: 2, duration: 3s)\nLog file: x.log\n\
+                       \nRecent output (tail):\n```\nboom\n```\n";
+        assert_eq!(
+            bg_wake_structured_header(content),
+            "[Flint Background Job Failed]\nTitle: build\nJob ID: job_abc\n\
+             Status: failed (exit code: 2, duration: 3s)\nLog file: x.log"
+        );
+        assert_eq!(bg_wake_structured_header(""), "");
+    }
+
+    #[test]
+    fn bg_wake_queue_merge_folds_pending_notifications_into_one_prompt() {
+        let mut prompts = vec![bg_wake_prompt_fixture("sess", "job_a", "Failed")];
+        let merged_into = merge_or_enqueue_bg_wakeup(
+            &mut prompts,
+            bg_wake_prompt_fixture("sess", "job_b", "Failed"),
+        );
+        assert_eq!(merged_into.as_deref(), Some("prompt-job_a"));
+        assert_eq!(prompts.len(), 1);
+        assert!(prompts[0].content.contains("Job ID: job_a"), "{}", prompts[0].content);
+        assert!(prompts[0].content.contains("Job ID: job_b"), "{}", prompts[0].content);
+        // The folded block carries the identity header only, not the log tail.
+        assert_eq!(prompts[0].content.matches("Recent output (tail)").count(), 1);
+        assert_eq!(
+            prompts[0].bg_job_ids,
+            vec!["job_a".to_string(), "job_b".to_string()]
+        );
+        let draft = prompts[0].composer_draft.as_ref().unwrap()["value"]
+            .as_str()
+            .unwrap();
+        assert!(draft.contains("job_a") && draft.contains("job_b"), "{draft}");
+    }
+
+    #[test]
+    fn bg_wake_queue_merge_ignores_other_sessions_dispatching_and_normal_prompts() {
+        let mut prompts = vec![FlintTurnQueuePrompt {
+            id: "p-user".to_string(),
+            session_id: "sess".to_string(),
+            content: "hello".to_string(),
+            mode: "queue".to_string(),
+            created_at: "t".to_string(),
+            status: "pending".to_string(),
+            origin: None,
+            delivery_ids: None,
+            composer_draft: None,
+            image_contexts: Vec::new(),
+            workspace_id: None,
+            workspace_path: None,
+            requires_remote_workspace: false,
+            bg_job_ids: Vec::new(),
+        }];
+
+        // A normal user prompt is never a merge target and never merged away.
+        let merged = merge_or_enqueue_bg_wakeup(
+            &mut prompts,
+            bg_wake_prompt_fixture("sess", "job_a", "Failed"),
+        );
+        assert!(merged.is_none());
+        assert_eq!(prompts.len(), 2);
+
+        // An already-claimed (dispatching) wake prompt is not a merge target.
+        prompts[1].status = "dispatching".to_string();
+        let merged = merge_or_enqueue_bg_wakeup(
+            &mut prompts,
+            bg_wake_prompt_fixture("sess", "job_b", "Failed"),
+        );
+        assert!(merged.is_none());
+        assert_eq!(prompts.len(), 3);
+
+        // Another session's pending wake is not a merge target.
+        prompts.pop();
+        prompts[1].status = "pending".to_string();
+        let merged = merge_or_enqueue_bg_wakeup(
+            &mut prompts,
+            bg_wake_prompt_fixture("other", "job_c", "Failed"),
+        );
+        assert!(merged.is_none());
+        assert_eq!(prompts.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn flint_turn_queue_cancel_bg_job_retracts_only_matching_pending_wake() {
+        let h = TestHarness::new("bg-queue-cancel");
+        h.call(
+            "flint_turn_enqueue_or_steer",
+            json!({ "request": {
+                "sessionId": "acp:test:bgcancel",
+                "content": "stale wake",
+                "origin": "flint_bg_job",
+                "bgJobId": "job_keep"
+            }}),
+        )
+        .await;
+        h.call(
+            "flint_turn_enqueue_or_steer",
+            json!({ "request": {
+                "sessionId": "acp:test:bgcancel",
+                "content": "retracted wake",
+                "origin": "flint_bg_job",
+                "bgJobId": "job_drop"
+            }}),
+        )
+        .await;
+        let result = h
+            .call(
+                "flint_turn_queue_cancel_bg_job",
+                json!({ "request": {
+                    "sessionId": "acp:test:bgcancel",
+                    "bgJobId": "job_drop"
+                }}),
+            )
+            .await;
+        assert_eq!(result["retractedPrompts"].as_u64(), Some(1));
+        // The coalesced wake prompt survives: job_keep's notification is still
+        // pending, so only its id is retracted and the prompt stays queued.
+        let cancelled = result["cancelled"].as_array().unwrap();
+        assert!(cancelled.is_empty(), "{cancelled:?}");
+        let data: FlintTurnQueueFile = serde_json::from_slice(
+            &fs::read(h.base_dir.join("chat_ai").join("turn_queue.json")).unwrap(),
+        )
+        .unwrap();
+        let kept: Vec<&FlintTurnQueuePrompt> = data
+            .prompts
+            .iter()
+            .filter(|p| p.status != "cancelled")
+            .collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].bg_job_ids, vec!["job_keep".to_string()]);
+    }
+
+    #[test]
+    fn registers_all_112_unique_commands_without_overlap_with_default_router() {
         let base_dir = std::env::temp_dir().join(format!(
             "flint-daemon-chat-ai-overlap-{}",
             std::process::id()
@@ -9213,8 +9537,8 @@ mod tests {
         );
         let registered = chat_router.registered_commands();
 
-        assert_eq!(CHAT_AI_COMMAND_NAMES.len(), 111);
-        assert_eq!(registered.len(), 111);
+        assert_eq!(CHAT_AI_COMMAND_NAMES.len(), 112);
+        assert_eq!(registered.len(), 112);
 
         let expected: HashSet<String> = CHAT_AI_COMMAND_NAMES
             .iter()
@@ -9990,6 +10314,20 @@ mod tests {
             let result = execute_safe_builtin_tool(tool, &json!({ "pattern": "marker" }), &scope).unwrap();
             assert_eq!(result["matches"], json!([]));
         }
+    }
+
+    #[test]
+    fn compat_glob_scopes_results_and_validates_pattern_before_path() {
+        let h = TestHarness::new("compat-glob-scope");
+        let scope = CompatToolWorkspace { root: fs::canonicalize(&h.base_dir).unwrap() };
+        let invalid = json!({"pattern": "C:/repo/*.rs", "path": "../outside"});
+        assert!(scope.operand("Glob", &invalid).unwrap_err().contains("relative"));
+        fs::create_dir_all(scope.root.join(".hidden/.svn")).unwrap();
+        fs::write(scope.root.join(".hidden/.svn/skipped.rs"), "needle").unwrap();
+        fs::write(scope.root.join(".hidden/lib.rs"), "needle").unwrap();
+        let input = json!({"pattern": "*.rs", "path": ".hidden"});
+        let result = execute_safe_builtin_tool("Glob", &input, &scope).unwrap();
+        assert_eq!(result["matches"], json!([".hidden/lib.rs"]));
     }
 
     #[cfg(windows)]
@@ -12855,6 +13193,183 @@ mod tests {
             !err_details.contains(wrong_secret),
             "secret leaked in error_details: {err_details}"
         );
+
+        server_handle.abort();
+    }
+
+    #[test]
+    fn sanitize_generated_session_title_strips_think_quotes_and_caps_length() {
+        assert_eq!(
+            chat_ai_streams::sanitize_generated_session_title(
+                "<think>let me summarize</think>\n「标题：Slipwing ACL 权限排查。」",
+                24
+            )
+            .as_deref(),
+            Some("Slipwing ACL 权限排查")
+        );
+        assert_eq!(
+            chat_ai_streams::sanitize_generated_session_title(
+                "  \"  记忆向量补齐方案!  \"  ",
+                24
+            )
+            .as_deref(),
+            Some("记忆向量补齐方案")
+        );
+        assert_eq!(
+            chat_ai_streams::sanitize_generated_session_title("1234567890abcdef", 10)
+                .as_deref(),
+            Some("1234567890")
+        );
+        assert_eq!(
+            chat_ai_streams::sanitize_generated_session_title("<think>only thinking</think>", 24),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn generate_session_title_calls_ai_model_respects_toggle_and_falls_back() {
+        use axum::extract::Json as AxumJson;
+        use axum::http::StatusCode;
+        use axum::response::IntoResponse;
+        use axum::routing::post;
+        use axum::Router;
+        use std::sync::atomic::AtomicUsize;
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_srv = Arc::clone(&calls);
+        let saw_reply = Arc::new(AtomicUsize::new(0));
+        let saw_reply_srv = Arc::clone(&saw_reply);
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move |AxumJson(body): AxumJson<Value>| {
+                let calls_srv = Arc::clone(&calls_srv);
+                let saw_reply_srv = Arc::clone(&saw_reply_srv);
+                async move {
+                    calls_srv.fetch_add(1, Ordering::SeqCst);
+                    if body.to_string().contains("修复了 ACL 笔误") {
+                        saw_reply_srv.fetch_add(1, Ordering::SeqCst);
+                    }
+                    let sse = concat!(
+                        "data: {\"id\":\"chatcmpl-t1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"<think>ok</think>「会话 AI 命名修复」\"},\"finish_reason\":null}]}\n\n",
+                        "data: {\"id\":\"chatcmpl-t1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                        "data: [DONE]\n\n"
+                    );
+                    (
+                        StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                        sse.to_string(),
+                    )
+                        .into_response()
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let h = TestHarness::new("generate-session-title-ai");
+        h.config_store
+            .set_path(
+                "ai",
+                json!({
+                    "models": [{
+                        "id": "fast-title",
+                        "name": "Fast Title",
+                        "model_name": "fast-title-model",
+                        "provider": "openai",
+                        "base_url": format!("http://{addr}/v1"),
+                        "api_key": "sk-title-test",
+                        "enabled": true
+                    }],
+                    "default_models": {
+                        "fast": "fast-title",
+                        "primary": "fast-title"
+                    }
+                }),
+                &h.events,
+            )
+            .await
+            .expect("seed ai config");
+
+        let mut rx = h.events.subscribe();
+
+        // 1. Default enabled -> calls AI, includes assistantReply, emits method="ai".
+        let ai_title = h
+            .call(
+                "generate_session_title",
+                json!({
+                    "request": {
+                        "sessionId": "s-ai-1",
+                        "userMessage": "你好帮我看看这个问题为什么不行",
+                        "assistantReply": "已定位原因并修复了 ACL 笔误",
+                        "maxLength": 24
+                    }
+                }),
+            )
+            .await;
+        assert_eq!(ai_title, json!("会话 AI 命名修复"));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(saw_reply.load(Ordering::SeqCst), 1);
+        let mut saw_ai_event = false;
+        while let Ok(evt) = rx.try_recv() {
+            if evt.event == "session_title_generated" && evt.payload["sessionId"] == "s-ai-1" {
+                assert_eq!(evt.payload["method"], "ai");
+                saw_ai_event = true;
+            }
+        }
+        assert!(saw_ai_event, "expected session_title_generated event with method=ai");
+
+        // 2. Disabled without forceAi -> skips AI call, returns fallback.
+        h.config_store
+            .set_path(
+                "app.ai_experience.enable_session_title_generation",
+                json!(false),
+                &h.events,
+            )
+            .await
+            .expect("disable auto title");
+        let fb_title = h
+            .call(
+                "generate_session_title",
+                json!({
+                    "request": {
+                        "sessionId": "s-ai-2",
+                        "userMessage": "第一句原始文本用于降级测试",
+                        "maxLength": 24
+                    }
+                }),
+            )
+            .await;
+        assert_eq!(fb_title, json!("第一句原始文本用于降级测试"));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let mut saw_fb_event = false;
+        while let Ok(evt) = rx.try_recv() {
+            if evt.event == "session_title_generated" && evt.payload["sessionId"] == "s-ai-2" {
+                assert_eq!(evt.payload["method"], "fallback");
+                saw_fb_event = true;
+            }
+        }
+        assert!(saw_fb_event, "expected session_title_generated event with method=fallback");
+
+        // 3. Disabled WITH forceAi=true -> still invokes AI.
+        let forced_title = h
+            .call(
+                "generate_session_title",
+                json!({
+                    "request": {
+                        "sessionId": "s-ai-3",
+                        "userMessage": "手动重新命名",
+                        "forceAi": true,
+                        "maxLength": 24
+                    }
+                }),
+            )
+            .await;
+        assert_eq!(forced_title, json!("会话 AI 命名修复"));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
 
         server_handle.abort();
     }

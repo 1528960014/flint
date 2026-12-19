@@ -49,8 +49,9 @@ export function resolveInteractionAgentSessionId(
 ): string {
   const input = readInteractionInput(item);
   const result = readToolRecord(item.toolResult?.result);
-  const direct = toolString(item.subagentSessionId) || toolString(result.session_id ?? result.sessionId)
-    || toolString(input.session_id ?? input.sessionId);
+  const direct = toolString(item.subagentSessionId)
+    || toolString(result.session_id ?? result.sessionId ?? result.child_session_id ?? result.childSessionId)
+    || toolString(input.session_id ?? input.sessionId ?? input.child_session_id ?? input.childSessionId);
   if (direct) return direct;
   const projected = context && findProjectedSession(context, {
     parentSessionId: context.parentSessionId,
@@ -59,8 +60,10 @@ export function resolveInteractionAgentSessionId(
   if (projected) return projected.sessionId;
   // A new launch cannot borrow a former session merely by reusing its alias.
   if (['AgentSpawn', 'AgentFork'].includes(projectEffectiveToolItem(item).toolName)) return '';
+  const targetTaskId = toolString(input.task_id ?? input.bg_task_id) || toolString(result.task_id ?? result.bg_task_id);
   const agentId = toolString(input.agent_id ?? input.agentId) || toolString(result.agent_id ?? result.agentId);
-  if (!agentId || !parent) return '';
+  if (!agentId && !targetTaskId) return '';
+  if (!parent) return '';
 
   let linkedSessionId = '';
   for (const turn of parent.dialogTurns) {
@@ -73,8 +76,13 @@ export function resolveInteractionAgentSessionId(
         if (!['Task', 'AgentSpawn', 'AgentFork', 'AgentSendInput'].includes(effective.toolName)) continue;
         const data = readToolRecord(effective.toolResult?.result);
         const params = readInteractionInput(effective);
-        if ((toolString(data.agent_id ?? data.agentId) || toolString(params.agent_id ?? params.agentId)) !== agentId) continue;
-        const linked = toolString(effective.subagentSessionId) || toolString(data.session_id ?? data.sessionId)
+        const candidateTaskId = toolString(data.bg_task_id ?? data.task_id);
+        const candidateAgentId = toolString(data.agent_id ?? data.agentId) || toolString(params.agent_id ?? params.agentId);
+        const matchedByTask = Boolean(targetTaskId && candidateTaskId && candidateTaskId === targetTaskId);
+        const matchedByAlias = Boolean(agentId && candidateAgentId && candidateAgentId === agentId);
+        if (!matchedByTask && !matchedByAlias) continue;
+        const linked = toolString(effective.subagentSessionId)
+          || toolString(data.session_id ?? data.sessionId ?? data.child_session_id ?? data.childSessionId)
           || (context && findProjectedSession(context, {
             parentSessionId: context.parentSessionId,
             parentToolIds: new Set([candidate.id, candidate.toolCall?.id].filter((id): id is string => Boolean(id))),

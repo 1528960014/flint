@@ -11,6 +11,7 @@ crate-type = ["rlib"]
 
 [dependencies]
 async-trait = { workspace = true }
+base64 = { workspace = true }
 dashmap = { workspace = true }
 dirs = { workspace = true }
 flint-kernel = { path = "../kernel" }
@@ -19,15 +20,19 @@ flint-spark-runtime = { path = "../spark-runtime" }
 flint-super-agent = { path = "../super-agent" }
 futures-util = { workspace = true }
 oxc = { workspace = true }
+pdf-inspector = { workspace = true }
 regex = { workspace = true }
 reqwest = { workspace = true, features = ["http2", "json", "rustls-no-provider", "socks"] }
+roxmltree = { workspace = true }
 rquickjs = { version = "0.9", default-features = false, features = ["classes", "properties", "macro"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 similar = { workspace = true }
-tokio = { workspace = true, features = ["fs", "macros", "rt", "rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "macros", "process", "rt", "rt-multi-thread", "sync", "time"] }
 tokio-util = { workspace = true }
 tracing = { workspace = true }
+url = { workspace = true }
+urlencoding = { workspace = true }
 uuid = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]

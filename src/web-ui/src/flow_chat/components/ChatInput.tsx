@@ -1,5 +1,6 @@
 import { useDeviceDirectory, resolveDeviceNameFrom } from '@/infrastructure/account/deviceDirectory';
 import { readCompactComposerInputWidth } from './compactComposerInputWidth';
+import { resolveKernelPresetIdFromMode } from './KernelPresetSelector';
 import { getComposerSubmissionText, getImageOnlyPrompt } from './composerSubmission';
 import { useExcerptComposerActions } from '../selection/useExcerptComposerActions';
 import { isConversationExcerpt, formatConversationExcerpt } from '@/shared/utils/conversationExcerpt';
@@ -19,6 +20,9 @@ const AntigravityAuthRecoveryCard = lazyWithRecovery(() =>
 );
 const AcpPlanPanel = lazyWithRecovery(() =>
   import('./AcpPlanPanel').then(module => ({ default: module.AcpPlanPanel }))
+);
+const SessionTaskProgressDock = lazyWithRecovery(() =>
+  import('./SessionTaskProgressDock').then(module => ({ default: module.SessionTaskProgressDock }))
 );
 
 /**
@@ -4689,6 +4693,42 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         notificationService.warning(t('chatInput.harness.rememberFailed'));
       });
   }, [t]);
+  const handleKernelPresetChange = useCallback((presetId: string) => {
+    const previousPresetId = resolveKernelPresetIdFromMode(
+      effectiveTargetSession?.mode ?? modeState.current,
+    );
+    publishSessionModeSelection(presetId);
+    if (effectiveTargetSessionStarted && previousPresetId !== presetId) {
+      notificationService.info(
+        t('kernelPreset.switchedCacheNotice', { mode: presetId }),
+      );
+    }
+    if (sessionModeSelectionTarget && !sessionModeSelectionTarget.draft) {
+      void agentAPI.updateSessionMode({
+        sessionId: sessionModeSelectionTarget.sessionId,
+        modeId: presetId,
+        workspaceId: sessionModeSelectionTarget.workspaceId,
+        workspacePath: sessionModeSelectionTarget.workspacePath,
+        remoteConnectionId: sessionModeSelectionTarget.remoteConnectionId,
+        remoteSshHost: sessionModeSelectionTarget.remoteSshHost,
+        includeInternal: sessionModeSelectionTarget.includeInternal,
+      }).catch(error => {
+        log.warn('Failed to persist kernel preset selection to session metadata', {
+          error,
+          sessionId: sessionModeSelectionTarget.sessionId,
+          presetId,
+        });
+      });
+    }
+  }, [
+    effectiveTargetSession?.mode,
+    effectiveTargetSessionStarted,
+    modeState.current,
+    publishSessionModeSelection,
+    sessionModeSelectionTarget,
+    t,
+  ]);
+
   const {
     isModeChangePending,
     requestModeChange: requestSessionModeChange,
@@ -6022,6 +6062,13 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         )}
 
         <div className="openbitfun-chat-input__container" data-openbitfun-component="chat-input" data-openbitfun-part="container">
+          {/* Session-level 6-mode task dock: hidden when the ACP plan panel owns
+              this slot, so the two never stack duplicate progress surfaces. */}
+          {acpPlanEntries.length === 0 && (
+            <React.Suspense fallback={null}>
+              <SessionTaskProgressDock sessionId={effectiveTargetSessionId} />
+            </React.Suspense>
+          )}
           {acpPlanEntries.length > 0 && (
             <React.Suspense fallback={null}>
               <AcpPlanPanel entries={acpPlanEntries} />
@@ -6261,7 +6308,13 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                   kernelPresetControl={!isAcpTargetSession ? {
                     sessionId: effectiveTargetSessionId,
                     workspacePath: effectiveTargetSession?.workspacePath ?? null,
-                    currentPresetId: 'standard',
+                    currentPresetId: resolveKernelPresetIdFromMode(
+                      effectiveTargetSession?.mode ?? modeState.current,
+                    ),
+                    // 空闲态支持随时热切模式（生成中锁定防竞态）；已有对话时在菜单中提示缓存将重建。
+                    locked: Boolean(derivedState?.isProcessing),
+                    hasHistory: effectiveTargetSessionStarted,
+                    onPresetChange: handleKernelPresetChange,
                     currentModelName:
                       modelAvailability.readInitialEffort?.().modelName
                       ?? dispatchModelSelection?.selectedModelId

@@ -30,7 +30,7 @@ use chrono::Utc;
 use flint_memory2::sha256_hex;
 use flint_spark_runtime::model::{NpmDep, SparkPermissions};
 use flint_spark_runtime::{SparkDbManager, SparkSqlValue};
-use openbitfun_core::service::fingerprint_browser::{FingerprintProfileUpsert, LaunchMode};
+use openbitfun_core::service::fingerprint_browser::{BrowserEngineKind, FingerprintProfileUpsert, LaunchMode};
 use openbitfun_core::service::remote_connect::{
     device, ConnectionMethod as RemoteConnectionMethod,
 };
@@ -169,6 +169,82 @@ fn require_str(req: &Value, keys: &[&str], label: &str) -> Result<String, String
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .ok_or_else(|| format!("Missing '{label}' parameter"))
+}
+
+/// Parses the optional fingerprint browser engine selector (`"camoufox"` /
+/// `"chromium"`, camelCase or snake_case key). Absent or empty values keep
+/// the configured engine (`None`).
+fn parse_fingerprint_browser_engine(req: &Value) -> Result<Option<BrowserEngineKind>, String> {
+    let Some(raw) = extract_str(req, &["engine"]) else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "camoufox" => Ok(Some(BrowserEngineKind::Camoufox)),
+        "chromium" => Ok(Some(BrowserEngineKind::Chromium)),
+        other => Err(format!(
+            "Unsupported fingerprint browser engine '{other}'; expected 'camoufox' or 'chromium'"
+        )),
+    }
+}
+
+fn build_fingerprint_launch_next_step(
+    instance: &openbitfun_core::service::fingerprint_browser::RunningBrowserInstance,
+    slipwing_connected: bool,
+    wisp_helper_path: Option<&str>,
+    wisp_helper_url: Option<&str>,
+) -> String {
+    if instance.mode == LaunchMode::Login {
+        return format!(
+            "Headed login window is open for profile '{}' (no debugging port). Once sign-in finishes, call fingerprint_browser_launch(profileId: '{}', mode: 'automation') to automate it.",
+            instance.profile_id, instance.profile_id
+        );
+    }
+
+    match instance.effective_engine() {
+        BrowserEngineKind::Camoufox => {
+            let helper_note = match (wisp_helper_path, wisp_helper_url) {
+                (Some(path), Some(file_url)) => format!(
+                    " For long batch Node scripts via job_start, use the bundled Wisp helper (`withPage(...)`) instead of hand-writing WebDriver BiDi WebSocket code: in `.cjs` use `require({path:?})`, or in ESM `.mjs` use `import {{ withPage }} from {file_url:?}` (file:// URL avoids Windows ESM scheme errors)."
+                ),
+                (Some(path), None) => format!(
+                    " For long batch Node scripts via job_start, use the bundled Wisp helper (`withPage(...)`) via `require({path:?})` (in `.cjs`) or `pathToFileURL({path:?}).href` (in `.mjs`) instead of hand-writing WebDriver BiDi WebSocket code."
+                ),
+                _ => " For long batch scripts, never hand-write raw WebDriver BiDi WebSocket code."
+                    .to_string(),
+            };
+            if slipwing_connected {
+                format!(
+                    "Slipwing is already connected to this Camoufox profile. Call workflow_run directly using web.open / web.read / web.eval / web.click / web.fetchWithCookies (no workflow_connect needed).{helper_note} Never spawn camoucat.exe manually."
+                )
+            } else {
+                let endpoint = instance
+                    .bidi_url
+                    .as_deref()
+                    .unwrap_or("ws://127.0.0.1:<port>/session");
+                format!(
+                    "Call workflow_connect(cdp: \"{endpoint}\"), then call workflow_run using web.open / web.read / web.eval / web.click.{helper_note} Never spawn camoucat.exe manually."
+                )
+            }
+        }
+        BrowserEngineKind::Chromium => {
+            if slipwing_connected {
+                "Slipwing is already connected to this Chromium profile. Call workflow_run directly using web.open / web.read / web.eval / web.click (no workflow_connect needed).".to_string()
+            } else {
+                let endpoint = instance
+                    .ws_endpoint
+                    .as_deref()
+                    .or(instance.cdp_url.as_deref())
+                    .unwrap_or("http://127.0.0.1:<port>");
+                format!(
+                    "Call workflow_connect(cdp: \"{endpoint}\"), then call workflow_run using web.open / web.read / web.eval / web.click."
+                )
+            }
+        }
+    }
 }
 
 fn sanitize_path_component(raw: &str) -> String {
@@ -1904,16 +1980,29 @@ impl SparkRecord {
     }
 
     fn compile_for_install(&self, dir: &Path) -> Result<String, String> {
-        if !self.market_strict() {
-            return Ok(compile_spark_html(&self.source));
-        }
-        use flint_spark_runtime::compiler::{compile_market_with_request, SparkCompileRequest};
+        use flint_spark_runtime::compiler::{
+            compile_market_with_request, compile_with_request, SparkCompileRequest,
+        };
+        use flint_spark_runtime::model::SparkPermissions;
+
         let source = serde_json::from_value(to_json_value(&self.source)?)
-            .map_err(|err| format!("Invalid reviewed source: {err}"))?;
-        let permissions = serde_json::from_value(self.permissions.clone())
-            .map_err(|err| format!("Invalid reviewed permissions: {err}"))?;
+            .map_err(|err| format!("Invalid Spark source: {err}"))?;
+        let permissions: SparkPermissions = if self.permissions.is_null() {
+            SparkPermissions::default()
+        } else if self.market_strict() {
+            serde_json::from_value(self.permissions.clone())
+                .map_err(|err| format!("Invalid reviewed permissions: {err}"))?
+        } else {
+            // 非 strict 模式下兼容历史上空值或非对象权限字段，回退默认权限而非退化为无 bridge 裸 HTML
+            serde_json::from_value(self.permissions.clone()).unwrap_or_default()
+        };
         let request = SparkCompileRequest::from_paths(&self.id, dir, None, "dark");
-        compile_market_with_request(&source, &permissions, &request).map_err(|err| err.to_string())
+        if self.market_strict() {
+            compile_market_with_request(&source, &permissions, &request)
+                .map_err(|err| err.to_string())
+        } else {
+            compile_with_request(&source, &permissions, &request).map_err(|err| err.to_string())
+        }
     }
 
     fn to_meta_value(&self) -> Value {
@@ -1950,25 +2039,6 @@ impl SparkRecord {
         }
         Value::Object(obj)
     }
-}
-
-fn compile_spark_html(source: &SparkSource) -> String {
-    let mut out = String::new();
-    out.push_str("<!DOCTYPE html><html><head><meta charset=\"utf-8\">");
-    if !source.css.is_empty() {
-        out.push_str("<style>");
-        out.push_str(&source.css);
-        out.push_str("</style>");
-    }
-    out.push_str("</head><body>");
-    out.push_str(&source.html);
-    if !source.ui_js.is_empty() {
-        out.push_str("<script type=\"module\">");
-        out.push_str(&source.ui_js);
-        out.push_str("</script>");
-    }
-    out.push_str("</body></html>");
-    out
 }
 
 fn compute_spark_content_hash(source: &SparkSource) -> String {
@@ -4675,8 +4745,14 @@ fn register_ssh_and_remote_fs_commands(
                 }
                 let has_password = matches!(
                     &config.auth,
-                    SshAuthMethod::Password { password } if !password.is_empty()
+                    SshAuthMethod::Password { .. }
                 );
+                if has_password {
+                    return Err(
+                        "SSH password authentication is not supported by flint-daemon yet. Please use Private Key or SSH Agent authentication."
+                            .to_string(),
+                    );
+                }
                 let mut guard = store.ssh_saved.lock().await;
                 let existing_last = guard
                     .connections
@@ -4706,9 +4782,6 @@ fn register_ssh_and_remote_fs_commands(
                     *slot = saved;
                 } else {
                     guard.connections.push(saved);
-                }
-                if has_password {
-                    guard.stored_password_ids.insert(config.id.clone());
                 }
                 save_json_struct(&store.ssh_connections_path(), &*guard)?;
                 Ok(Value::Null)
@@ -5008,6 +5081,23 @@ fn register_ssh_and_remote_fs_commands(
                     user: container.user.clone(),
                 }
             } else {
+                if matches!(&config.auth, SshAuthMethod::Password { .. }) {
+                    stages.push(ConnectionTestStage {
+                        id: "transport".to_string(),
+                        label: "Connect to remote host".to_string(),
+                        success: false,
+                        error: Some(
+                            "SSH password authentication is not supported by flint-daemon yet. Please use Private Key or SSH Agent authentication."
+                                .to_string(),
+                        ),
+                    });
+                    return to_json_value(ConnectionTestReport {
+                        success: false,
+                        stages,
+                        server_info: None,
+                        resolved_container_access: None,
+                    });
+                }
                 let identity_file = match &config.auth {
                     SshAuthMethod::PrivateKey { key_path, .. } => Some(key_path.clone()),
                     SshAuthMethod::Agent {
@@ -8647,8 +8737,7 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                 let _lock = store.lock_spark(&id).await;
                 let now = now_ms();
                 let content_hash = compute_spark_content_hash(&source);
-                let compiled_html = compile_spark_html(&source);
-                let record = SparkRecord {
+                let mut record = SparkRecord {
                     id: id.clone(),
                     name,
                     description,
@@ -8673,9 +8762,10 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                     display_name: None,
                     spark_surfaces,
                     source,
-                    compiled_html,
+                    compiled_html: String::new(),
                     ai_context,
                 };
+                record.compiled_html = record.compile_for_install(&store.spark_dir(&id)?)?;
                 store.save_spark_record(&record)?;
                 let payload = json!({ "id": id, "sparkId": id, "action": "created" });
                 events.emit(SPARKS_CHANGED_EVENT, payload.clone());
@@ -8895,7 +8985,8 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                         }
                         restored.version = current.version.saturating_add(1);
                         restored.updated_at = now_ms();
-                        restored.compiled_html = compile_spark_html(&restored.source);
+                        restored.compiled_html =
+                            restored.compile_for_install(&store.spark_dir(&spark_id)?)?;
                         store.save_spark_record(&restored)?;
                         drop(_lock);
                         let _ = store
@@ -9026,7 +9117,8 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                         if let Ok(worker_js) = fs::read_to_string(src_dir.join("worker.js")) {
                             record.source.worker_js = worker_js;
                         }
-                        record.compiled_html = compile_spark_html(&record.source);
+                        record.compiled_html =
+                            record.compile_for_install(&store.spark_dir(&spark_id)?)?;
                         record.updated_at = now_ms();
                         store.save_spark_record(&record)?;
                         drop(_lock);
@@ -9079,7 +9171,6 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                                 npm_dependencies: Vec::new(),
                             };
                             let now = now_ms();
-                            let compiled_html = compile_spark_html(&source);
                             SparkRecord {
                                 id: slugify_spark_id(&folder_name),
                                 name: folder_name,
@@ -9098,7 +9189,7 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                                 display_name: None,
                                 spark_surfaces: None,
                                 source,
-                                compiled_html,
+                                compiled_html: String::new(),
                                 ai_context: None,
                             }
                         };
@@ -9106,6 +9197,10 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                             record.id = slugify_spark_id(&record.name);
                         }
                         let _lock = store.lock_spark(&record.id).await;
+                        if record.compiled_html.is_empty() {
+                            record.compiled_html =
+                                record.compile_for_install(&store.spark_dir(&record.id)?)?;
+                        }
                         store.save_spark_record(&record)?;
                         let payload = json!({
                             "id": record.id,
@@ -9302,7 +9397,7 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                         if let Ok(worker_js) = fs::read_to_string(src_dir.join("worker.js")) {
                             draft.app.source.worker_js = worker_js;
                         }
-                        draft.app.compiled_html = compile_spark_html(&draft.app.source);
+                        draft.app.compiled_html = draft.app.compile_for_install(&draft_dir)?;
                         draft.updated_at = now_ms();
                         save_json_struct(&path, &draft)?;
                         to_json_value(draft)
@@ -9384,7 +9479,8 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                         let mut updated = draft.app;
                         updated.version = current.version.saturating_add(1);
                         updated.updated_at = now_ms();
-                        updated.compiled_html = compile_spark_html(&updated.source);
+                        updated.compiled_html =
+                            updated.compile_for_install(&store.spark_dir(&spark_id)?)?;
                         store.save_spark_record(&updated)?;
                         let _ = fs::remove_dir_all(&draft_dir);
                         drop(_lock);
@@ -10774,9 +10870,10 @@ fn register_computer_use_fp_peer_commands(
             async move {
                 let req = unwrap_request(&params);
                 let path_str = require_str(req, &["path"], "path")?;
+                let engine = parse_fingerprint_browser_engine(req)?;
                 store
                     .fp_runtime
-                    .import_local_executable(&path_str, &events)
+                    .import_local_executable(&path_str, engine, &events)
                     .await?;
                 store.resync_slipwing_best_effort(&events).await;
                 let status = store.fp_runtime.get_status(None).await?;
@@ -10831,12 +10928,19 @@ fn register_computer_use_fp_peer_commands(
                                 .filter(|s| !s.is_empty())
                                 .map(str::to_string)
                         });
+                    let engine = parse_fingerprint_browser_engine(req)?;
+                    let idle_timeout_secs = req
+                        .get("idleTimeoutSecs")
+                        .or_else(|| req.get("idle_timeout_secs"))
+                        .and_then(Value::as_u64);
                     store
                         .fp_runtime
                         .update_settings(
                             enabled,
                             use_with_slipwing,
                             download_mirror_prefix,
+                            engine,
+                            idle_timeout_secs,
                             &events,
                         )
                         .await?;
@@ -10920,7 +11024,7 @@ fn register_computer_use_fp_peer_commands(
     // 13. fingerprint_browser_launch_profile
     {
         let store = Arc::clone(&store);
-        router.register("fingerprint_browser_launch_profile", move |params, _events| {
+        router.register("fingerprint_browser_launch_profile", move |params, events| {
             let store = Arc::clone(&store);
             async move {
                 let req = unwrap_request(&params);
@@ -10928,11 +11032,11 @@ fn register_computer_use_fp_peer_commands(
                     .map(|s| s.trim().to_ascii_lowercase())
                     .as_deref()
                 {
-                    None | Some("") | Some("cdp") => LaunchMode::Cdp,
+                    None | Some("") | Some("cdp") | Some("automation") => LaunchMode::Cdp,
                     Some("login") => LaunchMode::Login,
                     Some(other) => {
                         return Err(format!(
-                            "Unsupported fingerprint browser launch mode '{other}'; expected 'cdp' or 'login'"
+                            "Unsupported fingerprint browser launch mode '{other}'; expected 'cdp', 'automation', or 'login'"
                         ));
                     }
                 };
@@ -10940,13 +11044,104 @@ fn register_computer_use_fp_peer_commands(
                     .get("headed")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+                let engine = parse_fingerprint_browser_engine(req)?;
+                let connect_slipwing = req
+                    .get("connectSlipwing")
+                    .or_else(|| req.get("connect_slipwing"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(mode == LaunchMode::Cdp);
                 let profile_id = extract_str(req, &["profileId", "profile_id"]);
                 let url = extract_str(req, &["url"]);
                 let instance = store
                     .fp_runtime
-                    .launch_profile(profile_id, mode, headed, url)
+                    .launch_profile_with_engine(profile_id, mode, headed, url, engine)
                     .await?;
-                to_json_value(instance)
+
+                let effective_engine = instance.effective_engine();
+                let mut slipwing_connected = false;
+                let mut slipwing_error: Option<String> = None;
+                if mode == LaunchMode::Cdp && connect_slipwing {
+                    let endpoint = match effective_engine {
+                        BrowserEngineKind::Camoufox => instance.bidi_url.as_deref(),
+                        BrowserEngineKind::Chromium => instance
+                            .ws_endpoint
+                            .as_deref()
+                            .or(instance.cdp_url.as_deref()),
+                    };
+                    if let Some(ep) = endpoint {
+                        if store.slipwing_runtime.is_computer_use_enabled().await {
+                            match tokio::time::timeout(
+                                std::time::Duration::from_secs(12),
+                                store
+                                    .slipwing_runtime
+                                    .connect_browser(Some(ep), false, &events),
+                            )
+                            .await
+                            {
+                                Ok(Ok(_)) => {
+                                    slipwing_connected = true;
+                                }
+                                Ok(Err(err)) => {
+                                    slipwing_error = Some(err);
+                                }
+                                Err(_) => {
+                                    slipwing_error = Some(
+                                        "Slipwing auto-connect timed out after 12s".to_string(),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+
+                let wisp_helper = if effective_engine == BrowserEngineKind::Camoufox {
+                    crate::slipwing_runtime::resolve_slipwing_root()
+                        .map(|root| root.join("lib").join("wisp-client.js"))
+                        .filter(|p| p.is_file())
+                        .map(|p| {
+                            let path_str = p.to_string_lossy().into_owned();
+                            let file_url = url::Url::from_file_path(&p)
+                                .ok()
+                                .map(|u| u.to_string());
+                            (path_str, file_url)
+                        })
+                } else {
+                    None
+                };
+                let wisp_helper_path = wisp_helper.as_ref().map(|(p, _)| p.as_str());
+                let wisp_helper_url = wisp_helper.as_ref().and_then(|(_, u)| u.as_deref());
+
+                let next_step = build_fingerprint_launch_next_step(
+                    &instance,
+                    slipwing_connected,
+                    wisp_helper_path,
+                    wisp_helper_url,
+                );
+
+                let mut payload = to_json_value(instance)?;
+                if let Some(obj) = payload.as_object_mut() {
+                    obj.insert(
+                        "slipwingConnected".to_string(),
+                        Value::Bool(slipwing_connected),
+                    );
+                    if let Some(err) = slipwing_error {
+                        obj.insert("slipwingError".to_string(), Value::String(err));
+                    }
+                    if let Some(helper) = wisp_helper_path {
+                        obj.insert(
+                            "wispHelperPath".to_string(),
+                            Value::String(helper.to_string()),
+                        );
+                    }
+                    if let Some(helper_url) = wisp_helper_url {
+                        obj.insert(
+                            "wispHelperUrl".to_string(),
+                            Value::String(helper_url.to_string()),
+                        );
+                    }
+                    obj.insert("nextStep".to_string(), Value::String(next_step));
+                }
+                Ok(payload)
             }
         });
     }
@@ -11539,7 +11734,26 @@ Host *
         assert_eq!(lookup.result.as_ref().unwrap()["config"]["user"], "ops");
         assert_eq!(lookup.result.as_ref().unwrap()["config"]["port"], 2200);
 
-        // Save connection (never leaks plaintext password to disk)
+        // Reject password auth honestly (never fake-store passwords)
+        let pw_res = router
+            .dispatch(
+                "ssh_save_connection",
+                json!({
+                    "config": {
+                        "id": "conn-pw",
+                        "name": "Password Test",
+                        "host": "local",
+                        "port": 22,
+                        "username": "dev",
+                        "auth": { "type": "Password", "password": "super-secret-password" }
+                    }
+                }),
+                events.clone(),
+            )
+            .await;
+        assert!(pw_res.error.is_some(), "expected password auth save to fail closed");
+
+        // Save key-less local connection
         let save_res = router
             .dispatch(
                 "ssh_save_connection",
@@ -11550,7 +11764,7 @@ Host *
                         "host": "local",
                         "port": 22,
                         "username": "dev",
-                        "auth": { "type": "Password", "password": "super-secret-password" }
+                        "auth": { "type": "None" }
                     }
                 }),
                 events.clone(),
@@ -11567,7 +11781,7 @@ Host *
                 events.clone(),
             )
             .await;
-        assert_eq!(has_pw.result, Some(Value::Bool(true)));
+        assert_eq!(has_pw.result, Some(Value::Bool(false)));
 
         let saved_list = router
             .dispatch("ssh_list_saved_connections", json!({}), events.clone())
@@ -12843,6 +13057,9 @@ Host *
                     cdp_port: Some(9222),
                     cdp_url: Some("http://127.0.0.1:9222".to_string()),
                     ws_endpoint: Some("ws://127.0.0.1:9222/devtools/browser".to_string()),
+                    engine: None,
+                    bidi_url: None,
+                    protocol: None,
                     user_data_dir: dir.to_string_lossy().into_owned(),
                     started_at: now_rfc3339(),
                 },
@@ -14162,5 +14379,51 @@ Host *
             .await;
         assert!(ok_svg.error.is_none(), "{:?}", ok_svg.error);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn spark_compile_for_install_injects_runtime_bridge_dialog_and_theme() {
+        let dir = std::env::temp_dir().join(format!("flint_spark_compile_test_{}", now_ms()));
+        let record = SparkRecord {
+            id: "builtin-flint-wave".to_string(),
+            name: "Flint Wave".to_string(),
+            description: String::new(),
+            icon: default_spark_icon(),
+            category: "media".to_string(),
+            tags: Vec::new(),
+            version: 2,
+            created_at: 1,
+            updated_at: 1,
+            permissions: json!({
+                "fs": { "read": ["*"], "write": ["{appdata}"] },
+                "net": { "allow": ["*"] },
+                "node": { "enabled": true }
+            }),
+            chrome: None,
+            runtime: None,
+            runtime_profile: Some("compatibility".to_string()),
+            i18n: None,
+            display_name: None,
+            spark_surfaces: None,
+            source: SparkSource {
+                html: "<div id=\"root\">wave</div>".to_string(),
+                css: "body { color: var(--openbitfun-text); }".to_string(),
+                ui_js: "console.log(window.app?.dialog?.open);".to_string(),
+                esm_dependencies: Vec::new(),
+                worker_js: String::new(),
+                npm_dependencies: Vec::new(),
+            },
+            compiled_html: String::new(),
+            ai_context: None,
+        };
+
+        let compiled = record
+            .compile_for_install(&dir)
+            .expect("compile_for_install should succeed");
+        assert!(compiled.contains("window.app = app;"));
+        assert!(compiled.contains("_rpc('dialog.open'"));
+        assert!(compiled.contains("id=\"openbitfun-appearance-default\""));
+        assert!(compiled.contains("id=\"flint-spark-ui\""));
+        assert!(compiled.contains("openbitfun/request-appearance"));
     }
 }

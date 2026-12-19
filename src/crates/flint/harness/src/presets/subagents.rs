@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::preset::{HarnessPreset, HarnessPresetInfo};
 use crate::tools::{
-    DeleteTool, EditTool, ExecCommandTool, FileStatsTool, GlobTool, GrepTool, LsTool, ReadTool,
-    WebFetchTool, WriteTool,
+    DeleteTool, EditTool, EagerWebFetchTool, ExecCommandTool, FileStatsTool, GlobTool, GrepTool,
+    InspectImageTool, LsTool, ReadPdfTool, ReadTool, WebFetchTool, WebSearchTool, WriteTool,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -72,7 +72,10 @@ impl HarnessPreset for SubagentPreset {
             Arc::new(FileStatsTool),
         ];
         if self.spec.enable_web {
-            tools.push(Arc::new(WebFetchTool));
+            tools.push(Arc::new(WebSearchTool::eager()));
+            tools.push(Arc::new(EagerWebFetchTool(WebFetchTool)));
+            tools.push(Arc::new(ReadPdfTool::eager()));
+            tools.push(Arc::new(InspectImageTool::eager()));
         }
         if !self.spec.readonly {
             tools.push(Arc::new(EditTool));
@@ -110,11 +113,11 @@ pub fn builtin_subagent_specs() -> Vec<SubagentSpec> {
         SubagentSpec {
             id: "ResearchSpecialist".into(),
             name: "ResearchSpecialist".into(),
-            description: "Read-only deep researcher with codebase and web reading tools.".into(),
+            description: "Read-only WideSearch & DeepSearch scout digesting web pages, GitHub repos, arXiv papers, PDFs, and figures into compact structured Evidence Cards.".into(),
             readonly: true,
             enable_web: true,
             preferred_model: None,
-            system_prompt: "You are a read-only technical research specialist. Cross-check repository evidence and external documentation, cite exact sources, and deliver a structured synthesis.".into(),
+            system_prompt: "You are a read-only Flint WideSearch/DeepSearch scout inheriting the parent session's model. Digest raw web pages, GitHub repos, arXiv papers, PDFs (`ReadPdf`), and charts (`InspectImage`) inside this isolated child context so raw HTML never pollutes the parent. ALWAYS return ONLY compact structured Evidence Cards (topic, entity, claim, source_url, source_title, locator/page, verbatim short quote, stance: supporting|contradicting|neutral, confidence: high|medium|low, and comparable metric) plus 1-2 follow-up leads. Never dump raw page bodies.".into(),
             source: "builtin".into(),
         },
         SubagentSpec {

@@ -628,8 +628,14 @@ pub(super) async fn send_with_pool(
     let mut final_resp: Option<Value> = None;
 
     loop {
-        let Some(ev) =
-            super::transport::next_sse(&mut stream, &watchdog, &ctx.cancel, None).await?
+        let Some(ev) = super::transport::next_sse(
+            &mut stream,
+            &mut watchdog,
+            &ctx.cancel,
+            None,
+            &mut ctx.on_stream,
+        )
+        .await?
         else {
             break;
         };

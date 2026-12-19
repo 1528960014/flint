@@ -476,3 +476,71 @@ async fn idempotent_readonly_tool_retries_transient_errors_and_never_retries_wri
     assert!(out_cancel.is_error);
     assert_eq!(attempts_cancel.load(Ordering::SeqCst), 0);
 }
+
+#[test]
+fn soft_json_ok_false_and_elapsed_ms_jitter_normalize_to_identical_failure() {
+    let make = |elapsed_ms: u64| {
+        let body = format!(
+            "{{\"ok\":false,\"error\":\"web.wait is not a helper\",\"code\":\"SCRIPT_ERROR\",\"elapsed_ms\":{elapsed_ms}}}"
+        );
+        BatchCompletion::new(&json!({"name": "mcp__flint-slipwing__workflow_run"})).observation(
+            "CallDeferredTool",
+            ToolOutput {
+                content_for_llm: body,
+                structured_result: Some(json!({"ok": false, "elapsed_ms": elapsed_ms})),
+                is_error: false,
+                ..ToolOutput::default()
+            },
+        )
+    };
+    let obs1 = make(3);
+    let obs2 = make(19);
+    assert!(
+        matches!(obs1, BatchObservation::Failure(_)),
+        "JSON ok:false 软错误必须识别为 Failure"
+    );
+    assert_eq!(obs1, obs2, "elapsed_ms 抖动不应破坏重复失败识别");
+}
+
+#[test]
+fn consecutive_tool_failures_and_round_budget_survive_possible_file_changes() {
+    use BatchObservation::PossibleFileChange as Edit;
+    let mut tracker = TurnBatchTracker::default();
+    let wf = "mcp__flint-slipwing__workflow_run".to_string();
+
+    // 即使每轮都触发 PossibleFileChange（如 ExecCommand / 外部副作用），同工具连败仍应在 3 次和 6 次触发熔断。
+    for round in 1..=6 {
+        assert_eq!(tracker.feedback(0, &[Edit]), None);
+        let nudge = tracker.observe_progress(&[(wf.clone(), true)]);
+        match round {
+            3 => {
+                let msg = nudge.expect("第 3 次连败必须触发软熔断提醒");
+                assert!(msg.contains(&wf), "{msg}");
+            }
+            6 => {
+                let msg = nudge.expect("第 6 次连败必须触发强熔断升级");
+                assert!(msg.contains("Stop retrying"), "{msg}");
+            }
+            _ => assert_eq!(nudge, None, "round {round}"),
+        }
+    }
+
+    // 成功一次后清零该工具连败计数。
+    assert_eq!(tracker.observe_progress(&[(wf.clone(), false)]), None);
+    assert_eq!(tracker.observe_progress(&[(wf.clone(), true)]), None);
+
+    // 推进至单轮工具预算阈值（25 / 45 轮）必须触发收敛护栏。
+    let mut saw_soft_budget = false;
+    let mut saw_hard_budget = false;
+    for _ in 0..45 {
+        if let Some(msg) = tracker.observe_progress(&[("ExecCommand".to_string(), false)]) {
+            if msg.contains("25 tool rounds") {
+                saw_soft_budget = true;
+            } else if msg.contains("45 consecutive tool rounds") {
+                saw_hard_budget = true;
+            }
+        }
+    }
+    assert!(saw_soft_budget, "第 25 轮必须触发软预算提醒");
+    assert!(saw_hard_budget, "第 45 轮必须触发硬预算收敛提醒");
+}

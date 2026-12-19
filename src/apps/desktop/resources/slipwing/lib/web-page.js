@@ -9,6 +9,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const SESSION = 'agent-desktop-web';
 const ROUTED = new Set(['click', 'type', 'edit', 'follow']);
 const DESKTOP_ONLY = ['human', 'seed', 'visible', 'interval-ms', 'multiline', 'at', 'after', 'nth', 'stdin'];
+const { parseWispUrl, resolveWispUrl, forUrl: wispForUrl, idleTimeoutMs } = require('./wisp-bidi');
 const CONNECT_WAIT_MS = 120000;
 const COMMAND_WAIT_MS = 20000;
 const ROUTE_PROBE_MS = 4000;
@@ -29,8 +30,9 @@ function savedRoute() {
 function call(binary, args, timeout) {
   let out;
   try {
-    // An idle daemon that exits would cost the user another Chrome approval.
-    const env = { ...process.env, AGENT_BROWSER_IDLE_TIMEOUT_MS: '0' };
+    // The idle daemon closes after the configured quiet time (default 3 minutes), so a
+    // long-running background browser does not sit in memory for nothing.
+    const env = { ...process.env, AGENT_BROWSER_IDLE_TIMEOUT_MS: String(idleTimeoutMs()) };
     out = execFileSync(binary, args, { encoding: 'utf8', windowsHide: true, timeout, env, maxBuffer: 8 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
   } catch (err) {
     if (!err.stdout) throw new Error(NO_ANSWER);
@@ -45,8 +47,35 @@ function browser(binary, route, wait = COMMAND_WAIT_MS, run = call) {
   return (...command) => run(binary, ['--session', route.session, ...route.flags, '--json', ...command], wait);
 }
 
-/** Opens the one connection later commands reuse. Chrome may ask to allow it. */
-function connect(binary, { cdp }) {
+/** The Wisp BiDi address a connect call asks for: `bidi`, a ws:// loopback address, or undefined for the Chrome channel. */
+function bidiTarget(cdp) {
+  const raw = String(cdp ?? '').trim();
+  if (!raw) return undefined;
+  if (/^wss?:\/\/[^/]+\/devtools\//i.test(raw)) return undefined;
+  if (/^wss?:\/\//i.test(raw) || /^(bidi|wisp|camoufox)$/i.test(raw)) return parseWispUrl(raw);
+  return undefined;
+}
+
+/** Connects to the Wisp engine, saves its route and answers the same receipt a Chrome connect does. */
+async function wispConnect(bidi) {
+  const wisp = wispForUrl(bidi, { idleTimeoutMs: idleTimeoutMs() });
+  try {
+    const info = await wisp.ensure();
+    const route = { session: SESSION, engine: 'wisp', bidi };
+    mkdirSync(dirname(routeFile()), { recursive: true });
+    writeFileSync(routeFile(), JSON.stringify(route));
+    return { connected: true, session: route.session, tabs: info.tabs ?? 0, engine: 'wisp' };
+  } finally {
+    // 探测并持久化路由后立即释放 BiDi 会话，避免短命 CLI 子进程挂起或占死单一 active session 槽位
+    await wisp.close().catch(() => {});
+  }
+}
+
+/** Opens the one connection later commands reuse: the Wisp engine, or the user's Chrome (which may ask to allow it). */
+async function connect(binary, { cdp } = {}) {
+  const bidi = bidiTarget(cdp) ?? (cdp ? undefined : resolveWispUrl());
+  if (bidi) return wispConnect(bidi);
+  if (!binary) throw new Error('Set AGENT_BROWSER_BIN to the installed agent-browser executable.');
   const route = { session: SESSION, flags: cdp ? ['--cdp', cdp, '--pin-tab'] : ['--auto-connect'] };
   const { tabs } = call(binary, ['--session', route.session, ...route.flags, '--json', 'tab', 'list'], CONNECT_WAIT_MS);
   mkdirSync(dirname(routeFile()), { recursive: true });
@@ -84,6 +113,13 @@ function claim(ab, { url, title }) {
 function withRoute(binary, data, run = call) {
   const route = savedRoute();
   if (!route || !binary) return { ...data, route: 'desktop' };
+  if (route.engine === 'wisp') {
+    return {
+      ...data, route: 'wisp',
+      page: encoded({ ...decoded(data.page), route: 'wisp', title: data.title }),
+      route_note: 'The web route is the Wisp engine. Page steps read and act with the engine helpers (web.open/read/text/eval and the network or cookie actions); clicks and fills by name need the Chrome connection.',
+    };
+  }
   try {
     claim(browser(binary, route, ROUTE_PROBE_MS, run), data);
     return { ...data, page: encoded({ ...decoded(data.page), route: 'web', title: data.title }), route: 'web' };
@@ -208,7 +244,8 @@ async function webPerform(binary, command, values) {
  */
 function chromeFlags() {
   const route = savedRoute();
-  return route ? ['--session', route.session, ...route.flags] : ['--session', SESSION, '--auto-connect'];
+  if (!route || route.engine === 'wisp') return ['--session', SESSION, '--auto-connect'];
+  return ['--session', route.session, ...route.flags];
 }
 
-module.exports = { connect, disconnect, webPerform, withRoute, usable, chromeFlags };
+module.exports = { bidiTarget, connect, disconnect, webPerform, withRoute, usable, chromeFlags };

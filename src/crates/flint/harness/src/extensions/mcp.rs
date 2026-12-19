@@ -378,7 +378,7 @@ mod tests {
             .await;
         assert!(Arc::ptr_eq(&active, &session.tools().get(&name).unwrap()));
 
-        for preset in ["code", "research"] {
+        for preset in ["autopilot", "research"] {
             presets
                 .apply_to_session(&mut session, preset)
                 .await

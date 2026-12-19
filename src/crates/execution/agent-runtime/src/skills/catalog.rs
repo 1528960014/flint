@@ -29,6 +29,10 @@ pub(super) const BUILTIN_SKILL_SPECS: &[BuiltinSkillSpec] = &[
         group: BuiltinSkillGroup::Coordination,
     },
     BuiltinSkillSpec {
+        dir_name: "fingerprint-browser",
+        group: BuiltinSkillGroup::Coordination,
+    },
+    BuiltinSkillSpec {
         dir_name: "plan-work",
         group: BuiltinSkillGroup::Planning,
     },

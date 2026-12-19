@@ -19,12 +19,13 @@ use flint_spark_runtime::SparkManager;
 use crate::extensions::{
     ChildEventSinkFactory, McpExtension, McpToolInvoker, Memory2Extension, Memory2ExtensionConfig,
     ProgressReminderExtension, ShellHooksExtension, SkillsExtension, SparkExtension,
-    SubagentExtension, SubagentLinkCallback, SuperAgentExtension,
+    SubagentExtension, SubagentLinkCallback, SubagentModelOverrideResolver, SuperAgentExtension,
 };
 use crate::preset::{HarnessPreset, HarnessPresetInfo};
 use crate::tools::{
     AskUserQuestionTool, DeleteTool, EditTool, ExecCommandTool, FileStatsTool, GlobTool, GrepTool,
-    LsTool, ReadTool, TodoListState, TodoWriteTool, WebFetchTool, WriteTool,
+    InspectImageTool, LsTool, ReadPdfTool, ReadTool, TodoListState, TodoWriteTool, WebFetchTool,
+    WebSearchTool, WriteTool,
 };
 
 pub const STANDARD_SYSTEM_PROMPT: &str = "\
@@ -34,7 +35,9 @@ Use the workspace tools directly to inspect, search, edit, and verify code or fi
 - Prefer `Edit` for targeted modifications and `Write` only when creating or replacing an entire file.
 - Use `ExecCommand` for builds, tests, git operations, and system tasks; keep descriptions clear and concise.
 - Use `TodoWrite` to track multi-step tasks and `AskUserQuestion` only when genuinely blocked on an ambiguous user preference.
-- Specialized capabilities (Memory 2.0, Spark, Subagents, Super-Agent, Skills, WebFetch, MCP) are registered as deferred tools: inspect them with `GetToolSpec` and invoke via `CallDeferredTool`.
+- Specialized capabilities (Memory 2.0, Spark, Subagents, Super-Agent, Skills, WebSearch, WebFetch, ReadPdf, InspectImage, MCP) are registered as deferred tools: inspect them with `GetToolSpec` and invoke via `CallDeferredTool`.
+- Use subagents (`AgentSpawn` / `AgentWait` / `AgentInterrupt`) selectively to isolate noisy context (wide codebase scouting, parallel web/PDF digestion, independent verification) — handle small direct edits yourself without spawning overhead.
+- If this session switched from `Plan` or `Review`, honor any saved plan under `.flint/plans/` or review findings under `.flint/reviews/` verbatim.
 Verify your changes before reporting completion, and keep final replies concise and factual.";
 
 /// Both the standard and read-only research view must use the host-selected
@@ -63,6 +66,7 @@ pub struct StandardPresetOptions {
     pub max_subagent_concurrency: usize,
     pub subagent_child_event_sink_factory: Option<ChildEventSinkFactory>,
     pub subagent_on_session_linked: Option<SubagentLinkCallback>,
+    pub subagent_model_override: Option<SubagentModelOverrideResolver>,
 }
 
 #[derive(Default)]
@@ -127,7 +131,10 @@ impl HarnessPreset for StandardPreset {
             Arc::new(ExecCommandTool),
             Arc::new(AskUserQuestionTool),
             Arc::new(TodoWriteTool::new(self.todo_state.clone())),
+            Arc::new(WebSearchTool::deferred()),
             Arc::new(WebFetchTool),
+            Arc::new(ReadPdfTool::deferred()),
+            Arc::new(InspectImageTool::deferred()),
         ]
     }
 
@@ -165,6 +172,9 @@ impl HarnessPreset for StandardPreset {
                 }
                 if let Some(callback) = &self.options.subagent_on_session_linked {
                     subagent_ext = subagent_ext.with_on_session_linked(Arc::clone(callback));
+                }
+                if let Some(resolver) = &self.options.subagent_model_override {
+                    subagent_ext = subagent_ext.with_model_override_resolver(Arc::clone(resolver));
                 }
                 Arc::new(subagent_ext)
             },

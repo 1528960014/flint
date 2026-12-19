@@ -35,6 +35,10 @@ mod tests {
             builtin_skill_group_key("commit-push-pr"),
             Some("coordination")
         );
+        assert_eq!(
+            builtin_skill_group_key("fingerprint-browser"),
+            Some("coordination")
+        );
         assert_eq!(builtin_skill_group_key("plan-work"), Some("planning"));
         assert_eq!(builtin_skill_group_key("spark-dev"), Some("creation"));
         assert_eq!(
@@ -56,7 +60,7 @@ mod tests {
     #[test]
     fn runtime_catalog_covers_all_embedded_builtin_skills() {
         let dir_names = builtin_skill_dir_names();
-        assert_eq!(dir_names.len(), 7);
+        assert_eq!(dir_names.len(), 8);
         for dir_name in dir_names {
             assert!(
                 builtin_skill_group_key(dir_name).is_some(),

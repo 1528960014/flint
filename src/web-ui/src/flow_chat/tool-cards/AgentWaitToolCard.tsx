@@ -158,17 +158,27 @@ export const AgentWaitToolCard: React.FC<ToolCardProps> = ({
     t('toolCards.interaction.waitingResults'));
   const outcomes = Array.isArray(result.results) ? result.results.map((value, index) => {
     const record = readToolRecord(value);
-    const targetIndex = avatarTargets.findIndex(target => target.id === record.bg_task_id);
-    const content = typeof value === 'string' ? value : typeof record.content === 'string' ? record.content : undefined;
+    const taskId = toolString(record.bg_task_id) || toolString(record.task_id);
+    const targetIndex = avatarTargets.findIndex(target => target.id === taskId);
+    const content = typeof value === 'string'
+      ? value
+      : typeof record.content === 'string'
+        ? record.content
+        : typeof record.summary === 'string'
+          ? record.summary
+          : undefined;
     const error = toolString(record.error);
-    const outcome = record.outcome === 'completed' ? t('toolCards.default.completed')
-      : record.outcome === 'failed' ? t('toolCards.default.failed')
-        : record.outcome === 'cancelled' ? t('toolCards.default.cancelled') : undefined;
-    return <ToolCardSection key={toolString(record.bg_task_id) || index}
-      label={result.results!.length > 1 ? avatarNames[targetIndex] || toolString(record.agent_id) || t('toolCards.interaction.unknownAgent') : undefined}>
+    const outcomeKey = toolString(record.outcome) || toolString(record.status);
+    const outcome = outcomeKey === 'completed' ? t('toolCards.default.completed')
+      : outcomeKey === 'failed' || outcomeKey === 'error' ? t('toolCards.default.failed')
+        : outcomeKey === 'cancelled' || outcomeKey === 'interrupted' ? t('toolCards.default.cancelled') : undefined;
+    return <ToolCardSection key={taskId || index}
+      label={result.results!.length > 1
+        ? avatarNames[targetIndex] || toolString(record.agent_type) || toolString(record.subagent) || toolString(record.agent_id) || t('toolCards.interaction.unknownAgent')
+        : undefined}>
       {content && <ToolCardText variant="prose">{content}</ToolCardText>}
       {error && error !== content && <ToolCardText variant="prose">{error}</ToolCardText>}
-      {!error && outcome && (!content || record.outcome !== 'completed') && <ToolCardText variant="prose">{outcome}</ToolCardText>}
+      {!error && outcome && (!content || outcomeKey !== 'completed') && <ToolCardText variant="prose">{outcome}</ToolCardText>}
       {!content && !error && !outcome && <ToolCardDisclosure summary={t('toolCards.builtin.rawResult')}>
         <ToolCardText>{formatRuntimeToolValue(value)}</ToolCardText>
       </ToolCardDisclosure>}

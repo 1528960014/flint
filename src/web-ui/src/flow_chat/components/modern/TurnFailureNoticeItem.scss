@@ -87,6 +87,34 @@
   }
 }
 
+.turn-failure-notice__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.turn-failure-notice__action {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border: 1px solid color-mix(in srgb, var(--openbitfun-color-content-primary) 18%, transparent);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--openbitfun-color-content-primary);
+  font: inherit;
+  cursor: pointer;
+
+  &:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--openbitfun-color-content-primary) 8%, transparent);
+  }
+
+  &:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
+}
+
 .turn-failure-notice__details {
   display: grid;
   gap: 8px;

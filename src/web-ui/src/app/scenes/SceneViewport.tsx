@@ -798,7 +798,7 @@ function renderScene(
         return <ContentResourceView resourceId={id.slice('content:'.length)} isActive={isActive} />;
       }
       if (typeof id === 'string' && id.startsWith('spark:')) {
-        return <MiniAppScene appId={id.slice('spark:'.length)} />;
+        return <MiniAppScene appId={id.slice('spark:'.length)} isActive={isActive} />;
       }
       return null;
   }

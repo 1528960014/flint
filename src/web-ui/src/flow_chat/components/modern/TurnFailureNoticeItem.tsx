@@ -5,19 +5,33 @@ import { useI18n } from '@/infrastructure/i18n';
 import {
   getAiErrorPresentation,
   normalizeAiErrorDetail,
+  type AiErrorAction,
   type AiErrorDetail,
 } from '@/shared/ai-errors/aiErrorPresenter';
+import { flowChatManager } from '../../services/FlowChatManager';
+import type { DialogTurn } from '../../types/flow-chat';
 import './TurnFailureNoticeItem.scss';
 
 interface TurnFailureNoticeItemProps {
   error: string;
   errorDetail?: AiErrorDetail;
+  /** Dialog turn owning this failure; enables the retry action. */
+  turnId?: string;
 }
 
-export const TurnFailureNoticeItem: React.FC<TurnFailureNoticeItemProps> = ({ error, errorDetail }) => {
+/** Action codes this component can actually perform; the rest stay hidden. */
+const SUPPORTED_ACTION_CODES = new Set<AiErrorAction['code']>([
+  'retry',
+  'wait_and_retry',
+  'continue',
+  'copy_diagnostics',
+]);
+
+export const TurnFailureNoticeItem: React.FC<TurnFailureNoticeItemProps> = ({ error, errorDetail, turnId }) => {
   const { t } = useI18n(['flow-chat', 'errors']);
   const [isOpen, setIsOpen] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   const detail = useMemo(
     () => normalizeAiErrorDetail(errorDetail ?? { rawMessage: error }, error),
     [error, errorDetail],
@@ -42,6 +56,69 @@ export const TurnFailureNoticeItem: React.FC<TurnFailureNoticeItemProps> = ({ er
       // Clipboard access is best-effort and does not affect the visible diagnostic.
     }
   }, [rawError]);
+
+  const copyDiagnostics = useCallback(async () => {
+    try {
+      await navigator.clipboard.writeText(rawError ? `${presentation.diagnostics}\n${rawError}` : presentation.diagnostics);
+    } catch {
+      // Clipboard access is best-effort and does not affect the visible diagnostic.
+    }
+  }, [presentation.diagnostics, rawError]);
+
+  const retryTurn = useCallback(async () => {
+    if (!turnId || retrying) return;
+    const state = flowChatManager.getFlowChatState();
+    for (const session of state.sessions.values()) {
+      const turn = session.dialogTurns.find(item => item.id === turnId);
+      if (!turn) continue;
+      // Hard guard: a materialized placeholder turn carries no real user input;
+      // resending it would fabricate a message the user never typed.
+      if (turn.undeliveredUserMessage) return;
+      const content = turn.userMessage?.content?.trim();
+      if (!content) return;
+      setRetrying(true);
+      try {
+        await flowChatManager.sendMessage(
+          content,
+          session.sessionId,
+          turn.userMessage.content,
+          turn.agentType || session.mode,
+        );
+      } finally {
+        setRetrying(false);
+      }
+      return;
+    }
+  }, [turnId, retrying]);
+
+  const handleAction = useCallback((action: AiErrorAction) => {
+    if (action.code === 'copy_diagnostics') {
+      void copyDiagnostics();
+      return;
+    }
+    void retryTurn();
+  }, [copyDiagnostics, retryTurn]);
+
+  // Render-time projection lookup: the materialized marker is set before the
+  // failure card enters the virtual list, so a non-reactive read is enough to
+  // hide the retry affordance (the hard guard above keeps correctness even if
+  // the projection updates later without a re-render).
+  const isUndeliveredPlaceholder = useMemo(() => {
+    if (!turnId) return false;
+    const state = flowChatManager.getFlowChatState();
+    for (const session of state.sessions.values()) {
+      const turn: DialogTurn | undefined = session.dialogTurns.find(item => item.id === turnId);
+      if (turn) return turn.undeliveredUserMessage === true;
+    }
+    return false;
+  }, [turnId]);
+
+  const actions = presentation.actions.filter(action => {
+    if (!SUPPORTED_ACTION_CODES.has(action.code)) return false;
+    // Keep diagnostics copyable; never offer resending a placeholder message.
+    if (isUndeliveredPlaceholder && action.code !== 'copy_diagnostics') return false;
+    return true;
+  });
 
   return (
     <section data-openbitfun-component="turn-failure-notice" data-openbitfun-part="root" data-openbitfun-state={[isOpen && 'open', copied && 'copied'].filter(Boolean).join(' ')}
@@ -78,6 +155,25 @@ export const TurnFailureNoticeItem: React.FC<TurnFailureNoticeItemProps> = ({ er
             </Tooltip>
           )}
         </div>
+
+        {actions.length > 0 && (
+          <div data-openbitfun-component="turn-failure-notice" data-openbitfun-part="actions" className="turn-failure-notice__actions">
+            {actions.map(action => (
+              <button
+                key={action.code}
+                type="button"
+                data-openbitfun-component="turn-failure-notice"
+                data-openbitfun-part="action"
+                data-openbitfun-action={action.code}
+                className="turn-failure-notice__action"
+                disabled={retrying && action.code !== 'copy_diagnostics'}
+                onClick={() => handleAction(action)}
+              >
+                {t(action.labelKey)}
+              </button>
+            ))}
+          </div>
+        )}
 
         {isOpen && (
           <div id={detailsId} data-openbitfun-component="turn-failure-notice" data-openbitfun-part="details" className="turn-failure-notice__details">

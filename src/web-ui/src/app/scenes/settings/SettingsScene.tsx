@@ -59,7 +59,7 @@ const SettingsScene: React.FC<SettingsSceneProps> = ({ isActive = true }) => {
     return () => { cancelled = true; };
   }, [activePageId, retry]);
 
-  useSettingsScrollRestoration(contentRef, activePageId, scope.epoch, ready, activeSectionId, navigationRequestId);
+  useSettingsScrollRestoration(contentRef, activePageId, scope.epoch, ready, activeSectionId, navigationRequestId, activeViewId);
   const manifest = getSettingsPageManifest(activePageId);
   const Content = manifest.resolvedComponent ?? manifest.component;
 

@@ -4415,6 +4415,7 @@ fn register_snapshot_commands(router: &mut DaemonRouter, store: Arc<AiToolsStore
                     .map_err(|err| format!("Invalid 'candidates' parameter: {err}"))?
                     .unwrap_or_default();
 
+                let kernel_ref = store.kernel.as_ref().and_then(std::sync::Weak::upgrade);
                 let result = store
                     .with_snapshot_blocking(move |store| {
                         let scope = SnapshotScope {
@@ -4429,8 +4430,18 @@ fn register_snapshot_commands(router: &mut DaemonRouter, store: Arc<AiToolsStore
 
                         let mut result = SnapshotCleanupResult::default();
                         for cand in &candidates {
+                            if kernel_ref
+                                .as_ref()
+                                .is_some_and(|k| k.is_session_busy(&cand.session_id))
+                            {
+                                result.skipped_sessions += 1;
+                                continue;
+                            }
                             if let Some(sess) = index.sessions.get(&cand.session_id) {
-                                if period.includes(sess.updated_at_ms, now_ms) || cand.removed {
+                                let current_revision = format!("ops-{}", sess.operations.len());
+                                let revision_matches =
+                                    !cand.revision.trim().is_empty() && cand.revision == current_revision;
+                                if revision_matches && period.includes(sess.updated_at_ms, now_ms) {
                                     index.sessions.remove(&cand.session_id);
                                     result.removed_sessions += 1;
                                 } else {

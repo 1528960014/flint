@@ -2005,7 +2005,8 @@
       "today": "今天",
       "yesterday": "昨天",
       "scrollToBottom": "回到底部",
-      "agentThinking": "{{name}} 正在思考…"
+      "agentThinking": "{{name}} 正在思考…",
+      "agentTool": "正在调用 {{tool}}…"
     },
     "message": {
       "selfBadge": "你",
@@ -2028,19 +2029,36 @@
       "createRoom": "新建房间",
       "joinRoom": "加入房间",
       "send": "发送",
+      "stopAgent": "停止",
+      "cancel": "取消",
+      "confirm": "确认",
+      "retry": "重试",
+      "dismiss": "关闭提示",
       "reconnect": "重连中继",
       "generateInvite": "生成邀请码",
       "copyInvite": "复制邀请码",
       "copied": "已复制",
-      "mountAgent": "挂载助理"
+      "mountAgent": "挂载助理",
+      "unmountAgent": "卸载助理",
+      "renameRoom": "重命名房间",
+      "saveRename": "保存名称",
+      "leaveRoom": "退出房间",
+      "confirmLeaveRoom": "确认退出",
+      "deleteRoom": "删除房间",
+      "confirmDeleteRoom": "确认删除",
+      "removeMember": "移除成员",
+      "confirmRemoveMember": "确认移除",
+      "confirmDelete": "确认删除"
     },
     "forms": {
-      "roomNamePlaceholder": "房间名称",
+      "searchRoomsPlaceholder": "筛选房间…",
+      "roomNamePlaceholder": "例如：核心引擎研发",
       "roomNameLabel": "房间名称",
+      "advancedRelaySummary": "高级设置：自定义中继服务器（可选）",
       "relayUrlPlaceholder": "中继地址（例如 wss://relay.example.com/v2/room）",
       "relayUrlLabel": "中继地址",
       "displayNamePlaceholder": "你的展示名",
-      "displayNameLabel": "展示名",
+      "displayNameLabel": "你的展示名",
       "createSubmit": "创建加密房间",
       "inviteUriPlaceholder": "粘贴 flint-collab:v1:... 邀请码",
       "inviteUriLabel": "邀请码",
@@ -2052,7 +2070,7 @@
       "assistantIdLabel": "助理 ID",
       "agentNamePlaceholder": "房间内助理展示名",
       "agentNameLabel": "助理展示名",
-      "agentTierLabel": "权限档位",
+      "agentTierLabel": "在线权限档位",
       "agentOfflineTierLabel": "离线权限档位"
     },
     "topics": {
@@ -2093,9 +2111,15 @@
       "joinRoomFailed": "加入协作房间失败。",
       "createInviteFailed": "生成邀请码失败。",
       "mountAgentFailed": "挂载本地助理失败。",
+      "unmountAgentFailed": "卸载本地助理失败。",
       "updateTierFailed": "更新权限档位失败。",
       "sendMessageFailed": "发送加密消息失败。",
-      "connectFailed": "连接中继失败。"
+      "connectFailed": "连接中继失败。",
+      "renameRoomFailed": "重命名房间失败。",
+      "leaveRoomFailed": "退出房间失败。",
+      "deleteRoomFailed": "删除房间失败。",
+      "removeMemberFailed": "移除成员失败。",
+      "cancelMentionFailed": "停止助理回复失败。"
     },
     "dot": {
       "heading": "云端 Dot 桥接",
@@ -2133,7 +2157,7 @@
         "mountToRoom": "挂载进房间",
         "unmountFromRoom": "卸载",
         "copyBundle": "配置包",
-        "openBundle": "查看并一键复制 MCP 连接器、绑定指令与角色焚诀",
+        "openBundle": "查看并一键复制 MCP 连接器、绑定指令与角色提示词模板",
         "editEndpoint": "编辑 {{name}}",
         "deleteEndpoint": "删除 {{name}}"
       },
@@ -2171,9 +2195,9 @@
         "authHint": "目标地址：{{url}}（支持 Authorization: Bearer Header 或 ?token= 参数）",
         "bindingTitle": "2. 初次长期绑定指令",
         "copyBinding": "复制绑定指令",
-        "instructionsTitle": "3. 角色焚诀指令 · {{role}}",
-        "copyInstructions": "复制焚诀指令",
-        "templateUnavailable": "暂未获取到该角色的内置焚诀模板。"
+        "instructionsTitle": "3. 角色提示词模板 · {{role}}",
+        "copyInstructions": "复制角色提示词",
+        "templateUnavailable": "暂未获取到该角色的内置提示词模板。"
       },
       "copy": {
         "connectorHeader": "# Flint Collab Dot 连接器：{{name}} ({{slug}})",

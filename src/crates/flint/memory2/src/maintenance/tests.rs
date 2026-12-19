@@ -1009,3 +1009,90 @@ fn cleanup_does_not_follow_session_or_topics_directory_links() {
     }
     assert!(outside.join("topics").is_dir());
 }
+
+// Delegation downgrades: user main sessions must digest strictly before the
+// high-frequency `flint-delegation-*` child sessions, which run under a
+// per-sweep quota whenever a user session is still pending.
+#[tokio::test]
+async fn user_sessions_outrank_an_older_delegation_backlog() {
+    let f = Sandbox::new();
+    // Delegated children are older and never digested: the legacy cursor-age
+    // order would have picked both of them before either user session.
+    f.session("flint-delegation-dlg_1", 6 * HOUR, json!({}));
+    f.session("flint-delegation-dlg_2", 5 * HOUR, json!({}));
+    f.session("user-a", 4 * HOUR, json!({}));
+    f.session("user-b", 3 * HOUR, json!({}));
+    for id in [
+        "flint-delegation-dlg_1",
+        "flint-delegation-dlg_2",
+        "user-a",
+        "user-b",
+    ] {
+        f.turn(id, 0, "distinct user dialogue", "distinct assistant reply");
+    }
+    let report = f.sweep(&RecordingModel::new(NO_FACTS), NOW).await;
+    assert_eq!(report.completed, 2, "one tick digests two user sessions");
+    let state = f.state();
+    let done = |id: &str| state["sessions"][id]["lastDigestedTurnIndex"].as_u64();
+    assert_eq!(done("user-a"), Some(0));
+    assert_eq!(done("user-b"), Some(0));
+    assert_eq!(done("flint-delegation-dlg_1"), None);
+    assert_eq!(done("flint-delegation-dlg_2"), None);
+}
+
+#[tokio::test]
+async fn delegation_sessions_share_one_slot_while_a_user_backlog_is_pending() {
+    let f = Sandbox::new();
+    f.session("user-a", 4 * HOUR, json!({}));
+    f.session("flint-delegation-dlg_1", 6 * HOUR, json!({}));
+    f.session("flint-delegation-dlg_2", 5 * HOUR, json!({}));
+    for id in ["user-a", "flint-delegation-dlg_1", "flint-delegation-dlg_2"] {
+        f.turn(id, 0, "distinct user dialogue", "distinct assistant reply");
+    }
+    let report = f.sweep(&RecordingModel::new(NO_FACTS), NOW).await;
+    assert_eq!(report.completed, 2, "user session plus exactly one delegation");
+    let state = f.state();
+    let done = |id: &str| state["sessions"][id]["lastDigestedTurnIndex"].as_u64();
+    assert_eq!(done("user-a"), Some(0));
+    assert_eq!(
+        ["flint-delegation-dlg_1", "flint-delegation-dlg_2"]
+            .iter()
+            .filter(|id| done(id).is_some())
+            .count(),
+        1
+    );
+    // The user backlog is gone, so the next sweep drains the remaining child.
+    let report = f.sweep(&RecordingModel::new(NO_FACTS), NOW).await;
+    assert_eq!(report.completed, 1);
+    let state = f.state();
+    assert_eq!(
+        ["flint-delegation-dlg_1", "flint-delegation-dlg_2"]
+            .iter()
+            .filter(|id| state["sessions"][id]["lastDigestedTurnIndex"]
+                .as_u64()
+                .is_some())
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn delegation_backlog_drains_when_no_user_session_is_pending() {
+    let f = Sandbox::new();
+    f.session("flint-delegation-dlg_1", 6 * HOUR, json!({}));
+    f.session("flint-delegation-dlg_2", 5 * HOUR, json!({}));
+    for id in ["flint-delegation-dlg_1", "flint-delegation-dlg_2"] {
+        f.turn(id, 0, "distinct user dialogue", "distinct assistant reply");
+    }
+    let report = f.sweep(&RecordingModel::new(NO_FACTS), NOW).await;
+    assert_eq!(report.completed, 2, "no user backlog widens the quota");
+    let state = f.state();
+    assert_eq!(
+        state["sessions"]["flint-delegation-dlg_1"]["lastDigestedTurnIndex"],
+        0
+    );
+    assert_eq!(
+        state["sessions"]["flint-delegation-dlg_2"]["lastDigestedTurnIndex"],
+        0
+    );
+}

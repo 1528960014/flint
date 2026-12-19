@@ -416,7 +416,8 @@ impl SessionRecall {
         self.last_snapshot = Some(snapshot);
         let mut note = FOLLOW_UP_HEADER.to_owned();
         let mut count = 0;
-        let line_budget = (FOLLOW_UP_BYTES - FOLLOW_UP_HEADER.len()) / FOLLOW_UP_ENTRIES;
+        // Reserve the final newline even when both UTF-8 lines are truncated.
+        let line_budget = (FOLLOW_UP_BYTES - FOLLOW_UP_HEADER.len() - 1) / FOLLOW_UP_ENTRIES;
         for entry in hits {
             if self.injected.contains(&entry.id) {
                 continue;
@@ -429,7 +430,16 @@ impl SessionRecall {
                 entry.text,
                 entry.tags.join(" ")
             ));
-            if terms.iter().filter(|t| words.contains(*t)).count() < terms.len().min(2) {
+            let matched: Vec<_> = terms.iter().filter(|t| words.contains(*t)).collect();
+            if matched.len() < terms.len().min(2) {
+                continue;
+            }
+            // A long CJK query can share two incidental bigrams with an
+            // unrelated entry. Require a third hit unless a full term matched.
+            if matched.len() < 3
+                && matched.iter().all(|t| is_cjk_bigram(t))
+                && terms.iter().filter(|t| is_cjk_bigram(t)).count() >= 3
+            {
                 continue;
             }
             let line = format!(
@@ -446,8 +456,13 @@ impl SessionRecall {
             }
         }
         self.last_terms = terms;
+        note.push('\n');
         (count != 0).then_some(note)
     }
+}
+
+fn is_cjk_bigram(term: &str) -> bool {
+    term.chars().count() == 2 && term.chars().all(flint_memory2::text::is_cjk)
 }
 
 /// Bounded local keywords (including CJK bigrams), not an embedding of every utterance.
@@ -458,7 +473,8 @@ fn follow_up_terms(query: &str) -> Vec<String> {
         "good", "got", "how", "it", "know", "now", "okay", "our", "please", "proceed", "remind",
         "sounds", "sure", "tell", "thank", "thanks", "that", "the", "then", "this", "was", "what",
         "which", "with", "would", "yes", "you", "your", "好的", "可以", "谢谢", "继续", "收到",
-        "明白",
+        "明白", "这个", "那个", "我们", "你们", "现在", "一下", "什么", "怎么", "如何", "帮我",
+        "看看", "请问", "需要", "相关", "问题", "处理", "之前", "上次", "还是", "然后",
     ];
     flint_memory2::tokenize(&query.chars().take(512).collect::<String>())
         .into_iter()
@@ -569,13 +585,29 @@ impl KernelExtension for Memory2Extension {
                 return;
             }
         }
+        // Daemon wakeups share the user wire role. Never use log tails or
+        // delegation reports as queries, or consume the session's recall IDs.
+        if matches!(
+            input.user_text.trim_start().lines().next(),
+            Some(
+                "[Flint Background Job Completed]"
+                    | "[Flint Background Job Failed]"
+                    | "[Flint Background Job Cancelled]"
+                    | "[Flint Background Job Update]"
+                    | "[Flint Super-Agent Delegation Delivery]"
+            )
+        ) {
+            return;
+        }
         let session = self
             .sessions
             .entry(input.session_id.clone())
             .or_default()
             .clone();
         let mut session = session.lock().await;
-        let note = if !session.started {
+        // 避免会话在热切换 preset 或重建扩展后（turn_index > 1）重复灌入全量 Memory 2.0 启动指南与摘要；
+        // 仅在首轮（turn_index <= 1）执行完整 startup 注入，后续轮次统一走轻量增量 follow_up。
+        let note = if !session.started && input.turn_index <= 1 {
             session
                 .start(
                     self.cfg.clone(),
@@ -585,6 +617,9 @@ impl KernelExtension for Memory2Extension {
                 )
                 .await
         } else {
+            if !session.started {
+                session.started = true;
+            }
             session
                 .follow_up(&self.cfg, &input.session_id, &input.user_text)
                 .await
@@ -668,6 +703,55 @@ mod tests {
         assert!(!cfg.assistant_cwd());
         cfg.is_assistant_workspace = true;
         assert!(cfg.assistant_cwd());
+    }
+
+    #[tokio::test]
+    async fn follow_up_rejects_incidental_bigrams_but_keeps_specific_topic() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = MemoryRoots::sandbox(dir.path());
+        let store = MarkdownStore::new(roots.clone());
+        store
+            .remember(&flint_memory2::MemoryRememberRequest {
+                text: "数据库备份在周日执行。".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let ext = Memory2Extension::search_only(sandbox_config(&roots));
+        assert!(follow_up_terms("好的，继续，处理，这个，问题").is_empty());
+        // Only 数据 and 执行 overlap, not the requested topic.
+        assert!(turn(&ext, "s", 2, "数据清洗执行报告").await.is_none());
+        let note = turn(&ext, "s", 3, "数据库备份").await.unwrap();
+        assert!(note.starts_with("### Relevant Recalled Memories\n- ["));
+        assert!(note.ends_with("周日执行。\n"), "{note}");
+        assert!(turn(&ext, "s", 4, "备份").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn daemon_callbacks_do_not_start_or_consume_recall() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = MemoryRoots::sandbox(dir.path());
+        MarkdownStore::new(roots.clone())
+            .remember(&flint_memory2::MemoryRememberRequest {
+                text: "vector rebuild uses checkpoint seven".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let ext = Memory2Extension::new(sandbox_config(&roots));
+        for header in [
+            "[Flint Background Job Completed]",
+            "[Flint Background Job Failed]",
+            "[Flint Background Job Cancelled]",
+            "[Flint Background Job Update]",
+            "[Flint Super-Agent Delegation Delivery]",
+        ] {
+            let callback = format!("  {header}\r\nvector rebuild");
+            for index in [1, 2] {
+                assert!(turn(&ext, "s", index, &callback).await.is_none());
+            }
+        }
+        assert!(ext.sessions.is_empty());
+        let note = turn(&ext, "s", 3, "vector rebuild").await.unwrap();
+        assert!(note.contains("checkpoint seven"));
     }
 
     #[tokio::test]
@@ -892,6 +976,8 @@ mod tests {
         assert!(!delta.contains("# Memory (") && !delta.contains("blue checklist"));
         assert_eq!(delta.matches("checkpoint").count(), 2, "{delta}");
         assert!(delta.len() <= 600 && delta.contains('…'), "{delta}");
+        assert_eq!(delta.matches("\n- [").count(), 2);
+        assert!(delta.ends_with("…\n"), "{delta}");
         assert!(turn(&ext, "s", 7, "vector rebuild").await.is_none());
         // Same title is not an identity, and omitted summary rows weren't injected.
         assert!(turn(&ext, "s", 8, omitted[0])
@@ -1053,5 +1139,28 @@ mod tests {
                 assert_eq!(snapshot(dir.path()), before);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn remounted_extension_on_later_turn_does_not_reinjection_full_startup_guide() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = MemoryRoots::sandbox(dir.path());
+        let store = MarkdownStore::new(roots.clone());
+        store
+            .remember(&flint_memory2::MemoryRememberRequest {
+                text: "长时间编译任务统一走远程构建机。".into(),
+                ..Default::default()
+            })
+            .unwrap();
+
+        // 模拟会话第 1 轮后因热切换 preset 重建了一个全新的 Memory2Extension 实例（started == false）。
+        let remounted = Memory2Extension::new(sandbox_config(&roots));
+        let later_note = turn(&remounted, "sess-remount", 2, "好的，继续").await;
+        assert!(
+            later_note
+                .as_deref()
+                .is_none_or(|n| !n.contains("## Flint Persistent Memory")),
+            "第 2 轮及以上重挂载不应重复注入全量 Memory 2.0 启动指南，实际={later_note:?}"
+        );
     }
 }

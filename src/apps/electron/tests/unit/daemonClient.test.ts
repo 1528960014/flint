@@ -192,3 +192,59 @@ test('daemon transport: rejects an oversized UTF-8 request before writing or wai
   child.reply(child.requestId(), 1);
   assert.equal(await reply, 1);
 });
+
+test('daemon transport: stopAndWait logs the graceful shutdown stages and resolves on exit', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const children: Child[] = [];
+  spawn.mock.mockImplementation(() => {
+    const child = new Child();
+    children.push(child);
+    return child;
+  });
+  const logs: Array<{ level: string; message: string }> = [];
+  const client = new FlintDaemonClient({
+    binaryPath: process.execPath,
+    onHostEvent: () => {},
+    onLog: (level, message) => logs.push({ level, message }),
+  });
+  client.start();
+  const [child] = children;
+  const stopped = client.stopAndWait(1_000);
+  assert.ok(
+    logs.some(l => l.level === 'info' && l.message.includes('daemon_shutdown sent') && l.message.includes('1000ms')),
+    logs.map(l => l.message).join('|'),
+  );
+  child.exit();
+  await stopped;
+  assert.ok(logs.some(l => l.level === 'info' && l.message.includes('exit confirmed (graceful)')));
+});
+
+test('daemon transport: stopAndWait escalates to force termination when the grace expires', async t => {
+  if (process.platform === 'win32') {
+    t.skip('fixture forbids real taskkill; the forced path is covered on posix');
+    return;
+  }
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const children: Child[] = [];
+  spawn.mock.mockImplementation(() => {
+    const child = new Child();
+    children.push(child);
+    return child;
+  });
+  const logs: Array<{ level: string; message: string }> = [];
+  const client = new FlintDaemonClient({
+    binaryPath: process.execPath,
+    onHostEvent: () => {},
+    onLog: (level, message) => logs.push({ level, message }),
+  });
+  client.start();
+  // The fixture has no OS pid; forceTerminateDaemon bails out silently without
+  // one, so give this child a pid to exercise the real posix kill path.
+  children[0].pid = 4242;
+  const stopped = client.stopAndWait(1_000);
+  t.mock.timers.tick(1_000); // grace expires -> forceTerminateDaemon -> kill
+  await stopped;
+  assert.equal(children[0].killed, true, 'the daemon must be force-killed after the grace');
+  assert.ok(logs.some(l => l.level === 'warn' && l.message.includes('grace expired; force terminating')));
+  assert.ok(logs.some(l => l.level === 'warn' && l.message.includes('exit confirmed (forced)')));
+});

@@ -5,7 +5,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use flint_harness::{CodePreset, HarnessPreset, RunCodeTool, WriteTool};
+use flint_harness::{
+    FileStatsTool, GlobTool, GrepTool, LsTool, ReadTool, RunCodeTool, WriteTool,
+};
 use flint_kernel::{
     invoke_registered_tool, ApprovalDecision, EventSinkPort, ExtensionRuntime, HostPorts,
     KernelConfig, KernelEvent, KernelExtension, KernelTool, PermissionIntent, PermissionPort,
@@ -329,21 +331,33 @@ async fn writes_unknown_mcp_and_interaction_are_fifo_barriers_across_apis() {
 }
 
 #[tokio::test]
-async fn code_preset_batches_real_deferred_reads_around_a_filesystem_write() {
+async fn run_code_batches_real_reads_around_a_filesystem_write() {
     let f = Fixture::new(4).await;
     std::fs::write(f.dir.path().join("note.txt"), "before").unwrap();
     let ctx = &f.ctx;
     let sdir = f.dir.path().join("session");
     let session = flint_kernel::KernelSession::open(
         &sdir,
-        "code",
+        "standard",
         "",
         (*ctx.config).clone(),
         ctx.ports.clone(),
     )
     .unwrap();
     let scope = ScopeId::new();
-    for tool in CodePreset::new().build_tools(&session) {
+    // Former `code` preset surface: RunCode orchestrates the real engineering tools by name.
+    session.tools().register(
+        scope,
+        Arc::new(RunCodeTool::new(session.tools().clone(), session.extensions().clone())),
+    );
+    for tool in [
+        Arc::new(ReadTool) as Arc<dyn KernelTool>,
+        Arc::new(LsTool),
+        Arc::new(FileStatsTool),
+        Arc::new(GlobTool),
+        Arc::new(GrepTool),
+        Arc::new(WriteTool),
+    ] {
         session.tools().register(scope, tool);
     }
     let code = r#"

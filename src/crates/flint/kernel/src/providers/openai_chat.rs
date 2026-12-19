@@ -431,10 +431,13 @@ pub fn user_message(parts: &[Value]) -> Value {
         .iter()
         .all(|p| p.get("type").and_then(Value::as_str) == Some("input_text"));
     if all_text {
-        let joined: String = parts
+        // Chat's string form loses the block boundaries between extension
+        // notes and the submitted text. Preserve both sides verbatim.
+        let joined = parts
             .iter()
             .filter_map(|p| p.get("text").and_then(Value::as_str))
-            .collect();
+            .collect::<Vec<_>>()
+            .join("\n\n");
         return json!({ "role": "user", "content": joined });
     }
     let content: Vec<Value> = parts
@@ -770,18 +773,29 @@ pub fn build_request_body(ctx: &SendContext<'_>) -> Value {
 fn parse_usage(u: &Value) -> TurnUsage {
     let prompt_details = u.get("prompt_tokens_details").unwrap_or(&Value::Null);
     let comp_details = u.get("completion_tokens_details").unwrap_or(&Value::Null);
-    let cached = prompt_details
-        .get("cached_tokens")
-        .or_else(|| u.get("prompt_cache_hit_tokens"))
-        .or_else(|| u.get("cache_read_input_tokens"))
-        .and_then(Value::as_u64);
-    let written = prompt_details
-        .get("cache_write_tokens")
-        .or_else(|| u.get("cache_creation_input_tokens"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let input = u.get("prompt_tokens").and_then(Value::as_u64);
-    let output = u.get("completion_tokens").and_then(Value::as_u64);
+    // Gateways sometimes fill the standard field with null or zero while
+    // reporting real hits in a vendor alias. These overlap; never sum them.
+    let cached = [
+        &prompt_details["cached_tokens"],
+        &u["prompt_cache_hit_tokens"],
+        &u["cache_read_input_tokens"],
+        &u["input_tokens_details"]["cached_tokens"],
+        &u["cached_tokens"],
+    ]
+    .into_iter()
+    .filter_map(Value::as_u64)
+    .max();
+    let written = [
+        &prompt_details["cache_write_tokens"],
+        &u["cache_creation_input_tokens"],
+        &u["cache_write_tokens"],
+    ]
+    .into_iter()
+    .filter_map(Value::as_u64)
+    .max()
+    .unwrap_or(0);
+    let input = u["prompt_tokens"].as_u64().or_else(|| u["input_tokens"].as_u64());
+    let output = u["completion_tokens"].as_u64().or_else(|| u["output_tokens"].as_u64());
     TurnUsage {
         total_tokens: u.get("total_tokens").and_then(Value::as_u64).or_else(|| {
             input.or(output).map(|_| input.unwrap_or(0).saturating_add(output.unwrap_or(0)))
@@ -925,9 +939,14 @@ pub(super) async fn send_with_pool(
     let mut refused = false;
 
     loop {
-        let Some(ev) =
-            super::transport::next_sse(&mut stream, &watchdog, &ctx.cancel, footer_deadline)
-                .await?
+        let Some(ev) = super::transport::next_sse(
+            &mut stream,
+            &mut watchdog,
+            &ctx.cancel,
+            footer_deadline,
+            &mut ctx.on_stream,
+        )
+        .await?
         else {
             break;
         };
@@ -1207,6 +1226,36 @@ mod tests {
     use super::*;
     use crate::config::KernelConfig;
     use tokio_util::sync::CancellationToken;
+
+    #[test]
+    fn chat_write_aliases_ignore_placeholders_and_overlap() {
+        for placeholder in [Value::Null, json!(0), json!(27)] {
+            let usage = parse_usage(&json!({
+                "prompt_tokens_details": {"cache_write_tokens": placeholder},
+                "cache_creation_input_tokens": 27
+            }));
+            assert_eq!(usage.cache_write_tokens, 27);
+        }
+        assert_eq!(parse_usage(&json!({"cache_write_tokens": 19})).cache_write_tokens, 19);
+        assert_eq!(parse_usage(&json!({})).cache_write_tokens, 0);
+    }
+
+    #[test]
+    fn chat_cache_aliases_distinguish_missing_zero_and_hits_without_double_counting() {
+        assert!(!parse_usage(&json!({})).cached_tokens_available);
+        assert!(parse_usage(&json!({"prompt_cache_hit_tokens": 0})).cached_tokens_available);
+        for fields in [
+            json!({"prompt_tokens_details":{"cached_tokens":42}}),
+            json!({"prompt_tokens_details":{"cached_tokens":null},"prompt_cache_hit_tokens":42}),
+            json!({"prompt_tokens_details":{"cached_tokens":0},"cache_read_input_tokens":42}),
+            json!({"input_tokens_details":{"cached_tokens":42},"cached_tokens":42}),
+        ] {
+            let usage = parse_usage(&fields);
+            assert!(usage.cached_tokens_available);
+            assert_eq!(usage.cached_tokens, 42);
+        }
+        assert_eq!(parse_usage(&json!({"input_tokens":80,"output_tokens":3})).total_tokens, Some(83));
+    }
 
     #[test]
     fn build_request_body_includes_reasoning_effort_and_service_tier_for_gpt6() {

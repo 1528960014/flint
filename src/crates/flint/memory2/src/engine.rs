@@ -58,6 +58,26 @@ const PROMPT_CONTEXT_RECALL_TIMEOUT: Duration = Duration::from_secs(5);
 /// canonical scope on disk; sibling hosts do not share this mutex.
 static MEMORY_WRITE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// Hard ceiling for the write-time prompt embedding of one freshly remembered
+/// entry. Long enough for a healthy endpoint, short enough that a dead one
+/// cannot pile up detached tasks; the newest-first backfill is the safety net.
+const PROMPT_EMBEDDING_TIMEOUT: Duration = Duration::from_secs(5);
+static PROMPT_EMBEDDING_INFLIGHT: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// Removes a remembered entry id from the in-flight prompt-embedding gate on
+/// task completion, including early returns and panics.
+struct InflightEntryGuard(String);
+
+impl Drop for InflightEntryGuard {
+    fn drop(&mut self) {
+        PROMPT_EMBEDDING_INFLIGHT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
+    }
+}
+
 #[async_trait]
 pub trait MemorySecretStore: Send + Sync {
     async fn get(&self, name: &str) -> MemoryResult<Option<String>>;
@@ -889,7 +909,7 @@ impl MemoryEngine {
         // the Markdown store may set it; an explicit remember must not spoof it.
         request.source = None;
         let inner = Arc::clone(&self.inner);
-        blocking(move || {
+        let entry = blocking(move || {
             let entry = if inner.policy.is_room_isolated() {
                 if let Some(supersedes) = request
                     .supersedes
@@ -914,7 +934,64 @@ impl MemoryEngine {
             }
             Ok(entry)
         })
-        .await
+        .await?;
+        // Write-time indexing: try to embed the new entry right away so a search
+        // moments later can rank it semantically, without ever blocking or
+        // failing the write that already landed.
+        self.promptly_embed_new_entry(entry.clone());
+        Ok(entry)
+    }
+
+    /// Fire-and-forget single-entry embedding for a freshly remembered entry.
+    ///
+    /// Bounded to [`PROMPT_EMBEDDING_TIMEOUT`] and fully detached: the write has
+    /// already landed, so any transport failure, provider rejection or timeout
+    /// only logs and leaves the entry to the newest-first background backfill.
+    /// The writer mutex is taken directly (never `MEMORY_WRITE_LOCK`) so a slow
+    /// endpoint cannot stall other remembers; a repeat write of the same entry
+    /// id while an attempt is in flight is dropped as redundant.
+    fn promptly_embed_new_entry(&self, entry: MemoryEntry) {
+        if self.inner.policy.is_room_isolated() || !self.current_settings().enabled {
+            return;
+        }
+        if !PROMPT_EMBEDDING_INFLIGHT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(entry.id.clone())
+        {
+            return;
+        }
+        let engine = self.clone();
+        tokio::spawn(async move {
+            let _guard = InflightEntryGuard(entry.id.clone());
+            let outcome = tokio::time::timeout(PROMPT_EMBEDDING_TIMEOUT, async {
+                let settings = engine.current_settings();
+                let provider = engine.build_provider(&settings).await?;
+                let fingerprint = provider.fingerprint();
+                let model = provider.model().to_owned();
+                let rows = embedding::embed_entries(provider.as_ref(), &[entry]).await?;
+                let inner = Arc::clone(&engine.inner);
+                let stored = blocking(move || {
+                    with_writer(&inner, |db| {
+                        db.prepare_embeddings(&fingerprint)?;
+                        db.store_embeddings_for(&model, Some(&fingerprint), &rows)
+                    })
+                })
+                .await?;
+                if !stored {
+                    debug!("memory: prompt embedding skipped after an embedding model switch");
+                }
+                Ok::<(), MemoryError>(())
+            })
+            .await;
+            match outcome {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    warn!("memory: prompt embedding deferred to backfill: {error}")
+                }
+                Err(_) => warn!("memory: prompt embedding timed out; deferred to backfill"),
+            }
+        });
     }
 
     /// Inspect readable scopes (honoring `MemoryAccessPolicy`) for an active entry that is
@@ -1058,6 +1135,16 @@ impl MemoryEngine {
         self.backfill_embeddings(&self.roots().configured_scopes())
             .await?;
         Ok(count)
+    }
+
+    /// Backfills missing embeddings for all currently configured scopes without
+    /// rebuilding the full Markdown/FTS snapshot.
+    pub async fn backfill_configured_embeddings(&self) -> MemoryResult<()> {
+        if self.inner.policy.is_room_isolated() {
+            return Ok(());
+        }
+        self.backfill_embeddings(&self.roots().configured_scopes())
+            .await
     }
 
     /// Hybrid retrieval: keyword hits always, semantic ranking when cloud

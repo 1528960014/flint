@@ -30,8 +30,8 @@ div[data-openbitfun-overlay-layer]:has(> .openbitfun-settings-modal) {
     position: relative;
     display: flex;
     flex-direction: row;
-    width: min(1060px, calc(100% - 64px));
-    height: calc(100% - 96px);
+    width: min(1120px, calc(100% - 48px));
+    height: calc(100% - 72px);
     min-width: 0;
     min-height: 0;
     overflow: hidden;
@@ -49,9 +49,9 @@ div[data-openbitfun-overlay-layer]:has(> .openbitfun-settings-modal) {
   }
 
   &__sidebar {
-    flex: 0 0 236px;
-    width: 236px;
-    min-width: 236px;
+    flex: 0 0 216px;
+    width: 216px;
+    min-width: 216px;
     height: 100%;
     min-height: 0;
     display: flex;
@@ -80,7 +80,7 @@ div[data-openbitfun-overlay-layer]:has(> .openbitfun-settings-modal) {
 
     // Ensure top page titles never collide with the floating top-right close button.
     .openbitfun-config-page-header__inner {
-      padding-inline-end: 96px;
+      padding-inline-end: 72px;
     }
   }
 
@@ -96,8 +96,8 @@ div[data-openbitfun-overlay-layer]:has(> .openbitfun-settings-modal) {
     padding: 0 8px;
     border-radius: var(--openbitfun-radius-base, var(--openbitfun-radius-sm));
     border: var(--settings-modal-hairline) solid var(--flint-hairline);
-    background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 88%, transparent);
-    box-shadow: var(--flint-shadow-card);
+    background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 76%, transparent);
+    box-shadow: none;
     color: var(--openbitfun-color-content-secondary);
     cursor: pointer;
     transform-origin: center;

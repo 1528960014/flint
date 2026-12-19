@@ -16,6 +16,10 @@ const todoHook = vi.hoisted(() => ({
   read: vi.fn<(...args: unknown[]) => Array<{ content: string; status: string }>>(() => []),
 }));
 
+const progressHook = vi.hoisted(() => ({
+  read: vi.fn<(...args: unknown[]) => { autopilot: unknown } | null>(() => null),
+}));
+
 vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({
@@ -26,6 +30,10 @@ vi.mock('react-i18next', async (importOriginal) => ({
 
 vi.mock('../hooks/useDialogTurnTodos', () => ({
   useDialogTurnTodos: (...args: unknown[]) => todoHook.read(...args),
+}));
+
+vi.mock('../hooks/useSessionTaskProgress', () => ({
+  useSessionTaskProgress: (...args: unknown[]) => progressHook.read(...args),
 }));
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -83,6 +91,7 @@ describe('TodoWriteDisplay expansion', () => {
 
   beforeEach(() => {
     todoHook.read.mockReset().mockReturnValue([]);
+    progressHook.read.mockReset().mockReturnValue(null);
     container = document.createElement('div');
     document.body.append(container);
     root = createRoot(container);
@@ -138,6 +147,23 @@ describe('TodoWriteDisplay expansion', () => {
       vi.advanceTimersByTime(FLOWCHAT_COLLAPSE_DURATION_MS);
     });
     expect(container.querySelector('[data-openbitfun-part="todoList"]')).toBeNull();
+  });
+
+  it('lets the Autopilot milestone ledger take over instead of showing a stale 0/7', () => {
+    progressHook.read.mockReturnValue({ autopilot: { totalCount: 7, doneCount: 0 } });
+    const toolItem = createTodoWriteItem('in_progress', [
+      { id: 'todo-a', content: 'Stale step', status: 'in_progress' },
+      { id: 'todo-b', content: 'Stale queued', status: 'pending' },
+    ]);
+    act(() => {
+      root.render(
+        <TodoWriteDisplay toolItem={toolItem} config={config} sessionId="sess-1" turnId="turn-1" />,
+      );
+    });
+    const summary = container.querySelector('[data-openbitfun-part="summary"]');
+    expect(summary?.textContent).toContain('toolCards.todoWrite.autopilotTakeover');
+    expect(summary?.textContent).not.toContain('0/2');
+    expect(progressHook.read).toHaveBeenCalledWith('sess-1');
   });
 
   it('shows the recorded imported plan through the native todo card without current-session tasks', () => {

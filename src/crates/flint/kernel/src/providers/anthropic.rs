@@ -829,8 +829,14 @@ pub(super) async fn send_with_pool(
     let mut tool_json_bufs: BTreeMap<usize, String> = BTreeMap::new();
 
     loop {
-        let Some(ev) =
-            super::transport::next_sse(&mut stream, &watchdog, &ctx.cancel, None).await?
+        let Some(ev) = super::transport::next_sse(
+            &mut stream,
+            &mut watchdog,
+            &ctx.cancel,
+            None,
+            &mut ctx.on_stream,
+        )
+        .await?
         else {
             return Err(ProviderError::StreamInterrupted(
                 "stream ended before message_stop".into(),

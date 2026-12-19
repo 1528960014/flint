@@ -1,5 +1,5 @@
 $config-page-content-inline-padding: clamp(12px, 3vw, 20px);
-$config-page-content-max-width: 680px;
+$config-page-content-max-width: 780px;
 
 // Headers, dividers, and content share one responsive frame on every page.
 @mixin content-frame {

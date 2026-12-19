@@ -10,6 +10,7 @@ import {
 } from '@/infrastructure/config/components/common';
 import { useConfigSeed } from '@/infrastructure/config/hooks/useConfigSeed';
 import { configManager } from '@/infrastructure/config/services/ConfigManager';
+import { useSettingsDraft } from '@/infrastructure/config/settingsDraftRegistry';
 import type { ProxyConfig } from '@/infrastructure/config/types';
 import { useNotification } from '@/shared/notification-system';
 import { createLogger } from '@/shared/utils/logger';
@@ -24,7 +25,21 @@ const EMPTY_PROXY: ProxyConfig = {
   password: '',
 };
 
-const PROXY_URL_PATTERN = /^(https?|socks5h?):\/\/.+/i;
+function isValidProxyUrl(raw: string): boolean {
+  if (!raw || /\s/.test(raw)) return false;
+  try {
+    const parsed = new URL(raw);
+    return (
+      (parsed.protocol === 'http:' ||
+        parsed.protocol === 'https:' ||
+        parsed.protocol === 'socks5:' ||
+        parsed.protocol === 'socks5h:') &&
+      Boolean(parsed.hostname)
+    );
+  } catch {
+    return false;
+  }
+}
 
 function normalizeProxy(value: ProxyConfig | null | undefined): ProxyConfig {
   return {
@@ -83,11 +98,12 @@ const NetworkProxySettingsPage: React.FC = () => {
 
   const isDirty = !sameProxy(committed, draft);
   const trimmedUrl = draft.url.trim();
-  const isUrlMalformed = draft.enabled && trimmedUrl.length > 0 && !PROXY_URL_PATTERN.test(trimmedUrl);
+  const isUrlMalformed = draft.enabled && trimmedUrl.length > 0 && !isValidProxyUrl(trimmedUrl);
   const isInvalid = draft.enabled && (!trimmedUrl || isUrlMalformed);
 
-  const handleSave = useCallback(async () => {
-    if (isInvalid || !isDirty) return;
+  const handleSave = useCallback(async (): Promise<boolean> => {
+    if (isInvalid) return false;
+    if (!isDirty) return true;
     setSaving(true);
     setSaveError(null);
     const payload: ProxyConfig = {
@@ -102,14 +118,29 @@ const NetworkProxySettingsPage: React.FC = () => {
       setCommitted(saved);
       setDraft(saved);
       notification.success(t('proxy.saveSuccess'));
+      return true;
     } catch (error) {
       const msg = error instanceof Error ? error.message : t('messages.saveFailed');
       log.error('Failed to save proxy settings', error);
       setSaveError(msg);
+      return false;
     } finally {
       setSaving(false);
     }
   }, [draft, isDirty, isInvalid, notification, t]);
+
+  useSettingsDraft({
+    id: 'application.network.proxy',
+    pageId: 'application.network',
+    label: tDefault('sections.proxy'),
+    dirty: isDirty,
+    saving,
+    save: handleSave,
+    discard: () => {
+      setDraft(committed);
+      setSaveError(null);
+    },
+  });
 
   const handleValidateUrl = useCallback(() => {
     if (!draft.enabled) {

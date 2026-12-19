@@ -12,6 +12,7 @@ mod tests {
     fn builtin_defaults_follow_mode_policies() {
         for skill in [
             "commit-push-pr",
+            "fingerprint-browser",
             "plan-work",
             "spark-dev",
             "systematic-debugging",

@@ -178,11 +178,44 @@ mod tests {
     }
 
     #[test]
+    fn browser_and_spark_commands_stay_on_the_controller() {
+        use openbitfun_product_domains::remote_surface::{operation, PeerStance};
+
+        let registered = registered_commands();
+        for command in [
+            "fingerprint_browser_open_preview_target",
+            "slipwing_browser_connect",
+            "flint_spark_surface_mark_ready",
+            "flint_spark_db_execute",
+        ] {
+            assert!(registered.contains(command), "{command}");
+            assert_eq!(
+                operation(command).map(|op| op.peer),
+                Some(PeerStance::ControllerLocal),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
     fn external_source_control_command_is_registered() {
+        use openbitfun_product_domains::remote_surface::{
+            operation, peer_host_verdict, PeerHostKind, PeerHostVerdict, PeerRefusal,
+        };
+
         const COMMAND: &str = "get_external_source_control_snapshot";
-        assert!(
-            registered_commands().contains(COMMAND),
-            "Desktop must register the external-source control command"
-        );
+        // The daemon still answers an availability probe. Desktop has no
+        // external-source service; register only a refusal for old clients.
+        let registered = registered_commands();
+        assert!(!registered.contains(COMMAND));
+        let entry = operation(COMMAND).expect("keep the external-source protocol tombstone");
+        assert_eq!(entry.surface, OperationSurface::HostInvokeOnly);
+        assert_eq!(entry.remote_workspace, RemoteWorkspacePolicy::Unsupported);
+        for host in [PeerHostKind::Desktop, PeerHostKind::Cli] {
+            assert!(matches!(
+                peer_host_verdict(COMMAND, host),
+                PeerHostVerdict::Refuse(PeerRefusal::Retired { .. })
+            ));
+        }
     }
 }

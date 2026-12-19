@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Bot, Cloud, Reply, Send, X } from 'lucide-react';
+import { Bot, Cloud, Reply, Send, Square, X } from 'lucide-react';
 import { Button, Textarea } from '@openbitfun/ui';
 import type { MentionTarget, MountedAgentInfo } from './types';
 import {
@@ -20,6 +20,7 @@ export interface CollabComposerProps {
   mountedAgents: MountedAgentInfo[];
   sending: boolean;
   canSubmit: boolean;
+  isAgentBusy?: boolean;
   replyTarget: CollabReplyPreview | null;
   t: CollabTranslate;
   onChange: (value: string) => void;
@@ -27,6 +28,7 @@ export interface CollabComposerProps {
   /** Sync a target picked from the @ popup into the mentions list. */
   onMentionPicked: (agent: MountedAgentInfo) => void;
   onCancelReply: () => void;
+  onStopAgents?: () => void;
   onSubmit: (e: React.FormEvent) => void;
 }
 
@@ -36,12 +38,14 @@ export const CollabComposer: React.FC<CollabComposerProps> = ({
   mountedAgents,
   sending,
   canSubmit,
+  isAgentBusy = false,
   replyTarget,
   t,
   onChange,
   onToggleMention,
   onMentionPicked,
   onCancelReply,
+  onStopAgents,
   onSubmit,
 }) => {
   const formRef = useRef<HTMLFormElement>(null);
@@ -73,6 +77,13 @@ export const CollabComposer: React.FC<CollabComposerProps> = ({
     },
     [onChange],
   );
+
+  const refreshMentionTriggerFromCaret = useCallback(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    const caret = el.selectionStart ?? value.length;
+    setTrigger(computeMentionTrigger(value, caret));
+  }, [value]);
 
   const insertMentionText = useCallback(
     (agent: MountedAgentInfo) => {
@@ -278,6 +289,12 @@ export const CollabComposer: React.FC<CollabComposerProps> = ({
           value={value}
           onChange={handleChange}
           onKeyDown={handleKeyDown}
+          onClick={refreshMentionTriggerFromCaret}
+          onKeyUp={e => {
+            if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') {
+              refreshMentionTriggerFromCaret();
+            }
+          }}
           placeholder={t("collabRoom.composerPlaceholder")}
           aria-label={t("collabRoom.composerAria")}
           rows={2}
@@ -288,15 +305,29 @@ export const CollabComposer: React.FC<CollabComposerProps> = ({
         />
         <div className="collab-room__composer-footer">
           <span className="collab-room__composer-hint">{t("collabRoom.composer.keyHint")}</span>
-          <Button
-            type="submit"
-            size="sm"
-            variant="primary"
-            disabled={sending || !canSubmit}
-          >
-            <Send size={14} />
-            <span>{t("collabRoom.actions.send")}</span>
-          </Button>
+          <div className="collab-room__composer-actions">
+            {isAgentBusy && onStopAgents && (
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                data-testid="collab-composer-stop"
+                onClick={onStopAgents}
+              >
+                <Square size={12} aria-hidden="true" />
+                <span>{t("collabRoom.actions.stopAgent")}</span>
+              </Button>
+            )}
+            <Button
+              type="submit"
+              size="sm"
+              variant="primary"
+              disabled={sending || !canSubmit || value.trim().length === 0}
+            >
+              <Send size={14} />
+              <span>{t("collabRoom.actions.send")}</span>
+            </Button>
+          </div>
         </div>
       </div>
     </form>

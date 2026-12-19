@@ -248,7 +248,8 @@ impl KernelTool for PtcChild {
 
 // concurrency_safe alone is not a read capability (shell and external tools may
 // also report true). Use the resolved native name and the actual child context.
-// ToolExposure is wire visibility, not authority: CodePreset defers Ls/Glob/etc.
+// ToolExposure is wire visibility, not authority: deferred tools stay callable by
+// name through RunCode and direct invocation.
 fn confirmed_read(tool: &dyn KernelTool, args: &Value, ctx: &ToolCtx) -> bool {
     matches!(
         tool.name(),

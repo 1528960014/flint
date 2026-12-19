@@ -11,6 +11,7 @@ import {
 import {
   isLightweightModelForFreehand,
   KernelPresetSelector,
+  resolveKernelPresetIdFromMode,
 } from './KernelPresetSelector';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -68,7 +69,7 @@ describe('KernelPresetSelector', () => {
     container.remove();
   });
 
-  it('lists all built-in presets plus workspace custom presets and hot-swaps mid-session', async () => {
+  it('exposes exactly the six core presets plus workspace custom presets and hot-swaps mid-session', async () => {
     const customList: HarnessPresetInfo[] = [
       ...BUILTIN_KERNEL_PRESETS,
       {
@@ -82,7 +83,7 @@ describe('KernelPresetSelector', () => {
     const listSpy = vi.spyOn(flintKernelAPI, 'listPresets').mockResolvedValue(customList);
     const switchSpy = vi.spyOn(flintKernelAPI, 'switchPreset').mockResolvedValue({
       sessionId: 'sess-1',
-      presetId: 'code',
+      presetId: 'autopilot',
       model: 'gpt-5',
       provider: 'openai_responses',
       activeLeafId: 'e_1',
@@ -118,28 +119,120 @@ describe('KernelPresetSelector', () => {
       document.querySelectorAll<HTMLButtonElement>('[data-testid="chat-kernel-preset-option"]'),
     );
     expect(options).toHaveLength(BUILTIN_KERNEL_PRESETS.length + 1);
-    for (const id of ['standard', 'plan', 'verify', 'debug', 'swarm', 'autopilot', 'review']) {
+    for (const id of ['standard', 'plan', 'research', 'review', 'autopilot', 'freehand']) {
       expect(options.some((el) => el.getAttribute('data-preset-id') === id)).toBe(true);
+    }
+    for (const retired of ['verify', 'debug', 'swarm', 'code', 'creator']) {
+      expect(options.some((el) => el.getAttribute('data-preset-id') === retired)).toBe(false);
     }
     const groupLabels = Array.from(
       document.querySelectorAll('[data-testid="chat-kernel-preset-group-label"]'),
     ).map((el) => el.textContent);
-    expect(groupLabels).toEqual(['日常开发', '高阶编排', '只读与定制', '自定义模式']);
+    expect(groupLabels).toEqual(['核心执行', '只读专精', '自定义模式']);
 
-    const codeOption = options.find((el) => el.getAttribute('data-preset-id') === 'code');
-    expect(codeOption).toBeDefined();
+    const autopilotOption = options.find((el) => el.getAttribute('data-preset-id') === 'autopilot');
+    expect(autopilotOption).toBeDefined();
 
     await act(async () => {
-      codeOption!.click();
+      autopilotOption!.click();
     });
     await flushMicrotasks();
 
     expect(switchSpy).toHaveBeenCalledWith({
       sessionId: 'sess-1',
-      presetId: 'code',
+      presetId: 'autopilot',
     });
-    expect(onPresetChange).toHaveBeenCalledWith('code');
-    expect(trigger?.textContent).toContain('Code (PTC)');
+    expect(onPresetChange).toHaveBeenCalledWith('autopilot');
+    expect(trigger?.textContent).toContain('Autopilot');
+  });
+
+  it('locks the selector once the session has conversation turns', async () => {
+    const listSpy = vi
+      .spyOn(flintKernelAPI, 'listPresets')
+      .mockResolvedValue([...BUILTIN_KERNEL_PRESETS]);
+    const switchSpy = vi.spyOn(flintKernelAPI, 'switchPreset');
+    const onPresetChange = vi.fn();
+
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <KernelPresetSelector
+          sessionId="sess-locked"
+          workspacePath="/repo"
+          currentPresetId="standard"
+          locked
+          onPresetChange={onPresetChange}
+        />,
+      );
+    });
+
+    const trigger = document.querySelector<HTMLButtonElement>(
+      '[data-testid="chat-kernel-preset-selector-btn"]',
+    );
+    expect(trigger).not.toBeNull();
+    expect(trigger?.disabled).toBe(true);
+    expect(trigger?.getAttribute('data-locked')).toBe('true');
+    expect(trigger?.getAttribute('title')).toBe('kernelPreset.lockedHint');
+
+    await act(async () => {
+      trigger!.click();
+    });
+    await flushMicrotasks();
+
+    expect(document.querySelector('[data-testid="chat-kernel-preset-selector-menu"]')).toBeNull();
+    expect(switchSpy).not.toHaveBeenCalled();
+    expect(onPresetChange).not.toHaveBeenCalled();
+    expect(listSpy).not.toHaveBeenCalled();
+  });
+
+  it('allows hot-swapping on idle sessions with history and shows cache-reset hint', async () => {
+    vi.spyOn(flintKernelAPI, 'listPresets').mockResolvedValue([...BUILTIN_KERNEL_PRESETS]);
+    const switchSpy = vi.spyOn(flintKernelAPI, 'switchPreset').mockResolvedValue({
+      sessionId: 'sess-hist',
+      presetId: 'standard',
+      model: 'gpt-5',
+      provider: 'openai_responses',
+      activeLeafId: 'e_2',
+      entryCount: 5,
+    });
+    const onPresetChange = vi.fn();
+
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <KernelPresetSelector
+          sessionId="sess-hist"
+          workspacePath="/repo"
+          currentPresetId="plan"
+          locked={false}
+          hasHistory
+          onPresetChange={onPresetChange}
+        />,
+      );
+    });
+
+    const trigger = document.querySelector<HTMLButtonElement>(
+      '[data-testid="chat-kernel-preset-selector-btn"]',
+    )!;
+    expect(trigger.disabled).toBe(false);
+    await act(async () => {
+      trigger.click();
+    });
+    await flushMicrotasks();
+
+    const menu = document.querySelector('[data-testid="chat-kernel-preset-selector-menu"]');
+    expect(menu?.textContent).toContain('kernelPreset.cacheResetHint');
+
+    const standardOption = document.querySelector<HTMLButtonElement>(
+      '[data-testid="chat-kernel-preset-option"][data-preset-id="standard"]',
+    )!;
+    await act(async () => {
+      standardOption.click();
+    });
+    await flushMicrotasks();
+
+    expect(switchSpy).toHaveBeenCalledWith({ sessionId: 'sess-hist', presetId: 'standard' });
+    expect(onPresetChange).toHaveBeenCalledWith('standard');
   });
 
   it('shows a gentle hint on Freehand only when paired with a lightweight model', async () => {
@@ -174,5 +267,25 @@ describe('KernelPresetSelector', () => {
     const hint = document.querySelector('[data-testid="chat-kernel-preset-freehand-model-hint"]');
     expect(hint).not.toBeNull();
     expect(hint?.textContent).toContain('Standard');
+  });
+
+  it('normalizes FlowChat session modes onto built-in kernel preset IDs consistently', () => {
+    expect(resolveKernelPresetIdFromMode(undefined)).toBe('standard');
+    expect(resolveKernelPresetIdFromMode('Standard')).toBe('standard');
+    expect(resolveKernelPresetIdFromMode('Claw')).toBe('standard');
+    expect(resolveKernelPresetIdFromMode('freehand')).toBe('freehand');
+    expect(resolveKernelPresetIdFromMode('plan')).toBe('plan');
+    expect(resolveKernelPresetIdFromMode('research')).toBe('research');
+    expect(resolveKernelPresetIdFromMode('review')).toBe('review');
+    expect(resolveKernelPresetIdFromMode('autopilot')).toBe('autopilot');
+    // Retired modes map smoothly onto the absorbing core modes.
+    expect(resolveKernelPresetIdFromMode('verify')).toBe('autopilot');
+    expect(resolveKernelPresetIdFromMode('flint:verify')).toBe('autopilot');
+    for (const retired of ['code', 'ptc', 'debug', 'swarm', 'orchestrate', 'orchestrator', 'creator']) {
+      expect(resolveKernelPresetIdFromMode(retired)).toBe('standard');
+      expect(resolveKernelPresetIdFromMode(`kernel:${retired}`)).toBe('standard');
+    }
+    expect(resolveKernelPresetIdFromMode('architect')).toBe('plan');
+    expect(resolveKernelPresetIdFromMode('custom-preset')).toBe('custom-preset');
   });
 });

@@ -1315,7 +1315,7 @@ mod tests {
             async fn read_dir(&self, _: &Path) -> Result<Vec<WorkspaceDirEntry>, WorkspaceError> {
                 unreachable!()
             }
-            async fn glob(&self, _: &str, _: usize) -> Result<Vec<String>, WorkspaceError> {
+            async fn glob(&self, _: &str, _: Option<&Path>, _: usize) -> Result<Vec<String>, WorkspaceError> {
                 unreachable!()
             }
             async fn grep(

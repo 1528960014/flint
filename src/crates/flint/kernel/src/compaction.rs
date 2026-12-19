@@ -708,12 +708,27 @@ pub fn fold_aged_tool_outputs(
     provider: ProviderKind,
     policy: EpistemicDecayPolicy,
 ) -> EpistemicDecayStats {
-    let mut stats = EpistemicDecayStats::default();
     if items.len() <= policy.protect_recent_items || policy.folded_max_chars == 0 {
-        return stats;
+        return EpistemicDecayStats::default();
     }
     let cutoff = items.len().saturating_sub(policy.protect_recent_items);
-    for item in &mut items[..cutoff] {
+    fold_aged_tool_outputs_up_to(items, provider, policy, cutoff)
+}
+
+/// 仅对 `items[..cutoff.min(items.len())]` 区间执行确定性、幂等的旧工具输出折叠。
+/// 配合会话级粘性截止点使用：已折叠的前缀在后续轮次中保持字节一致，不会反复展开击碎 Prompt Cache。
+pub fn fold_aged_tool_outputs_up_to(
+    items: &mut [Value],
+    provider: ProviderKind,
+    policy: EpistemicDecayPolicy,
+    cutoff: usize,
+) -> EpistemicDecayStats {
+    let mut stats = EpistemicDecayStats::default();
+    let effective_cutoff = cutoff.min(items.len());
+    if effective_cutoff == 0 || policy.folded_max_chars == 0 {
+        return stats;
+    }
+    for item in &mut items[..effective_cutoff] {
         match provider {
             ProviderKind::OpenAiResponses => {
                 if item.get("type").and_then(Value::as_str) == Some("function_call_output") {

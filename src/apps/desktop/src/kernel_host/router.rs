@@ -140,7 +140,14 @@ impl SessionEngineRouter {
             return Some(if clean.is_empty() {
                 "standard".to_string()
             } else {
-                clean.to_string()
+                // Align retired-mode normalization with the daemon's `map_agent_type_to_preset`.
+                match clean {
+                    "plan" | "architect" => "plan".to_string(),
+                    "autopilot" | "goal" | "verify" => "autopilot".to_string(),
+                    "code" | "ptc" | "debug" | "swarm" | "orchestrate" | "orchestrator"
+                    | "creator" => "standard".to_string(),
+                    _ => clean.to_string(),
+                }
             });
         }
 
@@ -149,10 +156,9 @@ impl SessionEngineRouter {
                 Some("standard".to_string())
             }
             "freehand" => Some("freehand".to_string()),
-            "code" | "ptc" => Some("code".to_string()),
-            "verify" => Some("verify".to_string()),
+            "verify" => Some("autopilot".to_string()),
+            "code" | "ptc" | "creator" => Some("standard".to_string()),
             "research" => Some("research".to_string()),
-            "creator" => Some("creator".to_string()),
             _ => None,
         }
     }
@@ -168,8 +174,8 @@ mod tests {
             ("Standard", "standard"),
             ("Claw", "standard"),
             ("freehand", "freehand"),
-            ("kernel:code", "code"),
-            ("flint:verify", "verify"),
+            ("kernel:code", "standard"),
+            ("flint:verify", "autopilot"),
             ("kernel:research", "research"),
             ("kernel:rust-auditor", "rust-auditor"),
         ] {

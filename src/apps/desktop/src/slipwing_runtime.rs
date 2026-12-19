@@ -43,6 +43,9 @@ pub struct SlipwingBrowserConnectionStatus {
     pub route_saved: bool,
     pub session: Option<String>,
     pub cdp_url: Option<String>,
+    /// Present only when the saved route is a Wisp BiDi engine route.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bidi_url: Option<String>,
     pub tabs: Option<usize>,
     pub chrome_installed: bool,
     pub chrome_running: bool,
@@ -77,7 +80,7 @@ fn web_route_file(data_dir: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
-fn read_saved_web_route(data_dir: &Path) -> Option<(String, Option<String>)> {
+fn read_saved_web_route(data_dir: &Path) -> Option<(String, Option<String>, Option<String>)> {
     let raw = std::fs::read_to_string(web_route_file(data_dir)).ok()?;
     let json: serde_json::Value = serde_json::from_str(&raw).ok()?;
     let session = json
@@ -99,7 +102,78 @@ fn read_saved_web_route(data_dir: &Path) -> Option<(String, Option<String>)> {
             }
             None
         });
-    Some((session, cdp_url))
+    // A Wisp route carries the engine address instead of CDP flags; only a
+    // loopback BiDi address is ever surfaced, an unsafe one is ignored.
+    let bidi_url = json
+        .get("bidi")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|raw| validate_loopback_ws_url(raw).ok());
+    Some((session, cdp_url, bidi_url))
+}
+
+/// Validates a Wisp BiDi WebSocket endpoint without pulling in a URL crate:
+/// `ws://` or `wss://`, no credentials, no whitespace, an explicit numeric port,
+/// and a loopback host (127.0.0.0/8, localhost, or [::1]). Returns the trimmed address.
+fn validate_loopback_ws_url(raw: &str) -> Result<String, String> {
+    if raw.chars().any(char::is_control) {
+        return Err("Slipwing BiDi URL must not contain control characters or whitespace".to_string());
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Slipwing BiDi URL must not be empty".to_string());
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("Slipwing BiDi URL must not contain control characters or whitespace".to_string());
+    }
+    let lowered = trimmed.to_ascii_lowercase();
+    let rest = lowered
+        .strip_prefix("ws://")
+        .or_else(|| lowered.strip_prefix("wss://"))
+        .ok_or_else(|| format!("Slipwing BiDi URL '{trimmed}' is not a ws:// or wss:// address"))?;
+    if rest.contains('@') {
+        return Err("Slipwing BiDi URL must not contain credentials".to_string());
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = match authority.strip_prefix('[') {
+        Some(body) => {
+            let (ipv6, tail) = body
+                .split_once(']')
+                .ok_or_else(|| "Slipwing BiDi URL has an unterminated IPv6 host".to_string())?;
+            if !tail
+                .strip_prefix(':')
+                .is_some_and(|port| !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()))
+            {
+                return Err("Slipwing BiDi URL needs an explicit numeric port".to_string());
+            }
+            ipv6.to_string()
+        }
+        None => {
+            let (host, port) = authority
+                .rsplit_once(':')
+                .ok_or_else(|| "Slipwing BiDi URL needs an explicit port".to_string())?;
+            if port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()) {
+                return Err("Slipwing BiDi URL needs an explicit numeric port".to_string());
+            }
+            host.to_string()
+        }
+    };
+    let is_ipv4_loopback = |value: &str| -> bool {
+        let parts: Vec<&str> = value.split('.').collect();
+        parts.len() == 4
+            && parts.iter().all(|part| {
+                !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()) && part.parse::<u8>().is_ok()
+            })
+            && parts[0].parse::<u8>().map(|first| first == 127).unwrap_or(false)
+    };
+    let loopback = host == "localhost" || host == "::1" || is_ipv4_loopback(&host);
+    if !loopback {
+        return Err(format!(
+            "Slipwing BiDi URL must target a loopback host (127.0.0.0/8, localhost, or [::1]), not '{host}'"
+        ));
+    }
+    Ok(trimmed.to_string())
 }
 
 fn read_slipwing_prefs_browser(data_dir: &Path) -> Option<String> {
@@ -193,13 +267,14 @@ async fn probe_browser_connection(
             .await
             .unwrap_or((false, false, false));
 
-    let Some((session, cdp_url)) = saved else {
+    let Some((session, cdp_url, bidi_url)) = saved else {
         return SlipwingBrowserConnectionStatus {
             status: "disconnected".to_string(),
             connected: false,
             route_saved: false,
             session: None,
             cdp_url: None,
+            bidi_url: None,
             tabs: None,
             chrome_installed,
             chrome_running,
@@ -214,6 +289,7 @@ async fn probe_browser_connection(
         route_saved: true,
         session: Some(session.clone()),
         cdp_url,
+        bidi_url,
         tabs: None,
         chrome_installed,
         chrome_running,
@@ -472,7 +548,7 @@ pub async fn sync_slipwing_runtime(
 
     let workflow_js = root.join("bin").join("workflow.js");
     let data_dir = resolve_slipwing_data_dir();
-    let _ = std::fs::create_dir_all(&data_dir);
+    // Let workflow.js / initialize-state.ps1 initialize the private state directory with protected ACLs.
 
     let Some(node) = tokio::task::spawn_blocking(probe_node_runtime)
         .await
@@ -677,7 +753,6 @@ pub async fn set_slipwing_default_mode(
         if node.major >= SLIPWING_MIN_NODE_MAJOR {
             let workflow_js = root.join("bin").join("workflow.js");
             let data_dir = resolve_slipwing_data_dir();
-            let _ = std::fs::create_dir_all(&data_dir);
             let mode_arg = format!("mode={}", mode);
             let _ = tokio::task::spawn_blocking(move || {
                 let output = process_manager::create_command(&node.command)
@@ -725,7 +800,6 @@ pub async fn set_slipwing_default_browser(
         if node.major >= SLIPWING_MIN_NODE_MAJOR {
             let workflow_js = root.join("bin").join("workflow.js");
             let data_dir = resolve_slipwing_data_dir();
-            let _ = std::fs::create_dir_all(&data_dir);
             let browser_arg = format!("browser={}", browser);
             let _ = tokio::task::spawn_blocking(move || {
                 let output = process_manager::create_command(&node.command)
@@ -771,13 +845,18 @@ pub async fn connect_slipwing_browser(
 
     let workflow_js = root.join("bin").join("workflow.js");
     let data_dir = resolve_slipwing_data_dir();
-    let _ = std::fs::create_dir_all(&data_dir);
+    // Let workflow.js / initialize-state.ps1 initialize the private state directory with protected ACLs.
 
     let mut cmd = process_manager::create_command(&node.command);
     cmd.arg(&workflow_js)
         .arg("connect")
         .env("AGENT_DESKTOP_HOME", &data_dir);
     if let Some(url) = cdp_url.map(str::trim).filter(|s| !s.is_empty()) {
+        let lowered = url.to_ascii_lowercase();
+        if lowered.starts_with("ws://") || lowered.starts_with("wss://") {
+            // A Wisp BiDi address is validated before it ever reaches the CLI.
+            validate_loopback_ws_url(url)?;
+        }
         cmd.args(["--cdp", url]);
     }
 
@@ -878,4 +957,61 @@ pub fn open_slipwing_data_dir() -> Result<String, String> {
     }
 
     Ok(path_str)
+}
+
+#[cfg(test)]
+mod wisp_tests {
+    use super::*;
+
+    #[test]
+    fn ws_loopback_validation_accepts_only_loopback_bidi_addresses() {
+        for ok in [
+            "ws://127.0.0.1:9333/session",
+            "ws://LOCALHOST:9333/session",
+            "wss://[::1]:9333/session",
+            "ws://127.254.0.1:9333",
+        ] {
+            assert!(validate_loopback_ws_url(ok).is_ok(), "should allow {ok}");
+        }
+        for bad in [
+            "",
+            "ws://10.0.0.1:9333/session",
+            "ws://example.com:9333/session",
+            "http://127.0.0.1:9333/session",
+            "ws://user:pass@127.0.0.1:9333/session",
+            "ws://127.0.0.1:9333/session x",
+            "ws://127.0.0.1:9333/session\n",
+            "ws://127.0.0.1",
+            "ws://[::1]:9333/session --evil",
+            "ws://[::1:9333/session",
+        ] {
+            assert!(validate_loopback_ws_url(bad).is_err(), "should reject {bad:?}");
+        }
+    }
+
+    #[test]
+    fn saved_web_route_parses_wisp_bidi_and_ignores_unsafe_addresses() {
+        let dir =
+            std::env::temp_dir().join(format!("slipwing-desktop-wisp-route-{}", std::process::id()));
+        let route = web_route_file(&dir);
+        std::fs::write(
+            &route,
+            r#"{"session":"agent-desktop-web","engine":"wisp","bidi":"ws://127.0.0.1:9333/session"}"#,
+        )
+        .expect("write wisp route");
+        let (session, cdp_url, bidi_url) = read_saved_web_route(&dir).expect("wisp route parses");
+        assert_eq!(session, SLIPWING_WEB_SESSION);
+        assert!(cdp_url.is_none());
+        assert_eq!(bidi_url.as_deref(), Some("ws://127.0.0.1:9333/session"));
+
+        std::fs::write(
+            &route,
+            r#"{"session":"agent-desktop-web","engine":"wisp","bidi":"ws://10.0.0.1:9333/session"}"#,
+        )
+        .expect("write unsafe route");
+        let (_, _, bidi_url) = read_saved_web_route(&dir).expect("route parses");
+        assert!(bidi_url.is_none(), "a non-loopback BiDi address is never surfaced");
+
+        let _ = std::fs::remove_file(&route);
+    }
 }

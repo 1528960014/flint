@@ -12,6 +12,7 @@ const apiMocks = vi.hoisted(() => ({
   removeAccount: vi.fn(),
   setApiKey: vi.fn(),
   fetchUsage: vi.fn(),
+  getCachedUsage: vi.fn(() => null),
 }));
 
 vi.mock('@/infrastructure/runtime', () => ({
@@ -44,6 +45,7 @@ vi.mock('./antigravityAuthApi', () => ({
 
 vi.mock('./antigravityUsageApi', () => ({
   fetchAntigravityUsage: apiMocks.fetchUsage,
+  getCachedAntigravityUsage: apiMocks.getCachedUsage,
   seedCachedAntigravityUsages: vi.fn(),
 }));
 
@@ -218,5 +220,44 @@ describe('useAntigravityAuthStore', () => {
     const state = useAntigravityAuthStore.getState();
     expect(state.snapshot.status).toBe('expired');
     expect(state.recoveryDismissed).toBe(false);
+  });
+
+  it('auto-probes a switched google_oauth account whose passive disk cache was unsupported', async () => {
+    useAntigravityAuthStore.setState({ snapshot: snapshot(), initialized: true });
+    apiMocks.getCachedUsage.mockReturnValue(null);
+    apiMocks.switchAccount.mockResolvedValue({
+      accounts: [
+        { ...snapshot().accounts[0], active: false },
+        {
+          ...snapshot().accounts[1],
+          active: true,
+          usage: {
+            status: 'unsupported',
+            accountId: 'account-b',
+            groups: [],
+            checkedAt: '2026-12-16T17:49:02.000Z',
+            cached: true,
+            message: 'legacy unsupported',
+          },
+        },
+      ],
+      activeAccountId: 'account-b',
+      authKind: 'google_oauth',
+      adcAvailable: false,
+      status: 'signed_in',
+      backendAvailable: true,
+      checkedAt: '2026-12-19T02:00:00.000Z',
+    });
+
+    await expect(
+      useAntigravityAuthStore.getState().switchAccount('account-b'),
+    ).resolves.toBe(true);
+
+    await vi.waitFor(() => {
+      expect(apiMocks.fetchUsage).toHaveBeenCalledWith({
+        accountId: 'account-b',
+        force: false,
+      });
+    });
   });
 });

@@ -1,6 +1,6 @@
 //! Declarative `HarnessPreset` abstraction and `HarnessRegistry` for reversible mode hot-swapping.
 //!
-//! Changing modes (`standard`, `freehand`, `code`, `verify`, `research`, `creator`, or custom
+//! Changing modes (`standard`, `plan`, `research`, `review`, `autopilot`, `freehand`, or custom
 //! presets in `.flint/presets/*.json`) NEVER swaps the physical engine; it unmounts the previous
 //! preset's `ScopeId` and mounts the target preset's tools, extensions, and prompt fragments
 //! cleanly onto the same `KernelSession`.
@@ -56,7 +56,14 @@ impl HarnessRegistry {
         Self::default()
     }
 
-    /// Build a registry pre-populated with all canonical built-in Flint presets.
+    /// Build a registry pre-populated with the canonical built-in Flint presets.
+    ///
+    /// Only the six full-scenario core modes are exposed to users:
+    /// `standard`, `plan`, `research`, `review`, `autopilot`, `freehand`.
+    /// Legacy modes (`verify`, `swarm`, `code`, `debug`, `creator`) are NOT registered here;
+    /// hosts map them onto the core six via their mode-normalization helpers
+    /// (e.g. `map_agent_type_to_preset`), and custom `.flint/presets/*.json` presets are
+    /// discovered separately in `resolve_for_workspace` / `list_for_workspace`.
     pub fn with_builtins() -> Self {
         Self::with_standard_options(crate::presets::StandardPresetOptions::default())
     }
@@ -75,31 +82,16 @@ impl HarnessRegistry {
         reg.register(Arc::new(crate::presets::PlanPreset::with_options(
             options.clone(),
         )));
-        reg.register(Arc::new(crate::presets::VerifyPreset::with_options(
-            options.clone(),
-        )));
-        reg.register(Arc::new(crate::presets::DebugPreset::with_options(
-            options.clone(),
-        )));
-        reg.register(Arc::new(crate::presets::SwarmPreset::with_options(
-            options.clone(),
-        )));
-        reg.register(Arc::new(crate::presets::AutopilotPreset::with_options(
-            options.clone(),
-        )));
-        reg.register(Arc::new(crate::presets::CodePreset::with_options(
-            options.clone(),
-        )));
-        reg.register(Arc::new(crate::presets::FreehandPreset::new()));
         reg.register(Arc::new(crate::presets::ResearchPreset::with_options(
             options.clone(),
         )));
         reg.register(Arc::new(crate::presets::ReviewPreset::with_options(
             options.clone(),
         )));
-        reg.register(Arc::new(crate::presets::CreatorPreset::with_options(
-            options,
+        reg.register(Arc::new(crate::presets::AutopilotPreset::with_options(
+            options.clone(),
         )));
+        reg.register(Arc::new(crate::presets::FreehandPreset::new()));
         reg
     }
 
@@ -225,7 +217,7 @@ impl HarnessRegistry {
 mod tests {
     use super::*;
     use crate::extensions::CONFIGURE_VERIFY_CHECKS_TOOL;
-    use crate::presets::{save_custom_preset, CustomPresetSpec, SAVE_CUSTOM_PRESET_TOOL};
+    use crate::presets::{save_custom_preset, CustomPresetSpec};
     use crate::tools::RUN_CODE_TOOL_NAME;
     use flint_kernel::{invoke_registered_tool, HostPorts, KernelConfig};
     use serde_json::json;
@@ -247,17 +239,21 @@ mod tests {
             vec![
                 "standard",
                 "plan",
-                "verify",
-                "debug",
-                "swarm",
-                "autopilot",
-                "code",
-                "freehand",
                 "research",
                 "review",
-                "creator"
+                "autopilot",
+                "freehand"
             ]
         );
+
+        // Legacy modes were retired from the user-facing builtin registry; hosts map them
+        // onto the six core modes instead (see `map_agent_type_to_preset` / TS resolver).
+        for retired in ["verify", "debug", "swarm", "code", "creator"] {
+            assert!(
+                reg.get(retired).is_none(),
+                "retired preset `{retired}` must not be registered"
+            );
+        }
 
         // 1. Standard
         reg.apply_to_session(&mut session, "standard").await.unwrap();
@@ -274,27 +270,7 @@ mod tests {
         assert!(session.tools().get("Edit").is_none());
         assert!(session.tools().get("ExecCommand").is_none());
 
-        // 2. Code (PTC): RunCode is Eager; Edit is Deferred
-        reg.apply_to_session(&mut session, "code").await.unwrap();
-        assert_eq!(session.preset_id(), "code");
-        assert!(session.tools().get(RUN_CODE_TOOL_NAME).is_some());
-        let code_wire: Vec<String> = session
-            .tools()
-            .wire_tool_specs()
-            .into_iter()
-            .filter_map(|v| v.get("name").and_then(|n| n.as_str()).map(ToString::to_string))
-            .collect();
-        assert!(code_wire.contains(&RUN_CODE_TOOL_NAME.to_string()));
-        assert!(!code_wire.contains(&"Edit".to_string()));
-        assert!(session.tools().get("Edit").is_some());
-
-        // 3. Verify: mounts ConfigureVerifyChecks, unwinds RunCode
-        reg.apply_to_session(&mut session, "verify").await.unwrap();
-        assert_eq!(session.preset_id(), "verify");
-        assert!(session.tools().get(CONFIGURE_VERIFY_CHECKS_TOOL).is_some());
-        assert!(session.tools().get(RUN_CODE_TOOL_NAME).is_none());
-
-        // 4. Research: strictly read-only, no Write/Edit/ExecCommand
+        // 2. Research: strictly read-only, no Write/Edit/ExecCommand
         reg.apply_to_session(&mut session, "research").await.unwrap();
         assert_eq!(session.preset_id(), "research");
         assert!(session.tools().get("Read").is_some());
@@ -302,35 +278,20 @@ mod tests {
         assert!(session.tools().get("Edit").is_none());
         assert!(session.tools().get("ExecCommand").is_none());
 
-        // 4b. Review: strictly read-only + GitInspect
+        // 2b. Review: strictly read-only + GitInspect
         reg.apply_to_session(&mut session, "review").await.unwrap();
         assert_eq!(session.preset_id(), "review");
         assert!(session.tools().get(crate::presets::GIT_INSPECT_TOOL).is_some());
         assert!(session.tools().get("Edit").is_none());
 
-        // 4c. Debug: mounts DebugLedger
-        reg.apply_to_session(&mut session, "debug").await.unwrap();
-        assert_eq!(session.preset_id(), "debug");
-        assert!(session.tools().get(crate::presets::DEBUG_LEDGER_TOOL).is_some());
-
-        // 4d. Swarm: coordinator mode with SwarmRegisterSlices and no direct Edit
-        reg.apply_to_session(&mut session, "swarm").await.unwrap();
-        assert_eq!(session.preset_id(), "swarm");
-        assert!(session.tools().get(crate::presets::SWARM_REGISTER_SLICES_TOOL).is_some());
-        assert!(session.tools().get("Edit").is_none());
-
-        // 4e. Autopilot: mounts ConfigureAutopilotGoal + ConfigureVerifyChecks
+        // 2c. Autopilot: mounts ConfigureAutopilotGoal + ConfigureVerifyChecks
+        //     (absorbed the retired `verify` preset's verification-gate capability).
         reg.apply_to_session(&mut session, "autopilot").await.unwrap();
         assert_eq!(session.preset_id(), "autopilot");
         assert!(session.tools().get(crate::presets::CONFIGURE_AUTOPILOT_GOAL_TOOL).is_some());
         assert!(session.tools().get(CONFIGURE_VERIFY_CHECKS_TOOL).is_some());
 
-        // 5. Creator: mounts SaveCustomPreset
-        reg.apply_to_session(&mut session, "creator").await.unwrap();
-        assert_eq!(session.preset_id(), "creator");
-        assert!(session.tools().get(SAVE_CUSTOM_PRESET_TOOL).is_some());
-
-        // 6. Freehand: unwinds everything down to single `bash` tool & disables compaction
+        // 3. Freehand: unwinds everything down to single `bash` tool & disables compaction
         let s1 = reg.apply_to_session(&mut session, "freehand").await.unwrap();
         assert_eq!(session.preset_id(), "freehand");
         assert!(!session.config().compaction.enabled);

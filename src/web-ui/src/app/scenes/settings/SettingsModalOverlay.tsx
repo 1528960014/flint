@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { X } from 'lucide-react';
-import { OverlayLayer, type OverlayDismissReason } from '@openbitfun/ui';
+import { OverlayLayer } from '@openbitfun/ui';
 import { useTranslation } from 'react-i18next';
 import { useI18n } from '@/infrastructure/i18n/hooks/useI18n';
 import { getSettingsDraftSnapshot } from '@/infrastructure/config/settingsDraftRegistry';
@@ -57,7 +57,7 @@ const SettingsModalOverlay: React.FC<SettingsModalOverlayProps> = ({ isOpen, onC
     return () => window.removeEventListener('keydown', guardConsumedEscape, true);
   }, [isOpen]);
 
-  const handleDismiss = (_reason: OverlayDismissReason) => {
+  const handleDismiss = () => {
     if (getSettingsDraftSnapshot().pendingNavigation !== null) return;
     onClose();
   };
@@ -119,7 +119,7 @@ const SettingsModalOverlay: React.FC<SettingsModalOverlayProps> = ({ isOpen, onC
             data-openbitfun-scene="settings"
             data-openbitfun-part="modalClose"
             aria-label={tCommon('actions.close')}
-            onClick={onClose}
+            onClick={handleDismiss}
           >
             <kbd className="openbitfun-settings-modal__close-hint" aria-hidden="true">Esc</kbd>
             <span className="openbitfun-settings-modal__close-icon" aria-hidden="true">

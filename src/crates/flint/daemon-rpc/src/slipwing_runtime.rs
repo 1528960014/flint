@@ -99,6 +99,57 @@ fn is_safe_slipwing_session_id(session: &str) -> bool {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
+
+/// Ensures Slipwing's state directory exists with a private protected DACL on Windows
+/// (only current user, SYSTEM, and Administrators).
+///
+/// Reuses the bundled `scripts/initialize-state.ps1` so both fresh installs and existing
+/// directories that previously inherited untrusted ACEs (such as `CodexSandboxUsers` from
+/// `AppData\Roaming`) are tightened using SID-based rules instead of localized names.
+fn ensure_private_slipwing_state_dir(slipwing_root: &Path, data_dir: &Path) {
+    #[cfg(target_os = "windows")]
+    {
+        let script_path = slipwing_root.join("scripts").join("initialize-state.ps1");
+        if script_path.is_file() {
+            if let Ok(script) = std::fs::read_to_string(&script_path) {
+                let sys_root = std::env::var_os("SystemRoot")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+                let powershell = sys_root
+                    .join("System32")
+                    .join("WindowsPowerShell")
+                    .join("v1.0")
+                    .join("powershell.exe");
+                match process_manager::create_command(&powershell)
+                    .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+                    .env("AGENT_DESKTOP_HOME", data_dir)
+                    .output()
+                {
+                    Ok(out) if out.status.success() => return,
+                    Ok(out) => {
+                        warn!(
+                            "Slipwing state directory ACL initialization returned non-zero: {}",
+                            String::from_utf8_lossy(&out.stderr).trim()
+                        );
+                        return;
+                    }
+                    Err(err) => {
+                        warn!("Failed to invoke Slipwing ACL initializer: {}", err);
+                        return;
+                    }
+                }
+            }
+        }
+        // Fallback when running with a minimal/mock bundle lacking initialize-state.ps1.
+        let _ = std::fs::create_dir_all(data_dir);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = slipwing_root;
+        let _ = std::fs::create_dir_all(data_dir);
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SlipwingBrowserConnectionStatus {
@@ -116,6 +167,10 @@ pub struct SlipwingBrowserConnectionStatus {
     pub disconnect_note: Option<String>,
     pub session: Option<String>,
     pub cdp_url: Option<String>,
+    /// Present only when the saved route is a Wisp BiDi engine route
+    /// (`{engine: "wisp", bidi: "ws://loopback:port/session"}`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bidi_url: Option<String>,
     pub tabs: Option<usize>,
     pub chrome_installed: bool,
     pub chrome_running: bool,
@@ -134,6 +189,7 @@ impl Default for SlipwingBrowserConnectionStatus {
             disconnect_note: None,
             session: None,
             cdp_url: None,
+            bidi_url: None,
             tabs: None,
             chrome_installed: false,
             chrome_running: false,
@@ -225,6 +281,7 @@ struct ConnectedRoute<'a> {
 struct ParsedWebRoute {
     session: String,
     cdp_url: Option<String>,
+    bidi_url: Option<String>,
 }
 
 fn read_saved_web_route(data_dir: &Path) -> Option<ParsedWebRoute> {
@@ -253,7 +310,15 @@ fn read_saved_web_route(data_dir: &Path) -> Option<ParsedWebRoute> {
             }
             None
         });
-    Some(ParsedWebRoute { session, cdp_url })
+    // A Wisp route carries the engine address instead of CDP flags; only a
+    // loopback BiDi address is ever surfaced, an unsafe one is ignored.
+    let bidi_url = json
+        .get("bidi")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|raw| validate_loopback_cdp_url(raw).ok());
+    Some(ParsedWebRoute { session, cdp_url, bidi_url })
 }
 
 fn read_slipwing_pref(data_dir: &Path, key: &str) -> Option<String> {
@@ -795,6 +860,13 @@ impl DaemonSlipwingRuntime {
         .map_err(|e| format!("Join Slipwing command preparation: {e}"))??;
         // Let workflow.js initialize a private state directory with its own ACLs.
         cmd.env("AGENT_DESKTOP_HOME", &self.data_dir);
+        // The Wisp engine is opt-in environment: hand the daemon's choice to the CLI
+        // (invalid addresses are refused by workflow.js when they are used, not here).
+        for key in ["FLINT_WISP_BIDI_URL", "FLINT_WISP_ENGINE", "FLINT_WISP_IDLE_TIMEOUT_MS"] {
+            if let Some(value) = std::env::var_os(key) {
+                cmd.env(key, value);
+            }
+        }
         Ok(cmd)
     }
 
@@ -874,6 +946,7 @@ impl DaemonSlipwingRuntime {
             route_saved: true,
             session: Some(route.session.clone()),
             cdp_url: route.cdp_url.clone(),
+            bidi_url: route.bidi_url.clone(),
             tabs: None,
             chrome_installed,
             chrome_running,
@@ -885,8 +958,9 @@ impl DaemonSlipwingRuntime {
         // that route, rather than spending another pair of probe deadlines or
         // accidentally contacting a different, concurrently changed session.
         if let Some(receipt) = just_connected {
-            if route.session == SLIPWING_WEB_SESSION && route.cdp_url.as_deref() == receipt.cdp_url
-            {
+            let endpoint_matches = route.cdp_url.as_deref() == receipt.cdp_url
+                || (receipt.cdp_url.is_some() && route.bidi_url.as_deref() == receipt.cdp_url);
+            if route.session == SLIPWING_WEB_SESSION && endpoint_matches {
                 status.status = "connected".to_string();
                 status.connected = true;
                 status.tabs = Some(receipt.tabs);
@@ -1053,7 +1127,15 @@ impl DaemonSlipwingRuntime {
 
         let workflow_js = root.join("bin").join("workflow.js");
         let data_dir = self.data_dir.clone();
-        let _ = std::fs::create_dir_all(&data_dir);
+        // Ensure Slipwing's state directory uses a private protected DACL on Windows
+        // (and heals directories previously created with inherited ACEs such as
+        // CodexSandboxUsers from AppData\Roaming).
+        let init_root = root.clone();
+        let init_dir = data_dir.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            ensure_private_slipwing_state_dir(&init_root, &init_dir);
+        })
+        .await;
 
         let Some(node) = self.probe_node().await else {
             if let Some(acp_bridge) = acp.as_ref() {
@@ -2044,6 +2126,8 @@ mod tests {
             "https://localhost:9222",
             "ws://127.0.0.1:9222/devtools/browser/abc",
             "wss://[::1]:9222/devtools/browser/abc",
+            "ws://127.0.0.1:9333/session",
+            "ws://localhost:9333/session",
             "http://[0:0:0:0:0:0:0:1]:9222",
         ] {
             assert!(validate_loopback_cdp_url(ok).is_ok(), "should allow {ok}");
@@ -2075,6 +2159,40 @@ mod tests {
         }
     }
 
+    #[test]
+    fn saved_web_route_parses_wisp_bidi_and_ignores_unsafe_addresses() {
+        let dir = std::env::temp_dir().join(format!("slipwing-wisp-route-{}", std::process::id()));
+        let route = web_route_file(&dir);
+        std::fs::write(
+            &route,
+            r#"{"session":"agent-desktop-web","engine":"wisp","bidi":"ws://127.0.0.1:9333/session"}"#,
+        )
+        .expect("write wisp route");
+        let parsed = read_saved_web_route(&dir).expect("wisp route parses");
+        assert_eq!(parsed.session, SLIPWING_WEB_SESSION);
+        assert_eq!(parsed.cdp_url, None);
+        assert_eq!(parsed.bidi_url.as_deref(), Some("ws://127.0.0.1:9333/session"));
+
+        std::fs::write(
+            &route,
+            r#"{"session":"agent-desktop-web","engine":"wisp","bidi":"ws://10.0.0.1:9333/session"}"#,
+        )
+        .expect("write unsafe wisp route");
+        let parsed = read_saved_web_route(&dir).expect("route parses");
+        assert_eq!(parsed.bidi_url, None, "a non-loopback BiDi address is never surfaced");
+
+        std::fs::write(
+            &route,
+            r#"{"session":"agent-desktop-web","flags":["--cdp","http://127.0.0.1:9222"]}"#,
+        )
+        .expect("write cdp route");
+        let parsed = read_saved_web_route(&dir).expect("cdp route parses");
+        assert_eq!(parsed.cdp_url.as_deref(), Some("http://127.0.0.1:9222"));
+        assert_eq!(parsed.bidi_url, None);
+
+        let _ = std::fs::remove_file(&route);
+    }
+
     #[tokio::test]
     async fn security_connect_browser_rejects_non_loopback_or_flag_cdp_url() {
         let f = Fixture::new("connect-cdp-security");
@@ -2089,5 +2207,31 @@ mod tests {
                 "unexpected error for {bad}: {err}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn probe_browser_connection_confirms_just_connected_wisp_bidi_route() {
+        let f = Fixture::new("connect-wisp-bidi-receipt");
+        let route = web_route_file(f.runtime.data_dir());
+        std::fs::write(
+            &route,
+            r#"{"session":"agent-desktop-web","engine":"wisp","bidi":"ws://127.0.0.1:57876/session"}"#,
+        )
+        .expect("write wisp route");
+        let receipt = ConnectedRoute {
+            cdp_url: Some("ws://127.0.0.1:57876/session"),
+            tabs: 1,
+        };
+        let status = f
+            .runtime
+            .probe_browser_connection(None, Some(&receipt))
+            .await;
+        assert!(status.connected, "wisp bidi receipt must confirm connection");
+        assert_eq!(status.status, "connected");
+        assert_eq!(status.tabs, Some(1));
+        assert_eq!(
+            status.bidi_url.as_deref(),
+            Some("ws://127.0.0.1:57876/session")
+        );
     }
 }

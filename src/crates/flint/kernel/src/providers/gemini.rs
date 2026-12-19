@@ -724,9 +724,14 @@ pub(crate) async fn send_with_pool(
         let mut watchdog = StreamWatchdog::from_config(ctx.cfg);
         let mut footer_deadline = None;
         loop {
-            let Some(ev) =
-                super::transport::next_sse(&mut stream, &watchdog, &ctx.cancel, footer_deadline)
-                    .await?
+            let Some(ev) = super::transport::next_sse(
+                &mut stream,
+                &mut watchdog,
+                &ctx.cancel,
+                footer_deadline,
+                &mut ctx.on_stream,
+            )
+            .await?
             else {
                 break;
             };

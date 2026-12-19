@@ -34,7 +34,7 @@ async function resolveDefaultShellSelection(
 
   try {
     const shell = (await service.getAvailableShells()).find(
-      (candidate) => candidate.path === preference,
+      (candidate) => candidate.path === preference || candidate.shellType === preference,
     );
     return shell ? { shellId: shell.id, shellType: shell.shellType } : {};
   } catch {

@@ -270,4 +270,38 @@ describeWithJsdom('AgentControlToolCard', () => {
       remoteSshHost: 'host-1',
     }));
   });
+
+  it('recognizes flint-kernel AgentSpawn fields (`agent`, `status: running`, `child_session_id`)', async () => {
+    mocks.includeChildSession = false;
+    const item = agentToolItem('AgentSpawn', {
+      status: 'completed',
+      subagentSessionId: undefined,
+      toolCall: {
+        id: 'kernel-spawn-1',
+        name: 'AgentSpawn',
+        input: { agent: 'Verifier', prompt: 'Check final outputs', background: true },
+      },
+      toolResult: {
+        success: true,
+        result: {
+          task_id: 'bg_1234',
+          subagent: 'Verifier',
+          child_session_id: 'flint-subagent-0123456789abcdef0123456789abcdef',
+          status: 'running',
+        },
+      },
+    });
+    await act(async () => root.render(
+      <AgentControlToolCard toolItem={item} config={config} sessionId="parent-session" />,
+    ));
+    const strip = container.querySelector('[data-openbitfun-component="subagent-element-deal-strip"]')!;
+    expect(strip.textContent).toContain('Verifier');
+    expect(strip.getAttribute('data-mode')).toBe('dealing');
+    const openBtn = container.querySelector<HTMLButtonElement>('[data-testid="subagent-deal-strip-open"]')!;
+    await act(async () => openBtn.click());
+    expect(mocks.openBtwSessionInAuxPane).toHaveBeenCalledWith(expect.objectContaining({
+      childSessionId: 'flint-subagent-0123456789abcdef0123456789abcdef',
+      parentSessionId: 'parent-session',
+    }));
+  });
 });

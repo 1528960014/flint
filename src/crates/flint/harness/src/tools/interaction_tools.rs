@@ -253,6 +253,16 @@ impl KernelTool for TodoWriteTool {
             .get("todos")
             .cloned()
             .ok_or_else(|| ToolError::InvalidInput("TodoWrite requires `todos` array".into()))?;
+        let raw = match raw {
+            Value::String(text) if text.trim().starts_with('[') => {
+                serde_json::from_str::<Value>(text.trim()).map_err(|e| {
+                    ToolError::InvalidInput(format!(
+                        "invalid `todos`: failed to parse JSON array string: {e}"
+                    ))
+                })?
+            }
+            other => other,
+        };
         let items: Vec<TodoItem> = serde_json::from_value(raw)
             .map_err(|e| ToolError::InvalidInput(format!("invalid `todos`: {e}")))?;
 
@@ -319,5 +329,35 @@ mod tests {
         assert_eq!(structured["total"], 2);
         assert_eq!(structured["todos"].as_array().unwrap().len(), 2);
         assert_eq!(state.unfinished_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn todo_write_accepts_stringified_json_array() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = KernelConfig::default();
+        cfg.workdir = dir.path().to_path_buf();
+        let ctx = ToolCtx {
+            session_id: "sess-todo-str".into(),
+            session_dir: dir.path().join("sess"),
+            turn_id: "turn-1".into(),
+            call_id: "call-1".into(),
+            config: Arc::new(cfg),
+            ports: HostPorts::local_default(dir.path()),
+            cancel: CancellationToken::new(),
+        };
+        let state = TodoListState::new();
+        let tool = TodoWriteTool::new(state.clone());
+        let out = tool
+            .execute(
+                json!({
+                    "todos": r#"[{"id":"1","content":"Parse stringified array","status":"completed"}]"#
+                }),
+                &ctx,
+                flint_kernel::noop_update_sink(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.structured_result.unwrap()["completed"], 1);
+        assert_eq!(state.unfinished_count(), 0);
     }
 }

@@ -9,14 +9,9 @@ import {
   DialogHeader,
   DialogTitle,
   Icon,
-  IconButton,
   MenuPopover,
-  NumberInput,
-  Select,
   Switch,
-  Tooltip,
   type MenuEntry,
-  type SelectOption,
 } from '@openbitfun/ui';
 import { FolderOpen, RotateCcw } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -35,8 +30,7 @@ import {
   ConfigPageSectionStack
 } from '@/infrastructure/config/components/common';
 import { configManager } from '@/infrastructure/config/services/ConfigManager';
-import { getModelDisplayName } from '@/infrastructure/config/services/modelConfigs';
-import type { AIModelConfig, MemoriesConfig as MemoriesConfigShape } from '@/infrastructure/config/types';
+import type { MemoriesConfig as MemoriesConfigShape } from '@/infrastructure/config/types';
 import { useNotification } from '@/shared/notification-system';
 import { createLogger } from '@/shared/utils/logger';
 
@@ -62,11 +56,6 @@ const DEFAULT_MEMORIES_CONFIG: MemoriesConfigShape = {
   extract_model: null,
   consolidation_model: null,
 };
-
-function normalizeSelectValue(value: string | number | (string | number)[]): string {
-  const resolved = Array.isArray(value) ? value[0] : value;
-  return resolved == null ? '' : String(resolved);
-}
 
 function normalizeMemoriesConfig(config: Partial<MemoriesConfigShape> | null | undefined): MemoriesConfigShape {
   const normalized = {
@@ -95,25 +84,19 @@ function normalizeMemoriesConfig(config: Partial<MemoriesConfigShape> | null | u
   };
 }
 
-function isValidMemoryWindowConfig(config: MemoriesConfigShape): boolean {
-  return config.max_rollout_age_days <= config.max_unused_days;
-}
-
 const MemorySettingsSection: React.FC<{ initialWorkbenchOpen?: boolean }> = ({ initialWorkbenchOpen = false }) => {
   const { t } = useTranslation('settings/memory');
   const { t: tSettings } = useTranslation('settings');
   const { error: notifyError, success: notifySuccess } = useNotification();
-  const seed = useConfigSeed(['memories', 'ai.models']);
+  const seed = useConfigSeed(['memories']);
   const hasLoaded = useRef(seed.loaded);
   const [loading, setLoading] = useState(!seed.loaded);
   const [loadFailed, setLoadFailed] = useState(false);
   const [config, setConfig] = useState<MemoriesConfigShape>(() => normalizeMemoriesConfig(seed.get('memories', DEFAULT_MEMORIES_CONFIG)));
-  const [models, setModels] = useState<AIModelConfig[]>(seed.get<AIModelConfig[] | null>('ai.models', null) ?? []);
   const [savingKey, setSavingKey] = useState<keyof MemoriesConfigShape | null>(null);
   const [actionBusy, setActionBusy] = useState<'reset-settings' | 'open-directory' | 'reset-memory' | null>(null);
   const [resetMemoryConfirmOpen, setResetMemoryConfirmOpen] = useState(false);
   const [resetSettingsConfirmOpen, setResetSettingsConfirmOpen] = useState(false);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [workbenchOpen, setWorkbenchOpen] = useState(initialWorkbenchOpen);
   const [actionMenuOpen, setActionMenuOpen] = useState(false);
   const actionMenuAnchorRef = useRef<HTMLButtonElement>(null);
@@ -126,12 +109,8 @@ const MemorySettingsSection: React.FC<{ initialWorkbenchOpen?: boolean }> = ({ i
     setLoading(!hasLoaded.current);
     setLoadFailed(false);
     try {
-      const [loadedConfig, loadedModels] = await Promise.all([
-        configManager.getConfig<Partial<MemoriesConfigShape>>('memories'),
-        configManager.getConfig<AIModelConfig[]>('ai.models'),
-      ]);
+      const loadedConfig = await configManager.getConfig<Partial<MemoriesConfigShape>>('memories');
       setConfig(normalizeMemoriesConfig(loadedConfig));
-      setModels(Array.isArray(loadedModels) ? loadedModels : []);
       hasLoaded.current = true;
     } catch (error) {
       log.error('Failed to load memories config', error);
@@ -144,73 +123,6 @@ const MemorySettingsSection: React.FC<{ initialWorkbenchOpen?: boolean }> = ({ i
   useEffect(() => {
     if (!seed.loaded) void loadData();
   }, [loadData, seed.loaded]);
-
-  const enabledModels = useMemo(() => models.filter((model) => model.enabled && model.id), [models]);
-
-  const buildModelOptions = useCallback((followLabel: string, selectedValue: string | null): SelectOption[] => {
-    const options: SelectOption[] = [
-      { value: '', label: followLabel },
-      { value: 'primary', label: t('models.primary') },
-      { value: 'fast', label: t('models.fast') },
-      ...enabledModels.map((model) => ({
-        value: model.id as string,
-        label: getModelDisplayName(model),
-      })),
-    ];
-    if (selectedValue
-      && selectedValue !== 'primary'
-      && selectedValue !== 'fast'
-      && !options.some(option => option.value === selectedValue)) {
-      options.push({ value: selectedValue, label: t('models.unavailable', { id: selectedValue }), disabled: true });
-    }
-    return options;
-  }, [enabledModels, t]);
-
-  const externalContextPolicyOptions = useMemo<SelectOption[]>(() => [
-    { value: 'clear_tool_results', label: t('externalContextPolicy.clearToolResults') },
-    { value: 'allow', label: t('externalContextPolicy.allow') },
-    { value: 'skip_session', label: t('externalContextPolicy.skipSession') },
-  ], [t]);
-
-  const updateConfig = useCallback(async <K extends keyof MemoriesConfigShape>(
-    key: K,
-    value: MemoriesConfigShape[K],
-  ) => {
-    const previous = config;
-    const next = {
-      ...config,
-      [key]: value,
-    };
-    if (!isValidMemoryWindowConfig(next)) {
-      notifyError(t('messages.rolloutAgeExceedsRetention'));
-      return;
-    }
-    setSavingKey(key);
-    setConfig(next);
-    try {
-      const persisted = await configManager.updateConfig<Partial<MemoriesConfigShape>>(
-        'memories',
-        current => {
-          const latest = {
-            ...normalizeMemoriesConfig(current),
-            [key]: value,
-          };
-          if (!isValidMemoryWindowConfig(latest)) {
-            throw new Error(t('messages.rolloutAgeExceedsRetention'));
-          }
-          return latest;
-        },
-      );
-      setConfig(normalizeMemoriesConfig(persisted));
-      notifySuccess(t('messages.saved'));
-    } catch (error) {
-      log.error('Failed to save memories config', { key, error });
-      setConfig(previous);
-      notifyError(error instanceof Error ? error.message : t('messages.saveFailed'));
-    } finally {
-      setSavingKey(null);
-    }
-  }, [config, notifyError, notifySuccess, t]);
 
   const updateMemoryEnabled = useCallback(async (enabled: boolean) => {
     const previous = config;
@@ -240,14 +152,6 @@ const MemorySettingsSection: React.FC<{ initialWorkbenchOpen?: boolean }> = ({ i
       setSavingKey(null);
     }
   }, [config, notifyError, notifySuccess, t]);
-
-  const updateModelSelector = useCallback((
-    key: 'extract_model' | 'consolidation_model',
-    value: string | number | (string | number)[],
-  ) => {
-    const selector = normalizeSelectValue(value).trim();
-    void updateConfig(key, selector ? selector : null);
-  }, [updateConfig]);
 
   const handleResetSettings = useCallback(async () => {
     setResetSettingsConfirmOpen(false);
@@ -347,7 +251,6 @@ const MemorySettingsSection: React.FC<{ initialWorkbenchOpen?: boolean }> = ({ i
   }
 
   const memoryEnabled = config.generate_memories && config.use_memories;
-  const memoryWorkDisabled = !memoryEnabled;
 
   return (
     <div id={sectionAnchor}
@@ -368,37 +271,6 @@ const MemorySettingsSection: React.FC<{ initialWorkbenchOpen?: boolean }> = ({ i
               checked={memoryEnabled}
               onChange={(event) => void updateMemoryEnabled(event.target.checked)}
               disabled={savingKey === 'generate_memories' || savingKey === 'use_memories'}
-            />
-          </ConfigPageRow>
-
-          <ConfigPageRow
-            label={t('fields.generateForBtwSessions.label')}
-            description={t('fields.generateForBtwSessions.description')}
-            align="center"
-          >
-            <Switch
-              checked={config.generate_for_btw_sessions}
-              onChange={(event) => void updateConfig('generate_for_btw_sessions', event.target.checked)}
-              disabled={savingKey === 'generate_for_btw_sessions' || memoryWorkDisabled}
-            />
-          </ConfigPageRow>
-
-          <ConfigPageRow
-            label={t('fields.externalContextPolicy.label')}
-            description={t('fields.externalContextPolicy.description')}
-            align="center"
-          >
-            <Select
-              value={config.external_context_policy}
-              onValueChange={(value) => {
-                void updateConfig(
-                  'external_context_policy',
-                  normalizeSelectValue(value) as MemoriesConfigShape['external_context_policy'],
-                );
-              }}
-              options={externalContextPolicyOptions}
-              size="sm"
-              disabled={savingKey === 'external_context_policy' || memoryWorkDisabled}
             />
           </ConfigPageRow>
 
@@ -436,179 +308,9 @@ const MemorySettingsSection: React.FC<{ initialWorkbenchOpen?: boolean }> = ({ i
         </ConfigPageSection>
 
         <ConfigPageSection
-          title={t('sections.models.title')}
-        >
-          <ConfigPageRow
-            label={t('fields.extractModel.label')}
-            description={t('fields.extractModel.description')}
-            align="center"
-          >
-            <Select
-              value={config.extract_model ?? ''}
-              onValueChange={(value) => updateModelSelector('extract_model', value)}
-              options={buildModelOptions(t('models.followPrimary'), config.extract_model ?? null)}
-              size="sm"
-              disabled={savingKey === 'extract_model' || memoryWorkDisabled}
-            />
-          </ConfigPageRow>
-          <ConfigPageRow
-            label={t('fields.consolidationModel.label')}
-            description={t('fields.consolidationModel.description')}
-            align="center"
-          >
-            <Select
-              value={config.consolidation_model ?? ''}
-              onValueChange={(value) => updateModelSelector('consolidation_model', value)}
-              options={buildModelOptions(t('models.followExtraction'), config.consolidation_model ?? null)}
-              size="sm"
-              disabled={savingKey === 'consolidation_model' || memoryWorkDisabled}
-            />
-          </ConfigPageRow>
-        </ConfigPageSection>
-
-        <ConfigPageSection
           title={t('sections.embedding.title')}
         >
           <MemoryEmbeddingSettings />
-        </ConfigPageSection>
-
-        <ConfigPageSection
-          title={t('sections.advanced.title')}
-          descriptionLayout={advancedOpen ? 'stacked' : 'inline'}
-          extra={(
-            <Tooltip
-              content={t(advancedOpen ? 'actions.collapseAdvanced' : 'actions.expandAdvanced')}
-              placement="bottom"
-            >
-              <IconButton
-                type="button"
-                variant="quiet"
-                size="sm"
-                onClick={() => setAdvancedOpen((open) => !open)}
-                aria-label={t(advancedOpen ? 'actions.collapseAdvanced' : 'actions.expandAdvanced')}
-                aria-expanded={advancedOpen}
-                icon={<Icon name={advancedOpen ? 'chevron-down' : 'chevron-right'} size="lg" />}
-              />
-            </Tooltip>
-          )}
-        >
-          {advancedOpen && (
-            <>
-              <ConfigPageRow
-                label={t('fields.minRolloutIdleHours.label')}
-                description={t('fields.minRolloutIdleHours.description')}
-                align="center"
-              >
-                <NumberInput
-                  value={config.min_rollout_idle_hours}
-                  onValueChange={(value) => void updateConfig('min_rollout_idle_hours', value)}
-                  min={1}
-                  max={48}
-                  step={1}
-                  unit={t('units.hours')}
-                  size="sm"
-                  disabled={savingKey === 'min_rollout_idle_hours' || memoryWorkDisabled}
-                />
-              </ConfigPageRow>
-
-              <ConfigPageRow
-                label={t('fields.maxRolloutAgeDays.label')}
-                description={t('fields.maxRolloutAgeDays.description')}
-                align="center"
-              >
-                <NumberInput
-                  value={config.max_rollout_age_days}
-                  onValueChange={(value) => void updateConfig('max_rollout_age_days', value)}
-                  min={0}
-                  max={config.max_unused_days}
-                  step={1}
-                  unit={t('units.days')}
-                  size="sm"
-                  disabled={savingKey === 'max_rollout_age_days' || memoryWorkDisabled}
-                />
-              </ConfigPageRow>
-
-              <ConfigPageRow
-                label={t('fields.maxRolloutsPerStartup.label')}
-                description={t('fields.maxRolloutsPerStartup.description')}
-                align="center"
-              >
-                <NumberInput
-                  value={config.max_rollouts_per_startup}
-                  onValueChange={(value) => void updateConfig('max_rollouts_per_startup', value)}
-                  min={1}
-                  max={128}
-                  step={1}
-                  size="sm"
-                  disabled={savingKey === 'max_rollouts_per_startup' || memoryWorkDisabled}
-                />
-              </ConfigPageRow>
-
-              <ConfigPageRow
-                label={t('fields.maxRolloutsScanLimit.label')}
-                description={t('fields.maxRolloutsScanLimit.description')}
-                align="center"
-              >
-                <NumberInput
-                  value={config.max_rollouts_scan_limit}
-                  onValueChange={(value) => void updateConfig('max_rollouts_scan_limit', value)}
-                  min={1}
-                  max={50000}
-                  step={100}
-                  size="sm"
-                  disabled={savingKey === 'max_rollouts_scan_limit' || memoryWorkDisabled}
-                />
-              </ConfigPageRow>
-
-              <ConfigPageRow
-                label={t('fields.phase1MaxConcurrency.label')}
-                description={t('fields.phase1MaxConcurrency.description')}
-                align="center"
-              >
-                <NumberInput
-                  value={config.phase1_max_concurrency}
-                  onValueChange={(value) => void updateConfig('phase1_max_concurrency', value)}
-                  min={1}
-                  max={16}
-                  step={1}
-                  size="sm"
-                  disabled={savingKey === 'phase1_max_concurrency' || memoryWorkDisabled}
-                />
-              </ConfigPageRow>
-              <ConfigPageRow
-                label={t('fields.maxRawMemories.label')}
-                description={t('fields.maxRawMemories.description')}
-                align="center"
-              >
-                <NumberInput
-                  value={config.max_raw_memories_for_consolidation}
-                  onValueChange={(value) => void updateConfig('max_raw_memories_for_consolidation', value)}
-                  min={1}
-                  max={4096}
-                  step={1}
-                  size="sm"
-                  disabled={savingKey === 'max_raw_memories_for_consolidation' || memoryWorkDisabled}
-                />
-              </ConfigPageRow>
-
-              <ConfigPageRow
-                label={t('fields.maxUnusedDays.label')}
-                description={t('fields.maxUnusedDays.description')}
-                align="center"
-              >
-                <NumberInput
-                  value={config.max_unused_days}
-                  onValueChange={(value) => void updateConfig('max_unused_days', value)}
-                  min={config.max_rollout_age_days}
-                  max={365}
-                  step={1}
-                  unit={t('units.days')}
-                  size="sm"
-                  disabled={savingKey === 'max_unused_days' || memoryWorkDisabled}
-                />
-              </ConfigPageRow>
-            </>
-          )}
         </ConfigPageSection>
 
         <ConfigPageSection

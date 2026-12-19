@@ -25,6 +25,8 @@ import MiniAppCustomizePanel from './customization/MiniAppCustomizePanel';
 import MiniAppDraftPreview from './customization/MiniAppDraftPreview';
 import { useMiniAppCustomizeHotspot } from './customization/useMiniAppCustomizeHotspot';
 import MiniAppRunner from './components/MiniAppRunner';
+import SparkPortalSlot from './components/SparkPortalSlot';
+import { useSparkPortalStore } from './sparkPortalStore';
 import './MiniAppScene.scss';
 import { cleanupSparkSurfaces, isMiniAppClosing } from './miniAppLifecycle';
 import { useSceneStore } from '@/app/stores/sceneStore';
@@ -45,9 +47,10 @@ const SPARK_REFRESH_EVENTS = [
 
 interface MiniAppSceneProps {
   appId: string;
+  isActive?: boolean;
 }
 
-const MiniAppScene: React.FC<MiniAppSceneProps> = ({ appId }) => {
+const MiniAppScene: React.FC<MiniAppSceneProps> = ({ appId, isActive = true }) => {
   const notification = useNotification();
   const markCustomizationActive = useMiniAppStore((state) => state.markCustomizationActive);
   const markCustomizationIdle = useMiniAppStore((state) => state.markCustomizationIdle);
@@ -132,6 +135,7 @@ const MiniAppScene: React.FC<MiniAppSceneProps> = ({ appId }) => {
       payload?.id === appId || payload?.sparkId === appId;
     const refresh = () => {
       setKey((value) => value + 1);
+      useSparkPortalStore.getState().bumpReloadEpoch(appId);
       void load(appId);
     };
 
@@ -237,14 +241,26 @@ const MiniAppScene: React.FC<MiniAppSceneProps> = ({ appId }) => {
                 <Loader2 size={20} className="miniapp-scene__spinning" strokeWidth={1.5} />
               </div>
             )}
-            <MiniAppRunner
-              key={`${app.id}-${key}`}
-              app={app}
-              strictRuntime={strictRuntime}
-              workspacePath={initialPath}
-              onReady={markReady}
-              chromeActionRef={chromeActionRef}
-            />
+            {app.spark_surfaces?.background_audio ? (
+              <SparkPortalSlot
+                app={app}
+                surface="stage"
+                isActive={isActive && !customizePreview && !loading}
+                strictRuntime={strictRuntime}
+                workspacePath={initialPath}
+                onReady={markReady}
+                chromeActionRef={chromeActionRef}
+              />
+            ) : (
+              <MiniAppRunner
+                key={`${app.id}-${key}`}
+                app={app}
+                strictRuntime={strictRuntime}
+                workspacePath={initialPath}
+                onReady={markReady}
+                chromeActionRef={chromeActionRef}
+              />
+            )}
             {customizePreview && (
               <div className="miniapp-scene__preview-stage" role="region" aria-label={t('customize.previewTitle')} data-openbitfun-scene="miniapp" data-openbitfun-part="preview">
                 <div className="miniapp-scene__preview-stage-header">
@@ -294,6 +310,7 @@ const MiniAppScene: React.FC<MiniAppSceneProps> = ({ appId }) => {
             onApplied={(updatedApp) => {
               setApp(updatedApp);
               setKey((value) => value + 1);
+            useSparkPortalStore.getState().bumpReloadEpoch(appId);
               setCustomizeNotice(t('customize.applySaved'));
             }}
           />

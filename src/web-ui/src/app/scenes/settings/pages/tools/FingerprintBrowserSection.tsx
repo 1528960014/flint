@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Button,
   Disclosure,
@@ -17,6 +17,7 @@ import {
 import {
   FINGERPRINT_BROWSER_PROGRESS_EVENT,
   fingerprintBrowserAPI,
+  type BrowserEngineKind,
   type FingerprintBrowserDownloadProgress,
   type FingerprintBrowserStatus,
   type LaunchMode,
@@ -62,6 +63,7 @@ export default function FingerprintBrowserSection({ onStatusChanged }: Fingerpri
 
   const [localPath, setLocalPath] = useState('');
   const [mirrorPrefix, setMirrorPrefix] = useState('');
+  const [idleTimeout, setIdleTimeout] = useState('');
 
   // Quick new-profile form state
   const [newName, setNewName] = useState('');
@@ -71,6 +73,9 @@ export default function FingerprintBrowserSection({ onStatusChanged }: Fingerpri
   const [newTimezone, setNewTimezone] = useState('');
   const [newProxy, setNewProxy] = useState('');
 
+  const localPathRef = useRef('');
+  localPathRef.current = localPath;
+
   const refresh = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -78,7 +83,8 @@ export default function FingerprintBrowserSection({ onStatusChanged }: Fingerpri
       const next = await fingerprintBrowserAPI.getStatus();
       setStatus(next);
       setMirrorPrefix(next.downloadMirrorPrefix ?? '');
-      if (next.customExecutablePath && !localPath) {
+      setIdleTimeout(next.idleTimeoutSecs != null ? String(next.idleTimeoutSecs) : '');
+      if (next.customExecutablePath && !localPathRef.current) {
         setLocalPath(next.customExecutablePath);
       }
     } catch (err) {
@@ -87,7 +93,7 @@ export default function FingerprintBrowserSection({ onStatusChanged }: Fingerpri
     } finally {
       setLoading(false);
     }
-  }, [localPath]);
+  }, []);
 
   useEffect(() => {
     void refresh();
@@ -218,6 +224,45 @@ export default function FingerprintBrowserSection({ onStatusChanged }: Fingerpri
       notificationService.success(t('messages.saveSuccess'), { duration: 1800 });
     } catch (err) {
       log.error('save mirror failed', err);
+      notificationService.error(t('messages.saveFailed'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleEngineChange = async (value: string | number) => {
+    const engine = String(value) as BrowserEngineKind;
+    const configured = status?.configuredEngine ?? status?.engine;
+    if (!engine || engine === configured) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await fingerprintBrowserAPI.updateSettings({ engine });
+      setStatus(next);
+      setLocalPath(next.customExecutablePath ?? '');
+      notificationService.success(t('fingerprintBrowser.engineSwitched'), { duration: 2000 });
+      onStatusChanged?.();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      log.error('switch fingerprint browser engine failed', err);
+      setError(msg);
+      notificationService.error(t('messages.saveFailed'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveIdleTimeout = async () => {
+    setBusy(true);
+    try {
+      const parsed = Number.parseInt(idleTimeout.trim(), 10);
+      const secs = Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+      const next = await fingerprintBrowserAPI.updateSettings({ idleTimeoutSecs: secs });
+      setStatus(next);
+      setIdleTimeout(String(next.idleTimeoutSecs ?? secs));
+      notificationService.success(t('messages.saveSuccess'), { duration: 1800 });
+    } catch (err) {
+      log.error('save idle timeout failed', err);
       notificationService.error(t('messages.saveFailed'));
     } finally {
       setBusy(false);
@@ -387,6 +432,43 @@ export default function FingerprintBrowserSection({ onStatusChanged }: Fingerpri
     (status?.runningInstances ?? []).map(instance => [instance.profileId, instance]),
   );
 
+  // Engine semantics: `configuredEngine` is the user's target kernel,
+  // `engine` is what actually runs. When they differ the configured kernel
+  // is missing locally and the legacy chromium kernel is serving as fallback.
+  const configuredEngine: BrowserEngineKind =
+    status?.configuredEngine ?? status?.engine ?? 'camoufox';
+  const effectiveEngine: BrowserEngineKind = status?.engine ?? configuredEngine;
+  const engineFallbackActive =
+    configuredEngine === 'camoufox' && effectiveEngine === 'chromium';
+  const camoufoxPending = engineFallbackActive;
+  const effectiveEngineLabel =
+    effectiveEngine === 'chromium'
+      ? t('fingerprintBrowser.engineNameChromium')
+      : t('fingerprintBrowser.engineNameCamoufox');
+
+  const engineOptions: ComboboxOption[] = [
+    { value: 'camoufox', label: t('fingerprintBrowser.engineOptionCamoufox') },
+    { value: 'chromium', label: t('fingerprintBrowser.engineOptionChromium') },
+  ];
+
+  const engineRowDesc = engineFallbackActive
+    ? t('fingerprintBrowser.engineFallbackActiveDesc')
+    : status?.installed
+      ? t('fingerprintBrowser.engineActiveDesc', {
+          engine: effectiveEngineLabel,
+          version: status.kernelVersion || 'local',
+        })
+      : t('fingerprintBrowser.engineDesc');
+
+  const localImportDesc =
+    configuredEngine === 'chromium'
+      ? t('fingerprintBrowser.localImportDescChromium')
+      : t('fingerprintBrowser.localImportDescCamoufox');
+  const localImportPlaceholder =
+    configuredEngine === 'chromium'
+      ? t('fingerprintBrowser.localImportPlaceholderChromium')
+      : t('fingerprintBrowser.localImportPlaceholderCamoufox');
+
   return (
     <ConfigPageSection
       title={t('fingerprintBrowser.sectionTitle')}
@@ -401,6 +483,29 @@ export default function FingerprintBrowserSection({ onStatusChanged }: Fingerpri
       }
     >
       <ConfigMessage message={error ? { type: 'error', text: error } : null} />
+
+      {engineFallbackActive && (
+        <ConfigMessage
+          message={{ type: 'warning', text: t('fingerprintBrowser.fallbackWarning') }}
+        />
+      )}
+
+      <ConfigPageRow
+        label={t('fingerprintBrowser.engineRow')}
+        description={engineRowDesc}
+        align="center"
+      >
+        <div className="openbitfun-runtime-settings__row-control">
+          <Select
+            size="sm"
+            aria-label={t('fingerprintBrowser.engineRow')}
+            value={configuredEngine}
+            options={engineOptions}
+            disabled={busy}
+            onValueChange={value => void handleEngineChange(value)}
+          />
+        </div>
+      </ConfigPageRow>
 
       <ConfigPageRow
         label={t('fingerprintBrowser.kernelStatus')}
@@ -419,11 +524,15 @@ export default function FingerprintBrowserSection({ onStatusChanged }: Fingerpri
           <Button
             className="openbitfun-runtime-settings__row-action-btn"
             size="sm"
-            variant={status?.installed ? 'outline' : 'primary'}
+            variant={status?.installed && !camoufoxPending ? 'outline' : 'primary'}
             disabled={busy || loading || Boolean(status?.installing)}
             onClick={() => void handleInstall()}
           >
-            {status?.installed ? t('fingerprintBrowser.reinstall') : t('fingerprintBrowser.install')}
+            {status?.installed
+              ? camoufoxPending
+                ? t('fingerprintBrowser.installCamoufox')
+                : t('fingerprintBrowser.reinstall')
+              : t('fingerprintBrowser.install')}
           </Button>
           <Button
             className="openbitfun-runtime-settings__row-action-btn"
@@ -653,14 +762,14 @@ export default function FingerprintBrowserSection({ onStatusChanged }: Fingerpri
       <Disclosure summary={t('fingerprintBrowser.advancedDisclosure')}>
         <ConfigPageRow
           label={t('fingerprintBrowser.localImport')}
-          description={t('fingerprintBrowser.localImportDesc')}
+          description={localImportDesc}
           align="center"
         >
           <div className="openbitfun-runtime-settings__status-actions">
             <Input
               size="sm"
               aria-label={t('fingerprintBrowser.localImport')}
-              placeholder="C:\\path\\to\\fingerprint-chromium\\chrome.exe"
+              placeholder={localImportPlaceholder}
               value={localPath}
               onChange={e => setLocalPath(e.target.value)}
             />
@@ -671,6 +780,31 @@ export default function FingerprintBrowserSection({ onStatusChanged }: Fingerpri
               onClick={() => void handleImportLocal()}
             >
               {t('fingerprintBrowser.importBtn')}
+            </Button>
+          </div>
+        </ConfigPageRow>
+
+        <ConfigPageRow
+          label={t('fingerprintBrowser.idleTimeout')}
+          description={t('fingerprintBrowser.idleTimeoutDesc')}
+          align="center"
+        >
+          <div className="openbitfun-runtime-settings__status-actions">
+            <Input
+              size="sm"
+              type="number"
+              aria-label={t('fingerprintBrowser.idleTimeout')}
+              placeholder={t('fingerprintBrowser.idleTimeoutPlaceholder')}
+              value={idleTimeout}
+              onChange={e => setIdleTimeout(e.target.value)}
+            />
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() => void handleSaveIdleTimeout()}
+            >
+              {t('fingerprintBrowser.saveIdleTimeout')}
             </Button>
           </div>
         </ConfigPageRow>

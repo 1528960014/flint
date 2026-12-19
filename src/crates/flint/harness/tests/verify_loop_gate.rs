@@ -390,6 +390,30 @@ async fn read_only_exploration_can_settle_without_checks() {
 }
 
 #[tokio::test]
+async fn lenient_gate_lets_file_writes_settle_without_registered_checks() {
+    // Autopilot artifact/none acceptance: a turn that only writes deliverable files must not be
+    // sent back around the repair loop just for lacking registered test commands.
+    let mut case = Case::open(
+        vec![write("long report body"), Done("Report written.")],
+        3,
+        |config, _| {
+            config
+                .metadata
+                .insert("verify_gate_mode".into(), "lenient".into());
+        },
+    )
+    .await;
+    assert_eq!(
+        case.run().await,
+        KernelTurnOutcome::Completed("Report written.".into())
+    );
+    assert_eq!(
+        fs::read_to_string(case.path("answer.txt")).unwrap(),
+        "long report body"
+    );
+}
+
+#[tokio::test]
 async fn cancel_while_the_explicit_check_is_running_is_cancelled() {
     let command = if cfg!(windows) {
         "echo started > check-started; Start-Sleep -Seconds 90"

@@ -9,6 +9,7 @@ import { i18nService } from '@/infrastructure/i18n';
 import type { ToolCardProps } from '../types/flow-chat';
 import { useToolCardHeightContract } from './useToolCardHeightContract';
 import { useDialogTurnTodos } from '../hooks/useDialogTurnTodos';
+import { useSessionTaskProgress } from '../hooks/useSessionTaskProgress';
 import {
   TodoToolCard as TodoToolCardView,
   type TodoToolCardItemStatus,
@@ -39,6 +40,12 @@ export const TodoWriteDisplay: React.FC<ToolCardProps> = ({
 
   const turnTodos = useDialogTurnTodos(toolItem.importedSource ? undefined : sessionId, turnId);
 
+  // Autopilot dual-track dedup: when a milestone ledger exists it is the only
+  // progress source; a stale per-turn TodoWrite snapshot must never keep
+  // showing a fake "0/7" spinner beside it.
+  const sessionProgress = useSessionTaskProgress(sessionId);
+  const autopilotTakeover = sessionProgress?.autopilot != null;
+
   const todosToDisplay: TodoLike[] = useMemo(() => {
     if (isParamsStreaming && partialParams?.todos && Array.isArray(partialParams.todos)) {
       return partialParams.todos as TodoLike[];
@@ -67,8 +74,10 @@ export const TodoWriteDisplay: React.FC<ToolCardProps> = ({
   }, [todosToDisplay]);
 
   const isAllCompleted = useMemo(
-    () => todosToDisplay.length > 0 && taskStats.completed === taskStats.total,
-    [todosToDisplay.length, taskStats],
+    () => !autopilotTakeover
+      && todosToDisplay.length > 0
+      && taskStats.completed === taskStats.total,
+    [autopilotTakeover, todosToDisplay.length, taskStats],
   );
 
   const isLoading = status === 'preparing' || status === 'streaming' || status === 'running';
@@ -84,6 +93,9 @@ export const TodoWriteDisplay: React.FC<ToolCardProps> = ({
   });
   const tasksLabel = t('toolCards.todoWrite.tasks');
   const headerContent = (() => {
+    if (autopilotTakeover) {
+      return t('toolCards.todoWrite.autopilotTakeover');
+    }
     if (todosToDisplay.length === 0 && isLoading) {
       return `${tasksLabel}…`;
     }
@@ -124,7 +136,7 @@ export const TodoWriteDisplay: React.FC<ToolCardProps> = ({
         }))}
         loading={isLoading}
         mode="standard"
-        progressLabel={`${i18nService.formatNumber(taskStats.completed)} / ${i18nService.formatNumber(taskStats.total)}`}
+        progressLabel={autopilotTakeover ? '' : `${i18nService.formatNumber(taskStats.completed)} / ${i18nService.formatNumber(taskStats.total)}`}
         summary={headerContent}
         title={tasksLabel}
         totalCount={taskStats.total}

@@ -1418,3 +1418,140 @@ test('startWindowMoveDragLoop and startWindowResizeDragLoop adapt timer cadence 
   scheduledCallbacks[1]!();
   assert.equal(scheduledDelays.length, 2);
 });
+
+test('will-quit arms the hard-exit watchdog and never disarms it while cleanup hangs', async () => {
+  const calls: string[] = [];
+  const watchdog = {
+    arm: (reason?: string) => calls.push(`arm:${reason ?? ''}`),
+    disarm: () => calls.push('disarm'),
+  };
+  const lifecycle = createQuitLifecycle({
+    quit: () => {},
+    // Never settles — exactly the zombie scenario from the 2026-12-17 incident.
+    cleanup: () => new Promise<void>(() => {}),
+    exit: () => calls.push('exit'),
+    watchdog,
+    log: message => calls.push(`log:${message}`),
+  });
+  const event = { preventDefault: mock.fn() };
+  void lifecycle.willQuit(event);
+  await Promise.resolve();
+  assert.equal(event.preventDefault.mock.callCount(), 1);
+  assert.equal(lifecycle.committed, true);
+  assert.ok(calls.includes('arm:will-quit cleanup committed'), calls.join('|'));
+  assert.ok(calls.some(c => c.includes('will-quit received; shutdown committed')));
+  assert.ok(!calls.includes('disarm'), 'the watchdog must stay armed while the chain is hung');
+  assert.ok(
+    !calls.includes('exit'),
+    'a hung cleanup never reaches host.exit; the watchdog owns the forced exit',
+  );
+
+  // Re-entry must not re-arm the watchdog or re-run cleanup.
+  await lifecycle.willQuit({ preventDefault: mock.fn() });
+  assert.equal(calls.filter(c => c.startsWith('arm:')).length, 1);
+});
+
+test('a settled shutdown logs every stage and reaches exit; a failed handoff still exits', async () => {
+  const run = async (handoff?: () => Promise<void>): Promise<{ calls: string[]; logs: string[] }> => {
+    const calls: string[] = [];
+    const logs: string[] = [];
+    const lifecycle = createQuitLifecycle({
+      quit: () => {},
+      cleanup: async () => { calls.push('cleanup'); },
+      exit: restart => { calls.push(`exit:${restart}`); },
+      log: message => logs.push(message),
+    });
+    lifecycle.request(false, handoff);
+    await new Promise(resolve => setImmediate(resolve));
+    await lifecycle.willQuit({ preventDefault: mock.fn() });
+    return { calls, logs };
+  };
+
+  const healthy = await run(async () => {});
+  assert.deepEqual(healthy.calls, ['cleanup', 'exit:false']);
+  assert.ok(healthy.logs.some(l => l.includes('host cleanup settled; running post-exit handoff')));
+  assert.ok(healthy.logs.some(l => l.includes('exiting (restart=false)')));
+
+  const failing = await run(async () => { throw new Error('installer waiter died'); });
+  assert.deepEqual(failing.calls, ['cleanup', 'exit:false'], 'handoff failure must not skip the exit');
+  assert.ok(failing.logs.some(l => l.includes('shutdown or post-exit handoff failed') && l.includes('installer waiter died')));
+  assert.ok(failing.logs.some(l => l.includes('exiting (restart=false)')));
+
+  // A restart request is preserved through the whole shutdown chain.
+  const calls: string[] = [];
+  const lifecycle = createQuitLifecycle({
+    quit: () => {},
+    cleanup: async () => {},
+    exit: restart => { calls.push(`exit:${restart}`); },
+  });
+  lifecycle.request(true, async () => {});
+  await new Promise(resolve => setImmediate(resolve));
+  await lifecycle.willQuit({ preventDefault: mock.fn() });
+  assert.deepEqual(calls, ['exit:true']);
+});
+
+test('a hung or crashed renderer cannot hold quit hostage: bounded retry then destroy fallback', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const stageMs = 1_000;
+  const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+
+  // Scenario 1: crashed renderer -> retry, then destroy-crashed removes it.
+  const stages1: string[] = [];
+  let destroyed1 = false;
+  let closeCalls1 = 0;
+  const win1 = {
+    isDestroyed: () => destroyed1,
+    webContents: { isCrashed: () => true },
+    destroy: () => { destroyed1 = true; },
+  };
+  const lifecycle1 = createQuitLifecycle({
+    quit: () => {},
+    cleanup: async () => {},
+    exit: () => {},
+    mainCloseStallMs: stageMs,
+    onMainCloseStall: (closeMain, stage) => {
+      if (stage === 'retry') closeMain();
+      if (stage === 'destroy-crashed') win1.destroy();
+      stages1.push(stage);
+    },
+  });
+  lifecycle1.beforeQuit({ preventDefault: mock.fn() }, () => { closeCalls1 += 1; });
+  await flush();
+  assert.equal(closeCalls1, 1, 'before-quit must attempt the close immediately');
+  t.mock.timers.tick(stageMs - 1);
+  assert.deepEqual(stages1, []);
+  t.mock.timers.tick(1);
+  assert.deepEqual(stages1, ['retry']);
+  assert.equal(closeCalls1, 2, 'the retry stage re-issues the close');
+  t.mock.timers.tick(stageMs);
+  assert.deepEqual(stages1, ['retry', 'destroy-crashed']);
+  assert.equal(destroyed1, true, 'a crashed renderer is destroyed at stage two');
+
+  // Scenario 2: the window closes in time -> no fallback stage may fire.
+  const stages2: string[] = [];
+  const lifecycle2 = createQuitLifecycle({
+    quit: () => {},
+    cleanup: async () => {},
+    exit: () => {},
+    mainCloseStallMs: stageMs,
+    onMainCloseStall: (_closeMain, stage) => { stages2.push(stage); },
+  });
+  lifecycle2.beforeQuit({ preventDefault: mock.fn() }, () => {});
+  lifecycle2.mainClosed();
+  t.mock.timers.tick(stageMs * 10);
+  assert.deepEqual(stages2, []);
+
+  // Scenario 3: the user cancels the quit -> the fallback timer is cancelled.
+  const stages3: string[] = [];
+  const lifecycle3 = createQuitLifecycle({
+    quit: () => {},
+    cleanup: async () => {},
+    exit: () => {},
+    mainCloseStallMs: stageMs,
+    onMainCloseStall: (_closeMain, stage) => { stages3.push(stage); },
+  });
+  lifecycle3.beforeQuit({ preventDefault: mock.fn() }, () => {});
+  lifecycle3.onUnloadVeto({ preventDefault: mock.fn() }, () => false);
+  t.mock.timers.tick(stageMs * 10);
+  assert.deepEqual(stages3, []);
+});

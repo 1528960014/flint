@@ -5,10 +5,12 @@ import { useI18n } from '@/infrastructure/i18n';
 import { ConfigPageRow, ConfigPageSection } from '@/infrastructure/config/components/common';
 import { useSidebarNavigation } from '@/app/navigation/useSidebarNavigation';
 import { sidebarPreferences } from '@/app/navigation/sidebarPreferences';
+import { useSettingsSectionAnchor } from '../shared/useSettingsSectionAnchor';
 
 export default function SidebarSettingsSection() {
   const { t } = useI18n('settings/appearance');
   const { t: tCommon } = useI18n('common');
+  const sectionAnchor = useSettingsSectionAnchor('sidebar-navigation');
   const navigation = useSidebarNavigation();
   const { entries, context } = navigation;
   const pinnedIds = navigation.pinnedIds.filter(id => !id.startsWith('plugin.'));
@@ -25,7 +27,7 @@ export default function SidebarSettingsSection() {
     nextFocus.current = undefined;
   }, [pinnedIds]);
 
-  return <ConfigPageSection id="sidebar-navigation" title={t('sidebar.title')}
+  return <ConfigPageSection id={sectionAnchor} title={t('sidebar.title')}
     extra={<Button ref={resetRef} size="sm" variant="quiet" onClick={reset}>{t('sidebar.reset')}</Button>}>
     {storageIssue && <p role="alert">{t(storageIssue === 'write' ? 'sidebar.saveFailed' : 'sidebar.readFailed')}</p>}
     <ul className="sidebar-settings__pinned" aria-label={t('sidebar.pinned')}>

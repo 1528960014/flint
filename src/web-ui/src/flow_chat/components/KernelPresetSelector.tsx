@@ -1,10 +1,12 @@
 /**
  * Secondary Harness Preset selector for Flint Kernel sessions (Decision B1).
  *
- * Allows mid-session reversible hot-swapping across built-in presets
- * (`standard`, `freehand`, `code`, `verify`, `research`, `creator`) and
- * workspace/user-global custom presets (`.flint/presets/*.json`) without
- * restarting the underlying `flint-kernel` session.
+ * Offers the six full-scenario core built-in modes (`standard`, `plan`, `research`, `review`,
+ * `autopilot`, `freehand`) and workspace/user-global custom presets (`.flint/presets/*.json`).
+ * Retired modes (`verify`, `swarm`, `code`, `debug`, `creator`) are remapped by
+ * `resolveKernelPresetIdFromMode`. Once a session has conversation turns, the selector locks
+ * to keep Prompt Cache and context clean; switching modes in an ongoing chat requires a new
+ * session. The backend `flint_kernel_switch_preset` RPC stays available for non-UI hosts.
  */
 
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
@@ -40,6 +42,13 @@ export interface KernelPresetSelectorProps {
   /** Optional externally provided preset list (skips IPC fetch when supplied, useful in tests). */
   presets?: readonly HarnessPresetInfo[];
   disabled?: boolean;
+  /**
+   * Locks the selector while a turn is actively running to prevent mid-turn races.
+   * Idle sessions (including ongoing chats) remain freely switchable.
+   */
+  locked?: boolean;
+  /** True once the session has prior turns; surfaces a gentle cache-rebuild hint inside the menu. */
+  hasHistory?: boolean;
   dropdownPlacement?: 'top' | 'bottom';
   /** Called after a preset is selected (and after IPC succeeds when `liveSwitch` is true). */
   onPresetChange?: (presetId: string) => void | Promise<void>;
@@ -56,26 +65,71 @@ export function isLightweightModelForFreehand(modelName?: string | null): boolea
   return LIGHTWEIGHT_MODEL_PATTERN.test(trimmed);
 }
 
+/**
+ * 将 FlowChat 会话的 mode / agentType 字符串归一化为内置 Kernel Preset ID，
+ * 与后端 `map_agent_type_to_preset` 语义对齐，避免 UI 选择器与会话状态漂移。
+ * 已退役模式平滑映射：verify→autopilot；code/ptc/debug/swarm/orchestrate/orchestrator/creator→standard。
+ */
+export function resolveKernelPresetIdFromMode(mode?: string | null): string {
+  const raw = mode?.trim().toLowerCase() ?? '';
+  const stripped = raw.startsWith('kernel:')
+    ? raw.slice('kernel:'.length).trim()
+    : raw.startsWith('flint:')
+      ? raw.slice('flint:'.length).trim()
+      : raw;
+  switch (stripped) {
+    case '':
+    case 'standard':
+    case 'claw':
+    case 'flint':
+    case 'builtin':
+    case 'kernel':
+    case 'agentic':
+    case 'chat':
+      return 'standard';
+    case 'plan':
+    case 'architect':
+      return 'plan';
+    case 'research':
+      return 'research';
+    case 'review':
+      return 'review';
+    case 'autopilot':
+    case 'goal':
+    case 'verify':
+      return 'autopilot';
+    case 'freehand':
+      return 'freehand';
+    case 'code':
+    case 'ptc':
+    case 'debug':
+    case 'swarm':
+    case 'orchestrate':
+    case 'orchestrator':
+    case 'creator':
+      return 'standard';
+    default:
+      return stripped;
+  }
+}
+
 const FREEHAND_LIGHTWEIGHT_HINT = '轻量模型推荐用 Standard，Freehand 更适合旗舰推理模型';
 
-type PresetGroupId = 'core' | 'advanced' | 'readonly' | 'custom';
+type PresetGroupId = 'core' | 'readonly' | 'custom';
 
 const PRESET_GROUP_ORDER: readonly { id: PresetGroupId; label: string }[] = [
-  { id: 'core', label: '日常开发' },
-  { id: 'advanced', label: '高阶编排' },
-  { id: 'readonly', label: '只读与定制' },
+  { id: 'core', label: '核心执行' },
+  { id: 'readonly', label: '只读专精' },
   { id: 'custom', label: '自定义模式' },
 ];
 
-const CORE_PRESET_IDS = new Set(['standard', 'plan', 'verify', 'debug']);
-const ADVANCED_PRESET_IDS = new Set(['swarm', 'autopilot', 'code', 'freehand']);
-const READONLY_OR_AUTHORING_PRESET_IDS = new Set(['research', 'review', 'creator']);
+const CORE_EXECUTION_PRESET_IDS = new Set(['standard', 'autopilot', 'freehand']);
+const READONLY_SPECIALIST_PRESET_IDS = new Set(['plan', 'research', 'review']);
 
 function getPresetGroupId(presetId: string): PresetGroupId {
   const lower = presetId.trim().toLowerCase();
-  if (CORE_PRESET_IDS.has(lower)) return 'core';
-  if (ADVANCED_PRESET_IDS.has(lower)) return 'advanced';
-  if (READONLY_OR_AUTHORING_PRESET_IDS.has(lower)) return 'readonly';
+  if (CORE_EXECUTION_PRESET_IDS.has(lower)) return 'core';
+  if (READONLY_SPECIALIST_PRESET_IDS.has(lower)) return 'readonly';
   return 'custom';
 }
 
@@ -86,6 +140,8 @@ export const KernelPresetSelector: React.FC<KernelPresetSelectorProps> = ({
   currentModelName,
   presets: externalPresets,
   disabled = false,
+  locked = false,
+  hasHistory = false,
   dropdownPlacement = 'top',
   onPresetChange,
   liveSwitch = true,
@@ -208,7 +264,6 @@ export const KernelPresetSelector: React.FC<KernelPresetSelectorProps> = ({
   const groupedPresets = useMemo(() => {
     const buckets: Record<PresetGroupId, HarnessPresetInfo[]> = {
       core: [],
-      advanced: [],
       readonly: [],
       custom: [],
     };
@@ -267,11 +322,13 @@ export const KernelPresetSelector: React.FC<KernelPresetSelectorProps> = ({
   const showFreehandModelHint = isLightweightModel && activePresetId === 'freehand';
 
   const displayName = activePreset?.name ?? activePresetId;
-  const triggerTooltip = activePreset
-    ? `${t('kernelPreset.title')}: ${activePreset.name} — ${activePreset.description}${
-        showFreehandModelHint ? `（${FREEHAND_LIGHTWEIGHT_HINT}）` : ''
-      }`
-    : t('kernelPreset.title');
+  const triggerTooltip = locked
+    ? t('kernelPreset.lockedHint')
+    : activePreset
+      ? `${t('kernelPreset.title')}: ${activePreset.name} — ${activePreset.description}${
+          showFreehandModelHint ? `（${FREEHAND_LIGHTWEIGHT_HINT}）` : ''
+        }`
+      : t('kernelPreset.title');
 
   return (
     <div
@@ -293,11 +350,14 @@ export const KernelPresetSelector: React.FC<KernelPresetSelectorProps> = ({
           data-openbitfun-part="trigger"
           data-openbitfun-state={open ? 'open' : undefined}
           data-preset-id={activePresetId}
+          data-locked={locked ? 'true' : undefined}
           data-testid="chat-kernel-preset-selector-btn"
           aria-haspopup="menu"
           aria-expanded={open}
           aria-controls={open ? menuId : undefined}
-          disabled={disabled || switching}
+          aria-disabled={locked || undefined}
+          title={locked ? t('kernelPreset.lockedHint') : undefined}
+          disabled={disabled || locked || switching}
           onClick={(event) => {
             const nextOpen = !open;
             if (nextOpen) {
@@ -362,7 +422,7 @@ export const KernelPresetSelector: React.FC<KernelPresetSelectorProps> = ({
             >
               <span>{t('kernelPreset.title')}</span>
               <span className="openbitfun-kernel-preset-selector__header-hint">
-                {t('kernelPreset.hotSwapHint')}
+                {hasHistory ? t('kernelPreset.cacheResetHint') : t('kernelPreset.hotSwapHint')}
               </span>
             </div>
             {groupedPresets.map((group) => (

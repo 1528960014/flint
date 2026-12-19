@@ -29,7 +29,8 @@ interface ExecutionSettingsProps {
   children?: ReactNode;
 }
 
-const PRESET_IDS = ['standard', 'freehand', 'code', 'verify', 'research', 'creator'];
+/** The six full-scenario core kernel presets (mirrors `BUILTIN_KERNEL_PRESETS`). */
+const PRESET_IDS = ['standard', 'plan', 'research', 'review', 'autopilot', 'freehand'];
 
 /** Requests keep inherit (absent), auto, and an explicit fastMode=false distinct. */
 export function ExecutionSettings({ value, onPatch, onConfigureDispatch, initiallyOpen, disabled, hint, children }: ExecutionSettingsProps) {

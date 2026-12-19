@@ -22,6 +22,21 @@
     }
   }
 
+  &__toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--openbitfun-color-border-subtle);
+
+    > [data-openbitfun-component='search-field'] {
+      flex: 1 1 180px;
+      min-width: 0;
+    }
+  }
+
   &__list {
     display: flex;
     flex-direction: column;
@@ -39,13 +54,18 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: var(--openbitfun-space-3);
-    padding: var(--openbitfun-space-2) var(--openbitfun-space-4);
-    min-height: 44px;
+    gap: 10px;
+    padding: 4px 12px;
+    min-height: 36px;
     min-width: 0;
 
-    &:hover {
+    &:hover,
+    &:focus-within {
       background: var(--openbitfun-color-action-neutral-surface-hover);
+
+      .mcp-settings-page__actions {
+        opacity: 1;
+      }
     }
   }
 
@@ -143,16 +163,17 @@
     align-items: center;
     gap: 2px;
     flex-shrink: 0;
+    opacity: 0.55;
+    transition: opacity var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard);
   }
 
   &__details {
     display: flex;
     flex-direction: column;
-    gap: var(--openbitfun-space-2);
-    padding: var(--openbitfun-space-2) var(--openbitfun-space-4) var(--openbitfun-space-3)
-      calc(var(--openbitfun-space-4) + 22px);
+    gap: 8px;
+    padding: 8px 12px 10px 30px;
     background: var(--openbitfun-color-surface-subtle, transparent);
-    border-top: 1px dashed var(--openbitfun-color-border-subtle);
+    border-top: 1px solid var(--openbitfun-color-border-subtle);
     min-width: 0;
   }
 
@@ -181,10 +202,16 @@
   }
 
   &__detail-grid {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px 16px;
     min-width: 0;
+  }
+
+  @container config-panel (max-width: 560px) {
+    &__detail-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
 
   &__detail-item {

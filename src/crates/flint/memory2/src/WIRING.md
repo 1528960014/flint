@@ -185,11 +185,26 @@ On startup and subsequent supervisor ticks:
    `run_digest_sweep(&global, &workspaces, &model, now_ms)`. Its report counts
    successful checkpoints and writes, and identifies failed session IDs and
    stages. Do not publish transcripts or model responses on the event bus.
+   Scheduling is class-aware: user main sessions always outrank delegated
+   child sessions (`flint-delegation-*` / `subagent-*` or a `delegation`
+   `sessionKind`/relationship label). While any user session is pending,
+   delegated sessions consume at most one of the two slots per sweep; with no
+   user backlog the delegated quota widens to the full tick. Failure backoff
+   and cursor checkpoints are identical for both classes.
 3. Call `run_consolidation_if_due(&global, &workspaces, now_ms)` even if no
    model is configured. Its result counts changed scopes. Run the synchronous
    `cleanup_empty_session_dirs(&global, SystemTime::now())` on a blocking
    thread; it removes only stale empty layouts in global memory's `sessions/`,
    never transcript directories. The host owns scheduling and event delivery.
+
+Write-time indexing: `MemoryEngine::remember` fires a detached, 5-second-bounded
+single-entry embedding right after the write lands (`promptly_embed_new_entry`).
+It never blocks or fails the write, does not take `MEMORY_WRITE_LOCK`, and on
+any failure the entry falls back to the newest-first background backfill. To
+keep freshly remembered entries searchable before their vector exists, the
+hybrid fusion mirrors the keyword rank of a no-vector FTS hit into the semantic
+lane as an equivalent non-punishing baseline; entries that already carry a
+vector are never compensated.
 
 The legacy `.index/auto-digest-state.json` is reused in place.
 `lastDigestedTurnIndex` is inclusive. Optional `pendingThroughTurnIndex`

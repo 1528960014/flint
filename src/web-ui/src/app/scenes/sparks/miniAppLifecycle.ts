@@ -4,12 +4,14 @@ import { createLogger } from '@/shared/utils/logger';
 import { useMiniAppStore } from './miniAppStore';
 import { pickLocalizedString } from './utils/pickLocalizedString';
 import { useSparkSurfaceStore } from './sparkSurfaceStore';
+import { useSparkPortalStore } from './sparkPortalStore';
 import { closeSparkPipWindow } from './sparkPipClient';
 
 export function cleanupSparkSurfaces(appId: string): void {
   const store = useSparkSurfaceStore.getState();
   const shouldClosePip = store.pip?.appId === appId;
   store.clearAppSurfaces(appId);
+  useSparkPortalStore.getState().clearAppSlots(appId);
   if (shouldClosePip) {
     void closeSparkPipWindow().catch(() => {});
   }

@@ -88,6 +88,20 @@ if (designSystemCode !== 0) {
   process.exit();
 }
 
+// Step 2.5: refresh generated version metadata before parallel tsc + Vite build
+// so version.ts, version-injection.html, and version.json stay consistent.
+const versionCode = await runPrefixed(
+  'generate-version',
+  process.execPath,
+  ['scripts/generate-version.cjs', '--build-env', 'production'],
+  ROOT_DIR,
+);
+if (versionCode !== 0) {
+  process.stderr.write('[build-web-parallel] generate-version failed (see output above)\n');
+  process.exitCode = 1;
+  process.exit();
+}
+
 // Step 3: type-check and Vite build run in parallel. Use the raw tools here so
 // the web-ui package lifecycle hooks do not rebuild the same design-system
 // artifacts concurrently while TypeScript is reading them.

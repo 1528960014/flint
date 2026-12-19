@@ -5,22 +5,27 @@
 import { getTransportAdapter } from '../adapters';
 import { api } from './ApiClient';
 import type {
+  CollabAgentStatusEvent,
+  CollabCancelMentionParams,
   CollabConnectRoomParams,
   CollabCreateInviteParams,
   CollabCreateRoomParams,
   CollabDeleteDotEndpointParams,
+  CollabDeleteRoomParams,
   CollabDotProgressEvent,
   CollabDotPromptTemplatesParams,
   CollabGetRoomParams,
   CollabJoinRoomParams,
   CollabMountAgentParams,
   CollabRemoveMemberParams,
+  CollabRenameRoomParams,
   CollabResetThreadHopsParams,
   CollabRoomConnectionSnapshot,
   CollabRoomDetailResponse,
   CollabRoomSummary,
   CollabSendMessageParams,
   CollabTimelineItem,
+  CollabUnmountAgentParams,
   CollabUpdateAgentTierParams,
   CollabUpsertDotEndpointParams,
   CreateInviteOutput,
@@ -39,6 +44,7 @@ export const COLLAB_PRESENCE_EVENT = 'collab://presence';
 export const COLLAB_CONNECTION_EVENT = 'collab://connection';
 export const COLLAB_DOT_BRIDGE_UPDATED_EVENT = 'collab://dot-bridge-updated';
 export const COLLAB_DOT_PROGRESS_EVENT = 'collab://dot-progress';
+export const COLLAB_AGENT_STATUS_EVENT = 'collab://agent-status';
 
 export interface CollabRoomApiClient {
   listRooms(): Promise<CollabRoomSummary[]>;
@@ -49,7 +55,11 @@ export interface CollabRoomApiClient {
   leaveRoom(roomId: string): Promise<CollabRoomSummary>;
   sendMessage(params: CollabSendMessageParams): Promise<CollabTimelineItem>;
   mountAgent(params: CollabMountAgentParams): Promise<CollabRoomSummary>;
+  unmountAgent?(params: CollabUnmountAgentParams): Promise<CollabRoomSummary>;
   updateAgentTier(params: CollabUpdateAgentTierParams): Promise<CollabRoomSummary>;
+  renameRoom?(params: CollabRenameRoomParams): Promise<CollabRoomSummary>;
+  deleteRoom?(params: CollabDeleteRoomParams): Promise<{ deleted: boolean; roomId: string }>;
+  cancelMention?(params: CollabCancelMentionParams): Promise<{ cancelled: number | boolean }>;
   connectRoom(params: CollabConnectRoomParams): Promise<CollabRoomConnectionSnapshot>;
   removeMember(params: CollabRemoveMemberParams): Promise<CollabRoomSummary>;
   getDotBridgeStatus(): Promise<DotBridgeStatus>;
@@ -65,6 +75,7 @@ export interface CollabRoomApiClient {
   onConnection(cb: (snapshot: CollabRoomConnectionSnapshot) => void): () => void;
   onDotBridgeUpdated(cb: (payload: Record<string, unknown>) => void): () => void;
   onDotProgress(cb: (payload: CollabDotProgressEvent) => void): () => void;
+  onAgentStatus?(cb: (payload: CollabAgentStatusEvent) => void): () => void;
 }
 
 class TransportCollabRoomApi implements CollabRoomApiClient {
@@ -105,8 +116,24 @@ class TransportCollabRoomApi implements CollabRoomApiClient {
     return this.invoke<CollabRoomSummary>('collab_mount_agent', { ...params });
   }
 
+  unmountAgent(params: CollabUnmountAgentParams): Promise<CollabRoomSummary> {
+    return this.invoke<CollabRoomSummary>('collab_unmount_agent', { ...params });
+  }
+
   updateAgentTier(params: CollabUpdateAgentTierParams): Promise<CollabRoomSummary> {
     return this.invoke<CollabRoomSummary>('collab_update_agent_tier', { ...params });
+  }
+
+  renameRoom(params: CollabRenameRoomParams): Promise<CollabRoomSummary> {
+    return this.invoke<CollabRoomSummary>('collab_rename_room', { ...params });
+  }
+
+  deleteRoom(params: CollabDeleteRoomParams): Promise<{ deleted: boolean; roomId: string }> {
+    return this.invoke<{ deleted: boolean; roomId: string }>('collab_delete_room', { ...params });
+  }
+
+  cancelMention(params: CollabCancelMentionParams): Promise<{ cancelled: number | boolean }> {
+    return this.invoke<{ cancelled: number | boolean }>('collab_cancel_mention', { ...params });
   }
 
   connectRoom(params: CollabConnectRoomParams): Promise<CollabRoomConnectionSnapshot> {
@@ -170,6 +197,10 @@ class TransportCollabRoomApi implements CollabRoomApiClient {
 
   onDotProgress(cb: (payload: CollabDotProgressEvent) => void): () => void {
     return api.listen<CollabDotProgressEvent>(COLLAB_DOT_PROGRESS_EVENT, cb);
+  }
+
+  onAgentStatus(cb: (payload: CollabAgentStatusEvent) => void): () => void {
+    return api.listen<CollabAgentStatusEvent>(COLLAB_AGENT_STATUS_EVENT, cb);
   }
 }
 

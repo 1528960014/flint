@@ -275,7 +275,7 @@ mod tests {
         );
 
         for (mutation, end) in [
-            ("if is_idempotent_review_create", "let config = request"),
+            ("if is_idempotent_review_create", ".save_metadata(&metadata)"),
             (
                 "pub async fn set_session_memory_mode",
                 "pub async fn clear_session_thread_goal",

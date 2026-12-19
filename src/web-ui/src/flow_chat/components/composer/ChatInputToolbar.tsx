@@ -268,6 +268,10 @@ export interface ChatInputStartToolbarProps {
     workspacePath?: string | null;
     currentPresetId?: string;
     currentModelName?: string | null;
+    /** Locks the selector while a turn is actively running. */
+    locked?: boolean;
+    /** True when the session already has turns; shows a cache-rebuild hint inside the menu. */
+    hasHistory?: boolean;
     onPresetChange?: (presetId: string) => void | Promise<void>;
   } | null;
   activeBoostSubmenu: 'skills' | null;
@@ -552,6 +556,8 @@ export const ChatInputStartToolbar: React.FC<ChatInputStartToolbarProps> = ({
           workspacePath={kernelPresetControl.workspacePath}
           currentPresetId={kernelPresetControl.currentPresetId}
           currentModelName={kernelPresetControl.currentModelName}
+          locked={kernelPresetControl.locked}
+          hasHistory={kernelPresetControl.hasHistory}
           onPresetChange={kernelPresetControl.onPresetChange}
         />
       ) : null}

@@ -102,4 +102,75 @@ describe('resolveAgentWaitAvatarSessionIds', () => {
     expect(ready.id).toBe(pending.id);
     expect(ready.sessionId).toBe('child-a');
   });
+
+  it('resolves flint-kernel AgentWait single (`task_id`) and batch (`task_ids`) payloads with `child_session_id`', () => {
+    const spawn1 = backgroundTask('call_1', '');
+    spawn1.toolName = 'AgentSpawn';
+    spawn1.toolResult = {
+      success: true,
+      result: {
+        task_id: 'bg_one',
+        subagent: 'Explore',
+        child_session_id: 'flint-subagent-11111111111111111111111111111111',
+        status: 'started',
+      },
+    };
+    const spawn2 = backgroundTask('call_2', '');
+    spawn2.toolName = 'AgentSpawn';
+    spawn2.toolResult = {
+      success: true,
+      result: {
+        task_id: 'bg_two',
+        subagent: 'Verifier',
+        child_session_id: 'flint-subagent-22222222222222222222222222222222',
+        status: 'started',
+      },
+    };
+    const parent = parentWithTasks(spawn1, spawn2);
+    const context = { sessions: new Map<string, Session>(), parentSessionId: 'parent' };
+
+    expect(resolveAgentWaitAvatarTargets({ task_id: 'bg_one' }, undefined, parent, context)).toEqual([
+      {
+        id: 'bg_one',
+        sessionId: 'flint-subagent-11111111111111111111111111111111',
+        parentToolCallId: 'call_1',
+      },
+    ]);
+
+    expect(resolveAgentWaitAvatarTargets({ task_ids: ['bg_one', 'bg_two'] }, undefined, parent, context)).toEqual([
+      {
+        id: 'bg_one',
+        sessionId: 'flint-subagent-11111111111111111111111111111111',
+        parentToolCallId: 'call_1',
+      },
+      {
+        id: 'bg_two',
+        sessionId: 'flint-subagent-22222222222222222222222222222222',
+        parentToolCallId: 'call_2',
+      },
+    ]);
+
+    // Even when parent turn history is absent, resolve child_session_id straight from results[].
+    expect(resolveAgentWaitAvatarTargets(
+      { task_ids: ['bg_one'] },
+      {
+        status: 'completed',
+        results: [{
+          task_id: 'bg_one',
+          subagent: 'Explore',
+          child_session_id: 'flint-subagent-11111111111111111111111111111111',
+          status: 'completed',
+          summary: 'Found 2 files',
+        }],
+      },
+      undefined,
+      context,
+    )).toEqual([
+      {
+        id: 'bg_one',
+        sessionId: 'flint-subagent-11111111111111111111111111111111',
+        parentToolCallId: undefined,
+      },
+    ]);
+  });
 });

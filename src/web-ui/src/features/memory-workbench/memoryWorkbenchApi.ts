@@ -30,6 +30,7 @@ export const MEMORY_WORKBENCH_COMMANDS = {
   getCloudEmbeddingConfig: 'memory_cloud_embedding_get_config',
   setCloudEmbeddingConfig: 'memory_cloud_embedding_set_config',
   testCloudEmbedding: 'memory_cloud_embedding_test',
+  reindex: 'memory_workbench_reindex',
 } as const;
 
 export const DEFAULT_CLOUD_EMBEDDING_CONFIG: MemoryCloudEmbeddingConfig = {
@@ -84,6 +85,7 @@ export interface MemoryWorkbenchApi {
     request: MemoryCloudEmbeddingTestRequest,
     options?: { timeoutMs?: number },
   ): Promise<MemoryCloudEmbeddingTestResult>;
+  reindexMemories?(): Promise<{ indexedCount: number }>;
 }
 
 function errorText(error: unknown): string {
@@ -420,6 +422,22 @@ export function createMemoryWorkbenchApi(
         };
       });
       return withTimeout(operation, timeoutMs);
+    },
+
+    async reindexMemories() {
+      const response = await runCommand<unknown>(
+        MEMORY_WORKBENCH_COMMANDS.reindex,
+        invoke,
+        { request: {} },
+      );
+      const record =
+        response && typeof response === 'object'
+          ? (response as Record<string, unknown>)
+          : {};
+      return {
+        indexedCount:
+          typeof record.indexedCount === 'number' ? record.indexedCount : 0,
+      };
     },
   };
 }

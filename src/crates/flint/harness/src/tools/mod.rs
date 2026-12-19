@@ -6,9 +6,12 @@ pub mod fs_tools;
 pub mod interaction_tools;
 pub mod read_files;
 pub(crate) mod read_files_core;
+pub mod research_docs;
+pub mod research_notebook;
 pub mod run_code;
 pub mod search_tools;
 pub mod web_fetch;
+pub mod web_search;
 
 pub use bash::BashTool;
 pub use exec_command::{ExecCommandTool, PREPEND_PATH_DIRS_META_KEY};
@@ -17,9 +20,12 @@ pub use interaction_tools::{
     AskUserQuestionTool, TodoItem, TodoListState, TodoStatus, TodoWriteTool,
 };
 pub use read_files::ReadFilesTool;
+pub use research_docs::{InspectImageTool, ReadPdfTool};
+pub use research_notebook::ResearchNotebookTool;
 pub use run_code::{transpile_ptc_typescript, RunCodeTool, RUN_CODE_TOOL_NAME};
 pub use search_tools::{GlobTool, GrepTool};
-pub use web_fetch::WebFetchTool;
+pub use web_fetch::{EagerWebFetchTool, WebFetchTool};
+pub use web_search::WebSearchTool;
 
 use flint_kernel::KernelTool;
 use serde::{Deserialize, Serialize};
@@ -52,7 +58,11 @@ pub fn all_builtin_tools() -> Vec<Arc<dyn KernelTool>> {
         Arc::new(BashTool::new("user", "shell")),
         Arc::new(AskUserQuestionTool),
         Arc::new(TodoWriteTool::new(TodoListState::new())),
+        Arc::new(WebSearchTool::deferred()),
         Arc::new(WebFetchTool),
+        Arc::new(ReadPdfTool::deferred()),
+        Arc::new(InspectImageTool::deferred()),
+        Arc::new(ResearchNotebookTool::new()),
     ]
 }
 
@@ -65,7 +75,11 @@ fn is_builtin_tool_readonly(name: &str) -> bool {
             | "FileStats"
             | "Glob"
             | "Grep"
+            | "WebSearch"
             | "WebFetch"
+            | "ReadPdf"
+            | "InspectImage"
+            | "ResearchNotebook"
             | "AskUserQuestion"
     )
 }

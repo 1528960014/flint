@@ -45,14 +45,32 @@ export function buildBuiltinContextCard(context: BuiltinCardContext): boolean {
         }
       } else {
         const agents = builtinRecords(data.agents);
-        list(agents?.map((agent, index) => ({
-          key: `${builtinText(agent.agent_id) ?? 'agent'}:${index}`, title: builtinText(agent.name, agent.agent_id) ?? t('toolCards.builtin.unknown'),
-          agentId: builtinText(agent.agent_id), state: builtinState(agent.status, t),
-        })));
+        const bgTasks = builtinRecords(data.background_tasks) ?? [];
+        const runningBgBySubagent = new Set(
+          bgTasks
+            .filter(task => task.finished === false)
+            .map(task => builtinText(task.agent_type, task.subagent))
+            .filter((v): v is string => Boolean(v)),
+        );
+        list(agents?.map((agent, index) => {
+          const agentId = builtinText(agent.agent_id, agent.id);
+          const inferredStatus = agent.status ?? (agentId && runningBgBySubagent.has(agentId) ? 'running' : undefined);
+          return {
+            key: `${agentId ?? 'agent'}:${index}`,
+            title: builtinText(agent.name, agentId) ?? t('toolCards.builtin.unknown'),
+            agentId,
+            state: builtinState(inferredStatus, t),
+          };
+        }));
         model.summary = t('toolCards.builtin.directChildren');
-        if (done && agents) model.resultSummary = t('toolCards.builtin.agentCounts', {
-          total: number(agents.length), running: number(agents.filter(agent => ['running', 'active'].includes(String(agent.status))).length),
-        });
+        if (done && agents) {
+          const runningCount = bgTasks.length > 0
+            ? bgTasks.filter(task => task.finished === false).length
+            : agents.filter(agent => ['running', 'active'].includes(String(agent.status))).length;
+          model.resultSummary = t('toolCards.builtin.agentCounts', {
+            total: number(agents.length), running: number(runningCount),
+          });
+        }
       }
       return true;
     }

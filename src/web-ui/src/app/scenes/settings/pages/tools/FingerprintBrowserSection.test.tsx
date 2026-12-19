@@ -70,6 +70,9 @@ function makeStatus(overrides: Record<string, unknown> = {}) {
       },
     ],
     runningInstances: [],
+    engine: 'chromium',
+    configuredEngine: 'chromium',
+    idleTimeoutSecs: 300,
     error: null,
     ...overrides,
   };
@@ -143,5 +146,110 @@ describe('FingerprintBrowserSection', () => {
       'fingerprintBrowser.installSuccess',
       expect.any(Object),
     );
+  });
+
+  it('shows no fallback warning when camoufox is ready', async () => {
+    apiMock.getStatus.mockResolvedValueOnce(
+      makeStatus({
+        engine: 'camoufox',
+        configuredEngine: 'camoufox',
+        kernelVersion: 'v159.0-beta.48',
+        executablePath: 'C:/flint/runtimes/camoufox/v159.0-beta.48/camoufox.exe',
+      }),
+    );
+
+    await act(async () => {
+      root.render(<FingerprintBrowserSection />);
+    });
+
+    expect(container.textContent).toContain('fingerprintBrowser.statusReady');
+    expect(container.textContent).toContain('fingerprintBrowser.engineActiveDesc');
+    expect(container.textContent).not.toContain('fingerprintBrowser.fallbackWarning');
+
+    const engineSelect = container.querySelector<HTMLSelectElement>(
+      'select[aria-label="fingerprintBrowser.engineRow"]',
+    );
+    expect(engineSelect).not.toBeNull();
+    expect(engineSelect!.value).toBe('camoufox');
+  });
+
+  it('warns and offers the camoufox install while falling back to chromium', async () => {
+    apiMock.getStatus.mockResolvedValueOnce(
+      makeStatus({ engine: 'chromium', configuredEngine: 'camoufox' }),
+    );
+    apiMock.install.mockResolvedValueOnce(
+      makeStatus({ engine: 'camoufox', configuredEngine: 'camoufox' }),
+    );
+
+    await act(async () => {
+      root.render(<FingerprintBrowserSection />);
+    });
+
+    // Fallback warning bar is shown.
+    expect(container.textContent).toContain('fingerprintBrowser.fallbackWarning');
+    expect(container.textContent).toContain('fingerprintBrowser.engineFallbackActiveDesc');
+
+    // The primary action explicitly offers the Camoufox kernel install.
+    const buttons = Array.from(container.querySelectorAll('button'));
+    const installBtn = buttons.find(btn =>
+      btn.textContent?.includes('fingerprintBrowser.installCamoufox'),
+    );
+    expect(installBtn).toBeDefined();
+    expect(buttons.find(btn => btn.textContent?.includes('fingerprintBrowser.reinstall'))).toBeUndefined();
+
+    await act(async () => {
+      installBtn!.click();
+    });
+    expect(apiMock.install).toHaveBeenCalledWith(undefined);
+  });
+
+  it('switches the engine via updateSettings', async () => {
+    apiMock.getStatus.mockResolvedValueOnce(
+      makeStatus({ engine: 'camoufox', configuredEngine: 'camoufox' }),
+    );
+    apiMock.updateSettings.mockResolvedValueOnce(
+      makeStatus({ engine: 'chromium', configuredEngine: 'chromium' }),
+    );
+
+    const onStatusChanged = vi.fn();
+    await act(async () => {
+      root.render(<FingerprintBrowserSection onStatusChanged={onStatusChanged} />);
+    });
+
+    const engineSelect = container.querySelector<HTMLSelectElement>(
+      'select[aria-label="fingerprintBrowser.engineRow"]',
+    );
+    expect(engineSelect).not.toBeNull();
+
+    await act(async () => {
+      engineSelect!.value = 'chromium';
+      engineSelect!.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+
+    expect(apiMock.updateSettings).toHaveBeenCalledWith({ engine: 'chromium' });
+    expect(onStatusChanged).toHaveBeenCalledTimes(1);
+    expect(notifyMock.success).toHaveBeenCalledWith(
+      'fingerprintBrowser.engineSwitched',
+      expect.any(Object),
+    );
+  });
+
+  it('adapts the local import hint to the configured engine', async () => {
+    apiMock.getStatus.mockResolvedValueOnce(
+      makeStatus({ engine: 'camoufox', configuredEngine: 'camoufox' }),
+    );
+
+    await act(async () => {
+      root.render(<FingerprintBrowserSection />);
+    });
+
+    const importInput = container.querySelector<HTMLInputElement>(
+      'input[aria-label="fingerprintBrowser.localImport"]',
+    );
+    expect(importInput).not.toBeNull();
+    // The test i18n mock returns keys verbatim, so the engine-adapted
+    // placeholder surfaces as its locale key.
+    expect(importInput!.placeholder).toBe('fingerprintBrowser.localImportPlaceholderCamoufox');
+    expect(container.textContent).toContain('fingerprintBrowser.localImportDescCamoufox');
   });
 });

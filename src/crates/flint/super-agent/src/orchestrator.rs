@@ -27,13 +27,14 @@ use crate::types::{
     resolve_worker_engine, validate_delegation_edge, ActiveThreadEntry, ActiveThreadStatus,
     AgentTier, ApprovalDecision, ApprovalItem, ApprovalKind, ApprovalResolutionItem,
     ApprovalStatus, BatchApprovalResult, CancelMissionDetailedResult, ChiefConfig,
-    ChiefConfigPatch, DelegationRecord, DelegationStatus, DigestCategory, DismissAlertsResult,
-    DispatchMissionRequest, DispatchMissionResult, HandoffOutcome, LaunchWorkflowDraftResult,
-    MergeReview, MissionArtifact, MissionKind, MissionRecord, MissionStatus, ProactiveAlert,
-    ProactiveAlertKind, ProactiveAlertStatus, RecordMissionArtifactRequest, ReinforceSquadRequest,
-    ResumeWorkerRequest, SubagentTemplate, SuperAgentOverview, UpsertWorkflowDraftRequest,
-    WorkerHandoff, WorkerMandate, WorkerRunRecord, WorkerRunStatus, WorkflowDraftRecord,
-    WorkflowDraftStatus, WorkflowDraftStep,
+    ChiefConfigPatch, DelegationRecord, DelegationSettlement, DelegationStatus, DigestCategory,
+    DismissAlertsResult, DispatchMissionRequest, DispatchMissionResult, HandoffOutcome,
+    LaunchWorkflowDraftResult, MergeReview, MissionArtifact, MissionKind, MissionRecord,
+    MissionStatus, NoSessionWakeJobs, ProactiveAlert, ProactiveAlertKind, ProactiveAlertStatus,
+    RecordMissionArtifactRequest, ReinforceSquadRequest, ResumeWorkerRequest, SessionWakeJobProbe,
+    SubagentTemplate, SuperAgentOverview, UpsertWorkflowDraftRequest, WorkerHandoff,
+    WorkerMandate, WorkerRunRecord, WorkerRunStatus, WorkflowDraftRecord, WorkflowDraftStatus,
+    WorkflowDraftStep,
 };
 
 #[derive(Debug, Clone)]
@@ -118,6 +119,7 @@ pub struct SuperAgentCoordinator {
     merger: Arc<dyn MergeExecutor>,
     launch: Option<WorkerLaunchHook>,
     launch_delegation: Option<DelegationLaunchHook>,
+    wake_jobs: Arc<dyn SessionWakeJobProbe>,
 }
 
 impl SuperAgentCoordinator {
@@ -132,6 +134,7 @@ impl SuperAgentCoordinator {
             merger,
             launch: None,
             launch_delegation: None,
+            wake_jobs: Arc::new(NoSessionWakeJobs),
         }
     }
 
@@ -151,6 +154,90 @@ impl SuperAgentCoordinator {
     pub fn with_delegation_launch_hook(mut self, launch: DelegationLaunchHook) -> Self {
         self.launch_delegation = Some(launch);
         self
+    }
+
+    /// Installs the host probe for session-bound `wake_on_complete` background
+    /// jobs. Without it, settlement gating is inert (no background jobs).
+    pub fn with_session_probe(mut self, probe: Arc<dyn SessionWakeJobProbe>) -> Self {
+        self.wake_jobs = probe;
+        self
+    }
+
+    /// Settles a delegation turn outcome, gating `Completed` on the bound
+    /// session's `wake_on_complete` background jobs.
+    ///
+    /// A delegation whose turn ends while such jobs are still running (the
+    /// model started a long command, ended its turn, and waits for the job's
+    /// wakeup) is parked in `Waiting` with the job IDs in `last_report`:
+    /// neither downstream `dependsOnMissionIds` missions nor Chief delivery
+    /// may be released from that state. Settlement re-runs through
+    /// [`Self::settle_deferred_delegation`] once the jobs and their wakeup
+    /// turn have closed. Failed/Cancelled/Interrupted transitions settle
+    /// exactly as [`Self::transition_delegation`] does.
+    pub fn settle_delegation_turn(
+        &self,
+        delegation_id: &str,
+        status: DelegationStatus,
+        report: Option<&str>,
+    ) -> Result<DelegationSettlement> {
+        if status == DelegationStatus::Completed {
+            let session_id = self
+                .store
+                .get_delegation(delegation_id)?
+                .and_then(|delegation| delegation.session_id)
+                .unwrap_or_default();
+            let job_ids = if session_id.trim().is_empty() {
+                Vec::new()
+            } else {
+                self.wake_jobs.active_wake_jobs(&session_id)
+            };
+            if !job_ids.is_empty() {
+                let waiting_report =
+                    crate::types::deferred_waiting_report(report, &job_ids);
+                let deferred = self
+                    .store
+                    .defer_delegation_to_waiting(delegation_id, &waiting_report)?;
+                if deferred {
+                    log::info!(
+                        "Super-Agent deferred settlement of delegation {delegation_id}; \
+                         session {session_id} still waits on wake job(s) {job_ids:?}"
+                    );
+                }
+                return Ok(DelegationSettlement::DeferredToBackgroundJobs { job_ids });
+            }
+        }
+        self.transition_delegation(delegation_id, status, report)?;
+        Ok(DelegationSettlement::Settled)
+    }
+
+    /// Re-runs a previously deferred settlement once the session's background
+    /// jobs and their wakeup turn have closed. Returns `true` when the
+    /// delegation settled as `Completed` during this call. Safe to call
+    /// speculatively: it only touches delegations still parked in `Waiting`,
+    /// and defers again when a new wake job is running for the session.
+    pub fn settle_deferred_delegation(&self, delegation_id: &str) -> Result<bool> {
+        let Some(delegation) = self.store.get_delegation(delegation_id)? else {
+            return Ok(false);
+        };
+        if delegation.status != DelegationStatus::Waiting {
+            return Ok(false);
+        }
+        let session_id = delegation.session_id.clone().unwrap_or_default();
+        if !session_id.trim().is_empty()
+            && !self.wake_jobs.active_wake_jobs(&session_id).is_empty()
+        {
+            return Ok(false);
+        }
+        let report = delegation
+            .last_report
+            .as_deref()
+            .map(crate::types::strip_deferred_waiting_suffix);
+        self.transition_delegation(
+            delegation_id,
+            DelegationStatus::Completed,
+            report.as_deref(),
+        )?;
+        Ok(true)
     }
 
     pub fn inherited_worker_engine(

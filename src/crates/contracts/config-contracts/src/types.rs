@@ -1461,11 +1461,59 @@ fn default_fingerprint_profile_id() -> String {
     "agent-default".to_string()
 }
 
+/// Browser engine backing the managed fingerprint browser kernel.
+///
+/// `camoufox` is the default lightweight Wisp-engine kernel (zero Python
+/// dependency, WebDriver BiDi over `--remote-debugging-port`); `chromium`
+/// preserves the legacy `adryfish/fingerprint-chromium` CDP kernel.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserEngineKind {
+    Camoufox,
+    Chromium,
+}
+
+impl Default for BrowserEngineKind {
+    fn default() -> Self {
+        Self::Camoufox
+    }
+}
+
+impl BrowserEngineKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Camoufox => "camoufox",
+            Self::Chromium => "chromium",
+        }
+    }
+}
+
+impl std::fmt::Display for BrowserEngineKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+fn default_idle_timeout_secs() -> u64 {
+    300
+}
+
 /// Settings for the managed open-source fingerprint Chromium kernel
 /// (`adryfish/fingerprint-chromium`) used by Agent / Slipwing workflows.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct FingerprintBrowserConfig {
+    /// Browser engine kind (`camoufox` default, `chromium` legacy).
+    /// Missing `engine` keys in older config files deserialize as `camoufox`;
+    /// the runtime auto-detects existing `fingerprint-chromium` installs and
+    /// keeps using them until the camoufox kernel is downloaded.
+    #[serde(default)]
+    pub engine: BrowserEngineKind,
+    /// Idle seconds before a running browser instance is gracefully recycled
+    /// (its isolated profile data dir and logins stay on disk). `0` disables
+    /// idle recycling.
+    #[serde(default = "default_idle_timeout_secs")]
+    pub idle_timeout_secs: u64,
     /// Enable the managed fingerprint browser kernel (default: true).
     #[serde(default = "default_true")]
     pub enabled: bool,
@@ -1493,6 +1541,8 @@ pub struct FingerprintBrowserConfig {
 impl Default for FingerprintBrowserConfig {
     fn default() -> Self {
         Self {
+            engine: BrowserEngineKind::default(),
+            idle_timeout_secs: default_idle_timeout_secs(),
             enabled: true,
             auto_install_on_startup: true,
             use_with_slipwing: true,

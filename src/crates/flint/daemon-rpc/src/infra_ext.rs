@@ -675,29 +675,7 @@ fn is_valid_icon_color(color: &str) -> bool {
     WORKSPACE_ICON_PRESET_COLORS.contains(&color) || is_valid_hex_color(color)
 }
 
-fn redact_sensitive_config(value: &Value) -> Value {
-    match value {
-        Value::Object(map) => {
-            let mut out = Map::new();
-            for (k, v) in map {
-                let lower = k.to_ascii_lowercase();
-                if lower.contains("key")
-                    || lower.contains("secret")
-                    || lower.contains("token")
-                    || lower.contains("password")
-                    || lower.contains("credential")
-                {
-                    out.insert(k.clone(), Value::String("[REDACTED]".to_string()));
-                } else {
-                    out.insert(k.clone(), redact_sensitive_config(v));
-                }
-            }
-            Value::Object(out)
-        }
-        Value::Array(items) => Value::Array(items.iter().map(redact_sensitive_config).collect()),
-        other => other.clone(),
-    }
-}
+use crate::config::redact_sensitive_config;
 
 // ─── Domain State Structs ────────────────────────────────────────────────────
 
@@ -6155,20 +6133,28 @@ fn validate_config_value(config: &Value) -> Value {
         }
     }
 
-    if let Some(level) = root
+    let app_log_level = root
+        .get("app")
+        .and_then(|a| a.get("logging"))
+        .and_then(|l| l.get("level"))
+        .and_then(Value::as_str);
+    let legacy_log_level = root
         .get("logging")
         .and_then(|l| l.get("level"))
-        .and_then(Value::as_str)
+        .and_then(Value::as_str);
+    if let Some((level_path, level)) = app_log_level
+        .map(|l| ("app.logging.level", l))
+        .or_else(|| legacy_log_level.map(|l| ("logging.level", l)))
     {
         let valid_levels = ["trace", "debug", "info", "warn", "error", "off"];
         if !valid_levels.contains(&level.to_ascii_lowercase().as_str()) {
             warnings.push(serde_json::json!({
-                "path": "logging.level",
+                "path": level_path,
                 "message": format!("Unknown logging level '{level}'"),
                 "code": "unknown_log_level",
             }));
             diagnostics.push(serde_json::json!({
-                "path": "logging.level",
+                "path": level_path,
                 "message": format!("Unknown logging level '{level}'"),
                 "code": "unknown_log_level",
                 "severity": "warning",
@@ -9421,25 +9407,22 @@ fn register_config_system_preview_control_commands(
                         "warnings": [],
                     }));
                 };
-                let mut imported_keys = Vec::with_capacity(obj.len());
-                let mut errors = Vec::new();
-                for (key, value) in obj {
-                    if let Err(err) = store
-                        .config_store
-                        .set_path(key, value.clone(), &events)
-                        .await
-                    {
-                        errors.push(err);
-                    } else {
-                        imported_keys.push(key.clone());
-                    }
+                match store.config_store.import_atomic(obj, &events).await {
+                    Ok((imported_keys, backup)) => Ok(serde_json::json!({
+                        "success": true,
+                        "importedKeys": imported_keys,
+                        "errors": [],
+                        "warnings": [],
+                        "backupPath": backup.map(strip_windows_verbatim),
+                    })),
+                    Err(err) => Ok(serde_json::json!({
+                        "success": false,
+                        "importedKeys": [],
+                        "errors": [err],
+                        "warnings": [],
+                        "backupPath": Value::Null,
+                    })),
                 }
-                Ok(serde_json::json!({
-                    "success": errors.is_empty(),
-                    "importedKeys": imported_keys,
-                    "errors": errors,
-                    "warnings": [],
-                }))
             }
         });
     }

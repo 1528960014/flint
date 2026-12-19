@@ -5,6 +5,13 @@ use super::*;
 // ============================================================================
 
 /// Maps canonical FlowChat `agentType` / `modeId` strings onto `flint-harness` preset IDs.
+///
+/// The user-facing builtin registry is the six full-scenario core modes (`standard`, `plan`,
+/// `research`, `review`, `autopilot`, `freehand`). Retired modes map smoothly so old sessions
+/// and saved configs never break: `verify` -> `autopilot` (verification gate was absorbed),
+/// `code`/`ptc`/`debug`/`swarm`/`orchestrate`/`orchestrator`/`creator` -> `standard`.
+/// Keep this table 100% aligned with `resolveKernelPresetIdFromMode` (TS) and
+/// `custom.rs`'s legacy `basePreset` mapping.
 pub fn map_agent_type_to_preset(agent_type: &str) -> String {
     let trimmed = agent_type.trim();
     let lower = trimmed.to_ascii_lowercase();
@@ -17,25 +24,30 @@ pub fn map_agent_type_to_preset(agent_type: &str) -> String {
         return if clean.is_empty() {
             "standard".to_string()
         } else {
-            clean.to_string()
+            normalize_retired_preset(clean)
         };
     }
 
-    match lower.as_str() {
+    normalize_retired_preset(&lower)
+}
+
+/// Normalizes one preset slug onto the six core builtin modes, passing custom preset IDs
+/// through untouched.
+fn normalize_retired_preset(slug: &str) -> String {
+    match slug {
         "" | "standard" | "claw" | "flint" | "builtin" | "kernel" | "agentic" | "chat" => {
             "standard".to_string()
         }
         "plan" | "architect" => "plan".to_string(),
-        "verify" => "verify".to_string(),
-        "debug" => "debug".to_string(),
-        "swarm" | "orchestrate" | "orchestrator" => "swarm".to_string(),
-        "autopilot" | "goal" => "autopilot".to_string(),
-        "code" | "ptc" => "code".to_string(),
+        "autopilot" | "goal" | "verify" => "autopilot".to_string(),
         "freehand" => "freehand".to_string(),
         "research" => "research".to_string(),
         "review" => "review".to_string(),
-        "creator" => "creator".to_string(),
-        _ => lower,
+        // Retired modes map onto their absorbing core mode.
+        "code" | "ptc" | "debug" | "swarm" | "orchestrate" | "orchestrator" | "creator" => {
+            "standard".to_string()
+        }
+        _ => slug.to_string(),
     }
 }
 
@@ -325,17 +337,93 @@ impl KernelTool for OrchestrationKernelTool {
         self.def.concurrency_safe
     }
 
-    fn permission_intents(&self, input: &Value, _ctx: &ToolCtx) -> Vec<PermissionIntent> {
-        flint_harness::extensions::Memory2Extension::mutation_intent(&self.def.name, input)
-            .into_iter().collect()
+    fn permission_intents(&self, input: &Value, ctx: &ToolCtx) -> Vec<PermissionIntent> {
+        if let Some(intent) =
+            flint_harness::extensions::Memory2Extension::mutation_intent(&self.def.name, input)
+        {
+            return vec![intent];
+        }
+        match self.def.name.as_str() {
+            // Detached shell command execution MUST go through PermissionPort::authorize.
+            "job_start" => {
+                let command = input
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let workdir = input
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| ctx.config.workdir.to_string_lossy().into_owned());
+                vec![PermissionIntent::ExecShell { command, workdir }]
+            }
+            // Side-effecting orchestration, worker, browser, Spark, and ledger mutations.
+            "job_cancel"
+            | "worker_start"
+            | "worker_send"
+            | "worker_stop"
+            | "super_agent_dispatch"
+            | "super_agent_reinforce"
+            | "super_agent_handoff"
+            | "super_agent_cancel_mission"
+            | "super_agent_propose_workflow"
+            | "super_agent_dismiss_alert"
+            | "super_agent_distill_cooldown"
+            | "fingerprint_browser_launch"
+            | "fingerprint_browser_stop"
+            | "spark_invoke_tool"
+            | "item_add"
+            | "item_set"
+            | "item_done"
+            | "item_cancel"
+            | "item_comment"
+            | "board_post"
+            | "new_chat" => {
+                let detail = input
+                    .get("title")
+                    .or_else(|| input.get("prompt"))
+                    .or_else(|| input.get("tool"))
+                    .or_else(|| input.get("jobId"))
+                    .or_else(|| input.get("missionId"))
+                    .or_else(|| input.get("workerId"))
+                    .or_else(|| input.get("profileId"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .chars()
+                    .take(120)
+                    .collect::<String>();
+                vec![PermissionIntent::Custom {
+                    action: self.def.name.clone(),
+                    detail,
+                }]
+            }
+            _ => Vec::new(),
+        }
     }
 
     async fn execute(
         &self,
-        input: Value,
+        mut input: Value,
         ctx: &ToolCtx,
         _on_update: ToolUpdateSink,
     ) -> Result<ToolOutput, ToolError> {
+        // 兜底：模型调用 `job_start` 时若漏传或传空 `sessionId`，自动回填当前内置引擎会话 ID，
+        // 消除 `missing required property sessionId` 报错。
+        if self.def.name == "job_start" && !ctx.session_id.trim().is_empty() {
+            if let Some(obj) = input.as_object_mut() {
+                let missing_sid = obj
+                    .get("sessionId")
+                    .or_else(|| obj.get("session_id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .is_none_or(str::is_empty);
+                if missing_sid {
+                    obj.insert("sessionId".to_string(), Value::String(ctx.session_id.clone()));
+                }
+            }
+        }
         let workdir = Some(ctx.config.workdir.clone());
         let val = (self.invoker)(self.def.name.clone(), input, workdir, ctx.session_id.clone())
             .await
@@ -363,6 +451,27 @@ struct DaemonChiefContextExtension {
 impl KernelExtension for DaemonChiefContextExtension {
     fn id(&self) -> &str {
         "flint-daemon-chief-context"
+    }
+
+    async fn on_mount(&self, ctx: &ExtensionMountCtx<'_>) -> Result<(), String> {
+        if !self.prompt_fragment.trim().is_empty() {
+            ctx.append_system_prompt(self.prompt_fragment.clone());
+        }
+        Ok(())
+    }
+}
+
+/// 独立作用域的宿主会话上下文扩展：将助理人设（`IDENTITY.md`/`SOUL.md`/`USER.md`）、
+/// 当前会话 ID 与非阻塞后台任务/工具使用纪律稳定追加至 System Prompt（Prompt Cache 友好），
+/// 且在热切换 preset 时保持挂载不丢失。
+struct DaemonSessionContextExtension {
+    prompt_fragment: String,
+}
+
+#[async_trait]
+impl KernelExtension for DaemonSessionContextExtension {
+    fn id(&self) -> &str {
+        "flint-daemon-session-context"
     }
 
     async fn on_mount(&self, ctx: &ExtensionMountCtx<'_>) -> Result<(), String> {
@@ -406,6 +515,7 @@ pub struct DaemonKernelManager {
     mcp_tool_scope: ScopeId,
     orchestration_tool_scope: ScopeId,
     chief_context_scope: ScopeId,
+    session_context_scope: ScopeId,
 }
 
 pub(super) fn kernel_child_link_payload(info: &flint_harness::extensions::SubagentLinkInfo) -> Value {
@@ -495,15 +605,56 @@ impl DaemonKernelManager {
                     );
                 }
             });
+        let model_override_config = Arc::clone(&config_store);
+        let subagent_model_override: flint_harness::extensions::SubagentModelOverrideResolver =
+            Arc::new(move |subagent_id: String| {
+                let cfg = Arc::clone(&model_override_config);
+                Box::pin(async move {
+                    let exact_path =
+                        format!("ai.agent_model_selections.subagents.builtin.{subagent_id}");
+                    if let Ok(val) = cfg.get_path(Some(&exact_path)).await {
+                        if let Some(label) = crate::extensions::extract_model_selection_label(&val)
+                        {
+                            return Some(label);
+                        }
+                    }
+                    // Case-insensitive fallback over `ai.agent_model_selections.subagents.builtin`
+                    if let Ok(Value::Object(map)) = cfg
+                        .get_path(Some("ai.agent_model_selections.subagents.builtin"))
+                        .await
+                    {
+                        for (k, v) in map {
+                            if k.eq_ignore_ascii_case(&subagent_id) {
+                                if let Some(label) =
+                                    crate::extensions::extract_model_selection_label(&v)
+                                {
+                                    return Some(label);
+                                }
+                            }
+                        }
+                    }
+                    None
+                })
+            });
+        let max_subagent_concurrency = std::fs::read_to_string(config_store.path())
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .and_then(|root| {
+                root.pointer("/ai/subagent_max_concurrency")
+                    .and_then(Value::as_u64)
+            })
+            .map(|v| (v.clamp(1, 16)) as usize)
+            .unwrap_or(4);
         let registry = Arc::new(HarnessRegistry::with_standard_options(
             StandardPresetOptions {
                 model_catalog: Some(catalog.clone()),
                 spark_manager: None,
                 mcp_invoker: None,
                 inject_chief_context: false,
-                max_subagent_concurrency: 4,
+                max_subagent_concurrency,
                 subagent_child_event_sink_factory: Some(child_sink_factory),
                 subagent_on_session_linked: Some(on_session_linked),
+                subagent_model_override: Some(subagent_model_override),
             },
         ));
         Self {
@@ -536,6 +687,7 @@ impl DaemonKernelManager {
             mcp_tool_scope: ScopeId::new(),
             orchestration_tool_scope: ScopeId::new(),
             chief_context_scope: ScopeId::new(),
+            session_context_scope: ScopeId::new(),
         }
     }
 
@@ -616,6 +768,74 @@ impl DaemonKernelManager {
         }
     }
 
+    /// 构建与 ACP 对齐的内置引擎稳定会话上下文（助理人设 + 当前会话 ID + 非阻塞后台任务与工具纪律）。
+    /// 放在独立 `session_context_scope` 的 System Prompt 尾部，保证多轮 Prompt Cache 前缀稳定且不随 preset 切换丢失。
+    async fn build_session_system_context(
+        &self,
+        session_id: &str,
+        assistant: &KernelAssistantContext,
+        workspace_dir: &Path,
+        is_remote: bool,
+        is_subagent: bool,
+    ) -> Option<String> {
+        if is_remote || is_subagent {
+            return None;
+        }
+        let mut sections: Vec<String> = Vec::new();
+
+        // 1. 助理工作区人设（IDENTITY.md / SOUL.md / USER.md），与 acp_bridge.rs 保持一致。
+        let persona_root = assistant
+            .root
+            .as_deref()
+            .map(PathBuf::from)
+            .or_else(|| assistant.assistant_cwd(workspace_dir).then(|| workspace_dir.to_path_buf()));
+        if let Some(root) = persona_root {
+            match openbitfun_core::service::build_workspace_persona_prompt(&root).await {
+                Ok(Some(persona)) => {
+                    sections.push(format!(
+                        "{persona}\n\n\
+                         IMPORTANT: You are operating as this Flint assistant inside `{}`.\n\
+                         Adopt the name, persona, tone, boundaries, and user preferences defined in \
+                         `IDENTITY.md`, `SOUL.md`, and `USER.md` above when interacting with the user.",
+                        root.display()
+                    ));
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    log::warn!(
+                        "Failed to build kernel assistant persona prompt: path={} error={}",
+                        root.display(),
+                        error
+                    );
+                }
+            }
+        }
+
+        // 2. 当前会话 ID、非阻塞后台任务规范与关键工具纪律。
+        if !session_id.trim().is_empty() {
+            sections.push(format!(
+                "## Non-Blocking Background Jobs & Tool Discipline (Flint Host Managed)\n\n\
+                 Current Flint Session ID: `{session_id}`\n\n\
+                 - For any shell command likely to take >15–20 seconds (builds, remote syncs, test suites, \
+                 benchmarks, long crawlers/scrapes), do NOT block this turn with `ExecCommand` or synchronous \
+                 `sleep` polling. Call `job_start` (passing `sessionId=\"{session_id}\"`, a concise `title`, \
+                 the shell `command`, optional `cwd`, and optional `onCompletePrompt`), then finish your turn \
+                 immediately with a brief status note. Flint wakes this session automatically on completion.\n\
+                 - Inspect deferred tools with `GetToolSpec` once before invoking `CallDeferredTool` rather than \
+                 guessing argument names. Before running Slipwing `workflow_run` scripts, consult `workflow_guide` \
+                 instead of guessing nonexistent helper methods.\n\
+                 - Do not dump large raw base64 payloads into terminal stdout or chat replies; write binary/image \
+                 artifacts to workspace files and reference their paths."
+            ));
+        }
+
+        if sections.is_empty() {
+            None
+        } else {
+            Some(sections.join("\n\n"))
+        }
+    }
+
     /// Builds live L2 Chief-of-Staff system context (available L1 assistants, active
     /// missions/workers summary, and Chief rules) for Chief / Super-Agent workspaces.
     pub async fn build_chief_system_context(&self) -> Option<String> {
@@ -663,7 +883,7 @@ impl DaemonKernelManager {
 
         // 2. Registered L1 assistant roster from `WorkspaceStore`.
         let assistants = self.workspace_store.get_assistant_workspaces().await;
-        let l1_lines: Vec<String> = assistants
+        let mut l1_lines: Vec<String> = assistants
             .iter()
             .filter(|ws| {
                 !ws.tags
@@ -682,9 +902,11 @@ impl DaemonKernelManager {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .unwrap_or("General assistant workspace");
-                format!("- `{}` ({id}): {desc}", ws.name)
+                format!("- `{}` ({id}): {desc}; workspace: `{}`", ws.name, ws.root_path)
             })
             .collect();
+        // Keep the chief's prefix independent of workspace access order.
+        l1_lines.sort_unstable();
         if !l1_lines.is_empty() {
             sections.push(format!(
                 "### Available L1 Assistants\n{}",
@@ -1051,20 +1273,38 @@ impl DaemonKernelManager {
         Ok(())
     }
 
-    async fn default_permission_policy_from_config(&self) -> Option<BashPermissionPolicy> {
+    async fn default_permission_policy_from_config(&self) -> BashPermissionPolicy {
         let root = self.config_store.get_all().await;
         let preset = root
             .pointer("/tool_permissions/policy/preset")
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|s| !s.is_empty())?;
+            .filter(|s| !s.is_empty());
+        let Some(preset) = preset else {
+            // Fail closed to match UI default ("Ask") when unset.
+            return BashPermissionPolicy::AlwaysAsk;
+        };
         match preset.to_ascii_lowercase().as_str() {
             "full_access" | "full-access" | "allow" | "auto_allow" | "auto-allow" => {
-                Some(BashPermissionPolicy::AutoApprove)
+                BashPermissionPolicy::AutoApprove
             }
-            "auto_approve" | "auto-approve" | "auto" | "smart" => Some(BashPermissionPolicy::Smart),
-            "ask" | "always_ask" | "always-ask" => Some(BashPermissionPolicy::AlwaysAsk),
-            _ => None,
+            "auto_approve" | "auto-approve" | "auto" | "smart" => BashPermissionPolicy::Smart,
+            "ask" | "always_ask" | "always-ask" => {
+                let auto_approve_ask = root
+                    .pointer("/tool_permissions/interaction/auto_approve_ask")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let model_strategy = root
+                    .pointer("/tool_permissions/approval/strategy")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s.eq_ignore_ascii_case("model"));
+                if auto_approve_ask || model_strategy {
+                    BashPermissionPolicy::Smart
+                } else {
+                    BashPermissionPolicy::AlwaysAsk
+                }
+            }
+            _ => BashPermissionPolicy::AlwaysAsk,
         }
     }
 
@@ -1913,6 +2153,8 @@ impl DaemonKernelManager {
             }
             if memory_changed || guard.preset_id() != preset_id {
                 self.registry.apply_to_session(&mut guard, &preset_id).await?;
+                self.session_mode_selections
+                    .insert(session_id.clone(), preset_id.clone());
             }
             let mut model_key = guard.config().metadata.get("catalog_model_id").cloned();
             let mut effort = guard.config().reasoning_effort.clone();
@@ -2035,8 +2277,32 @@ impl DaemonKernelManager {
                 self.permission_broker
                     .set_session_mode(&session_id, Some(mode));
             }
-        } else if let Some(default_policy) = self.default_permission_policy_from_config().await {
-            cfg.permission_policy = default_policy;
+        } else {
+            cfg.permission_policy = self.default_permission_policy_from_config().await;
+        }
+        {
+            let root = self.config_store.get_all().await;
+            if let Some(rounds) = root.pointer("/ai/max_rounds").and_then(Value::as_u64) {
+                cfg.max_turns = Some(rounds.clamp(1, 500));
+            }
+            if let Some(idle_secs) = root
+                .pointer("/ai/stream_idle_timeout_secs")
+                .and_then(Value::as_u64)
+            {
+                if idle_secs > 0 {
+                    cfg.stream_idle_timeout_ms = idle_secs.saturating_mul(1000).clamp(10_000, 3_600_000);
+                }
+            }
+            if let Some(ttft_secs) = root
+                .pointer("/ai/stream_ttft_timeout_secs")
+                .and_then(Value::as_u64)
+            {
+                cfg.stream_first_byte_timeout_ms = if ttft_secs == 0 {
+                    0
+                } else {
+                    ttft_secs.saturating_mul(1000).clamp(5_000, 1_800_000)
+                };
+            }
         }
         let effective_inject_chief = assistant.chief;
         assistant.apply_memory(&mut cfg);
@@ -2175,6 +2441,36 @@ impl DaemonKernelManager {
             &mut session,
         );
 
+        if let Some(session_prompt) = self
+            .build_session_system_context(
+                &session_id,
+                &assistant,
+                &workspace_dir,
+                is_remote_workspace,
+                stored_subagent,
+            )
+            .await
+        {
+            let _ = session
+                .extensions()
+                .unmount_scope(self.session_context_scope, session.tools())
+                .await;
+            let _ = session
+                .extensions()
+                .mount(
+                    self.session_context_scope,
+                    Arc::new(DaemonSessionContextExtension {
+                        prompt_fragment: session_prompt,
+                    }),
+                    session.tools(),
+                    session.session_id(),
+                    &session.session_dir().to_path_buf(),
+                    session.config(),
+                    session.ports(),
+                )
+                .await;
+        }
+
         if effective_inject_chief {
             if let Some(chief_prompt) = self.build_chief_system_context().await {
                 let _ = session
@@ -2298,6 +2594,10 @@ impl DaemonKernelManager {
                     submitted_cancel_epoch,
                 )
                 .await;
+            // Serialize terminal history publication with admission of the next kernel turn.
+            if let Some(bridge) = &bridge {
+                bridge.flush_completion().await;
+            }
             broker.clear_active_turn_mode(&sid, turn_id.as_deref());
             drop(guard);
             drop(pending_guard);
@@ -2342,6 +2642,49 @@ impl DaemonKernelManager {
     /// 3. Re-applies a fresh `CollabReadOnlyPreset` (unwinding prior Memory2 scope) whenever
     ///    `RoomExecutionContext` changes (e.g., permission downgrade on `allow_project_memory_read`).
     /// 4. Awaits and returns the real `flint_kernel::KernelTurnOutcome` from the model execution loop.
+    /// Resolve an explicit model configured for a mounted Collab assistant (if any).
+    pub async fn resolve_collab_assistant_model(&self, assistant_id: &str) -> Option<String> {
+        let trimmed = assistant_id.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let root = self.config_store.get_all().await;
+        // 1. Check explicit subagent/assistant model selection
+        if let Some(sel) = root
+            .pointer(&format!(
+                "/ai/agent_model_selections/subagents/builtin/{trimmed}/model_ref"
+            ))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("inherit"))
+        {
+            return Some(sel.to_string());
+        }
+        // 2. Check personal assistant profile list (`assistants[]` or `app.assistants[]`)
+        for ptr in ["/assistants", "/app/assistants"] {
+            if let Some(arr) = root.pointer(ptr).and_then(Value::as_array) {
+                for entry in arr {
+                    let id = entry
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    if id == trimmed {
+                        if let Some(m) = entry
+                            .get("modelId")
+                            .or_else(|| entry.get("model_id"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            return Some(m.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
     pub async fn run_collab_readonly_turn(
         &self,
         session_id: String,
@@ -2349,7 +2692,7 @@ impl DaemonKernelManager {
         user_text: String,
         model_id: Option<String>,
         room_ctx: flint_harness::RoomExecutionContext,
-        _events: DaemonEventBus,
+        events: DaemonEventBus,
     ) -> Result<flint_kernel::KernelTurnOutcome, String> {
         let session_id = session_id.trim().to_string();
         if !crate::sessions::is_collab_session_id(&session_id)
@@ -2472,9 +2815,63 @@ impl DaemonKernelManager {
             cfg.metadata
                 .insert("collab_room_agent_id".into(), room_ctx.room_agent_id.clone());
 
-            // Never attach ordinary user `session_store`, global `DaemonEventBus`, `self.bridges`,
+            // Never attach ordinary user `session_store`, global `DaemonEventBus` bridges,
             // or `self.event_journals` to Collab sessions (BL-P0-1 / P0-R01).
-            let event_sink: Arc<dyn EventSinkPort> = Arc::new(flint_kernel::NoopEventSink);
+            // Forward ONLY scrubbed streaming text deltas & tool names to local `collab://agent-status`.
+            struct CollabStreamingEventSink {
+                room_id: String,
+                room_agent_id: String,
+                session_id: String,
+                workspace_root: PathBuf,
+                room_memory_dir: PathBuf,
+                events: DaemonEventBus,
+            }
+            #[async_trait]
+            impl EventSinkPort for CollabStreamingEventSink {
+                fn emit(&self, event: KernelEvent) {
+                    match event {
+                        KernelEvent::Stream(flint_kernel::providers::StreamEvent::TextDelta(delta))
+                            if !delta.is_empty() =>
+                        {
+                            let mut clean = delta.replace(&self.session_id, "[redacted]");
+                            for path in [&self.workspace_root, &self.room_memory_dir] {
+                                if let Some(s) = path.to_str().filter(|s| s.len() >= 4) {
+                                    clean = clean.replace(s, "[redacted-path]");
+                                }
+                            }
+                            self.events.emit(
+                                "collab://agent-status",
+                                json!({
+                                    "roomId": self.room_id,
+                                    "roomAgentId": self.room_agent_id,
+                                    "status": "streaming",
+                                    "delta": clean,
+                                }),
+                            );
+                        }
+                        KernelEvent::ToolStarted { tool_name, .. } => {
+                            self.events.emit(
+                                "collab://agent-status",
+                                json!({
+                                    "roomId": self.room_id,
+                                    "roomAgentId": self.room_agent_id,
+                                    "status": "tool",
+                                    "toolName": tool_name,
+                                }),
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let event_sink: Arc<dyn EventSinkPort> = Arc::new(CollabStreamingEventSink {
+                room_id: room_ctx.room_id.clone(),
+                room_agent_id: room_ctx.room_agent_id.clone(),
+                session_id: session_id.clone(),
+                workspace_root: room_ctx.workspace_root.clone(),
+                room_memory_dir: room_ctx.room_memory_dir.clone(),
+                events: events.clone(),
+            });
             // Capability-scoped, read-only, non-executing WorkspacePort bound strictly to room grant (P0-R02, P0-R03).
             let workspace_port = flint_harness::collab_workspace_port(&room_ctx)?;
             let ports = HostPorts {
@@ -2509,6 +2906,10 @@ impl DaemonKernelManager {
             let _ = session
                 .extensions()
                 .unmount_scope(self.chief_context_scope, session.tools())
+                .await;
+            let _ = session
+                .extensions()
+                .unmount_scope(self.session_context_scope, session.tools())
                 .await;
 
             let queue = session.queue();
@@ -2638,6 +3039,16 @@ impl DaemonKernelManager {
         Ok((accepted_turn_id, false))
     }
 
+    /// 查询会话当前已显式选择的内置 preset（优先内存态，其次已打开会话的 preset_id）。
+    pub async fn active_or_selected_preset(&self, session_id: &str) -> Option<String> {
+        if let Some(selected) = self.session_mode_selections.get(session_id) {
+            return Some(selected.value().clone());
+        }
+        let sess = self.sessions.get(session_id).map(|e| Arc::clone(e.value()))?;
+        let guard = sess.lock().await;
+        Some(guard.preset_id().to_string())
+    }
+
     pub async fn switch_preset(
         &self,
         session_id: &str,
@@ -2652,6 +3063,14 @@ impl DaemonKernelManager {
         }
         self.session_mode_selections
             .insert(session_id.to_string(), normalized.clone());
+        let _ = self
+            .session_store
+            .persist_session_mode_selection(
+                crate::sessions::SessionScope::default(),
+                session_id,
+                &normalized,
+            )
+            .await;
 
         let sess = self
             .sessions
@@ -2659,6 +3078,10 @@ impl DaemonKernelManager {
             .map(|e| Arc::clone(e.value()))
             .ok_or_else(|| format!("kernel session `{session_id}` is not open"))?;
         let mut guard = sess.lock().await;
+        // 幂等早退：目标 preset 与当前一致时不重建工具与扩展，避免重置 Memory2/Todo 状态。
+        if guard.preset_id() == normalized {
+            return Ok(summarize(session_id, &guard));
+        }
         self.registry
             .apply_to_session(&mut guard, &normalized)
             .await?;
@@ -3367,8 +3790,28 @@ impl DaemonKernelManager {
         }))
     }
 
+    pub(crate) fn selected_mode_for_session(&self, session_id: &str) -> Option<String> {
+        self.session_mode_selections
+            .get(session_id)
+            .map(|entry| entry.value().clone())
+    }
+
     pub async fn update_session_mode(
         &self,
+        session_id: &str,
+        mode_id: &str,
+    ) -> Result<Value, String> {
+        self.update_session_mode_in_scope(
+            crate::sessions::SessionScope::default(),
+            session_id,
+            mode_id,
+        )
+        .await
+    }
+
+    pub(crate) async fn update_session_mode_in_scope(
+        &self,
+        scope: crate::sessions::SessionScope,
         session_id: &str,
         mode_id: &str,
     ) -> Result<Value, String> {
@@ -3389,6 +3832,10 @@ impl DaemonKernelManager {
         }
         self.session_mode_selections
             .insert(sid.to_string(), preset_id.clone());
+        let _ = self
+            .session_store
+            .persist_session_mode_selection(scope, sid, &preset_id)
+            .await;
 
         if self.has_session(sid) {
             let _ = self.switch_preset(sid, &preset_id).await?;

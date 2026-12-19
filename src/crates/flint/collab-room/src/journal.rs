@@ -753,7 +753,15 @@ impl RoomJournal {
         limit: usize,
     ) -> CollabRoomResult<Vec<TimelineItem>> {
         let limit_i64 = limit.clamp(1, 500) as i64;
-        let sql = if thread_id.is_some() {
+        let is_main_thread = thread_id == Some("main");
+        let sql = if is_main_thread {
+            "SELECT event_id, room_id, epoch, sender_device_id, sender_seq, hlc,
+                    kind, thread_id, schema_version, decrypted_payload_json, received_at
+             FROM events
+             WHERE thread_id IS NULL OR thread_id = 'main'
+             ORDER BY hlc DESC, event_id DESC
+             LIMIT ?1"
+        } else if thread_id.is_some() {
             "SELECT event_id, room_id, epoch, sender_device_id, sender_seq, hlc,
                     kind, thread_id, schema_version, decrypted_payload_json, received_at
              FROM events
@@ -770,7 +778,9 @@ impl RoomJournal {
 
         let mut stmt = self.conn.prepare(sql)?;
         let mut out = Vec::new();
-        let mut rows = if let Some(tid) = thread_id {
+        let mut rows = if is_main_thread {
+            stmt.query(params![limit_i64])?
+        } else if let Some(tid) = thread_id {
             stmt.query(params![tid, limit_i64])?
         } else {
             stmt.query(params![limit_i64])?
@@ -1259,6 +1269,30 @@ pub(crate) fn upsert_local_agent_grant_conn(
         ],
     )?;
     Ok(())
+}
+
+pub(crate) fn delete_local_agent_grant_conn(
+    conn: &Connection,
+    room_agent_id: &str,
+) -> CollabRoomResult<bool> {
+    let affected = conn.execute(
+        "DELETE FROM local_agent_grants WHERE room_agent_id = ?1",
+        params![room_agent_id],
+    )?;
+    conn.execute(
+        "DELETE FROM local_bindings WHERE room_agent_id = ?1",
+        params![room_agent_id],
+    )?;
+    conn.execute(
+        "DELETE FROM agent_sessions WHERE room_agent_id = ?1",
+        params![room_agent_id],
+    )?;
+    conn.execute(
+        "UPDATE mention_jobs SET status = 'revoked', completed_at = ?2
+         WHERE room_agent_id = ?1 AND status IN ('pending', 'running')",
+        params![room_agent_id, now_unix_secs()],
+    )?;
+    Ok(affected > 0)
 }
 
 pub(crate) fn get_local_agent_grant_conn(

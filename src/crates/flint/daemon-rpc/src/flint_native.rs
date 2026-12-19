@@ -43,12 +43,13 @@ use flint_super_agent::store::ACTIVITY_WRITE_INTERVAL;
 use flint_super_agent::{
     select_reusable_assistant_session, AgentTier, ApprovalDecision, ApprovalStatus,
     AssistantSessionSummary, CancelMissionDetailedResult, ChiefConfigPatch, ChiefMemoryBridge,
-    DelegationBinding, DelegationPhase, DelegationProgress, DelegationRecord, DelegationStatus,
-    DispatchMissionRequest, DistillCooldownRequest, HandoffOutcome, LaunchWorkflowDraftRequest,
-    ListAssistantSessionsRequest, ListAssistantSessionsResponse, MergeExecutor, MergeOutcome,
-    MergeRequest, MergeReview, MissionStatus, ProactiveAlertKind, ReinforceSquadRequest,
-    ResumeWorkerRequest, SessionReusePolicy, SuperAgentCoordinator, SuperAgentStore,
-    UpdateAssistantProfileRequest, UpdateQueuedExecutionRequest, UpsertWorkflowDraftRequest, VectorModelConfigWrite,
+    DelegationBinding, DelegationPhase, DelegationProgress, DelegationRecord, DelegationSettlement,
+    DelegationStatus, DispatchMissionRequest, DistillCooldownRequest, HandoffOutcome,
+    LaunchWorkflowDraftRequest, ListAssistantSessionsRequest, ListAssistantSessionsResponse,
+    MergeExecutor, MergeOutcome, MergeRequest, MergeReview, MissionStatus, ProactiveAlertKind,
+    ReinforceSquadRequest, ResumeWorkerRequest, SessionReusePolicy, SessionWakeJobProbe,
+    SuperAgentCoordinator, SuperAgentStore, UpdateAssistantProfileRequest,
+    UpdateQueuedExecutionRequest, UpsertWorkflowDraftRequest, VectorModelConfigWrite,
     WorkerHandoff, WorkerMandate, WorkerRunRecord, WorkerRunStatus, CHIEF_ALERT_EVENT,
     DEFAULT_CHIEF_ID, SUPER_AGENT_UPDATED_EVENT,
 };
@@ -1767,6 +1768,197 @@ struct SuperAgentRuntimeCtx {
     tracked_delegation_sessions: Arc<DashMap<String, String>>,
 }
 
+/// Daemon-side probe for session-bound `wake_on_complete` background jobs.
+/// Backed by the MCP orchestration adapter registered by the first `job_start`;
+/// inert (empty) while no background jobs exist in the process.
+struct DaemonSessionWakeJobProbe;
+
+impl SessionWakeJobProbe for DaemonSessionWakeJobProbe {
+    fn active_wake_jobs(&self, session_id: &str) -> Vec<String> {
+        let Some(adapter) = crate::mcp_orchestration::live_bg_job_adapter() else {
+            return Vec::new();
+        };
+        let session_id = session_id.to_string();
+        crate::mcp_orchestration::block_on_daemon(async move {
+            adapter.active_wake_job_ids(&session_id).await
+        })
+        .unwrap_or_default()
+    }
+
+    fn cancel_session_jobs(&self, session_id: &str) {
+        let Some(adapter) = crate::mcp_orchestration::live_bg_job_adapter() else {
+            return;
+        };
+        let session_id = session_id.to_string();
+        let session_for_log = session_id.clone();
+        if let Ok(cancelled) = crate::mcp_orchestration::block_on_daemon(async move {
+            adapter.cancel_session_wake_jobs(&session_id).await
+        }) {
+            if !cancelled.is_empty() {
+                log::info!(
+                    "Super-Agent cancelled {} background wake job(s) bound to session {session_for_log}: {cancelled:?}",
+                    cancelled.len()
+                );
+            }
+        }
+    }
+}
+
+/// Re-runs deferred settlements for every delegation still parked in `Waiting`
+/// and bound to `session_id`. Called by the background-job monitor once a wake
+/// job finished and its wakeup turn closed; probe-gated, so it re-defers when
+/// another wake job appeared during the wakeup turn.
+fn settle_deferred_delegations_for_session(ctx: &SuperAgentRuntimeCtx, session_id: &str) {
+    // A cancellation-notice turn that closed without the session rerunning a
+    // wake job (`job_start` clears the marker) or explicitly failing its work
+    // must fail parked delegations instead of settling them as Completed.
+    if let Some(cancelled_job_id) =
+        crate::mcp_orchestration::take_unrecovered_cancelled_wake(session_id)
+    {
+        log::info!(
+            "Super-Agent cancellation notice for wake job {cancelled_job_id} closed without a \
+             rerun in session {session_id}; failing parked delegations instead of settling them"
+        );
+        fail_waiting_delegations_after_cancelled_wake(ctx, session_id, &cancelled_job_id);
+        return;
+    }
+    let waiting: Vec<DelegationRecord> = match ctx.super_agent_store.list_delegations() {
+        Ok(rows) => rows
+            .into_iter()
+            .filter(|delegation| {
+                delegation.status == DelegationStatus::Waiting
+                    && delegation.session_id.as_deref() == Some(session_id)
+            })
+            .collect(),
+        Err(error) => {
+            log::warn!(
+                "Super-Agent wake settlement could not list delegations for session {session_id}: {error:#}"
+            );
+            return;
+        }
+    };
+    for delegation in waiting {
+        let coord = ctx.build_coordinator();
+        match coord.settle_deferred_delegation(&delegation.delegation_id) {
+            Ok(true) => {
+                log::info!(
+                    "Super-Agent settled deferred delegation {} after its wake turn closed",
+                    delegation.delegation_id
+                );
+                let report = delegation
+                    .last_report
+                    .clone()
+                    .unwrap_or_else(|| "Completed delegation".to_string());
+                if let Some(rt) = ctx.get_runtime() {
+                    if let Some(view) = ctx
+                        .worker_runtime
+                        .set_status(&delegation.delegation_id, "completed", Some(report))
+                    {
+                        emit_worker_updated(&rt.events, &view);
+                    }
+                    rt.events.emit(
+                        SUPER_AGENT_UPDATED_EVENT,
+                        json!({
+                            "delegationId": delegation.delegation_id,
+                            "missionId": delegation.mission_id,
+                            "status": "completed",
+                        }),
+                    );
+                    crate::chief_delivery::schedule_chief_delivery(
+                        coord.store().clone(),
+                        rt.delivery_router.clone(),
+                        Arc::clone(&rt.sessions),
+                        rt.events.clone(),
+                        delegation.delegation_id.clone(),
+                        delegation.mission_id.clone(),
+                    );
+                }
+            }
+            Ok(false) => {}
+            Err(error) => log::warn!(
+                "Super-Agent deferred settlement for delegation {} failed: {error:#}",
+                delegation.delegation_id
+            ),
+        }
+    }
+}
+
+/// A wake job that a `Waiting` delegation was parked on was cancelled and the
+/// owning session could not be woken. Transition those delegations to `Failed`
+/// — never `Completed` — so `cascade_blocked_downstream` keeps dependent
+/// missions from being released by a job the upstream never saw finish.
+fn fail_waiting_delegations_after_cancelled_wake(
+    ctx: &SuperAgentRuntimeCtx,
+    session_id: &str,
+    job_id: &str,
+) {
+    let waiting: Vec<DelegationRecord> = match ctx.super_agent_store.list_delegations() {
+        Ok(rows) => rows
+            .into_iter()
+            .filter(|delegation| {
+                delegation.status == DelegationStatus::Waiting
+                    && delegation.session_id.as_deref() == Some(session_id)
+            })
+            .collect(),
+        Err(error) => {
+            log::warn!(
+                "Super-Agent cancel settlement could not list delegations for session {session_id}: {error:#}"
+            );
+            return;
+        }
+    };
+    for delegation in waiting {
+        let coord = ctx.build_coordinator();
+        let report = format!(
+            "Interrupted: background wake job {job_id} was cancelled and session {session_id} \
+             could not be woken; the delegation never observed a completed run, so downstream \
+             stays blocked."
+        );
+        match coord.transition_delegation(
+            &delegation.delegation_id,
+            DelegationStatus::Failed,
+            Some(&report),
+        ) {
+            Ok(true) => {
+                log::info!(
+                    "Super-Agent failed parked delegation {} after wake job {job_id} was cancelled without a wakeup",
+                    delegation.delegation_id
+                );
+                if let Some(rt) = ctx.get_runtime() {
+                    if let Some(view) = ctx.worker_runtime.set_status(
+                        &delegation.delegation_id,
+                        "failed",
+                        Some(report.clone()),
+                    ) {
+                        emit_worker_updated(&rt.events, &view);
+                    }
+                    rt.events.emit(
+                        SUPER_AGENT_UPDATED_EVENT,
+                        json!({
+                            "delegationId": delegation.delegation_id,
+                            "missionId": delegation.mission_id,
+                            "status": "failed",
+                        }),
+                    );
+                    crate::chief_delivery::schedule_chief_delivery(
+                        coord.store().clone(),
+                        rt.delivery_router.clone(),
+                        Arc::clone(&rt.sessions),
+                        rt.events.clone(),
+                        delegation.delegation_id.clone(),
+                        delegation.mission_id.clone(),
+                    );
+                }
+            }
+            Ok(false) => {}
+            Err(error) => log::warn!(
+                "Super-Agent cancel settlement for delegation {} failed: {error:#}",
+                delegation.delegation_id
+            ),
+        }
+    }
+}
+
 impl SuperAgentRuntimeCtx {
     fn get_runtime(&self) -> Option<NativeRuntimeHandles> {
         self.runtime
@@ -1784,6 +1976,18 @@ impl SuperAgentRuntimeCtx {
         );
         let worker_ctx = self.clone();
         let delegation_ctx = self.clone();
+        // Idempotent: the monitor reads the latest hook before each wake
+        // delivery, so re-registering on every coordinator build is safe.
+        let hook_ctx = self.clone();
+        crate::mcp_orchestration::set_wake_settlement_hook(Arc::new(move |session_id| {
+            settle_deferred_delegations_for_session(&hook_ctx, session_id);
+        }));
+        let cancel_hook_ctx = self.clone();
+        crate::mcp_orchestration::set_wake_cancel_no_delivery_hook(Arc::new(
+            move |session_id, job_id| {
+                fail_waiting_delegations_after_cancelled_wake(&cancel_hook_ctx, session_id, job_id);
+            },
+        ));
         SuperAgentCoordinator::new(
             self.super_agent_store.clone(),
             memory,
@@ -1791,6 +1995,7 @@ impl SuperAgentRuntimeCtx {
                 base_dir: Some(self.base_dir.clone()),
             }),
         )
+        .with_session_probe(Arc::new(DaemonSessionWakeJobProbe))
         .with_worker_launch_hook(Arc::new(move |workspace_path, worker| {
             spawn_daemon_worker(worker_ctx.clone(), workspace_path, worker);
         }))
@@ -1801,10 +2006,12 @@ impl SuperAgentRuntimeCtx {
 }
 
 fn map_worker_template_to_preset(template_id: &str) -> &'static str {
+    // The six full-scenario core modes only: the retired `code` recipe folds into `standard`,
+    // and the retired `verify` recipe (verification-gate loop) lives on inside `autopilot`.
     match template_id.trim().to_ascii_lowercase().as_str() {
-        "coder" | "frontend" => "code",
+        "coder" | "frontend" => "standard",
         "researcher" => "research",
-        "verifier" => "verify",
+        "verifier" => "autopilot",
         _ => "standard",
     }
 }
@@ -3176,14 +3383,47 @@ fn spawn_daemon_worker(
 }
 
 fn settle_delegation(
+    ctx: &SuperAgentRuntimeCtx,
     rt: &NativeRuntimeHandles,
     coord: &SuperAgentCoordinator,
     delegation: &DelegationRecord,
     status: DelegationStatus,
     report: &str,
-) {
-    match coord.transition_delegation(&delegation.delegation_id, status, Some(report)) {
-        Ok(true) if matches!(status, DelegationStatus::Completed | DelegationStatus::Failed) => {
+) -> bool {
+    // `Completed` is gated on the bound session's wake_on_complete background
+    // jobs: while any is active (or its wakeup turn is still open) the
+    // delegation parks in `Waiting`, and neither downstream missions nor Chief
+    // delivery may be released.
+    let settlement =
+        coord.settle_delegation_turn(&delegation.delegation_id, status, Some(report));
+    match settlement {
+        Ok(DelegationSettlement::DeferredToBackgroundJobs { job_ids }) => {
+            log::info!(
+                "Delegation {} deferred; session waits on wake job(s) {job_ids:?}",
+                delegation.delegation_id
+            );
+            let waiting_note =
+                flint_super_agent::deferred_waiting_report(Some(report), &job_ids);
+            if let Some(view) = ctx
+                .worker_runtime
+                .set_status(&delegation.delegation_id, "waiting", Some(waiting_note))
+            {
+                emit_worker_updated(&rt.events, &view);
+            }
+            rt.events.emit(
+                SUPER_AGENT_UPDATED_EVENT,
+                json!({
+                    "delegationId": delegation.delegation_id,
+                    "missionId": delegation.mission_id,
+                    "status": "waiting",
+                    "waitingJobIds": job_ids,
+                }),
+            );
+            true
+        }
+        Ok(DelegationSettlement::Settled)
+            if matches!(status, DelegationStatus::Completed | DelegationStatus::Failed) =>
+        {
             crate::chief_delivery::schedule_chief_delivery(
                 coord.store().clone(),
                 rt.delivery_router.clone(),
@@ -3192,11 +3432,20 @@ fn settle_delegation(
                 delegation.delegation_id.clone(),
                 delegation.mission_id.clone(),
             );
+            false
         }
-        Ok(_) => {}
-        Err(_) => crate::chief_delivery::log_delivery(
-            &delegation.delegation_id, &delegation.mission_id, "", "failed", "", "transition_failed",
-        ),
+        Ok(DelegationSettlement::Settled) => false,
+        Err(_) => {
+            crate::chief_delivery::log_delivery(
+                &delegation.delegation_id,
+                &delegation.mission_id,
+                "",
+                "failed",
+                "",
+                "transition_failed",
+            );
+            false
+        }
     }
 }
 
@@ -3266,7 +3515,7 @@ fn spawn_daemon_delegation(
             Err(err) => {
                 ctx.tracked_delegation_sessions
                     .remove(&delegation.delegation_id);
-                settle_delegation(&rt, &coord, &delegation, DelegationStatus::Failed, &err);
+                settle_delegation(&ctx, &rt, &coord, &delegation, DelegationStatus::Failed, &err);
                 if let Some(view) = ctx.worker_runtime.set_status(
                     &delegation.delegation_id,
                     crate::worktree_runtime::delegation_status_to_wire(DelegationStatus::Failed),
@@ -3560,22 +3809,23 @@ fn spawn_daemon_delegation(
             ),
             Err(err) => (DelegationStatus::Failed, err),
         };
-        settle_delegation(&rt, &coord, &delegation, final_status, &report);
-        let wire_status = crate::worktree_runtime::delegation_status_to_wire(final_status);
-        if let Some(view) =
-            ctx.worker_runtime
-                .set_status(&delegation.delegation_id, wire_status, Some(report))
-        {
-            emit_worker_updated(&rt.events, &view);
+        if !settle_delegation(&ctx, &rt, &coord, &delegation, final_status, &report) {
+            let wire_status = crate::worktree_runtime::delegation_status_to_wire(final_status);
+            if let Some(view) =
+                ctx.worker_runtime
+                    .set_status(&delegation.delegation_id, wire_status, Some(report))
+            {
+                emit_worker_updated(&rt.events, &view);
+            }
+            rt.events.emit(
+                SUPER_AGENT_UPDATED_EVENT,
+                json!({
+                    "delegationId": delegation.delegation_id,
+                    "missionId": delegation.mission_id,
+                    "status": final_status.as_str(),
+                }),
+            );
         }
-        rt.events.emit(
-            SUPER_AGENT_UPDATED_EVENT,
-            json!({
-                "delegationId": delegation.delegation_id,
-                "missionId": delegation.mission_id,
-                "status": final_status.as_str(),
-            }),
-        );
     });
 }
 
@@ -3706,6 +3956,12 @@ impl FlintNativeStore {
                 }
             }
         }
+
+        // Autopilot unattended runs must sleep while their session still has wake_on_complete
+        // background jobs. Install the daemon-side probe once; presets query it per turn.
+        let _ = flint_harness::presets::autopilot::install_autopilot_wake_job_probe(Arc::new(
+            |session_id: &str| DaemonSessionWakeJobProbe.active_wake_jobs(session_id),
+        ));
 
         Self {
             worktrees: DaemonWorktreeManager::new(Some(base_dir.clone())),
@@ -6266,6 +6522,24 @@ async fn stop_unified_worker(
                 let _ = rt.acp_bridge.cancel_session(&session_id).await;
             }
         }
+        // Cancellation must not leave orphaned wake jobs or an eternal wait:
+        // tear down every running wake_on_complete job bound to the session
+        // (tracked map first, then the persisted binding for deferred waits).
+        let wake_session = delegation
+            .session_id
+            .clone()
+            .filter(|session| !session.trim().is_empty());
+        if let Some(wake_session) = wake_session {
+            if let Some(adapter) = crate::mcp_orchestration::live_bg_job_adapter() {
+                let cancelled = adapter.cancel_session_wake_jobs(&wake_session).await;
+                if !cancelled.is_empty() {
+                    log::info!(
+                        "Cancelled {} background wake job(s) of stopped delegation {trimmed_id}: {cancelled:?}",
+                        cancelled.len()
+                    );
+                }
+            }
+        }
 
         let updated = store
             .worker_runtime
@@ -6766,11 +7040,104 @@ fn register_memory2_commands(router: &mut DaemonRouter, store: Arc<FlintNativeSt
                         serde_json::from_value(write_val.clone()).map_err(|err| {
                             format!("Invalid cloud embedding config parameters: {err}")
                         })?;
+                    let updated_api_key = config
+                        .api_key
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned);
                     let engine = store.open_memory_engine(req).await?;
                     let view = engine
                         .set_cloud_embedding_config(config)
                         .await
                         .map_err(|err| err.to_string())?;
+
+                    // Keep Chief's cloud vector key in sync when both use CloudOpenAi on the
+                    // same endpoint/model (or when Chief has no key yet), so users paste once.
+                    if let Some(new_key) = updated_api_key {
+                        let coord = store.coordinator();
+                        if let Ok(chief_cfg) = coord.memory().get_vector_config().await {
+                            let same_target = chief_cfg.provider_kind
+                                == flint_super_agent::VectorProviderKind::CloudOpenAi
+                                && (!chief_cfg.has_api_key
+                                    || chief_cfg.endpoint.trim().is_empty()
+                                    || (chief_cfg
+                                        .endpoint
+                                        .trim()
+                                        .eq_ignore_ascii_case(view.endpoint.trim())
+                                        && chief_cfg
+                                            .model
+                                            .trim()
+                                            .eq_ignore_ascii_case(view.model.trim())));
+                            if same_target {
+                                if let Ok(synced) = coord
+                                    .memory()
+                                    .set_vector_config(flint_super_agent::VectorModelConfigWrite {
+                                        enabled: chief_cfg.enabled,
+                                        provider_kind: chief_cfg.provider_kind,
+                                        endpoint: if chief_cfg.endpoint.trim().is_empty() {
+                                            view.endpoint.clone()
+                                        } else {
+                                            chief_cfg.endpoint
+                                        },
+                                        model: if chief_cfg.model.trim().is_empty() {
+                                            view.model.clone()
+                                        } else {
+                                            chief_cfg.model
+                                        },
+                                        dimensions: chief_cfg.dimensions,
+                                        api_key: Some(new_key),
+                                    })
+                                    .await
+                                {
+                                    if let Ok(val) = to_json_value(&synced) {
+                                        events.emit(SUPER_AGENT_UPDATED_EVENT, val);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Trigger a deduplicated background embedding backfill when cloud embeddings
+                    // are enabled with a stored key so missing historical vectors catch up immediately.
+                    if view.enabled && view.has_api_key {
+                        static EMBEDDING_BACKFILL_ACTIVE: std::sync::atomic::AtomicBool =
+                            std::sync::atomic::AtomicBool::new(false);
+                        if EMBEDDING_BACKFILL_ACTIVE
+                            .compare_exchange(
+                                false,
+                                true,
+                                std::sync::atomic::Ordering::AcqRel,
+                                std::sync::atomic::Ordering::Acquire,
+                            )
+                            .is_ok()
+                        {
+                            let bg_events = events.clone();
+                            tokio::spawn(async move {
+                                struct BackfillGuard(&'static std::sync::atomic::AtomicBool);
+                                impl Drop for BackfillGuard {
+                                    fn drop(&mut self) {
+                                        self.0.store(false, std::sync::atomic::Ordering::Release);
+                                    }
+                                }
+                                let _guard = BackfillGuard(&EMBEDDING_BACKFILL_ACTIVE);
+                                match engine.backfill_configured_embeddings().await {
+                                    Ok(()) => {
+                                        bg_events.emit(
+                                            MEMORY_UPDATED_EVENT,
+                                            json!({ "action": "embedding_backfill_completed" }),
+                                        );
+                                    }
+                                    Err(err) => {
+                                        log::warn!(
+                                            "memory: post-config background embedding backfill failed: {err}"
+                                        );
+                                    }
+                                }
+                            });
+                        }
+                    }
+
                     events.emit(
                         MEMORY_UPDATED_EVENT,
                         json!({ "action": "embedding_config_updated" }),
@@ -8918,6 +9285,21 @@ mod tests {
             .unwrap();
         assert!(!masked.contains("super-secret"));
 
+        // Chief vector config should seamlessly inherit/sync the cloud embedding key
+        let chief_cfg = router
+            .dispatch("flint_super_agent_vector_config_get", json!({}), events.clone())
+            .await;
+        assert!(chief_cfg.error.is_none(), "chief vector get failed: {:?}", chief_cfg.error);
+        assert_eq!(chief_cfg.result.as_ref().unwrap()["hasApiKey"], true);
+        assert_eq!(
+            chief_cfg.result.as_ref().unwrap()["endpoint"],
+            "https://api.example.com/v1"
+        );
+        assert_eq!(
+            chief_cfg.result.as_ref().unwrap()["model"],
+            "text-embedding-3-small"
+        );
+
         // Forget entry
         let forgotten = router
             .dispatch(
@@ -10907,8 +11289,9 @@ mod tests {
                     session_id: "child-session", turn_id: "child-turn", engine, reused_session: false,
                 }).unwrap();
             }
-            settle_delegation(&rt, &coord, &d, status, "private outcome");
-            settle_delegation(&rt, &coord, &d, status, "duplicate");
+            let ctx = store.runtime_ctx();
+            settle_delegation(&ctx, &rt, &coord, &d, status, "private outcome");
+            settle_delegation(&ctx, &rt, &coord, &d, status, "duplicate");
             let req = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.unwrap().unwrap();
             assert_eq!(req["sessionId"], sid);
             assert_eq!(req["workspaceId"], chief.id);
@@ -11324,6 +11707,126 @@ mod tests {
         assert_eq!(stale.result.unwrap(), json!({"updated": false}));
         assert!(rx.try_recv().is_err());
         let _ = fs::remove_dir_all(dir);
+    }
+
+    // -----------------------------------------------------------------------
+    // P1-1: a cancellation-notice turn that closes without a rerun fails
+    // parked delegations instead of silently settling them as Completed.
+    // -----------------------------------------------------------------------
+
+    // The marker lives in a process-wide static; serialize the tests that
+    // touch it (unique session ids keep cross-file concurrency safe too).
+    static BG_CANCEL_MARKER_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+        std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+    /// Dispatches a mission and parks its delegation in `Waiting`, bound to
+    /// `session_id` — the state a wake-job cancellation notice interrupts.
+    fn park_waiting_delegation(
+        store: &Arc<FlintNativeStore>,
+        label: &str,
+        session_id: &str,
+    ) -> DelegationRecord {
+        let coord = store
+            .coordinator()
+            .with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+        let delegation = coord
+            .dispatch_mission(DispatchMissionRequest {
+                caller_tier: Some(AgentTier::Chief),
+                lead_assistant_id: "lead".into(),
+                title: format!("wake-cancel-{label}"),
+                ..Default::default()
+            })
+            .unwrap()
+            .delegation
+            .unwrap();
+        coord
+            .store()
+            .bind_delegation(
+                &delegation.delegation_id,
+                DelegationBinding {
+                    target_workspace_id: "ws",
+                    project_workspace_id: None,
+                    session_id,
+                    turn_id: "t",
+                    engine: "ACP",
+                    reused_session: false,
+                },
+            )
+            .unwrap();
+        coord
+            .transition_delegation(&delegation.delegation_id, DelegationStatus::Waiting, None)
+            .unwrap();
+        delegation
+    }
+
+    #[tokio::test]
+    async fn unrecovered_cancel_notice_fails_parked_delegations_instead_of_settling() {
+        let _guard = BG_CANCEL_MARKER_LOCK.lock().await;
+        let (base, store, _router, _events, _ws, _sessions, _kernel) =
+            setup_router_with_runtime("sa-cancel-marker-fail").await;
+        let ctx = store.runtime_ctx();
+        let session = format!("sa-cancel-fail-{}", &Uuid::new_v4().simple().to_string()[..8]);
+        let delegation = park_waiting_delegation(&store, "fail", &session);
+
+        // The monitor delivered the cancellation notice to the reachable
+        // session; the worker then closes its turn without rerunning a wake
+        // job and without failing the delegation itself.
+        crate::mcp_orchestration::mark_unrecovered_cancelled_wake(&session, "job_cancelled");
+
+        settle_deferred_delegations_for_session(&ctx, &session);
+
+        let status = store
+            .super_agent_store()
+            .get_delegation(&delegation.delegation_id)
+            .unwrap()
+            .unwrap()
+            .status;
+        assert_eq!(
+            status,
+            DelegationStatus::Failed,
+            "a notice turn closed without a rerun must fail parked delegations"
+        );
+        // The marker is consumed exactly once by the settlement entry.
+        assert!(
+            crate::mcp_orchestration::take_unrecovered_cancelled_wake(&session).is_none(),
+            "unrecovered-cancel marker must be consumed by the settlement entry"
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
+    async fn rerun_wake_job_clears_cancel_marker_and_settles_completed() {
+        let _guard = BG_CANCEL_MARKER_LOCK.lock().await;
+        let (base, store, _router, _events, _ws, _sessions, _kernel) =
+            setup_router_with_runtime("sa-cancel-marker-rerun").await;
+        let ctx = store.runtime_ctx();
+        let session = format!("sa-cancel-rerun-{}", &Uuid::new_v4().simple().to_string()[..8]);
+        let delegation = park_waiting_delegation(&store, "rerun", &session);
+
+        crate::mcp_orchestration::mark_unrecovered_cancelled_wake(&session, "job_cancelled");
+        // The worker reruns the operation as a new wake_on_complete job:
+        // `job_start` clears the marker, so the new job's completion settles
+        // the delegation normally instead of failing it.
+        crate::mcp_orchestration::clear_unrecovered_cancelled_wake(&session);
+
+        settle_deferred_delegations_for_session(&ctx, &session);
+
+        let status = store
+            .super_agent_store()
+            .get_delegation(&delegation.delegation_id)
+            .unwrap()
+            .unwrap()
+            .status;
+        assert_eq!(
+            status,
+            DelegationStatus::Completed,
+            "a rerun clears the marker; settlement proceeds as Completed"
+        );
+        assert!(
+            crate::mcp_orchestration::take_unrecovered_cancelled_wake(&session).is_none(),
+            "no pending marker may survive a rerun"
+        );
+        let _ = fs::remove_dir_all(base);
     }
 
     #[tokio::test]

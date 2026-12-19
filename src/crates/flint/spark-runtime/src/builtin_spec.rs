@@ -129,7 +129,7 @@ pub const BUILTIN_SPARKS: &[BuiltinSparkBundle] = &[
     },
     BuiltinSparkBundle {
         id: "builtin-flint-wave",
-        version: 1,
+        version: 2,
         meta_json: include_str!("builtin/assets/flint-wave/meta.json"),
         html: include_str!("builtin/assets/flint-wave/index.html"),
         css: include_str!("builtin/assets/flint-wave/style.css"),

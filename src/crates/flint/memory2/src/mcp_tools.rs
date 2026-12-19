@@ -137,17 +137,50 @@ pub fn tool_specs() -> Vec<MemoryToolSpec> {
 /// canonical key wins (even if invalid); otherwise the first alias wins.
 /// Leave unrelated keys and non-object inputs for the normal validator.
 pub fn normalize_tool_arguments(name: &str, args: &mut Value) {
+    if let Some(raw) = args.as_str() {
+        let trimmed = raw.trim();
+        if trimmed.starts_with('{') {
+            if let Ok(parsed @ Value::Object(_)) = serde_json::from_str::<Value>(trimmed) {
+                *args = parsed;
+            }
+        }
+    }
+    let Some(object) = args.as_object_mut() else {
+        return;
+    };
     let (canonical, aliases): (&str, &[&str]) = match name {
         TOOL_MEMORY_SEARCH => ("limit", &["top_k", "topK"]),
         TOOL_MEMORY_REMEMBER => ("text", &["content", "body", "fact", "memory"]),
         _ => return,
     };
-    let Some(object) = args.as_object_mut() else {
-        return;
-    };
     for &alias in aliases {
         if let Some(value) = object.remove(alias) {
             object.entry(canonical).or_insert(value);
+        }
+    }
+    // Normalize common model-written `scope: "workspace"` alias to `"project"`.
+    if let Some(Value::String(scope)) = object.get("scope") {
+        if scope.trim().eq_ignore_ascii_case("workspace") {
+            object.insert("scope".to_string(), Value::String("project".to_string()));
+        }
+    }
+    // Accept single-element `scopes: ["global"]` on search when `scope` is absent.
+    if name == TOOL_MEMORY_SEARCH && !object.contains_key("scope") {
+        let single_scope = object.get("scopes").and_then(|v| {
+            let arr = v.as_array()?;
+            if arr.len() != 1 {
+                return None;
+            }
+            let s = arr[0].as_str()?.trim();
+            Some(if s.eq_ignore_ascii_case("workspace") {
+                "project".to_string()
+            } else {
+                s.to_string()
+            })
+        });
+        if let Some(normalized) = single_scope {
+            object.remove("scopes");
+            object.insert("scope".to_string(), Value::String(normalized));
         }
     }
 }
@@ -346,8 +379,15 @@ fn ensure_known_keys(arguments: &Value, allowed: &[&str]) -> MemoryResult<()> {
         ));
     };
     if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
+        let hint = match key.as_str() {
+            "queries" => " (use singular `query` string)",
+            "scopes" => " (use singular `scope`: global, assistant, or project)",
+            "importance" => " (use `durability`: evergreen, volatile, or ephemeral)",
+            "entry" => " (pass fields at the top level instead of nesting under `entry`)",
+            _ => "",
+        };
         return Err(MemoryError::InvalidEntry(format!(
-            "unknown memory tool argument: {key}"
+            "unknown memory tool argument: {key}{hint}"
         )));
     }
     Ok(())
@@ -423,7 +463,10 @@ mod tests {
     async fn memory_argument_aliases_reach_the_core_parser() {
         let dir = tempfile::tempdir().unwrap();
         let engine = MemoryEngine::open_with_secrets(
-            MemoryRoots::new(dir.path().join("memory")),
+            MemoryRoots::new(dir.path().join("memory")).with_project(
+                dir.path().join("project-memory"),
+                dir.path().join("project"),
+            ),
             Arc::new(InMemorySecretStore::new()),
         )
         .unwrap();
@@ -460,5 +503,54 @@ mod tests {
                 .unwrap_err();
             assert!(err.to_string().contains(expected_error), "{err}");
         }
+    }
+
+    #[tokio::test]
+    async fn memory_tools_tolerate_stringified_json_workspace_scope_and_give_clear_hints() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = MemoryEngine::open_with_secrets(
+            MemoryRoots::new(dir.path().join("memory")).with_project(
+                dir.path().join("project-memory"),
+                dir.path().join("project"),
+            ),
+            Arc::new(InMemorySecretStore::new()),
+        )
+        .unwrap();
+
+        let saved = handle_tool_call(
+            &engine,
+            TOOL_MEMORY_REMEMBER,
+            &json!(r#"{"text":"Tolerance check fact","scope":"workspace"}"#),
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved["entry"]["text"], "Tolerance check fact");
+
+        let found = handle_tool_call(
+            &engine,
+            TOOL_MEMORY_SEARCH,
+            &json!({"query": "Tolerance", "scopes": ["global"]}),
+        )
+        .await
+        .unwrap();
+        assert!(found["hits"].is_array());
+
+        let err_queries = handle_tool_call(
+            &engine,
+            TOOL_MEMORY_SEARCH,
+            &json!({"queries": ["a"]}),
+        )
+        .await
+        .unwrap_err();
+        assert!(err_queries.to_string().contains("singular `query`"), "{err_queries}");
+
+        let err_imp = handle_tool_call(
+            &engine,
+            TOOL_MEMORY_REMEMBER,
+            &json!({"text": "x", "importance": "high"}),
+        )
+        .await
+        .unwrap_err();
+        assert!(err_imp.to_string().contains("durability"), "{err_imp}");
     }
 }

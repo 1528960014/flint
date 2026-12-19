@@ -1,0 +1,265 @@
+/**
+ * Session-level adaptive task dock above the composer.
+ * Collapsed: a single ~36px row. Expanded: the detail panel pops upward and
+ * never covers the composer input.
+ */
+
+.flint-task-dock {
+  position: relative;
+  width: 100%;
+  max-width: var(--openbitfun-control-flow-chat-transcript-max-width);
+  flex-shrink: 0;
+
+  &__row {
+    display: flex;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    width: 100%;
+    min-height: 36px;
+    padding: var(--openbitfun-space-1) var(--openbitfun-space-3);
+    font-size: var(--openbitfun-type-flow-support-font-size);
+    line-height: var(--openbitfun-type-flow-support-line-height);
+    color: var(--openbitfun-color-content-secondary);
+    text-align: left;
+    cursor: pointer;
+    background: var(--prism-glass-composer, var(--flint-glass-floating));
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+    border-radius: var(--openbitfun-radius-md);
+    transition:
+      border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy);
+
+    &:hover {
+      border-color: var(--flint-hairline-elevated);
+      color: var(--openbitfun-color-content-primary);
+    }
+  }
+
+  &__spinner {
+    flex-shrink: 0;
+    color: var(--openbitfun-color-accent-default);
+    animation: flint-task-dock-spin 1s linear infinite;
+  }
+
+  &__mode-dot {
+    flex-shrink: 0;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--openbitfun-color-content-muted);
+  }
+
+  &__mode-label {
+    flex-shrink: 0;
+    font-weight: var(--openbitfun-type-label-sm-font-weight);
+    color: var(--openbitfun-color-content-secondary);
+  }
+
+  &__summary {
+    display: flex;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    min-width: 0;
+    flex: 1 1 auto;
+    overflow: hidden;
+  }
+
+  &__summary-part {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+
+    &:not(:first-child)::before {
+      content: '·';
+      margin-right: var(--openbitfun-space-2);
+      color: var(--openbitfun-color-content-muted);
+    }
+  }
+
+  &__heartbeat {
+    flex-shrink: 0;
+    margin-left: auto;
+    color: var(--openbitfun-color-content-muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  &__chevron {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    color: var(--openbitfun-color-content-muted);
+  }
+
+  &__panel-link {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    color: var(--openbitfun-color-content-muted);
+    border-radius: var(--openbitfun-radius-sm);
+
+    &:hover {
+      color: var(--openbitfun-color-content-primary);
+      background: color-mix(in srgb, var(--openbitfun-color-content-muted) 14%, transparent);
+    }
+  }
+
+  // Expanded detail panel: pops upward, never covers the input.
+  &__panel {
+    position: absolute;
+    bottom: calc(100% + var(--openbitfun-space-2));
+    left: 0;
+    right: 0;
+    z-index: var(--openbitfun-layer-overlay);
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-2);
+    max-height: 280px;
+    overflow-y: auto;
+    padding: var(--openbitfun-space-3);
+    background: var(--prism-glass-composer, var(--flint-glass-floating));
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline-elevated);
+    border-radius: var(--openbitfun-radius-md);
+    box-shadow: var(--flint-shadow-composer);
+  }
+
+  &__panel-goal {
+    display: flex;
+    align-items: baseline;
+    gap: var(--openbitfun-space-2);
+    min-width: 0;
+  }
+
+  &__panel-goal-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--openbitfun-color-content-primary);
+    font-weight: var(--openbitfun-type-label-sm-font-weight);
+  }
+
+  &__panel-label {
+    flex-shrink: 0;
+    color: var(--openbitfun-color-content-muted);
+  }
+
+  &__panel-attention {
+    display: flex;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    padding: var(--openbitfun-space-2) var(--openbitfun-space-3);
+    color: var(--openbitfun-color-status-warning-content, var(--openbitfun-color-content-primary));
+    background: color-mix(in srgb, var(--openbitfun-color-status-warning-border, var(--flint-hairline)) 18%, transparent);
+    border: var(--openbitfun-border-width-default) solid var(--openbitfun-color-status-warning-border, var(--flint-hairline));
+    border-radius: var(--openbitfun-radius-sm);
+  }
+
+  &__panel-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-1);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  &__panel-item {
+    display: flex;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    min-width: 0;
+
+    &[data-openbitfun-status='done'] .flint-task-dock__panel-item-title {
+      color: var(--openbitfun-color-content-muted);
+      text-decoration: line-through;
+    }
+  }
+
+  &__panel-item-title {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--openbitfun-color-content-primary);
+  }
+
+  &__panel-item-status {
+    flex-shrink: 0;
+    color: var(--openbitfun-color-content-muted);
+  }
+
+  &__panel-meta {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-1);
+  }
+
+  &__panel-meta-row {
+    display: flex;
+    align-items: baseline;
+    gap: var(--openbitfun-space-2);
+    min-width: 0;
+  }
+
+  &__panel-mono {
+    font-family: var(--openbitfun-font-mono, monospace);
+    font-size: var(--openbitfun-type-flow-support-font-size);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  // Attention state (blocked milestone / human confirmation needed).
+  &--attention &__row {
+    border-color: var(--openbitfun-color-status-warning-border, var(--flint-hairline));
+    color: var(--openbitfun-color-status-warning-content, var(--openbitfun-color-content-primary));
+  }
+
+  // Freehand: an ultra-thin single-line run pulse.
+  &--pulse &__row {
+    min-height: 24px;
+    padding-block: 0;
+    border-radius: var(--openbitfun-radius-sm);
+    opacity: 0.82;
+  }
+
+  &__status-icon {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    color: var(--openbitfun-color-content-muted);
+    font-size: 11px;
+
+    &--done {
+      color: var(--openbitfun-color-status-success-content, var(--openbitfun-color-content-primary));
+    }
+
+    &--in_progress {
+      color: var(--openbitfun-color-accent-default);
+    }
+
+    &--blocked,
+    &--failed {
+      color: var(--openbitfun-color-status-danger-content);
+    }
+
+    &--cancelled {
+      color: var(--openbitfun-color-content-muted);
+    }
+  }
+}
+
+@keyframes flint-task-dock-spin {
+  from {
+    transform: rotate(0deg);
+  }
+
+  to {
+    transform: rotate(360deg);
+  }
+}

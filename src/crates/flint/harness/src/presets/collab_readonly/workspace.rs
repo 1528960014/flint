@@ -205,7 +205,9 @@ impl Project {
             }
             for child in self.list(&dir, &mut remaining)? {
                 if child.is_dir {
-                    stack.push(child.path);
+                    if !flint_kernel::ports::skip_search_dir(&child.name) {
+                        stack.push(child.path);
+                    }
                 } else if !visit(&child.path) {
                     return Ok(());
                 }
@@ -347,16 +349,40 @@ impl WorkspacePort for CollabWorkspacePort {
         .map_err(|_| denied())?
     }
 
-    async fn glob(&self, pattern: &str, max_results: usize) -> Result<Vec<String>> {
+    // Always use the pinned project handle and its no-follow traversal, even
+    // when the enclosing host session normally permits unrestricted reads.
+    async fn glob_with_policy(
+        &self,
+        pattern: &str,
+        subdir: Option<&Path>,
+        max_results: usize,
+        _policy: flint_kernel::config::BashPermissionPolicy,
+        _cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<Vec<String>> {
+        self.glob(pattern, subdir, max_results).await
+    }
+
+    async fn glob(
+        &self,
+        pattern: &str,
+        subdir: Option<&Path>,
+        max_results: usize,
+    ) -> Result<Vec<String>> {
         let project = self.require_project()?;
         let trimmed = pattern.trim();
         check_relative(trimmed)?;
-        let re = compile_glob_regex(trimmed)?;
+        let start = subdir.map(relative).transpose()?.unwrap_or_default();
+        let pattern = trimmed.to_owned();
         let limit = max_results.clamp(1, 5_000);
         tokio::task::spawn_blocking(move || {
+            let re = compile_glob_regex(&pattern)?;
             let mut out = Vec::new();
-            project.visit_files(String::new(), |rel| {
-                if re.is_match(rel) {
+            let prefix = format!("{start}/");
+            project.visit_files(start, |rel| {
+                let candidate = rel.strip_prefix(&prefix).unwrap_or_else(|| {
+                    if prefix == "/" { rel } else { rel.rsplit('/').next().unwrap_or(rel) }
+                });
+                if re.is_match(candidate) {
                     out.push(rel.to_string());
                 }
                 out.len() < limit
@@ -378,13 +404,14 @@ impl WorkspacePort for CollabWorkspacePort {
         if pattern.is_empty() || pattern.len() > 2048 {
             return Err(denied());
         }
-        let re = Regex::new(pattern).map_err(|_| denied())?;
+        let pattern = pattern.to_owned();
         let start = match subdir {
             Some(p) if !p.as_os_str().is_empty() => relative(p)?,
             _ => String::new(),
         };
         let limit = max_matches.clamp(1, 2_000);
         tokio::task::spawn_blocking(move || {
+            let re = Regex::new(&pattern).map_err(|_| denied())?;
             let mut matches = Vec::new();
             project.visit_files(start, |rel| {
                 if matches.len() >= limit {

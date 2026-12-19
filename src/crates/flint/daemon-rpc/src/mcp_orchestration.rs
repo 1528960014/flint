@@ -92,7 +92,18 @@ const BG_JOB_LOG_LIMIT_NOTICE: &[u8] =
 const BG_JOB_PIPE_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 const BG_JOB_LIVE_EMIT_THROTTLE: Duration = Duration::from_millis(500);
 const BG_JOB_WAKEUP_TAIL_LINES: usize = 25;
-const BG_JOB_WAKEUP_ORIGIN: &str = "flint_bg_job";
+pub(crate) const BG_JOB_WAKEUP_ORIGIN: &str = "flint_bg_job";
+// Safety net for the deferred-settlement watcher: if the wakeup turn never
+// emits a terminal event (e.g. exotic engine), settlement re-runs anyway. The
+// hook is probe-gated, so a premature call re-defers instead of settling.
+const BG_JOB_WAKEUP_TURN_GRACE: Duration = Duration::from_secs(2 * 60 * 60);
+/// Turn lifecycle events whose payload carries `sessionId`; a wake job's
+/// deferred delegation settles only after one of these closes the wakeup turn.
+const BG_JOB_TURN_CLOSE_EVENTS: [&str; 3] = [
+    "agentic://dialog-turn-completed",
+    "agentic://dialog-turn-failed",
+    "agentic://dialog-turn-cancelled",
+];
 
 /// Canonical local workspace root used as the isolation key for MCP tokens,
 /// item queries, and worker operations. Remote, relative, or traversal paths
@@ -116,7 +127,7 @@ fn path_is_within(path: &Path, base: &Path) -> bool {
     norm_path == norm_base || norm_path.starts_with(&norm_base)
 }
 
-fn block_on_daemon<F, T>(future: F) -> Result<T, McpToolError>
+pub(crate) fn block_on_daemon<F, T>(future: F) -> Result<T, McpToolError>
 where
     F: Future<Output = T> + Send + 'static,
     T: Send + 'static,
@@ -486,9 +497,15 @@ struct DaemonBackgroundJobView {
     #[serde(skip_serializing_if = "Option::is_none")]
     last_output_line: Option<String>,
     line_count: usize,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
+    output_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_output_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     on_complete_prompt: Option<String>,
     wake_on_complete: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shell: Option<String>,
     dismissed: bool,
 }
 
@@ -498,17 +515,89 @@ struct DaemonBackgroundJobDetail {
     #[serde(flatten)]
     job: DaemonBackgroundJobView,
     tail_lines: Vec<String>,
+    #[serde(default)]
+    log_bytes: Option<u64>,
+    #[serde(default)]
+    log_modified_at: Option<String>,
 }
 
 struct LiveBackgroundJob {
     view: DaemonBackgroundJobView,
     tail: VecDeque<String>,
+    pending: [Option<(usize, String)>; 2],
+    latest_stream: usize,
     started_instant: Instant,
     cancel_token: CancellationToken,
+    // Set by an explicit external `job_cancel` so the monitor can tell the
+    // owning session about the cancellation; teardown stays silent.
+    cancel_notice: AtomicBool,
     finished: watch::Receiver<bool>,
 }
 
+impl DaemonBackgroundJobDetail {
+    // Stat outside the registry and job locks. The log can lag the pipe, or stop
+    // growing at the raw cap; its size and mtime are not output counters.
+    fn snapshot(
+        mut job: DaemonBackgroundJobView,
+        memory: Option<Vec<String>>,
+        limit: usize,
+    ) -> Self {
+        let path = PathBuf::from(&job.log_path);
+        let meta = std::fs::metadata(&path).ok();
+        let log_bytes = meta.as_ref().map(|m| m.len());
+        let log_modified_at = meta.and_then(|m| m.modified().ok())
+            .map(|t| chrono::DateTime::<Utc>::from(t).to_rfc3339());
+        let tail_lines = match memory {
+            Some(lines) if job.log_truncated || (!lines.is_empty()
+                && log_bytes.unwrap_or_default() <= job.output_bytes) => lines,
+            fallback => {
+                let disk = read_tail_lines_from_file(&path, limit);
+                if disk.is_empty() { fallback.unwrap_or_default() } else { disk }
+            }
+        };
+        if !job.log_truncated && log_bytes.unwrap_or_default() > job.output_bytes {
+            job.output_bytes = log_bytes.unwrap_or_default();
+            if let Some(modified) = &log_modified_at {
+                let parsed = |s: &str| chrono::DateTime::parse_from_rfc3339(s).ok();
+                if parsed(modified) > job.last_output_at.as_deref().and_then(parsed) {
+                    job.last_output_at = Some(modified.clone());
+                }
+                if job.status.is_active() && parsed(modified) > parsed(&job.updated_at) {
+                    job.updated_at = modified.clone();
+                }
+            }
+        }
+        if let Some(last) = tail_lines.iter().rev().map(|s| s.trim()).find(|s| !s.is_empty()) {
+            job.last_output_line = Some(truncate_chars(last, 240));
+        }
+        Self { job, tail_lines, log_bytes, log_modified_at }
+    }
+}
+
 impl LiveBackgroundJob {
+    fn status_tail(&self, limit: usize) -> Vec<String> {
+        let mut lines = self.tail_slice(limit);
+        for stream in [1 - self.latest_stream, self.latest_stream] {
+            if let Some((at, line)) = &self.pending[stream] {
+                // A stalled partial on the other pipe must not hide newer lines.
+                let newer = self.view.line_count.saturating_sub(*at);
+                if newer < limit {
+                    lines.insert(lines.len().saturating_sub(newer), line.clone());
+                }
+            }
+        }
+        lines.drain(..lines.len().saturating_sub(limit));
+        lines
+    }
+
+    fn record_output(&mut self, bytes: usize) {
+        if bytes > 0 {
+            self.view.output_bytes = self.view.output_bytes.saturating_add(bytes as u64);
+            self.view.updated_at = Utc::now().to_rfc3339();
+            self.view.last_output_at = Some(self.view.updated_at.clone());
+        }
+    }
+
     fn append_line(&mut self, clean: String) {
         self.view.line_count = self.view.line_count.saturating_add(1);
         let clean_trimmed = clean.trim();
@@ -528,18 +617,102 @@ impl LiveBackgroundJob {
     }
 }
 
+// The daemon router awaits the handler in this task. Keep the capability out
+// of RPC parameters: callers cannot forge a generation or claim another job.
+tokio::task_local! {
+    static WAKE_COMMIT: WakeCommit;
+}
+
+#[derive(Clone)]
+pub(crate) struct WakeCommit {
+    jobs: Arc<TokioMutex<LiveBackgroundJobs>>,
+    job: DaemonBackgroundJobView,
+    cancel: CancellationToken,
+}
+
+impl WakeCommit {
+    pub(crate) fn current(origin: Option<&str>, session: &str) -> Option<Self> {
+        if origin != Some(BG_JOB_WAKEUP_ORIGIN) { return None; }
+        WAKE_COMMIT.try_with(|cap| cap.clone()).ok().filter(|cap| cap.job.session_id == session)
+    }
+
+    // No await between consuming the generation and the actual queue mutation.
+    // Do not hold the jobs lock through RPC dispatch, persistence or queue drain.
+    pub(crate) async fn commit(&self, enqueue: impl FnOnce()) -> bool {
+        let mut jobs = self.jobs.lock().await;
+        if self.cancel.is_cancelled() || !jobs.claim_wakeup(&self.job) { return false; }
+        enqueue();
+        true
+    }
+}
+
 #[derive(Default)]
 struct LiveBackgroundJobs {
     closing: bool,
     by_id: HashMap<String, Arc<TokioMutex<LiveBackgroundJob>>>,
+    latest_wakeup: HashMap<BgWakeKey, String>,
 }
 
+// Only a rerun of the same operation supersedes its predecessor. Distinct
+// commands and explicit follow-ups in the same session remain independent.
+#[derive(Hash, Eq, PartialEq)]
+struct BgWakeKey {
+    session: String,
+    workspace: String,
+    cwd: String,
+    title: String,
+    command: String,
+    follow_up: Option<String>,
+}
+
+impl BgWakeKey {
+    fn new(job: &DaemonBackgroundJobView) -> Self {
+        Self {
+            session: job.session_id.clone(),
+            workspace: job.workspace_path.clone(),
+            cwd: job.cwd.clone(),
+            title: job.title.clone(),
+            command: job.command.clone(),
+            follow_up: job.on_complete_prompt.clone(),
+        }
+    }
+}
+
+impl LiveBackgroundJobs {
+    fn register_wakeup(&mut self, job: &DaemonBackgroundJobView) {
+        self.latest_wakeup.insert(BgWakeKey::new(job), job.id.clone());
+    }
+
+    fn revoke_wakeup(&mut self, id: &str) {
+        self.latest_wakeup.retain(|_, current| current != id);
+    }
+
+    fn claim_wakeup(&mut self, job: &DaemonBackgroundJobView) -> bool {
+        let key = BgWakeKey::new(job);
+        if self.latest_wakeup.get(&key) != Some(&job.id) {
+            return false;
+        }
+        self.latest_wakeup.remove(&key);
+        !self.closing && !job.dismissed && job.wake_on_complete
+            && !job.session_id.trim().is_empty()
+            && matches!(job.status, BackgroundJobStatus::Completed | BackgroundJobStatus::Failed)
+    }
+}
+
+/// `notice` marks an explicit external cancellation (`job_cancel`): the owning
+/// session still waits on this job and must be told about it. Teardown
+/// cancellations (`cancel_session_wake_jobs`) pass `false` — the session is
+/// going away and nothing is parked on a wakeup anymore.
 async fn cancel_live_bg_job(
     live: Arc<TokioMutex<LiveBackgroundJob>>,
+    notice: bool,
 ) -> Result<DaemonBackgroundJobView, String> {
     let mut finished = {
         let job = live.lock().await;
         if job.view.status.is_active() {
+            if notice {
+                job.cancel_notice.store(true, Ordering::SeqCst);
+            }
             job.cancel_token.cancel();
         }
         job.finished.clone()
@@ -552,6 +725,126 @@ async fn cancel_live_bg_job(
         .map_err(|_| "Background job monitor stopped before finalizing".to_string())?;
     let view = live.lock().await.view.clone();
     Ok(view)
+}
+
+/// Waits until `session_id`'s just-dispatched wakeup turn closes, with a
+/// bounded timeout so deferred settlements can never wait forever.
+async fn wait_for_session_turn_close(
+    rx: &mut tokio::sync::broadcast::Receiver<crate::HostEventEnvelope>,
+    session_id: &str,
+) {
+    let deadline = tokio::time::Instant::now() + BG_JOB_WAKEUP_TURN_GRACE;
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep_until(deadline) => return,
+            recv = rx.recv() => match recv {
+                Ok(env) => {
+                    if env.payload.get("sessionId").and_then(Value::as_str) != Some(session_id) {
+                        continue;
+                    }
+                    if BG_JOB_TURN_CLOSE_EVENTS.contains(&env.event.as_str()) {
+                        return;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            },
+        }
+    }
+}
+
+/// Hook invoked after a wake-type background job and its wakeup turn have
+/// closed; the Super-Agent runtime uses it to re-run deferred settlements.
+pub type WakeSettlementHook = Arc<dyn Fn(&str) + Send + Sync>;
+
+static LIVE_BG_JOB_ADAPTER: StdMutex<Option<DaemonMcpRuntimeAdapter>> = StdMutex::new(None);
+
+/// Process-wide adapter for the Super-Agent runtime's session wake-job probe.
+/// Registered by the first `job_start` (the only way background jobs come to
+/// exist) and consulted afterwards by the wake-job probe.
+pub(crate) fn live_bg_job_adapter() -> Option<DaemonMcpRuntimeAdapter> {
+    LIVE_BG_JOB_ADAPTER.lock().ok().and_then(|guard| guard.clone())
+}
+
+fn register_live_bg_job_adapter(adapter: DaemonMcpRuntimeAdapter) {
+    if let Ok(mut guard) = LIVE_BG_JOB_ADAPTER.lock() {
+        *guard = Some(adapter);
+    }
+}
+
+static WAKE_SETTLEMENT_HOOK: StdMutex<Option<WakeSettlementHook>> = StdMutex::new(None);
+
+/// Installs the hook the background-job monitor calls once a session's wake
+/// job and its wakeup turn have closed, so deferred Super-Agent delegation
+/// settlements re-run (see `SuperAgentCoordinator::settle_deferred_delegation`).
+pub fn set_wake_settlement_hook(hook: WakeSettlementHook) {
+    if let Ok(mut guard) = WAKE_SETTLEMENT_HOOK.lock() {
+        *guard = Some(hook);
+    }
+}
+
+fn wake_settlement_hook() -> Option<WakeSettlementHook> {
+    WAKE_SETTLEMENT_HOOK.lock().ok().and_then(|guard| guard.clone())
+}
+
+pub type WakeCancelNoDeliveryHook = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
+static WAKE_CANCEL_NO_DELIVERY_HOOK: StdMutex<Option<WakeCancelNoDeliveryHook>> =
+    StdMutex::new(None);
+
+/// Installs the hook the background-job monitor calls when a session's wake
+/// job was cancelled but the session could not be woken, so parked Super-Agent
+/// delegations are failed explicitly instead of silently released downstream.
+pub fn set_wake_cancel_no_delivery_hook(hook: WakeCancelNoDeliveryHook) {
+    if let Ok(mut guard) = WAKE_CANCEL_NO_DELIVERY_HOOK.lock() {
+        *guard = Some(hook);
+    }
+}
+
+fn wake_cancel_no_delivery_hook() -> Option<WakeCancelNoDeliveryHook> {
+    WAKE_CANCEL_NO_DELIVERY_HOOK
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone())
+}
+
+/// Sessions whose cancellation-notice turn closed without the worker rerunning
+/// a wake job or failing the parked delegations itself. Maps session_id to the
+/// cancelled job_id; consumed exactly once by the settlement entry so a bare
+/// turn close can never silently release deferred settlements as Completed.
+static UNRECOVERED_CANCELLED_WAKES: std::sync::LazyLock<StdMutex<HashMap<String, String>>> =
+    std::sync::LazyLock::new(|| StdMutex::new(HashMap::new()));
+
+/// Marks a delivered cancellation notice whose outcome is still pending: the
+/// notified session must either rerun a wake job (clearing the marker in
+/// `job_start`) or explicitly fail its parked delegations.
+pub(crate) fn mark_unrecovered_cancelled_wake(session_id: &str, job_id: &str) {
+    if session_id.trim().is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = UNRECOVERED_CANCELLED_WAKES.lock() {
+        guard.insert(session_id.to_string(), job_id.to_string());
+    }
+}
+
+/// Called by `job_start`: rerunning a wake job is an active retry that
+/// supersedes any pending unrecovered-cancellation marker for the session.
+pub(crate) fn clear_unrecovered_cancelled_wake(session_id: &str) {
+    if session_id.trim().is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = UNRECOVERED_CANCELLED_WAKES.lock() {
+        guard.remove(session_id);
+    }
+}
+
+/// Consumed exactly once by the settlement entry: a pending marker routes the
+/// settlement into the explicit-failure path instead of a Completed release.
+pub(crate) fn take_unrecovered_cancelled_wake(session_id: &str) -> Option<String> {
+    UNRECOVERED_CANCELLED_WAKES
+        .lock()
+        .ok()?
+        .remove(session_id)
 }
 
 /// Shared runtime handles injected into every workspace MCP backend.
@@ -632,6 +925,82 @@ impl DaemonMcpRuntimeAdapter {
     pub fn emit_event(&self, event: &str, payload: Value) {
         if let Some(bus) = self.events.read().ok().and_then(|guard| guard.clone()) {
             bus.emit(event.to_string(), payload);
+        }
+    }
+
+    /// Job IDs that will still wake `session_id`: running `wake_on_complete`
+    /// jobs plus finished jobs whose wakeup prompt has not been committed yet.
+    /// Non-waking, dismissed, and cancelled jobs never block settlement.
+    pub async fn active_wake_job_ids(&self, session_id: &str) -> Vec<String> {
+        let jobs = self.live_bg_jobs.lock().await;
+        let mut ids: Vec<String> = Vec::new();
+        for (id, live) in jobs.by_id.iter() {
+            let view = live.lock().await.view.clone();
+            if view.session_id == session_id
+                && view.wake_on_complete
+                && !view.dismissed
+                && view.status.is_active()
+            {
+                ids.push(id.clone());
+            }
+        }
+        // A job that already finished but whose wakeup prompt has not been
+        // committed (or delivered) yet must still hold the session open.
+        for (key, id) in &jobs.latest_wakeup {
+            if key.session == session_id && !ids.contains(id) {
+                ids.push(id.clone());
+            }
+        }
+        ids
+    }
+
+    /// Best-effort cancellation of the session's running wake jobs. Returns
+    /// the IDs whose process trees were torn down. Used when a mission or
+    /// delegation is cancelled so no orphaned process or wait survives.
+    pub async fn cancel_session_wake_jobs(&self, session_id: &str) -> Vec<String> {
+        let targets: Vec<(String, Arc<TokioMutex<LiveBackgroundJob>>)> = {
+            let jobs = self.live_bg_jobs.lock().await;
+            let mut targets = Vec::new();
+            for (id, live) in jobs.by_id.iter() {
+                let is_target = {
+                    let view = live.lock().await.view.clone();
+                    view.session_id == session_id
+                        && view.wake_on_complete
+                        && !view.dismissed
+                        && view.status.is_active()
+                };
+                if is_target {
+                    targets.push((id.clone(), Arc::clone(live)));
+                }
+            }
+            targets
+        };
+        let mut cancelled = Vec::with_capacity(targets.len());
+        for (id, live) in targets {
+            // Teardown cancellation: the owning session is going away, so no
+            // cancellation notice is injected for it.
+            if cancel_live_bg_job(live, false).await.is_ok() {
+                cancelled.push(id);
+            }
+        }
+        cancelled
+    }
+
+    /// Retracts a terminal job's still-pending wakeup registration. Called when
+    /// the owning session re-reads the finished job via `job_status`: the model
+    /// already knows the outcome, so delivering the queued wake would only burn
+    /// another turn. Atomic against wakeup dispatch — `WakeCommit::commit`
+    /// holds `live_bg_jobs` through both the registry claim and the queue push,
+    /// so a claim either completed before this revoke (the dedicated queue
+    /// command retracts the parked prompt) or fails afterwards (nothing was
+    /// enqueued).
+    async fn revoke_terminal_wakeup(&self, job: &DaemonBackgroundJobView) {
+        if job.status.is_active() || !job.wake_on_complete {
+            return;
+        }
+        let mut jobs = self.live_bg_jobs.lock().await;
+        if jobs.latest_wakeup.get(&BgWakeKey::new(job)) == Some(&job.id) {
+            jobs.revoke_wakeup(&job.id);
         }
     }
 
@@ -1185,9 +1554,22 @@ impl OrchestrationBackend for DaemonOrchestrationBackend {
 
     fn item_show(&self, key: ItemKey) -> Result<ItemDetailView, McpToolError> {
         let store = self.item_store();
-        let detail = store
-            .get(&map_item_key(key))
-            .map_err(|error| map_store_error(error, None))?;
+        let is_mission_id = matches!(&key, ItemKey::Id(id) if id.trim().starts_with("msn_"));
+        let mission_id_hint = match &key {
+            ItemKey::Id(id) => id.trim().to_string(),
+            ItemKey::Number(_) => String::new(),
+        };
+        let detail = store.get(&map_item_key(key)).map_err(|error| {
+            let mapped = map_store_error(error, None);
+            if is_mission_id {
+                McpToolError::invalid_params(format!(
+                    "{} — `{mission_id_hint}` looks like a Super Agent mission ID; call `super_agent_overview(missionId=\"{mission_id_hint}\")` instead",
+                    mapped.message
+                ))
+            } else {
+                mapped
+            }
+        })?;
         Ok(ItemDetailView {
             item: map_item_view(detail.item),
             events: detail.events.into_iter().map(map_item_event).collect(),
@@ -1442,6 +1824,8 @@ struct StartJobRequest {
     on_complete_prompt: Option<String>,
     #[serde(default = "default_wake_on_complete", alias = "wake_on_complete")]
     wake_on_complete: bool,
+    #[serde(default, alias = "shell")]
+    shell: Option<String>,
 }
 
 fn default_wake_on_complete() -> bool {
@@ -1466,6 +1850,10 @@ struct ReadJobRequest {
     job_id: String,
     #[serde(default, alias = "tail_lines")]
     tail_lines: Option<usize>,
+    // Caller's own session: when it matches the job's session and the job is
+    // terminal, its queued wakeup notification is retracted (stale-wake denoise).
+    #[serde(default, alias = "session_id")]
+    session_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1726,22 +2114,116 @@ fn build_bg_wakeup_prompt(
     out
 }
 
-fn build_shell_command(command: &str, cwd: &Path) -> Command {
-    #[cfg(windows)]
-    let mut cmd = {
-        let mut c = create_tokio_command("powershell.exe");
-        let utf8_wrapped = format!(
-            "$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); {command}"
-        );
-        c.args(["-NoProfile", "-NonInteractive", "-Command", &utf8_wrapped]);
-        c
-    };
-    #[cfg(not(windows))]
-    let mut cmd = {
-        let mut c = create_tokio_command("sh");
-        c.args(["-lc", command]);
-        c
-    };
+// The wrapper is pure string formatting and must also exist on non-Windows
+// hosts: `BgJobShell::resolve` type-checks the PowerShell branch everywhere.
+fn powershell_bg_command(command: &str) -> String {
+    // Set encoding before fetching the writers: changing it resets Console.Out.
+    // Leave the command last to preserve PowerShell's exit semantics.
+    format!(
+        "$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); \
+         & {{ foreach ($stream in @('Out','Error')) {{ \
+             $handle = if ($stream -eq 'Out') {{ [Console]::OpenStandardOutput() }} \
+                       else {{ [Console]::OpenStandardError() }}; \
+             $writer = [IO.StreamWriter]::new($handle, $OutputEncoding); \
+             $writer.AutoFlush = $true; \
+             if ($stream -eq 'Out') {{ [Console]::SetOut($writer) }} \
+             else {{ [Console]::SetError($writer) }} \
+         }} }}; {command}"
+    )
+}
+
+/// Shell family for a managed background job. `auto` keeps the historical
+/// platform default: Windows PowerShell 5.1, otherwise `sh -lc`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BgJobShell {
+    Auto,
+    PowerShell,
+    Bash,
+}
+
+impl BgJobShell {
+    fn parse(raw: Option<&str>) -> Result<Self, McpToolError> {
+        match raw.map(str::trim).filter(|s| !s.is_empty()) {
+            None => Ok(Self::Auto),
+            Some(value) => match value.to_ascii_lowercase().as_str() {
+                "auto" => Ok(Self::Auto),
+                "powershell" => Ok(Self::PowerShell),
+                "bash" => Ok(Self::Bash),
+                other => Err(McpToolError::invalid_params(format!(
+                    "shell must be one of \"auto\", \"powershell\", or \"bash\" (got {other:?})"
+                ))),
+            },
+        }
+    }
+
+    /// Shell actually used, surfaced in the job view so callers can verify
+    /// which interpreter executed their command.
+    fn label(self, is_windows: bool) -> &'static str {
+        match (self, is_windows) {
+            (Self::Bash, _) => "bash",
+            (_, true) => "powershell",
+            (_, false) => "sh",
+        }
+    }
+
+    /// Fully resolved launch plan. Pure so tests can exercise both platform
+    /// branches from any host without spawning a process.
+    fn resolve(self, command: &str, is_windows: bool) -> BgJobShellPlan {
+        if is_windows {
+            match self {
+                Self::Auto | Self::PowerShell => BgJobShellPlan {
+                    label: "powershell",
+                    program: "powershell.exe".to_string(),
+                    args: vec![
+                        "-NoProfile".to_string(),
+                        "-NonInteractive".to_string(),
+                        "-Command".to_string(),
+                        powershell_bg_command(command),
+                    ],
+                    env: Vec::new(),
+                },
+                Self::Bash => BgJobShellPlan {
+                    label: "bash",
+                    program: "bash".to_string(),
+                    args: vec!["-lc".to_string(), command.to_string()],
+                    // Git Bash rewrites POSIX-looking args into Windows paths;
+                    // disable that and pin UTF-8 like the ExecCommand lane.
+                    env: vec![
+                        ("MSYS_NO_PATHCONV".to_string(), "1".to_string()),
+                        ("LANG".to_string(), "C.UTF-8".to_string()),
+                        ("LC_ALL".to_string(), "C.UTF-8".to_string()),
+                    ],
+                },
+            }
+        } else {
+            if matches!(self, Self::PowerShell) {
+                log::warn!(
+                    "job_start shell=powershell on a non-Windows host; falling back to sh -lc"
+                );
+            }
+            BgJobShellPlan {
+                label: "sh",
+                program: "sh".to_string(),
+                args: vec!["-lc".to_string(), command.to_string()],
+                env: Vec::new(),
+            }
+        }
+    }
+}
+
+struct BgJobShellPlan {
+    label: &'static str,
+    program: String,
+    args: Vec<String>,
+    env: Vec<(String, String)>,
+}
+
+fn build_shell_command_for_plan(plan: &BgJobShellPlan, cwd: &Path) -> Command {
+    let mut cmd = create_tokio_command(&plan.program);
+    cmd.args(&plan.args);
+    for (key, value) in &plan.env {
+        cmd.env(key, value);
+    }
     cmd.current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1749,59 +2231,114 @@ fn build_shell_command(command: &str, cwd: &Path) -> Command {
     cmd
 }
 
-// Batch complete lines when available. For an unterminated line, return a
-// bounded piece instead of growing a String until LF. Keep the partial piece
-// on self: selecting the other pipe must not lose bytes already consumed.
+/// Resolution outcome for `shell="bash"` on Windows. `Fallback` keeps the
+/// historical bare `"bash"` lookup, which may hit the WSL2 stub.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum WindowsBashResolution {
+    GitBash(PathBuf),
+    PathBash(PathBuf),
+    Fallback,
+}
+
+/// Detects a WSL2 bash in disguise: `C:\\Windows\\System32\\bash.exe` and the
+/// per-user `WindowsApps` alias both launch WSL, not Git Bash. The component
+/// match is case-insensitive, and forward-slash paths split into components on
+/// every host so the tests stay platform-agnostic.
+fn is_windows_system_bash(path: &Path) -> bool {
+    path.components().any(|component| {
+        let name = component.as_os_str().to_string_lossy().to_ascii_lowercase();
+        matches!(name.as_str(), "system32" | "windowsapps")
+    })
+}
+
+/// Git Bash install roots, most authoritative first. `env_lookup` is injected
+/// so tests can exercise the chain without touching the process environment.
+fn windows_bash_program_dirs(env_lookup: impl Fn(&str) -> Option<String>) -> Vec<PathBuf> {
+    let non_empty = |value: Option<String>| {
+        value
+            .map(PathBuf::from)
+            .filter(|dir| !dir.as_os_str().is_empty())
+    };
+    let mut roots = Vec::new();
+    for variable in ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"] {
+        if let Some(dir) = non_empty(env_lookup(variable)) {
+            roots.push(dir.join("Git"));
+        }
+    }
+    if let Some(local) = non_empty(env_lookup("LOCALAPPDATA")) {
+        roots.push(local.join("Programs").join("Git"));
+    }
+    roots
+}
+
+/// `bin\\bash.exe` (login shell, supports `-lc`) before `usr\\bin\\bash.exe`
+/// within each root, roots in declaration order.
+fn git_bash_candidate_paths(roots: &[PathBuf]) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    for root in roots {
+        candidates.push(root.join("bin").join("bash.exe"));
+        candidates.push(root.join("usr").join("bin").join("bash.exe"));
+    }
+    candidates
+}
+
+/// `bash.exe` candidates from a raw `PATH` value, split with the platform's
+/// own separator semantics via `env::split_paths`.
+fn bash_candidates_from_path(path_value: &str) -> Vec<PathBuf> {
+    std::env::split_paths(std::ffi::OsStr::new(path_value))
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(|dir| dir.join("bash.exe"))
+        .collect()
+}
+
+/// Prefers a real Git Bash installation and explicitly skips the WSL2
+/// `System32`/`WindowsApps` stubs during the `PATH` scan. Only when nothing is
+/// found does the caller fall back to bare `"bash"` with a diagnostic log.
+fn resolve_windows_bash_executable() -> WindowsBashResolution {
+    let roots = windows_bash_program_dirs(|key| std::env::var(key).ok());
+    if let Some(path) = git_bash_candidate_paths(&roots)
+        .into_iter()
+        .find(|path| path.is_file())
+    {
+        return WindowsBashResolution::GitBash(path);
+    }
+    if let Ok(path_value) = std::env::var("PATH") {
+        let candidates = bash_candidates_from_path(&path_value).into_iter().filter(
+            |path| path.is_file() && !is_windows_system_bash(path),
+        );
+        if let Some(path) = candidates.into_iter().next() {
+            return WindowsBashResolution::PathBash(path);
+        }
+    }
+    WindowsBashResolution::Fallback
+}
+
+// Publish every available read, including short prompts and CR-only progress.
+// fill_buf is cancellation safe; line assembly belongs to BgJobLinePrefix.
 struct BgJobPipe<R> {
     reader: BufReader<R>,
-    partial: Vec<u8>,
     closed: bool,
 }
 
 impl<R: AsyncRead + Unpin> BgJobPipe<R> {
     fn new(pipe: R) -> Self {
         Self {
-            reader: BufReader::new(pipe),
-            partial: Vec::new(),
+            reader: BufReader::with_capacity(BG_JOB_PIPE_CHUNK_BYTES, pipe),
             closed: false,
         }
     }
 
     async fn next_chunk(&mut self) -> Vec<u8> {
-        loop {
-            let available = match self.reader.fill_buf().await {
-                Ok([]) => break,
-                Ok(bytes) => bytes,
-                Err(error) => {
-                    log::warn!("Background job pipe read failed: {error}");
-                    break;
-                }
-            };
-            let room = BG_JOB_PIPE_CHUNK_BYTES - self.partial.len();
-            let available = &available[..available.len().min(room)];
-            let n = available
-                .iter()
-                .rposition(|&b| b == b'\n')
-                .map_or(available.len(), |i| i + 1);
-            self.partial.extend_from_slice(&available[..n]);
-            self.reader.consume(n);
-            if self.partial.ends_with(b"\n") || self.partial.len() == BG_JOB_PIPE_CHUNK_BYTES {
-                return std::mem::take(&mut self.partial);
+        let bytes = match self.reader.fill_buf().await {
+            Ok(bytes) => bytes.to_vec(),
+            Err(error) => {
+                log::warn!("Background job pipe read failed: {error}");
+                Vec::new()
             }
-        }
-        self.closed = true;
-        std::mem::take(&mut self.partial)
-    }
-
-    fn take_buffered(&mut self) -> Vec<u8> {
-        let mut out = std::mem::take(&mut self.partial);
-        let buffered = self.reader.buffer();
-        if !buffered.is_empty() {
-            let n = buffered.len();
-            out.extend_from_slice(buffered);
-            self.reader.consume(n);
-        }
-        out
+        };
+        self.closed = bytes.is_empty();
+        self.reader.consume(bytes.len());
+        bytes
     }
 }
 
@@ -1844,7 +2381,8 @@ impl BgJobLog {
             self.truncated = true;
             self.file.write_all(BG_JOB_LOG_LIMIT_NOTICE).await?;
         }
-        Ok(())
+        // Tokio's last write may still be in flight when write_all returns.
+        self.file.flush().await
     }
 
     async fn finish(mut self, tail: &[String]) -> std::io::Result<()> {
@@ -1885,37 +2423,11 @@ async fn drain_bg_job_output(
             _ = stop_drain.cancelled() => None,
         };
         let Some((stream, bytes)) = next else {
-            // Drain timed out with an escaped/still-open pipe writer: flush any
-            // buffered partial bytes (including unread bytes already sitting in
-            // BufReader) to disk BEFORE acquiring `live.lock().await`, matching
-            // the normal path so we never perform async file I/O while holding
-            // the live job mutex.
-            let partials = [stdout.take_buffered(), stderr.take_buffered()];
-            for pipe_partial in &partials {
-                if !pipe_partial.is_empty() {
-                    if let Some(file) = &mut log {
-                        if let Err(error) = file.record(pipe_partial).await {
-                            log::warn!(
-                                "Background job log write failed during timeout flush: {error}"
-                            );
-                            log = None;
-                        }
-                    }
-                }
-            }
-            let log_truncated = log.as_ref().is_none_or(|f| f.truncated);
-            {
-                let mut guard = live.lock().await;
-                let before = guard.view.line_count;
-                if partials.iter().any(|p| !p.is_empty()) {
-                    guard.view.log_truncated |= log_truncated;
-                }
-                for (idx, pipe_partial) in partials.iter().enumerate() {
-                    prefixes[idx].consume(pipe_partial, true, |line| guard.append_line(line));
-                }
-                if guard.view.line_count != before {
-                    guard.view.updated_at = Utc::now().to_rfc3339();
-                }
+            // Every consumed byte was already flushed; finalize previews only.
+            let mut guard = live.lock().await;
+            guard.pending = [None, None];
+            for prefix in &mut prefixes {
+                prefix.consume(&[], true, |line| guard.append_line(line));
             }
             break;
         };
@@ -1937,10 +2449,14 @@ async fn drain_bg_job_output(
                 stderr.closed
             };
             prefixes[stream].consume(&bytes, eof, |line| guard.append_line(line));
-            let changed = guard.view.line_count != before;
-            if changed {
-                guard.view.updated_at = Utc::now().to_rfc3339();
+            guard.record_output(bytes.len());
+            if !bytes.is_empty() {
+                guard.latest_stream = stream;
             }
+            let at = guard.view.line_count;
+            guard.pending[stream] = (!prefixes[stream].0.is_empty())
+                .then(|| (at, bg_job_line_preview(&prefixes[stream].0)));
+            let changed = !bytes.is_empty() || guard.view.line_count != before;
             if changed && last_emit.elapsed() >= BG_JOB_LIVE_EMIT_THROTTLE {
                 last_emit = Instant::now();
                 Some(guard.view.clone())
@@ -2020,8 +2536,17 @@ async fn supervise_bg_job(
 
 impl BackgroundJobBackend for DaemonBackgroundJobBackend {
     fn job_start(&self, arguments: Value) -> Result<Value, McpToolError> {
-        let mut request: StartJobRequest = serde_json::from_value(arguments)
-            .map_err(|error| McpToolError::invalid_params(error.to_string()))?;
+        let mut request: StartJobRequest = serde_json::from_value(arguments).map_err(|error| {
+            let msg = error.to_string();
+            let hint = if msg.contains("unknown field `description`") {
+                " (use `title` instead of `description`)"
+            } else if msg.contains("missing field `sessionId`") {
+                " (pass the active Flint sessionId)"
+            } else {
+                ""
+            };
+            McpToolError::invalid_params(format!("{msg}{hint}"))
+        })?;
         if request.session_id.trim().is_empty() {
             return Err(McpToolError::invalid_params("sessionId must not be empty"));
         }
@@ -2031,6 +2556,7 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
         if request.command.trim().is_empty() {
             return Err(McpToolError::invalid_params("command must not be empty"));
         }
+        let shell = BgJobShell::parse(request.shell.as_deref())?;
         if request.workspace_path.trim().is_empty() {
             request.workspace_path = self.workspace_root.to_string_lossy().into_owned();
         }
@@ -2049,6 +2575,9 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
         }
 
         let adapter = self.adapter.clone();
+        // The probe (and with it deferred delegation settlement) can only ever
+        // ask about jobs this adapter started, so registering here is race-free.
+        register_live_bg_job_adapter(adapter.clone());
         let jobs_dir = adapter.flint_native.bg_jobs_dir().to_path_buf();
         let job_id = format!("job_{}", &Uuid::new_v4().simple().to_string()[..12]);
         let log_path = jobs_dir.join(format!("{job_id}.log"));
@@ -2069,8 +2598,11 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
             log_truncated: false,
             last_output_line: None,
             line_count: 0,
+            output_bytes: 0,
+            last_output_at: None,
             on_complete_prompt: request.on_complete_prompt,
             wake_on_complete: request.wake_on_complete,
+            shell: Some(shell.label(cfg!(windows)).to_string()),
             dismissed: false,
         };
 
@@ -2101,7 +2633,26 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
             // a private pgid, or suspended spawn + kill-on-close Job + resume.
             let spawned = {
                 let _runtime = handle.enter();
-                spawn_tokio(&mut build_shell_command(&view.command, &cwd_path))
+                let mut shell_plan = shell.resolve(&view.command, cfg!(windows));
+                if cfg!(windows) && shell == BgJobShell::Bash {
+                    // A bare "bash" on Windows resolves to the WSL2 stub at
+                    // C:\\Windows\\System32\\bash.exe, which breaks /c/... paths
+                    // and cannot see the Windows ~/.ssh/config. Prefer Git Bash.
+                    match resolve_windows_bash_executable() {
+                        WindowsBashResolution::GitBash(path)
+                        | WindowsBashResolution::PathBash(path) => {
+                            log::info!("job_start shell=bash resolved to {}", path.display());
+                            shell_plan.program = path.to_string_lossy().into_owned();
+                        }
+                        WindowsBashResolution::Fallback => log::warn!(
+                            "job_start shell=bash: no Git Bash installation found; falling back to \
+                             PATH \"bash\". If that resolves to the WSL2 stub \
+                             (C:\\Windows\\System32\\bash.exe), /c/... paths and the Windows \
+                             ~/.ssh/config will not work."
+                        ),
+                    }
+                }
+                spawn_tokio(&mut build_shell_command_for_plan(&shell_plan, &cwd_path))
             };
             let (mut child, tree) = match spawned {
                 Ok(owned) => owned,
@@ -2121,10 +2672,20 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
             let live = Arc::new(TokioMutex::new(LiveBackgroundJob {
                 view: view.clone(),
                 tail: VecDeque::with_capacity(MAX_BG_JOB_TAIL_LINES),
+                pending: [None, None],
+                latest_stream: 0,
                 started_instant: Instant::now(),
                 cancel_token: cancel_token.clone(),
+                cancel_notice: AtomicBool::new(false),
                 finished,
             }));
+            jobs.register_wakeup(&view);
+            if view.wake_on_complete && !view.session_id.trim().is_empty() {
+                // Rerunning a wake job is an active retry: it supersedes any
+                // unrecovered-cancellation marker left by an earlier cancelled
+                // wake job in this session.
+                clear_unrecovered_cancelled_wake(&view.session_id);
+            }
             jobs.by_id.insert(job_id.clone(), Arc::clone(&live));
             drop(jobs);
             persist_bg_job_view(&jobs_dir, &view);
@@ -2136,6 +2697,7 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
             handle.spawn({
                 let adapter = adapter.clone();
                 let jobs_dir = jobs_dir.clone();
+                let handle = handle.clone();
                 async move {
                     let stop_drain = CancellationToken::new();
                     let output = drain_bg_job_output(
@@ -2149,7 +2711,7 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
                     );
                     let exit = supervise_bg_job(child, tree, &cancel_token, &stop_drain, output).await;
 
-                    let (final_view, tail_for_wakeup, elapsed, should_wake) = {
+                    let (final_view, tail_for_wakeup, elapsed, should_wake, notify_on_cancel, cancelled_wake) = {
                         let mut guard = live.lock().await;
                         let finished = Utc::now().to_rfc3339();
                         let (final_status, exit_code) = match exit {
@@ -2171,11 +2733,20 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
                             && final_status != BackgroundJobStatus::Cancelled
                             && guard.view.wake_on_complete
                             && !guard.view.session_id.is_empty();
+                        // Set by an explicit external `job_cancel` while the job
+                        // was still running; teardown cancellations stay false.
+                        let notify_on_cancel = guard.cancel_notice.load(Ordering::SeqCst);
+                        let cancelled_wake = final_status == BackgroundJobStatus::Cancelled
+                            && guard.view.wake_on_complete
+                            && !guard.view.dismissed
+                            && !guard.view.session_id.trim().is_empty();
                         (
                             guard.view.clone(),
                             guard.tail_slice(BG_JOB_WAKEUP_TAIL_LINES),
                             guard.started_instant.elapsed(),
                             should_wake,
+                            notify_on_cancel,
+                            cancelled_wake,
                         )
                     };
                     persist_bg_job_view(&jobs_dir, &final_view);
@@ -2183,10 +2754,46 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
                         BG_JOB_UPDATED_EVENT,
                         serde_json::to_value(&final_view).unwrap_or(Value::Null),
                     );
-                    adapter.live_bg_jobs.lock().await.by_id.remove(&job_id);
+                    let should_wake = should_wake && !final_view.dismissed && adapter.sessions
+                        .load_session_metadata(SessionScope {
+                            workspace_path: Some(final_view.workspace_path.clone()),
+                            ..Default::default()
+                        }, &final_view.session_id)
+                        .await
+                        .is_ok_and(|meta| meta.is_some_and(|m| {
+                            m.session_id == final_view.session_id && m.status == SessionStatus::Active
+                        }));
+                    // Leave the generation revocable until chat_ai commits the prompt.
+                    let eligible = {
+                        let mut jobs = adapter.live_bg_jobs.lock().await;
+                        jobs.by_id.remove(&job_id);
+                        !jobs.closing && jobs.latest_wakeup.get(&BgWakeKey::new(&final_view)) == Some(&job_id)
+                    };
+                    // A cancelled wake job keeps its wakeup registration unless a
+                    // rerun superseded it; only then does its owner still need
+                    // to hear about the cancellation.
+                    let cancel_notice_expected = cancelled_wake
+                        && notify_on_cancel && {
+                            let jobs = adapter.live_bg_jobs.lock().await;
+                            jobs.latest_wakeup.get(&BgWakeKey::new(&final_view)) == Some(&final_view.id)
+                        };
                     let _ = finished_tx.send(true);
 
-                    if should_wake {
+                    // Deferred Super-Agent settlements must re-run once this
+                    // job's wakeup turn closes. Subscribe BEFORE dispatching
+                    // the wakeup so the watcher cannot miss the turn events.
+                    let settlement_hook = wake_settlement_hook();
+                    let mut wake_watch_rx = if settlement_hook.is_some()
+                        && final_view.wake_on_complete
+                        && !final_view.session_id.trim().is_empty()
+                    {
+                        Some(adapter.event_bus().subscribe())
+                    } else {
+                        None
+                    };
+
+                    let mut wake_dispatched = false;
+                    if eligible && should_wake && !cancel_token.is_cancelled() {
                         let wakeup_prompt =
                             build_bg_wakeup_prompt(&final_view, &tail_for_wakeup, elapsed);
                         let display_summary =
@@ -2196,6 +2803,7 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
                             "content": wakeup_prompt,
                             "mode": "queue",
                             "origin": BG_JOB_WAKEUP_ORIGIN,
+                            "bgJobId": final_view.id,
                             "composerDraft": {
                                 "value": display_summary,
                                 "contexts": [],
@@ -2205,9 +2813,12 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
                         if !final_view.workspace_path.trim().is_empty() {
                             params["workspacePath"] = json!(final_view.workspace_path);
                         }
-                        if let Err(error) = adapter
-                            .try_dispatch_command("flint_turn_enqueue_or_steer", params)
-                            .await
+                        let capability = WakeCommit {
+                            jobs: adapter.live_bg_jobs.clone(), job: final_view.clone(), cancel: cancel_token.clone(),
+                        };
+                        if let Err(error) = WAKE_COMMIT.scope(capability,
+                            adapter.try_dispatch_command("flint_turn_enqueue_or_steer", params)
+                        ).await
                         {
                             log::warn!(
                                 "Daemon background job {} wakeup delivery failed for session {}: {}",
@@ -2215,7 +2826,119 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
                                 final_view.session_id,
                                 error
                             );
+                        } else {
+                            wake_dispatched = true;
                         }
+                    }
+
+                    // A wake job cancelled while its session was still parked on
+                    // it must never silently release deferred settlements. Tell
+                    // the owning session so IT decides to retry or wrap up; when
+                    // the session can no longer be woken, fail parked delegations
+                    // explicitly via the no-delivery hook instead.
+                    let mut cancel_notice_dispatched = false;
+                    if cancel_notice_expected {
+                        let session_reachable = adapter.sessions
+                            .load_session_metadata(SessionScope {
+                                workspace_path: Some(final_view.workspace_path.clone()),
+                                ..Default::default()
+                            }, &final_view.session_id)
+                            .await
+                            .is_ok_and(|meta| meta.is_some_and(|m| {
+                                m.session_id == final_view.session_id && m.status == SessionStatus::Active
+                            }));
+                        if session_reachable {
+                            let mut cancelled_prompt =
+                                build_bg_wakeup_prompt(&final_view, &tail_for_wakeup, elapsed);
+                            cancelled_prompt.push_str(
+                                "The job was cancelled before it finished while this session was still waiting on it. Decide explicitly whether to retry it (job_start) or wrap up without it; nothing downstream may assume it completed.\n",
+                            );
+                            let mut params = json!({
+                                "sessionId": final_view.session_id,
+                                "content": cancelled_prompt,
+                                "mode": "queue",
+                                "origin": BG_JOB_WAKEUP_ORIGIN,
+                                "bgJobId": final_view.id,
+                                "composerDraft": {
+                                    "value": build_bg_wakeup_display_summary(&final_view, elapsed),
+                                    "contexts": [],
+                                    "pendingLargePastes": {},
+                                },
+                            });
+                            if !final_view.workspace_path.trim().is_empty() {
+                                params["workspacePath"] = json!(final_view.workspace_path);
+                            }
+                            match adapter
+                                .try_dispatch_command("flint_turn_enqueue_or_steer", params)
+                                .await
+                            {
+                                Ok(_) => {
+                                    cancel_notice_dispatched = true;
+                                    // The notice turn must end in a rerun (a
+                                    // new wake job clears the marker in
+                                    // `job_start`) or an explicit failure; a
+                                    // bare turn close fails parked delegations
+                                    // via the settlement entry instead of
+                                    // silently releasing them as Completed.
+                                    mark_unrecovered_cancelled_wake(
+                                        &final_view.session_id,
+                                        &final_view.id,
+                                    );
+                                }
+                                Err(error) => log::warn!(
+                                    "Daemon background job {} cancellation notice delivery failed for session {}: {}",
+                                    final_view.id,
+                                    final_view.session_id,
+                                    error
+                                ),
+                            }
+                        }
+                        if !cancel_notice_dispatched {
+                            if let Some(hook) = wake_cancel_no_delivery_hook() {
+                                let session = final_view.session_id.clone();
+                                let cancelled_job = final_view.id.clone();
+                                handle.spawn(async move {
+                                    let _ = tokio::task::spawn_blocking(move || {
+                                        hook(&session, &cancelled_job)
+                                    });
+                                });
+                            }
+                        }
+                    }
+                    adapter.live_bg_jobs.lock().await.revoke_wakeup(&job_id);
+
+                    // The settlement hook fires only after the session actually
+                    // saw the outcome: the terminal wakeup turn, or the
+                    // cancellation-notice turn. A cancelled job whose session
+                    // could not be woken settles through the no-delivery hook
+                    // (which fails parked delegations) — never as Completed.
+                    let wake_hook = if cancelled_wake {
+                        cancel_notice_dispatched.then_some(settlement_hook).flatten()
+                    } else {
+                        (final_view.wake_on_complete && !final_view.session_id.trim().is_empty())
+                            .then_some(settlement_hook)
+                            .flatten()
+                    };
+
+                    if let Some(hook) = wake_hook {
+                        let session = final_view.session_id.clone();
+                        handle.spawn(async move {
+                            if wake_dispatched || cancel_notice_dispatched {
+                                match wake_watch_rx.as_mut() {
+                                    Some(rx) => {
+                                        wait_for_session_turn_close(rx, &session).await;
+                                    }
+                                    // No event bus: bounded grace so the wakeup
+                                    // turn can still close before settlement.
+                                    None => {
+                                        tokio::time::sleep(BG_JOB_WAKEUP_TURN_GRACE).await;
+                                    }
+                                }
+                            }
+                            // Probe-gated: the hook re-defers when a new wake
+                            // job appeared, so speculative calls are safe.
+                            let _ = tokio::task::spawn_blocking(move || hook(&session));
+                        });
                     }
                 }
             });
@@ -2228,8 +2951,15 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
     }
 
     fn job_status(&self, arguments: Value) -> Result<Value, McpToolError> {
-        let request: ReadJobRequest = serde_json::from_value(arguments)
-            .map_err(|error| McpToolError::invalid_params(error.to_string()))?;
+        let request: ReadJobRequest = serde_json::from_value(arguments).map_err(|error| {
+            let msg = error.to_string();
+            let hint = if msg.contains("unknown field `tail`") {
+                " (use `tailLines` instead of `tail`)"
+            } else {
+                ""
+            };
+            McpToolError::invalid_params(format!("{msg}{hint}"))
+        })?;
         let tail_limit = request
             .tail_lines
             .unwrap_or(DEFAULT_BG_JOB_TAIL_LINES)
@@ -2239,32 +2969,52 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
         if job_id.is_empty() {
             return Err(McpToolError::invalid_params("jobId must not be empty"));
         }
+        let reader_session = request
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
 
         let detail = block_on_daemon(async move {
-            if let Some(live) = adapter
-                .live_bg_jobs
-                .lock()
-                .await
-                .by_id
-                .get(&job_id)
-                .cloned()
-            {
+            let live = adapter.live_bg_jobs.lock().await.by_id.get(&job_id).cloned();
+            let detail = if let Some(live) = live {
                 let guard = live.lock().await;
-                return Ok(DaemonBackgroundJobDetail {
-                    job: guard.view.clone(),
-                    tail_lines: guard.tail_slice(tail_limit),
-                });
-            }
+                let job = guard.view.clone();
+                let tail = guard.status_tail(tail_limit);
+                drop(guard);
+                DaemonBackgroundJobDetail::snapshot(job, Some(tail), tail_limit)
+            } else {
+                let jobs_dir = adapter.flint_native.bg_jobs_dir().to_path_buf();
+                let meta_path = jobs_dir.join(format!("{}.json", sanitize_id_component(&job_id)));
+                let raw = std::fs::read_to_string(&meta_path).map_err(|_| {
+                    McpToolError::not_found(format!("Background job not found: {job_id}"))
+                })?;
+                let job: DaemonBackgroundJobView = serde_json::from_str(&raw)
+                    .map_err(|err| McpToolError::internal(format!("Invalid job metadata: {err}")))?;
+                DaemonBackgroundJobDetail::snapshot(job, None, tail_limit)
+            };
 
-            let jobs_dir = adapter.flint_native.bg_jobs_dir().to_path_buf();
-            let meta_path = jobs_dir.join(format!("{}.json", sanitize_id_component(&job_id)));
-            let raw = std::fs::read_to_string(&meta_path).map_err(|_| {
-                McpToolError::not_found(format!("Background job not found: {job_id}"))
-            })?;
-            let job: DaemonBackgroundJobView = serde_json::from_str(&raw)
-                .map_err(|err| McpToolError::internal(format!("Invalid job metadata: {err}")))?;
-            let tail_lines = read_tail_lines_from_file(Path::new(&job.log_path), tail_limit);
-            Ok(DaemonBackgroundJobDetail { job, tail_lines })
+            // Stale-wakeup denoise: re-reading a finished job from its own
+            // session retracts its not-yet-delivered wakeup notification. The
+            // registry revoke is atomic against wakeup dispatch (dispatch holds
+            // the jobs lock through the queue push); anything already parked in
+            // the turn queue is retracted by the dedicated queue command.
+            if let Some(reader) = reader_session {
+                if detail.job.wake_on_complete
+                    && !detail.job.status.is_active()
+                    && detail.job.session_id == reader
+                {
+                    adapter.revoke_terminal_wakeup(&detail.job).await;
+                    let _ = adapter
+                        .try_dispatch_command(
+                            "flint_turn_queue_cancel_bg_job",
+                            json!({"sessionId": detail.job.session_id, "bgJobId": detail.job.id}),
+                        )
+                        .await;
+                }
+            }
+            Ok(detail)
         })??;
 
         serde_json::to_value(&detail).map_err(|error| McpToolError::internal(error.to_string()))
@@ -2349,7 +3099,7 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
                 .get(&job_id)
                 .cloned();
             if let Some(live) = live {
-                return cancel_live_bg_job(live)
+                return cancel_live_bg_job(live, true)
                     .await
                     .map_err(McpToolError::internal);
             }
@@ -3037,10 +3787,13 @@ impl DaemonMcpOrchestrationServer {
         let live_jobs = {
             let mut jobs = self.adapter.live_bg_jobs.lock().await;
             jobs.closing = true;
+            jobs.latest_wakeup.clear();
             jobs.by_id.values().cloned().collect::<Vec<_>>()
         };
-        for result in
-            futures_util::future::join_all(live_jobs.into_iter().map(cancel_live_bg_job)).await
+        for result in futures_util::future::join_all(
+            live_jobs.into_iter().map(|live| cancel_live_bg_job(live, false)),
+        )
+        .await
         {
             if let Err(error) = result {
                 log::warn!("Background job shutdown failed: {error}");
@@ -3557,19 +4310,15 @@ pub fn register_mcp_orchestration_commands(
                     .unwrap_or(DEFAULT_BG_JOB_TAIL_LINES)
                     .clamp(1, MAX_BG_JOB_TAIL_LINES);
 
-                if let Some(live) = adapter
-                    .live_bg_jobs
-                    .lock()
-                    .await
-                    .by_id
-                    .get(&job_id)
-                    .cloned()
-                {
+                let live = adapter.live_bg_jobs.lock().await.by_id.get(&job_id).cloned();
+                if let Some(live) = live {
                     let guard = live.lock().await;
-                    let detail = DaemonBackgroundJobDetail {
-                        job: guard.view.clone(),
-                        tail_lines: guard.tail_slice(tail_limit),
-                    };
+                    let job = guard.view.clone();
+                    let tail = guard.status_tail(tail_limit);
+                    drop(guard);
+                    let detail = tokio::task::spawn_blocking(move || {
+                        DaemonBackgroundJobDetail::snapshot(job, Some(tail), tail_limit)
+                    }).await.map_err(|err| format!("bg job read task failed: {err}"))?;
                     return serde_json::to_value(&detail)
                         .map_err(|err| format!("Failed to serialize live bg job detail: {err}"));
                 }
@@ -3584,9 +4333,7 @@ pub fn register_mcp_orchestration_commands(
                         .map_err(|err| format!("Failed to read job '{job_id}': {err}"))?;
                     let job: DaemonBackgroundJobView = serde_json::from_str(&raw)
                         .map_err(|err| format!("Invalid job JSON for '{job_id}': {err}"))?;
-                    let tail_lines =
-                        read_tail_lines_from_file(Path::new(&job.log_path), tail_limit);
-                    let detail = DaemonBackgroundJobDetail { job, tail_lines };
+                    let detail = DaemonBackgroundJobDetail::snapshot(job, None, tail_limit);
                     serde_json::to_value(&detail)
                         .map_err(|err| format!("Failed to serialize bg job detail: {err}"))
                 })
@@ -3621,7 +4368,7 @@ pub fn register_mcp_orchestration_commands(
                     .get(&job_id)
                     .cloned();
                 if let Some(live) = live {
-                    let updated = cancel_live_bg_job(live).await?;
+                    let updated = cancel_live_bg_job(live, true).await?;
                     return serde_json::to_value(updated).map_err(|err| err.to_string());
                 }
 
@@ -3676,14 +4423,12 @@ pub fn register_mcp_orchestration_commands(
                     return Ok(Value::Null);
                 };
                 let jobs_dir = adapter.flint_native.bg_jobs_dir().to_path_buf();
-                if let Some(live) = adapter
-                    .live_bg_jobs
-                    .lock()
-                    .await
-                    .by_id
-                    .get(&job_id)
-                    .cloned()
-                {
+                let live = {
+                    let mut jobs = adapter.live_bg_jobs.lock().await;
+                    jobs.revoke_wakeup(&job_id);
+                    jobs.by_id.get(&job_id).cloned()
+                };
+                if let Some(live) = live {
                     let updated = {
                         let mut guard = live.lock().await;
                         guard.view.dismissed = true;
@@ -3737,6 +4482,11 @@ pub(crate) mod tests {
     /// `openbitfun_core::flint_mcp_orchestration::register_loopback_base` slot.
     pub(crate) static LOOPBACK_TEST_LOCK: LazyLock<TokioMutex<()>> =
         LazyLock::new(|| TokioMutex::new(()));
+
+    /// Serializes tests that install the process-global wake settlement /
+    /// cancel no-delivery hooks, which would otherwise overwrite each other
+    /// while lib tests run in parallel.
+    static BG_HOOK_TEST_LOCK: LazyLock<TokioMutex<()>> = LazyLock::new(|| TokioMutex::new(()));
 
     struct TestHarness {
         root_dir: PathBuf,
@@ -3828,6 +4578,122 @@ pub(crate) mod tests {
         serde_json::from_value(backend.job_status(json!({"jobId": id})).unwrap()).unwrap()
     }
 
+    fn wake_fixture() -> DaemonBackgroundJobView {
+        serde_json::from_value(json!({
+            "id": "old", "sessionId": "session", "workspacePath": "workspace",
+            "title": "build", "command": "compile", "cwd": "workspace",
+            "status": "completed", "startedAt": "2000-01-01T00:00:00Z",
+            "updatedAt": "2000-01-01T00:00:00Z", "logPath": "fixture.log",
+            "lineCount": 0, "wakeOnComplete": true, "dismissed": false
+        })).unwrap()
+    }
+
+    #[tokio::test]
+    async fn bg_wakeup_revocation_between_dispatch_and_enqueue_is_atomic() {
+        for action in ["rerun", "dismiss", "shutdown", "independent"] {
+            let old = wake_fixture();
+            let jobs = Arc::new(TokioMutex::new(LiveBackgroundJobs::default()));
+            jobs.lock().await.register_wakeup(&old);
+            let cap = WakeCommit { jobs: jobs.clone(), job: old.clone(), cancel: CancellationToken::new() };
+            let gate = Arc::new(tokio::sync::Barrier::new(2));
+            let handler_gate = gate.clone();
+            let handler = tokio::spawn(WAKE_COMMIT.scope(cap, async move {
+                let wake = WakeCommit::current(Some(BG_JOB_WAKEUP_ORIGIN), "session").unwrap();
+                handler_gate.wait().await;
+                handler_gate.wait().await;
+                let mut queue = Vec::new();
+                wake.commit(|| queue.push(1)).await;
+                wake.commit(|| queue.push(2)).await;
+                queue
+            }));
+            gate.wait().await;
+            {
+                let mut state = jobs.lock().await;
+                match action {
+                    "dismiss" => state.revoke_wakeup(&old.id),
+                    "shutdown" => state.closing = true,
+                    _ => {
+                        let mut next = old.clone();
+                        next.id = "new".into();
+                        if action == "independent" { next.command = "other".into(); }
+                        state.register_wakeup(&next);
+                    }
+                }
+            }
+            gate.wait().await;
+            let result = handler.await.unwrap();
+            assert_eq!(result, if action == "independent" { vec![1] } else { vec![] }, "{action}");
+        }
+    }
+
+    #[test]
+    fn bg_job_wakeup_claim_is_once_and_newest_run_wins_in_either_order() {
+        let old = wake_fixture();
+        let mut new = old.clone();
+        new.id = "new".into();
+        let mut other = old.clone();
+        other.id = "other".into();
+        other.command = "test".into();
+        for old_first in [false, true] {
+            let mut jobs = LiveBackgroundJobs::default();
+            jobs.register_wakeup(&old);
+            jobs.register_wakeup(&new);
+            jobs.register_wakeup(&other);
+            if old_first {
+                assert!(!jobs.claim_wakeup(&old));
+            }
+            assert!(jobs.claim_wakeup(&new));
+            assert!(!jobs.claim_wakeup(&new));
+            assert!(!jobs.claim_wakeup(&old));
+            assert!(jobs.claim_wakeup(&other));
+            assert!(jobs.latest_wakeup.is_empty());
+        }
+        let mut jobs = LiveBackgroundJobs::default();
+        jobs.register_wakeup(&new);
+        new.dismissed = true;
+        assert!(!jobs.claim_wakeup(&new));
+        jobs.register_wakeup(&old);
+        jobs.closing = true;
+        assert!(!jobs.claim_wakeup(&old));
+    }
+
+    #[test]
+    fn bg_job_powershell_flushes_both_streams_without_wrapping_user_script() {
+        let script = "Write-Host 'hello'; exit 17";
+        let command = powershell_bg_command(script);
+        assert!(command.contains(".AutoFlush = $true"));
+        assert!(command.contains("[Console]::SetOut("));
+        assert!(command.contains("[Console]::SetError("));
+        assert!(command.ends_with(script));
+    }
+
+    #[tokio::test]
+    async fn bg_job_status_reconciles_disk_and_memory_without_double_counting() {
+        let harness = TestHarness::new("bg-status-snapshot").await;
+        let path = harness.workspace_dir.join("snapshot.log");
+        let mut job = wake_fixture();
+        job.log_path = path.to_string_lossy().into_owned();
+        std::fs::write(&path, b"one\ntwo").unwrap();
+        let detail = DaemonBackgroundJobDetail::snapshot(job, Some(vec!["one".into()]), 1);
+        assert_eq!(detail.tail_lines, ["two"]);
+        assert_eq!(detail.log_bytes, Some(7));
+        assert_eq!(detail.job.output_bytes, 7);
+        assert!(detail.log_modified_at.is_some());
+        assert_eq!(detail.job.last_output_at, detail.log_modified_at);
+        let mut job = detail.job;
+        job.output_bytes = 10;
+        let detail = DaemonBackgroundJobDetail::snapshot(job, Some(vec!["new".into()]), 1);
+        assert_eq!(detail.tail_lines, ["new"]);
+        assert_eq!(detail.job.output_bytes, 10);
+        assert_eq!(detail.log_bytes, Some(7));
+        let mut job = detail.job;
+        job.log_truncated = true;
+        std::fs::write(&path, b"truncation notice").unwrap();
+        let detail = DaemonBackgroundJobDetail::snapshot(job, Some(vec!["new".into()]), 1);
+        assert_eq!(detail.tail_lines, ["new"]);
+        assert_eq!(detail.job.output_bytes, 10);
+    }
+
     #[tokio::test]
     async fn bg_job_unterminated_stream_yields_bounded_chunks_before_eof() {
         let (mut writer, reader) = tokio::io::duplex(2 * BG_JOB_PIPE_CHUNK_BYTES + 1);
@@ -3848,6 +4714,7 @@ pub(crate) mod tests {
         drop(writer);
         let rest = pipe.next_chunk().await;
         assert_eq!(rest, [0xff]);
+        assert!(pipe.next_chunk().await.is_empty());
         assert!(pipe.closed);
         let mut lines = Vec::new();
         prefix.consume(&rest, true, |line| lines.push(line));
@@ -4102,16 +4969,22 @@ pub(crate) mod tests {
             log_truncated: false,
             last_output_line: None,
             line_count: 0,
+            output_bytes: 0,
+            last_output_at: None,
             on_complete_prompt: None,
             wake_on_complete: false,
+            shell: None,
             dismissed: false,
         };
         let (_finished_tx, finished) = watch::channel(false);
         let live = Arc::new(TokioMutex::new(LiveBackgroundJob {
             view,
             tail: VecDeque::with_capacity(MAX_BG_JOB_TAIL_LINES),
+            pending: [None, None],
+            latest_stream: 0,
             started_instant: Instant::now(),
             cancel_token: CancellationToken::new(),
+            cancel_notice: AtomicBool::new(false),
             finished,
         }));
         let (mut out_tx, out_rx) = tokio::io::duplex(1024);
@@ -4123,22 +4996,29 @@ pub(crate) mod tests {
         out_tx.write_all(b"partial-stdout-without-lf").await.unwrap();
         err_tx.write_all(b"partial-stderr-without-lf").await.unwrap();
 
-        let stop_trigger = stop_drain.clone();
-        let trigger_task = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(80)).await;
-            stop_trigger.cancel();
-        });
-        drain_bg_job_output(
-            out_rx,
-            err_rx,
-            log_file,
-            &live,
-            &adapter,
-            &jobs_dir,
-            &stop_drain,
-        )
-        .await;
-        trigger_task.await.unwrap();
+        let expected = (b"partial-stdout-without-lf".len() + b"partial-stderr-without-lf".len()) as u64;
+        let observe = async {
+            loop {
+                let guard = live.lock().await;
+                if guard.view.output_bytes == expected {
+                    assert_eq!(guard.view.line_count, 0);
+                    assert_eq!(guard.status_tail(2).len(), 2);
+                    assert_eq!(guard.status_tail(1).len(), 1);
+                    assert!(guard.view.last_output_at.is_some());
+                    assert_eq!(std::fs::read(&log_path).unwrap().len() as u64, expected);
+                    break;
+                }
+                drop(guard);
+                tokio::task::yield_now().await;
+            }
+            stop_drain.cancel();
+        };
+        let drain = drain_bg_job_output(
+            out_rx, err_rx, log_file, &live, &adapter, &jobs_dir, &stop_drain,
+        );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(drain, observe);
+        }).await.expect("short writes must be visible before EOF");
         drop(out_tx);
         drop(err_tx);
 
@@ -4649,5 +5529,367 @@ pub(crate) mod tests {
                 .expect("search via limit alias");
             assert_eq!(found["records"].as_array().unwrap().len(), expected_count);
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // job_start shell selection (optional `shell` param, backward compatible)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn bg_job_shell_parsing_rejects_unknown_and_defaults_to_auto() {
+        assert_eq!(BgJobShell::parse(None).unwrap(), BgJobShell::Auto);
+        assert_eq!(BgJobShell::parse(Some("")).unwrap(), BgJobShell::Auto);
+        assert_eq!(BgJobShell::parse(Some("  ")).unwrap(), BgJobShell::Auto);
+        assert_eq!(BgJobShell::parse(Some("auto")).unwrap(), BgJobShell::Auto);
+        assert_eq!(
+            BgJobShell::parse(Some("PowerShell")).unwrap(),
+            BgJobShell::PowerShell
+        );
+        assert_eq!(BgJobShell::parse(Some("bash")).unwrap(), BgJobShell::Bash);
+        let error = BgJobShell::parse(Some("zsh")).unwrap_err();
+        assert!(error.to_string().contains("auto"), "{error}");
+    }
+
+    #[test]
+    fn bg_job_shell_plan_resolves_windows_bash_and_posix_defaults() {
+        // Windows: auto keeps the historical PowerShell 5.1 lane.
+        let plan = BgJobShell::Auto.resolve("compile", true);
+        assert_eq!(plan.label, "powershell");
+        assert_eq!(plan.program, "powershell.exe");
+        assert!(plan.args.last().unwrap().contains("compile"));
+        assert!(plan.env.is_empty());
+
+        // Windows: explicit bash runs Git Bash with MSYS/UTF-8 env, like the
+        // ExecCommand lane.
+        let plan = BgJobShell::Bash.resolve("cargo test --locked", true);
+        assert_eq!(plan.label, "bash");
+        assert_eq!(plan.program, "bash");
+        assert_eq!(
+            plan.args,
+            vec!["-lc".to_string(), "cargo test --locked".to_string()]
+        );
+        assert!(plan
+            .env
+            .contains(&("MSYS_NO_PATHCONV".to_string(), "1".to_string())));
+        assert!(plan.env.iter().any(|(key, _)| key == "LC_ALL"));
+
+        // POSIX: everything without an explicit Windows host runs `sh -lc`.
+        for shell in [BgJobShell::Auto, BgJobShell::Bash, BgJobShell::PowerShell] {
+            let plan = shell.resolve("echo hi", false);
+            assert_eq!(plan.program, "sh");
+            assert_eq!(plan.label, "sh");
+            assert_eq!(plan.args, vec!["-lc".to_string(), "echo hi".to_string()]);
+        }
+    }
+
+    #[tokio::test]
+    async fn bg_job_shell_bash_runs_command_and_reports_actual_shell() {
+        let harness = TestHarness::new("flint-daemon-bg-shell").await;
+        let backend = bg_job_backend(&harness);
+        let started = backend
+            .job_start(json!({
+                "sessionId": "bg-shell-test",
+                "title": "Bash shell fixture",
+                "command": "printf 'shell-ok'",
+                "shell": "bash",
+                "wakeOnComplete": false
+            }))
+            .unwrap();
+        let detail = finished_bg_job(&backend, started["id"].as_str().unwrap()).await;
+        assert_eq!(detail.job.status, BackgroundJobStatus::Completed);
+        assert_eq!(detail.job.exit_code, Some(0));
+        assert_eq!(detail.job.shell.as_deref(), Some("bash"));
+
+        // Omitting `shell` is 100% backward compatible and reports the
+        // platform default actually used.
+        let started = backend
+            .job_start(json!({
+                "sessionId": "bg-shell-test",
+                "title": "Default shell fixture",
+                "command": "echo default-shell",
+                "wakeOnComplete": false
+            }))
+            .unwrap();
+        let detail = finished_bg_job(&backend, started["id"].as_str().unwrap()).await;
+        assert_eq!(detail.job.status, BackgroundJobStatus::Completed);
+        let expected_default = if cfg!(windows) { "powershell" } else { "sh" };
+        assert_eq!(detail.job.shell.as_deref(), Some(expected_default));
+    }
+
+    #[tokio::test]
+    async fn bg_job_wake_probe_counts_running_and_pending_wakeups_only() {
+        let harness = TestHarness::new("flint-daemon-bg-probe").await;
+        let backend = bg_job_backend(&harness);
+        let adapter = backend.adapter.clone();
+
+        // A non-waking job never blocks settlement.
+        let quick = backend
+            .job_start(json!({
+                "sessionId": "probe-sess", "title": "quick", "command": "echo quick",
+                "wakeOnComplete": false
+            }))
+            .unwrap();
+        finished_bg_job(&backend, quick["id"].as_str().unwrap()).await;
+
+        // A running wake job blocks settlement.
+        let sleeper = backend
+            .job_start(json!({
+                "sessionId": "probe-sess", "title": "sleeper", "command": "sleep 30",
+                "wakeOnComplete": true
+            }))
+            .unwrap();
+        let sleeper_id = sleeper["id"].as_str().unwrap().to_string();
+        assert_eq!(
+            adapter.active_wake_job_ids("probe-sess").await,
+            vec![sleeper_id.clone()]
+        );
+        // Other sessions are unaffected.
+        assert!(adapter.active_wake_job_ids("probe-other").await.is_empty());
+
+        // A finished job whose wakeup prompt was not committed yet still holds
+        // the session open via the pending wakeup registration.
+        adapter
+            .live_bg_jobs
+            .lock()
+            .await
+            .register_wakeup(&wake_fixture());
+        assert_eq!(
+            adapter.active_wake_job_ids("session").await,
+            vec!["old".to_string()]
+        );
+
+        // Cancellation tears down the running wake job and unblocks the probe.
+        // The monitor revokes the pending wakeup asynchronously, so poll.
+        let cancelled = adapter.cancel_session_wake_jobs("probe-sess").await;
+        assert_eq!(cancelled, vec![sleeper_id.clone()]);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !adapter.active_wake_job_ids("probe-sess").await.is_empty() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("probe should clear after cancellation");
+    }
+
+    #[tokio::test]
+    async fn bg_job_wake_settlement_hook_fires_after_job_finishes() {
+        let _hook_guard = BG_HOOK_TEST_LOCK.lock().await;
+        let harness = TestHarness::new("flint-daemon-bg-hook").await;
+        let backend = bg_job_backend(&harness);
+        let fired = Arc::new(AtomicBool::new(false));
+        let hook_flag = Arc::clone(&fired);
+        set_wake_settlement_hook(Arc::new(move |_| hook_flag.store(true, Ordering::SeqCst)));
+
+        // The session is not registered as Active, so the wakeup delivery is
+        // skipped; the settlement hook must still fire (job closed) so a
+        // deferred delegation can settle instead of waiting forever.
+        let started = backend
+            .job_start(json!({
+                "sessionId": "hook-sess", "title": "hooked", "command": "echo done",
+                "wakeOnComplete": true
+            }))
+            .unwrap();
+        finished_bg_job(&backend, started["id"].as_str().unwrap()).await;
+        let fired_seen = tokio::time::timeout(Duration::from_secs(10), async {
+            while !fired.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await;
+        assert!(fired_seen.is_ok(), "settlement hook did not fire");
+        set_wake_settlement_hook(Arc::new(|_| {}));
+    }
+
+    // -----------------------------------------------------------------------
+    // Windows shell=bash executable resolution (Git Bash over the WSL2 stub)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn windows_system_bash_stub_paths_are_rejected() {
+        // Forward slashes keep these tests host-agnostic: `Path::components`
+        // splits them on both Windows and POSIX, while `\\` only splits on
+        // Windows hosts.
+        assert!(is_windows_system_bash(Path::new("C:/Windows/System32/bash.exe")));
+        assert!(is_windows_system_bash(Path::new(
+            "C:/Users/dev/AppData/Local/Microsoft/WindowsApps/bash.exe"
+        )));
+        for git in [
+            "C:/Program Files/Git/bin/bash.exe",
+            "C:/Program Files/Git/usr/bin/bash.exe",
+            "C:/Program Files (x86)/Git/bin/bash.exe",
+            "D:/Git/usr/bin/bash.exe",
+        ] {
+            assert!(!is_windows_system_bash(Path::new(git)), "{git}");
+        }
+    }
+
+    #[test]
+    fn windows_bash_candidate_chain_prefers_git_bash_install_roots() {
+        let roots = windows_bash_program_dirs(|key| match key {
+            "ProgramFiles" => Some("C:/Program Files".to_string()),
+            "ProgramFiles(x86)" => Some("C:/Program Files (x86)".to_string()),
+            "LOCALAPPDATA" => Some("C:/Users/dev/AppData/Local".to_string()),
+            _ => None, // ProgramW6432 unset
+        });
+        assert_eq!(
+            git_bash_candidate_paths(&roots),
+            vec![
+                PathBuf::from("C:/Program Files/Git/bin/bash.exe"),
+                PathBuf::from("C:/Program Files/Git/usr/bin/bash.exe"),
+                PathBuf::from("C:/Program Files (x86)/Git/bin/bash.exe"),
+                PathBuf::from("C:/Program Files (x86)/Git/usr/bin/bash.exe"),
+                PathBuf::from("C:/Users/dev/AppData/Local/Programs/Git/bin/bash.exe"),
+                PathBuf::from("C:/Users/dev/AppData/Local/Programs/Git/usr/bin/bash.exe"),
+            ]
+        );
+        // Missing or empty environment entries are skipped, not joined.
+        let sparse = windows_bash_program_dirs(|key| match key {
+            "ProgramFiles" => Some("C:/Git".to_string()),
+            "LOCALAPPDATA" => Some(String::new()),
+            _ => None,
+        });
+        assert_eq!(sparse, vec![PathBuf::from("C:/Git/Git")]);
+    }
+
+    #[test]
+    fn path_scan_candidates_split_per_platform_and_filter_system_stubs() {
+        // Colon-free entries: on POSIX the PATH separator is ':' itself, so
+        // "C:/..."-style inputs would make join_paths fail on Linux hosts.
+        let first = PathBuf::from("opt/tools/bash");
+        let system = PathBuf::from("Windows/System32");
+        let joined = std::env::join_paths([&first, &system]).unwrap();
+        let candidates = bash_candidates_from_path(&joined.to_string_lossy());
+        assert_eq!(
+            candidates,
+            vec![first.join("bash.exe"), system.join("bash.exe")]
+        );
+        // The System32 entry is filtered by the stub check, not the split.
+        let kept: Vec<&PathBuf> = candidates
+            .iter()
+            .filter(|candidate| !is_windows_system_bash(candidate))
+            .collect();
+        assert_eq!(kept, vec![&first.join("bash.exe")]);
+    }
+
+    // -----------------------------------------------------------------------
+    // Stale-wakeup denoise: job_status re-reads retract pending wakeups
+    // -----------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn job_status_revoke_retracts_pending_wakeup_registry_entry() {
+        let harness = TestHarness::new("flint-daemon-bg-revoke").await;
+        let adapter = harness.server.adapter().clone();
+        let job = wake_fixture();
+        adapter.live_bg_jobs.lock().await.register_wakeup(&job);
+        assert_eq!(
+            adapter.active_wake_job_ids("session").await,
+            vec!["old".to_string()]
+        );
+
+        // Re-reading the finished job retracts its pending wake...
+        adapter.revoke_terminal_wakeup(&job).await;
+        assert!(adapter.active_wake_job_ids("session").await.is_empty());
+
+        // ...while running (or non-waking) jobs are never revoked.
+        let mut running = job.clone();
+        running.status = BackgroundJobStatus::Running;
+        adapter.live_bg_jobs.lock().await.register_wakeup(&running);
+        adapter.revoke_terminal_wakeup(&running).await;
+        assert_eq!(
+            adapter.active_wake_job_ids("session").await,
+            vec!["old".to_string()]
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // Cancelled wake jobs never silently release deferred settlements
+    // -----------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn cancelled_wake_job_without_wakeup_fails_instead_of_settling() {
+        let _hook_guard = BG_HOOK_TEST_LOCK.lock().await;
+        let harness = TestHarness::new("flint-daemon-bg-cancel-hook").await;
+        let backend = bg_job_backend(&harness);
+        let adapter = backend.adapter.clone();
+        let settled = Arc::new(AtomicBool::new(false));
+        let failed = Arc::new(AtomicBool::new(false));
+        let settled_flag = Arc::clone(&settled);
+        set_wake_settlement_hook(Arc::new(move |_| settled_flag.store(true, Ordering::SeqCst)));
+        let failed_flag = Arc::clone(&failed);
+        set_wake_cancel_no_delivery_hook(Arc::new(move |session, job| {
+            assert_eq!(session, "hook-sess");
+            assert!(job.starts_with("job_"), "{job}");
+            failed_flag.store(true, Ordering::SeqCst);
+        }));
+
+        // The session is not registered as Active, so the cancellation notice
+        // cannot be delivered: the parked delegation must be failed explicitly
+        // and the settlement hook must NOT fire (no silent Completed release).
+        let started = backend
+            .job_start(json!({
+                "sessionId": "hook-sess",
+                "title": "cancel-hooked",
+                "command": "sleep 30",
+                "wakeOnComplete": true
+            }))
+            .unwrap();
+        let job_id = started["id"].as_str().unwrap().to_string();
+        let live = adapter
+            .live_bg_jobs
+            .lock()
+            .await
+            .by_id
+            .get(&job_id)
+            .cloned()
+            .expect("live job registered");
+        // Await the cancellation on the test runtime so the job monitor can
+        // still make progress (a sync block_on_daemon call would deadlock the
+        // current-thread test runtime here).
+        let view = cancel_live_bg_job(live, true).await.unwrap();
+        assert_eq!(view.status, BackgroundJobStatus::Cancelled);
+        let fired = tokio::time::timeout(Duration::from_secs(10), async {
+            while !failed.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await;
+        assert!(fired.is_ok(), "no-delivery hook did not fire");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(
+            !settled.load(Ordering::SeqCst),
+            "settlement hook must not run for a cancelled wake job"
+        );
+        set_wake_settlement_hook(Arc::new(|_| {}));
+        set_wake_cancel_no_delivery_hook(Arc::new(|_, _| {}));
+    }
+
+    #[tokio::test]
+    async fn session_teardown_cancellation_does_not_inject_cancel_notice() {
+        let _hook_guard = BG_HOOK_TEST_LOCK.lock().await;
+        let harness = TestHarness::new("flint-daemon-bg-teardown").await;
+        let backend = bg_job_backend(&harness);
+        let adapter = backend.adapter.clone();
+        let notified = Arc::new(AtomicBool::new(false));
+        let notified_flag = Arc::clone(&notified);
+        set_wake_cancel_no_delivery_hook(Arc::new(move |_, _| {
+            notified_flag.store(true, Ordering::SeqCst);
+        }));
+
+        let _started = backend
+            .job_start(json!({
+                "sessionId": "probe-sess",
+                "title": "teardown",
+                "command": "sleep 30",
+                "wakeOnComplete": true
+            }))
+            .unwrap();
+        let cancelled = adapter.cancel_session_wake_jobs("probe-sess").await;
+        assert_eq!(cancelled.len(), 1);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            !notified.load(Ordering::SeqCst),
+            "teardown cancellation must not inject a cancellation notice"
+        );
+        set_wake_cancel_no_delivery_hook(Arc::new(|_, _| {}));
     }
 }

@@ -319,12 +319,14 @@ function LoggingSection() {
                   const previous = modelExchangeMode;
                   editRevision.current += 1;
                   setModelExchangeMode(next);
+                  setSaving(true);
                   void configManager.setConfig('app.logging.model_exchange_tracing', { mode: next })
                     .then(() => showMessage('success', tSettings('diagnosticsExtra.modelExchangeSaved', { defaultValue: '已更新模型报文追踪模式' })))
                     .catch(() => {
                       setModelExchangeMode(previous);
                       showMessage('error', t('logging.messages.saveFailed'));
-                    });
+                    })
+                    .finally(() => setSaving(false));
                 }}
               />
             </ConfigPageRow>
@@ -341,12 +343,14 @@ function LoggingSection() {
                   const previous = flowChatDiagnostics;
                   editRevision.current += 1;
                   setFlowChatDiagnostics(next);
+                  setSaving(true);
                   void configManager.setConfig('app.logging.flow_chat_diagnostics', next)
                     .then(() => showMessage('success', tSettings('diagnosticsExtra.flowChatSaved', { defaultValue: '已更新 FlowChat 诊断开关' })))
                     .catch(() => {
                       setFlowChatDiagnostics(previous);
                       showMessage('error', t('logging.messages.saveFailed'));
-                    });
+                    })
+                    .finally(() => setSaving(false));
                 }}
               />
             </ConfigPageRow>

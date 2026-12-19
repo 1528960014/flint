@@ -52,6 +52,13 @@ pub const COLLAB_ROOM_UPDATED_EVENT: &str = "collab://room-updated";
 pub const COLLAB_MESSAGE_EVENT: &str = "collab://message";
 pub const COLLAB_PRESENCE_EVENT: &str = "collab://presence";
 pub const COLLAB_CONNECTION_EVENT: &str = "collab://connection";
+pub const COLLAB_AGENT_STATUS_EVENT: &str = "collab://agent-status";
+
+/// Default owner-online interactive lease duration (5 minutes, refreshed on activity & during active inference).
+const DEFAULT_OWNER_ONLINE_TTL: Duration = Duration::from_secs(300);
+/// Maximum prior chat messages injected as recent context for a local mounted agent turn.
+const RECENT_ROOM_CONTEXT_LIMIT: usize = 16;
+const RECENT_ROOM_CONTEXT_MAX_CHARS: usize = 6_000;
 
 /// Maximum serialized byte budget per paginated `SyncVectorBatch` (512 KiB, well under 2 MiB WS limit).
 pub const DEFAULT_SYNC_BATCH_MAX_BYTES: usize = 512 * 1024;
@@ -155,7 +162,7 @@ pub struct CollabRuntime {
     owner_online_until: RwLock<Option<Instant>>,
     mention_semaphore: Arc<Semaphore>,
     mention_lanes: Mutex<HashMap<String, Arc<Mutex<()>>>>,
-    mention_cancels: Mutex<HashMap<String, Vec<(u64, CancellationToken)>>>,
+    mention_cancels: Mutex<HashMap<String, Vec<(u64, String, CancellationToken)>>>,
     mention_cancel_seq: std::sync::atomic::AtomicU64,
 }
 
@@ -233,7 +240,7 @@ impl CollabRuntime {
 
     pub fn set_owner_online(&self, online: bool) {
         *self.owner_online_until.write().unwrap_or_else(|e| e.into_inner()) =
-            online.then(|| Instant::now() + Duration::from_secs(60));
+            online.then(|| Instant::now() + DEFAULT_OWNER_ONLINE_TTL);
     }
 
     /// Grant a bounded owner-online lease expiring automatically after `ttl` (P0-R09).
@@ -248,7 +255,7 @@ impl CollabRuntime {
 
     /// Refresh the bounded owner-online lease upon explicit interactive owner actions (P0-R09).
     pub fn touch_owner_activity(&self) {
-        self.set_owner_online_for(Duration::from_secs(60));
+        self.set_owner_online_for(DEFAULT_OWNER_ONLINE_TTL);
     }
 
     pub fn is_owner_online(&self) -> bool {
@@ -262,15 +269,47 @@ impl CollabRuntime {
             let mut map = self.mention_cancels.lock().await;
             map.remove(room_id).unwrap_or_default()
         };
-        for (_, tok) in tokens {
+        for (_, _, tok) in tokens {
             tok.cancel();
         }
+    }
+
+    /// Cancel active in-flight mention turns for a room (optionally filtered to one `room_agent_id`).
+    pub async fn cancel_room_mentions_for_agent(
+        &self,
+        room_id: &str,
+        room_agent_id: Option<&str>,
+    ) -> usize {
+        let tokens: Vec<CancellationToken> = {
+            let mut map = self.mention_cancels.lock().await;
+            let Some(list) = map.get_mut(room_id) else {
+                return 0;
+            };
+            let mut matched = Vec::new();
+            list.retain(|(_, aid, tok)| {
+                if room_agent_id.is_none_or(|target| target == aid) {
+                    matched.push(tok.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            if list.is_empty() {
+                map.remove(room_id);
+            }
+            matched
+        };
+        let count = tokens.len();
+        for tok in tokens {
+            tok.cancel();
+        }
+        count
     }
 
     async fn remove_mention_cancel(&self, room_id: &str, cancel_id: u64) {
         let mut map = self.mention_cancels.lock().await;
         if let Some(list) = map.get_mut(room_id) {
-            list.retain(|(id, _)| *id != cancel_id);
+            list.retain(|(id, _, _)| *id != cancel_id);
             if list.is_empty() {
                 map.remove(room_id);
             }
@@ -310,7 +349,7 @@ impl CollabRuntime {
         let all_tokens: Vec<CancellationToken> = {
             let mut map = self.mention_cancels.lock().await;
             map.drain()
-                .flat_map(|(_, v)| v.into_iter().map(|(_, tok)| tok))
+                .flat_map(|(_, v)| v.into_iter().map(|(_, _, tok)| tok))
                 .collect()
         };
         for tok in all_tokens {
@@ -473,10 +512,69 @@ impl CollabRuntime {
     pub async fn leave_room(&self, room_id: &str) -> Result<RoomSummaryView, String> {
         RoomId::parse(room_id).map_err(|e| e.to_string())?;
         self.cancel_room_mentions(room_id).await;
+        let (summary, maybe_env) = self
+            .manager
+            .leave_room_with_broadcast(room_id)
+            .map_err(|e| e.to_string())?;
+        if let Some(env) = maybe_env {
+            let _ = self.publish_room_envelope(room_id, &env).await;
+        }
         self.disconnect_room(room_id).await;
-        let summary = self.manager.leave_room(room_id).map_err(|e| e.to_string())?;
         self.emit_event(COLLAB_ROOM_UPDATED_EVENT, json!({ "roomId": room_id }));
         Ok(summary)
+    }
+
+    pub async fn unmount_agent(
+        &self,
+        room_id: &str,
+        room_agent_id: &str,
+    ) -> Result<RoomSummaryView, String> {
+        self.cancel_room_mentions_for_agent(room_id, Some(room_agent_id))
+            .await;
+        let (summary, envelope) = self
+            .manager
+            .unmount_agent(room_id, room_agent_id)
+            .map_err(|e| e.to_string())?;
+        if self.publish_room_envelope(room_id, &envelope).await {
+            let _ = self
+                .manager
+                .delete_pending_broadcast(room_id, &envelope.event_id);
+        }
+        self.broadcast_local_presence(room_id).await;
+        self.emit_event(COLLAB_ROOM_UPDATED_EVENT, json!({ "roomId": room_id }));
+        Ok(summary)
+    }
+
+    pub async fn rename_room(
+        &self,
+        room_id: &str,
+        name: String,
+        description: Option<String>,
+    ) -> Result<RoomSummaryView, String> {
+        let (summary, envelope) = self
+            .manager
+            .rename_room(room_id, name, description)
+            .map_err(|e| e.to_string())?;
+        if self.publish_room_envelope(room_id, &envelope).await {
+            let _ = self
+                .manager
+                .delete_pending_broadcast(room_id, &envelope.event_id);
+        }
+        self.emit_event(COLLAB_ROOM_UPDATED_EVENT, json!({ "roomId": room_id }));
+        Ok(summary)
+    }
+
+    pub async fn delete_room(&self, room_id: &str) -> Result<(), String> {
+        RoomId::parse(room_id).map_err(|e| e.to_string())?;
+        self.cancel_room_mentions(room_id).await;
+        self.disconnect_room(room_id).await;
+        self.manager.delete_room(room_id).map_err(|e| e.to_string())?;
+        {
+            let mut ps = self.presence_state.write().unwrap_or_else(|e| e.into_inner());
+            ps.remove(room_id);
+        }
+        self.emit_event(COLLAB_ROOM_UPDATED_EVENT, json!({ "roomId": room_id, "deleted": true }));
+        Ok(())
     }
 
     pub async fn send_message(
@@ -621,10 +719,14 @@ impl CollabRuntime {
         if detail.summary.status == RoomLifecycleStatus::Left {
             return Err("cannot connect to a room the host has left".to_string());
         }
-        let relay_url = relay_url_override
-            .filter(|u| !u.trim().is_empty())
+        let explicit_override = relay_url_override.filter(|u| !u.trim().is_empty());
+        let relay_url = explicit_override
+            .clone()
             .or_else(|| detail.summary.relay_urls.first().cloned())
             .ok_or_else(|| "No relay URL configured for this room".to_string())?;
+        if let Some(ref url) = explicit_override {
+            let _ = self.manager.persist_relay_url(room_id, url);
+        }
 
         // Atomically replace any existing connection under `connections` lock with monotonic generation (R16).
         let (conn_gen, old_conn) = {
@@ -836,7 +938,7 @@ impl CollabRuntime {
             cancels
                 .entry(trigger.room_id.clone())
                 .or_default()
-                .push((cancel_id, turn_cancel.clone()));
+                .push((cancel_id, trigger.agent.room_agent_id.clone(), turn_cancel.clone()));
         }
 
         self.execute_mention_job_inner(lease, thread_key, turn_cancel).await;
@@ -925,12 +1027,25 @@ impl CollabRuntime {
             }
         };
 
+        let recent_context = self.build_recent_room_context(
+            &trigger.room_id,
+            &thread_key,
+            &trigger.event_id,
+        );
+        let peer_body_with_context = if recent_context.is_empty() {
+            trigger.body_markdown.clone()
+        } else {
+            format!(
+                "[Recent room conversation in thread #{thread_key}]\n{recent_context}\n\n[Triggering message from {}]\n{}",
+                trigger.sender_display_name, trigger.body_markdown
+            )
+        };
         let wrapped_peer_message = wrap_untrusted_peer_message(
             &trigger.room_id,
             &trigger.sender_device_id,
             &trigger.sender_display_name,
             trigger.sender_role,
-            &trigger.body_markdown,
+            &peer_body_with_context,
         );
 
         let allowed_tools = PolicyGuard::read_only_tool_allowlist();
@@ -938,7 +1053,7 @@ impl CollabRuntime {
         let invocation = CollabAgentInvocation {
             room_id: trigger.room_id.clone(),
             event_id: trigger.event_id.clone(),
-            thread_key,
+            thread_key: thread_key.clone(),
             local_session_id: local_session_id.clone(),
             reused_session,
             room_agent_id: grant.room_agent_id.clone(),
@@ -958,12 +1073,63 @@ impl CollabRuntime {
             raw_peer_message: trigger.body_markdown.clone(),
         };
 
+        self.emit_event(
+            COLLAB_AGENT_STATUS_EVENT,
+            json!({
+                "roomId": trigger.room_id,
+                "roomAgentId": grant.room_agent_id,
+                "displayName": grant.display_name,
+                "threadKey": thread_key,
+                "eventId": trigger.event_id,
+                "status": "thinking",
+            }),
+        );
+
+        // Heartbeat the SQLite mention lease every 30s (and keep owner_online warm if already online)
+        // so long-running LLM turns (>60-90s) never lose their lease or silently drop replies.
+        let hb_rt = Arc::clone(self);
+        let hb_claim = lease.claim.clone();
+        let hb_trigger = lease.trigger.clone();
+        let hb_task = tokio::spawn(async move {
+            let hb_lease = crate::jobs::Lease {
+                trigger: hb_trigger,
+                claim: hb_claim,
+            };
+            let mut interval = tokio::time::interval(Duration::from_secs(30));
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                let still_online = hb_rt.is_owner_online();
+                if still_online {
+                    hb_rt.touch_owner_activity();
+                }
+                if hb_rt.manager.check_lease(&hb_lease, still_online, true).is_err() {
+                    break;
+                }
+            }
+        });
+
         let invoke_outcome = tokio::select! {
             _ = turn_cancel.cancelled() => {
+                hb_task.abort();
                 let _ = self.manager.end_lease(&lease, "revoked");
+                self.emit_event(
+                    COLLAB_AGENT_STATUS_EVENT,
+                    json!({
+                        "roomId": trigger.room_id,
+                        "roomAgentId": grant.room_agent_id,
+                        "displayName": grant.display_name,
+                        "threadKey": thread_key,
+                        "eventId": trigger.event_id,
+                        "status": "cancelled",
+                    }),
+                );
                 return;
             }
-            res = invoker.invoke(invocation) => res,
+            res = invoker.invoke(invocation) => {
+                hb_task.abort();
+                res
+            }
         };
 
         match invoke_outcome {
@@ -993,9 +1159,32 @@ impl CollabRuntime {
                             COLLAB_MESSAGE_EVENT,
                             serde_json::to_value(&item).unwrap_or(Value::Null),
                         );
+                        self.emit_event(
+                            COLLAB_AGENT_STATUS_EVENT,
+                            json!({
+                                "roomId": trigger.room_id,
+                                "roomAgentId": grant.room_agent_id,
+                                "displayName": grant.display_name,
+                                "threadKey": thread_key,
+                                "eventId": trigger.event_id,
+                                "status": "idle",
+                            }),
+                        );
                     }
-                    Err(CollabRoomError::PermissionDenied(_)) => {
+                    Err(CollabRoomError::PermissionDenied(reason)) => {
                         let _ = self.manager.end_lease(&lease, "revoked");
+                        self.emit_event(
+                            COLLAB_AGENT_STATUS_EVENT,
+                            json!({
+                                "roomId": trigger.room_id,
+                                "roomAgentId": grant.room_agent_id,
+                                "displayName": grant.display_name,
+                                "threadKey": thread_key,
+                                "eventId": trigger.event_id,
+                                "status": "error",
+                                "error": reason,
+                            }),
+                        );
                     }
                     Err(err) => {
                         warn!(
@@ -1003,21 +1192,118 @@ impl CollabRuntime {
                             grant.room_agent_id, err
                         );
                         let _ = self.manager.end_lease(&lease, "failed");
+                        self.emit_event(
+                            COLLAB_AGENT_STATUS_EVENT,
+                            json!({
+                                "roomId": trigger.room_id,
+                                "roomAgentId": grant.room_agent_id,
+                                "displayName": grant.display_name,
+                                "threadKey": thread_key,
+                                "eventId": trigger.event_id,
+                                "status": "error",
+                                "error": format!("Failed to commit reply: {err}"),
+                            }),
+                        );
                     }
                 }
             }
             Ok(_) => {
                 let _ = self.manager.end_lease(&lease, "completed");
+                self.emit_event(
+                    COLLAB_AGENT_STATUS_EVENT,
+                    json!({
+                        "roomId": trigger.room_id,
+                        "roomAgentId": grant.room_agent_id,
+                        "displayName": grant.display_name,
+                        "threadKey": thread_key,
+                        "eventId": trigger.event_id,
+                        "status": "idle",
+                    }),
+                );
             }
             Err(err) => {
-                // Log internally ONLY — NEVER broadcast raw internal errors or session IDs to peers (P0-06)!
+                // Log internally AND surface a scrubbed error locally to the mounting host UI (never broadcast to peers).
                 warn!(
                     "collab_runtime: mounted agent '{}' invocation failed: {}",
                     grant.room_agent_id, err
                 );
                 let _ = self.manager.end_lease(&lease, "failed");
+                let safe_err = scrub_agent_reply(
+                    &err,
+                    &local_session_id,
+                    &room_memory_dir,
+                    &workspace_root,
+                    self.manager.collab_root(),
+                );
+                self.emit_event(
+                    COLLAB_AGENT_STATUS_EVENT,
+                    json!({
+                        "roomId": trigger.room_id,
+                        "roomAgentId": grant.room_agent_id,
+                        "displayName": grant.display_name,
+                        "threadKey": thread_key,
+                        "eventId": trigger.event_id,
+                        "status": "error",
+                        "error": safe_err,
+                    }),
+                );
             }
         }
+    }
+
+    fn build_recent_room_context(
+        &self,
+        room_id: &str,
+        thread_key: &str,
+        exclude_event_id: &str,
+    ) -> String {
+        let Ok(detail) = self
+            .manager
+            .get_room_detail(room_id, Some(thread_key), RECENT_ROOM_CONTEXT_LIMIT + 8)
+        else {
+            return String::new();
+        };
+        let member_names: HashMap<String, String> = detail
+            .members
+            .iter()
+            .map(|m| (m.device_id.clone(), m.display_name.clone()))
+            .collect();
+        let mut lines = Vec::new();
+        for item in &detail.timeline {
+            if item.event_id == exclude_event_id {
+                continue;
+            }
+            let Some(chat) = item.payload.as_chat_message() else {
+                continue;
+            };
+            let body = chat.body_markdown.trim();
+            if body.is_empty() {
+                continue;
+            }
+            let speaker = chat
+                .sender_display_name
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| member_names.get(&item.sender_device_id).map(String::as_str))
+                .unwrap_or("Member");
+            let snippet: String = body.chars().take(500).collect();
+            lines.push(format!("- {speaker}: {snippet}"));
+        }
+        if lines.len() > RECENT_ROOM_CONTEXT_LIMIT {
+            let drain = lines.len() - RECENT_ROOM_CONTEXT_LIMIT;
+            lines.drain(0..drain);
+        }
+        let mut out = String::new();
+        for line in lines {
+            if out.len() + line.len() + 1 > RECENT_ROOM_CONTEXT_MAX_CHARS {
+                break;
+            }
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(&line);
+        }
+        out
     }
 }
 
