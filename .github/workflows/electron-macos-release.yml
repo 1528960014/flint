@@ -184,7 +184,11 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Install Electron shell dependencies
-        run: pnpm --dir src/apps/electron install --frozen-lockfile
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm --prefix src/apps/electron install --no-audit --no-fund
+          src/apps/electron/node_modules/.bin/electron-builder --version
 
       - name: Configure Apple Developer ID signing or ad-hoc preview fallback
         id: apple-signing
@@ -229,7 +233,7 @@ jobs:
           pnpm --dir src/web-ui-next run build
 
       - name: Build Electron main and preload bundles
-        run: pnpm --dir src/apps/electron run build
+        run: npm --prefix src/apps/electron run build
 
       - name: Download and verify target Flashgrep binary
         run: node scripts/prepare-flashgrep-resource.mjs --target "${{ matrix.platform.target }}"
@@ -259,7 +263,8 @@ jobs:
           FLINT_DAEMON_PROFILE: flint-release
         run: |
           set -euo pipefail
-          pnpm --dir src/apps/electron exec electron-builder \
+          cd src/apps/electron
+          ./node_modules/.bin/electron-builder \
             --config electron-builder.yml \
             --mac dmg zip \
             "--${{ matrix.platform.arch }}" \
