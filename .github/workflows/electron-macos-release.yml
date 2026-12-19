@@ -212,6 +212,22 @@ jobs:
             echo "No Apple Developer ID secrets configured; building ad-hoc preview package (CSC_IDENTITY_AUTO_DISCOVERY=false)."
           fi
 
+      - name: Build web-ui (harmony-bundled) and dsh-acp profile
+        shell: bash
+        env:
+          OPENBITFUN_WEB_FONT_PROFILE: harmony-bundled
+          OPENBITFUN_RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          pnpm --dir design-system run build:packages
+          pnpm run prebuild:web
+          pnpm run build:web
+          pnpm run prepare:dsh-profile
+          pnpm --dir src/web-ui-next run build
+
+      - name: Build Electron main and preload bundles
+        run: pnpm --dir src/apps/electron run build
+
       - name: Download and verify target Flashgrep binary
         run: node scripts/prepare-flashgrep-resource.mjs --target "${{ matrix.platform.target }}"
 
@@ -230,20 +246,6 @@ jobs:
           DAEMON_BIN="target/${{ matrix.platform.target }}/flint-release/flint-daemon"
           test -x "${DAEMON_BIN}"
           node src/apps/electron/verify-daemon.mjs "${DAEMON_BIN}" --arch "${{ matrix.platform.lipo_arch }}" --arch-only
-
-      - name: Build web-ui (harmony-bundled) and dsh-acp profile
-        shell: bash
-        env:
-          OPENBITFUN_WEB_FONT_PROFILE: harmony-bundled
-        run: |
-          set -euo pipefail
-          pnpm run prebuild:web
-          pnpm run build:web
-          pnpm run prepare:dsh-profile
-          pnpm --dir src/web-ui-next run build
-
-      - name: Build Electron main and preload bundles
-        run: pnpm --dir src/apps/electron run build
 
       - name: Package macOS DMG and ZIP (${{ matrix.platform.arch }})
         shell: bash
