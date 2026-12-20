@@ -4187,6 +4187,7 @@ fn register_channel_sync_commands(router: &mut DaemonRouter, store: Arc<ChatAiSt
                     if target_id == "flint" {
                         let root = store.config_store.get_all().await;
                         let mut models = extract_models_array(&root);
+                        let expected = Value::Array(models.clone());
                         for model_id in &selected_models {
                             let entry_id = format!("{channel_id}:{model_id}");
                             let entry = json!({
@@ -4213,7 +4214,7 @@ fn register_channel_sync_commands(router: &mut DaemonRouter, store: Arc<ChatAiSt
                         }
                         store
                             .config_store
-                            .set_path("ai.models", Value::Array(models), &events)
+                            .set_checked("ai.models", Value::Array(models), Some(&expected), &events)
                             .await?;
                         applied.push(json!({
                             "targetId": "flint",

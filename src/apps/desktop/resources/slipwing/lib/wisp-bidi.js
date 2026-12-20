@@ -124,6 +124,24 @@ function toRemoteValue(value) {
 }
 
 const TRANSIENT_NAV_ERR = /unknown (?:bidi )?error|ns_binding_aborted|navigation (?:failed|aborted)|no such frame|browsing context.*discarded|target.*detached/i;
+const SESSION_BUSY_ERR = /maximum number of active sessions|session already started/i;
+
+/** Formats both W3C WebDriver BiDi error frames (`{ error: "code", message: "detail" }`) and legacy `{ error: { message } }` objects. */
+function formatBiDiError(message) {
+  const err = message?.error;
+  const topMsg = typeof message?.message === 'string' && message.message.trim() ? message.message.trim() : '';
+  if (typeof err === 'string' && err.trim()) {
+    const code = err.trim();
+    return topMsg && topMsg !== code ? `${code}: ${topMsg}` : code;
+  }
+  if (err && typeof err === 'object') {
+    const nested = typeof err.message === 'string' && err.message.trim()
+      ? err.message.trim()
+      : (typeof err.error === 'string' && err.error.trim() ? err.error.trim() : '');
+    if (nested) return nested;
+  }
+  return topMsg || 'unknown BiDi error';
+}
 
 /** A BiDi exception thrown from the page, or a transport failure. */
 function bidiError(details) {
@@ -156,15 +174,20 @@ class WispBiDi {
     if (this.closed) throw new Error('The Wisp engine connection was closed and cannot be reused.');
     if (this.#socket && this.sessionId) { this.#touch(); return this.info(); }
     await this.#open();
-    const { sessionId } = await this.send('session.new', { capabilities: { alwaysMatch: { acceptInsecureCerts: true } } });
-    this.sessionId = sessionId;
-    this.#subscribed = await this.send('session.subscribe', { events: ['network.beforeRequestSent', 'network.responseCompleted'] }).then(() => true, () => false);
-    const { contexts } = await this.send('browsingContext.getTree', { maxDepth: 1 });
-    const tabs = contexts ?? [];
-    this.context = tabs[0]?.context ?? (await this.send('browsingContext.create', { type: 'tab', url: 'about:blank' })).context;
-    if (this.resourcePolicy === 'data_only') await this.#applyPolicy('data_only').catch(() => {});
-    this.#touch();
-    return this.info(tabs.length);
+    try {
+      const { sessionId } = await this.send('session.new', { capabilities: { alwaysMatch: { acceptInsecureCerts: true } } });
+      this.sessionId = sessionId;
+      this.#subscribed = await this.send('session.subscribe', { events: ['network.beforeRequestSent', 'network.responseCompleted'] }).then(() => true, () => false);
+      const { contexts } = await this.send('browsingContext.getTree', { maxDepth: 1 });
+      const tabs = contexts ?? [];
+      this.context = tabs[0]?.context ?? (await this.send('browsingContext.create', { type: 'tab', url: 'about:blank' })).context;
+      if (this.resourcePolicy === 'data_only') await this.#applyPolicy('data_only').catch(() => {});
+      this.#touch();
+      return this.info(tabs.length);
+    } catch (err) {
+      await this.close().catch(() => {});
+      throw err;
+    }
   }
 
   /** Connection facts for a connect receipt: which tab is bound and how many exist. */
@@ -415,8 +438,13 @@ class WispBiDi {
       if (!pending) return;
       this.#pending.delete(message.id);
       clearTimeout(pending.timer);
-      if (message.error) pending.reject(new Error(pending.method + ' failed: ' + (message.error.message ?? message.error.error ?? 'unknown BiDi error')));
-      else pending.resolve(message.result);
+      if (message.error) {
+        const detail = formatBiDiError(message);
+        const hint = pending.method === 'session.new' && SESSION_BUSY_ERR.test(detail)
+          ? ' (Camoufox allows only one active BiDi session at a time; ensure no other client holds it, or restart the profile via fingerprint_browser_stop + fingerprint_browser_launch to clear an orphaned session.)'
+          : '';
+        pending.reject(new Error(pending.method + ' failed: ' + detail + hint));
+      } else pending.resolve(message.result);
       return;
     }
     if (message.method) this.#event(message.method, message.params ?? {});
@@ -512,6 +540,7 @@ module.exports = {
   WispBiDi,
   closeAll,
   forUrl,
+  formatBiDiError,
   fromRemoteValue,
   idleTimeoutMs,
   parseWispUrl,

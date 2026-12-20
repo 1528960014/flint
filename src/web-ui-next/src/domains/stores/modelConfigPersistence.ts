@@ -36,6 +36,17 @@ function serialize<T>(fn: () => Promise<T>): Promise<T> {
   return op;
 }
 
+export async function writeModelSnapshot(expectedModels: unknown[], value: unknown[]): Promise<void> {
+  try {
+    await daemonSdk.config.set({ path: 'ai.models', value, expectedModels });
+  } catch (error) {
+    if (String(error).includes('SUBSCRIPTION_ACCOUNT_POOL_CONFLICT')) {
+      throw new Error('模型配置已被其他窗口修改，请刷新后重试');
+    }
+    throw error;
+  }
+}
+
 export function persistModelEnabled(id: string, enabled: boolean): Promise<void> {
   return serialize(async () => {
     const models = await daemonSdk.config.get<unknown>({ path: 'ai.models' });
@@ -43,13 +54,16 @@ export function persistModelEnabled(id: string, enabled: boolean): Promise<void>
       throw new Error('Model not found in ai.models');
     }
     const value = models.map(row => record(row) && row.id === id ? { ...row, enabled } : row);
-    await daemonSdk.config.set({ path: 'ai.models', value });
+    await writeModelSnapshot(models, value);
   });
 }
 
 export function persistProvider(entry: ProviderConfigEntry): Promise<void> {
   return serialize(async () => {
-    const ai = await daemonSdk.config.get<unknown>({ path: 'ai' });
+    const ai = await daemonSdk.config.get<unknown>({ path: 'ai', skipRetryOnNotFound: true }).catch(error => {
+      if (error instanceof Error && error.message === "Config path not found: 'ai'") return {};
+      throw error;
+    });
     if (!record(ai)) throw new Error('Invalid AI configuration');
     const providers = ai.providers;
     const id = entry.provider.toLowerCase();
@@ -59,9 +73,10 @@ export function persistProvider(entry: ProviderConfigEntry): Promise<void> {
       ...(entry.apiKey ? { api_key: entry.apiKey } : {}),
     });
     if (Array.isArray(providers)) {
-      const idx = providers.findIndex(row => record(row) && providerId(row) === id);
-      const next = [...providers];
-      if (idx < 0) next.push(merge({ id })); else next[idx] = merge(next[idx]);
+      if (!providers.every(record)) throw new Error('Invalid ai.providers configuration');
+      const idx = providers.findIndex(row => providerId(row) === id);
+      const next = providers.map((row, index) => index === idx ? merge(row) : row);
+      if (idx < 0) next.push(merge({ id }));
       await daemonSdk.config.set({ path: 'ai.providers', value: next });
     } else {
       if (providers !== undefined && !record(providers)) throw new Error('Invalid ai.providers configuration');

@@ -126,13 +126,14 @@ const SKILL_CONFIG_REQUEST_TIMEOUT_MS = 60_000;
 
 function isMissingConfigPath(error: unknown, path: string): boolean {
   const message = (error instanceof Error ? error.message : String(error)).toLowerCase();
-  return message.includes('not found:') && message.includes('config path')
-    && message.includes(`'${path.toLowerCase()}'`);
+  const quoted = `'${path.toLowerCase()}'`;
+  return message.includes(`config path not found: ${quoted}`)
+    || message.includes(`not found: config path ${quoted} not found`);
 }
 
 export class ConfigAPI {
    
-  async getConfig(path?: string, options?: { skipRetryOnNotFound?: boolean }): Promise<any> {
+  async getConfig(path?: string, options?: { skipRetryOnNotFound?: boolean; onMissing?: () => unknown }): Promise<any> {
     try {
       
       const shouldSkipRetry = options?.skipRetryOnNotFound ?? false;
@@ -147,7 +148,7 @@ export class ConfigAPI {
       );
     } catch (error) {
       if (path && isMissingConfigPath(error, path)) {
-        return undefined;
+        return options?.onMissing?.();
       }
       throw createTauriCommandError('get_config', error, { path });
     }

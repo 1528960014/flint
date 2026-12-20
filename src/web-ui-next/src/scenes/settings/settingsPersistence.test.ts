@@ -13,11 +13,18 @@ describe('model catalog writes are read/modify/write against the actual daemon s
     const get = vi.spyOn(daemonSdk.config,'get').mockResolvedValue({});
     const set = vi.spyOn(daemonSdk.config,'set').mockResolvedValue(undefined);
     await mutateModel('add', model);
-    expect(set).toHaveBeenCalledWith({path:'ai.models',value:[{
+    expect(set).toHaveBeenCalledWith({path:'ai.models',expectedModels:[],value:[{
       id:'writer',name:'Writer',enabled:true,provider:'openai',model_name:'deployment-1'}]});
     get.mockResolvedValue({models:[{id:'writer'}]});
     await expect(mutateModel('add',model)).rejects.toThrow(/已存在/);
     expect(set).toHaveBeenCalledTimes(1);
+  });
+  it('requires refresh rather than overwriting a concurrent first addition', async () => {
+    vi.spyOn(daemonSdk.config,'get').mockRejectedValue(new Error("Config path not found: 'ai'"));
+    const set = vi.spyOn(daemonSdk.config,'set').mockRejectedValue(new Error('SUBSCRIPTION_ACCOUNT_POOL_CONFLICT'));
+    await expect(mutateModel('add', model)).rejects.toThrow(/刷新/);
+    expect(set).toHaveBeenCalledOnce();
+    expect(set.mock.calls[0]?.[0].expectedModels).toEqual([]);
   });
   it('preserves credentials, extensions, reasoning presets, request parameters and sibling rows', async () => {
     const existing = {id:model.id, name:model.name, provider:model.provider, model_name:model.deployment,
@@ -27,7 +34,7 @@ describe('model catalog writes are read/modify/write against the actual daemon s
     vi.spyOn(daemonSdk.config,'get').mockResolvedValue({models:[existing,sibling]});
     const set = vi.spyOn(daemonSdk.config,'set').mockResolvedValue(undefined);
     await mutateModel('edit',{...model,name:'Writer 2',effort:'high',tier:'priority'},model);
-    expect(set).toHaveBeenCalledWith({path:'ai.models',value:[{...existing,name:'Writer 2',
+    expect(set).toHaveBeenCalledWith({path:'ai.models',expectedModels:[existing,sibling],value:[{...existing,name:'Writer 2',
       reasoning:{catalog:{mode:'inherit'},default_preset:'high'},custom_request_body:'{"temperature":0.1,"service_tier":"priority"}'},sibling]});
   });
   it('protects default models and routed channels, and rejects malformed legacy data rather than resetting it', async () => {
@@ -41,7 +48,7 @@ describe('model catalog writes are read/modify/write against the actual daemon s
     expect(set).not.toHaveBeenCalled();
     get.mockResolvedValueOnce({models:[{id:'writer'},{id:'other'}]}).mockResolvedValueOnce({});
     await mutateModel('remove',model);
-    expect(set).toHaveBeenCalledWith({path:'ai.models',value:[{id:'other'}]});
+    expect(set).toHaveBeenCalledWith({path:'ai.models',expectedModels:[{id:'writer'},{id:'other'}],value:[{id:'other'}]});
   });
   it.each(['object','array'])('manages providers without converting the original %s shape', async shape => {
     const existing = {id:'Existing',provider:'openai',key_env:'TEST_KEY'};

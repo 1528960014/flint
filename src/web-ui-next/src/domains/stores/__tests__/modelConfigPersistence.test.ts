@@ -5,6 +5,35 @@ import { useSettingsConfigStore } from '../settingsConfigStore';
 
 afterEach(() => vi.restoreAllMocks());
 
+const firstProvider = { provider: 'openai', baseUrl: 'https://example.test', apiKey: '' };
+it('creates a provider on explicitly missing ai or an empty object only', async () => {
+  const get = vi.spyOn(daemonSdk.config, 'get').mockRejectedValueOnce(new Error("Config path not found: 'ai'"))
+    .mockResolvedValueOnce({});
+  const set = vi.spyOn(daemonSdk.config, 'set').mockResolvedValue();
+  for (let i = 0; i < 2; i++) await persistProvider(firstProvider);
+  expect(set).toHaveBeenCalledTimes(2);
+  expect(set).toHaveBeenCalledWith({ path: 'ai.providers.openai', value: { base_url: firstProvider.baseUrl } });
+  for (const message of ['offline', 'permission denied', 'I/O error', "Config path not found: 'ai.other'"]) {
+    get.mockRejectedValueOnce(new Error(message));
+    await expect(persistProvider(firstProvider)).rejects.toThrow(message);
+  }
+  for (const invalid of [null, undefined, [], 'bad', { providers: [null] }]) {
+    get.mockResolvedValueOnce(invalid);
+    await expect(persistProvider(firstProvider)).rejects.toThrow();
+  }
+  expect(set).toHaveBeenCalledTimes(2);
+});
+
+it('guards model toggles with the original raw rows and reports conflicts without retry', async () => {
+  const rows = [{ id: 'a', enabled: true, extra: { keep: 1 } }];
+  vi.spyOn(daemonSdk.config, 'get').mockResolvedValue(rows);
+  const set = vi.spyOn(daemonSdk.config, 'set').mockRejectedValue(new Error('SUBSCRIPTION_ACCOUNT_POOL_CONFLICT'));
+  await expect(persistModelEnabled('a', false)).rejects.toThrow(/刷新/);
+  expect(set).toHaveBeenCalledOnce();
+  expect(set).toHaveBeenCalledWith({ path: 'ai.models', expectedModels: rows, value: [{ ...rows[0], enabled: false }] });
+  expect(rows[0]?.enabled).toBe(true);
+});
+
 it('preserves the ai.models array and unknown fields, including dotted model IDs', async () => {
   let rows = [{ id: 'a.1', enabled: true, vendorField: 17 }, { id: 'b', enabled: true, vendorField: 19 }];
   vi.spyOn(daemonSdk.config, 'get').mockImplementation(async () => rows);

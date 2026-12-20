@@ -38,6 +38,8 @@ function createDeferred<T>() {
 describe('ConfigManager', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // Discard unconsumed once-responses even if a prior assertion failed.
+    for (const mock of Object.values(configApiMocks)) mock.mockReset();
     configManager.clearCache();
     delete globalThis.__OPENBITFUN_BOOTSTRAP_KEYBINDINGS__;
   });
@@ -99,6 +101,75 @@ describe('ConfigManager', () => {
     await expect(pendingRead).resolves.toEqual(saved);
     expect(configApiMocks.setConfig).toHaveBeenCalledTimes(1);
     expect(configApiMocks.setConfig).toHaveBeenCalledWith('ai.models', saved);
+  });
+
+  it('replaces warmed empty models and fences a late default read after channel sync', async () => {
+    const stale = createDeferred<unknown>();
+    configApiMocks.getConfig.mockResolvedValueOnce([]).mockReturnValueOnce(stale.promise);
+    await configManager.getConfig('ai.models');
+    const pending = configManager.getOptionalConfig('ai.default_models');
+    const models = [{ id: 'synced', name: 'Synced', metadata: { provider_instance_id: 'channel' } }];
+    const defaults = { primary: 'synced' };
+    configApiMocks.getConfigs.mockResolvedValueOnce({ 'ai.models': models, 'ai.default_models': defaults });
+    const watcher = vi.fn();
+    const stop = configManager.onConfigChange(watcher);
+    try {
+      await configManager.refreshAfterChannelSync();
+      stale.resolve({ primary: null });
+      await expect(pending).resolves.toEqual(defaults);
+      expect(watcher).toHaveBeenCalledWith('ai', undefined, undefined);
+      await expect(configManager.getOptionalConfig('ai.models')).resolves.toEqual(models);
+      expect(configApiMocks.getConfig).toHaveBeenCalledTimes(2);
+    } finally { stop(); }
+  });
+
+  it.each(['clear', 'external'])('drops stale channel readback without waiting on its queue: %s', async mode => {
+    const stale = createDeferred<Record<string, unknown>>();
+    const fresh = { 'ai.models': [], 'ai.default_models': { primary: null } };
+    configApiMocks.getConfigs.mockReturnValueOnce(stale.promise).mockResolvedValue(fresh);
+    const changed = vi.fn();
+    const stop = configManager.onConfigChange(changed);
+    const unwatch = configManager.watch('ai.models', vi.fn());
+    try {
+      const sync = configManager.refreshAfterChannelSync();
+      expect(configApiMocks.getConfigs).toHaveBeenCalledOnce();
+      if (mode === 'external') await configManager.applyExternalReload();
+      else configManager.clearCache();
+      changed.mockClear();
+      // Exercise both the self-only queue and a successor blocked on sync.
+      const write = () => configManager.setConfig('ai.btw', { enabled: true });
+      const queued = mode === 'external' ? write() : undefined;
+      stale.resolve({ 'ai.models': [{ id: 'old' }], 'ai.default_models': { primary: 'old' } });
+      await sync;
+      await (queued ?? write());
+      expect(changed).toHaveBeenCalledWith('ai', undefined, undefined);
+      expect(configApiMocks.setConfig).toHaveBeenCalledWith('ai.btw', { enabled: true });
+      expect(configManager.getCachedConfig('ai.models')).toEqual(mode === 'external' ? [] : undefined);
+      expect(configManager.hasCachedConfig('ai.default_models')).toBe(false);
+      await expect(configManager.getConfigs(Object.keys(fresh))).resolves.toEqual(fresh);
+    } finally { stop(); unwatch(); }
+  });
+
+  it('adds the first model on explicit absence and refreshes chat defaults', async () => {
+    const model = {
+      id: 'first', name: 'First', enabled: true, capabilities: ['text_chat'],
+      metadata: { provider_instance_id: 'first-provider' },
+    };
+    configApiMocks.getConfig.mockResolvedValueOnce({ primary: null })
+      .mockImplementationOnce(async (_, options) => options.onMissing())
+      .mockResolvedValueOnce([model]).mockResolvedValueOnce({ primary: 'first' });
+    configApiMocks.setConfig.mockResolvedValueOnce(undefined);
+    await configManager.getConfig('ai.default_models');
+    await expect(configManager.updateConfig<typeof model[]>('ai.models', current => [...current, model]))
+      .resolves.toEqual([model]);
+    expect(configApiMocks.setConfig).toHaveBeenCalledWith('ai.models', [model], { expectedModels: [] });
+    await expect(configManager.getConfig('ai.default_models')).resolves.toEqual({ primary: 'first' });
+  });
+
+  it.each([undefined, null, {}])('rejects malformed model responses: %j', async value => {
+    configApiMocks.getConfig.mockResolvedValueOnce(value);
+    await expect(configManager.updateConfig('ai.models', () => [])).rejects.toThrow('unavailable');
+    expect(configApiMocks.setConfig).not.toHaveBeenCalled();
   });
 
   it('calculates queued model edits from fresh host state without losing other credentials', async () => {

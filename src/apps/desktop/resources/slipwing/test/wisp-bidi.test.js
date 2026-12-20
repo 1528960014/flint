@@ -228,7 +228,11 @@ function startWispServer(handlers = {}, page = { url: 'https://example.test/home
     try {
       send(client, { id, result: handler ? await handler(params ?? {}, { emit }) : {} });
     } catch (error) {
-      send(client, { id, error: { message: error.message } });
+      if (error && error.bidiError) {
+        send(client, { type: 'error', id, error: error.bidiError, message: error.message });
+      } else {
+        send(client, { id, error: { message: error.message } });
+      }
     }
   };
   return new Promise(resolve => {
@@ -844,5 +848,65 @@ test('wisp-client withPage and connect unwrap plain values, fetch with cookies, 
     await wisp.closeAll();
     await server.close();
     await http.close();
+  }
+});
+
+test('W3C WebDriver BiDi string error frames surface real code/message and mid-handshake failures release session.end', async () => {
+  const wispClient = require('../lib/wisp-client');
+  assert.equal(
+    wisp.formatBiDiError({ type: 'error', id: 2, error: 'session not created', message: 'Maximum number of active sessions' }),
+    'session not created: Maximum number of active sessions'
+  );
+  assert.equal(
+    wisp.formatBiDiError({ id: 3, error: { message: 'legacy object error' } }),
+    'legacy object error'
+  );
+
+  let active = 0;
+  let failGetTreeOnce = true;
+  const server = await startWispServer({
+    'session.new': async () => {
+      if (active >= 1) {
+        throw Object.assign(new Error('Maximum number of active sessions'), { bidiError: 'session not created' });
+      }
+      active++;
+      return { sessionId: 'bidi-err-sess', capabilities: {} };
+    },
+    'browsingContext.getTree': async () => {
+      if (failGetTreeOnce) {
+        failGetTreeOnce = false;
+        throw Object.assign(new Error('Context gone'), { bidiError: 'no such frame' });
+      }
+      return { contexts: [{ context: 'ctx-1', url: 'https://example.test/home', children: [] }] };
+    },
+    'session.end': async () => {
+      active = 0;
+      return {};
+    },
+  });
+  try {
+    // 1. Mid-handshake error surfaces real W3C BiDi code + message AND releases the newly created session via session.end.
+    await assert.rejects(
+      () => wispClient.connect(server.url),
+      /browsingContext\.getTree failed: no such frame: Context gone/
+    );
+    assert.equal(active, 0, 'mid-handshake failure must call session.end to avoid orphaning Camoufox');
+
+    // 2. Next connect succeeds because the slot was released cleanly.
+    const held = await wispClient.connect(server.url);
+    assert.equal(active, 1);
+    try {
+      // 3. A second concurrent client sees the real W3C BiDi error + Camoufox single-session hint (never "unknown BiDi error").
+      await assert.rejects(
+        () => wispClient.connect(server.url),
+        /session\.new failed: session not created: Maximum number of active sessions.*fingerprint_browser_stop/
+      );
+    } finally {
+      await held.close();
+    }
+    assert.equal(active, 0);
+  } finally {
+    await wisp.closeAll();
+    await server.close();
   }
 });

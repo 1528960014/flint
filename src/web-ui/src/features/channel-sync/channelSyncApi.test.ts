@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const invokeMock = vi.fn();
+const refreshAfterChannelSync = vi.hoisted(() => vi.fn());
+vi.mock('@/infrastructure/config/services/ConfigManager', () => ({
+  configManager: { refreshAfterChannelSync },
+}));
 let tauri = true;
 let surfaceId = 'desktop-surface';
 
@@ -11,6 +15,7 @@ vi.mock('@/infrastructure/runtime', () => ({
 
 vi.mock('@/infrastructure/peer-device/deviceSurface', () => ({
   getActiveSurfaceId: () => surfaceId,
+  getActiveSurfaceScope: () => ({ assertCurrent: vi.fn() }),
 }));
 
 vi.mock('@/infrastructure/api/service-api/ApiClient', () => ({
@@ -142,6 +147,15 @@ describe('channel sync IPC wrappers', () => {
         warnings: ['protocol_needs_openai_bridge'],
       }],
     });
+  });
+
+  it('refreshes only when flint was actually applied', async () => {
+    invokeMock.mockResolvedValueOnce({ applied: [{ targetId: 'omp' }] })
+      .mockResolvedValueOnce({ applied: [{ targetId: 'flint' }] });
+    await applyChannelSync(CHANNEL, ['a'], ['flint', 'omp']);
+    expect(refreshAfterChannelSync).not.toHaveBeenCalled();
+    await applyChannelSync(CHANNEL, ['a'], ['flint']);
+    expect(refreshAfterChannelSync).toHaveBeenCalledOnce();
   });
 
   it('applies and redacts partial failure messages', async () => {

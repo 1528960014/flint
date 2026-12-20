@@ -1,5 +1,5 @@
 import { daemonSdk, type ChatModelCatalog } from '@/daemon-sdk';
-import { readProviderSummaries } from '@/domains/stores/modelConfigPersistence';
+import { readProviderSummaries, writeModelSnapshot } from '@/domains/stores/modelConfigPersistence';
 import { useSettingsConfigStore } from '@/domains/stores/settingsConfigStore';
 import { optionalConfig } from './preferences';
 
@@ -109,7 +109,7 @@ export async function mutateModel(mode: Mode, draft: ModelDraft, original?: Mode
     }
     next = old ? rows.map(r => r === old ? edited : r) : [...rows, edited];
   }
-  await daemonSdk.config.set({ path: 'ai.models', value: next });
+  await writeModelSnapshot(rows, next);
 }
 
 export async function changeProvider(mode: 'add' | 'remove', id: string, protocol?: string) {

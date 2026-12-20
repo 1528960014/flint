@@ -77,7 +77,12 @@ async function connect(targetOrOptions, maybeOptions = {}) {
     connectTimeoutMs: opts.connectTimeoutMs,
     commandTimeoutMs: opts.commandTimeoutMs,
   });
-  await client.ensure();
+  try {
+    await client.ensure();
+  } catch (err) {
+    await client.close().catch(() => {});
+    throw err;
+  }
 
   const page = {
     url: () => client.url(),

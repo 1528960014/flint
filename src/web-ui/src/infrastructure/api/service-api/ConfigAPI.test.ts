@@ -29,6 +29,17 @@ describe('ConfigAPI batch config reads', () => {
     expect(invokeMock).toHaveBeenLastCalledWith('set_config', { request: { path: 'editor.theme', value: 'dark' } });
   });
 
+  it('only initializes the exact path explicitly missing on the daemon', async () => {
+    const onMissing = vi.fn(() => []);
+    invokeMock.mockRejectedValueOnce(new Error("Config path not found: 'ai.models'"))
+      .mockRejectedValueOnce(new Error("Config path not found: 'ai.other'"))
+      .mockRejectedValueOnce(new Error('Host unavailable'));
+    await expect(configAPI.getConfig('ai.models', { onMissing })).resolves.toEqual([]);
+    await expect(configAPI.getConfig('ai.models', { onMissing })).rejects.toThrow();
+    await expect(configAPI.getConfig('ai.models', { onMissing })).rejects.toThrow();
+    expect(onMissing).toHaveBeenCalledOnce();
+  });
+
   it('reads multiple config paths through one batch command', async () => {
     const configs = {
       'ai.models': [],

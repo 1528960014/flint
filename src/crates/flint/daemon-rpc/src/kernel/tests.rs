@@ -140,6 +140,84 @@ fn retired_agent_types_map_onto_the_six_core_presets() {
 }
 
 #[tokio::test]
+async fn fresh_model_save_drives_first_standard_chat_over_http() {
+    use axum::{routing::post, Json, Router};
+    let base = make_temp_base("fresh-wire");
+    let (store, manager) = build_test_manager(&base);
+    assert!(!store.path().exists());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+    let (tx, mut requests) = tokio::sync::mpsc::unbounded_channel();
+    let app = Router::new().fallback(post(move |Json(body): Json<Value>| {
+        tx.send(body).unwrap();
+        async { Json(json!({"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]})) }
+    }));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut router = DaemonRouter::new();
+    register_kernel_commands(&mut router, manager);
+    crate::config::register_config_commands(&mut router, store.clone());
+    let events = DaemonEventBus::new(128);
+    let saved = router.dispatch("set_config", json!({"request":{
+        "path":"ai.models", "expectedModels":[], "value":[{
+            "id":"initial", "provider":"openai-chat", "model_name":"first-wire",
+            "base_url":endpoint, "api_key":"local-fixture", "enabled":true,
+            "capabilities":["text_chat"]
+        }]
+    }}), events.clone()).await;
+    assert!(saved.error.is_none(), "{:?}", saved.error);
+    let primary = store.get_path(Some("ai.default_models.primary")).await.unwrap();
+    assert_eq!(primary, "initial");
+    let mut rx = events.subscribe();
+    let started = router.dispatch("start_dialog_turn", json!({"request":{
+        "sessionId":"first-session", "workspacePath":base, "modelId":primary,
+        "turnId":"first-turn", "agentType":"Standard", "userInput":"First wire check"
+    }}), events.clone()).await;
+    assert!(started.error.is_none(), "{:?}", started.error);
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let event = rx.recv().await.unwrap();
+            if event.payload["turnId"] != "first-turn" { continue; }
+            assert_ne!(event.event, "agentic://dialog-turn-failed", "{}", event.payload);
+            if event.event == "agentic://dialog-turn-completed" {
+                assert_eq!(event.payload["finishReason"], "complete");
+                break;
+            }
+        }
+    }).await.expect("first chat did not complete");
+    let body = requests.try_recv().unwrap();
+    assert_eq!(body["model"], "first-wire");
+    assert!(body["messages"].to_string().contains("First wire check"));
+    server.abort();
+    let _ = fs::remove_dir_all(base);
+}
+
+#[tokio::test]
+async fn first_model_rpc_is_visible_to_live_and_reopened_chat_catalog() {
+    let base = make_temp_base("fresh-chat");
+    let path = base.join("config/app.json");
+    let store = Arc::new(ConfigStore::new(path.clone()));
+    let catalog = DaemonModelCatalog::new(store.clone());
+    assert!(catalog.default_model_id().await.is_none());
+    let mut router = DaemonRouter::new();
+    crate::config::register_config_commands(&mut router, store);
+    let response = router.dispatch("set_config", json!({"request": {
+        "path":"ai.models", "expectedModels":[], "value":[{
+            "id":"first", "provider":"openai-chat", "model_name":"fixture",
+            "base_url":"http://127.0.0.1:9/v1", "api_key":"fixture-key",
+            "enabled":true, "capabilities":["text_chat"]
+        }]
+    }}), DaemonEventBus::new(8)).await;
+    assert!(response.error.is_none());
+    for reader in [catalog, DaemonModelCatalog::new(Arc::new(ConfigStore::new(path)))] {
+        assert_eq!(reader.default_model_id().await.as_deref(), Some("first"));
+        let resolved = reader.resolve_model("primary").await.unwrap();
+        assert_eq!(resolved.id, "first");
+        assert_eq!(resolved.api_key.as_deref(), Some("fixture-key"));
+    }
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[tokio::test]
 async fn model_catalog_resolves_models_defaults_providers_and_proxy_from_config() {
     let base = make_temp_base("catalog");
     let config_store = Arc::new(ConfigStore::new(base.join("config").join("app.json")));

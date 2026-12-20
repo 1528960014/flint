@@ -402,7 +402,7 @@ class ConfigManagerImpl implements IConfigManager {
     return resolvedConfig as T | undefined;
   }
 
-  private async readConfigs(paths: string[]): Promise<Record<string, unknown>> {
+  private async readConfigs(paths: string[], mode: 'normal' | 'mutationReadback' = 'normal'): Promise<Record<string, unknown>> {
     const scope = getActiveSurfaceScope();
     const readVersions = new Map(
       paths.map(path => [path, this.getPathMutationVersion(path)] as const),
@@ -417,9 +417,13 @@ class ConfigManagerImpl implements IConfigManager {
         : configs[path];
       scope.assertCurrent('cache configuration batch');
 
+      const version = readVersions.get(path) ?? 0;
+      // A stale mutation readback must not join its own queue (or a successor
+      // waiting on it). The completion notification lets watchers read afresh.
+      if (mode === 'mutationReadback' && version !== this.getPathMutationVersion(path)) continue;
       resolvedConfigs[path] = await this.resolveReadValue(
         path,
-        readVersions.get(path) ?? 0,
+        version,
         resolvedConfig,
         () => this.readConfig(path),
       );
@@ -683,7 +687,14 @@ class ConfigManagerImpl implements IConfigManager {
     await this.runMutation(mutationPath, async () => {
       // Deliberately bypass cached/read-failure defaults: an unavailable host
       // must not turn a partial edit into replacement of its config with [].
-      const value = await configAPI.getConfig(path);
+      const value = await configAPI.getConfig(path, {
+        // Older hosts can explicitly report an absent schema path. A null,
+        // empty RPC response or transport failure never invokes this callback.
+        onMissing: () => this.getFallbackConfigValue(path).value,
+      });
+      if (path === 'ai.models' && !Array.isArray(value)) {
+        throw new Error(`Cannot update unavailable config: ${path}`);
+      }
       previous = (path === 'ai.models' ? await this.resolveLegacyAiModels(value) : value) as T;
       scope.assertCurrent('update configuration');
       if (previous === undefined || previous === null) {
@@ -778,6 +789,19 @@ class ConfigManagerImpl implements IConfigManager {
     return () => {
       this.listeners.delete(callback);
     };
+  }
+
+  /** Channel sync commits outside setConfig. Fence old reads before reloading. */
+  async refreshAfterChannelSync(): Promise<void> {
+    await this.runMutation('ai', async () => {
+      try {
+        await this.readConfigs(['ai.models', 'ai.default_models'], 'mutationReadback');
+      } catch (error) {
+        // The RPC already committed. Leave the cache cold so watchers can retry.
+        this.invalidateOverlappingLocalState('ai');
+        log.warn('Failed to refresh synced models', { error });
+      }
+    }, () => this.notifyConfigChange('ai', undefined, undefined));
   }
 
   async refreshCache(): Promise<void> {

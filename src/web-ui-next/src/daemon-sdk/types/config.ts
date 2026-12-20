@@ -18,4 +18,5 @@ export interface GetConfigRequest {
 export interface SetConfigRequest {
   path: string;
   value: unknown;
+  expectedModels?: unknown[];
 }

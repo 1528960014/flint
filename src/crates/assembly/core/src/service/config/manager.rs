@@ -439,7 +439,10 @@ impl ConfigManager {
             .await
             .map_err(|e| OpenBitFunError::config(format!("Failed to read config file: {}", e)))?;
 
-        let mut config_value: Value = serde_json::from_str(&content).map_err(|error| {
+        // Windows PowerShell 5.1 writes a UTF-8 BOM. Keep the original bytes
+        // for rollback, stripping one leading marker only for JSON parsing.
+        let json = content.strip_prefix('\u{feff}').unwrap_or(&content);
+        let mut config_value: Value = serde_json::from_str(json).map_err(|error| {
             OpenBitFunError::config(format!("Failed to parse config file as JSON: {error}"))
         })?;
         if let Err(contract_error) =
@@ -1250,6 +1253,22 @@ mod tests {
             auto_save: true,
             backup_count: 5,
         }
+    }
+
+    #[tokio::test]
+    async fn utf8_bom_config_loads_and_survives_save_and_reload() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = Arc::new(PathManager::with_user_root_for_tests(temp.path().join("bom")));
+        paths.initialize_user_directories().await.unwrap();
+        let mut config = GlobalConfig::default();
+        config.app.language = "zh-CN".into();
+        let text = format!("\u{feff}{}", serde_json::to_string(&config).unwrap());
+        tokio::fs::write(paths.app_config_file(), text).await.unwrap();
+        let mut manager = ConfigManager::new(manager_settings(paths)).await.unwrap();
+        assert_eq!(manager.config.app.language, "zh-CN");
+        manager.set("app.language", "en-US").await.unwrap();
+        manager.reload().await.unwrap();
+        assert_eq!(manager.config.app.language, "en-US");
     }
 
     fn complete_installer_handoff() -> InstallerConfigHandoff {

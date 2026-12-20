@@ -701,7 +701,7 @@ fn set_by_dot_path(root: &mut Value, path: &str, value: Value) -> Result<(), Str
             .entry((*segment).to_string())
             .or_insert_with(|| Value::Object(Map::new()));
         if !entry.is_object() {
-            *entry = Value::Object(Map::new());
+            return Err(format!("Config parent is not an object while setting '{path}'"));
         }
         cursor = entry;
     }
@@ -718,7 +718,8 @@ fn remove_by_dot_path(root: &mut Value, path: &str) -> Result<bool, String> {
     let segments = parse_dot_path(path)?;
     let mut cursor = root;
     for segment in &segments[..segments.len() - 1] {
-        let Some(next) = cursor.as_object_mut().and_then(|map| map.get_mut(*segment)) else {
+        let parent = cursor.as_object_mut().ok_or_else(|| format!("Invalid parent for '{path}'"))?;
+        let Some(next) = parent.get_mut(*segment) else {
             return Ok(false);
         };
         cursor = next;
@@ -726,7 +727,8 @@ fn remove_by_dot_path(root: &mut Value, path: &str) -> Result<bool, String> {
     let leaf = segments[segments.len() - 1];
     Ok(cursor
         .as_object_mut()
-        .and_then(|map| map.remove(leaf))
+        .ok_or_else(|| format!("Invalid parent for '{path}'"))?
+        .remove(leaf)
         .is_some())
 }
 
@@ -744,7 +746,7 @@ struct ConfigRuntimeState {
 
 fn load_config_file(path: &Path) -> (Value, ConfigLoadState) {
     match fs::read_to_string(path) {
-        Ok(content) => match serde_json::from_str::<Value>(&content) {
+        Ok(content) => match serde_json::from_str::<Value>(content.strip_prefix('\u{feff}').unwrap_or(&content)) {
             Ok(Value::Object(map)) => (Value::Object(map), ConfigLoadState::Loaded),
             Ok(_) => {
                 let reason = format!(
@@ -775,9 +777,12 @@ fn load_config_file(path: &Path) -> (Value, ConfigLoadState) {
 /// Restoring the backup over the config file recovers even unknown fields and
 /// non-UTF-8 bytes. Never replace an earlier backup, including on a retry.
 fn backup_before_change(path: &Path, label: &str) -> Result<PathBuf, String> {
-    let original = fs::read(path).map_err(|err| {
-        format!("Operation aborted: cannot read '{}' for rollback backup: {err}", path.display())
-    })?;
+    let original = match fs::read(path) {
+        Ok(bytes) => bytes,
+        // A reset still needs a verified receipt for the empty pre-install state.
+        Err(e) if label == "pre-reset" && e.kind() == std::io::ErrorKind::NotFound => b"{}".to_vec(),
+        Err(err) => return Err(format!("Operation aborted: cannot read '{}' for rollback backup: {err}", path.display())),
+    };
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let dir = parent.join("backups");
     fs::create_dir_all(&dir).map_err(|err| {
@@ -829,6 +834,10 @@ fn backup_before_full_reset(path: &Path) -> Result<PathBuf, String> {
         .map_err(|err| err.replacen("Operation aborted:", "Reset aborted:", 1))
 }
 
+fn is_custom_headers(key: &str) -> bool {
+    key.bytes().filter(|b| *b != b'_').map(|b| b.to_ascii_lowercase()).eq(b"customheaders".iter().copied())
+}
+
 pub(crate) fn is_sensitive_config_key(key: &str) -> bool {
     let lower = key.to_ascii_lowercase();
     if matches!(
@@ -837,7 +846,8 @@ pub(crate) fn is_sensitive_config_key(key: &str) -> bool {
     ) {
         return false;
     }
-    lower.contains("secret")
+    is_custom_headers(key)
+        || lower.contains("secret")
         || lower.contains("token")
         || lower.contains("password")
         || lower.contains("passphrase")
@@ -886,6 +896,12 @@ pub(crate) fn redact_config_value_for_path(path: &str, value: &Value) -> Value {
 fn find_redacted_overwrite(existing: Option<&Value>, incoming: &Value, path: &str) -> Option<String> {
     match incoming {
         Value::String(s) if s == "[REDACTED]" => {
+            // A redacted header container must not replace live headers on import.
+            if path.rsplit('.').next().is_some_and(is_custom_headers)
+                && existing.is_some_and(|v| v.is_object() || v.is_array())
+            {
+                return Some(path.to_string());
+            }
             if let Some(Value::String(old)) = existing {
                 if !old.is_empty() && old != "[REDACTED]" {
                     return Some(path.to_string());
@@ -925,6 +941,121 @@ fn find_redacted_overwrite(existing: Option<&Value>, incoming: &Value, path: &st
     }
 }
 
+use openbitfun_core::service::config::{self as schema, GlobalConfig};
+
+// Only advertise mutable schema roots. Optional/unknown keys retain the exact
+// missing-path contract (notably appearance.selection on a new store).
+fn schema_defaults() -> &'static Value {
+    static DEFAULTS: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    DEFAULTS.get_or_init(|| {
+        let config = GlobalConfig::default();
+        let mut value = serde_json::json!(config);
+        // Omitted by serde when default, but still a readable selector.
+        value["ai"]["task_models"] = serde_json::json!(config.ai.task_models);
+        value
+    })
+}
+
+fn config_value<'a>(data: &'a Value, path: &str) -> Result<&'a Value, String> {
+    if let Some(value) = get_by_dot_path(data, path) {
+        return Ok(value);
+    }
+    if matches!(path, "ai.models" | "ai.default_models" | "ai.task_models"
+        | "ai.agent_model_defaults" | "ai.model_routing" | "ai.btw" | "app.flow_chat"
+        | "app.project_defaults" | "app.assistant_default_sessions" | "app.skill_market"
+        | "editor" | "memories" | "media") {
+        if let Some((parent, _)) = path.split_once('.') {
+            if data.get(parent).is_some_and(|v| !v.is_object()) {
+                return Err(format!("Invalid configuration object: '{parent}'"));
+            }
+        }
+        if let Some(value) = get_by_dot_path(schema_defaults(), path) {
+            return Ok(value);
+        }
+    }
+    Err(format!("Config path not found: '{path}'"))
+}
+
+// Bootstrap a document the typed core can actually reload. Never replace
+// arrays, credentials, explicit nulls or extension fields with typed projections.
+fn fill_missing(value: &mut Value, defaults: &Value) {
+    if let (Some(map), Some(fields)) = (value.as_object_mut(), defaults.as_object()) {
+        for (key, default) in fields {
+            match map.get_mut(key) {
+                Some(child) => fill_missing(child, default),
+                None => { map.insert(key.clone(), default.clone()); }
+            }
+        }
+    }
+}
+
+// The daemon also accepts legacy provider, OAuth and reasoning records. Only
+// decode fields used by selector, route and account-pool validation; never
+// serialize this view back over the user's model records.
+fn model_view(models: &Value) -> Result<Vec<schema::AIModelConfig>, String> {
+    models.as_array().ok_or("Expected ai.models array")?.iter().map(|raw| {
+        let fields = raw.as_object().ok_or("Expected model object")?;
+        let mut view = Map::new();
+        for key in ["id", "category", "capabilities", "channel_routing", "enabled"] {
+            if let Some(value) = fields.get(key) {
+                view.insert(key.into(), value.clone());
+            }
+        }
+        if raw.pointer("/auth/type").and_then(Value::as_str) == Some("subscription_pool") {
+            view.insert("auth".into(), raw["auth"].clone());
+        }
+        // Same legacy enabled default as DaemonModelCatalog::parse_models.
+        view.entry("enabled").or_insert(Value::Bool(true));
+        let mut model: schema::AIModelConfig = serde_json::from_value(Value::Object(view))
+            .map_err(|e| format!("Invalid model selector fields: {e}"))?;
+        model.enabled &= !model.id.trim().is_empty();
+        Ok(model)
+    }).collect()
+}
+
+fn validate_model_write(previous: &Value, next: &mut Value, reject_stale: bool) -> Result<Vec<schema::AIModelConfig>, String> {
+    let ai = next.get_mut("ai").ok_or("Missing ai section")?;
+    let fields = ai.as_object_mut().ok_or("Expected ai object")?;
+    let models = fields.entry("models").or_insert_with(|| Value::Array(vec![]));
+    let mut projected = model_view(models)?;
+    let old = model_view(config_value(previous, "ai.models")?)?;
+    schema::channel_routing::validate_channel_routes(&projected)?;
+    schema::account_pool::reconcile_account_pool_revisions(&old, &mut projected, reject_stale)?;
+    for (raw, model) in models.as_array_mut().ok_or("Expected ai.models array")?.iter_mut().zip(&projected) {
+        if let schema::AuthConfig::SubscriptionPool { revision, .. } = &model.auth {
+            raw["auth"]["revision"] = serde_json::json!(revision);
+        }
+    }
+    Ok(projected)
+}
+
+fn reconcile_selectors(next: &mut Value, models: Vec<schema::AIModelConfig>) -> Result<(), String> {
+    let mut config = GlobalConfig::default();
+    let ai = next.get_mut("ai").ok_or("Missing ai section")?;
+    let fields = ai.as_object().ok_or("Expected ai object")?;
+    let mut selectors = serde_json::json!({"models": []});
+    for key in ["default_models", "task_models", "agent_model_defaults", "agent_model_selections"] {
+        if let Some(value) = fields.get(key) {
+            selectors[key] = value.clone();
+        }
+    }
+    let mut projection: schema::AIConfig = serde_json::from_value(selectors)
+        .map_err(|e| format!("Invalid ai selectors: {e}"))?;
+    projection.models = models;
+    config.ai = projection;
+    let changes = schema::reconcile_model_references(&mut config);
+    if changes.default_models_changed {
+        ai["default_models"] = serde_json::json!(config.ai.default_models);
+    }
+    if changes.task_models_changed {
+        ai["task_models"] = serde_json::json!(config.ai.task_models);
+    }
+    if changes.agent_model_defaults_changed {
+        ai["agent_model_defaults"] = serde_json::json!(config.ai.agent_model_defaults);
+    }
+    Ok(())
+}
+
 /// Thread-safe, atomically persisted JSON configuration store.
 pub struct ConfigStore {
     path: PathBuf,
@@ -958,7 +1089,7 @@ impl ConfigStore {
     async fn ensure_writable_locked(&self) -> Result<(), String> {
         let needs_recheck = {
             let guard = self.state.lock().await;
-            matches!(guard.load_state, ConfigLoadState::Unreadable(_))
+            !matches!(guard.load_state, ConfigLoadState::Loaded)
         };
         if !needs_recheck {
             return Ok(());
@@ -990,23 +1121,23 @@ impl ConfigStore {
         let guard = self.state.lock().await;
         match path.map(str::trim).filter(|p| !p.is_empty()) {
             None => Ok(guard.data.clone()),
-            Some(dot_path) => get_by_dot_path(&guard.data, dot_path)
-                .cloned()
-                .ok_or_else(|| format!("Config path not found: '{dot_path}'")),
+            Some(_) if matches!(guard.load_state, ConfigLoadState::Unreadable(_)) => Err("Unreadable configuration".into()),
+            Some(dot_path) => config_value(&guard.data, dot_path).cloned(),
         }
     }
 
     pub async fn get_paths(&self, paths: &[String]) -> Result<Map<String, Value>, String> {
         let guard = self.state.lock().await;
+        if matches!(guard.load_state, ConfigLoadState::Unreadable(_)) {
+            return Err("Unreadable configuration".into());
+        }
         let mut out = Map::new();
         for path in paths {
             let trimmed = path.trim();
             if out.contains_key(trimmed) {
                 continue;
             }
-            let value = get_by_dot_path(&guard.data, trimmed)
-                .cloned()
-                .ok_or_else(|| format!("Config path not found: '{trimmed}'"))?;
+            let value = config_value(&guard.data, trimmed)?.clone();
             out.insert(trimmed.to_string(), value);
         }
         Ok(out)
@@ -1037,13 +1168,37 @@ impl ConfigStore {
         value: Value,
         events: &DaemonEventBus,
     ) -> Result<(), String> {
+        self.set_checked(path, value, None, events).await
+    }
+
+    pub(crate) async fn set_checked(
+        &self, path: &str, value: Value, expected: Option<&Value>, events: &DaemonEventBus,
+    ) -> Result<(), String> {
         let trimmed = path.trim();
         let _io_guard = self.io_lock.lock().await;
         self.ensure_writable_locked().await?;
         let next = {
             let guard = self.state.lock().await;
+            if let Some(snapshot) = expected {
+                if !(trimmed == "ai.models" || (trimmed == "ai" && value.get("models").is_some())) || !snapshot.is_array() {
+                    return Err("expectedModels requires an ai.models array".into());
+                }
+                if config_value(&guard.data, "ai.models")? != snapshot {
+                    return Err("SUBSCRIPTION_ACCOUNT_POOL_CONFLICT: model list changed".into());
+                }
+            }
             let mut candidate = guard.data.clone();
+            if candidate.get("product_id").is_none() {
+                fill_missing(&mut candidate, schema_defaults());
+            }
             set_by_dot_path(&mut candidate, trimmed, value.clone())?;
+            if trimmed == "ai.models" || (trimmed == "ai" && value.get("models").is_some()) {
+                let models = validate_model_write(&guard.data, &mut candidate, true)?;
+                // Explicit selectors are authoritative, not a validation bypass.
+                if trimmed == "ai.models" || value.get("default_models").is_none() {
+                    reconcile_selectors(&mut candidate, models)?;
+                }
+            }
             if trimmed == "ai" || trimmed == "ai.compaction" || trimmed.starts_with("ai.compaction.") {
                 if let Some(policy) = candidate.pointer("/ai/compaction").filter(|p| !p.is_null()) {
                     serde_json::from_value::<flint_kernel::CompactionConfig>(policy.clone())
@@ -1052,6 +1207,8 @@ impl ConfigStore {
             }
             candidate
         };
+        let event_value = get_by_dot_path(&next, trimmed)
+            .map(|v| redact_config_value_for_path(trimmed, v));
         let disk_path = self.path.clone();
         let disk_value = next.clone();
         tokio::task::spawn_blocking(move || atomic_write_json(&disk_path, &disk_value))
@@ -1069,7 +1226,7 @@ impl ConfigStore {
             "config://changed",
             serde_json::json!({
                 "path": trimmed,
-                "value": redact_config_value_for_path(trimmed, &value),
+                "value": event_value,
             }),
         );
         Ok(())
@@ -1131,6 +1288,18 @@ impl ConfigStore {
                     ));
                 }
             }
+            if candidate.get("product_id").is_none() {
+                fill_missing(&mut candidate, schema_defaults());
+            }
+            if keys.iter().any(|k| matches!(k.as_str(), "ai" | "ai.models" | "ai.default_models")) {
+                let models = validate_model_write(&guard.data, &mut candidate, false)?;
+                let explicit = updates.iter().any(|(key, value)| {
+                    key.trim() == "ai.default_models" || (key.trim() == "ai" && value.get("default_models").is_some())
+                });
+                if !explicit {
+                    reconcile_selectors(&mut candidate, models)?;
+                }
+            }
             (candidate, keys)
         };
         let disk_path = self.path.clone();
@@ -1181,8 +1350,15 @@ impl ConfigStore {
         let _io_guard = self.io_lock.lock().await;
         let next = if let Some(dot_path) = normalized {
             self.ensure_writable_locked().await?;
-            let mut candidate = self.state.lock().await.data.clone();
-            remove_by_dot_path(&mut candidate, dot_path)?;
+            let guard = self.state.lock().await;
+            let mut candidate = guard.data.clone();
+            if !remove_by_dot_path(&mut candidate, dot_path)? {
+                return Ok(None);
+            }
+            if matches!(dot_path, "ai.models" | "ai.default_models") {
+                let models = validate_model_write(&guard.data, &mut candidate, true)?;
+                reconcile_selectors(&mut candidate, models)?;
+            }
             candidate
         } else {
             Value::Object(Map::new())
@@ -1297,7 +1473,7 @@ pub fn register_config_commands(router: &mut DaemonRouter, store: Arc<ConfigStor
                     .get("value")
                     .cloned()
                     .ok_or_else(|| "Missing 'value' parameter".to_string())?;
-                store.set_path(path, value, &events).await?;
+                store.set_checked(path, value, req.get("expectedModels"), &events).await?;
                 Ok(Value::String("Configuration updated successfully".to_string()))
             }
         });
@@ -1369,6 +1545,130 @@ mod tests {
         ));
         let _ = fs::remove_dir_all(&dir);
         dir.join("config").join("app.json")
+    }
+
+    #[tokio::test]
+    async fn empty_partial_resets_are_noops_but_invalid_parents_are_errors() {
+        let path = fresh_temp_config_path("partial-empty");
+        let events = DaemonEventBus::new(8);
+        let mut rx = events.subscribe();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for contents in [None, Some("{}"), Some(r#"{"ai":{}}"#)] {
+            if let Some(text) = contents { fs::write(&path, text).unwrap(); }
+            let store = ConfigStore::new(path.clone());
+            for key in ["ai.models", "ai.default_models"] {
+                store.reset_path(Some(key), &events).await.unwrap();
+            }
+            assert_eq!(fs::read_to_string(&path).ok().as_deref(), contents);
+        }
+        fs::write(&path, r#"{"ai":false}"#).unwrap();
+        let store = ConfigStore::new(path.clone());
+        assert!(store.reset_path(Some("ai.models"), &events).await.is_err());
+        assert!(rx.try_recv().is_err());
+        fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn utf8_bom_loads_and_saves_without_accepting_broken_json() {
+        use serde_json::json;
+        let path = fresh_temp_config_path("bom");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let events = DaemonEventBus::new(8);
+        fs::write(&path, "\u{feff}{\"custom\":\"保留\"}").unwrap();
+        let store = ConfigStore::new(path.clone());
+        assert_eq!(store.get_path(Some("custom")).await.unwrap(), "保留");
+        store.set_path("ai.models", json!([{"id":"one","enabled":true}]), &events).await.unwrap();
+        let persisted: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(persisted["custom"], "保留");
+        assert_eq!(persisted["ai"]["default_models"]["primary"], "one");
+        fs::write(&path, "\u{feff}{").unwrap();
+        let broken = ConfigStore::new(path.clone());
+        assert!(broken.set_path("ai.models", json!([]), &events).await.is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "\u{feff}{");
+        fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn whole_ai_explicit_defaults_still_enforce_snapshot_routes_and_pool_epochs() {
+        use serde_json::json;
+        let path = fresh_temp_config_path("whole-ai");
+        let store = ConfigStore::new(path.clone());
+        let events = DaemonEventBus::new(8);
+        let section = |account: &str, revision: u64| json!({
+            "models":[{"id":"a","enabled":true,"auth":{"type":"subscription_pool",
+                "provider":"codex","accounts":[account],"revision":revision}}],
+            "default_models":{"primary":null}
+        });
+        let first = section("one", 7);
+        store.set_checked("ai", first.clone(), Some(&json!([])), &events).await.unwrap();
+        store.set_checked("ai", section("two", 7), Some(&first["models"]), &events).await.unwrap();
+        let committed = store.get_path(Some("ai")).await.unwrap();
+        assert_eq!(committed, section("two", 8));
+        let bytes = fs::read(&path).unwrap();
+        let stale = store.set_checked("ai", section("three", 8), Some(&first["models"]), &events).await.unwrap_err();
+        assert!(stale.contains("SUBSCRIPTION_ACCOUNT_POOL_CONFLICT"));
+        assert!(store.set_path("ai", first, &events).await.unwrap_err().contains("SUBSCRIPTION_ACCOUNT_POOL_CONFLICT"));
+        let mut bad = committed.clone();
+        bad["models"][0]["channel_routing"] = json!({"version":1,"fallback_model_ids":["missing"]});
+        assert!(store.set_path("ai", bad, &events).await.is_err());
+        assert_eq!(store.get_path(Some("ai")).await.unwrap(), committed);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn fresh_models_rpc_roundtrip_reconciles_and_rejects_stale_writer() {
+        use serde_json::json;
+        let path = fresh_temp_config_path("first-model");
+        let store = Arc::new(ConfigStore::new(path.clone()));
+        let mut router = DaemonRouter::new();
+        register_config_commands(&mut router, store.clone());
+        let events = DaemonEventBus::new(16);
+        let batch = router.dispatch("get_configs", json!({"request":{"paths":[
+            "ai.models", "ai.default_models", "ai.task_models", "ai.agent_model_defaults",
+            "app.flow_chat", "app.project_defaults", "app.assistant_default_sessions",
+            "app.skill_market", "ai.btw", "ai.model_routing", "editor", "media", "memories"
+        ]}}), events.clone()).await.result.unwrap();
+        assert_eq!(batch["ai.models"], json!([]));
+        assert_eq!(batch["ai.agent_model_defaults"]["mode"], "primary");
+        assert!(!path.exists());
+        let models = json!([
+            {"id":"disabled","enabled":false,"capabilities":["text_chat"]},
+            {"id":"first","enabled":true,"capabilities":["text_chat"],"extra":"keep"}
+        ]);
+        let request = json!({"request":{"path":"ai.models","value":models,"expectedModels":[]}});
+        let saved = router.dispatch("set_config", request.clone(), events.clone()).await;
+        assert!(saved.error.is_none(), "{:?}", saved.error.map(|e| e.message));
+        let stale = router.dispatch("set_config", request, events.clone()).await;
+        assert!(stale.error.unwrap().message.contains("SUBSCRIPTION_ACCOUNT_POOL_CONFLICT"));
+        let reopened = ConfigStore::new(path.clone());
+        assert_eq!(reopened.get_path(Some("ai.models")).await.unwrap(), models);
+        let typed: GlobalConfig = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(typed.ai.default_models.primary.as_deref(), Some("first"));
+        assert!(typed.ai.default_models.fast.is_none());
+        reopened.reset_path(Some("ai.models"), &events).await.unwrap();
+        assert_eq!(reopened.get_path(Some("ai.models")).await.unwrap(), json!([]));
+        assert!(reopened.get_path(Some("ai.default_models")).await.unwrap()["primary"].is_null());
+        fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn missing_file_import_and_reset_are_safe() {
+        use serde_json::json;
+        let events = DaemonEventBus::new(8);
+        for reset in [true, false] {
+            let path = fresh_temp_config_path("empty-change");
+            let store = ConfigStore::new(path.clone());
+            if reset {
+                let receipt = store.reset_with_backup(None, &events).await.unwrap().unwrap();
+                assert_eq!(fs::read(receipt).unwrap(), b"{}");
+            } else {
+                let input = json!({"ai.models":[{"id":"chat","enabled":true,"capabilities":["text_chat"]}]});
+                assert!(store.import_atomic(input.as_object().unwrap(), &events).await.unwrap().1.is_none());
+                assert_eq!(store.get_path(Some("ai.default_models.primary")).await.unwrap(), "chat");
+            }
+            fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).unwrap();
+        }
     }
 
     #[tokio::test]
@@ -1714,6 +2014,36 @@ mod tests {
         assert_eq!(saved["app"]["language"], "zh-CN");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn custom_headers_are_redacted_in_model_provider_and_leaf_events() {
+        use serde_json::json;
+        let path = fresh_temp_config_path("header-events");
+        let store = ConfigStore::new(path.clone());
+        let events = DaemonEventBus::new(8);
+        let mut rx = events.subscribe();
+        let headers = json!({"X-Auth":"secret-val", "X-Api-Key":"fixture-key", "Authorization":"fixture-auth"});
+        let models = json!([{"id":"one","custom_headers":headers}]);
+        for (key, value, pointer) in [
+            ("ai.models", models.clone(), "/value/0/custom_headers"),
+            ("ai.providers.demo", json!({"customHeaders":headers}), "/value/customHeaders"),
+            ("ai.providers.demo.customHeaders.X-Auth", json!("secret-val"), "/value"),
+            ("ai.providers.demo.CUSTOM_HEADERS", headers.clone(), "/value"),
+        ] {
+            store.set_path(key, value.clone(), &events).await.unwrap();
+            let event = rx.try_recv().unwrap();
+            assert_eq!(event.event, "config://changed");
+            assert_eq!(event.payload.pointer(pointer), Some(&json!("[REDACTED]")));
+            for secret in ["secret-val", "fixture-key", "fixture-auth"] {
+                assert!(!event.payload.to_string().contains(secret));
+            }
+            assert_eq!(store.get_path(Some(key)).await.unwrap(), value);
+        }
+        let import = json!({"ai.models":redact_sensitive_config(&models)});
+        assert!(store.import_atomic(import.as_object().unwrap(), &events).await.is_err());
+        assert_eq!(store.get_path(Some("ai.models")).await.unwrap(), models);
+        fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).unwrap();
     }
 
     #[tokio::test]

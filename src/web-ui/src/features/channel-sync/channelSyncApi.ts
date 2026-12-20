@@ -1,5 +1,5 @@
 import { api } from '@/infrastructure/api/service-api/ApiClient';
-import { getActiveSurfaceId, type DeviceSurfaceId } from '@/infrastructure/peer-device/deviceSurface';
+import { getActiveSurfaceId, getActiveSurfaceScope, type DeviceSurfaceId } from '@/infrastructure/peer-device/deviceSurface';
 import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { createLogger } from '@/shared/utils/logger';
 
@@ -425,6 +425,7 @@ export async function applyChannelSync(
   expectedPreviewHash?: string,
 ): Promise<ChannelSyncResult<ChannelSyncApplyPayload>> {
   try {
+    const scope = getActiveSurfaceScope();
     const response = await invoke<ApplyResponse>(
       CHANNEL_SYNC_COMMANDS.apply,
       {
@@ -453,6 +454,11 @@ export async function applyChannelSync(
         errorCode: failure.errorCode ?? 'invalid_target',
         message: redactSecrets(failure.message ?? 'Sync failed', [channel.apiKey]),
       });
+    }
+    if (applied.some(item => item.targetId === 'flint')) {
+      const { configManager } = await import('@/infrastructure/config/services/ConfigManager');
+      scope.assertCurrent('refresh synced models');
+      await configManager.refreshAfterChannelSync();
     }
     return { status: 'ok', data: { applied, partialFailures } };
   } catch (error) {
