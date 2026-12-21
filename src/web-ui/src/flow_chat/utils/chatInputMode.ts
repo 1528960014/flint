@@ -262,6 +262,8 @@ export function resolveChatInputCanUseSkills(params: {
   availableAgents: Iterable<{ id: string; defaultTools?: string[] }>;
 }): boolean {
   const targetAgentType = normalizeModeLookupId(params.targetAgentType);
+  // ACP owns its command catalog and does not interpret local skill references.
+  if (targetAgentType?.startsWith('acp:')) return false;
   if (!targetAgentType) {
     return !params.isSubagentTarget;
   }

@@ -43,13 +43,38 @@ describe('composer paste snapshots', () => {
       onFileDragOverChange: undefined, onFileDragPreviewChange: undefined, onFileDragPositionChange: undefined,
       t: key => key,
     });
-    return <RichTextInput ref={input} value="" contexts={contexts} onChange={() => {}}
-      onRemoveContext={() => {}} onPasteFiles={intake.handleClipboardFiles} />;
+    return <><button onClick={intake.handleImageInput} />
+      <RichTextInput ref={input} value="" contexts={contexts} onChange={() => {}}
+      onRemoveContext={() => {}} onPasteFiles={intake.handleClipboardFiles} /></>;
   }
 
   function render(sessionId = 'first', remote = false) {
     act(() => root.render(<Composer sessionId={sessionId} remote={remote} />));
   }
+
+  it('keeps the picker through native refocus, consumes change once and cleans up cancel', async () => {
+    render();
+    const file = new File(['png'], 'picked.png', { type: 'image/png' });
+    const decode = vi.spyOn(imageUtils, 'createImageContextFromFile').mockImplementation(
+      async () => imageUtils.createImageContextFromClipboard(file),
+    );
+    const open = () => {
+      act(() => container.querySelector('button')!.click());
+      return document.querySelector<HTMLInputElement>('input[type=file]')!;
+    };
+    const picker = open();
+    window.dispatchEvent(new Event('focus'));
+    expect(picker.isConnected).toBe(true);
+    Object.defineProperty(picker, 'files', { value: [file] });
+    await act(async () => { picker.dispatchEvent(new Event('change')); });
+    expect(picker.isConnected).toBe(false);
+    expect(decode).toHaveBeenCalledWith(file);
+    expect(contexts.map(c => c.id)).toEqual(['picked.png']);
+    const cancelled = open();
+    cancelled.dispatchEvent(new Event('cancel'));
+    expect(cancelled.isConnected).toBe(false);
+    expect(decode).toHaveBeenCalledOnce();
+  });
 
   function paste(data: { files?: File[]; items?: unknown[]; types: string[]; text?: string }) {
     const event = new Event('paste', { bubbles: true, cancelable: true });

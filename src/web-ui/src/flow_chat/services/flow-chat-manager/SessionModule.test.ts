@@ -494,6 +494,17 @@ describe('createChatSession', () => {
     expect(agentApiMocks.createSession).not.toHaveBeenCalled();
   });
 
+  it.each(['Standard', 'Claw'])('explicit new %s conversation activates a distinct blank draft', async mode => {
+    const { context, flowChatStore } = createContext(createSession());
+    const config = { workspaceId: 'workspace-1' };
+    const first = await createChatSession(context, config, mode, true);
+    const next = await createChatSession(context, config, mode, true, 'fresh');
+    expect(next).not.toBe(first);
+    expect(flowChatStore.getState().activeSessionId).toBe(next);
+    expect(flowChatStore.getState().sessions.has(first)).toBe(true);
+    expect(agentApiMocks.createSession).not.toHaveBeenCalled();
+  });
+
   it('resolves the configured default mode before looking for reusable drafts', async () => {
     projectDefaults.read.mockResolvedValueOnce({ supported: true, defaults: { mode: 'Cowork' } });
     agentApiMocks.getAvailableModes.mockResolvedValue([{ id: 'Standard' }, { id: 'Cowork' }]);

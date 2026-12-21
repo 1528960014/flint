@@ -51,6 +51,7 @@ export interface KernelPresetSelectorProps {
   hasHistory?: boolean;
   dropdownPlacement?: 'top' | 'bottom';
   /** Called after a preset is selected (and after IPC succeeds when `liveSwitch` is true). */
+  onPresetSynced?: (presetId: string) => void;
   onPresetChange?: (presetId: string) => void | Promise<void>;
   /** When true and `sessionId` is present, invokes `flintKernelAPI.switchPreset` directly. */
   liveSwitch?: boolean;
@@ -144,6 +145,7 @@ export const KernelPresetSelector: React.FC<KernelPresetSelectorProps> = ({
   hasHistory = false,
   dropdownPlacement = 'top',
   onPresetChange,
+  onPresetSynced,
   liveSwitch = true,
 }) => {
   const { t } = useTranslation('flow-chat');
@@ -200,7 +202,8 @@ export const KernelPresetSelector: React.FC<KernelPresetSelectorProps> = ({
     let disposed = false;
     flintKernelAPI
       .onModeSwitched((evt) => {
-        if (evt.sessionId === sessionId && evt.toPreset) {
+        if (!disposed && evt.sessionId === sessionId && evt.toPreset) {
+          onPresetSynced?.(evt.toPreset);
           setActivePresetId(evt.toPreset);
         }
       })
@@ -216,7 +219,7 @@ export const KernelPresetSelector: React.FC<KernelPresetSelectorProps> = ({
       disposed = true;
       unlisten?.();
     };
-  }, [sessionId]);
+  }, [sessionId, onPresetSynced]);
 
   useEffect(() => {
     if (!open) return;
@@ -295,13 +298,13 @@ export const KernelPresetSelector: React.FC<KernelPresetSelectorProps> = ({
             // still propagate local selection to caller so next turn opens with this preset.
           }
         }
-        setActivePresetId(presetId);
+        if (liveSwitch || !onPresetSynced) setActivePresetId(presetId);
         await onPresetChange?.(presetId);
       } finally {
         setSwitching(false);
       }
     },
-    [activePresetId, liveSwitch, onPresetChange, sessionId],
+    [activePresetId, liveSwitch, onPresetChange, onPresetSynced, sessionId],
   );
 
   const handleMenuKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {

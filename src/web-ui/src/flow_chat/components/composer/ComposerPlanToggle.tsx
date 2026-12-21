@@ -1,39 +1,23 @@
-/**
- * Lightweight Plan (plan-only) toggle for the composer's bottom-left control
- * row. Arming inserts the `plan` skill reference token into the input for
- * review — the same insert-not-send contract as the `/` palette; disarming
- * removes it. The toggle never submits a turn by itself.
- */
 import { Tooltip } from '@openbitfun/ui';
 import { CalendarClock, X } from 'lucide-react';
-import {
-  createSkillPromptReferenceToken,
-  getSkillPromptReferenceMatches,
-} from '../../utils/skillPromptReference';
+import { flintKernelAPI } from '@/infrastructure/api/service-api/FlintKernelAPI';
 
-export const PLAN_SKILL_NAME = 'plan';
-
-export function isPlanToggleArmed(text: string): boolean {
-  return getSkillPromptReferenceMatches(text).some(
-    match => match.payload.skillName.toLowerCase() === PLAN_SKILL_NAME
-      && match.payload.skillKey === undefined,
-  );
-}
-
-export function armPlanToggle(text: string): string {
-  const trimmed = text.trimEnd();
-  const token = createSkillPromptReferenceToken(PLAN_SKILL_NAME);
-  return trimmed ? `${trimmed} ${token}` : token;
-}
-
-export function disarmPlanToggle(text: string): string {
-  return getSkillPromptReferenceMatches(text)
-    .filter(match => match.payload.skillName.toLowerCase() === PLAN_SKILL_NAME
-      && match.payload.skillKey === undefined)
-    .reduceRight((current, match) => (
-      current.slice(0, match.start).replace(/\s+$/,'') + current.slice(match.end)
-    ), text)
-    .replace(/^\s+/, '');
+/** A draft has no kernel yet: its mode is read by sessionDraftService on first send. */
+export async function selectComposerPreset(
+  sessionId: string | null | undefined,
+  presetId: string,
+  publish: (preset: string) => void,
+) {
+  if (sessionId) {
+    try {
+      await flintKernelAPI.switchPreset({ sessionId, presetId });
+    } catch (error) {
+      // The daemon persists the selection before looking up an open kernel.
+      // Only a cold history session may defer application until its next turn.
+      if (!String(error).includes(`kernel session \`${sessionId}\` is not open`)) throw error;
+    }
+  }
+  publish(presetId);
 }
 
 export interface ComposerPlanToggleProps {

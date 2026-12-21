@@ -1382,14 +1382,16 @@ describeWithJsdom('RichTextInput external sync', () => {
     expect(editor?.firstChild).toBe(editor?.querySelector('.rich-text-tag-pill--skill-ref'));
   });
 
-  it('inserts a separating space when opening the context picker from a mid-word caret', async () => {
+  it('opens the picker and commits the separator even when execCommand refuses insertion', async () => {
+    document.execCommand = () => false;
+    const changed = vi.fn();
     const onContextTriggerStateChange = vi.fn();
 
     await act(async () => {
       root.render(
         <RichTextInput
           value="hello"
-          onChange={() => {}}
+          onChange={changed}
           onContextTriggerStateChange={onContextTriggerStateChange}
           contexts={emptyContexts}
           onRemoveContext={() => {}}
@@ -1406,6 +1408,7 @@ describeWithJsdom('RichTextInput external sync', () => {
       ((editor as HTMLDivElement) as RichTextInputElement).openContextPicker?.();
     });
 
+    expect(changed).toHaveBeenCalledWith('hello @', emptyContexts);
     expect(editor?.textContent).toBe('hello @');
     expect(onContextTriggerStateChange).toHaveBeenLastCalledWith({
       isActive: true,

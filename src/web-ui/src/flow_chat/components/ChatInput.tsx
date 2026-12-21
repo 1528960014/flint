@@ -267,11 +267,7 @@ import type {
   SlashPickerItem,
 } from './composer/slashPickerItems';
 import SlashCommandPicker from './composer/SlashCommandPicker';
-import {
-  armPlanToggle,
-  disarmPlanToggle,
-  isPlanToggleArmed,
-} from './composer/ComposerPlanToggle';
+import { selectComposerPreset } from './composer/ComposerPlanToggle';
 import { useDeepReviewConsent } from './DeepReviewConsentDialog';
 import { useSessionReviewActivity } from '../hooks/useSessionReviewActivity';
 import { shouldBlockReviewCommand } from '../utils/deepReviewCommandGuard';
@@ -1546,6 +1542,11 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     query: '',
     selectedIndex: 0,
   });
+  const [browseFiles, setBrowseFiles] = useState(false);
+  const updateContextTrigger = useCallback((state: ContextTriggerState) => {
+    if (!state.isActive) setBrowseFiles(false);
+    setContextTriggerState(state);
+  }, []);
   const [contextTriggerState, setContextTriggerState] = useState<ContextTriggerState>({
     isActive: false,
     query: '',
@@ -1929,6 +1930,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     }
     setHistoryIndex(-1);
     setSavedDraft('');
+    setBrowseFiles(false);
     setContextTriggerState({ isActive: false, query: '', startOffset: 0 });
     setInlineTriggerState({
       isActive: false,
@@ -4730,7 +4732,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   ]);
 
   const {
-    isModeChangePending,
+    isModeChangePending: sessionModePending,
     requestModeChange: requestSessionModeChange,
   } = useSessionModeSelection(
     sessionModeSelectionTarget,
@@ -4738,6 +4740,26 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     reportModeSelectionFailure,
     rememberCommittedHarnessMode,
   );
+
+  const [switchingPreset, setSwitchingPreset] = useState(false);
+  const isModeChangePending = sessionModePending || switchingPreset;
+  const presetLocked = Boolean(derivedState?.isProcessing || isWorkspaceSubmitting || isModeChangePending
+    || isSubagentInputTarget || (effectiveTargetSessionId && !sessionModeSelectionTarget));
+  const currentPresetId = resolveKernelPresetIdFromMode(effectiveTargetSession?.mode ?? modeState.current);
+  const requestPreset = useCallback(async (presetId: string) => {
+    if (isAcpTargetSession || presetLocked) return;
+    setSwitchingPreset(true);
+    try {
+      await selectComposerPreset(sessionModeSelectionTarget?.draft ? null : effectiveTargetSessionId, presetId, id => {
+        if (deviceSurfaceScope.isCurrent()) handleKernelPresetChange(id);
+      });
+    } catch (error) {
+      reportModeSelectionFailure(error, presetId);
+    } finally {
+      setSwitchingPreset(false);
+    }
+  }, [deviceSurfaceScope, effectiveTargetSessionId, handleKernelPresetChange, isAcpTargetSession,
+    presetLocked, reportModeSelectionFailure, sessionModeSelectionTarget]);
 
   const requestHarnessProfileChange = useCallback(async (profileId: SelectableHarnessProfileId) => {
     if (!executionLevelPolicy.userConfigurable) return;
@@ -5514,13 +5536,14 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         const sessionMode = currentSessionId
           ? FlowChatStore.getInstance().getState().sessions.get(currentSessionId)?.mode
           : undefined;
-        const sessionConfig = flowChatSessionConfigForCurrentWorkspace(workspace);
-        await FlowChatManager.getInstance().createChatDraft(sessionConfig, sessionMode);
+        const sessionConfig = flowChatSessionConfigForCurrentWorkspace(contextWorkspace ?? workspace);
+        await FlowChatManager.getInstance().createChatDraft(sessionConfig, sessionMode, 'fresh');
       } catch (error) {
         log.error('Failed to create new session from boost menu', { error });
+        notificationService.error(t('common:nav.workspaces.createSessionFailed'));
       }
     },
-    [currentSessionId, workspace]
+    [contextWorkspace, currentSessionId, t, workspace]
   );
 
   const acceptPromptSuggestion = useCallback((suggestion: string) => {
@@ -5830,22 +5853,10 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     insertInlineReferenceIntoInput(createSkillPromptReferenceToken(skillName));
   }, [insertInlineReferenceIntoInput]);
 
-  // Plan-only toggle: arming inserts the plan skill reference token for
-  // review (never sends); disarming removes it. Derived from the draft so
-  // external edits to the token stay in sync.
-  const planToggleArmed = useMemo(
-    () => isPlanToggleArmed(inputState.value),
-    [inputState.value],
-  );
+  const planToggleArmed = !isAcpTargetSession && currentPresetId === 'plan';
   const handlePlanToggle = useCallback(() => {
-    const next = planToggleArmed
-      ? disarmPlanToggle(inputState.value)
-      : armPlanToggle(inputState.value);
-    dispatchInput({ type: 'SET_VALUE', payload: next });
-    inputValueRef.current = next;
-    setQueuedInput(null);
-    window.setTimeout(() => richTextInputRef.current?.focus(), 0);
-  }, [dispatchInput, inputState.value, planToggleArmed, setQueuedInput]);
+    void requestPreset(planToggleArmed ? 'standard' : 'plan');
+  }, [planToggleArmed, requestPreset]);
 
   const selectContextSkill = useCallback((skill: ContextPickerSkill) => {
     getRichTextTriggerController()?.replaceActiveContextTrigger?.(
@@ -5878,13 +5889,17 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const handleBoostOpenAtContext = useCallback((e: React.SyntheticEvent) => {
     e.stopPropagation();
     dispatchMode({ type: 'CLOSE_DROPDOWN' });
+    if (hasRegisteredWorkspace || !executionWorkspaceId || !sessionBoundWorkspacePath) {
+      notificationService.warning(t('workspaceStrip.unavailable'));
+      return;
+    }
+    const target = effectiveTargetSessionId;
     window.requestAnimationFrame(() => {
-      window.requestAnimationFrame(() => {
-        const el = richTextInputRef.current;
-        el?.openContextPicker?.();
-      });
+      if (effectiveTargetSessionIdRef.current !== target || !richTextInputRef.current) return;
+      setBrowseFiles(true);
+      richTextInputRef.current.openContextPicker?.();
     });
-  }, []);
+  }, [effectiveTargetSessionId, executionWorkspaceId, hasRegisteredWorkspace, sessionBoundWorkspacePath, t]);
 
   const handleOpenSkillsLibrary = useCallback(
     (e: React.MouseEvent) => {
@@ -6214,7 +6229,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                 contexts={contexts}
                 onRemoveContext={removeContext}
                 onRestoreContexts={restoreContexts}
-                onContextTriggerStateChange={setContextTriggerState}
+                onContextTriggerStateChange={updateContextTrigger}
                 onInlineTriggerStateChange={setInlineTriggerState}
                 data-testid="chat-input-textarea"
               />
@@ -6227,12 +6242,10 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                     searchQuery={contextTriggerState.query}
                     workspacePath={sessionBoundWorkspacePath}
                     remoteConnectionId={sessionBoundRemoteConnectionId}
-                    workspaceId={hasRegisteredWorkspace
-                      ? undefined
-                      : effectiveTargetSession?.workspaceId || contextWorkspace?.id}
+                    workspaceId={hasRegisteredWorkspace ? undefined : executionWorkspaceId}
                     excludeSessionId={effectiveTargetSessionId || undefined}
                     anchorRef={inputAreaAnchorRef}
-                    entryView={isAcpTargetSession ? 'files' : 'sources'}
+                    entryView={browseFiles || isAcpTargetSession ? 'files' : 'sources'}
                     skills={canUseSkillsForTarget ? userInvocableSkills : []}
                     skillsLoading={resolvedModeSkillsLoading}
                     skillsLoadFailed={resolvedModeSkillsLoadFailed}
@@ -6253,7 +6266,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                     }}
                     onClose={() => {
                       richTextInputRef.current?.closeContextPicker?.();
-                      setContextTriggerState({ isActive: false, query: '', startOffset: 0 });
+                      updateContextTrigger({ isActive: false, query: '', startOffset: 0 });
                     }}
                   />
                 </React.Suspense>
@@ -6308,13 +6321,11 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                   kernelPresetControl={!isAcpTargetSession ? {
                     sessionId: effectiveTargetSessionId,
                     workspacePath: effectiveTargetSession?.workspacePath ?? null,
-                    currentPresetId: resolveKernelPresetIdFromMode(
-                      effectiveTargetSession?.mode ?? modeState.current,
-                    ),
-                    // 空闲态支持随时热切模式（生成中锁定防竞态）；已有对话时在菜单中提示缓存将重建。
-                    locked: Boolean(derivedState?.isProcessing),
+                    currentPresetId,
+                    locked: presetLocked,
                     hasHistory: effectiveTargetSessionStarted,
-                    onPresetChange: handleKernelPresetChange,
+                    onPresetChange: requestPreset,
+                    onPresetSynced: publishSessionModeSelection,
                     currentModelName:
                       modelAvailability.readInitialEffort?.().modelName
                       ?? dispatchModelSelection?.selectedModelId

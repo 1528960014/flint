@@ -341,6 +341,9 @@ describe('resolveChatInputSendAgentType', () => {
 });
 
 describe('resolveChatInputCanUseSkills', () => {
+  it.each([['acp:external', false], ['Standard', true]] as const)('distinguishes %s before catalog hydration', (targetAgentType, expected) => {
+    expect(resolveChatInputCanUseSkills({ isSubagentTarget: false, targetAgentType, availableAgents: [] })).toBe(expected);
+  });
   it('allows skills when the target agent exposes the Skill tool', () => {
     expect(
       resolveChatInputCanUseSkills({

@@ -43,19 +43,6 @@ describe('composer image file intake', () => {
     expect(intakeHook).not.toContain("input.style.display = 'none'");
   });
 
-  it('reclaims the picker on both the change and the cancel path', () => {
-    // Selecting a file must release the node before the async intake loop.
-    expect(intakeHook).toMatch(
-      /input\.onchange = async \(e\) => \{\s*\n\s*dismissPicker\(\);/,
-    );
-    // Cancelling the chooser never fires `change`; the one-shot focus listener
-    // is the only reclaim for that path.
-    expect(intakeHook).toContain("window.addEventListener('focus', dismissPicker);");
-    expect(intakeHook).toMatch(
-      /const dismissPicker = \(\) => \{\s*\n\s*window\.removeEventListener\('focus', dismissPicker\);\s*\n\s*input\.onchange = null;\s*\n\s*input\.remove\(\);/,
-    );
-  });
-
   it('falls back to a host clipboard read for empty-typed pastes', () => {
     // WebKitGTK fires paste with zero DataTransfer types, so the composer must
     // listen for paste directly and ask the host for the clipboard image.

@@ -886,14 +886,14 @@ export function useChatInputAttachmentIntake({
     input.style.height = '1px';
     input.style.opacity = '0';
 
+    // Chromium can restore window focus before delivering the selected files.
+    // Only the file input's terminal events own this picker.
     const dismissPicker = () => {
-      window.removeEventListener('focus', dismissPicker);
+      input.oncancel = null;
       input.onchange = null;
       input.remove();
     };
-    // Cancelling the chooser never fires `change`; reclaim the node the next
-    // time the window regains focus.
-    window.addEventListener('focus', dismissPicker);
+    input.oncancel = dismissPicker;
 
     input.onchange = async (e) => {
       dismissPicker();

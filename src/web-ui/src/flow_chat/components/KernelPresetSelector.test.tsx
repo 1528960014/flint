@@ -146,6 +146,21 @@ describe('KernelPresetSelector', () => {
     expect(trigger?.textContent).toContain('Autopilot');
   });
 
+  it('synchronizes only matching kernel events without a second switch request', async () => {
+    const listen = vi.spyOn(flintKernelAPI, 'onModeSwitched').mockResolvedValue(() => {});
+    const publish = vi.fn();
+    const select = vi.fn();
+    root = createRoot(container);
+    act(() => root!.render(<KernelPresetSelector sessionId="s" liveSwitch={false}
+      onPresetChange={select} onPresetSynced={publish} />));
+    const receive = listen.mock.calls[0][0];
+    act(() => receive({ sessionId: 'other', fromPreset: 'standard', toPreset: 'plan' }));
+    expect(publish).not.toHaveBeenCalled();
+    act(() => receive({ sessionId: 's', fromPreset: 'standard', toPreset: 'plan' }));
+    expect(publish).toHaveBeenCalledWith('plan');
+    expect(select).not.toHaveBeenCalled();
+  });
+
   it('locks the selector once the session has conversation turns', async () => {
     const listSpy = vi
       .spyOn(flintKernelAPI, 'listPresets')

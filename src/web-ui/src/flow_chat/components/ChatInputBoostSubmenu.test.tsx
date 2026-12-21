@@ -149,6 +149,20 @@ describe('ChatInputBoostSubmenu', () => {
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
   });
 
+  it('opens on hover, survives the first click and crosses the portal gap', () => {
+    act(() => root.render(<PortalledAddMenu />));
+    const trigger = document.querySelector<HTMLElement>('[data-testid="skills"] [aria-haspopup]')!;
+    act(() => { trigger.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); });
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    clickWithPointer(trigger);
+    act(() => { trigger.dispatchEvent(new MouseEvent('mouseout', { bubbles: true })); });
+    act(() => vi.advanceTimersByTime(500));
+    const panel = document.getElementById(trigger.getAttribute('aria-controls')!)!;
+    expect(panel.textContent).toContain('Skill A');
+    clickWithPointer(panel.querySelector<HTMLElement>('[role=menuitem]')!);
+    expect(document.querySelector('[data-testid="add-menu"]')).toBeNull();
+  });
+
   it.each(['click', 'keyboard'])('keeps one flyout open when switching siblings by %s', (input) => {
     act(() => root.render(<SiblingMenus />));
     const modes = container.querySelector<HTMLButtonElement>('[data-testid="modes"] [aria-haspopup="menu"]')!;

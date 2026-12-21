@@ -2066,11 +2066,8 @@ export const RichTextInput = React.forwardRef<HTMLDivElement, RichTextInputProps
     const charBeforeCursor = textBeforeCursor[textBeforeCursor.length - 1];
     const contextTriggerText = isWhitespaceCharacter(charBeforeCursor) ? '@' : ' @';
 
-    document.execCommand('insertText', false, contextTriggerText);
-    requestAnimationFrame(() => {
-      detectActiveTrigger();
-    });
-  }, [detectActiveTrigger, getCursorOffset, internalRef]);
+    if (insertPlainTextAtCaret(editor, contextTriggerText)) handleInput();
+  }, [handleInput, getCursorOffset, internalRef]);
 
   // Expose methods to parent
   useEffect(() => {

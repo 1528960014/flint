@@ -272,6 +272,7 @@ export interface ChatInputStartToolbarProps {
     locked?: boolean;
     /** True when the session already has turns; shows a cache-rebuild hint inside the menu. */
     hasHistory?: boolean;
+    onPresetSynced?: (presetId: string) => void;
     onPresetChange?: (presetId: string) => void | Promise<void>;
   } | null;
   activeBoostSubmenu: 'skills' | null;
@@ -476,7 +477,7 @@ export const ChatInputStartToolbar: React.FC<ChatInputStartToolbarProps> = ({
               <MenuItem
                 role="menuitemcheckbox"
                 checked={planToggleArmed}
-                disabled={!canUseSkillsForTarget}
+                disabled={isAcpTargetSession || !kernelPresetControl || kernelPresetControl.locked}
                 data-openbitfun-component="chat-input"
                 data-openbitfun-part="boostItem"
                 data-openbitfun-boost-item-kind="plan"
@@ -487,7 +488,7 @@ export const ChatInputStartToolbar: React.FC<ChatInputStartToolbarProps> = ({
                 ) : null}
                 onClick={event => {
                   event.stopPropagation();
-                  if (!canUseSkillsForTarget) return;
+                  if (isAcpTargetSession || !kernelPresetControl || kernelPresetControl.locked) return;
                   onPlanToggle();
                   onCloseBoostDropdown();
                 }}
@@ -558,13 +559,15 @@ export const ChatInputStartToolbar: React.FC<ChatInputStartToolbarProps> = ({
           currentModelName={kernelPresetControl.currentModelName}
           locked={kernelPresetControl.locked}
           hasHistory={kernelPresetControl.hasHistory}
+          liveSwitch={false}
+          onPresetSynced={kernelPresetControl.onPresetSynced}
           onPresetChange={kernelPresetControl.onPresetChange}
         />
       ) : null}
       {planToggleArmed ? (
         <ComposerPlanToggle
           armed={planToggleArmed}
-          disabled={!canUseSkillsForTarget}
+          disabled={!kernelPresetControl || kernelPresetControl.locked}
           onToggle={onPlanToggle}
           t={t}
         />

@@ -681,8 +681,8 @@ export class FlowChatManager {
   }
 
   /** Reuse a blank draft, or reserve a conversation that reaches its host on first submission. */
-  async createChatDraft(config: SessionConfig, mode?: string): Promise<string> {
-    return createChatSessionModule(this.context, config, mode, true);
+  async createChatDraft(config: SessionConfig, mode?: string, policy: 'reuse' | 'fresh' = 'reuse'): Promise<string> {
+    return createChatSessionModule(this.context, config, mode, true, policy);
   }
 
   selectDraftWorkspace(sessionId: string, workspaceId: string): void {

@@ -418,10 +418,10 @@ describe('composer context track layout', () => {
       modelSelectorStylesheet.indexOf('  &__name {'),
     );
 
-    expect(modelTrigger).toContain('border: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-subtle);');
+    expect(modelTrigger).toContain('border: var(--openbitfun-border-width-default) solid var(--flint-hairline);');
     expect(modelTrigger).toContain('border-radius: var(--openbitfun-radius-pill);');
     expect(modelSelectorStylesheet).toContain('&__trigger-reasoning');
-    expect(modelSelectorStylesheet).toContain('border-inline-start: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-subtle);');
+    expect(modelSelectorStylesheet).toContain('border-inline-start: var(--openbitfun-border-width-default) solid var(--flint-hairline);');
     // ChatInput does not strip the capsule border from the trigger.
     const chatInputTrigger = chatInputStylesheet.slice(
       chatInputStylesheet.indexOf('    .openbitfun-model-selector__trigger {'),

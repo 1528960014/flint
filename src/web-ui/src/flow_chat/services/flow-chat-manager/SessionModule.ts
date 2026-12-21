@@ -530,6 +530,7 @@ export async function createChatSession(
   requestedConfig: SessionConfig,
   mode?: string,
   draft = false,
+  draftPolicy: 'reuse' | 'fresh' = 'reuse',
 ): Promise<string> {
   const surfaceScope = getActiveSurfaceScope();
   try {
@@ -573,7 +574,7 @@ export async function createChatSession(
       'session-create',
       surfaceScope.epoch,
       workspaceCreationKey,
-      draft ? 'draft' : 'session',
+      draft ? `draft:${draftPolicy}` : 'session',
       agentType,
       JSON.stringify(config.executionTargetRequest ?? { kind: 'local' }),
       JSON.stringify(config.dispatchTargetRequest ?? { kind: 'local' }),
@@ -589,7 +590,7 @@ export async function createChatSession(
     // activation can rerun initialization while model config is still loading.
     const createPromise = Promise.resolve().then(async () => {
       surfaceScope.assertCurrent('start session creation');
-      if (draft) {
+      if (draft && draftPolicy === 'reuse') {
         const reusableId = findReusableSessionDraft(
           context.flowChatStore.getState(), workspace.id, agentType, config,
         );

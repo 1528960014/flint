@@ -24,6 +24,7 @@ export const ChatInputBoostSubmenu: React.FC<ChatInputBoostSubmenuProps> = ({
 }) => {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const submenuRef = useRef<HTMLDivElement>(null);
+  const openedByHover = useRef(false);
   const panelId = useId();
   const layout = useSideAnchoredPopoverPosition({
     open,
@@ -33,7 +34,7 @@ export const ChatInputBoostSubmenu: React.FC<ChatInputBoostSubmenuProps> = ({
   });
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) { openedByHover.current = false; return; }
     const handlePointerInteraction = (event: MouseEvent) => {
       const target = event.target as Node | null;
       if (!target || triggerRef.current?.contains(target) || submenuRef.current?.contains(target)) return;
@@ -72,10 +73,17 @@ export const ChatInputBoostSubmenu: React.FC<ChatInputBoostSubmenuProps> = ({
         aria-controls={panelId}
         leading={icon}
         metadata={<Icon name="chevron-right" size="sm" aria-hidden />}
+        onMouseEnter={() => {
+          if (open) return;
+          openedByHover.current = true;
+          openFlyout();
+        }}
         onClick={(event) => {
           event.stopPropagation();
-          if (open) setOpen(false);
+          // A pointer click normally follows hover; pin rather than undo it.
+          if (open && !openedByHover.current) setOpen(false);
           else openFlyout();
+          openedByHover.current = false;
         }}
         onKeyDown={(event) => {
           if (event.key === 'Escape' || event.key === 'ArrowLeft') {

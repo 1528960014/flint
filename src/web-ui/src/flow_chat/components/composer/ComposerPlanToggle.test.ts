@@ -1,58 +1,45 @@
 // @vitest-environment jsdom
 
 import { describe, expect, it } from 'vitest';
-import {
-  armPlanToggle,
-  disarmPlanToggle,
-  isPlanToggleArmed,
-  PLAN_SKILL_NAME,
-} from './ComposerPlanToggle';
-import {
-  createSkillPromptReferenceToken,
-  getSkillPromptReferenceMatches,
-  replaceLeadingSlashCommandWithSkillToken,
-} from '../../utils/skillPromptReference';
+import { vi, afterEach } from 'vitest';
+import { flintKernelAPI } from '@/infrastructure/api/service-api/FlintKernelAPI';
+import { resolveAvailableChatInputMode, resolveChatInputSendAgentType } from '../../utils/chatInputMode';
+import { selectComposerPreset } from './ComposerPlanToggle';
+import { createSkillPromptReferenceToken, replaceLeadingSlashCommandWithSkillToken } from '../../utils/skillPromptReference';
 
-describe('plan-only toggle token arithmetic', () => {
-  it('arms an empty draft with exactly the plan skill token', () => {
-    expect(armPlanToggle('')).toBe(createSkillPromptReferenceToken(PLAN_SKILL_NAME));
-    expect(isPlanToggleArmed(armPlanToggle(''))).toBe(true);
+afterEach(() => { vi.restoreAllMocks(); });
+
+describe('plan is a kernel preset, not a skill token', () => {
+  it.each([true, false])('hydrates a draft plan for send (assistant=%s)', async isAssistantWorkspace => {
+    const rpc = vi.spyOn(flintKernelAPI, 'switchPreset');
+    const publish = vi.fn();
+    await selectComposerPreset(null, 'plan', publish);
+    expect(rpc).not.toHaveBeenCalled();
+    const composerMode = resolveAvailableChatInputMode({ currentMode: 'Standard', sessionMode: publish.mock.calls[0][0],
+      isAssistantWorkspace, availableModeIds: ['Standard', 'Claw'] });
+    expect(resolveChatInputSendAgentType({ isSubagentTarget: false, composerMode: composerMode! })).toBe('plan');
   });
-
-  it('appends the token after existing draft text without sending anything', () => {
-    const armed = armPlanToggle('Investigate the flaky git tests');
-    expect(armed).toBe('Investigate the flaky git tests [$plan]');
-    expect(isPlanToggleArmed(armed)).toBe(true);
+  it('rejects denied switches but accepts a saved cold history selection', async () => {
+    vi.spyOn(flintKernelAPI, 'switchPreset').mockRejectedValueOnce(new Error('denied'))
+      .mockRejectedValueOnce(new Error('kernel session `s` is not open'));
+    const publish = vi.fn();
+    await expect(selectComposerPreset('s', 'plan', publish)).rejects.toThrow('denied');
+    expect(publish).not.toHaveBeenCalled();
+    await selectComposerPreset('s', 'plan', publish);
+    expect(publish).toHaveBeenCalledWith('plan');
   });
-
-  it('disarms by removing only the plan token and its trailing separator', () => {
-    const armed = armPlanToggle('Investigate the flaky git tests');
-    expect(disarmPlanToggle(armed)).toBe('Investigate the flaky git tests');
-    expect(disarmPlanToggle(armPlanToggle(''))).toBe('');
-  });
-
-  it('stays armed while other skill tokens coexist', () => {
-    const text = armPlanToggle('') + ' ' + createSkillPromptReferenceToken('debug');
-    expect(isPlanToggleArmed(text)).toBe(true);
-    const disarmed = disarmPlanToggle(text);
-    expect(disarmed).toBe(createSkillPromptReferenceToken('debug'));
-    expect(isPlanToggleArmed(disarmed)).toBe(false);
-  });
-
-  it('keys the toggle off skill names, not token-key variants', () => {
-    const keyed = createSkillPromptReferenceToken('user::catalog::plan');
-    expect(isPlanToggleArmed(keyed)).toBe(false);
-    expect(isPlanToggleArmed(createSkillPromptReferenceToken('Planner'))).toBe(false);
-  });
-
-  it('reports every token position so the editor can render capsules', () => {
-    const text = `a ${createSkillPromptReferenceToken(PLAN_SKILL_NAME)} b`;
-    const matches = getSkillPromptReferenceMatches(text);
-    expect(matches).toHaveLength(1);
-    expect(matches[0].payload.skillName).toBe(PLAN_SKILL_NAME);
-    expect(text.slice(matches[0].start, matches[0].end)).toBe(createSkillPromptReferenceToken(PLAN_SKILL_NAME));
+  it.each(['plan', 'standard'])('commits live %s only after kernel confirmation', async preset => {
+    const publish = vi.fn();
+    const rpc = vi.spyOn(flintKernelAPI, 'switchPreset').mockResolvedValue({} as Awaited<ReturnType<typeof flintKernelAPI.switchPreset>>);
+    const pending = selectComposerPreset('s', preset, publish);
+    expect(publish).not.toHaveBeenCalled();
+    await pending;
+    expect(rpc).toHaveBeenCalledWith({ sessionId: 's', presetId: preset });
+    expect(publish).toHaveBeenCalledWith(preset);
   });
 });
+
+const PLAN_SKILL_NAME = 'plan-work';
 
 describe('slash palette insert-not-send contract', () => {
   it('replaces a leading slash query with the skill token instead of submitting', () => {
