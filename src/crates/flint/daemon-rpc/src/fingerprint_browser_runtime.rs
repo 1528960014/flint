@@ -338,11 +338,54 @@ async fn launch_outcome(mut wait: LaunchWait) -> LaunchResult {
     ready.as_ref().expect("waited for result").clone()
 }
 
-struct InstallGuard(Arc<AtomicBool>);
+struct InstallGuard {
+    installing: Arc<AtomicBool>,
+    staging: Option<PathBuf>,
+}
 
 impl Drop for InstallGuard {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::SeqCst);
+        if let Some(dir) = self.staging.take() {
+            if let Err(err) = std::fs::remove_dir_all(&dir) {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    warn!("Failed to remove install staging directory {}: {err}", dir.display());
+                }
+            }
+        }
+        self.installing.store(false, Ordering::SeqCst);
+    }
+}
+
+struct InstallAttempt {
+    guard: Arc<InstallGuard>,
+    version: Option<String>,
+}
+
+impl InstallAttempt {
+    fn finish<T>(
+        self,
+        result: Result<(T, FingerprintBrowserDownloadProgress), String>,
+        emit: impl FnOnce(FingerprintBrowserDownloadProgress),
+    ) -> Result<T, String> {
+        // Listeners may immediately query status from the terminal event.
+        drop(self.guard);
+        match result {
+            Ok((value, progress)) => {
+                emit(progress);
+                Ok(value)
+            }
+            Err(err) => {
+                emit(FingerprintBrowserDownloadProgress {
+                    phase: "error".to_string(),
+                    version: self.version,
+                    downloaded_bytes: 0,
+                    total_bytes: None,
+                    percent: None,
+                    message: Some(err.clone()),
+                });
+                Err(err)
+            }
+        }
     }
 }
 
@@ -999,7 +1042,23 @@ impl DaemonFingerprintBrowserRuntime {
         {
             return Err("Fingerprint Chromium installation is already in progress".to_string());
         }
-        let _guard = InstallGuard(Arc::clone(&self.installing));
+        let mut attempt = InstallAttempt {
+            guard: Arc::new(InstallGuard {
+                installing: Arc::clone(&self.installing),
+                staging: None,
+            }),
+            version: None,
+        };
+        let result = self.install_kernel_inner(events, mirror_override, &mut attempt).await;
+        attempt.finish(result, |progress| emit_progress(events, progress))
+    }
+
+    async fn install_kernel_inner(
+        &self,
+        events: &DaemonEventBus,
+        mirror_override: Option<String>,
+        attempt: &mut InstallAttempt,
+    ) -> Result<(KernelManifest, FingerprintBrowserDownloadProgress), String> {
 
         ensure_rustls_crypto_provider();
 
@@ -1066,16 +1125,20 @@ impl DaemonFingerprintBrowserRuntime {
                 format!("No matching {repo_label} release asset found for this OS")
             })?;
 
+        attempt.version = Some(release_tag.clone());
         let safe_release_tag = validate_release_path_segment(&release_tag, "release tag")?;
         let safe_asset_name = validate_release_path_segment(&asset_name, "release asset name")?;
         let download_url = apply_mirror_prefix(&asset_url, mirror.as_deref())?;
         let user_data_dir = self.user_data_dir.clone();
         let runtime_root = resolve_engine_runtime_root(&user_data_dir, engine);
         let staging_dir = runtime_root.join(format!(".staging-{}", uuid::Uuid::new_v4().simple()));
+        Arc::get_mut(&mut attempt.guard)
+            .expect("staging is registered before sharing the guard with extraction")
+            .staging = Some(staging_dir.clone());
         std::fs::create_dir_all(&staging_dir).map_err(|e| e.to_string())?;
         let archive_path = staging_dir.join(&safe_asset_name);
 
-        let result: Result<KernelManifest, String> = async {
+        {
             emit_progress(
                 events,
                 FingerprintBrowserDownloadProgress {
@@ -1146,9 +1209,15 @@ impl DaemonFingerprintBrowserRuntime {
             let extract_dir = staging_dir.join("extracted");
             let archive_clone = archive_path.clone();
             let extract_clone = extract_dir.clone();
-            tokio::task::spawn_blocking(move || extract_archive(&archive_clone, &extract_clone))
-                .await
-                .map_err(|e| e.to_string())??;
+            // A cancelled await does not stop spawn_blocking. Keep staging and the
+            // install lock alive until the writer has actually stopped.
+            let extraction_guard = Arc::clone(&attempt.guard);
+            tokio::task::spawn_blocking(move || {
+                let _guard = extraction_guard;
+                extract_archive(&archive_clone, &extract_clone)
+            })
+            .await
+            .map_err(|e| e.to_string())??;
 
             let extracted_exe = match engine {
                 BrowserEngineKind::Camoufox => find_camoufox_executable(&extract_dir),
@@ -1212,41 +1281,20 @@ impl DaemonFingerprintBrowserRuntime {
             next_cfg.auto_install_on_startup = true;
             self.save_config(&next_cfg, events).await?;
 
-            emit_progress(
-                events,
-                FingerprintBrowserDownloadProgress {
-                    phase: "completed".to_string(),
-                    version: Some(release_tag.clone()),
-                    downloaded_bytes: downloaded,
-                    total_bytes,
-                    percent: Some(100.0),
-                    message: Some(format!("指纹浏览器内核 {release_tag} 安装完成")),
-                },
-            );
-
             info!(
                 "Installed {} {} at {}",
                 engine, manifest.version, manifest.executable_path
             );
-            Ok(manifest)
+            let completed = FingerprintBrowserDownloadProgress {
+                phase: "completed".to_string(),
+                version: Some(release_tag.clone()),
+                downloaded_bytes: downloaded,
+                total_bytes,
+                percent: Some(100.0),
+                message: Some(format!("指纹浏览器内核 {release_tag} 安装完成")),
+            };
+            Ok((manifest, completed))
         }
-        .await;
-
-        let _ = std::fs::remove_dir_all(&staging_dir);
-        if let Err(err) = &result {
-            emit_progress(
-                events,
-                FingerprintBrowserDownloadProgress {
-                    phase: "error".to_string(),
-                    version: Some(release_tag),
-                    downloaded_bytes: 0,
-                    total_bytes: None,
-                    percent: None,
-                    message: Some(err.clone()),
-                },
-            );
-        }
-        result
     }
 
     pub async fn launch_profile(
@@ -3757,6 +3805,76 @@ mod tests {
         let err = extract_archive_with_limits(&bomb_zip, &dest, 10, 1024, 2048).unwrap_err();
         assert!(err.contains("limit"), "{err}");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn fingerprint_browser_cancelled_install_cleans_staging_and_unlocks() {
+        let root = fresh_temp_dir("cancelled-install");
+        let dir = root.join(".staging-partial");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("partial.zip"), b"partial").unwrap();
+        let installing = Arc::new(AtomicBool::new(true));
+        let guard = InstallGuard {
+            installing: Arc::clone(&installing),
+            staging: Some(dir.clone()),
+        };
+        drop(guard); // Cancellation skips InstallAttempt::finish.
+        assert!(!dir.exists());
+        assert!(!installing.load(Ordering::SeqCst));
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn fingerprint_browser_terminal_progress_follows_cleanup_and_unlock() {
+        for phase in ["completed", "error"] {
+            let dir = fresh_temp_dir(phase);
+            fs::write(dir.join("partial.zip"), b"partial").unwrap();
+            let installing = Arc::new(AtomicBool::new(true));
+            let attempt = InstallAttempt {
+                guard: Arc::new(InstallGuard {
+                    installing: Arc::clone(&installing),
+                    staging: Some(dir.clone()),
+                }),
+                version: None,
+            };
+            let outcome = if phase == "completed" {
+                Ok(((), FingerprintBrowserDownloadProgress {
+                    phase: phase.into(),
+                    version: None,
+                    downloaded_bytes: 1,
+                    total_bytes: Some(1),
+                    percent: Some(100.0),
+                    message: None,
+                }))
+            } else {
+                Err("failed".into())
+            };
+            let mut emitted = false;
+            let result = attempt.finish(outcome, |event| {
+                assert!(!installing.load(Ordering::SeqCst));
+                assert!(!dir.exists());
+                assert_eq!(event.phase, phase);
+                emitted = true;
+            });
+            assert!(emitted);
+            assert_eq!(result.is_ok(), phase == "completed");
+        }
+    }
+
+    #[test]
+    fn fingerprint_browser_archive_rejects_cumulative_size_over_limit() {
+        use std::io::Write as _;
+        let root = fresh_temp_dir("zip-total");
+        let archive = root.join("total.zip");
+        let mut writer = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+        for name in ["a.bin", "b.bin"] {
+            writer.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            writer.write_all(b"123456").unwrap();
+        }
+        writer.finish().unwrap();
+        let err = extract_archive_with_limits(&archive, &root.join("out"), 10, 8, 10).unwrap_err();
+        assert!(err.contains("total extracted size limit"), "{err}");
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
