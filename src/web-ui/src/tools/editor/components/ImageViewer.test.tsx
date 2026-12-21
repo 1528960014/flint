@@ -43,14 +43,24 @@ it('uses supplied bytes without local IO and reports the actual byte size', asyn
   expect(mocks.localRead).not.toHaveBeenCalled();
 });
 
+it('requests base64 bytes for local and workspace images and reports decoded size', async () => {
+  mocks.read.mockResolvedValue('AP8B');
+  await act(async () => root.render(<ImageViewer filePath="C:/tmp/live.png" />));
+  expect(mocks.read).toHaveBeenCalledWith('C:/tmp/live.png', 'base64');
+  expect(container.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,AP8B');
+  expect(container.textContent).toContain('3 B');
+});
+
 it('does not retry a failed read until the tab is reactivated', async () => {
   mocks.read.mockRejectedValue(new Error('offline'));
   await act(async () => root.render(<ImageViewer filePath="/remote/a.png" />));
   expect(mocks.read).toHaveBeenCalledTimes(1);
+  expect(mocks.read).toHaveBeenLastCalledWith('/remote/a.png', 'base64');
   await act(async () => root.render(<ImageViewer filePath="/remote/a.png" isActiveTab={false} />));
   expect(mocks.read).toHaveBeenCalledTimes(1);
   await act(async () => root.render(<ImageViewer filePath="/remote/a.png" isActiveTab />));
   expect(mocks.read).toHaveBeenCalledTimes(2);
+  expect(mocks.read).toHaveBeenLastCalledWith('/remote/a.png', 'base64');
 });
 
 it('drops a stale read after switching to an immutable dispatch result', async () => {

@@ -24,7 +24,7 @@ describe('local image source changes', () => {
     image.dataset.localImage = 'true';
     image.dataset.localPath = oldPath;
     const oldLoad = loadLocalImages(container);
-    await vi.waitFor(() => expect(readFileContent).toHaveBeenCalledWith(oldPath));
+    await vi.waitFor(() => expect(readFileContent).toHaveBeenCalledWith(oldPath, 'base64'));
     image.dataset.localPath = newPath;
     image.alt = 'New image';
     await loadLocalImages(container);
@@ -54,7 +54,9 @@ describe('local image source changes', () => {
     expect(a.image.src).toBe('data:image/png;base64,bG9jYWw=');
     expect(b.image.src).toBe('data:image/png;base64,cmVtb3Rl');
     expect(localRead).toHaveBeenCalledOnce();
+    expect(localRead).toHaveBeenCalledWith('/workspace/scoped-image.png', 'base64');
     expect(remoteRead).toHaveBeenCalledOnce();
+    expect(remoteRead).toHaveBeenCalledWith('/workspace/scoped-image.png', 'base64');
   });
 
 });
