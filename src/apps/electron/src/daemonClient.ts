@@ -17,6 +17,10 @@ const DEFAULT_SHUTDOWN_GRACE_MS = 50;
 // Only the interactive Chrome approval command gets this longer deadline. Leave
 // room for the daemon to report a CLI timeout over stdio before the UI expires.
 const SLIPWING_CONNECT_RPC_TIMEOUT_MS = 130_000;
+// Downloading and extracting large managed browser kernels (e.g. ~1.3 GiB
+// Camoufox/Camoucat archives) routinely exceeds the ordinary 120s IPC deadline.
+// Progress streams via host events while remaining bounded by this ceiling.
+const FINGERPRINT_BROWSER_INSTALL_RPC_TIMEOUT_MS = 30 * 60_000;
 const RESTART_STABLE_MS = 30_000;
 const LAGGED_EVENT = 'flint://event-stream-lagged';
 
@@ -714,7 +718,11 @@ export class FlintDaemonClient {
 
   async invoke<T = unknown>(
     command: string, params?: Record<string, unknown>,
-    timeoutMs = command === 'slipwing_browser_connect' ? SLIPWING_CONNECT_RPC_TIMEOUT_MS : this.timeoutMs,
+    timeoutMs = command === 'slipwing_browser_connect'
+      ? SLIPWING_CONNECT_RPC_TIMEOUT_MS
+      : command === 'fingerprint_browser_install'
+        ? FINGERPRINT_BROWSER_INSTALL_RPC_TIMEOUT_MS
+        : this.timeoutMs,
   ): Promise<T> {
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 0x7fffffff) {
       throw new RangeError('Invalid daemon request timeout (expected 0–2147483647 ms)');

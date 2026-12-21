@@ -18,6 +18,28 @@ const apiMock = vi.hoisted(() => ({
   openRuntimeDir: vi.fn(),
 }));
 
+type Progress = { phase: 'completed' | 'error' | 'resolving'; version?: string; message?: string };
+const desktop = vi.hoisted(() => ({
+  listener: undefined as undefined | ((event: Progress) => void),
+  beforeListen: vi.fn(),
+}));
+vi.mock('@/infrastructure/desktop-host', () => ({
+  listenDesktopEvent: async (name: string, listener: (event: Progress) => void) => {
+    if (name !== 'fingerprint-browser:download-progress') throw new Error(name);
+    await desktop.beforeListen();
+    desktop.listener = listener;
+    return () => {
+      if (desktop.listener === listener) desktop.listener = undefined;
+    };
+  },
+}));
+
+function pendingStatus() {
+  let resolve!: (status: ReturnType<typeof makeStatus>) => void;
+  const promise = new Promise<ReturnType<typeof makeStatus>>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
 const notifyMock = vi.hoisted(() => ({
   success: vi.fn(),
   error: vi.fn(),
@@ -92,6 +114,118 @@ describe('FingerprintBrowserSection', () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
+    vi.unstubAllGlobals();
+  });
+
+  const installButton = () => Array.from(container.querySelectorAll('button')).find(
+    button => /fingerprintBrowser\.(reinstall|install)/.test(button.textContent ?? ''),
+  )!;
+
+  async function mountDesktop(status: ReturnType<typeof makeStatus> | Promise<ReturnType<typeof makeStatus>>) {
+    vi.stubGlobal('__FLINT_DESKTOP_HOST__', {});
+    apiMock.getStatus.mockResolvedValueOnce(status);
+    const changed = vi.fn();
+    await act(async () => {
+      root.render(<FingerprintBrowserSection onStatusChanged={changed} />);
+    });
+    await vi.waitFor(() => expect(desktop.listener).toBeDefined());
+    return changed;
+  }
+
+  async function remountDuringInstall() {
+    await mountDesktop(makeStatus({ installing: true }));
+    act(() => root.render(null));
+    expect(desktop.listener).toBeUndefined();
+    return mountDesktop(makeStatus({ installing: true }));
+  }
+
+  it('reads the finished status when installation ends during listener registration', async () => {
+    vi.stubGlobal('__FLINT_DESKTOP_HOST__', {});
+    let installing = true;
+    let release!: () => void;
+    const registration = new Promise<void>(resolve => { release = resolve; });
+    desktop.beforeListen.mockReturnValueOnce(registration);
+    apiMock.getStatus.mockImplementationOnce(async () => makeStatus({ installing }));
+    await act(async () => { root.render(<FingerprintBrowserSection />); });
+    await vi.waitFor(() => expect(desktop.beforeListen).toHaveBeenCalledOnce());
+    expect(apiMock.getStatus).not.toHaveBeenCalled();
+    expect(desktop.listener).toBeUndefined();
+    installing = false; // No listener yet: the completion event is lost.
+    await act(async () => { release(); });
+    expect(apiMock.getStatus).toHaveBeenCalledOnce();
+    expect(installButton().disabled).toBe(false);
+  });
+
+  it('consumes a completion after RPC success but accepts a new same-version install', async () => {
+    const changed = await mountDesktop(makeStatus({ installed: false }));
+    const status = makeStatus();
+    apiMock.install.mockResolvedValueOnce(status);
+    await act(async () => installButton().click());
+    expect(changed).toHaveBeenCalledOnce();
+    const completed = { phase: 'completed', version: status.kernelVersion } as const;
+    await act(async () => desktop.listener!(completed));
+    expect(changed).toHaveBeenCalledOnce();
+    expect(apiMock.getStatus).toHaveBeenCalledOnce();
+    apiMock.getStatus.mockResolvedValueOnce(status);
+    await act(async () => {
+      desktop.listener!({ phase: 'resolving' });
+      desktop.listener!(completed);
+    });
+    expect(changed).toHaveBeenCalledTimes(2);
+    expect(apiMock.getStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the install error after a successful status refresh on re-entry', async () => {
+    const changed = await remountDuringInstall();
+    apiMock.getStatus.mockResolvedValueOnce(makeStatus({ installed: false }));
+    await act(async () => desktop.listener!({ phase: 'error', message: 'archive corrupt' }));
+    expect(apiMock.getStatus).toHaveBeenCalledTimes(3);
+    expect(container.textContent).toContain('archive corrupt');
+    expect(installButton().disabled).toBe(false);
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it('unlocks the button and notifies once on completion after re-entry', async () => {
+    const changed = await remountDuringInstall();
+    expect(installButton().disabled).toBe(true);
+    apiMock.getStatus.mockResolvedValueOnce(makeStatus());
+    await act(async () => desktop.listener!({ phase: 'completed' }));
+    expect(installButton().disabled).toBe(false);
+    expect(changed).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets only the local RPC commit success when completion arrives first', async () => {
+    const changed = await mountDesktop(makeStatus({ installed: false }));
+    const rpc = pendingStatus();
+    apiMock.install.mockReturnValueOnce(rpc.promise);
+    await act(async () => installButton().click());
+    await act(async () => desktop.listener!({ phase: 'completed' }));
+    expect(changed).not.toHaveBeenCalled();
+    await act(async () => rpc.resolve(makeStatus()));
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(apiMock.getStatus).toHaveBeenCalledTimes(1);
+    expect(installButton().disabled).toBe(false);
+  });
+
+  it('ignores the stale initial snapshot after a terminal refresh', async () => {
+    const initial = pendingStatus();
+    await mountDesktop(initial.promise);
+    apiMock.getStatus.mockResolvedValueOnce(makeStatus());
+    await act(async () => desktop.listener!({ phase: 'completed' }));
+    await act(async () => initial.resolve(makeStatus({ installing: true })));
+    expect(installButton().disabled).toBe(false);
+    expect(container.textContent).toContain('fingerprintBrowser.statusReady');
+  });
+
+  it('does not notify from a local install that resolves after unmount', async () => {
+    const changed = await mountDesktop(makeStatus({ installed: false }));
+    const rpc = pendingStatus();
+    apiMock.install.mockReturnValueOnce(rpc.promise);
+    await act(async () => installButton().click());
+    act(() => root.render(null));
+    await act(async () => rpc.resolve(makeStatus()));
+    expect(changed).not.toHaveBeenCalled();
+    expect(notifyMock.success).not.toHaveBeenCalled();
   });
 
   it('renders installed kernel status and toggles Slipwing injection', async () => {
