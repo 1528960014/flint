@@ -629,7 +629,6 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Validate interactive capability contract
-        continue-on-error: true
         run: pnpm run capabilities:check && pnpm run capabilities:test
 
       - name: Verify committed release metadata

@@ -1362,9 +1362,10 @@ mod tests {
         let mut context = local_context(PathBuf::from("C:/workspace"));
         context.tool_call_id = Some("toolcall-0123456789abcdef".to_string());
 
+        let hidden_dir = openbitfun_core_types::product_identity::hidden_data_directory();
         assert_eq!(
             FileWriteTool::fallback_file_path(&context),
-            ".openbitfun/tmp/write_456789abcdef.tmp"
+            format!("{hidden_dir}/tmp/write_456789abcdef.tmp")
         );
     }
 
@@ -1382,7 +1383,8 @@ mod tests {
             .await
             .expect("malformed payload should be preserved");
 
-        let fallback_directory = root.join(".openbitfun").join("tmp");
+        let hidden_dir = openbitfun_core_types::product_identity::hidden_data_directory();
+        let fallback_directory = root.join(hidden_dir).join("tmp");
         let entries = std::fs::read_dir(&fallback_directory)
             .expect("read workspace fallback directory")
             .collect::<Result<Vec<_>, _>>()
