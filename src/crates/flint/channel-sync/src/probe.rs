@@ -380,8 +380,8 @@ pub fn parse_model_list(value: &Value) -> Option<Vec<RemoteModelInfo>> {
         ]
         .into_iter()
         .flatten()
-        .find(|&value| value > 0)
-        .and_then(|value| u32::try_from(value).ok());
+        .filter_map(|value| u32::try_from(value).ok())
+        .find(|&value| value > 0);
         models.push(RemoteModelInfo {
             id,
             display_name,
@@ -445,7 +445,8 @@ mod unit_tests {
                 {"id":"vllm-long","max_model_len":1048576},
                 {"id":"snake-input","input_token_limit":262144},
                 {"id":"anthropic-proxy","max_input_tokens":1000000},
-                {"id":"openrouter-style","top_provider":{"context_length":1050000}}
+                {"id":"openrouter-style","top_provider":{"context_length":1050000}},
+                {"id":"overflow-fallback","max_model_len":5000000000,"context_window":200000}
             ]}"#,
         )
         .unwrap();
@@ -454,6 +455,7 @@ mod unit_tests {
         assert_eq!(models[1].context_window, Some(262_144));
         assert_eq!(models[2].context_window, Some(1_000_000));
         assert_eq!(models[3].context_window, Some(1_050_000));
+        assert_eq!(models[4].context_window, Some(200_000));
     }
 
     #[test]

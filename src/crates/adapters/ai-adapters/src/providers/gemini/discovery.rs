@@ -41,8 +41,8 @@ impl GeminiModelEntry {
         ]
         .into_iter()
         .flatten()
+        .filter_map(|value| u32::try_from(value).ok())
         .find(|&value| value > 0)
-        .and_then(|value| u32::try_from(value).ok())
     }
 }
 
@@ -119,6 +119,12 @@ mod tests {
                         "name": "models/gemini-legacy",
                         "input_token_limit": 128000,
                         "supportedGenerationMethods": ["generateContent"]
+                    },
+                    {
+                        "name": "models/gemini-overflow",
+                        "inputTokenLimit": 5000000000,
+                        "context_window": 1048576,
+                        "supportedGenerationMethods": ["generateContent"]
                     }
                 ]
             }"#,
@@ -127,5 +133,6 @@ mod tests {
 
         assert_eq!(payload.models[0].resolved_context_window(), Some(1_048_576));
         assert_eq!(payload.models[1].resolved_context_window(), Some(128_000));
+        assert_eq!(payload.models[2].resolved_context_window(), Some(1_048_576));
     }
 }

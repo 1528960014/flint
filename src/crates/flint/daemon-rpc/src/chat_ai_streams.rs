@@ -1038,8 +1038,8 @@ pub(crate) fn parse_remote_model_list(value: &Value) -> Option<Vec<RemoteChannel
         ]
         .into_iter()
         .flatten()
-        .find(|&v| v > 0)
-        .and_then(|v| u32::try_from(v).ok());
+        .filter_map(|v| u32::try_from(v).ok())
+        .find(|&v| v > 0);
         models.push(RemoteChannelModel {
             id,
             display_name,
@@ -3294,8 +3294,8 @@ fn extract_entry_context_window(entry: &Value) -> Option<u32> {
     candidates
         .into_iter()
         .flatten()
+        .filter_map(|v| u32::try_from(v).ok())
         .find(|&v| v > 0)
-        .and_then(|v| u32::try_from(v).ok())
 }
 
 fn extract_entry_reasoning_efforts(entry: &Value) -> Option<Vec<String>> {

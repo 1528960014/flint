@@ -480,7 +480,6 @@
     "contextWindowUseDetectedMax": "最高 {{max}}",
     "contextWindowAboveDefaultWarning": "上下文超過 200K 可能增加費用與回應延遲",
     "contextWindowExceedsDetectedMax": "目前設定超過識別到的模型最高上下文（{{max}}）；若服務端實際支援更高上限仍可儲存",
-    "contextWindowLongWarning": "上下文超過 400K，可能影響效果，建議約 300K",
     "maxTokens": "最大輸出Tokens",
     "maxTokensHint": "限制單次回應的最大 Token 數，影響輸出長度",
     "description": "描述",

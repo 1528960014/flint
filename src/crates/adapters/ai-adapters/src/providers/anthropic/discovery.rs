@@ -48,8 +48,8 @@ impl AnthropicModelEntry {
         ]
         .into_iter()
         .flatten()
+        .filter_map(|value| u32::try_from(value).ok())
         .find(|&value| value > 0)
-        .and_then(|value| u32::try_from(value).ok())
     }
 }
 
@@ -114,6 +114,7 @@ mod tests {
                 "data": [
                     {"id": "claude-sonnet-4-6", "display_name": "Claude Sonnet 4.6", "max_input_tokens": 1000000},
                     {"id": "proxy-claude", "context_window": 200000},
+                    {"id": "overflow-fallback", "max_input_tokens": 5000000000, "context_window": 262144},
                     {"id": "minimal-claude"}
                 ]
             }"#,
@@ -122,6 +123,7 @@ mod tests {
 
         assert_eq!(payload.data[0].resolved_context_window(), Some(1_000_000));
         assert_eq!(payload.data[1].resolved_context_window(), Some(200_000));
-        assert_eq!(payload.data[2].resolved_context_window(), None);
+        assert_eq!(payload.data[2].resolved_context_window(), Some(262_144));
+        assert_eq!(payload.data[3].resolved_context_window(), None);
     }
 }

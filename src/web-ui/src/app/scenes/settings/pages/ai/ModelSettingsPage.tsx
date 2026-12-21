@@ -2091,6 +2091,10 @@ const ModelSettingsPage: React.FC = () => {
       const exceedsDetectedMax = detectedMaxContext !== undefined
         && draft.contextWindow > detectedMaxContext;
       const exceedsDefaultContext = draft.contextWindow > DEFAULT_MODEL_CONTEXT_WINDOW_TOKENS;
+      const contextInputMin = Math.min(
+        MIN_MODEL_CONTEXT_WINDOW_TOKENS,
+        detectedMaxContext ?? MIN_MODEL_CONTEXT_WINDOW_TOKENS,
+      );
       const contextInputMax = Math.max(
         MAX_MODEL_CONTEXT_WINDOW_INPUT_TOKENS,
         detectedMaxContext ?? 0,
@@ -2237,7 +2241,7 @@ const ModelSettingsPage: React.FC = () => {
               value={draft.contextWindow}
               formatValue={value => i18nService.formatNumber(value, { useGrouping: true, maximumFractionDigits: 0 })}
               onValueChange={value => updateModelDraft(draft.key, { contextWindow: value, contextWindowEdited: true })}
-              min={MIN_MODEL_CONTEXT_WINDOW_TOKENS}
+              min={contextInputMin}
               max={contextInputMax}
               step={1000}
               size="sm"

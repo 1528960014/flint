@@ -92,8 +92,8 @@ impl OpenAIModelEntry {
         ]
         .into_iter()
         .flatten()
+        .filter_map(|value| u32::try_from(value).ok())
         .find(|&value| value > 0)
-        .and_then(|value| u32::try_from(value).ok())
     }
 
     fn resolved_supported_reasoning_efforts(&self) -> Option<Vec<String>> {
