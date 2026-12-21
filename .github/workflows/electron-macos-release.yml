@@ -346,12 +346,32 @@ jobs:
           test -s "${WEB_UI_NEXT_INDEX}"
           test -d "${DSH_PROFILE_DIR}"
 
+          # Verify macOS Flint icon bundle decodes cleanly via Apple iconutil
+          ICON_TMP="$(mktemp -d)"
+          /usr/bin/iconutil --convert iconset --output "${ICON_TMP}/flint.iconset" "${APP_BUNDLE}/Contents/Resources/icon.icns"
+          ICON_COUNT="$(find "${ICON_TMP}/flint.iconset" -name '*.png' | wc -l | tr -d ' ')"
+          test "${ICON_COUNT}" -ge 8
+          rm -rf "${ICON_TMP}"
+
+          # Every macOS bundle (signed or ad-hoc) must carry a valid deep code signature
+          # and Contents/_CodeSignature/CodeResources so Apple Silicon M1/M2/M3/M4 can launch it.
+          test -s "${APP_BUNDLE}/Contents/_CodeSignature/CodeResources"
+          codesign --verify --deep --strict --verbose=2 "${APP_BUNDLE}"
+          codesign --display --verbose=2 "${APP_BUNDLE}"
           if [[ "${{ steps.apple-signing.outputs.mode }}" == "signed" ]]; then
-            codesign --verify --deep --strict --verbose=2 "${APP_BUNDLE}"
             spctl --assess --type execute --verbose=4 "${APP_BUNDLE}"
-          else
-            codesign --display --verbose=2 "${APP_BUNDLE}" || true
           fi
+
+          # Real native launch smoke test on macOS runner (Electron + Preload + Rust flint-daemon RPC)
+          SMOKE_ROOT="$(mktemp -d)"
+          mkdir -p "${SMOKE_ROOT}/userdata" "${SMOKE_ROOT}/data/config" "${SMOKE_ROOT}/home"
+          FLINT_ELECTRON_USER_DATA_DIR="${SMOKE_ROOT}/userdata" \
+          FLINT_DATA_DIR="${SMOKE_ROOT}/data" \
+          FLINT_CONFIG_PATH="${SMOKE_ROOT}/data/config/app.json" \
+          FLINT_HOME_DIR="${SMOKE_ROOT}/home" \
+          FLINT_ELECTRON_SMOKE=1 \
+            perl -e 'alarm 45; exec @ARGV' -- "${APP_BUNDLE}/Contents/MacOS/Flint" --flint-smoke-test
+          rm -rf "${SMOKE_ROOT}"
 
           mkdir -p dist-artifacts
           VERSION="${{ needs.prepare.outputs.version }}"

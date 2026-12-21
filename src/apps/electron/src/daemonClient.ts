@@ -1,6 +1,7 @@
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
   isDaemonNotificationFrame,
@@ -299,6 +300,49 @@ export function resolveBundledDshProfileDir(
   return undefined;
 }
 
+/**
+ * macOS GUI apps launched from Finder/Dock inherit a minimal launchd PATH
+ * (`/usr/bin:/bin:/usr/sbin:/sbin`), missing Homebrew, Node, Cargo, and user
+ * CLI shims. Append standard macOS tool directories (preserving existing order
+ * and deduplicating) without spawning a slow login shell during startup.
+ */
+export function augmentMacosGuiPath(
+  currentPath: string | undefined,
+  homeDir: string = os.homedir(),
+): string {
+  const existing = (currentPath ?? '')
+    .split(':')
+    .map(seg => seg.trim())
+    .filter(seg => seg.length > 0);
+  const seen = new Set(existing);
+  const extras = [
+    '/opt/homebrew/bin',
+    '/opt/homebrew/sbin',
+    '/usr/local/bin',
+    '/usr/local/sbin',
+    ...(homeDir
+      ? [
+          path.posix.join(homeDir, '.local', 'bin'),
+          path.posix.join(homeDir, '.cargo', 'bin'),
+          path.posix.join(homeDir, '.volta', 'bin'),
+          path.posix.join(homeDir, '.bun', 'bin'),
+        ]
+      : []),
+    '/usr/bin',
+    '/bin',
+    '/usr/sbin',
+    '/sbin',
+  ];
+  const merged = [...existing];
+  for (const dir of extras) {
+    if (!seen.has(dir)) {
+      seen.add(dir);
+      merged.push(dir);
+    }
+  }
+  return merged.join(':');
+}
+
 export function buildDaemonSpawnEnv(
   options: ResolveBundledResourceOptions & {
     baseEnv?: NodeJS.ProcessEnv;
@@ -306,12 +350,18 @@ export function buildDaemonSpawnEnv(
     parentPid?: number;
   } = {},
 ): NodeJS.ProcessEnv {
+  const platform = options.platform ?? process.platform;
   const merged: NodeJS.ProcessEnv = {
     ...(options.baseEnv ?? process.env),
     ...(options.extraEnv ?? {}),
     FLINT_HOST_SHELL: 'electron',
     FLINT_PARENT_PID: String(options.parentPid ?? process.pid),
   };
+
+  if (platform === 'darwin') {
+    const home = merged.HOME?.trim() || os.homedir();
+    merged.PATH = augmentMacosGuiPath(merged.PATH, home);
+  }
 
   if (!merged.FLASHGREP_DAEMON_BIN?.trim()) {
     const flashgrepBin = resolveBundledFlashgrepBin(options);

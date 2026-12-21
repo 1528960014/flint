@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { normalizeDarwinArch, verifyDaemon, verifyDarwinBinaryArch } from './verify-daemon.mjs';
+import { ensureMacosAdhocSignature } from './sign-macos-adhoc.mjs';
 
 const scriptPath = fs.realpathSync(fileURLToPath(import.meta.url));
 const __dirname = path.dirname(scriptPath);
@@ -282,6 +283,15 @@ export async function afterPack({ appOutDir, arch, electronPlatformName, package
       const sign = packager.signIf ?? packager.sign;
       await sign.call(packager, result.outPath);
     }
+  }
+  // macOS preview builds with CSC_IDENTITY_AUTO_DISCOVERY=false skip
+  // electron-builder's sign/afterSign pipeline. Apply a valid bottom-up ad-hoc
+  // signature here (before DMG/ZIP creation) so Apple Silicon can launch the app.
+  if (electronPlatformName === 'darwin' && process.platform === 'darwin') {
+    ensureMacosAdhocSignature({
+      appOutDir,
+      productFilename: packager?.appInfo?.productFilename,
+    });
   }
 }
 

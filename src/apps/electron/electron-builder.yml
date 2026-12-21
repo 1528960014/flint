@@ -24,6 +24,9 @@ files:
 # Copy only the selected target's daemon directly from its validated source.
 # Never use the shared development dist/bin directory as a release input.
 afterPack: ./stage-daemon.mjs
+# Ensure ad-hoc macOS preview builds receive a valid bottom-up code signature
+# (required by Apple Silicon M1/M2/M3/M4) before DMG/ZIP packaging.
+afterSign: ./sign-macos-adhoc.mjs
 
 extraResources:
   # Built web-ui static bundle (vite outDir: ../../dist relative to src/web-ui)

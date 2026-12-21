@@ -982,6 +982,7 @@ impl AcpLiveCoordinator {
 const DEFAULT_APP_UPDATE_REPO: &str = "YunMengXue42/flint";
 const DEFAULT_GITHUB_API_BASE: &str = "https://api.github.com";
 const DEFAULT_APP_UPDATE_MIRROR_BASE: &str = "https://leiyuyun.com/dl";
+const DEFAULT_APP_UPDATE_RELEASES_MIRROR_URL: &str = "https://leiyuyun.com/api/releases";
 
 #[derive(Debug, Clone, Default)]
 struct InstalledReleaseMetadata {
@@ -1130,6 +1131,138 @@ struct GitHubReleaseDto {
     prerelease: bool,
     #[serde(default)]
     assets: Vec<GitHubReleaseAssetDto>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MirrorReleaseAssetDto {
+    name: String,
+    #[serde(default)]
+    size: u64,
+    #[serde(default)]
+    github_url: Option<String>,
+    #[serde(default)]
+    edge_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MirrorReleaseItemDto {
+    tag: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    highlights: Vec<String>,
+    #[serde(default)]
+    html_url: Option<String>,
+    #[serde(default)]
+    published_at: Option<String>,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    assets: Vec<MirrorReleaseAssetDto>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct MirrorReleasesEnvelopeDto {
+    #[serde(default)]
+    releases: Vec<MirrorReleaseItemDto>,
+}
+
+fn extract_url_origin(raw_url: &str) -> Option<&str> {
+    let scheme_end = raw_url.find("://")?;
+    let host_start = scheme_end + 3;
+    match raw_url[host_start..].find('/') {
+        Some(rel_slash) => Some(&raw_url[..host_start + rel_slash]),
+        None => Some(raw_url),
+    }
+}
+
+fn resolve_mirror_asset_url(
+    asset: &MirrorReleaseAssetDto,
+    repo: &str,
+    tag: &str,
+    mirror_url: &str,
+) -> Option<String> {
+    if let Some(gh) = asset
+        .github_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(gh.to_string());
+    }
+    if let Some(edge) = asset
+        .edge_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if edge.starts_with("http://") || edge.starts_with("https://") {
+            return Some(edge.to_string());
+        }
+        if edge.starts_with('/') {
+            if let Some(origin) = extract_url_origin(mirror_url) {
+                return Some(format!("{origin}{edge}"));
+            }
+        }
+    }
+    let trimmed_repo = repo.trim();
+    let trimmed_tag = tag.trim();
+    let trimmed_name = asset.name.trim();
+    if !trimmed_repo.is_empty() && !trimmed_tag.is_empty() && !trimmed_name.is_empty() {
+        return Some(format!(
+            "https://github.com/{trimmed_repo}/releases/download/{trimmed_tag}/{trimmed_name}"
+        ));
+    }
+    None
+}
+
+impl MirrorReleaseItemDto {
+    fn into_github_release(self, repo: &str, mirror_url: &str) -> GitHubReleaseDto {
+        let tag = self.tag.trim().to_string();
+        let body = self
+            .body
+            .filter(|b| !b.trim().is_empty())
+            .or_else(|| {
+                (!self.highlights.is_empty()).then(|| {
+                    self.highlights
+                        .iter()
+                        .map(|line| format!("- {}", line.trim()))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                })
+            });
+        let html_url = self
+            .html_url
+            .filter(|u| !u.trim().is_empty())
+            .unwrap_or_else(|| format!("https://github.com/{}/releases/tag/{}", repo.trim(), tag));
+        let assets = self
+            .assets
+            .into_iter()
+            .filter_map(|asset| {
+                let browser_download_url =
+                    resolve_mirror_asset_url(&asset, repo, &tag, mirror_url)?;
+                Some(GitHubReleaseAssetDto {
+                    name: asset.name,
+                    browser_download_url,
+                    size: asset.size,
+                })
+            })
+            .collect();
+        GitHubReleaseDto {
+            tag_name: tag,
+            name: self.name,
+            body,
+            html_url,
+            published_at: self.published_at,
+            draft: false,
+            prerelease: self.prerelease,
+            assets,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1291,7 +1424,13 @@ fn score_electron_release_asset(
     let (asset_arch, version) = if let Some(rest) = stem.strip_prefix(preview_prefix) {
         rest.split_once('-')?
     } else {
-        let (version, arch) = stem.strip_prefix("flint-")?.rsplit_once('-')?;
+        let (raw_version, arch) = stem.strip_prefix("flint-")?.rsplit_once('-')?;
+        // electron-builder macOS artifactName produces `Flint-<version>-mac-<arch>.dmg`.
+        let version = if target_os == "macos" {
+            raw_version.strip_suffix("-mac").unwrap_or(raw_version)
+        } else {
+            raw_version
+        };
         (arch, version)
     };
     let dated_preview = stem.starts_with(preview_prefix) && version.split_once('-').is_some_and(|(date, n)|
@@ -1323,11 +1462,22 @@ fn select_electron_platform_release(
         let Some(asset) = best_asset else {
             continue;
         };
-        let checksums_url = rel
-            .assets
-            .iter()
-            .find(|a| a.name.eq_ignore_ascii_case("SHA256SUMS.txt"))
-            .map(|a| a.browser_download_url.clone());
+        let checksums_url = if target_os == "macos" {
+            rel.assets
+                .iter()
+                .find(|a| a.name.eq_ignore_ascii_case("Flint-macOS-SHA256SUMS.txt"))
+                .or_else(|| {
+                    rel.assets
+                        .iter()
+                        .find(|a| a.name.eq_ignore_ascii_case("SHA256SUMS.txt"))
+                })
+                .map(|a| a.browser_download_url.clone())
+        } else {
+            rel.assets
+                .iter()
+                .find(|a| a.name.eq_ignore_ascii_case("SHA256SUMS.txt"))
+                .map(|a| a.browser_download_url.clone())
+        };
 
         return Some(RemoteReleaseInfoDto {
             tag_name: rel.tag_name.clone(),
@@ -1378,6 +1528,94 @@ fn build_updater_http_client(app_version: &str, timeout: Option<Duration>) -> Re
         .map_err(|e| format!("Failed to create HTTP client for update operation: {e}"))
 }
 
+fn resolve_update_releases_mirror_url(api_base: &str, repo: &str) -> Option<String> {
+    if let Ok(raw) = std::env::var("FLINT_UPDATE_RELEASES_MIRROR_URL") {
+        let trimmed = raw.trim();
+        return (!trimmed.is_empty()).then(|| trimmed.to_string());
+    }
+    if repo.trim().eq_ignore_ascii_case(DEFAULT_APP_UPDATE_REPO)
+        && api_base
+            .trim()
+            .trim_end_matches('/')
+            .eq_ignore_ascii_case(DEFAULT_GITHUB_API_BASE)
+    {
+        Some(DEFAULT_APP_UPDATE_RELEASES_MIRROR_URL.to_string())
+    } else {
+        None
+    }
+}
+
+fn is_github_rate_limited(
+    status: reqwest::StatusCode,
+    headers: &reqwest::header::HeaderMap,
+    body: &str,
+) -> bool {
+    if status != reqwest::StatusCode::FORBIDDEN && status != reqwest::StatusCode::TOO_MANY_REQUESTS
+    {
+        return false;
+    }
+    let remaining_zero = headers
+        .get("x-ratelimit-remaining")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        == Some("0");
+    if remaining_zero {
+        return true;
+    }
+    let lower = body.to_ascii_lowercase();
+    lower.contains("rate limit") || lower.contains("abuse detection")
+}
+
+fn format_github_releases_http_error(
+    status: reqwest::StatusCode,
+    headers: &reqwest::header::HeaderMap,
+    body: &str,
+    repo: &str,
+) -> String {
+    if is_github_rate_limited(status, headers, body) {
+        format!(
+            "GitHub Releases API rate limit exceeded (HTTP {}) for {repo}. Normal app use is unaffected; try again later or download from https://leiyuyun.com",
+            status.as_u16()
+        )
+    } else {
+        format!("GitHub Releases API returned HTTP {status} for {repo}")
+    }
+}
+
+async fn fetch_releases_from_mirror(
+    client: &reqwest::Client,
+    mirror_url: &str,
+    repo: &str,
+) -> Result<Vec<GitHubReleaseDto>, String> {
+    let resp = client
+        .get(mirror_url)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .send()
+        .await
+        .map_err(|e| format!("Failed to query update mirror ({mirror_url}): {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "Update mirror returned HTTP {} for {}",
+            resp.status(),
+            mirror_url
+        ));
+    }
+    let envelope: MirrorReleasesEnvelopeDto = resp
+        .json()
+        .await
+        .map_err(|e| format!("Failed to parse update mirror payload: {e}"))?;
+    let releases: Vec<GitHubReleaseDto> = envelope
+        .releases
+        .into_iter()
+        .filter(|item| !item.tag.trim().is_empty())
+        .map(|item| item.into_github_release(repo, mirror_url))
+        .collect();
+    if releases.is_empty() {
+        return Err(format!("Update mirror returned no releases ({mirror_url})"));
+    }
+    Ok(releases)
+}
+
 async fn fetch_github_release_for_tag(
     api_base: &str,
     repo: &str,
@@ -1385,12 +1623,59 @@ async fn fetch_github_release_for_tag(
     requested_tag: Option<&str>,
     prefer_portable: bool,
 ) -> Result<Option<RemoteReleaseInfoDto>, String> {
+    let mirror_url = resolve_update_releases_mirror_url(api_base, repo);
+    fetch_github_release_for_tag_with_mirror(
+        api_base,
+        repo,
+        app_version,
+        requested_tag,
+        prefer_portable,
+        mirror_url.as_deref(),
+    )
+    .await
+}
+
+async fn fetch_github_release_for_tag_with_mirror(
+    api_base: &str,
+    repo: &str,
+    app_version: &str,
+    requested_tag: Option<&str>,
+    prefer_portable: bool,
+    mirror_url: Option<&str>,
+) -> Result<Option<RemoteReleaseInfoDto>, String> {
+    let client = build_updater_http_client(app_version, Some(Duration::from_secs(15)))?;
+
+    if let Some(mirror) = mirror_url.map(str::trim).filter(|s| !s.is_empty()) {
+        match fetch_releases_from_mirror(&client, mirror, repo).await {
+            Ok(releases) => {
+                if let Some(selected) = select_electron_platform_release(
+                    releases,
+                    std::env::consts::OS,
+                    std::env::consts::ARCH,
+                    requested_tag,
+                    prefer_portable,
+                ) {
+                    return Ok(Some(selected));
+                }
+                tracing::debug!(
+                    "Update mirror ({mirror}) had no matching release for {}/{}; falling back to GitHub API",
+                    std::env::consts::OS,
+                    std::env::consts::ARCH
+                );
+            }
+            Err(err) => {
+                tracing::warn!(
+                    "Update mirror metadata fetch failed ({err}); falling back to GitHub Releases API"
+                );
+            }
+        }
+    }
+
     let url = format!(
         "{}/repos/{}/releases?per_page=15",
         api_base.trim_end_matches('/'),
         repo.trim()
     );
-    let client = build_updater_http_client(app_version, Some(Duration::from_secs(15)))?;
     let mut req = client
         .get(&url)
         .header(reqwest::header::ACCEPT, "application/vnd.github+json");
@@ -1405,10 +1690,11 @@ async fn fetch_github_release_for_tag(
         .await
         .map_err(|e| format!("Failed to query GitHub Releases ({repo}): {e}"))?;
     if !resp.status().is_success() {
-        return Err(format!(
-            "GitHub Releases API returned HTTP {} for {}",
-            resp.status(),
-            repo
+        let status = resp.status();
+        let headers = resp.headers().clone();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format_github_releases_http_error(
+            status, &headers, &body, repo,
         ));
     }
     let releases: Vec<GitHubReleaseDto> = resp
@@ -1613,7 +1899,14 @@ fn build_checksum_candidates(
     }
     if let Some(base) = mirror_base.map(|s| s.trim().trim_end_matches('/')).filter(|s| !s.is_empty()) {
         if is_safe_url_path_segment(&release.tag_name) {
-            let mirror_url = format!("{base}/{}/SHA256SUMS.txt", release.tag_name.trim());
+            let checksum_filename = release
+                .checksums_url
+                .as_deref()
+                .and_then(|u| u.rsplit('/').next())
+                .map(str::trim)
+                .filter(|name| !name.is_empty() && is_safe_url_path_segment(name))
+                .unwrap_or("SHA256SUMS.txt");
+            let mirror_url = format!("{base}/{}/{checksum_filename}", release.tag_name.trim());
             if !urls.iter().any(|u| u == &mirror_url) {
                 urls.push(mirror_url);
             }
@@ -11130,14 +11423,49 @@ mod tests {
 
     #[test]
     fn builder_architecture_and_platform_contract() {
-        for (name, os, arch) in [("Flint-1.0.12-x64-setup.exe","windows","x86_64"),
-            ("Flint-1.0.12-x64-portable.exe","windows","x64"),
-            ("Flint-1.0.12-arm64.dmg","macos","aarch64"), ("Flint-1.0.12-x64.AppImage","linux","x64")] {
-            assert!(score_electron_release_asset(name,os,arch,false).is_some());
+        for (name, os, arch) in [
+            ("Flint-1.0.12-x64-setup.exe", "windows", "x86_64"),
+            ("Flint-1.0.12-x64-portable.exe", "windows", "x64"),
+            ("Flint-1.0.12-arm64.dmg", "macos", "aarch64"),
+            ("Flint-1.2.0-preview.20261221-1-mac-arm64.dmg", "macos", "aarch64"),
+            ("Flint-1.2.0-preview.20261221-1-mac-x64.dmg", "macos", "x86_64"),
+            ("Flint-1.0.12-x64.AppImage", "linux", "x64"),
+        ] {
+            assert!(score_electron_release_asset(name, os, arch, false).is_some());
             for wrong in ["unknown", if arch == "aarch64" { "x64" } else { "aarch64" }] {
-                assert!(score_electron_release_asset(name,os,wrong,false).is_none());
+                assert!(score_electron_release_asset(name, os, wrong, false).is_none());
             }
         }
+
+        let mac_release = select_electron_platform_release(
+            preview_assets(&[
+                "Flint-1.2.0-preview.20261221-1-mac-arm64.dmg",
+                "Flint-1.2.0-preview.20261221-1-mac-x64.dmg",
+                "Flint-macOS-SHA256SUMS.txt",
+            ]),
+            "macos",
+            "aarch64",
+            None,
+            false,
+        )
+        .expect("macOS arm64 preview release should be selected");
+        assert_eq!(mac_release.asset_name, "Flint-1.2.0-preview.20261221-1-mac-arm64.dmg");
+        assert!(
+            mac_release
+                .checksums_url
+                .as_deref()
+                .is_some_and(|u| u.ends_with("/Flint-macOS-SHA256SUMS.txt")),
+            "expected macOS checksum manifest URL, got {:?}",
+            mac_release.checksums_url
+        );
+        let checksum_candidates = build_checksum_candidates(&mac_release, Some("https://leiyuyun.com/dl"));
+        assert!(
+            checksum_candidates
+                .iter()
+                .any(|u| u.ends_with("/Flint-macOS-SHA256SUMS.txt") && u.starts_with("https://leiyuyun.com/dl/")),
+            "mirror checksum URL should preserve Flint-macOS-SHA256SUMS.txt: {:?}",
+            checksum_candidates
+        );
     }
 
     #[test]
@@ -14103,5 +14431,222 @@ mod tests {
         assert_eq!(staged["binaryBytes"].as_u64(), Some(payload.len() as u64));
         store.shutdown_all().await;
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn releases_mirror_url_routing_respects_default_repo_and_api_base() {
+        assert_eq!(
+            resolve_update_releases_mirror_url(DEFAULT_GITHUB_API_BASE, DEFAULT_APP_UPDATE_REPO)
+                .as_deref(),
+            Some(DEFAULT_APP_UPDATE_RELEASES_MIRROR_URL)
+        );
+        assert!(
+            resolve_update_releases_mirror_url("http://127.0.0.1:9999", DEFAULT_APP_UPDATE_REPO)
+                .is_none()
+        );
+        assert!(resolve_update_releases_mirror_url(DEFAULT_GITHUB_API_BASE, "other/fork").is_none());
+    }
+
+    fn host_platform_test_asset_name(tag: &str) -> String {
+        let version = tag.trim_start_matches('v');
+        match (std::env::consts::OS, std::env::consts::ARCH) {
+            ("windows", "x86_64") => format!("Flint-{version}-x64-setup.exe"),
+            ("windows", "aarch64") => format!("Flint-{version}-arm64-setup.exe"),
+            ("macos", "aarch64") => format!("Flint-{version}-mac-arm64.dmg"),
+            ("macos", "x86_64") => format!("Flint-{version}-mac-x64.dmg"),
+            ("linux", "x86_64") => format!("Flint-{version}-x64.AppImage"),
+            ("linux", "aarch64") => format!("Flint-{version}-arm64.AppImage"),
+            _ => format!("Flint-{version}-x64-setup.exe"),
+        }
+    }
+
+    #[tokio::test]
+    async fn fetch_release_prefers_site_mirror_when_github_is_rate_limited() {
+        let tag = "v1.2.0-preview.20261221-9";
+        let asset_name = host_platform_test_asset_name(tag);
+        let checksum_name = if std::env::consts::OS == "macos" {
+            "Flint-macOS-SHA256SUMS.txt"
+        } else {
+            "SHA256SUMS.txt"
+        };
+        let gh_asset_url = format!(
+            "https://github.com/YunMengXue42/flint/releases/download/{tag}/{asset_name}"
+        );
+        let gh_checksum_url = format!(
+            "https://github.com/YunMengXue42/flint/releases/download/{tag}/{checksum_name}"
+        );
+        let mirror_payload = serde_json::json!({
+            "source": "github",
+            "releases": [{
+                "tag": tag,
+                "name": format!("Flint {tag}"),
+                "publishedAt": "2026-12-21T10:00:00Z",
+                "prerelease": true,
+                "htmlUrl": format!("https://github.com/YunMengXue42/flint/releases/tag/{tag}"),
+                "highlights": ["Fix 403 rate-limit fallback"],
+                "assets": [
+                    {
+                        "name": asset_name,
+                        "size": 123456,
+                        "edgeUrl": format!("/dl/{tag}/{asset_name}"),
+                        "githubUrl": gh_asset_url,
+                    },
+                    {
+                        "name": checksum_name,
+                        "size": 223,
+                        "edgeUrl": format!("/dl/{tag}/{checksum_name}"),
+                        "githubUrl": gh_checksum_url,
+                    }
+                ]
+            }]
+        });
+
+        let app = axum::Router::new()
+            .route(
+                "/api/releases",
+                axum::routing::get({
+                    let payload = mirror_payload.clone();
+                    move || {
+                        let payload = payload.clone();
+                        async move { axum::Json(payload) }
+                    }
+                }),
+            )
+            .route(
+                "/repos/YunMengXue42/flint/releases",
+                axum::routing::get(|| async {
+                    (
+                        axum::http::StatusCode::FORBIDDEN,
+                        [("x-ratelimit-remaining", "0")],
+                        r#"{"message":"API rate limit exceeded"}"#,
+                    )
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let mirror_url = format!("http://{addr}/api/releases");
+        let api_base = format!("http://{addr}");
+        let release = fetch_github_release_for_tag_with_mirror(
+            &api_base,
+            DEFAULT_APP_UPDATE_REPO,
+            "1.2.0",
+            None,
+            false,
+            Some(&mirror_url),
+        )
+        .await
+        .expect("mirror should succeed even when GitHub returns 403")
+        .expect("matching host release should be selected from mirror");
+        server.abort();
+
+        assert_eq!(release.tag_name, tag);
+        assert_eq!(release.asset_name, asset_name);
+        assert_eq!(release.asset_url, gh_asset_url);
+        assert_eq!(release.checksums_url.as_deref(), Some(gh_checksum_url.as_str()));
+        assert!(release.body.contains("Fix 403 rate-limit fallback"));
+    }
+
+    #[tokio::test]
+    async fn fetch_release_falls_back_to_github_when_site_mirror_is_unavailable() {
+        let tag = "v1.2.0-preview.20261221-10";
+        let asset_name = host_platform_test_asset_name(tag);
+        let gh_payload = serde_json::json!([{
+            "tag_name": tag,
+            "name": format!("Flint {tag}"),
+            "body": "Direct GitHub release",
+            "html_url": format!("https://github.com/YunMengXue42/flint/releases/tag/{tag}"),
+            "published_at": "2026-12-21T10:05:00Z",
+            "draft": false,
+            "prerelease": true,
+            "assets": [{
+                "name": asset_name,
+                "browser_download_url": format!("https://github.com/YunMengXue42/flint/releases/download/{tag}/{asset_name}"),
+                "size": 654321
+            }]
+        }]);
+
+        let app = axum::Router::new()
+            .route(
+                "/api/releases",
+                axum::routing::get(|| async { axum::http::StatusCode::BAD_GATEWAY }),
+            )
+            .route(
+                "/repos/YunMengXue42/flint/releases",
+                axum::routing::get({
+                    let payload = gh_payload.clone();
+                    move || {
+                        let payload = payload.clone();
+                        async move { axum::Json(payload) }
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let mirror_url = format!("http://{addr}/api/releases");
+        let api_base = format!("http://{addr}");
+        let release = fetch_github_release_for_tag_with_mirror(
+            &api_base,
+            DEFAULT_APP_UPDATE_REPO,
+            "1.2.0",
+            None,
+            false,
+            Some(&mirror_url),
+        )
+        .await
+        .expect("should fall back cleanly to GitHub when mirror returns 502")
+        .expect("matching release should be selected from GitHub");
+        server.abort();
+
+        assert_eq!(release.tag_name, tag);
+        assert_eq!(release.asset_name, asset_name);
+    }
+
+    #[tokio::test]
+    async fn fetch_release_reports_friendly_rate_limit_message_on_github_403() {
+        let app = axum::Router::new()
+            .route(
+                "/api/releases",
+                axum::routing::get(|| async { axum::http::StatusCode::SERVICE_UNAVAILABLE }),
+            )
+            .route(
+                "/repos/YunMengXue42/flint/releases",
+                axum::routing::get(|| async {
+                    (
+                        axum::http::StatusCode::FORBIDDEN,
+                        [("x-ratelimit-remaining", "0")],
+                        r#"{"message":"API rate limit exceeded for 1.2.3.4."}"#,
+                    )
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let mirror_url = format!("http://{addr}/api/releases");
+        let api_base = format!("http://{addr}");
+        let err = fetch_github_release_for_tag_with_mirror(
+            &api_base,
+            DEFAULT_APP_UPDATE_REPO,
+            "1.2.0",
+            None,
+            false,
+            Some(&mirror_url),
+        )
+        .await
+        .expect_err("both sources failing should surface an error");
+        server.abort();
+
+        assert!(err.contains("rate limit"), "unexpected error: {err}");
+        assert!(err.contains("https://leiyuyun.com"), "unexpected error: {err}");
     }
 }

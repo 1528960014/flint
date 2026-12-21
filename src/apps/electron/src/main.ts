@@ -2694,12 +2694,12 @@ function createMainWindow(options?: {
 
   const wantNativeMaterial = !smokeMode && bootstrap.nativeSidebarMaterial;
   let win: BrowserWindow;
-  if (wantNativeMaterial && isWindows) {
+  if (wantNativeMaterial && (isWindows || isMac)) {
     try {
       win = new BrowserWindow(buildMainWindowOptions(true));
     } catch (error) {
       console.warn(
-        '[flint:window] Native acrylic material unavailable, falling back to opaque background:',
+        '[flint:window] Native window material unavailable, falling back to opaque background:',
         error instanceof Error ? error.message : String(error),
       );
       win = new BrowserWindow(buildMainWindowOptions(false));
@@ -3197,7 +3197,7 @@ let sparkIdbMigrationScheduled = false;
  * is logged and swallowed. See sparkIdbMigration.ts for the root cause.
  */
 function scheduleSparkLocalStorageMigration(): void {
-  if (sparkIdbMigrationScheduled || isSmokeTestMode) return;
+  if (process.platform !== 'win32' || sparkIdbMigrationScheduled || isSmokeTestMode) return;
   sparkIdbMigrationScheduled = true;
   const timer = setTimeout(() => {
     const localAppData =

@@ -11,6 +11,8 @@ import {
   type HostEventEnvelope,
 } from './protocol.ts';
 import {
+  augmentMacosGuiPath,
+  buildDaemonSpawnEnv,
   createNdjsonLineSplitter,
   DaemonRpcError,
   FlintDaemonClient,
@@ -959,4 +961,27 @@ test('FlintDaemonClient stopAndWait resolves immediately when stopped, awaits gr
   assert.equal(hungClient.isRunning(), false);
   assert.equal(elapsed >= 100, true);
   assert.equal(elapsed < 2_000, true);
+});
+
+test('augmentMacosGuiPath and buildDaemonSpawnEnv enrich minimal launchd PATH on darwin', () => {
+  const enriched = augmentMacosGuiPath('/usr/bin:/bin:/usr/sbin:/sbin', '/Users/tester');
+  const parts = enriched.split(':');
+  assert.equal(parts[0], '/usr/bin');
+  assert.equal(parts.includes('/opt/homebrew/bin'), true);
+  assert.equal(parts.includes('/usr/local/bin'), true);
+  assert.equal(parts.includes('/Users/tester/.cargo/bin'), true);
+  assert.equal(parts.includes('/Users/tester/.local/bin'), true);
+  assert.equal(new Set(parts).size, parts.length);
+
+  const macEnv = buildDaemonSpawnEnv({
+    platform: 'darwin',
+    baseEnv: { PATH: '/usr/bin:/bin', HOME: '/Users/tester' },
+  });
+  assert.equal(macEnv.PATH?.includes('/opt/homebrew/bin'), true);
+
+  const winEnv = buildDaemonSpawnEnv({
+    platform: 'win32',
+    baseEnv: { PATH: 'C:\\Windows\\System32' },
+  });
+  assert.equal(winEnv.PATH, 'C:\\Windows\\System32');
 });
