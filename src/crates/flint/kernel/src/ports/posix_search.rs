@@ -177,7 +177,7 @@ pub fn confined_glob(
     let mut producer = format!(
         "cd {root_q} || exit $?; \
          root_real=$(pwd -P) || exit $?; \
-         case \"$root_real\" in /) root_prefix=/ ;; *) root_prefix=\"$root_real/\" ;; esac; "
+         if [ \"$root_real\" = / ]; then root_prefix=/; else root_prefix=\"$root_real/\"; fi; "
     );
 
     if let Some((last, intermediate)) = parts.split_last() {
@@ -187,7 +187,7 @@ pub fn confined_glob(
                 "p='./'{p_q}; \
                  [ ! -L \"$p\" ] && [ -d \"$p\" ] && cd -P -- \"$p\" || exit {denied}; \
                  cur=$(pwd -P) || exit {denied}; \
-                 case \"$cur/\" in \"$root_prefix\"*) ;; *) exit {denied} ;; esac; "
+                 cur_slash=\"$cur/\"; if [ \"${{cur_slash#\"$root_prefix\"}}\" = \"$cur_slash\" ]; then exit {denied}; fi; "
             ));
         }
         let last_q = quote(last);
@@ -199,7 +199,7 @@ pub fn confined_glob(
              elif [ -d \"$last\" ]; then \
                cd -P -- \"$last\" || exit {denied}; \
                cur=$(pwd -P) || exit {denied}; \
-               case \"$cur/\" in \"$root_prefix\"*) ;; *) exit {denied} ;; esac; \
+               cur_slash=\"$cur/\"; if [ \"${{cur_slash#\"$root_prefix\"}}\" = \"$cur_slash\" ]; then exit {denied}; fi; \
                {dir_search}; \
              else exit {denied}; fi"
         ));

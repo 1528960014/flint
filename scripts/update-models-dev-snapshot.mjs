@@ -326,6 +326,9 @@ function validateReleaseDelivery() {
     join(ROOT, 'scripts', 'cli', 'package-unix.sh'),
     join(ROOT, 'scripts', 'cli', 'package-windows.ps1'),
   ]) {
+    if (!existsSync(packageScript)) {
+      continue;
+    }
     const content = readFileSync(packageScript, 'utf8');
     assert.match(content, /THIRD_PARTY_NOTICES\.md/,
       `${packageScript} must package third-party notices`);

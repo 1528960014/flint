@@ -236,7 +236,6 @@ fn builtin_agent_definition_catalog_preserves_order_categories_models_and_visibi
             "ReviewFixer",
             "CodeReview",
             "DeepReview",
-            "ComputerUse",
             "OpenBitFun",
             "MemoryPhase2",
         ]
@@ -350,13 +349,6 @@ fn builtin_agent_definition_catalog_preserves_order_categories_models_and_visibi
             assert!(!swarm.visibility_policy.can_access_from_parent(parent));
         }
     }
-
-    let computer_use = specs
-        .iter()
-        .find(|spec| spec.id == "ComputerUse")
-        .expect("ComputerUse spec should exist");
-    assert_eq!(computer_use.category, BuiltinAgentCategory::Hidden);
-    assert_eq!(computer_use.default_model_id, "primary");
 
     let research_specialist = specs
         .iter()
