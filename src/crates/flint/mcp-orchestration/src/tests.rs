@@ -1994,6 +1994,51 @@ fn fingerprint_browser_launch_accepts_optional_engine_field() {
     assert_eq!(bad_engine.code, error_code::INVALID_PARAMS);
 }
 
+#[test]
+fn weixin_tools_validate_and_dispatch_through_mcp_surface() {
+    struct FakeWeixin;
+    impl super::WeixinBackend for FakeWeixin {
+        fn wechat_send_message(&self, arguments: Value) -> Result<Value, McpToolError> {
+            Ok(json!({ "sent": true, "text": arguments["text"] }))
+        }
+        fn wechat_send_file(&self, arguments: Value) -> Result<Value, McpToolError> {
+            Ok(json!({
+                "sent": true,
+                "path": arguments["path"],
+                "caption": arguments.get("caption").cloned().unwrap_or(Value::Null),
+            }))
+        }
+    }
+
+    let tools = tools().with_weixin(Arc::new(FakeWeixin));
+    let names: Vec<String> = tools.list_tools().into_iter().map(|t| t.name).collect();
+    assert!(names.contains(&"wechat_send_message".to_string()));
+    assert!(names.contains(&"wechat_send_file".to_string()));
+
+    let sent = call(
+        &tools,
+        "wechat_send_message",
+        json!({ "text": "构建已全部跑绿" }),
+    );
+    assert_eq!(sent["sent"], json!(true));
+    assert_eq!(sent["text"], json!("构建已全部跑绿"));
+
+    let file = call(
+        &tools,
+        "wechat_send_file",
+        json!({ "path": "/tmp/report.pdf", "caption": "这是最新报告" }),
+    );
+    assert_eq!(file["sent"], json!(true));
+    assert_eq!(file["path"], json!("/tmp/report.pdf"));
+    assert_eq!(file["caption"], json!("这是最新报告"));
+
+    let empty_text = call_error(&tools, "wechat_send_message", json!({ "text": "" }));
+    assert_eq!(empty_text.code, error_code::INVALID_PARAMS);
+
+    let missing_path = call_error(&tools, "wechat_send_file", json!({ "caption": "only" }));
+    assert_eq!(missing_path.code, error_code::INVALID_PARAMS);
+}
+
 #[cfg(feature = "flint-memory2")]
 #[test]
 fn super_agent_propose_workflow_mcp_tool_pushes_editable_draft_and_emits_update() {
@@ -2194,4 +2239,313 @@ fn super_agent_propose_workflow_mcp_tool_pushes_editable_draft_and_emits_update(
     assert_eq!(mandate["serviceTier"], json!("priority"));
     assert_eq!(mandate["fastMode"], json!(true));
     assert_eq!(mandate["presetId"], json!("freehand"));
+}
+
+// ---------------------------------------------------------------------------
+// Collab Room relay primitives (Phase 2, Lane 3)
+// ---------------------------------------------------------------------------
+
+use super::primitives::{
+    CollabHandoffRequest, CollabItemAction, CollabItemUpdateRequest, CollabMention,
+    CollabPostRequest, CollabPublishArtifactRequest, CollabReadFeedRequest,
+    CollabYieldToHumanRequest,
+};
+
+/// Backend that records collab calls and answers with canned responses; every
+/// non-collab family is unreachable in these tests.
+struct CollabOnlyBackend {
+    calls: Mutex<Vec<(String, Value)>>,
+}
+
+impl CollabOnlyBackend {
+    fn record(&self, tool: &str, value: Value) {
+        self.calls
+            .lock()
+            .expect("collab calls lock")
+            .push((tool.to_string(), value));
+    }
+
+    fn recorded(&self, tool: &str) -> Option<Value> {
+        self.calls
+            .lock()
+            .expect("collab calls lock")
+            .iter()
+            .find(|(name, _)| name == tool)
+            .map(|(_, value)| value.clone())
+    }
+}
+
+impl OrchestrationBackend for CollabOnlyBackend {
+    fn worker_start(&self, _: WorkerStartRequest) -> Result<WorkerView, McpToolError> {
+        unreachable!("worker_start is not exercised by collab tests")
+    }
+    fn worker_send(&self, _: WorkerSendRequest) -> Result<WorkerView, McpToolError> {
+        unreachable!("worker_send is not exercised by collab tests")
+    }
+    fn worker_list(&self, _: WorkerListFilter) -> Result<Vec<WorkerView>, McpToolError> {
+        unreachable!("worker_list is not exercised by collab tests")
+    }
+    fn worker_read(&self, _: WorkerReadRequest) -> Result<WorkerReadResponse, McpToolError> {
+        unreachable!("worker_read is not exercised by collab tests")
+    }
+    fn worker_stop(&self, _: WorkerStopRequest) -> Result<WorkerView, McpToolError> {
+        unreachable!("worker_stop is not exercised by collab tests")
+    }
+    fn item_add(&self, _: ItemAddRequest) -> Result<ItemView, McpToolError> {
+        unreachable!("item_add is not exercised by collab tests")
+    }
+    fn item_show(&self, _: ItemKey) -> Result<ItemDetailView, McpToolError> {
+        unreachable!("item_show is not exercised by collab tests")
+    }
+    fn item_list(&self, _: ItemListFilter) -> Result<Vec<ItemSummary>, McpToolError> {
+        unreachable!("item_list is not exercised by collab tests")
+    }
+    fn item_comment(&self, _: ItemCommentRequest) -> Result<ItemEventView, McpToolError> {
+        unreachable!("item_comment is not exercised by collab tests")
+    }
+    fn item_set(&self, _: ItemSetRequest) -> Result<ItemView, McpToolError> {
+        unreachable!("item_set is not exercised by collab tests")
+    }
+    fn item_done(&self, _: ItemCloseRequest) -> Result<ItemView, McpToolError> {
+        unreachable!("item_done is not exercised by collab tests")
+    }
+    fn item_cancel(&self, _: ItemCloseRequest) -> Result<ItemView, McpToolError> {
+        unreachable!("item_cancel is not exercised by collab tests")
+    }
+    fn new_chat(&self, _: NewChatRequest) -> Result<NewChatResponse, McpToolError> {
+        unreachable!("new_chat is not exercised by collab tests")
+    }
+    fn board_post(&self, _: BoardPostRequest) -> Result<BoardPostResponse, McpToolError> {
+        unreachable!("board_post is not exercised by collab tests")
+    }
+
+    fn collab_read_feed(&self, request: CollabReadFeedRequest) -> Result<Value, McpToolError> {
+        self.record(
+            "collab_read_feed",
+            serde_json::to_value(&request).expect("serialize request"),
+        );
+        Ok(json!({ "roomId": request.room_id, "events": [], "truncated": false }))
+    }
+
+    fn collab_post(&self, request: CollabPostRequest) -> Result<Value, McpToolError> {
+        self.record(
+            "collab_post",
+            serde_json::to_value(&request).expect("serialize request"),
+        );
+        Ok(json!({ "eventId": "ev-new", "kind": "chat.message" }))
+    }
+
+    fn collab_item_update(&self, request: CollabItemUpdateRequest) -> Result<Value, McpToolError> {
+        self.record(
+            "collab_item_update",
+            serde_json::to_value(&request).expect("serialize request"),
+        );
+        Ok(json!({ "itemId": request.item_id, "status": request.status }))
+    }
+
+    fn collab_publish_artifact(
+        &self,
+        request: CollabPublishArtifactRequest,
+    ) -> Result<Value, McpToolError> {
+        self.record(
+            "collab_publish_artifact",
+            serde_json::to_value(&request).expect("serialize request"),
+        );
+        Ok(json!({ "eventId": "ev-art", "summary": request.summary }))
+    }
+
+    fn collab_handoff(&self, request: CollabHandoffRequest) -> Result<Value, McpToolError> {
+        self.record(
+            "collab_handoff",
+            serde_json::to_value(&request).expect("serialize request"),
+        );
+        Ok(json!({ "handoffId": "ho-1", "targetAgentId": request.target_agent_id }))
+    }
+
+    fn collab_yield_to_human(
+        &self,
+        request: CollabYieldToHumanRequest,
+    ) -> Result<Value, McpToolError> {
+        self.record(
+            "collab_yield_to_human",
+            serde_json::to_value(&request).expect("serialize request"),
+        );
+        Ok(json!({ "roomId": request.room_id, "pausedAutopilot": false }))
+    }
+}
+
+fn collab_call<B: OrchestrationBackend>(
+    tools: &FlintOrchestrationTools<B>,
+    name: &str,
+    arguments: Value,
+) -> Result<Value, McpToolError> {
+    let content = tools.call_tool(name, &arguments)?.into_content();
+    let text = content["content"][0]["text"].as_str().unwrap_or("null");
+    serde_json::from_str(text)
+        .map_err(|err| McpToolError::internal(format!("malformed tool response: {err}")))
+}
+
+#[test]
+fn collab_tools_are_registered_and_fail_unavailable_without_backend_support() {
+    let tools = FlintOrchestrationTools::new(FakeBackend::default());
+    let names: Vec<String> = tools
+        .list_tools()
+        .into_iter()
+        .map(|tool| tool.name)
+        .collect();
+    for name in [
+        "collab_read_feed",
+        "collab_post",
+        "collab_item_update",
+        "collab_publish_artifact",
+        "collab_handoff",
+        "collab_yield_to_human",
+    ] {
+        assert!(names.iter().any(|registered| registered == name), "missing {name}");
+    }
+    let unavailable =
+        collab_call(&tools, "collab_read_feed", json!({ "roomId": "room-1" })).unwrap_err();
+    assert_eq!(unavailable.code, error_code::UNAVAILABLE);
+}
+
+#[test]
+fn collab_argument_validation_and_dispatch() {
+    let tools = FlintOrchestrationTools::new(CollabOnlyBackend {
+        calls: Mutex::new(Vec::new()),
+    });
+
+    // read_feed: required roomId, clamped limit.
+    let missing_room = collab_call(&tools, "collab_read_feed", json!({ "threadId": "t" }))
+        .unwrap_err();
+    assert_eq!(missing_room.code, error_code::INVALID_PARAMS);
+    collab_call(
+        &tools,
+        "collab_read_feed",
+        json!({ "roomId": "room-1", "limit": 999, "sinceEventId": "ev-1" }),
+    )
+    .expect("read_feed dispatches");
+    let read_feed = tools.backend().recorded("collab_read_feed").unwrap();
+    assert_eq!(read_feed["roomId"], json!("room-1"));
+    assert_eq!(read_feed["limit"], json!(500));
+    assert_eq!(read_feed["sinceEventId"], json!("ev-1"));
+
+    // post: empty body and blank mention ids are rejected.
+    let empty_body =
+        collab_call(&tools, "collab_post", json!({ "roomId": "room-1", "body": "" }))
+            .unwrap_err();
+    assert_eq!(empty_body.code, error_code::INVALID_PARAMS);
+    let blank_mention = collab_call(
+        &tools,
+        "collab_post",
+        json!({
+            "roomId": "room-1",
+            "body": "hi",
+            "mentions": [{ "roomAgentId": " " }]
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(blank_mention.code, error_code::INVALID_PARAMS);
+    collab_call(
+        &tools,
+        "collab_post",
+        json!({
+            "roomId": "room-1",
+            "body": "hello room",
+            "threadId": "thread-1",
+            "mentions": [{ "roomAgentId": "dev1:ast", "displayName": "Ast" }],
+            "callerRoomAgentId": "dev1:ast"
+        }),
+    )
+    .expect("post dispatches");
+    let post = tools.backend().recorded("collab_post").unwrap();
+    assert_eq!(post["bodyMarkdown"], json!("hello room"));
+    assert_eq!(post["threadId"], json!("thread-1"));
+    assert_eq!(post["mentions"][0]["roomAgentId"], json!("dev1:ast"));
+    assert_eq!(post["callerRoomAgentId"], json!("dev1:ast"));
+
+    // item_update: action required; add needs title; others need itemId.
+    let missing_action = collab_call(
+        &tools,
+        "collab_item_update",
+        json!({ "roomId": "room-1" }),
+    )
+    .unwrap_err();
+    assert_eq!(missing_action.code, error_code::INVALID_PARAMS);
+    let add_without_title = collab_call(
+        &tools,
+        "collab_item_update",
+        json!({ "roomId": "room-1", "action": "add" }),
+    )
+    .unwrap_err();
+    assert_eq!(add_without_title.code, error_code::INVALID_PARAMS);
+    let status_without_item = collab_call(
+        &tools,
+        "collab_item_update",
+        json!({ "roomId": "room-1", "action": "status", "status": "done" }),
+    )
+    .unwrap_err();
+    assert_eq!(status_without_item.code, error_code::INVALID_PARAMS);
+    collab_call(
+        &tools,
+        "collab_item_update",
+        json!({ "roomId": "room-1", "action": "add", "title": "Ship lane 3" }),
+    )
+    .expect("item add dispatches");
+    let item_update = tools.backend().recorded("collab_item_update").unwrap();
+    assert_eq!(item_update["action"], json!("add"));
+    assert_eq!(item_update["title"], json!("Ship lane 3"));
+
+    // publish: empty summary rejected; defaults autoCommit=true, pushBranch=false.
+    let empty_summary = collab_call(
+        &tools,
+        "collab_publish_artifact",
+        json!({ "roomId": "room-1", "summary": "  " }),
+    )
+    .unwrap_err();
+    assert_eq!(empty_summary.code, error_code::INVALID_PARAMS);
+    collab_call(
+        &tools,
+        "collab_publish_artifact",
+        json!({ "roomId": "room-1", "summary": "lane 3 tools" }),
+    )
+    .expect("publish dispatches");
+    let publish = tools.backend().recorded("collab_publish_artifact").unwrap();
+    assert_eq!(publish["autoCommit"], json!(true));
+    assert_eq!(publish["pushBranch"], json!(false));
+
+    // handoff: required fields forwarded.
+    collab_call(
+        &tools,
+        "collab_handoff",
+        json!({
+            "roomId": "room-1",
+            "targetAgentId": "dev2:ast-b",
+            "objective": "finish review",
+            "doneCriteria": ["tests green"]
+        }),
+    )
+    .expect("handoff dispatches");
+    let handoff = tools.backend().recorded("collab_handoff").unwrap();
+    assert_eq!(handoff["targetAgentId"], json!("dev2:ast-b"));
+    assert_eq!(handoff["objective"], json!("finish review"));
+    assert_eq!(handoff["doneCriteria"], json!(["tests green"]));
+
+    // yield_to_human: required reason forwarded.
+    collab_call(
+        &tools,
+        "collab_yield_to_human",
+        json!({
+            "roomId": "room-1",
+            "reason": "ambiguous acceptance",
+            "blockingQuestions": ["which branch?"],
+            "suggestedOptions": ["main", "lane3"]
+        }),
+    )
+    .expect("yield dispatches");
+    let yield_to_human = tools.backend().recorded("collab_yield_to_human").unwrap();
+    assert_eq!(yield_to_human["reason"], json!("ambiguous acceptance"));
+    assert_eq!(
+        yield_to_human["blockingQuestions"],
+        json!(["which branch?"])
+    );
 }

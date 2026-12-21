@@ -51,13 +51,15 @@ pub use cli_bridge::{
 };
 pub use primitives::{
     BackgroundJobBackend, BoardBudget, BoardLock, BoardPostRequest, BoardPostResponse,
-    FingerprintBrowserBackend, FlintOrchestrationTools,
+    CollabHandoffRequest, CollabItemAction, CollabItemUpdateRequest, CollabMention,
+    CollabPostRequest, CollabPublishArtifactRequest, CollabReadFeedRequest,
+    CollabYieldToHumanRequest, FingerprintBrowserBackend, FlintOrchestrationTools,
     ItemAddRequest, ItemCloseRequest, ItemCommentRequest, ItemDetailView, ItemEventView, ItemKey,
     ItemKeyRequest, ItemListFilter, ItemSetRequest, ItemSummary, ItemView, MemoryBackend,
     MemoryForgetRequest, MemoryRecord, MemoryRememberRequest, MemorySearchRequest, NewChatRequest,
-    NewChatResponse, OrchestrationBackend, SuperAgentBackend, WorkerListFilter, WorkerReadRequest,
-    WorkerReadResponse, WorkerSendMode, WorkerSendRequest, WorkerStartRequest, WorkerStopRequest,
-    WorkerView, MAX_ADVERSARIAL_ROUNDS,
+    NewChatResponse, OrchestrationBackend, SuperAgentBackend, WeixinBackend, WorkerListFilter,
+    WorkerReadRequest, WorkerReadResponse, WorkerSendMode, WorkerSendRequest, WorkerStartRequest,
+    WorkerStopRequest, WorkerView, MAX_ADVERSARIAL_ROUNDS,
 };
 pub use protocol::{
     encode_frame, error_code, object_schema, parse_request, validate_against_schema, McpServer,

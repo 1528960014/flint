@@ -31,6 +31,7 @@ import { useNotification } from '@/shared/notification-system';
 import { createLogger } from '@/shared/utils/logger';
 import { SettingsPage } from '../shared/SettingsPage';
 import MobileGatewaySection from './MobileGatewaySection';
+import WeixinConnectSection from './WeixinConnectSection';
 
 const log = createLogger('RemoteDevicesSettingsPage');
 
@@ -308,6 +309,8 @@ const RemoteDevicesSettingsPage: React.FC = () => {
             ))}
           </ConfigPageSection>
         )}
+
+        <WeixinConnectSection />
 
         <MobileGatewaySection
           onRefreshExtra={loadAll}

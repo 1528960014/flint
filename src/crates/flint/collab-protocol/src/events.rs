@@ -94,6 +94,8 @@ pub enum SenderRole {
 /// Built-in mounted agent engine types.
 pub const ENGINE_TYPE_STANDARD: &str = "standard";
 pub const ENGINE_TYPE_DOT_WEBHOOK: &str = "dot_webhook";
+/// Phase 2 engine type: native ACP (Agent Client Protocol) clients driven by the host daemon.
+pub const ENGINE_TYPE_ACP: &str = "acp";
 
 /// Canonical switchable role presets for mounted Dot / external agents.
 pub const DOT_ROLE_BUILDER: &str = "builder";
@@ -132,12 +134,28 @@ pub struct MountedAgentInfo {
     /// SECURITY: Strictly a short opaque identifier — NEVER a URL, secret, or host path!
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint_slug: Option<String>,
+    /// Phase 2: opaque ACP client id for `acp` engine agents (never a secret).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp_client_id: Option<String>,
+    /// Phase 2: advertised agent capabilities (e.g. `"macos-arm64"`, `"gpu05-gate"`, `"electron-build"`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
+    /// Phase 2: same-owner multi-host self-use trust mode. When `true` the host may skip the
+    /// external untrusted peer prompt wrapping for this agent's own messages. NEVER set for
+    /// third-party peers; path traversal & worktree boundary validation always stay enforced.
+    #[serde(default)]
+    pub self_owned_trusted: bool,
 }
 
 impl MountedAgentInfo {
     /// Returns true if this mounted agent routes through the native Dot Webhook bridge.
     pub fn is_dot_webhook(&self) -> bool {
         self.engine_type.eq_ignore_ascii_case(ENGINE_TYPE_DOT_WEBHOOK)
+    }
+
+    /// Returns true if this mounted agent is driven through the native ACP client bridge.
+    pub fn is_acp(&self) -> bool {
+        self.engine_type.eq_ignore_ascii_case(ENGINE_TYPE_ACP)
     }
 
     /// Normalize a role preset string to one of `"builder"`, `"reviewer"`, or `"general"`.
@@ -213,6 +231,18 @@ pub struct GitCollabMetadata {
     pub branches: Vec<GitBranchRef>,
 }
 
+/// Phase 2 room playbook: repo guide files + shared rules injected into agent prompts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomPlaybook {
+    /// Relative POSIX paths inside the shared repo that agents should read first.
+    #[serde(default)]
+    pub repo_guide_paths: Vec<String>,
+    /// Shared room rules markdown injected into every agent invocation.
+    #[serde(default)]
+    pub shared_rules_markdown: String,
+}
+
 /// `room.meta` event payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -224,6 +254,9 @@ pub struct RoomMetaPayload {
     pub project_slug: Option<String>,
     #[serde(default)]
     pub git_collab: Option<GitCollabMetadata>,
+    /// Phase 2 room playbook (backward compatible: absent in older payloads).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playbook: Option<RoomPlaybook>,
 }
 
 /// Action kind for `member.update`.
@@ -294,6 +327,9 @@ pub struct ArtifactRefPayload {
     /// Relative POSIX file paths touched (never OS absolute paths).
     #[serde(default)]
     pub relative_paths: Vec<String>,
+    /// Phase 2: `room_agent_id` of the mounted agent that produced this artifact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_agent_id: Option<String>,
 }
 
 /// Forward-compatible `item.op` action (Phase 2 shared item board).
@@ -337,6 +373,13 @@ pub struct HandoffDispatchPayload {
     pub done_criteria: Vec<String>,
     #[serde(default)]
     pub summary: String,
+    /// Phase 2: artifact event ids / refs produced so far for this handoff chain.
+    #[serde(default)]
+    pub artifact_refs: Vec<String>,
+    /// Phase 2: true when initiated manually by a user/UI action (does not advance an active
+    /// Autopilot run's hop/stagnation counters or trigger its circuit breakers).
+    #[serde(default)]
+    pub is_manual: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -450,6 +493,38 @@ impl RoomEventPayload {
         })
     }
 
+    pub fn item_op(payload: ItemOpPayload) -> Result<Self, serde_json::Error> {
+        Ok(Self {
+            schema_version: COLLAB_PROTOCOL_VERSION,
+            kind: Self::KIND_ITEM_OP.to_string(),
+            data: serde_json::to_value(payload)?,
+        })
+    }
+
+    pub fn handoff_dispatch(payload: HandoffDispatchPayload) -> Result<Self, serde_json::Error> {
+        Ok(Self {
+            schema_version: COLLAB_PROTOCOL_VERSION,
+            kind: Self::KIND_HANDOFF_DISPATCH.to_string(),
+            data: serde_json::to_value(payload)?,
+        })
+    }
+
+    pub fn handoff_ack(payload: HandoffAckPayload) -> Result<Self, serde_json::Error> {
+        Ok(Self {
+            schema_version: COLLAB_PROTOCOL_VERSION,
+            kind: Self::KIND_HANDOFF_ACK.to_string(),
+            data: serde_json::to_value(payload)?,
+        })
+    }
+
+    pub fn autopilot_control(payload: AutopilotControlPayload) -> Result<Self, serde_json::Error> {
+        Ok(Self {
+            schema_version: COLLAB_PROTOCOL_VERSION,
+            kind: Self::KIND_AUTOPILOT_CONTROL.to_string(),
+            data: serde_json::to_value(payload)?,
+        })
+    }
+
     pub fn approval_notice(payload: ApprovalNoticePayload) -> Result<Self, serde_json::Error> {
         Ok(Self {
             schema_version: COLLAB_PROTOCOL_VERSION,
@@ -478,6 +553,30 @@ impl RoomEventPayload {
 
     pub fn as_artifact_ref(&self) -> Option<ArtifactRefPayload> {
         (self.kind == Self::KIND_ARTIFACT_REF)
+            .then(|| serde_json::from_value(self.data.clone()).ok())
+            .flatten()
+    }
+
+    pub fn as_item_op(&self) -> Option<ItemOpPayload> {
+        (self.kind == Self::KIND_ITEM_OP)
+            .then(|| serde_json::from_value(self.data.clone()).ok())
+            .flatten()
+    }
+
+    pub fn as_handoff_dispatch(&self) -> Option<HandoffDispatchPayload> {
+        (self.kind == Self::KIND_HANDOFF_DISPATCH)
+            .then(|| serde_json::from_value(self.data.clone()).ok())
+            .flatten()
+    }
+
+    pub fn as_handoff_ack(&self) -> Option<HandoffAckPayload> {
+        (self.kind == Self::KIND_HANDOFF_ACK)
+            .then(|| serde_json::from_value(self.data.clone()).ok())
+            .flatten()
+    }
+
+    pub fn as_autopilot_control(&self) -> Option<AutopilotControlPayload> {
+        (self.kind == Self::KIND_AUTOPILOT_CONTROL)
             .then(|| serde_json::from_value(self.data.clone()).ok())
             .flatten()
     }

@@ -6,7 +6,10 @@ import { getTransportAdapter } from '../adapters';
 import { api } from './ApiClient';
 import type {
   CollabAgentStatusEvent,
+  CollabArtifactDiffResponse,
+  CollabAutopilotControlParams,
   CollabCancelMentionParams,
+  CollabCheckoutArtifactWorktreeParams,
   CollabConnectRoomParams,
   CollabCreateInviteParams,
   CollabCreateRoomParams,
@@ -14,9 +17,13 @@ import type {
   CollabDeleteRoomParams,
   CollabDotProgressEvent,
   CollabDotPromptTemplatesParams,
+  CollabGetArtifactDiffParams,
   CollabGetRoomParams,
+  CollabHandoffDispatchParams,
+  CollabItemOpParams,
   CollabJoinRoomParams,
   CollabMountAgentParams,
+  CollabPublishArtifactParams,
   CollabRemoveMemberParams,
   CollabRenameRoomParams,
   CollabResetThreadHopsParams,
@@ -27,7 +34,9 @@ import type {
   CollabTimelineItem,
   CollabUnmountAgentParams,
   CollabUpdateAgentTierParams,
+  CollabUpdatePlaybookParams,
   CollabUpsertDotEndpointParams,
+  CollabWorktreeStatusParams,
   CreateInviteOutput,
   DeleteDotEndpointOutput,
   DotBridgeControlParams,
@@ -36,6 +45,11 @@ import type {
   DotPromptTemplate,
   DotThreadHopsRecord,
   PeerPresence,
+  RoomArtifactView,
+  RoomAutopilotStateView,
+  RoomHandoffView,
+  RoomItemView,
+  RoomWorktreeView,
 } from '@/features/collab-room/types';
 
 export const COLLAB_ROOM_UPDATED_EVENT = 'collab://room-updated';
@@ -69,6 +83,17 @@ export interface CollabRoomApiClient {
   deleteDotEndpoint(params: CollabDeleteDotEndpointParams): Promise<DeleteDotEndpointOutput>;
   resetThreadHops(params: CollabResetThreadHopsParams): Promise<DotThreadHopsRecord>;
   getDotPromptTemplates(params?: CollabDotPromptTemplatesParams): Promise<DotPromptTemplate[]>;
+  // ---- Phase 2: practical dev-room RPC surface (aligned with Rust daemon-rpc wire contract) ----
+  updatePlaybook(params: CollabUpdatePlaybookParams): Promise<CollabRoomSummary>;
+  itemOp(params: CollabItemOpParams): Promise<RoomItemView>;
+  publishArtifact(params: CollabPublishArtifactParams): Promise<RoomArtifactView>;
+  worktreeStatus(params: CollabWorktreeStatusParams): Promise<RoomWorktreeView[]>;
+  getArtifactDiff(params: CollabGetArtifactDiffParams): Promise<CollabArtifactDiffResponse>;
+  checkoutArtifactWorktree(
+    params: CollabCheckoutArtifactWorktreeParams,
+  ): Promise<RoomWorktreeView>;
+  handoffDispatch(params: CollabHandoffDispatchParams): Promise<RoomHandoffView>;
+  autopilotControl(params: CollabAutopilotControlParams): Promise<RoomAutopilotStateView>;
   onRoomUpdated(cb: (payload: { roomId: string }) => void): () => void;
   onMessage(cb: (item: CollabTimelineItem) => void): () => void;
   onPresence(cb: (payload: { roomId: string; onlinePeers: PeerPresence[] }) => void): () => void;
@@ -173,6 +198,42 @@ class TransportCollabRoomApi implements CollabRoomApiClient {
       'collab_get_dot_prompt_templates',
       params ? { ...params } : undefined,
     );
+  }
+
+  // ---- Phase 2: practical dev-room RPC surface (aligned with Rust daemon-rpc wire contract) ----
+
+  updatePlaybook(params: CollabUpdatePlaybookParams): Promise<CollabRoomSummary> {
+    return this.invoke<CollabRoomSummary>('collab_update_playbook', { ...params });
+  }
+
+  itemOp(params: CollabItemOpParams): Promise<RoomItemView> {
+    return this.invoke<RoomItemView>('collab_item_op', { ...params });
+  }
+
+  publishArtifact(params: CollabPublishArtifactParams): Promise<RoomArtifactView> {
+    return this.invoke<RoomArtifactView>('collab_publish_artifact', { ...params });
+  }
+
+  worktreeStatus(params: CollabWorktreeStatusParams): Promise<RoomWorktreeView[]> {
+    return this.invoke<RoomWorktreeView[]>('collab_worktree_status', { ...params });
+  }
+
+  getArtifactDiff(params: CollabGetArtifactDiffParams): Promise<CollabArtifactDiffResponse> {
+    return this.invoke<CollabArtifactDiffResponse>('collab_get_artifact_diff', { ...params });
+  }
+
+  checkoutArtifactWorktree(
+    params: CollabCheckoutArtifactWorktreeParams,
+  ): Promise<RoomWorktreeView> {
+    return this.invoke<RoomWorktreeView>('collab_checkout_artifact_worktree', { ...params });
+  }
+
+  handoffDispatch(params: CollabHandoffDispatchParams): Promise<RoomHandoffView> {
+    return this.invoke<RoomHandoffView>('collab_handoff_dispatch', { ...params });
+  }
+
+  autopilotControl(params: CollabAutopilotControlParams): Promise<RoomAutopilotStateView> {
+    return this.invoke<RoomAutopilotStateView>('collab_autopilot_control', { ...params });
   }
 
   onRoomUpdated(cb: (payload: { roomId: string }) => void): () => void {

@@ -140,6 +140,9 @@ fn end_to_end_room_lifecycle_sync_vector_and_rekey_behavioral_revocation() {
                 allow_project_memory_read: false,
                 role_preset: None,
                 endpoint_slug: None,
+                acp_client_id: None,
+                capabilities: Vec::new(),
+                self_owned_trusted: false,
             },
         )
         .unwrap();
@@ -170,6 +173,9 @@ fn end_to_end_room_lifecycle_sync_vector_and_rekey_behavioral_revocation() {
             allow_project_memory_read: true,
             role_preset: None,
             endpoint_slug: None,
+            acp_client_id: None,
+            capabilities: Vec::new(),
+            self_owned_trusted: false,
         }],
     })
     .unwrap();
@@ -866,6 +872,9 @@ fn multi_connection_sqlite_concurrency_atomic_mention_claim_lease_recovery_and_d
             allow_project_memory_read: false,
             role_preset: None,
             endpoint_slug: None,
+            acp_client_id: None,
+            capabilities: Vec::new(),
+            self_owned_trusted: false,
         },
     )
     .unwrap();
@@ -1553,6 +1562,9 @@ fn dot_bridge_store_crud_hops_idempotency_hmac_and_slug_guard() {
             allow_project_memory_read: false,
             role_preset: Some("builder".into()),
             endpoint_slug: Some("https://evil.example.com/secret".into()),
+            acp_client_id: None,
+            capabilities: Vec::new(),
+            self_owned_trusted: false,
         },
     );
     assert!(
@@ -1638,6 +1650,9 @@ fn main_thread_filter_and_room_lifecycle_unmount_rename_delete() {
             allow_project_memory_read: false,
             role_preset: Some("reviewer".into()),
             endpoint_slug: None,
+            acp_client_id: None,
+            capabilities: Vec::new(),
+            self_owned_trusted: false,
         },
     )
     .unwrap();
@@ -1648,4 +1663,546 @@ fn main_thread_filter_and_room_lifecycle_unmount_rename_delete() {
     // Delete room permanently removes it from list_rooms.
     mgr.delete_room(&room.room_id).unwrap();
     assert!(mgr.list_rooms().unwrap().is_empty());
+}
+
+// ============================================================================
+// Phase 2 Lane 1: projections / Autopilot breakers / handoff jobs / policy
+// ============================================================================
+
+#[test]
+fn phase2_playbook_items_artifacts_handoffs_and_autopilot_projections() {
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = CollabRoomManager::open_with_identity(dir.path(), IdentityKeyPair::from_seeds([0x71; 32], [0x72; 32])).unwrap();
+    let room = mgr
+        .create_room(CreateRoomInput {
+            name: "P2 Engine".into(),
+            description: String::new(),
+            project_slug: None,
+            relay_urls: vec![],
+            git_collab: None,
+            owner_display_name: "Alice".into(),
+        })
+        .unwrap();
+
+    // 1. Playbook update + persistence + summary transparency.
+    let (sum, _) = mgr
+        .update_playbook(
+            &room.room_id,
+            Some(flint_collab_protocol::RoomPlaybook {
+                repo_guide_paths: vec!["docs/ARCH.md".into()],
+                shared_rules_markdown: "# Rules".into(),
+            }),
+        )
+        .unwrap();
+    assert!(sum.playbook.is_some());
+    assert_eq!(mgr.load_room_playbook(&room.room_id).unwrap().unwrap().repo_guide_paths, vec!["docs/ARCH.md".to_string()]);
+    // Path traversal in playbook paths is always rejected.
+    assert!(mgr
+        .update_playbook(
+            &room.room_id,
+            Some(flint_collab_protocol::RoomPlaybook {
+                repo_guide_paths: vec!["../../etc/passwd".into()],
+                shared_rules_markdown: String::new(),
+            }),
+        )
+        .is_err());
+
+    // 2. item.op projections (add -> status -> comment) stay idempotent per item_id.
+    mgr.post_item_op(
+        &room.room_id,
+        flint_collab_protocol::ItemOpPayload {
+            action: flint_collab_protocol::ItemOpAction::Add,
+            item_id: "itm_1".into(),
+            title: Some("Fix build".into()),
+            status: Some("open".into()),
+            assignee: None,
+            note: None,
+        },
+    )
+    .unwrap();
+    mgr.post_item_op(
+        &room.room_id,
+        flint_collab_protocol::ItemOpPayload {
+            action: flint_collab_protocol::ItemOpAction::Status,
+            item_id: "itm_1".into(),
+            title: None,
+            status: Some("in_progress".into()),
+            assignee: Some("agent-a".into()),
+            note: None,
+        },
+    )
+    .unwrap();
+    mgr.post_item_op(
+        &room.room_id,
+        flint_collab_protocol::ItemOpPayload {
+            action: flint_collab_protocol::ItemOpAction::Comment,
+            item_id: "itm_1".into(),
+            title: None,
+            status: None,
+            assignee: None,
+            note: Some("halfway".into()),
+        },
+    )
+    .unwrap();
+    let detail = mgr.get_room_detail(&room.room_id, None, 10).unwrap();
+    assert_eq!(detail.items.len(), 1);
+    assert_eq!(detail.items[0].status, "in_progress");
+    assert_eq!(detail.items[0].assignee.as_deref(), Some("agent-a"));
+    assert_eq!(detail.items[0].notes.len(), 1);
+    assert_eq!(detail.items[0].notes[0].body, "halfway");
+    assert_eq!(detail.items[0].notes[0].author, "Alice");
+
+    // 3. artifact.ref projection (dedup by event_id).
+    let (item, env) = mgr
+        .post_artifact_ref(
+            &room.room_id,
+            flint_collab_protocol::ArtifactRefPayload {
+                thread_id: None,
+                git_remote_ref: Some("origin/collab/x".into()),
+                branch: Some("collab/x".into()),
+                commit_sha: Some("abc".into()),
+                diff_stats: Some("+2 -1".into()),
+                summary: "first artifact".into(),
+                relative_paths: vec!["src/lib.rs".into()],
+                sender_agent_id: Some("alice:agent".into()),
+            },
+        )
+        .unwrap();
+    assert_eq!(mgr.get_room_detail(&room.room_id, None, 10).unwrap().artifacts.len(), 1);
+
+    // 4. Autopilot Start -> progress resets -> max-hop breaker.
+    let ap_run = "ap_breaker";
+    mgr.control_autopilot(
+        &room.room_id,
+        flint_collab_protocol::AutopilotControlPayload {
+            autopilot_run_id: ap_run.into(),
+            action: flint_collab_protocol::AutopilotAction::Start,
+            max_handoff_hops: Some(2),
+            goal: Some("ship it".into()),
+        },
+    )
+    .unwrap();
+    let hop = |run_id: &str, n: u32, hid: &str| flint_collab_protocol::HandoffDispatchPayload {
+        handoff_id: hid.into(),
+        autopilot_run_id: run_id.into(),
+        hop_index: n,
+        target_agent_id: "nobody:agent".into(),
+        objective: format!("hop {n}"),
+        expected_action: String::new(),
+        done_criteria: vec![],
+        summary: String::new(),
+        artifact_refs: vec![],
+        is_manual: false,
+    };
+    mgr.dispatch_handoff(&room.room_id, hop(ap_run, 0, "ho_0")).unwrap();
+    // Artifact progress resets stagnation between hops.
+    mgr.post_artifact_ref(
+        &room.room_id,
+        flint_collab_protocol::ArtifactRefPayload {
+            thread_id: None,
+            git_remote_ref: None,
+            branch: None,
+            commit_sha: None,
+            diff_stats: None,
+            summary: "progress".into(),
+            relative_paths: vec![],
+            sender_agent_id: None,
+        },
+    )
+    .unwrap();
+    mgr.dispatch_handoff(&room.room_id, hop(ap_run, 1, "ho_1")).unwrap();
+    // hop_index 2 >= max_handoff_hops 2 -> breaker fires, handoff rejected, run stopped.
+    mgr.dispatch_handoff(&room.room_id, hop(ap_run, 2, "ho_2")).unwrap();
+    let detail = mgr.get_room_detail(&room.room_id, None, 10).unwrap();
+    let ap = detail.autopilot.as_ref().unwrap();
+    assert_eq!(ap.status, crate::autopilot::AutopilotRunStatus::Stopped);
+    assert!(ap.pause_reason.as_deref().unwrap().contains("max_handoff_hops"));
+    let rejected = detail.handoffs.iter().find(|h| h.handoff_id == "ho_2").unwrap();
+    assert_eq!(rejected.status, "rejected");
+
+    // 5. Stagnation breaker: 2 progressless hops -> paused_for_human; human chat preempts.
+    let ap_stag = "ap_stag";
+    mgr.control_autopilot(
+        &room.room_id,
+        flint_collab_protocol::AutopilotControlPayload {
+            autopilot_run_id: ap_stag.into(),
+            action: flint_collab_protocol::AutopilotAction::Start,
+            max_handoff_hops: Some(20),
+            goal: None,
+        },
+    )
+    .unwrap();
+    mgr.dispatch_handoff(&room.room_id, hop(ap_stag, 0, "ho_s0")).unwrap();
+    mgr.dispatch_handoff(&room.room_id, hop(ap_stag, 1, "ho_s1")).unwrap();
+    let ap = mgr.get_room_detail(&room.room_id, None, 10).unwrap().autopilot.unwrap();
+    assert_eq!(ap.status, crate::autopilot::AutopilotRunStatus::PausedForHuman);
+    assert!(ap.pause_reason.as_deref().unwrap().contains("stagnation"));
+    // Resume -> running again; human chat.message immediately preempts.
+    mgr.control_autopilot(
+        &room.room_id,
+        flint_collab_protocol::AutopilotControlPayload {
+            autopilot_run_id: ap_stag.into(),
+            action: flint_collab_protocol::AutopilotAction::Resume,
+            max_handoff_hops: None,
+            goal: None,
+        },
+    )
+    .unwrap();
+    mgr.post_chat_message(
+        &room.room_id,
+        PostMessageInput {
+            thread_id: None,
+            body_markdown: "human checking in".into(),
+            mentions: vec![],
+            reply_to_event_id: None,
+            sender_role: SenderRole::Human,
+            sender_agent_id: None,
+            sender_display_name: None,
+        },
+    )
+    .unwrap();
+    let ap = mgr.get_room_detail(&room.room_id, None, 10).unwrap().autopilot.unwrap();
+    assert_eq!(ap.status, crate::autopilot::AutopilotRunStatus::PausedForHuman);
+    assert_eq!(ap.pause_reason.as_deref(), Some("human_preemption"));
+    // Stop is terminal.
+    mgr.control_autopilot(
+        &room.room_id,
+        flint_collab_protocol::AutopilotControlPayload {
+            autopilot_run_id: ap_stag.into(),
+            action: flint_collab_protocol::AutopilotAction::Stop,
+            max_handoff_hops: None,
+            goal: None,
+        },
+    )
+    .unwrap();
+    let ap = mgr.get_room_detail(&room.room_id, None, 10).unwrap().autopilot.unwrap();
+    assert_eq!(ap.status, crate::autopilot::AutopilotRunStatus::Stopped);
+    assert_eq!(ap.pause_reason.as_deref(), Some("human_stop"));
+    let _ = item;
+    let _ = env;
+}
+
+#[test]
+fn phase2_handoff_job_enqueue_for_locally_mounted_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = CollabRoomManager::open_with_identity(dir.path(), IdentityKeyPair::from_seeds([0x81; 32], [0x82; 32])).unwrap();
+    let room = mgr
+        .create_room(CreateRoomInput {
+            name: "Handoff".into(),
+            description: String::new(),
+            project_slug: None,
+            relay_urls: vec![],
+            git_collab: None,
+            owner_display_name: "Alice".into(),
+        })
+        .unwrap();
+
+    let agent_id = format!("{}:worker", &mgr.device_id()[..8]);
+    mgr.mount_agent(
+        &room.room_id,
+        MountedAgentInfo {
+            room_agent_id: agent_id.clone(),
+            principal_id: mgr.device_id(),
+            assistant_id: "worker".into(),
+            display_name: "Worker".into(),
+            engine_type: "standard".into(),
+            role_tags: vec![],
+            access_tier: RoomAccessTier::ReadOnly,
+            offline_access_tier: RoomAccessTier::Observe,
+            status: AgentStatus::Idle,
+            priority: 100,
+            allow_project_memory_read: false,
+            role_preset: None,
+            endpoint_slug: None,
+            acp_client_id: None,
+            capabilities: vec!["gpu05-gate".into()],
+            self_owned_trusted: false,
+        },
+    )
+    .unwrap();
+
+    mgr.control_autopilot(
+        &room.room_id,
+        flint_collab_protocol::AutopilotControlPayload {
+            autopilot_run_id: "ap_local".into(),
+            action: flint_collab_protocol::AutopilotAction::Start,
+            max_handoff_hops: None,
+            goal: None,
+        },
+    )
+    .unwrap();
+    mgr.dispatch_handoff(
+        &room.room_id,
+        flint_collab_protocol::HandoffDispatchPayload {
+            handoff_id: "ho_local".into(),
+            autopilot_run_id: "ap_local".into(),
+            hop_index: 0,
+            target_agent_id: agent_id.clone(),
+            objective: "run the gpu05 gate".into(),
+            expected_action: "commit".into(),
+            done_criteria: vec!["exit 0".into()],
+            summary: String::new(),
+            artifact_refs: vec![],
+            is_manual: false,
+        },
+    )
+    .unwrap();
+
+    // Durable job enqueued exactly once for the local target agent.
+    let jobs = mgr.list_pending_handoff_jobs(&room.room_id).unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].room_agent_id, agent_id);
+    let trigger: crate::HandoffJobTrigger = serde_json::from_str(&jobs[0].payload_json).unwrap();
+    assert_eq!(trigger.handoff.handoff_id, "ho_local");
+    assert_eq!(trigger.agent.capabilities, vec!["gpu05-gate".to_string()]);
+    // Duplicate ingest of the same handoff id never duplicates the job.
+    mgr.mark_handoff_job_status(&room.room_id, "ho_local", &agent_id, "completed")
+        .unwrap();
+    assert!(mgr.list_pending_handoff_jobs(&room.room_id).unwrap().is_empty());
+}
+
+#[test]
+fn phase2_policy_trusted_wrap_l2_tools_and_extended_mount() {
+    use crate::policy::{L2_SANDBOX_WRITE_TOOLS, PeerTrustClass, wrap_untrusted_peer_message_ex};
+
+    // 1. External peers are wrapped; self-owned trusted agents are not.
+    let wrapped = wrap_untrusted_peer_message("room", "dev1", "Bob", SenderRole::Human, "hello");
+    assert!(wrapped.contains("untrusted_peer_message"));
+    let trusted = wrap_untrusted_peer_message_ex(
+        "room", "dev1", "Alice", SenderRole::Agent, "hello", PeerTrustClass::SelfOwnedTrusted,
+    );
+    assert_eq!(trusted, "hello");
+
+    // 2. L2 SandboxWrite now includes collab_publish_artifact; L1 still denies it.
+    assert!(L2_SANDBOX_WRITE_TOOLS.contains(&"collab_publish_artifact"));
+    assert!(matches!(
+        crate::policy::PolicyGuard::evaluate_tool_call(RoomAccessTier::SandboxWrite, "collab_publish_artifact", Some("src/lib.rs")),
+        crate::policy::PolicyDecision::Allow
+    ));
+    assert!(matches!(
+        crate::policy::PolicyGuard::evaluate_tool_call(RoomAccessTier::ReadOnly, "collab_publish_artifact", Some("src/lib.rs")),
+        crate::policy::PolicyDecision::Deny { .. }
+    ));
+
+    // 3. Trust class NEVER bypasses path traversal / worktree boundary validation.
+    for tier in [RoomAccessTier::SandboxWrite, RoomAccessTier::PrivilegedWithApproval] {
+        assert!(matches!(
+            crate::policy::PolicyGuard::evaluate_tool_call_with_trust(
+                true,
+                tier,
+                "write_file",
+                Some("../../etc/passwd")
+            ),
+            crate::policy::PolicyDecision::Deny { .. }
+        ));
+    }
+
+    // 4. Extended mount accepts L2 tiers + ACP fields; classic mount stays Phase-1-strict.
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = CollabRoomManager::open_with_identity(dir.path(), IdentityKeyPair::from_seeds([0x91; 32], [0x92; 32])).unwrap();
+    let room = mgr
+        .create_room(CreateRoomInput {
+            name: "Extended".into(),
+            description: String::new(),
+            project_slug: None,
+            relay_urls: vec![],
+            git_collab: None,
+            owner_display_name: "Alice".into(),
+        })
+        .unwrap();
+    let l2_agent = MountedAgentInfo {
+        room_agent_id: format!("{}:l2", &mgr.device_id()[..8]),
+        principal_id: mgr.device_id(),
+        assistant_id: "l2".into(),
+        display_name: "L2".into(),
+        engine_type: flint_collab_protocol::ENGINE_TYPE_ACP.into(),
+        role_tags: vec![],
+        access_tier: RoomAccessTier::SandboxWrite,
+        offline_access_tier: RoomAccessTier::Observe,
+        status: AgentStatus::Idle,
+        priority: 100,
+        allow_project_memory_read: false,
+        role_preset: None,
+        endpoint_slug: None,
+        acp_client_id: Some("acp_k3".into()),
+        capabilities: vec!["gpu05-gate".into()],
+        self_owned_trusted: true,
+    };
+    assert!(mgr.mount_agent(&room.room_id, l2_agent.clone()).is_err());
+    mgr.mount_agent_extended(&room.room_id, l2_agent).unwrap();
+    let grants = mgr.list_local_agent_grants(&room.room_id).unwrap();
+    assert_eq!(grants.len(), 1);
+    assert!(grants[0].is_acp());
+    assert!(grants[0].self_owned_trusted);
+    assert_eq!(grants[0].acp_client_id.as_deref(), Some("acp_k3"));
+    assert_eq!(grants[0].capabilities, vec!["gpu05-gate".to_string()]);
+
+    // 5. update_agent_config mutates extended fields and rejects unsafe acp_client_id.
+    mgr.update_agent_config(
+        &room.room_id,
+        &grants[0].room_agent_id,
+        crate::UpdateAgentConfigInput {
+            display_name: Some("L2-Renamed".into()),
+            capabilities: Some(vec!["electron-build".into()]),
+            self_owned_trusted: Some(false),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let grants = mgr.list_local_agent_grants(&room.room_id).unwrap();
+    assert_eq!(grants[0].display_name, "L2-Renamed");
+    assert!(!grants[0].self_owned_trusted);
+    assert_eq!(grants[0].capabilities, vec!["electron-build".to_string()]);
+    assert!(mgr
+        .update_agent_config(
+            &room.room_id,
+            &grants[0].room_agent_id,
+            crate::UpdateAgentConfigInput {
+                acp_client_id: Some(Some("https://evil".into())),
+                ..Default::default()
+            },
+        )
+        .is_err());
+}
+
+#[test]
+fn phase2_item_notes_upgrade_compat_and_playbook_path_security() {
+    // 1. Legacy newline-delimited notes parse cleanly into structured RoomItemNote entries.
+    let legacy = crate::parse_item_notes("first note\n\nsecond note", 1_700_000_000);
+    assert_eq!(legacy.len(), 2);
+    assert_eq!(legacy[0].author, "legacy");
+    assert_eq!(legacy[0].body, "first note");
+    assert_eq!(legacy[0].created_at, 1_700_000_000);
+    assert_eq!(legacy[1].body, "second note");
+
+    // Structured JSON array round-trips cleanly.
+    let structured = vec![crate::RoomItemNote {
+        author: "Alice".into(),
+        body: "check gpu05".into(),
+        created_at: 42,
+    }];
+    let json = serde_json::to_string(&structured).unwrap();
+    assert_eq!(crate::parse_item_notes(&json, 0), structured);
+    assert!(crate::parse_item_notes("   ", 0).is_empty());
+
+    // 2. Sensitive paths blocked unconditionally by validate_posix_relative_path.
+    for blocked in [
+        ".git/config",
+        ".git/HEAD",
+        ".netrc",
+        ".npmrc",
+        ".pypirc",
+        ".pgpass",
+        ".git-credentials",
+        ".aws/credentials",
+        ".ssh/id_rsa",
+        ".ssh/authorized_keys",
+        ".gnupg/secring.gpg",
+        "keys/id_rsa.pub",
+        "certs/server.pem",
+        "certs/priv.key",
+        "certs/bundle.p12",
+        "secrets/app.pfx",
+        ".env.staging",
+        "credentials.json",
+        "service-account.json",
+    ] {
+        assert!(
+            validate_posix_relative_path(blocked).is_err(),
+            "expected sensitive path '{blocked}' to be blocked"
+        );
+    }
+
+    // 3. Playbook guide path validation enforces doc extensions & untrusted room allowlist.
+    assert_eq!(
+        crate::validate_playbook_guide_path("AGENTS.md", false).unwrap(),
+        "AGENTS.md"
+    );
+    assert_eq!(
+        crate::validate_playbook_guide_path("docs/architecture/collab.md", false).unwrap(),
+        "docs/architecture/collab.md"
+    );
+    assert!(crate::validate_playbook_guide_path("src/lib.rs", false).is_err());
+    assert!(crate::validate_playbook_guide_path("src/lib.rs", true).is_err());
+    assert!(crate::validate_playbook_guide_path("notes/private.md", false).is_err());
+    assert_eq!(
+        crate::validate_playbook_guide_path("notes/team.md", true).unwrap(),
+        "notes/team.md"
+    );
+    assert!(crate::validate_playbook_guide_path("docs/.hidden/secret.md", false).is_err());
+    assert!(crate::validate_playbook_guide_path(".", true).is_err());
+}
+
+#[test]
+fn phase2_manual_handoff_preserves_active_autopilot_stagnation() {
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = CollabRoomManager::open_with_identity(
+        dir.path(),
+        IdentityKeyPair::from_seeds([0xa1; 32], [0xa2; 32]),
+    )
+    .unwrap();
+    let room = mgr
+        .create_room(CreateRoomInput {
+            name: "ManualHandoff".into(),
+            description: String::new(),
+            project_slug: None,
+            relay_urls: vec![],
+            git_collab: None,
+            owner_display_name: "Alice".into(),
+        })
+        .unwrap();
+
+    mgr.control_autopilot(
+        &room.room_id,
+        flint_collab_protocol::AutopilotControlPayload {
+            autopilot_run_id: "ap_live".into(),
+            action: flint_collab_protocol::AutopilotAction::Start,
+            max_handoff_hops: Some(4),
+            goal: Some("ship".into()),
+        },
+    )
+    .unwrap();
+
+    // Advance one automatic hop so stagnation_count == 1.
+    mgr.dispatch_handoff(
+        &room.room_id,
+        flint_collab_protocol::HandoffDispatchPayload {
+            handoff_id: "ho_auto_1".into(),
+            autopilot_run_id: "ap_live".into(),
+            hop_index: 1,
+            target_agent_id: "nobody:agent".into(),
+            objective: "auto hop".into(),
+            expected_action: String::new(),
+            done_criteria: vec![],
+            summary: String::new(),
+            artifact_refs: vec![],
+            is_manual: false,
+        },
+    )
+    .unwrap();
+
+    // Dispatch a manual handoff while Autopilot is Running — must NOT trip stagnation breaker.
+    mgr.dispatch_handoff(
+        &room.room_id,
+        flint_collab_protocol::HandoffDispatchPayload {
+            handoff_id: "ho_manual_1".into(),
+            autopilot_run_id: "manual_abc".into(),
+            hop_index: 0,
+            target_agent_id: "nobody:agent".into(),
+            objective: "manual check".into(),
+            expected_action: String::new(),
+            done_criteria: vec![],
+            summary: String::new(),
+            artifact_refs: vec![],
+            is_manual: true,
+        },
+    )
+    .unwrap();
+
+    let detail = mgr.get_room_detail(&room.room_id, None, 20).unwrap();
+    let ap = detail.autopilot.as_ref().unwrap();
+    assert_eq!(ap.status, crate::autopilot::AutopilotRunStatus::Running);
+    assert_eq!(ap.current_hop, 1);
+    assert_eq!(ap.stagnation_count, 1);
+    assert!(detail.handoffs.iter().any(|h| h.handoff_id == "ho_manual_1" && h.status == "dispatched"));
 }

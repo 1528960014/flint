@@ -179,6 +179,9 @@ fn partition_30s_duplicate_storm_and_out_of_order_sync_vector_converge_with_zero
                 allow_project_memory_read: false,
                 role_preset: None,
                 endpoint_slug: None,
+                acp_client_id: None,
+                capabilities: Vec::new(),
+                self_owned_trusted: false,
             },
         )
         .expect("bob mounts local assistant");

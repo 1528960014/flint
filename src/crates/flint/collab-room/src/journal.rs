@@ -3,12 +3,16 @@ use std::time::Duration;
 
 use flint_collab_protocol::{
     b64u_decode_array, b64u_encode, constant_time_eq, key_envelope_digest, now_unix_secs,
-    GitCollabMetadata, JoinRequest, KeyEnvelope, MemberRole, MountedAgentInfo, RoomAccessTier,
-    RoomEventPayload, SignedRoomEnvelope, SyncVector,
+    ArtifactRefPayload, GitCollabMetadata, HandoffAckPayload, HandoffAckStatus,
+    HandoffDispatchPayload, ItemOpPayload, JoinRequest, KeyEnvelope, MemberRole, MountedAgentInfo,
+    RoomAccessTier, RoomEventPayload, RoomPlaybook, SignedRoomEnvelope, SyncVector,
 };
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
+use crate::autopilot::{
+    apply_autopilot_event, AutopilotEvent, AutopilotRunStatus, AutopilotState, AutopilotTransition,
+};
 use crate::error::{CollabRoomError, CollabRoomResult};
 
 fn default_routing_generation() -> u64 {
@@ -29,6 +33,9 @@ pub struct RoomJournalMeta {
     pub routing_generation: u64,
     pub relay_urls: Vec<String>,
     pub git_collab: Option<GitCollabMetadata>,
+    /// Phase 2 room playbook projected from `room.meta`.
+    #[serde(default)]
+    pub playbook: Option<RoomPlaybook>,
     pub status: String,
     pub inviter_device_id: Option<String>,
     pub inviter_x25519: Option<String>,
@@ -81,6 +88,105 @@ pub struct TopicSummary {
     pub message_count: usize,
     pub latest_hlc: String,
     pub latest_event_id: String,
+}
+
+/// Structured note entry attached to a Phase 2 shared item (`room_items.notes`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomItemNote {
+    pub author: String,
+    pub body: String,
+    pub created_at: i64,
+}
+
+/// Parses persisted `room_items.notes` text into structured [`RoomItemNote`] items.
+/// Tolerates both the current JSON array format and legacy newline-delimited plain text.
+pub fn parse_item_notes(raw: &str, fallback_ts: i64) -> Vec<RoomItemNote> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if trimmed.starts_with('[') {
+        if let Ok(parsed) = serde_json::from_str::<Vec<RoomItemNote>>(trimmed) {
+            return parsed;
+        }
+    }
+    trimmed
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| RoomItemNote {
+            author: "legacy".to_string(),
+            body: line.to_string(),
+            created_at: fallback_ts,
+        })
+        .collect()
+}
+
+/// Phase 2 shared item board projection (`room_items`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomItemView {
+    pub item_id: String,
+    pub title: String,
+    pub status: String,
+    pub assignee: Option<String>,
+    #[serde(default)]
+    pub notes: Vec<RoomItemNote>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub last_event_id: String,
+}
+
+/// Phase 2 artifact projection (`room_artifacts`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomArtifactView {
+    pub event_id: String,
+    pub thread_id: Option<String>,
+    pub sender_device_id: String,
+    pub sender_agent_id: Option<String>,
+    pub branch: Option<String>,
+    pub commit_sha: Option<String>,
+    pub git_remote_ref: Option<String>,
+    pub diff_stats: Option<String>,
+    pub summary: String,
+    pub relative_paths: Vec<String>,
+    pub created_at: i64,
+}
+
+/// Phase 2 handoff projection (`room_handoffs`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomHandoffView {
+    pub handoff_id: String,
+    pub autopilot_run_id: String,
+    pub hop_index: u32,
+    pub from_device_id: String,
+    pub target_agent_id: String,
+    pub objective: String,
+    pub expected_action: String,
+    pub done_criteria: Vec<String>,
+    pub artifact_refs: Vec<String>,
+    pub summary: String,
+    pub status: String,
+    pub ack_note: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// Phase 2 Autopilot run state projection (`room_autopilot_runs`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomAutopilotStateView {
+    pub autopilot_run_id: String,
+    pub status: AutopilotRunStatus,
+    pub goal: String,
+    pub max_handoff_hops: u32,
+    pub current_hop: u32,
+    pub stagnation_count: u32,
+    pub pause_reason: Option<String>,
+    pub updated_at: i64,
 }
 
 /// Durable pending invite record (P0-04, P0-R04, P1-08).
@@ -141,6 +247,15 @@ pub struct DeferredEnvelopeRecord {
 /// Durable `@mention` job row persisted atomically with the triggering event (P1-09).
 #[derive(Debug, Clone)]
 pub struct MentionJobRecord {
+    pub event_id: String,
+    pub room_agent_id: String,
+    pub payload_json: String,
+}
+
+/// Durable `handoff.dispatch` job row for a locally mounted target agent (Phase 2).
+#[derive(Debug, Clone)]
+pub struct HandoffJobRecord {
+    pub handoff_id: String,
     pub event_id: String,
     pub room_agent_id: String,
     pub payload_json: String,
@@ -940,6 +1055,58 @@ impl RoomJournal {
             .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))?;
         Ok(cnt.max(0) as usize)
     }
+
+    // -----------------------------------------------------------------------
+    // Phase 2 Projections: room_items / room_artifacts / room_handoffs / room_autopilot_runs
+    // -----------------------------------------------------------------------
+
+    pub fn list_items(&self) -> CollabRoomResult<Vec<RoomItemView>> {
+        list_items_conn(&self.conn)
+    }
+
+    pub fn list_artifacts(&self) -> CollabRoomResult<Vec<RoomArtifactView>> {
+        list_artifacts_conn(&self.conn)
+    }
+
+    pub fn list_handoffs(&self) -> CollabRoomResult<Vec<RoomHandoffView>> {
+        list_handoffs_conn(&self.conn)
+    }
+
+    pub fn get_autopilot_state(&self) -> CollabRoomResult<Option<RoomAutopilotStateView>> {
+        get_autopilot_state_conn(&self.conn)
+    }
+
+    pub fn list_pending_handoff_jobs(&self) -> CollabRoomResult<Vec<HandoffJobRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT handoff_id, event_id, room_agent_id, payload_json
+             FROM handoff_jobs
+             WHERE status = 'pending'
+             ORDER BY created_at ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(HandoffJobRecord {
+                handoff_id: r.get(0)?,
+                event_id: r.get(1)?,
+                room_agent_id: r.get(2)?,
+                payload_json: r.get(3)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn mark_handoff_job_status(
+        &self,
+        handoff_id: &str,
+        room_agent_id: &str,
+        status: &str,
+    ) -> CollabRoomResult<()> {
+        self.conn.execute(
+            "UPDATE handoff_jobs SET status = ?1, completed_at = ?2
+             WHERE handoff_id = ?3 AND room_agent_id = ?4",
+            params![status, now_unix_secs(), handoff_id, room_agent_id],
+        )?;
+        Ok(())
+    }
 }
 
 // ============================================================================
@@ -953,13 +1120,18 @@ pub(crate) fn save_meta_conn(conn: &Connection, meta: &RoomJournalMeta) -> Colla
         .as_ref()
         .map(serde_json::to_string)
         .transpose()?;
+    let playbook_json = meta
+        .playbook
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()?;
     conn.execute(
         "INSERT INTO room_meta (
             id, room_id, name, description, project_slug, current_epoch,
-            routing_key_b64u, routing_generation, relay_urls_json, git_collab_json, status,
+            routing_key_b64u, routing_generation, relay_urls_json, git_collab_json, playbook_json, status,
             inviter_device_id, inviter_x25519, last_spool_seq, relay_generation,
             created_at, updated_at
-         ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+         ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
          ON CONFLICT(id) DO UPDATE SET
             room_id = excluded.room_id,
             name = excluded.name,
@@ -970,6 +1142,7 @@ pub(crate) fn save_meta_conn(conn: &Connection, meta: &RoomJournalMeta) -> Colla
             routing_generation = excluded.routing_generation,
             relay_urls_json = excluded.relay_urls_json,
             git_collab_json = excluded.git_collab_json,
+            playbook_json = excluded.playbook_json,
             status = excluded.status,
             inviter_device_id = excluded.inviter_device_id,
             inviter_x25519 = excluded.inviter_x25519,
@@ -986,6 +1159,7 @@ pub(crate) fn save_meta_conn(conn: &Connection, meta: &RoomJournalMeta) -> Colla
             meta.routing_generation.max(1) as i64,
             relay_urls_json,
             git_collab_json,
+            playbook_json,
             meta.status,
             meta.inviter_device_id,
             meta.inviter_x25519,
@@ -1002,7 +1176,8 @@ pub(crate) fn load_meta_conn(conn: &Connection) -> CollabRoomResult<Option<RoomJ
     let row = conn
         .query_row(
             "SELECT room_id, name, description, project_slug, current_epoch,
-                    routing_key_b64u, routing_generation, relay_urls_json, git_collab_json, status,
+                    routing_key_b64u, routing_generation, relay_urls_json, git_collab_json,
+                    playbook_json, status,
                     inviter_device_id, inviter_x25519, last_spool_seq, relay_generation,
                     created_at, updated_at
              FROM room_meta WHERE id = 1",
@@ -1018,13 +1193,14 @@ pub(crate) fn load_meta_conn(conn: &Connection) -> CollabRoomResult<Option<RoomJ
                     row.get::<_, i64>(6)?,
                     row.get::<_, String>(7)?,
                     row.get::<_, Option<String>>(8)?,
-                    row.get::<_, String>(9)?,
-                    row.get::<_, Option<String>>(10)?,
+                    row.get::<_, Option<String>>(9)?,
+                    row.get::<_, String>(10)?,
                     row.get::<_, Option<String>>(11)?,
-                    row.get::<_, i64>(12)?,
-                    row.get::<_, Option<String>>(13)?,
-                    row.get::<_, i64>(14)?,
+                    row.get::<_, Option<String>>(12)?,
+                    row.get::<_, i64>(13)?,
+                    row.get::<_, Option<String>>(14)?,
                     row.get::<_, i64>(15)?,
+                    row.get::<_, i64>(16)?,
                 ))
             },
         )
@@ -1040,6 +1216,7 @@ pub(crate) fn load_meta_conn(conn: &Connection) -> CollabRoomResult<Option<RoomJ
         routing_generation,
         relay_urls_raw,
         git_collab_raw,
+        playbook_raw,
         status,
         inviter_device_id,
         inviter_x25519,
@@ -1056,6 +1233,9 @@ pub(crate) fn load_meta_conn(conn: &Connection) -> CollabRoomResult<Option<RoomJ
     let git_collab: Option<GitCollabMetadata> = git_collab_raw
         .as_deref()
         .and_then(|raw| serde_json::from_str(raw).ok());
+    let playbook: Option<RoomPlaybook> = playbook_raw
+        .as_deref()
+        .and_then(|raw| serde_json::from_str(raw).ok());
 
     Ok(Some(RoomJournalMeta {
         room_id,
@@ -1067,6 +1247,7 @@ pub(crate) fn load_meta_conn(conn: &Connection) -> CollabRoomResult<Option<RoomJ
         routing_generation: routing_generation.max(1) as u64,
         relay_urls,
         git_collab,
+        playbook,
         status,
         inviter_device_id,
         inviter_x25519,
@@ -1233,12 +1414,14 @@ pub(crate) fn upsert_local_agent_grant_conn(
     agent: &MountedAgentInfo,
 ) -> CollabRoomResult<()> {
     let role_tags_json = serde_json::to_string(&agent.role_tags)?;
+    let capabilities_json = serde_json::to_string(&agent.capabilities)?;
     conn.execute(
         "INSERT INTO local_agent_grants (
             room_agent_id, principal_id, assistant_id, display_name, engine_type,
             role_tags_json, access_tier, offline_access_tier, priority,
-            allow_project_memory_read, role_preset, endpoint_slug, updated_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+            allow_project_memory_read, role_preset, endpoint_slug,
+            acp_client_id, capabilities_json, self_owned_trusted, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
          ON CONFLICT(room_agent_id) DO UPDATE SET
             principal_id = excluded.principal_id,
             assistant_id = excluded.assistant_id,
@@ -1251,6 +1434,9 @@ pub(crate) fn upsert_local_agent_grant_conn(
             allow_project_memory_read = excluded.allow_project_memory_read,
             role_preset = excluded.role_preset,
             endpoint_slug = excluded.endpoint_slug,
+            acp_client_id = excluded.acp_client_id,
+            capabilities_json = excluded.capabilities_json,
+            self_owned_trusted = excluded.self_owned_trusted,
             updated_at = excluded.updated_at",
         params![
             agent.room_agent_id,
@@ -1265,6 +1451,9 @@ pub(crate) fn upsert_local_agent_grant_conn(
             if agent.allow_project_memory_read { 1 } else { 0 },
             agent.role_preset,
             agent.endpoint_slug,
+            agent.acp_client_id,
+            capabilities_json,
+            if agent.self_owned_trusted { 1 } else { 0 },
             now_unix_secs(),
         ],
     )?;
@@ -1303,7 +1492,8 @@ pub(crate) fn get_local_agent_grant_conn(
         .query_row(
             "SELECT room_agent_id, principal_id, assistant_id, display_name, engine_type,
                     role_tags_json, access_tier, offline_access_tier, priority,
-                    allow_project_memory_read, role_preset, endpoint_slug
+                    allow_project_memory_read, role_preset, endpoint_slug,
+                    acp_client_id, capabilities_json, self_owned_trusted
              FROM local_agent_grants WHERE room_agent_id = ?1",
             params![room_agent_id],
             |r| {
@@ -1320,6 +1510,9 @@ pub(crate) fn get_local_agent_grant_conn(
                     r.get::<_, i64>(9)?,
                     r.get::<_, Option<String>>(10)?,
                     r.get::<_, Option<String>>(11)?,
+                    r.get::<_, Option<String>>(12)?,
+                    r.get::<_, String>(13)?,
+                    r.get::<_, i64>(14)?,
                 ))
             },
         )
@@ -1333,7 +1526,8 @@ pub(crate) fn list_local_agent_grants_conn(
     let mut stmt = conn.prepare(
         "SELECT room_agent_id, principal_id, assistant_id, display_name, engine_type,
                 role_tags_json, access_tier, offline_access_tier, priority,
-                allow_project_memory_read, role_preset, endpoint_slug
+                allow_project_memory_read, role_preset, endpoint_slug,
+                acp_client_id, capabilities_json, self_owned_trusted
          FROM local_agent_grants ORDER BY priority ASC, room_agent_id ASC",
     )?;
     let rows = stmt.query_map([], |r| {
@@ -1350,6 +1544,9 @@ pub(crate) fn list_local_agent_grants_conn(
             r.get::<_, i64>(9)?,
             r.get::<_, Option<String>>(10)?,
             r.get::<_, Option<String>>(11)?,
+            r.get::<_, Option<String>>(12)?,
+            r.get::<_, String>(13)?,
+            r.get::<_, i64>(14)?,
         ))
     })?;
     let mut out = Vec::new();
@@ -1753,6 +1950,9 @@ fn parse_local_agent_grant_row(
         i64,
         Option<String>,
         Option<String>,
+        Option<String>,
+        String,
+        i64,
     ),
 ) -> MountedAgentInfo {
     let (
@@ -1768,8 +1968,12 @@ fn parse_local_agent_grant_row(
         allow_project,
         role_preset,
         endpoint_slug,
+        acp_client_id,
+        capabilities_json,
+        self_owned_trusted,
     ) = row;
     let role_tags: Vec<String> = serde_json::from_str(&role_tags_json).unwrap_or_default();
+    let capabilities: Vec<String> = serde_json::from_str(&capabilities_json).unwrap_or_default();
     MountedAgentInfo {
         room_agent_id,
         principal_id,
@@ -1785,7 +1989,384 @@ fn parse_local_agent_grant_row(
         allow_project_memory_read: allow_project != 0,
         role_preset,
         endpoint_slug,
+        acp_client_id,
+        capabilities,
+        self_owned_trusted: self_owned_trusted != 0,
     }
+}
+
+// ============================================================================
+// Phase 2 Projections (transactional helpers; all accept &Connection/&Transaction)
+// ============================================================================
+
+/// Persist the playbook carried by a `room.meta` event into `room_meta.playbook_json`.
+pub(crate) fn project_room_meta_playbook_conn(
+    conn: &Connection,
+    playbook: Option<&RoomPlaybook>,
+) -> CollabRoomResult<()> {
+    let playbook_json = playbook.map(serde_json::to_string).transpose()?;
+    conn.execute(
+        "UPDATE room_meta SET playbook_json = ?1, updated_at = ?2 WHERE id = 1",
+        params![playbook_json, now_unix_secs()],
+    )?;
+    Ok(())
+}
+
+/// Atomic `item.op` projection into `room_items`.
+/// Stores `notes` as a JSON array of [`RoomItemNote`] so wire responses match the frontend
+/// structured array contract while remaining upgrade-compatible with legacy plain-text rows.
+pub(crate) fn project_item_op_conn(
+    conn: &Connection,
+    event_id: &str,
+    sender_device_id: &str,
+    op: &ItemOpPayload,
+) -> CollabRoomResult<()> {
+    let now = now_unix_secs();
+    let author = get_member_conn(conn, sender_device_id)
+        .ok()
+        .flatten()
+        .map(|m| m.display_name)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| sender_device_id.to_string());
+    let existing: Option<(String, String, Option<String>, String, i64)> = conn
+        .query_row(
+            "SELECT title, status, assignee, notes, updated_at FROM room_items WHERE item_id = ?1",
+            params![op.item_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()?;
+    let Some((title, status, assignee, notes_raw, prev_updated_at)) = existing else {
+        let initial_notes: Vec<RoomItemNote> = match &op.note {
+            Some(n) if !n.trim().is_empty() => vec![RoomItemNote {
+                author,
+                body: n.trim().to_string(),
+                created_at: now,
+            }],
+            _ => Vec::new(),
+        };
+        let notes_json = serde_json::to_string(&initial_notes)?;
+        conn.execute(
+            "INSERT INTO room_items (item_id, title, status, assignee, notes, created_at, updated_at, last_event_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
+            params![
+                op.item_id,
+                op.title.clone().unwrap_or_default(),
+                op.status.clone().unwrap_or_else(|| "open".to_string()),
+                op.assignee,
+                notes_json,
+                now,
+                event_id,
+            ],
+        )?;
+        return Ok(());
+    };
+    let title = op.title.clone().unwrap_or(title);
+    let status = op.status.clone().unwrap_or(status);
+    let assignee = if op.assignee.is_some() {
+        op.assignee.clone()
+    } else {
+        assignee
+    };
+    let mut notes = parse_item_notes(&notes_raw, prev_updated_at);
+    if let Some(n) = &op.note {
+        let trimmed = n.trim();
+        if !trimmed.is_empty() {
+            notes.push(RoomItemNote {
+                author,
+                body: trimmed.to_string(),
+                created_at: now,
+            });
+        }
+    }
+    let notes_json = serde_json::to_string(&notes)?;
+    conn.execute(
+        "UPDATE room_items
+         SET title = ?1, status = ?2, assignee = ?3, notes = ?4, updated_at = ?5, last_event_id = ?6
+         WHERE item_id = ?7",
+        params![title, status, assignee, notes_json, now, event_id, op.item_id],
+    )?;
+    Ok(())
+}
+
+/// Atomic `artifact.ref` projection into `room_artifacts`.
+pub(crate) fn project_artifact_ref_conn(
+    conn: &Connection,
+    event_id: &str,
+    sender_device_id: &str,
+    art: &ArtifactRefPayload,
+) -> CollabRoomResult<()> {
+    let paths_json = serde_json::to_string(&art.relative_paths)?;
+    conn.execute(
+        "INSERT OR IGNORE INTO room_artifacts (
+            event_id, thread_id, sender_device_id, sender_agent_id,
+            branch, commit_sha, git_remote_ref, diff_stats, summary,
+            relative_paths_json, created_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![
+            event_id,
+            art.thread_id,
+            sender_device_id,
+            art.sender_agent_id,
+            art.branch,
+            art.commit_sha,
+            art.git_remote_ref,
+            art.diff_stats,
+            art.summary,
+            paths_json,
+            now_unix_secs(),
+        ],
+    )?;
+    Ok(())
+}
+
+/// Atomic `handoff.dispatch` projection into `room_handoffs`.
+/// NOTE: the `room_handoffs` projection is keyed by `handoff_id`; the originating `event_id`
+/// is carried by the durable `handoff_jobs` row instead of this table.
+pub(crate) fn project_handoff_dispatch_conn(
+    conn: &Connection,
+    _event_id: &str,
+    from_device_id: &str,
+    d: &HandoffDispatchPayload,
+) -> CollabRoomResult<()> {
+    let done_json = serde_json::to_string(&d.done_criteria)?;
+    let refs_json = serde_json::to_string(&d.artifact_refs)?;
+    conn.execute(
+        "INSERT OR IGNORE INTO room_handoffs (
+            handoff_id, autopilot_run_id, hop_index, from_device_id, target_agent_id,
+            objective, expected_action, done_criteria_json, artifact_refs_json, summary,
+            status, created_at, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'dispatched', ?11, ?11)",
+        params![
+            d.handoff_id,
+            d.autopilot_run_id,
+            d.hop_index as i64,
+            from_device_id,
+            d.target_agent_id,
+            d.objective,
+            d.expected_action,
+            done_json,
+            refs_json,
+            d.summary,
+            now_unix_secs(),
+        ],
+    )?;
+    Ok(())
+}
+
+/// Atomic `handoff.ack` projection updating the target handoff row status.
+pub(crate) fn project_handoff_ack_conn(
+    conn: &Connection,
+    ack: &HandoffAckPayload,
+) -> CollabRoomResult<()> {
+    let status = match ack.status {
+        HandoffAckStatus::Claimed => "claimed",
+        HandoffAckStatus::Completed => "completed",
+        HandoffAckStatus::Rejected => "rejected",
+        HandoffAckStatus::Yielded => "yielded",
+    };
+    conn.execute(
+        "UPDATE room_handoffs SET status = ?1, ack_note = COALESCE(?2, ack_note), updated_at = ?3
+         WHERE handoff_id = ?4",
+        params![status, ack.note, now_unix_secs(), ack.handoff_id],
+    )?;
+    Ok(())
+}
+
+/// Load the latest Autopilot run row (most recently updated) as the FSM input state.
+pub(crate) fn get_autopilot_state_conn(
+    conn: &Connection,
+) -> CollabRoomResult<Option<RoomAutopilotStateView>> {
+    let row = conn
+        .query_row(
+            "SELECT autopilot_run_id, status, goal, max_handoff_hops, current_hop,
+                    stagnation_count, pause_reason, updated_at
+             FROM room_autopilot_runs
+             ORDER BY updated_at DESC, autopilot_run_id DESC
+             LIMIT 1",
+            [],
+            |r| {
+                Ok(RoomAutopilotStateView {
+                    autopilot_run_id: r.get(0)?,
+                    status: AutopilotRunStatus::parse(&r.get::<_, String>(1)?),
+                    goal: r.get(2)?,
+                    max_handoff_hops: r.get::<_, i64>(3)?.max(1) as u32,
+                    current_hop: r.get::<_, i64>(4)?.max(0) as u32,
+                    stagnation_count: r.get::<_, i64>(5)?.max(0) as u32,
+                    pause_reason: r.get(6)?,
+                    updated_at: r.get(7)?,
+                })
+            },
+        )
+        .optional()?;
+    Ok(row)
+}
+
+fn upsert_autopilot_state_conn(
+    conn: &Connection,
+    state: &AutopilotState,
+) -> CollabRoomResult<()> {
+    conn.execute(
+        "INSERT INTO room_autopilot_runs (
+            autopilot_run_id, status, goal, max_handoff_hops, current_hop,
+            stagnation_count, pause_reason, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT(autopilot_run_id) DO UPDATE SET
+            status = excluded.status,
+            goal = excluded.goal,
+            max_handoff_hops = excluded.max_handoff_hops,
+            current_hop = excluded.current_hop,
+            stagnation_count = excluded.stagnation_count,
+            pause_reason = excluded.pause_reason,
+            updated_at = excluded.updated_at",
+        params![
+            state.autopilot_run_id,
+            state.status.as_str(),
+            state.goal,
+            state.max_handoff_hops as i64,
+            state.current_hop as i64,
+            state.stagnation_count as i64,
+            state.pause_reason,
+            now_unix_secs(),
+        ],
+    )?;
+    Ok(())
+}
+
+/// Apply one Autopilot FSM event to the latest persisted run atomically and persist the result.
+pub(crate) fn apply_autopilot_event_conn(
+    conn: &Connection,
+    event: &AutopilotEvent,
+    fallback_run_id: &str,
+) -> CollabRoomResult<AutopilotTransition> {
+    let persisted = get_autopilot_state_conn(conn)?;
+    let state = match persisted {
+        Some(view) => AutopilotState {
+            autopilot_run_id: view.autopilot_run_id,
+            status: view.status,
+            goal: view.goal,
+            max_handoff_hops: view.max_handoff_hops,
+            current_hop: view.current_hop,
+            stagnation_count: view.stagnation_count,
+            pause_reason: view.pause_reason,
+        },
+        None => AutopilotState {
+            autopilot_run_id: fallback_run_id.to_string(),
+            ..AutopilotState::default()
+        },
+    };
+    let transition = apply_autopilot_event(&state, event);
+    let mut next = transition.state.clone();
+    if next.autopilot_run_id.trim().is_empty() {
+        next.autopilot_run_id = fallback_run_id.to_string();
+    }
+    if !matches!(
+        event,
+        AutopilotEvent::HandoffDispatch { .. }
+            | AutopilotEvent::ArtifactProgress
+            | AutopilotEvent::ItemProgress
+            | AutopilotEvent::HumanChatMessage
+    ) || next.status != AutopilotRunStatus::Idle
+    {
+        upsert_autopilot_state_conn(conn, &next)?;
+    }
+    Ok(AutopilotTransition {
+        state: next,
+        hop_accepted: transition.hop_accepted,
+        breaker_reason: transition.breaker_reason,
+    })
+}
+
+/// Atomically enqueue a durable `handoff.dispatch` execution job for a locally mounted agent.
+pub(crate) fn enqueue_handoff_job_conn(
+    conn: &Connection,
+    handoff_id: &str,
+    event_id: &str,
+    room_agent_id: &str,
+    payload_json: &str,
+) -> CollabRoomResult<bool> {
+    let affected = conn.execute(
+        "INSERT OR IGNORE INTO handoff_jobs (handoff_id, event_id, room_agent_id, payload_json, status, created_at)
+         VALUES (?1, ?2, ?3, ?4, 'pending', ?5)",
+        params![handoff_id, event_id, room_agent_id, payload_json, now_unix_secs()],
+    )?;
+    Ok(affected > 0)
+}
+
+pub(crate) fn list_items_conn(conn: &Connection) -> CollabRoomResult<Vec<RoomItemView>> {
+    let mut stmt = conn.prepare(
+        "SELECT item_id, title, status, assignee, notes, created_at, updated_at, last_event_id
+         FROM room_items ORDER BY created_at ASC, item_id ASC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        let notes_raw: String = r.get(4)?;
+        let updated_at: i64 = r.get(6)?;
+        Ok(RoomItemView {
+            item_id: r.get(0)?,
+            title: r.get(1)?,
+            status: r.get(2)?,
+            assignee: r.get(3)?,
+            notes: parse_item_notes(&notes_raw, updated_at),
+            created_at: r.get(5)?,
+            updated_at,
+            last_event_id: r.get(7)?,
+        })
+    })?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+}
+
+pub(crate) fn list_artifacts_conn(conn: &Connection) -> CollabRoomResult<Vec<RoomArtifactView>> {
+    let mut stmt = conn.prepare(
+        "SELECT event_id, thread_id, sender_device_id, sender_agent_id, branch, commit_sha,
+                git_remote_ref, diff_stats, summary, relative_paths_json, created_at
+         FROM room_artifacts ORDER BY created_at ASC, event_id ASC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        let paths_raw: String = r.get(9)?;
+        Ok(RoomArtifactView {
+            event_id: r.get(0)?,
+            thread_id: r.get(1)?,
+            sender_device_id: r.get(2)?,
+            sender_agent_id: r.get(3)?,
+            branch: r.get(4)?,
+            commit_sha: r.get(5)?,
+            git_remote_ref: r.get(6)?,
+            diff_stats: r.get(7)?,
+            summary: r.get(8)?,
+            relative_paths: serde_json::from_str(&paths_raw).unwrap_or_default(),
+            created_at: r.get(10)?,
+        })
+    })?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+}
+
+pub(crate) fn list_handoffs_conn(conn: &Connection) -> CollabRoomResult<Vec<RoomHandoffView>> {
+    let mut stmt = conn.prepare(
+        "SELECT handoff_id, autopilot_run_id, hop_index, from_device_id, target_agent_id,
+                objective, expected_action, done_criteria_json, artifact_refs_json, summary,
+                status, ack_note, created_at, updated_at
+         FROM room_handoffs ORDER BY created_at ASC, handoff_id ASC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        let done_raw: String = r.get(7)?;
+        let refs_raw: String = r.get(8)?;
+        Ok(RoomHandoffView {
+            handoff_id: r.get(0)?,
+            autopilot_run_id: r.get(1)?,
+            hop_index: r.get::<_, i64>(2)?.max(0) as u32,
+            from_device_id: r.get(3)?,
+            target_agent_id: r.get(4)?,
+            objective: r.get(5)?,
+            expected_action: r.get(6)?,
+            done_criteria: serde_json::from_str(&done_raw).unwrap_or_default(),
+            artifact_refs: serde_json::from_str(&refs_raw).unwrap_or_default(),
+            summary: r.get(9)?,
+            status: r.get(10)?,
+            ack_note: r.get(11)?,
+            created_at: r.get(12)?,
+            updated_at: r.get(13)?,
+        })
+    })?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
 }
 
 /// Tolerant in-place schema migration for existing Phase 1 SQLite ledgers (upgrade compatibility).
@@ -1817,6 +2398,18 @@ fn migrate_schema(conn: &Connection) -> CollabRoomResult<()> {
     add_col_if_missing("local_rotations", "rotation_seq", "INTEGER NOT NULL DEFAULT 0")?;
     add_col_if_missing("local_agent_grants", "role_preset", "TEXT")?;
     add_col_if_missing("local_agent_grants", "endpoint_slug", "TEXT")?;
+    add_col_if_missing("room_meta", "playbook_json", "TEXT")?;
+    add_col_if_missing("local_agent_grants", "acp_client_id", "TEXT")?;
+    add_col_if_missing(
+        "local_agent_grants",
+        "capabilities_json",
+        "TEXT NOT NULL DEFAULT '[]'",
+    )?;
+    add_col_if_missing(
+        "local_agent_grants",
+        "self_owned_trusted",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
     Ok(())
 }
 
@@ -1832,6 +2425,7 @@ CREATE TABLE IF NOT EXISTS room_meta (
     routing_generation INTEGER NOT NULL DEFAULT 1,
     relay_urls_json TEXT NOT NULL DEFAULT '[]',
     git_collab_json TEXT,
+    playbook_json TEXT,
     status TEXT NOT NULL DEFAULT 'active',
     inviter_device_id TEXT,
     inviter_x25519 TEXT,
@@ -1884,6 +2478,9 @@ CREATE TABLE IF NOT EXISTS local_agent_grants (
     allow_project_memory_read INTEGER NOT NULL DEFAULT 0,
     role_preset TEXT,
     endpoint_slug TEXT,
+    acp_client_id TEXT,
+    capabilities_json TEXT NOT NULL DEFAULT '[]',
+    self_owned_trusted INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER NOT NULL
 );
 
@@ -1966,5 +2563,76 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
     local_session_id TEXT NOT NULL,
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (room_agent_id, thread_key)
+);
+
+-- Phase 2 projections ---------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS room_items (
+    item_id TEXT PRIMARY KEY,
+    title TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'open',
+    assignee TEXT,
+    notes TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    last_event_id TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_room_items_status ON room_items(status, updated_at);
+
+CREATE TABLE IF NOT EXISTS room_artifacts (
+    event_id TEXT PRIMARY KEY,
+    thread_id TEXT,
+    sender_device_id TEXT NOT NULL DEFAULT '',
+    sender_agent_id TEXT,
+    branch TEXT,
+    commit_sha TEXT,
+    git_remote_ref TEXT,
+    diff_stats TEXT,
+    summary TEXT NOT NULL DEFAULT '',
+    relative_paths_json TEXT NOT NULL DEFAULT '[]',
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_room_artifacts_created ON room_artifacts(created_at);
+
+CREATE TABLE IF NOT EXISTS room_handoffs (
+    handoff_id TEXT PRIMARY KEY,
+    autopilot_run_id TEXT NOT NULL DEFAULT '',
+    hop_index INTEGER NOT NULL DEFAULT 0,
+    from_device_id TEXT NOT NULL DEFAULT '',
+    target_agent_id TEXT NOT NULL DEFAULT '',
+    objective TEXT NOT NULL DEFAULT '',
+    expected_action TEXT NOT NULL DEFAULT '',
+    done_criteria_json TEXT NOT NULL DEFAULT '[]',
+    artifact_refs_json TEXT NOT NULL DEFAULT '[]',
+    summary TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'dispatched',
+    ack_note TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_room_handoffs_run ON room_handoffs(autopilot_run_id, hop_index);
+
+CREATE TABLE IF NOT EXISTS room_autopilot_runs (
+    autopilot_run_id TEXT PRIMARY KEY,
+    status TEXT NOT NULL DEFAULT 'idle',
+    goal TEXT NOT NULL DEFAULT '',
+    max_handoff_hops INTEGER NOT NULL DEFAULT 6,
+    current_hop INTEGER NOT NULL DEFAULT 0,
+    stagnation_count INTEGER NOT NULL DEFAULT 0,
+    pause_reason TEXT,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS handoff_jobs (
+    handoff_id TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    room_agent_id TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at INTEGER NOT NULL,
+    completed_at INTEGER,
+    claim TEXT,
+    lease_until INTEGER,
+    PRIMARY KEY (handoff_id, room_agent_id)
 );
 "#;

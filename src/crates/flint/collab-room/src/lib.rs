@@ -12,6 +12,7 @@
 
 #[cfg(feature = "runtime")]
 pub mod dot_bridge;
+pub mod autopilot;
 pub mod dot_store;
 pub mod dot_templates;
 pub mod engine;
@@ -40,17 +41,19 @@ pub use dot_store::{
 };
 pub use dot_templates::{build_dot_prompt_templates, DotPromptTemplate, DotPromptTemplateQuery};
 pub use engine::{
-    CollabRoomManager, CreateInviteOutput, CreateRoomInput, IngestOutcome, JoinAcceptedOutput,
-    JoinPreparedOutput, PostMessageInput, RekeyOutput, RoomDetailView, RoomLifecycleStatus,
-    RoomSummaryView, TriggeredMention,
+    CollabRoomManager, CreateInviteOutput, CreateRoomInput, HandoffJobTrigger, IngestOutcome,
+    JoinAcceptedOutput, JoinPreparedOutput, PostMessageInput, RekeyOutput, RoomDetailView,
+    RoomLifecycleStatus, RoomSummaryView, TriggeredMention, UpdateAgentConfigInput,
 };
 pub use error::{CollabRoomError, CollabRoomResult};
 pub use journal::{
-    DeferredEnvelopeRecord, MemberRecord, MentionJobRecord, PaginatedMissingBatch,
-    PendingInviteRecord, PendingJoinRecord, PendingKeyDelivery, RoomJournal, TimelineItem,
-    TopicSummary,
+    parse_item_notes, DeferredEnvelopeRecord, HandoffJobRecord, MemberRecord, MentionJobRecord,
+    PaginatedMissingBatch, PendingInviteRecord, PendingJoinRecord, PendingKeyDelivery,
+    RoomArtifactView, RoomAutopilotStateView, RoomHandoffView, RoomItemNote, RoomItemView,
+    RoomJournal, TimelineItem, TopicSummary,
 };
 pub use policy::{
-    validate_posix_relative_path, verify_owner_approval, wrap_untrusted_peer_message,
-    PolicyDecision, PolicyGuard, L1_READ_ONLY_TOOLS,
+    validate_playbook_guide_path, validate_posix_relative_path, verify_owner_approval,
+    wrap_untrusted_peer_message, wrap_untrusted_peer_message_ex, PeerTrustClass, PolicyDecision,
+    PolicyGuard, L1_READ_ONLY_TOOLS, L2_SANDBOX_WRITE_TOOLS,
 };

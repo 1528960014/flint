@@ -17,6 +17,7 @@ import {
 import { StatusPill } from '@openbitfun/ui';
 import { MarkdownRenderer } from '@/infrastructure/markdown/MarkdownRenderer';
 import type {
+  CollabArtifactDiffResponse,
   CollabLiveAgentActivity,
   CollabTimelineItem,
   MemberRecord,
@@ -40,6 +41,24 @@ import {
   resolveMountedDotRole,
   translateDotRolePreset,
 } from './collabDotHelpers';
+import {
+  isPhase2TimelineKind,
+  parseArtifactRefData,
+  parseAutopilotControlData,
+  parseHandoffAckData,
+  parseHandoffDispatchData,
+  parseItemOpData,
+  type ArtifactRefData,
+  type AutopilotControlData,
+  type HandoffAckData,
+  type HandoffDispatchData,
+  type ItemOpData,
+} from './collabPhase2Helpers';
+import { CollabArtifactCard } from './CollabArtifactCard';
+import {
+  CollabHandoffAckCard,
+  CollabHandoffDispatchCard,
+} from './CollabHandoffCard';
 
 // Distance from the container bottom edge that still counts as stuck-to-bottom.
 const SCROLL_STICK_THRESHOLD_PX = 48;
@@ -58,6 +77,12 @@ export interface CollabMessageListProps {
   onCancelAgent?: (roomAgentId: string) => void;
   onDismissActivityError?: (roomAgentId: string) => void;
   roomName?: string;
+  /** Phase 2: lazy `collab_get_artifact_diff` fetch behind the artifact card. */
+  onGetArtifactDiff?: (eventId: string) => Promise<CollabArtifactDiffResponse | null>;
+  /** Phase 2: checkout an artifact branch/commit into an isolated worktree. */
+  onCheckoutArtifact?: (eventId: string) => void;
+  /** Phase 2: checkout in-flight flag shared across artifact cards. */
+  checkoutBusy?: boolean;
 }
 
 interface CollabMessageRowVm {
@@ -68,6 +93,12 @@ interface CollabMessageRowVm {
   timeLabel: string;
   replyPreview: CollabReplyPreview | null;
   identity: ReturnType<typeof resolveMessageIdentity> | null;
+  /** Phase 2 typed payloads (exactly one is set when `kind` is a Phase 2 kind). */
+  artifactRef: ArtifactRefData | null;
+  itemOp: ItemOpData | null;
+  handoffDispatch: HandoffDispatchData | null;
+  handoffAck: HandoffAckData | null;
+  autopilotControl: AutopilotControlData | null;
 }
 
 function prefersReducedMotion(): boolean {
@@ -263,6 +294,9 @@ export const CollabMessageList: React.FC<CollabMessageListProps> = ({
   onCancelAgent,
   onDismissActivityError,
   roomName,
+  onGetArtifactDiff,
+  onCheckoutArtifact,
+  checkoutBusy = false,
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const atBottomRef = useRef(true);
@@ -278,10 +312,13 @@ export const CollabMessageList: React.FC<CollabMessageListProps> = ({
     const now = Date.now();
     let previousDay = "";
     return items.map((item, index) => {
-      const chat = item.degraded ? null : asChatData(item.payload.data);
+      const hasPayload = Boolean(item && item.payload && typeof item.payload === 'object');
+      const rawData = hasPayload ? item.payload.data : undefined;
+      const chat = item.degraded || !hasPayload || !rawData ? null : asChatData(rawData);
       const identity = chat ? resolveMessageIdentity(item, chat, members, localDeviceId) : null;
       const previous = index > 0 ? items[index - 1] : null;
-      const previousChat = previous && !previous.degraded ? asChatData(previous.payload.data) : null;
+      const prevHasPayload = Boolean(previous && previous.payload && typeof previous.payload === 'object');
+      const previousChat = previous && !previous.degraded && prevHasPayload ? asChatData(previous.payload.data) : null;
       const currentDay = dayKey(item.receivedAt);
       const dayDividerLabel = currentDay !== previousDay
         ? formatDayDivider(item.receivedAt, now, t)
@@ -290,6 +327,29 @@ export const CollabMessageList: React.FC<CollabMessageListProps> = ({
         ? shouldMergeWithPrevious(previous, previousChat, item, chat)
         : false;
       previousDay = currentDay;
+      const phase2Data =
+        !item.degraded && hasPayload && isPhase2TimelineKind(item.kind)
+          ? {
+              artifactRef:
+                item.kind === 'artifact.ref' ? parseArtifactRefData(rawData) : null,
+              itemOp: item.kind === 'item.op' ? parseItemOpData(rawData) : null,
+              handoffDispatch:
+                item.kind === 'handoff.dispatch'
+                  ? parseHandoffDispatchData(rawData)
+                  : null,
+              handoffAck: item.kind === 'handoff.ack' ? parseHandoffAckData(rawData) : null,
+              autopilotControl:
+                item.kind === 'autopilot.control'
+                  ? parseAutopilotControlData(rawData)
+                  : null,
+            }
+          : {
+              artifactRef: null,
+              itemOp: null,
+              handoffDispatch: null,
+              handoffAck: null,
+              autopilotControl: null,
+            };
       return {
         item,
         chat,
@@ -306,9 +366,21 @@ export const CollabMessageList: React.FC<CollabMessageListProps> = ({
             )
           : null,
         identity,
+        ...phase2Data,
       };
     });
   }, [items, members, localDeviceId, t]);
+
+  // Latest ack per handoff, merged into dispatch cards for a live status chip.
+  const ackByHandoffId = useMemo(() => {
+    const map = new Map<string, { status: NonNullable<CollabMessageRowVm['handoffAck']>['status']; note: string | null }>();
+    for (const item of items) {
+      if (item.degraded || item.kind !== 'handoff.ack' || !item.payload) continue;
+      const ack = parseHandoffAckData(item.payload.data);
+      if (ack) map.set(ack.handoffId, { status: ack.status, note: ack.note });
+    }
+    return map;
+  }, [items]);
 
   const lastEventId = items.length > 0 ? items[items.length - 1].eventId : '';
   const liveScrollSignature = useMemo(
@@ -555,6 +627,91 @@ export const CollabMessageList: React.FC<CollabMessageListProps> = ({
     );
   }
 
+  const renderPhase2Row = (vm: CollabMessageRowVm): React.ReactNode | null => {
+    if (vm.item.degraded || !isPhase2TimelineKind(vm.item.kind)) return null;
+    if (vm.artifactRef) {
+      return (
+        <CollabArtifactCard
+          key={vm.item.eventId}
+          eventId={vm.item.eventId}
+          artifact={vm.artifactRef}
+          t={t}
+          onGetDiff={onGetArtifactDiff}
+          onCheckout={onCheckoutArtifact}
+          checkoutBusy={checkoutBusy}
+        />
+      );
+    }
+    if (vm.handoffDispatch) {
+      const ack = ackByHandoffId.get(vm.handoffDispatch.handoffId) ?? null;
+      return (
+        <CollabHandoffDispatchCard
+          key={vm.item.eventId}
+          handoff={vm.handoffDispatch}
+          ackStatus={ack?.status ?? null}
+          ackNote={ack?.note ?? null}
+          t={t}
+        />
+      );
+    }
+    if (vm.handoffAck) {
+      return (
+        <CollabHandoffAckCard
+          key={vm.item.eventId}
+          handoffId={vm.handoffAck.handoffId}
+          status={vm.handoffAck.status}
+          note={vm.handoffAck.note}
+          t={t}
+        />
+      );
+    }
+    if (vm.itemOp) {
+      return (
+        <div
+          key={vm.item.eventId}
+          className="collab-room__system-strip"
+          data-testid={`collab-item-op-${vm.itemOp.itemId}`}
+          role="status"
+        >
+          <Info size={11} aria-hidden="true" />
+          <span>
+            {t('collabRoom.items.systemStrip', {
+              action: t(`collabRoom.items.action.${vm.itemOp.action}`),
+              title: vm.itemOp.title ?? vm.itemOp.itemId,
+            })}
+          </span>
+          {vm.itemOp.status && (
+            <span className="collab-room__system-strip-chip">
+              {t(`collabRoom.items.status.${vm.itemOp.status}`)}
+            </span>
+          )}
+          {vm.itemOp.note && (
+            <span className="collab-room__system-strip-note">{vm.itemOp.note}</span>
+          )}
+        </div>
+      );
+    }
+    if (vm.autopilotControl) {
+      return (
+        <div
+          key={vm.item.eventId}
+          className="collab-room__system-strip"
+          data-testid="collab-autopilot-strip"
+          role="status"
+        >
+          <Info size={11} aria-hidden="true" />
+          <span>
+            {t('collabRoom.autopilot.systemStrip', {
+              action: t(`collabRoom.autopilot.actions.${vm.autopilotControl.action}`),
+              goal: vm.autopilotControl.goal ?? '',
+            })}
+          </span>
+        </div>
+      );
+    }
+    return null;
+  };
+
   return (
     <div
       ref={scrollRef}
@@ -563,29 +720,48 @@ export const CollabMessageList: React.FC<CollabMessageListProps> = ({
       onScroll={handleScroll}
     >
       <div className="collab-room__scroll-inner">
-        {rows.map(vm => (
-          <React.Fragment key={vm.item.eventId}>
-            {vm.dayDividerLabel && (
-              <div
-                className="collab-room__day-divider"
-                role="separator"
-                data-testid="collab-day-divider"
-              >
-                <span className="collab-room__day-divider-pill">{vm.dayDividerLabel}</span>
-              </div>
-            )}
-            <CollabMessageRow
-              vm={vm}
-              t={t}
-              highlighted={vm.item.eventId === highlightEventId}
-              copied={vm.item.eventId === copiedEventId}
-              registerRow={registerRow}
-              onCopy={handleCopyMessage}
-              onReply={onReply}
-              onJumpToMessage={handleJumpToMessage}
-            />
-          </React.Fragment>
-        ))}
+        {rows.map(vm => {
+          const phase2Node = renderPhase2Row(vm);
+          if (phase2Node) {
+            return (
+              <React.Fragment key={vm.item.eventId}>
+                {vm.dayDividerLabel && (
+                  <div
+                    className="collab-room__day-divider"
+                    role="separator"
+                    data-testid="collab-day-divider"
+                  >
+                    <span className="collab-room__day-divider-pill">{vm.dayDividerLabel}</span>
+                  </div>
+                )}
+                {phase2Node}
+              </React.Fragment>
+            );
+          }
+          return (
+            <React.Fragment key={vm.item.eventId}>
+              {vm.dayDividerLabel && (
+                <div
+                  className="collab-room__day-divider"
+                  role="separator"
+                  data-testid="collab-day-divider"
+                >
+                  <span className="collab-room__day-divider-pill">{vm.dayDividerLabel}</span>
+                </div>
+              )}
+              <CollabMessageRow
+                vm={vm}
+                t={t}
+                highlighted={vm.item.eventId === highlightEventId}
+                copied={vm.item.eventId === copiedEventId}
+                registerRow={registerRow}
+                onCopy={handleCopyMessage}
+                onReply={onReply}
+                onJumpToMessage={handleJumpToMessage}
+              />
+            </React.Fragment>
+          );
+        })}
         {liveActivityBlock}
       </div>
       {showJumpPill && (

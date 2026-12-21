@@ -41,6 +41,7 @@ import {
   type CollabRoomApiClient,
 } from '@/infrastructure/api/service-api/CollabRoomAPI';
 import type {
+  CollabArtifactDiffResponse,
   CollabDotPromptTemplatesParams,
   CollabLiveAgentActivity,
   CollabRoomDetailResponse,
@@ -55,6 +56,10 @@ import type {
   MentionTarget,
   MountedAgentInfo,
   RoomAccessTier,
+  RoomAutopilotStateView,
+  RoomItemStatus,
+  RoomItemView,
+  RoomWorktreeView,
 } from './types';
 import {
   avatarInitial,
@@ -77,20 +82,29 @@ import {
 import { CollabMessageList } from './CollabMessageList';
 import { CollabComposer } from './CollabComposer';
 import { CollabDotInspectorSection } from './CollabDotInspectorSection';
+import {
+  CollabAgentBadges,
+} from './CollabAgentBadges';
+import {
+  CollabMountAgentPanel,
+  type MountFormStateV2,
+} from './CollabMountAgentPanel';
+import { CollabAutopilotBar } from './CollabAutopilotBar';
+import { CollabItemsBoard } from './CollabItemsBoard';
+import { CollabPlaybookSection } from './CollabPlaybookSection';
+import {
+  isPhase2TimelineKind,
+  normalizeWorktreeList,
+  parseCapabilityTags,
+} from './collabPhase2Helpers';
+import { ACPClientAPI } from '@/infrastructure/api/service-api/ACPClientAPI';
 import './CollabRoomWorkspace.scss';
 
 export interface CollabRoomWorkspaceProps {
   api?: CollabRoomApiClient;
 }
 
-interface MountFormState {
-  /** `picker` chooses from the local assistant list; `manual` keeps the raw-id input. */
-  source: 'picker' | 'manual';
-  assistantId: string;
-  displayName: string;
-  tier: RoomAccessTier;
-  offlineTier: RoomAccessTier;
-}
+interface MountFormState extends MountFormStateV2 {}
 
 const DEFAULT_MOUNT_FORM: MountFormState = {
   source: 'picker',
@@ -98,6 +112,12 @@ const DEFAULT_MOUNT_FORM: MountFormState = {
   displayName: '',
   tier: 'read_only',
   offlineTier: 'observe',
+  workspaceId: '',
+  engineType: 'standard',
+  acpClientId: '',
+  capabilitiesInput: '',
+  selfOwnedTrusted: false,
+  allowProjectMemoryRead: false,
 };
 
 /** Sentinel option value that switches the mount form back to the raw-id input. */
@@ -147,6 +167,9 @@ function mergeTimelineItemIntoDetail(
   item: CollabTimelineItem,
   activeTopic: string | null,
 ): CollabRoomDetailResponse {
+  if (!item || !item.payload || typeof item.payload !== 'object' || !item.kind) {
+    return detail;
+  }
   if (!itemMatchesTopic(item, activeTopic)) {
     return detail;
   }
@@ -199,12 +222,27 @@ function tierOptions(t: (key: string) => string): SelectOption[] {
   return [
     { value: 'observe', label: t('collabRoom.tiers.observe') },
     { value: 'read_only', label: t('collabRoom.tiers.readOnly') },
+    { value: 'sandbox_write', label: t('collabRoom.badges.tierSandbox') },
+    { value: 'privileged_with_approval', label: t('collabRoom.badges.tierPrivileged') },
   ];
 }
 
 interface LocalAssistantChoice {
   assistantId: string;
   displayName: string;
+}
+
+/** Phase 2: local project-repo choice for the mount/bar workspace pickers. */
+interface LocalWorkspaceChoice {
+  workspaceId: string;
+  displayName: string;
+}
+
+/** Read-only ACP client registry entry (engineType `acp` mount source). */
+interface AcpClientChoice {
+  clientId: string;
+  displayName: string;
+  status: string;
 }
 
 export const CollabRoomWorkspace: React.FC<CollabRoomWorkspaceProps> = ({
@@ -229,6 +267,19 @@ export const CollabRoomWorkspace: React.FC<CollabRoomWorkspaceProps> = ({
         displayName: (w.identity?.name || w.name || w.assistantId || w.id).trim(),
       }))
       .filter(a => a.assistantId.length > 0);
+  }, [workspaceCtx]);
+
+  // Phase 2: local project repos (normal workspaces) bindable to room agents
+  // for worktree isolation, artifact publishing, and diff inspection.
+  const localWorkspaces = useMemo<LocalWorkspaceChoice[]>(() => {
+    const list = workspaceCtx?.normalWorkspacesList ?? [];
+    return list
+      .filter(w => w.workspaceKind !== WorkspaceKind.Assistant)
+      .map(w => ({
+        workspaceId: w.id,
+        displayName: w.name || w.rootPath,
+      }))
+      .filter(w => w.workspaceId.length > 0);
   }, [workspaceCtx]);
 
   // Scene chrome hosting: in the main shell the room identity, presence pill,
@@ -278,6 +329,18 @@ export const CollabRoomWorkspace: React.FC<CollabRoomWorkspaceProps> = ({
   const [mountFormByRoom, setMountFormByRoom] = useState<Record<string, MountFormState>>({});
   const [sendingByRoom, setSendingByRoom] = useState<Record<string, boolean>>({});
   const [replyToByRoom, setReplyToByRoom] = useState<Record<string, string | null>>({});
+
+  // ---- Phase 2 practical dev-room state (per-room partitioned) ----
+  const [centerTabByRoom, setCenterTabByRoom] = useState<
+    Record<string, 'timeline' | 'items'>
+  >({});
+  const [worktreesByRoom, setWorktreesByRoom] = useState<Record<string, RoomWorktreeView[]>>({});
+  const [selectedWorkspaceByRoom, setSelectedWorkspaceByRoom] = useState<Record<string, string>>({});
+  const [autopilotBusyByRoom, setAutopilotBusyByRoom] = useState<Record<string, boolean>>({});
+  const [playbookSavingByRoom, setPlaybookSavingByRoom] = useState<Record<string, boolean>>({});
+  const [checkoutBusyByRoom, setCheckoutBusyByRoom] = useState<Record<string, boolean>>({});
+  // Read-only ACP client registry for the `acp` engine mount source.
+  const [acpClients, setAcpClients] = useState<AcpClientChoice[]>([]);
 
   // Busy guards & room management inline controls
   const [creatingRoom, setCreatingRoom] = useState<boolean>(false);
@@ -399,6 +462,31 @@ export const CollabRoomWorkspace: React.FC<CollabRoomWorkspaceProps> = ({
     void loadRooms();
     void loadDotBridge();
   }, [loadRooms, loadDotBridge]);
+
+  // Phase 2: read-only ACP client registry for the `acp` engine mount source.
+  // Non-fatal: the engine select degrades to manual client-id entry on failure.
+  useEffect(() => {
+    let cancelled = false;
+    void ACPClientAPI.getClients()
+      .then(clients => {
+        if (cancelled) return;
+        setAcpClients(
+          clients
+            .filter(c => c.enabled)
+            .map(c => ({
+              clientId: c.id,
+              displayName: c.name || c.id,
+              status: c.status,
+            })),
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setAcpClients([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     const interval = window.setInterval(() => setNowTick(Date.now()), 60_000);
@@ -605,7 +693,11 @@ export const CollabRoomWorkspace: React.FC<CollabRoomWorkspaceProps> = ({
 
   const chatMessages = useMemo(() => {
     if (!activeDetail) return [];
-    return activeDetail.timeline.filter(item => item.kind === 'chat.message' || item.degraded);
+    // Phase 2: artifact/handoff/system events ride the same timeline as chat
+    // messages and render as dedicated cards inside the message list.
+    return activeDetail.timeline.filter(
+      item => item.kind === 'chat.message' || isPhase2TimelineKind(item.kind) || item.degraded,
+    );
   }, [activeDetail]);
 
   const currentThreadPartitionKey = selectedRoomId
@@ -832,7 +924,12 @@ export const CollabRoomWorkspace: React.FC<CollabRoomWorkspaceProps> = ({
         displayName: formSnapshot.displayName.trim() || formSnapshot.assistantId.trim(),
         accessTier: formSnapshot.tier,
         offlineAccessTier: formSnapshot.offlineTier,
-        allowProjectMemoryRead: false,
+        allowProjectMemoryRead: formSnapshot.allowProjectMemoryRead,
+        workspaceId: formSnapshot.workspaceId || undefined,
+        engineType: formSnapshot.engineType,
+        acpClientId: formSnapshot.acpClientId.trim() || undefined,
+        capabilities: parseCapabilityTags(formSnapshot.capabilitiesInput),
+        selfOwnedTrusted: formSnapshot.selfOwnedTrusted,
       });
       // Clear ONLY targetRoomId's displayName without affecting another room's mount form (P1-R11).
       setMountFormByRoom(prev => ({
@@ -1403,6 +1500,281 @@ export const CollabRoomWorkspace: React.FC<CollabRoomWorkspaceProps> = ({
     [api],
   );
 
+  // ---- Phase 2: practical dev-room handlers ----
+  const activeCenterTab = selectedRoomId ? (centerTabByRoom[selectedRoomId] ?? 'timeline') : 'timeline';
+  const activeWorktrees = selectedRoomId ? (worktreesByRoom[selectedRoomId] ?? []) : [];
+  const activeWorktree = activeWorktrees[0] ?? null;
+  const selectedWorkspaceId = selectedRoomId ? (selectedWorkspaceByRoom[selectedRoomId] ?? '') : '';
+  const autopilotBusy = selectedRoomId ? Boolean(autopilotBusyByRoom[selectedRoomId]) : false;
+  const playbookSaving = selectedRoomId ? Boolean(playbookSavingByRoom[selectedRoomId]) : false;
+  const checkoutBusy = selectedRoomId ? Boolean(checkoutBusyByRoom[selectedRoomId]) : false;
+  const activeAutopilot: RoomAutopilotStateView | null =
+    activeDetail?.autopilot ?? null;
+  const activeItems: RoomItemView[] = activeDetail?.items ?? [];
+  const activePlaybook = activeDetail?.summary.playbook ?? null;
+
+  const loadWorktreeStatus = useCallback(
+    async (roomId: string, workspaceId?: string) => {
+      if (!api.worktreeStatus) {
+        setWorktreesByRoom(prev => ({ ...prev, [roomId]: [] }));
+        return;
+      }
+      try {
+        const raw = await api.worktreeStatus({ roomId, workspaceId: workspaceId || undefined });
+        const list = normalizeWorktreeList(raw);
+        setWorktreesByRoom(prev => ({ ...prev, [roomId]: list }));
+      } catch {
+        setWorktreesByRoom(prev => ({ ...prev, [roomId]: [] }));
+      }
+    },
+    [api],
+  );
+
+  useEffect(() => {
+    if (!selectedRoomId) return;
+    void loadWorktreeStatus(selectedRoomId, selectedWorkspaceByRoom[selectedRoomId]);
+  }, [selectedRoomId, selectedWorkspaceId, loadWorktreeStatus]);
+
+  const handleWorkspaceChange = (workspaceId: string) => {
+    if (!selectedRoomId) return;
+    setSelectedWorkspaceByRoom(prev => ({ ...prev, [selectedRoomId]: workspaceId }));
+  };
+
+  const handleAutopilotControl = async (action: 'start' | 'pause' | 'resume' | 'stop') => {
+    if (!selectedRoomId || !activeDetailMatchesSelection || autopilotBusy) return;
+    const targetRoomId = selectedRoomId;
+    setAutopilotBusyByRoom(prev => ({ ...prev, [targetRoomId]: true }));
+    try {
+      const nextState = await api.autopilotControl({ roomId: targetRoomId, action });
+      if (nextState && nextState.autopilotRunId) {
+        setDetailsByRoom(prev => {
+          const current = prev[targetRoomId];
+          if (!current) return prev;
+          return { ...prev, [targetRoomId]: { ...current, autopilot: nextState } };
+        });
+      }
+    } catch (err) {
+      setErrorByRoom(prev => ({
+        ...prev,
+        [targetRoomId]: extractError(err) || t('collabRoom.errors.autopilotFailed'),
+      }));
+    } finally {
+      setAutopilotBusyByRoom(prev => ({ ...prev, [targetRoomId]: false }));
+    }
+  };
+
+  const handlePublishArtifact = async (params: {
+    summary: string;
+    workspaceId?: string;
+    autoCommit: boolean;
+    pushBranch: boolean;
+  }) => {
+    if (!selectedRoomId) throw new Error(t('collabRoom.errors.publishFailed'));
+    const targetRoomId = selectedRoomId;
+    const targetTopic = selectedTopicByRoomRef.current[targetRoomId] ?? null;
+    const artifact = await api.publishArtifact({
+      roomId: targetRoomId,
+      workspaceId: params.workspaceId || undefined,
+      threadId: targetTopic ?? undefined,
+      summary: params.summary,
+      autoCommit: params.autoCommit,
+      pushBranch: params.pushBranch,
+    });
+    if (artifact && artifact.eventId) {
+      setDetailsByRoom(prev => {
+        const current = prev[targetRoomId];
+        if (!current) return prev;
+        const existing = current.artifacts ?? [];
+        const idx = existing.findIndex(entry => entry.eventId === artifact.eventId);
+        const nextArtifacts =
+          idx >= 0
+            ? existing.map((entry, i) => (i === idx ? artifact : entry))
+            : [...existing, artifact];
+        return { ...prev, [targetRoomId]: { ...current, artifacts: nextArtifacts } };
+      });
+    }
+    if (selectedRoomIdRef.current === targetRoomId) {
+      await loadRoomDetail(targetRoomId, targetTopic);
+    }
+  };
+
+  const handleGetArtifactDiff = useCallback(
+    async (eventId: string): Promise<CollabArtifactDiffResponse | null> => {
+      if (!selectedRoomId || !api.getArtifactDiff) return null;
+      const roomId = selectedRoomId;
+      const detail = detailsByRoomRef.current[roomId];
+      const artifact = detail?.artifacts?.find(a => a.eventId === eventId);
+      const workspaceId =
+        selectedWorkspaceByRoom[roomId] || localWorkspaces[0]?.workspaceId || '';
+      if (!workspaceId) return null;
+      try {
+        return await api.getArtifactDiff({
+          roomId,
+          workspaceId,
+          commitSha: artifact?.commitSha ?? undefined,
+          branch: artifact?.branch ?? undefined,
+        });
+      } catch {
+        return null;
+      }
+    },
+    [api, selectedRoomId, selectedWorkspaceByRoom, localWorkspaces],
+  );
+
+  const handleCheckoutArtifact = async (eventId: string) => {
+    if (!selectedRoomId || !activeDetailMatchesSelection || !api.checkoutArtifactWorktree) return;
+    const roomId = selectedRoomId;
+    const detail = detailsByRoomRef.current[roomId];
+    const artifact = detail?.artifacts?.find(a => a.eventId === eventId);
+    const workspaceId = selectedWorkspaceByRoom[roomId] || localWorkspaces[0]?.workspaceId || '';
+    if (!workspaceId) {
+      setErrorByRoom(prev => ({
+        ...prev,
+        [roomId]: t('collabRoom.errors.checkoutNeedsWorkspace'),
+      }));
+      return;
+    }
+    setCheckoutBusyByRoom(prev => ({ ...prev, [roomId]: true }));
+    try {
+      const worktree = await api.checkoutArtifactWorktree({
+        roomId,
+        workspaceId,
+        commitSha: artifact?.commitSha ?? undefined,
+        branch: artifact?.branch ?? undefined,
+        label: artifact?.summary?.slice(0, 60),
+      });
+      setWorktreesByRoom(prev => {
+        const current = prev[roomId] ?? [];
+        const rest = current.filter(entry => entry.worktreeId !== worktree.worktreeId);
+        return { ...prev, [roomId]: [worktree, ...rest] };
+      });
+    } catch (err) {
+      setErrorByRoom(prev => ({
+        ...prev,
+        [roomId]: extractError(err) || t('collabRoom.errors.checkoutFailed'),
+      }));
+    } finally {
+      setCheckoutBusyByRoom(prev => ({ ...prev, [roomId]: false }));
+    }
+  };
+
+  const handleItemOp = async (params: {
+    action: 'add' | 'assign' | 'status' | 'comment' | 'close';
+    itemId?: string;
+    title?: string;
+    status?: RoomItemStatus;
+    assignee?: string;
+    note?: string;
+  }) => {
+    if (!selectedRoomId) return;
+    const targetRoomId = selectedRoomId;
+    try {
+      const savedItem = await api.itemOp({ roomId: targetRoomId, ...params });
+      if (savedItem && savedItem.itemId) {
+        setDetailsByRoom(prev => {
+          const current = prev[targetRoomId];
+          if (!current) return prev;
+          const existing = current.items ?? [];
+          const idx = existing.findIndex(entry => entry.itemId === savedItem.itemId);
+          const nextItems =
+            idx >= 0
+              ? existing.map((entry, i) => (i === idx ? savedItem : entry))
+              : [...existing, savedItem];
+          return { ...prev, [targetRoomId]: { ...current, items: nextItems } };
+        });
+      } else if (selectedRoomIdRef.current === targetRoomId) {
+        await loadRoomDetail(targetRoomId, selectedTopicByRoomRef.current[targetRoomId] ?? null);
+      }
+    } catch (err) {
+      setErrorByRoom(prev => ({
+        ...prev,
+        [targetRoomId]: extractError(err) || t('collabRoom.errors.itemOpFailed'),
+      }));
+      throw err;
+    }
+  };
+
+  const handleDispatchHandoffFromItem = async (item: RoomItemView) => {
+    if (!selectedRoomId || !activeDetailMatchesSelection) return;
+    const targetRoomId = selectedRoomId;
+    const assigneeAgent =
+      (item.assignee
+        ? allMountedAgents.find(
+            a => a.displayName === item.assignee || a.roomAgentId === item.assignee,
+          )
+        : undefined) ?? mentionableAgents[0];
+    if (!assigneeAgent) {
+      setErrorByRoom(prev => ({
+        ...prev,
+        [targetRoomId]: t('collabRoom.errors.handoffNeedsAgent'),
+      }));
+      return;
+    }
+    setAutopilotBusyByRoom(prev => ({ ...prev, [targetRoomId]: true }));
+    try {
+      const handoff = await api.handoffDispatch({
+        roomId: targetRoomId,
+        targetAgentId: assigneeAgent.roomAgentId || assigneeAgent.displayName,
+        objective: item.title,
+        expectedAction: '',
+        doneCriteria: [],
+        summary: item.assignee
+          ? t('collabRoom.items.handoffSummaryAssigned', { assignee: item.assignee })
+          : t('collabRoom.items.handoffSummary'),
+      });
+      if (handoff && handoff.handoffId) {
+        setDetailsByRoom(prev => {
+          const current = prev[targetRoomId];
+          if (!current) return prev;
+          const existing = current.handoffs ?? [];
+          const idx = existing.findIndex(entry => entry.handoffId === handoff.handoffId);
+          const nextHandoffs =
+            idx >= 0
+              ? existing.map((entry, i) => (i === idx ? handoff : entry))
+              : [...existing, handoff];
+          return { ...prev, [targetRoomId]: { ...current, handoffs: nextHandoffs } };
+        });
+      }
+    } catch (err) {
+      setErrorByRoom(prev => ({
+        ...prev,
+        [targetRoomId]: extractError(err) || t('collabRoom.errors.handoffFailed'),
+      }));
+    } finally {
+      setAutopilotBusyByRoom(prev => ({ ...prev, [targetRoomId]: false }));
+    }
+  };
+
+  const handleUpdatePlaybook = async (repoGuidePaths: string[], sharedRulesMarkdown: string) => {
+    if (!selectedRoomId || !activeDetailMatchesSelection) return;
+    const targetRoomId = selectedRoomId;
+    setPlaybookSavingByRoom(prev => ({ ...prev, [targetRoomId]: true }));
+    try {
+      const updated = await api.updatePlaybook({
+        roomId: targetRoomId,
+        repoGuidePaths,
+        sharedRulesMarkdown,
+      });
+      setDetailsByRoom(prev => {
+        const current = prev[targetRoomId];
+        if (!current) return prev;
+        return { ...prev, [targetRoomId]: { ...current, summary: updated } };
+      });
+    } catch (err) {
+      setErrorByRoom(prev => ({
+        ...prev,
+        [targetRoomId]: extractError(err) || t('collabRoom.errors.playbookFailed'),
+      }));
+    } finally {
+      setPlaybookSavingByRoom(prev => ({ ...prev, [targetRoomId]: false }));
+    }
+  };
+
+  const handleTabChange = (tab: 'timeline' | 'items') => {
+    if (!selectedRoomId) return;
+    setCenterTabByRoom(prev => ({ ...prev, [selectedRoomId]: tab }));
+  };
+
   // ---- Single-track topbar cluster (shared SceneTopBar in hosted mode) ----
   const connected = Boolean(activeDetail?.connection.connected);
   const onlineCount = onlineDeviceIds.size;
@@ -1465,16 +1837,7 @@ export const CollabRoomWorkspace: React.FC<CollabRoomWorkspaceProps> = ({
   // Mount form assistant picker: with a local assistant list the DS Select
   // fills assistantId + default displayName; a manual fallback keeps the raw
   // assistant-id input 100% compatible in list-less / test environments.
-  const assistantPickerOptions = useMemo<SelectOption[]>(() => [
-    ...localAssistants.map(a => ({ value: a.assistantId, label: a.displayName })),
-    { value: MOUNT_ASSISTANT_MANUAL, label: t('collabRoom.forms.assistantPickerManual') },
-  ], [localAssistants, t]);
-  const assistantPickerValue =
-    mountForm.source === 'manual'
-      ? MOUNT_ASSISTANT_MANUAL
-      : assistantPickerOptions.some(o => o.value === mountForm.assistantId)
-        ? mountForm.assistantId
-        : undefined;
+  // (Phase 2: the picker itself lives inside CollabMountAgentPanel.)
   const tierLabelOf = (tier: RoomAccessTier) =>
     tier === 'observe'
       ? t('collabRoom.tiers.observe')
@@ -1694,6 +2057,7 @@ export const CollabRoomWorkspace: React.FC<CollabRoomWorkspaceProps> = ({
                                     >
                                       {agent.roomAgentId}
                                     </span>
+                                    <CollabAgentBadges agent={agent} t={tr} compact />
                                   </div>
                                   <span className="collab-room__agent-tier">
                                     {tierLabelOf(agent.accessTier)}
@@ -1730,7 +2094,46 @@ export const CollabRoomWorkspace: React.FC<CollabRoomWorkspaceProps> = ({
 
         {activeDetail ? (
           <>
-            {activeDetail.topics.length > 0 && (
+            <CollabAutopilotBar
+              autopilot={activeAutopilot}
+              worktree={activeWorktree}
+              worktrees={activeWorktrees}
+              workspaces={localWorkspaces}
+              selectedWorkspaceId={selectedWorkspaceId}
+              busy={autopilotBusy || !activeDetailMatchesSelection}
+              t={tr}
+              onWorkspaceChange={handleWorkspaceChange}
+              onAutopilotControl={action => void handleAutopilotControl(action)}
+              onPublishArtifact={handlePublishArtifact}
+            />
+
+            <div className="collab-room__center-tabs" role="tablist" data-testid="collab-center-tabs">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeCenterTab === 'timeline'}
+                className={`collab-room__center-tab${activeCenterTab === 'timeline' ? ' collab-room__center-tab--active' : ''}`}
+                data-testid="collab-tab-timeline"
+                onClick={() => handleTabChange('timeline')}
+              >
+                {t('collabRoom.tabs.timeline')}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeCenterTab === 'items'}
+                className={`collab-room__center-tab${activeCenterTab === 'items' ? ' collab-room__center-tab--active' : ''}`}
+                data-testid="collab-tab-items"
+                onClick={() => handleTabChange('items')}
+              >
+                {t('collabRoom.tabs.items')}
+                {activeItems.length > 0 && (
+                  <span className="collab-room__center-tab-count">{activeItems.length}</span>
+                )}
+              </button>
+            </div>
+
+            {activeDetail.topics.length > 0 && activeCenterTab === 'timeline' && (
               <div className="collab-room__mentions-bar collab-room__topic-bar" data-testid="collab-topic-filter">
                 <span className="collab-room__kv-label">{t('collabRoom.topics.filterLabel')}</span>
                 <button
@@ -1780,38 +2183,54 @@ export const CollabRoomWorkspace: React.FC<CollabRoomWorkspaceProps> = ({
               </div>
             )}
 
-            <CollabMessageList
-              key={selectedRoomId ?? 'none'}
-              items={chatMessages}
-              members={activeDetail.members}
-              localDeviceId={activeDetail.summary.localDeviceId}
-              mountedAgents={allMountedAgents}
-              liveActivities={activeLiveActivities}
-              dotProgressNote={activeDotProgressNote}
-              roomName={activeDetail.summary.name}
-              t={tr}
-              onReply={handleReplyToItem}
-              onCancelAgent={api.cancelMention ? id => void handleCancelAgent(id) : undefined}
-              onDismissActivityError={handleDismissActivityError}
-            />
+            {activeCenterTab === 'timeline' ? (
+              <>
+                <CollabMessageList
+                  key={selectedRoomId ?? 'none'}
+                  items={chatMessages}
+                  members={activeDetail.members}
+                  localDeviceId={activeDetail.summary.localDeviceId}
+                  mountedAgents={allMountedAgents}
+                  liveActivities={activeLiveActivities}
+                  dotProgressNote={activeDotProgressNote}
+                  roomName={activeDetail.summary.name}
+                  t={tr}
+                  onReply={handleReplyToItem}
+                  onCancelAgent={api.cancelMention ? id => void handleCancelAgent(id) : undefined}
+                  onDismissActivityError={handleDismissActivityError}
+                  onGetArtifactDiff={handleGetArtifactDiff}
+                  onCheckoutArtifact={eventId => void handleCheckoutArtifact(eventId)}
+                  checkoutBusy={checkoutBusy}
+                />
 
-            <CollabComposer
-              key={`composer-${selectedRoomId ?? 'none'}`}
-              value={composerText}
-              mentions={selectedMentions}
-              mountedAgents={mentionableAgents}
-              sending={sending}
-              canSubmit={activeDetailMatchesSelection}
-              isAgentBusy={isAnyAgentBusy}
-              replyTarget={replyTarget}
-              t={tr}
-              onChange={handleComposerChange}
-              onToggleMention={toggleMention}
-              onMentionPicked={addMention}
-              onCancelReply={handleCancelReply}
-              onStopAgents={api.cancelMention ? () => void handleCancelAgent() : undefined}
-              onSubmit={e => void handleSendMessage(e)}
-            />
+                <CollabComposer
+                  key={`composer-${selectedRoomId ?? 'none'}`}
+                  value={composerText}
+                  mentions={selectedMentions}
+                  mountedAgents={mentionableAgents}
+                  sending={sending}
+                  canSubmit={activeDetailMatchesSelection}
+                  isAgentBusy={isAnyAgentBusy}
+                  replyTarget={replyTarget}
+                  t={tr}
+                  onChange={handleComposerChange}
+                  onToggleMention={toggleMention}
+                  onMentionPicked={addMention}
+                  onCancelReply={handleCancelReply}
+                  onStopAgents={api.cancelMention ? () => void handleCancelAgent() : undefined}
+                  onSubmit={e => void handleSendMessage(e)}
+                />
+              </>
+            ) : (
+              <CollabItemsBoard
+                items={activeItems}
+                mountedAgents={allMountedAgents}
+                t={tr}
+                disabled={!activeDetailMatchesSelection || autopilotBusy}
+                onItemOp={handleItemOp}
+                onDispatchHandoff={item => void handleDispatchHandoffFromItem(item)}
+              />
+            )}
           </>
         ) : (
           <div className="collab-room__empty">
@@ -2197,6 +2616,7 @@ export const CollabRoomWorkspace: React.FC<CollabRoomWorkspaceProps> = ({
                               <span className="collab-room__agent-id" title={agent.roomAgentId}>
                                 {agent.roomAgentId}
                               </span>
+                              <CollabAgentBadges agent={agent} t={tr} />
                             </div>
                             {isLocal ? (
                               <span className="collab-room__agent-controls">
@@ -2238,95 +2658,21 @@ export const CollabRoomWorkspace: React.FC<CollabRoomWorkspaceProps> = ({
                   )}
 
                   {mountFormOpen ? (
-                    <form className="collab-room__mount-form" onSubmit={e => void handleMountAgent(e)}>
-                      {localAssistants.length > 0 && (
-                        <div className="collab-room__field">
-                          <label className="collab-room__field-label">
-                            {t('collabRoom.forms.assistantPickerLabel')}
-                          </label>
-                          <Select
-                            size="sm"
-                            width="full"
-                            aria-label={t('collabRoom.forms.assistantPickerLabel')}
-                            value={assistantPickerValue}
-                            placeholder={t('collabRoom.forms.assistantPickerPlaceholder')}
-                            options={assistantPickerOptions}
-                            onValueChange={handleAssistantPickerChange}
-                          />
-                        </div>
-                      )}
-                      {(mountForm.source === 'manual' || localAssistants.length === 0) && (
-                        <div className="collab-room__field">
-                          <label className="collab-room__field-label">
-                            {t('collabRoom.forms.assistantIdLabel')}
-                          </label>
-                          <Input
-                            value={mountForm.assistantId}
-                            onChange={e => updateMountForm({ assistantId: e.target.value, source: 'manual' })}
-                            placeholder={t('collabRoom.forms.assistantIdPlaceholder')}
-                            aria-label={t('collabRoom.forms.assistantIdLabel')}
-                          />
-                        </div>
-                      )}
-                      <div className="collab-room__field">
-                        <label className="collab-room__field-label">
-                          {t('collabRoom.forms.agentNameLabel')}
-                        </label>
-                        <Input
-                          value={mountForm.displayName}
-                          onChange={e => updateMountForm({ displayName: e.target.value })}
-                          placeholder={t('collabRoom.forms.agentNamePlaceholder')}
-                          aria-label={t('collabRoom.forms.agentNameLabel')}
-                        />
-                      </div>
-                      <div className="collab-room__field-row">
-                        <div className="collab-room__field">
-                          <label className="collab-room__field-label">
-                            {t('collabRoom.forms.agentTierLabel')}
-                          </label>
-                          <Select
-                            size="sm"
-                            value={mountForm.tier}
-                            options={roomTierOptions}
-                            onValueChange={value => updateMountForm({ tier: value as RoomAccessTier })}
-                            aria-label={t('collabRoom.forms.agentTierLabel')}
-                          />
-                        </div>
-                        <div className="collab-room__field">
-                          <label className="collab-room__field-label">
-                            {t('collabRoom.forms.agentOfflineTierLabel')}
-                          </label>
-                          <Select
-                            size="sm"
-                            value={mountForm.offlineTier}
-                            options={roomTierOptions}
-                            onValueChange={value =>
-                              updateMountForm({ offlineTier: value as RoomAccessTier })
-                            }
-                            aria-label={t('collabRoom.forms.agentOfflineTierLabel')}
-                          />
-                        </div>
-                      </div>
-                      <div className="collab-room__form-footer">
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="quiet"
-                          disabled={mountingAgent}
-                          onClick={() => setMountFormOpen(false)}
-                        >
-                          {t('collabRoom.actions.cancel')}
-                        </Button>
-                        <Button
-                          type="submit"
-                          size="sm"
-                          variant="primary"
-                          disabled={!activeDetailMatchesSelection || mountingAgent}
-                        >
-                          {t('collabRoom.actions.mountAgent')}
-                        </Button>
-                      </div>
-                    </form>
+                    <CollabMountAgentPanel
+                      form={mountForm}
+                      onPatch={updateMountForm}
+                      localAssistants={localAssistants}
+                      localWorkspaces={localWorkspaces}
+                      acpClients={acpClients}
+                      tierOptions={roomTierOptions}
+                      manualSentinel={MOUNT_ASSISTANT_MANUAL}
+                      submitting={mountingAgent}
+                      canSubmit={activeDetailMatchesSelection}
+                      t={tr}
+                      onAssistantPickerChange={handleAssistantPickerChange}
+                      onSubmit={e => void handleMountAgent(e)}
+                      onCancel={() => setMountFormOpen(false)}
+                    />
                   ) : (
                     <Button
                       size="sm"
@@ -2360,6 +2706,15 @@ export const CollabRoomWorkspace: React.FC<CollabRoomWorkspaceProps> = ({
                   onToggleMountEndpoint={handleToggleMountDotEndpoint}
                   onResetThreadHops={handleResetThreadHops}
                   onFetchPromptTemplates={handleFetchDotPromptTemplates}
+                />
+
+                {/* Phase 2: Room Playbook shared rules (`collab_update_playbook`) */}
+                <CollabPlaybookSection
+                  playbook={activePlaybook}
+                  saving={playbookSaving}
+                  disabled={!activeDetailMatchesSelection}
+                  t={tr}
+                  onSave={handleUpdatePlaybook}
                 />
               </>
             ) : (

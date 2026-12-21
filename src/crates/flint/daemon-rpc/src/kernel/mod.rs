@@ -183,6 +183,7 @@ fn env_var_non_empty(name: &str) -> Option<String> {
 }
 
 
+mod collab_sandbox;
 mod event_bridge;
 mod manager;
 mod model_catalog;

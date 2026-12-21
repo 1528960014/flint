@@ -1171,6 +1171,31 @@ pub(crate) async fn execute_remote_control(
                 .map_err(|error| error.to_string())?,
         }));
     }
+    // Weixin iLink QR login works directly without requiring an OpenBitFun cloud account.
+    match &request {
+        Request::WeixinLoginStart => {
+            let res = openbitfun_core::service::remote_connect::bot::weixin::weixin_qr_start(
+                None, None, None,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+            return serde_json::to_value(res).map_err(|error| error.to_string());
+        }
+        Request::WeixinLoginPoll {
+            session_key,
+            verify_code,
+        } => {
+            let res = openbitfun_core::service::remote_connect::bot::weixin::weixin_qr_poll(
+                session_key,
+                None,
+                verify_code.clone(),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+            return serde_json::to_value(res).map_err(|error| error.to_string());
+        }
+        _ => {}
+    }
     // Do not open an unanswerable host-only login dialog from a remote Agent.
     read_account_context().await.map_err(|_| {
         "account_required: Sign in to Flint on the executing Desktop host first".to_string()
@@ -1198,6 +1223,14 @@ pub(crate) async fn execute_remote_control(
             .await?;
             serde_json::to_value(result).map_err(|error| error.to_string())
         }
+        Request::Start {
+            method: Method::Weixin,
+            ..
+        } => Ok(json!({
+            "method": "weixin",
+            "status": "use_weixin_qr_start",
+            "message": "Use weixin_qr_start / weixin_start via flint-daemon to link WeChat."
+        })),
         Request::Stop {
             method: Method::MobileWeb,
         } => {
@@ -1216,7 +1249,10 @@ pub(crate) async fn execute_remote_control(
             .await?;
             Ok(json!({"stopped":true,"method":"lan"}))
         }
-        _ => Err("IM bot remote control is disabled in this Flint desktop build".to_string()),
+        Request::Stop {
+            method: Method::Weixin,
+        } => Ok(json!({"stopped":true,"method":"weixin"})),
+        _ => Err("Telegram and Feishu IM bots are disabled in this Flint desktop build".to_string()),
     }
 }
 

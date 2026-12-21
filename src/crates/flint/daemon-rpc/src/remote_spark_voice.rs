@@ -3770,6 +3770,7 @@ pub struct RemoteSparkVoiceStore {
     spark_runtime: Arc<DaemonSparkRuntimeBridge>,
     spark_bus: Arc<SparkBusRuntime>,
     relay_bridge: Arc<DaemonRelayBridge>,
+    weixin_bridge: OnceLock<Arc<crate::weixin_bridge::DaemonWeixinBridge>>,
 }
 
 impl Drop for RemoteSparkVoiceStore {
@@ -3895,6 +3896,7 @@ impl RemoteSparkVoiceStore {
             spark_runtime,
             spark_bus,
             relay_bridge,
+            weixin_bridge: OnceLock::new(),
         }
     }
 
@@ -3924,6 +3926,10 @@ impl RemoteSparkVoiceStore {
     ) {
         self.slipwing_runtime
             .attach_runtime_handles(extensions_store, acp_bridge);
+    }
+
+    pub fn attach_weixin_bridge(&self, bridge: Arc<crate::weixin_bridge::DaemonWeixinBridge>) {
+        let _ = self.weixin_bridge.set(bridge);
     }
 
     /// Attaches live `FlintNativeStore` (Flint Items) and `WorkspaceStore`
@@ -6103,6 +6109,10 @@ async fn remote_connect_status(
 ) -> Result<RemoteConnectStatus, String> {
     let (remote_control_allowed, relay_url) = store.relay_bridge.host_pairing_status().await?;
     let connected = relay_url.is_some();
+    let bot_connected = match store.weixin_bridge.get() {
+        Some(wx) if wx.status().await.connected => Some("bot_weixin".to_string()),
+        _ => None,
+    };
     Ok(RemoteConnectStatus {
         remote_control_allowed,
         connections: vec![RemoteRouteStatus {
@@ -6115,7 +6125,7 @@ async fn remote_connect_status(
         relay_url,
         active_method: connected.then_some(RemoteConnectionMethod::OpenBitFunServer),
         clients: Vec::new(),
-        bot_connected: None,
+        bot_connected,
         bot_verbose_mode: store.remote_preferences.bot_verbose_mode,
     })
 }
@@ -6208,6 +6218,15 @@ fn register_remote_connect_and_account_commands(
                         emit_remote_connect_status(&store, &events).await?;
                         to_json_value(invitation)
                     }
+                    "weixin" | "bot_weixin" => {
+                        if let Some(wx) = store.weixin_bridge.get() {
+                            let status = wx.start(None).await?;
+                            emit_remote_connect_status(&store, &events).await?;
+                            to_json_value(status)
+                        } else {
+                            Err(format!("Unsupported remote connection method: '{method}'"))
+                        }
+                    }
                     "lan" => {
                         Err("Embedded LAN relay is disabled in this Flint desktop build".into())
                     }
@@ -6224,6 +6243,13 @@ fn register_remote_connect_and_account_commands(
             async move {
                 match extract_str(unwrap_request(&params), &["method"]) {
                     None | Some("openbitfun_server") => store.relay_bridge.stop_relay().await,
+                    Some("weixin" | "bot_weixin") => {
+                        if let Some(wx) = store.weixin_bridge.get() {
+                            wx.stop(false).await?;
+                        } else {
+                            return Err("Unsupported remote connection method: 'weixin'".into());
+                        }
+                    }
                     Some("lan") => {} // A legacy stop must not stop the official route.
                     Some(other) => {
                         return Err(format!("Unsupported remote connection method: '{other}'"))

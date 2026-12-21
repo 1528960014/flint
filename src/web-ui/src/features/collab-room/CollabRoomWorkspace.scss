@@ -2544,3 +2544,828 @@
     transition: none;
   }
 }
+// ---------------------------------------------------------------------------
+// Phase 2: practical dev-room UI (Lane 4)
+// Autopilot/worktree bar, center tabs, shared items board, artifact cards,
+// handoff cards, unified diff viewer, agent badges, playbook editor.
+// All colors are design-system semantic tokens; no new keyframe animations.
+// ---------------------------------------------------------------------------
+
+.collab-room {
+  // ---- Center tabs ----
+  &__center-tabs {
+    display: flex;
+    align-items: center;
+    gap: var(--openbitfun-space-1);
+    inline-size: 100%;
+    max-inline-size: 48rem;
+    margin-inline: auto;
+    padding-inline: var(--openbitfun-space-3);
+  }
+
+  &__center-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--openbitfun-space-1);
+    padding: var(--openbitfun-space-1) var(--openbitfun-space-3);
+    border: var(--openbitfun-border-width-default) solid transparent;
+    border-radius: var(--openbitfun-radius-sm);
+    background: transparent;
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-support-font-size);
+    cursor: pointer;
+
+    &:hover {
+      color: var(--openbitfun-color-content-primary);
+      background: var(--openbitfun-color-action-quiet-hover);
+    }
+
+    &--active {
+      border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 24%, transparent);
+      background: color-mix(in srgb, var(--openbitfun-color-accent-default) 8%, transparent);
+      color: var(--openbitfun-color-content-primary);
+    }
+  }
+
+  &__center-tab-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-inline-size: 1.1rem;
+    padding-inline: var(--openbitfun-space-1);
+    border-radius: var(--openbitfun-radius-sm);
+    background: color-mix(in srgb, var(--openbitfun-color-accent-default) 16%, transparent);
+    color: var(--openbitfun-color-accent-default);
+    font-size: var(--openbitfun-type-micro-font-size);
+  }
+
+  // ---- Autopilot / worktree bar ----
+  &__autopilot-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--openbitfun-space-2);
+    inline-size: 100%;
+    max-inline-size: 48rem;
+    margin-inline: auto;
+    padding: var(--openbitfun-space-1) var(--openbitfun-space-3);
+    border-block-end: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+  }
+
+  &__autopilot-state {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    min-inline-size: 0;
+  }
+
+  &__autopilot-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 var(--openbitfun-space-2);
+    border-radius: var(--openbitfun-radius-sm);
+    border: var(--openbitfun-border-width-default) solid transparent;
+    font-size: var(--openbitfun-type-micro-font-size);
+
+    &.is-idle {
+      border-color: color-mix(in srgb, var(--openbitfun-color-status-info-border) 55%, transparent);
+      background: var(--openbitfun-color-status-info-surface);
+      color: var(--openbitfun-color-status-info-content);
+    }
+
+    &.is-running {
+      background: color-mix(in srgb, var(--openbitfun-color-status-success-surface) 76%, transparent);
+      color: var(--openbitfun-color-status-success-content);
+    }
+
+    &.is-paused {
+      background: var(--openbitfun-color-status-warning-surface);
+      color: var(--openbitfun-color-status-warning-content);
+      border-color: var(--openbitfun-color-status-warning-border);
+    }
+
+    &.is-completed {
+      background: color-mix(in srgb, var(--openbitfun-color-status-success-surface) 76%, transparent);
+      color: var(--openbitfun-color-status-success-content);
+    }
+
+    &.is-stopped {
+      background: var(--openbitfun-color-surface-tertiary);
+      color: var(--openbitfun-color-content-muted);
+    }
+  }
+
+  &__autopilot-hops {
+    font-size: var(--openbitfun-type-support-font-size);
+    color: var(--openbitfun-color-content-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  &__autopilot-pause-reason {
+    max-inline-size: 14rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--openbitfun-type-micro-font-size);
+    color: var(--openbitfun-color-status-warning-content);
+  }
+
+  &__autopilot-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--openbitfun-space-1);
+  }
+
+  &__autopilot-worktree {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    min-inline-size: 0;
+  }
+
+  &__worktree-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--openbitfun-space-1);
+    max-inline-size: 22rem;
+    padding: 0 var(--openbitfun-space-2);
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+    border-radius: var(--openbitfun-radius-sm);
+    background: var(--openbitfun-color-surface-subtle);
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-micro-font-size);
+
+    &--none {
+      border-style: dashed;
+      color: var(--openbitfun-color-content-muted);
+    }
+  }
+
+  &__worktree-branch {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--openbitfun-color-content-primary);
+  }
+
+  &__worktree-dirty {
+    &.is-dirty {
+      color: var(--openbitfun-color-status-warning-content);
+    }
+
+    &.is-clean {
+      color: var(--openbitfun-color-status-success-content);
+    }
+  }
+
+  &__worktree-ahead {
+    font-variant-numeric: tabular-nums;
+  }
+
+  // ---- Publish delivery-card dialog ----
+  &__publish-dialog {
+    inline-size: 100%;
+    max-inline-size: 48rem;
+    margin-inline: auto;
+    padding: var(--openbitfun-space-2) var(--openbitfun-space-3);
+    border-block: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+    background: color-mix(in srgb, var(--openbitfun-color-surface-subtle) 92%, var(--openbitfun-color-surface-canvas));
+  }
+
+  &__publish-form {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-2);
+  }
+
+  &__publish-title {
+    margin: 0;
+    font-size: var(--openbitfun-type-body-sm-font-size);
+    color: var(--openbitfun-color-content-primary);
+  }
+
+  // ---- Toggle rows (mount panel / publish dialog) ----
+  &__toggle-row {
+    display: flex;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    font-size: var(--openbitfun-type-support-font-size);
+    color: var(--openbitfun-color-content-primary);
+
+    input[type='checkbox'] {
+      accent-color: var(--openbitfun-color-accent-default);
+    }
+  }
+
+  &__field-hint {
+    margin: 0;
+    font-size: var(--openbitfun-type-micro-font-size);
+    color: var(--openbitfun-color-content-muted);
+
+    &--sandbox {
+      color: var(--openbitfun-color-status-info-content);
+    }
+
+    &--privileged {
+      color: var(--openbitfun-color-status-warning-content);
+    }
+
+    &--warning {
+      color: var(--openbitfun-color-status-danger-content);
+    }
+  }
+
+  // ---- Agent badges (roster + inspector) ----
+  &__agent-badges {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--openbitfun-space-1);
+    margin-block-start: var(--openbitfun-space-1);
+  }
+
+  &__engine-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(var(--openbitfun-space-1) / 2);
+    padding: 0 var(--openbitfun-space-1);
+    border-radius: var(--openbitfun-radius-sm);
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+    font-size: var(--openbitfun-type-micro-font-size);
+    color: var(--openbitfun-color-content-muted);
+
+    &.is-acp {
+      border-color: color-mix(in srgb, var(--openbitfun-color-status-info-border) 60%, transparent);
+      background: var(--openbitfun-color-status-info-surface);
+      color: var(--openbitfun-color-status-info-content);
+    }
+
+    &.is-dot {
+      border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 30%, transparent);
+      color: var(--openbitfun-color-accent-default);
+    }
+  }
+
+  &__tier-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 var(--openbitfun-space-1);
+    border-radius: var(--openbitfun-radius-sm);
+    font-size: var(--openbitfun-type-micro-font-size);
+
+    &.is-observe {
+      background: var(--openbitfun-color-surface-tertiary);
+      color: var(--openbitfun-color-content-muted);
+    }
+
+    &.is-readonly {
+      border: var(--openbitfun-border-width-default) solid color-mix(in srgb, var(--openbitfun-color-status-info-border) 55%, transparent);
+      color: var(--openbitfun-color-status-info-content);
+    }
+
+    &.is-sandbox {
+      background: color-mix(in srgb, var(--openbitfun-color-status-info-surface) 70%, transparent);
+      color: var(--openbitfun-color-status-info-content);
+    }
+
+    &.is-privileged {
+      background: var(--openbitfun-color-status-warning-surface);
+      color: var(--openbitfun-color-status-warning-content);
+    }
+  }
+
+  &__trust-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(var(--openbitfun-space-1) / 2);
+    padding: 0 var(--openbitfun-space-1);
+    border-radius: var(--openbitfun-radius-sm);
+    background: color-mix(in srgb, var(--openbitfun-color-status-success-surface) 76%, transparent);
+    color: var(--openbitfun-color-status-success-content);
+    font-size: var(--openbitfun-type-micro-font-size);
+  }
+
+  &__capability-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 var(--openbitfun-space-1);
+    border-radius: var(--openbitfun-radius-sm);
+    background: var(--openbitfun-color-surface-tertiary);
+    color: var(--openbitfun-color-content-muted);
+    font-family: var(--openbitfun-type-code-meta-font-family);
+    font-size: var(--openbitfun-type-micro-font-size);
+
+    &--more {
+      font-family: inherit;
+    }
+  }
+
+  // ---- Shared items board ----
+  &__items-board {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-2);
+    inline-size: 100%;
+    max-inline-size: 48rem;
+    margin-inline: auto;
+    padding: var(--openbitfun-space-3);
+    overflow-y: auto;
+  }
+
+  &__items-create {
+    display: flex;
+    gap: var(--openbitfun-space-2);
+  }
+
+  &__items-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    padding: var(--openbitfun-space-6) var(--openbitfun-space-3);
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-support-font-size);
+  }
+
+  &__items-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-2);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  &__item-card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-1);
+    padding: var(--openbitfun-space-2);
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+    border-radius: var(--openbitfun-radius-md);
+    background: var(--openbitfun-color-surface-panel);
+  }
+
+  &__item-head {
+    display: flex;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    min-inline-size: 0;
+  }
+
+  &__item-pill {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    padding: 0 var(--openbitfun-space-2);
+    border-radius: var(--openbitfun-radius-sm);
+    font-size: var(--openbitfun-type-micro-font-size);
+
+    &.is-planned {
+      border: var(--openbitfun-border-width-default) solid color-mix(in srgb, var(--openbitfun-color-status-info-border) 55%, transparent);
+      color: var(--openbitfun-color-status-info-content);
+    }
+
+    &.is-working {
+      background: color-mix(in srgb, var(--openbitfun-color-accent-default) 12%, transparent);
+      color: var(--openbitfun-color-accent-default);
+    }
+
+    &.is-waiting {
+      background: var(--openbitfun-color-status-warning-surface);
+      color: var(--openbitfun-color-status-warning-content);
+    }
+
+    &.is-success {
+      background: color-mix(in srgb, var(--openbitfun-color-status-success-surface) 76%, transparent);
+      color: var(--openbitfun-color-status-success-content);
+    }
+  }
+
+  &__item-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--openbitfun-color-content-primary);
+    font-size: var(--openbitfun-type-body-sm-font-size);
+  }
+
+  &__item-assignee {
+    font-size: var(--openbitfun-type-micro-font-size);
+    color: var(--openbitfun-color-content-muted);
+  }
+
+  &__item-notes {
+    display: flex;
+    flex-direction: column;
+    gap: calc(var(--openbitfun-space-1) / 2);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  &__item-note {
+    display: flex;
+    gap: var(--openbitfun-space-1);
+    font-size: var(--openbitfun-type-micro-font-size);
+  }
+
+  &__item-note-author {
+    flex-shrink: 0;
+    color: var(--openbitfun-color-content-muted);
+    font-weight: 600;
+  }
+
+  &__item-note-body {
+    color: var(--openbitfun-color-content-primary);
+  }
+
+  &__item-controls {
+    display: flex;
+    gap: var(--openbitfun-space-2);
+  }
+
+  &__item-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--openbitfun-space-1);
+  }
+
+  &__item-note-form {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-1);
+  }
+
+  &__item-note-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--openbitfun-space-1);
+  }
+
+  // ---- Artifact delivery card ----
+  &__artifact-card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-1);
+    margin-block: var(--openbitfun-space-1);
+    padding: var(--openbitfun-space-2);
+    border: var(--openbitfun-border-width-default) solid color-mix(in srgb, var(--openbitfun-color-accent-default) 20%, var(--flint-hairline));
+    border-radius: var(--openbitfun-radius-md);
+    background: color-mix(in srgb, var(--openbitfun-color-accent-default) 4%, var(--openbitfun-color-surface-panel));
+  }
+
+  &__artifact-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    min-inline-size: 0;
+  }
+
+  &__artifact-glyph {
+    display: inline-flex;
+    align-items: center;
+    color: var(--openbitfun-color-accent-default);
+  }
+
+  &__artifact-title {
+    font-size: var(--openbitfun-type-support-font-size);
+    font-weight: 600;
+    color: var(--openbitfun-color-content-primary);
+  }
+
+  &__artifact-branch {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(var(--openbitfun-space-1) / 2);
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-micro-font-size);
+  }
+
+  &__artifact-sha {
+    padding: 0 var(--openbitfun-space-1);
+    border-radius: var(--openbitfun-radius-sm);
+    background: var(--openbitfun-color-surface-tertiary);
+    color: var(--openbitfun-color-content-muted);
+    font-family: var(--openbitfun-type-code-meta-font-family);
+    font-size: var(--openbitfun-type-micro-font-size);
+  }
+
+  &__artifact-diffstats {
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-micro-font-size);
+    font-variant-numeric: tabular-nums;
+  }
+
+  &__artifact-summary {
+    margin: 0;
+    color: var(--openbitfun-color-content-primary);
+    font-size: var(--openbitfun-type-support-font-size);
+  }
+
+  &__artifact-files {
+    display: flex;
+    flex-wrap: wrap;
+    gap: calc(var(--openbitfun-space-1) / 2);
+  }
+
+  &__artifact-file {
+    max-inline-size: 20rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 0 var(--openbitfun-space-1);
+    border-radius: var(--openbitfun-radius-sm);
+    background: var(--openbitfun-color-surface-tertiary);
+    color: var(--openbitfun-color-content-muted);
+    font-family: var(--openbitfun-type-code-meta-font-family);
+    font-size: var(--openbitfun-type-micro-font-size);
+  }
+
+  &__artifact-file-more {
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-micro-font-size);
+  }
+
+  &__artifact-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--openbitfun-space-1);
+  }
+
+  &__artifact-diff {
+    margin-block-start: var(--openbitfun-space-1);
+  }
+
+  // ---- Unified diff viewer ----
+  &__diff-viewer {
+    display: flex;
+    flex-direction: column;
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+    border-radius: var(--openbitfun-radius-sm);
+    overflow: hidden;
+  }
+
+  &__diff-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--openbitfun-space-1);
+    padding: calc(var(--openbitfun-space-1) / 2) var(--openbitfun-space-2);
+    border: 0;
+    background: var(--openbitfun-color-surface-tertiary);
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-micro-font-size);
+    cursor: pointer;
+
+    &:hover {
+      color: var(--openbitfun-color-content-primary);
+    }
+  }
+
+  &__diff-stats {
+    display: inline-flex;
+    gap: var(--openbitfun-space-2);
+
+    .is-added {
+      color: var(--openbitfun-color-status-success-content);
+    }
+
+    .is-removed {
+      color: var(--openbitfun-color-status-danger-content);
+    }
+  }
+
+  &__diff-code {
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+    max-block-size: 18rem;
+    overflow: auto;
+    background: var(--openbitfun-color-surface-panel);
+    color: var(--openbitfun-color-code-diff-foreground);
+    font-family: var(--openbitfun-type-flow-code-font-family);
+    font-size: var(--openbitfun-type-flow-code-font-size);
+    line-height: var(--openbitfun-type-flow-code-line-height);
+  }
+
+  &__diff-line {
+    padding-inline: var(--openbitfun-space-2);
+
+    &.is-added {
+      background: var(--openbitfun-color-code-diff-added-line);
+      box-shadow: inset 2px 0 0 var(--openbitfun-color-code-diff-added-marker);
+    }
+
+    &.is-removed {
+      background: var(--openbitfun-color-code-diff-removed-line);
+      box-shadow: inset 2px 0 0 var(--openbitfun-color-code-diff-removed-marker);
+    }
+
+    &.is-hunk {
+      background: color-mix(in srgb, var(--openbitfun-color-surface-tertiary) 54%, var(--openbitfun-color-surface-panel));
+      color: var(--openbitfun-color-content-muted);
+    }
+
+    &.is-meta {
+      color: var(--openbitfun-color-content-muted);
+    }
+  }
+
+  &__diff-empty {
+    margin: 0;
+    padding: var(--openbitfun-space-2);
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-support-font-size);
+  }
+
+  // ---- Handoff cards ----
+  &__handoff-card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-1);
+    margin-block: var(--openbitfun-space-1);
+    padding: var(--openbitfun-space-2);
+    border: var(--openbitfun-border-width-default) solid color-mix(in srgb, var(--openbitfun-color-status-info-border) 45%, var(--flint-hairline));
+    border-radius: var(--openbitfun-radius-md);
+    background: color-mix(in srgb, var(--openbitfun-color-status-info-surface) 40%, var(--openbitfun-color-surface-panel));
+  }
+
+  &__handoff-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+  }
+
+  &__handoff-glyph {
+    display: inline-flex;
+    align-items: center;
+    color: var(--openbitfun-color-status-info-content);
+  }
+
+  &__handoff-title {
+    font-size: var(--openbitfun-type-support-font-size);
+    font-weight: 600;
+    color: var(--openbitfun-color-content-primary);
+  }
+
+  &__handoff-hop {
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-micro-font-size);
+    font-variant-numeric: tabular-nums;
+  }
+
+  &__handoff-state {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(var(--openbitfun-space-1) / 2);
+    padding: 0 var(--openbitfun-space-1);
+    border-radius: var(--openbitfun-radius-sm);
+    font-size: var(--openbitfun-type-micro-font-size);
+
+    &.is-dispatched {
+      background: var(--openbitfun-color-surface-tertiary);
+      color: var(--openbitfun-color-content-muted);
+    }
+
+    &.is-claimed {
+      background: color-mix(in srgb, var(--openbitfun-color-status-info-surface) 70%, transparent);
+      color: var(--openbitfun-color-status-info-content);
+    }
+
+    &.is-completed {
+      background: color-mix(in srgb, var(--openbitfun-color-status-success-surface) 76%, transparent);
+      color: var(--openbitfun-color-status-success-content);
+    }
+
+    &.is-rejected {
+      background: var(--openbitfun-color-status-danger-surface);
+      color: var(--openbitfun-color-status-danger-content);
+    }
+
+    &.is-yielded {
+      background: var(--openbitfun-color-status-warning-surface);
+      color: var(--openbitfun-color-status-warning-content);
+    }
+  }
+
+  &__handoff-target {
+    margin: 0;
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-micro-font-size);
+  }
+
+  &__handoff-objective {
+    margin: 0;
+    color: var(--openbitfun-color-content-primary);
+    font-size: var(--openbitfun-type-support-font-size);
+  }
+
+  &__handoff-expected {
+    display: flex;
+    gap: var(--openbitfun-space-1);
+    margin: 0;
+    font-size: var(--openbitfun-type-micro-font-size);
+    color: var(--openbitfun-color-content-muted);
+  }
+
+  &__handoff-criteria {
+    display: flex;
+    flex-direction: column;
+    gap: calc(var(--openbitfun-space-1) / 2);
+    margin: 0;
+    padding-inline-start: var(--openbitfun-space-4);
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-micro-font-size);
+  }
+
+  &__handoff-artifacts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: calc(var(--openbitfun-space-1) / 2);
+  }
+
+  &__handoff-artifact-ref {
+    max-inline-size: 18rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 0 var(--openbitfun-space-1);
+    border-radius: var(--openbitfun-radius-sm);
+    background: var(--openbitfun-color-surface-tertiary);
+    color: var(--openbitfun-color-content-muted);
+    font-family: var(--openbitfun-type-code-meta-font-family);
+    font-size: var(--openbitfun-type-micro-font-size);
+  }
+
+  &__handoff-acknote {
+    margin: 0;
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-micro-font-size);
+  }
+
+  &__handoff-ack {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--openbitfun-space-1);
+    margin-block: var(--openbitfun-space-1);
+    padding: calc(var(--openbitfun-space-1) / 2) var(--openbitfun-space-2);
+    border-radius: var(--openbitfun-radius-sm);
+    background: var(--openbitfun-color-surface-tertiary);
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-micro-font-size);
+
+    &.is-completed {
+      background: color-mix(in srgb, var(--openbitfun-color-status-success-surface) 76%, transparent);
+      color: var(--openbitfun-color-status-success-content);
+    }
+
+    &.is-rejected {
+      background: var(--openbitfun-color-status-danger-surface);
+      color: var(--openbitfun-color-status-danger-content);
+    }
+
+    &.is-yielded {
+      background: var(--openbitfun-color-status-warning-surface);
+      color: var(--openbitfun-color-status-warning-content);
+    }
+  }
+
+  // ---- System activity strips (item.op / autopilot.control) ----
+  &__system-strip {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--openbitfun-space-1);
+    margin-block: calc(var(--openbitfun-space-1) / 2);
+    padding: calc(var(--openbitfun-space-1) / 2) var(--openbitfun-space-2);
+    border-radius: var(--openbitfun-radius-sm);
+    background: var(--openbitfun-color-surface-tertiary);
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-micro-font-size);
+  }
+
+  &__system-strip-chip {
+    padding: 0 var(--openbitfun-space-1);
+    border-radius: var(--openbitfun-radius-sm);
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+  }
+
+  &__system-strip-note {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-inline-size: 24rem;
+    color: var(--openbitfun-color-content-primary);
+  }
+
+  // ---- Playbook section ----
+  &__playbook-hint {
+    margin: 0 0 var(--openbitfun-space-2);
+    color: var(--openbitfun-color-content-muted);
+    font-size: var(--openbitfun-type-micro-font-size);
+  }
+}

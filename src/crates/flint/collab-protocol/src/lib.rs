@@ -47,8 +47,9 @@ pub use events::{
     AutopilotControlPayload, ChatMessagePayload, GitBranchRef, GitCollabMetadata,
     HandoffAckPayload, HandoffAckStatus, HandoffDispatchPayload, ItemOpAction, ItemOpPayload,
     MemberRole, MemberUpdateAction, MemberUpdatePayload, MentionTarget, MountedAgentInfo,
-    RoomAccessTier, RoomEventPayload, RoomMetaPayload, SenderRole, DOT_ROLE_BUILDER,
-    DOT_ROLE_GENERAL, DOT_ROLE_REVIEWER, ENGINE_TYPE_DOT_WEBHOOK, ENGINE_TYPE_STANDARD,
+    RoomAccessTier, RoomEventPayload, RoomMetaPayload, RoomPlaybook, SenderRole, DOT_ROLE_BUILDER,
+    DOT_ROLE_GENERAL, DOT_ROLE_REVIEWER, ENGINE_TYPE_ACP, ENGINE_TYPE_DOT_WEBHOOK,
+    ENGINE_TYPE_STANDARD,
 };
 pub use flint_mobile_protocol::{
     b64u_decode, b64u_decode_array, b64u_encode, hex_decode, hex_decode_array, hex_encode,

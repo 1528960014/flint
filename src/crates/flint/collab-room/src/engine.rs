@@ -6,27 +6,35 @@ use flint_collab_protocol::{
     b64u_decode_array, b64u_encode, compute_room_auth_tag, derive_room_routing_key,
     generate_room_key, now_unix_secs, open_key_envelope, open_room_event, random_bytes,
     room_route_owner, seal_key_envelope, seal_room_event, verify_envelope_signature,
-    verify_key_envelope_ack, ChatMessagePayload, CollabInviteToken, EpochKeyEntry,
-    GitCollabMetadata, HlcClock, HlcTimestamp, IdentityKeyPair, IdentityKeySeeds, JoinRequest,
-    KeyEnvelope, MemberRole, MemberSnapshotEntry, MemberUpdateAction, MemberUpdatePayload,
-    MentionTarget, MountedAgentInfo, RoomAccessTier, RoomEventPayload, RoomId, RoomMetaPayload,
-    SenderRole, SignedRoomEnvelope, SyncVector, WrappedRoomKeys,
+    verify_key_envelope_ack, ArtifactRefPayload, AutopilotControlPayload, ChatMessagePayload,
+    CollabInviteToken, EpochKeyEntry, GitCollabMetadata, HlcClock, HlcTimestamp,
+    HandoffAckPayload, HandoffDispatchPayload, IdentityKeyPair, IdentityKeySeeds, ItemOpPayload,
+    JoinRequest, KeyEnvelope, MemberRole, MemberSnapshotEntry, MemberUpdateAction,
+    MemberUpdatePayload, MentionTarget, MountedAgentInfo, RoomAccessTier, RoomEventPayload,
+    RoomId, RoomMetaPayload, RoomPlaybook, SenderRole, SignedRoomEnvelope, SyncVector,
+    WrappedRoomKeys,
 };
 use flint_memory2::{MemoryAccessPolicy, MemoryEngine, MemoryRoots};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::autopilot::{AutopilotEvent, MAX_HANDOFF_HOPS_LIMIT};
+use crate::policy::{validate_posix_relative_path, PolicyGuard};
 use crate::error::{CollabRoomError, CollabRoomResult};
 use crate::journal::{
-    all_epoch_keys_conn, clear_pending_join_conn, current_heads_conn,
-    delete_deferred_envelope_conn, enqueue_key_delivery_conn, enqueue_pending_broadcast_conn,
-    get_epoch_key_conn, get_member_conn, insert_event_checked_conn, list_local_agent_grants_conn,
-    list_members_conn, load_meta_conn, load_pending_invite_conn, mark_invite_consumed_conn,
-    next_sender_seq_conn, put_epoch_key_conn, record_pending_rotation_conn,
+    all_epoch_keys_conn, apply_autopilot_event_conn, clear_pending_join_conn,
+    current_heads_conn, delete_deferred_envelope_conn, enqueue_handoff_job_conn,
+    enqueue_key_delivery_conn, enqueue_pending_broadcast_conn,
+    get_epoch_key_conn, get_member_conn, insert_event_checked_conn,
+    list_local_agent_grants_conn, list_members_conn, load_meta_conn, load_pending_invite_conn,
+    mark_invite_consumed_conn, next_sender_seq_conn, project_artifact_ref_conn,
+    project_handoff_ack_conn, project_handoff_dispatch_conn, project_item_op_conn,
+    project_room_meta_playbook_conn, put_epoch_key_conn, record_pending_rotation_conn,
     revoke_all_room_mentions_conn, revoke_member_state_conn, save_invite_admission_conn,
     save_meta_conn, save_pending_join_conn, upsert_local_agent_grant_conn, upsert_member_conn,
-    MemberRecord, MentionJobRecord, PaginatedMissingBatch, PendingJoinRecord, PendingKeyDelivery,
-    PendingRotationRecord, RoomJournal, RoomJournalMeta, TimelineItem, TopicSummary,
+    HandoffJobRecord, MemberRecord, MentionJobRecord, PaginatedMissingBatch, PendingJoinRecord,
+    PendingKeyDelivery, PendingRotationRecord, RoomArtifactView, RoomAutopilotStateView,
+    RoomHandoffView, RoomItemView, RoomJournal, RoomJournalMeta, TimelineItem, TopicSummary,
 };
 
 /// Maximum plaintext markdown body per chat message (256 KiB, keeps encrypted envelopes well under 2 MiB WS cap, P1-R07).
@@ -110,6 +118,9 @@ pub struct RoomSummaryView {
     pub status: RoomLifecycleStatus,
     pub relay_urls: Vec<String>,
     pub git_collab: Option<GitCollabMetadata>,
+    /// Phase 2 room playbook (serde-default for backward compatibility).
+    #[serde(default)]
+    pub playbook: Option<RoomPlaybook>,
     pub member_count: usize,
     pub local_device_id: String,
     pub created_at: i64,
@@ -125,6 +136,18 @@ pub struct RoomDetailView {
     pub topics: Vec<TopicSummary>,
     pub timeline: Vec<TimelineItem>,
     pub sync_vector: SyncVector,
+    /// Phase 2 shared item board projection.
+    #[serde(default)]
+    pub items: Vec<RoomItemView>,
+    /// Phase 2 artifact projection.
+    #[serde(default)]
+    pub artifacts: Vec<RoomArtifactView>,
+    /// Phase 2 handoff projection.
+    #[serde(default)]
+    pub handoffs: Vec<RoomHandoffView>,
+    /// Phase 2 Autopilot run state (latest run, if any).
+    #[serde(default)]
+    pub autopilot: Option<RoomAutopilotStateView>,
 }
 
 /// Output of creating an out-of-band invite token.
@@ -193,6 +216,36 @@ pub struct IngestOutcome {
     pub inserted: bool,
     pub item: Option<TimelineItem>,
     pub triggered_mentions: Vec<TriggeredMention>,
+    /// Durable local handoff execution jobs enqueued by this event (Phase 2 Autopilot).
+    pub triggered_handoffs: Vec<HandoffJobRecord>,
+}
+
+/// Durable local handoff execution trigger serialized into `handoff_jobs.payload_json` (Phase 2).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandoffJobTrigger {
+    pub room_id: String,
+    pub event_id: String,
+    pub thread_id: Option<String>,
+    pub sender_device_id: String,
+    pub sender_display_name: String,
+    pub handoff: HandoffDispatchPayload,
+    pub agent: MountedAgentInfo,
+    pub effective_tier: RoomAccessTier,
+    pub epoch: u64,
+    pub grant_version: i64,
+}
+
+/// Input for [`CollabRoomManager::update_agent_config`] — `None` leaves a field unchanged.
+#[derive(Debug, Clone, Default)]
+pub struct UpdateAgentConfigInput {
+    pub display_name: Option<String>,
+    pub role_tags: Option<Vec<String>>,
+    pub role_preset: Option<Option<String>>,
+    pub acp_client_id: Option<Option<String>>,
+    pub capabilities: Option<Vec<String>>,
+    pub self_owned_trusted: Option<bool>,
+    pub allow_project_memory_read: Option<bool>,
 }
 
 /// Multi-room manager owning host identity, per-room SQLite journals, per-room serialization
@@ -461,6 +514,7 @@ impl CollabRoomManager {
             routing_generation: 1,
             relay_urls: input.relay_urls.clone(),
             git_collab: git_collab.clone(),
+            playbook: None,
             status: RoomLifecycleStatus::Active.as_str().to_string(),
             inviter_device_id: None,
             inviter_x25519: None,
@@ -485,6 +539,7 @@ impl CollabRoomManager {
             description: input.description,
             project_slug: input.project_slug,
             git_collab,
+            playbook: None,
         })?;
         let owner_payload = RoomEventPayload::member_update(MemberUpdatePayload {
             action: MemberUpdateAction::Joined,
@@ -681,6 +736,7 @@ impl CollabRoomManager {
                     routing_generation: 1,
                     relay_urls: token.relay_urls.clone(),
                     git_collab: None,
+                    playbook: None,
                     status: RoomLifecycleStatus::PendingJoin.as_str().to_string(),
                     inviter_device_id: Some(token.inviter_device_id.clone()),
                     inviter_x25519: Some(token.inviter_x25519.clone()),
@@ -1438,10 +1494,60 @@ impl CollabRoomManager {
 
     pub fn mount_agent_in_workspace(&self, room_id:&str, agent:MountedAgentInfo, root:Option<PathBuf>) -> CollabRoomResult<(RoomSummaryView,SignedRoomEnvelope)> {
         let root = root.map(|p| self.validate_project_root(&p)).transpose()?;
-        self.change_grant(room_id,Some(root),move |_| Ok(agent))
+        self.change_grant(room_id,Some(root),false,move |_| Ok(agent))
     }
 
-    fn change_grant(&self, room_id:&str, binding:Option<Option<PathBuf>>, edit:impl FnOnce(&rusqlite::Connection)->CollabRoomResult<MountedAgentInfo>) -> CollabRoomResult<(RoomSummaryView,SignedRoomEnvelope)> {
+    /// Phase 2 extended mount: additionally accepts `L2 SandboxWrite` tiers and ACP/extended
+    /// fields (`acp_client_id`, `capabilities`, `self_owned_trusted`). Existing `mount_agent`
+    /// stays Phase-1-strict for backward compatibility.
+    pub fn mount_agent_extended(&self, room_id:&str, agent:MountedAgentInfo) -> CollabRoomResult<(RoomSummaryView,SignedRoomEnvelope)> {
+        self.change_grant(room_id,None,true,move |_| Ok(agent))
+    }
+
+    /// Phase 2: update extended configuration of an existing locally mounted agent
+    /// (display name, role tags/preset, ACP client id, capabilities, self-owned trust flag).
+    /// Tiers are intentionally untouched here — use `update_agent_tier`.
+    pub fn update_agent_config(
+        &self,
+        room_id: &str,
+        room_agent_id: &str,
+        input: UpdateAgentConfigInput,
+    ) -> CollabRoomResult<(RoomSummaryView, SignedRoomEnvelope)> {
+        self.change_grant(room_id, None, true, |tx| {
+            let mut agent = crate::journal::get_local_agent_grant_conn(tx, room_agent_id)?
+                .ok_or_else(|| CollabRoomError::InvalidState("local grant not found".into()))?;
+            if let Some(name) = input.display_name {
+                let trimmed = name.trim();
+                if trimmed.is_empty() || trimmed.len() > 96 {
+                    return Err(CollabRoomError::InvalidState(
+                        "display_name must be 1..=96 characters".into(),
+                    ));
+                }
+                agent.display_name = trimmed.to_string();
+            }
+            if let Some(tags) = input.role_tags {
+                agent.role_tags = tags;
+            }
+            if let Some(preset) = input.role_preset {
+                agent.role_preset = preset;
+            }
+            if let Some(acp) = input.acp_client_id {
+                agent.acp_client_id = acp;
+            }
+            if let Some(caps) = input.capabilities {
+                agent.capabilities = caps;
+            }
+            if let Some(trusted) = input.self_owned_trusted {
+                agent.self_owned_trusted = trusted;
+            }
+            if let Some(allow) = input.allow_project_memory_read {
+                agent.allow_project_memory_read = allow;
+            }
+            Ok(agent)
+        })
+    }
+
+    fn change_grant(&self, room_id:&str, binding:Option<Option<PathBuf>>, allow_sandbox_write_tiers:bool, edit:impl FnOnce(&rusqlite::Connection)->CollabRoomResult<MountedAgentInfo>) -> CollabRoomResult<(RoomSummaryView,SignedRoomEnvelope)> {
         let rid=RoomId::parse(room_id)?;
         let lock=self.room_lock(room_id);
         let _guard=lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -1451,8 +1557,20 @@ impl CollabRoomManager {
             let mut member = get_member_conn(tx,&self.device_id())?.filter(|m| m.active && meta.status=="active")
                 .ok_or_else(||CollabRoomError::PermissionDenied("inactive membership".into()))?;
             let mut agent=edit(tx)?;
-            if agent.assistant_id.trim().is_empty() || [agent.access_tier,agent.offline_access_tier].iter().any(|t| t.allows_sandbox_write()) {
+            if agent.assistant_id.trim().is_empty() || (!allow_sandbox_write_tiers && [agent.access_tier,agent.offline_access_tier].iter().any(|t| t.allows_sandbox_write())) {
                 return Err(CollabRoomError::PermissionDenied("invalid Phase 1 grant".into()));
+            }
+            if agent.capabilities.len() > 32 || agent.capabilities.iter().any(|c| c.len() > 48 || c.trim() != c || c.trim().is_empty()) {
+                return Err(CollabRoomError::InvalidState(
+                    "capabilities must contain at most 32 trimmed entries of at most 48 characters".into(),
+                ));
+            }
+            if let Some(ref acp) = agent.acp_client_id {
+                if !MountedAgentInfo::validate_endpoint_slug(acp) {
+                    return Err(CollabRoomError::InvalidState(
+                        "invalid acp_client_id: must be a short opaque slug (never a URL, path, or secret)".into(),
+                    ));
+                }
             }
             // Validate optional role_preset and endpoint_slug so URLs, secrets, or paths NEVER enter E2EE events.
             if let Some(ref raw_preset) = agent.role_preset {
@@ -1535,7 +1653,7 @@ impl CollabRoomManager {
         offline_access_tier: Option<RoomAccessTier>,
         allow_project_memory_read: Option<bool>,
     ) -> CollabRoomResult<(RoomSummaryView, SignedRoomEnvelope)> {
-        self.change_grant(room_id,None,|tx| {
+        self.change_grant(room_id,None,false,|tx| {
             let mut agent=crate::journal::get_local_agent_grant_conn(tx,room_agent_id)?
                 .ok_or_else(||CollabRoomError::InvalidState("local grant not found".into()))?;
             agent.access_tier=access_tier;
@@ -1638,6 +1756,7 @@ impl CollabRoomManager {
                 description: meta.description.clone(),
                 project_slug: meta.project_slug.clone(),
                 git_collab: meta.git_collab.clone(),
+                playbook: meta.playbook.clone(),
             })?;
             let env = self.append_local_event_tx(tx, rid.as_str(), meta.current_epoch, &epoch_key, &payload)?;
             enqueue_pending_broadcast_conn(tx, &env)?;
@@ -1776,6 +1895,10 @@ impl CollabRoomManager {
                 chat_payload,
                 is_owner_online,
             )?;
+            // Phase 2 human preemption: any live human chat.message pauses a running Autopilot.
+            if is_human {
+                let _ = apply_autopilot_event_conn(tx, &AutopilotEvent::HumanChatMessage, "")?;
+            }
             let item = TimelineItem {
                 event_id: env.event_id.clone(),
                 room_id: env.room_id.clone(),
@@ -1849,7 +1972,462 @@ impl CollabRoomManager {
         )
     }
 
-    /// Verify signature & strict membership/role authorization, decrypt, atomically persist event +
+    // -----------------------------------------------------------------------
+    // Phase 2: item board / artifacts / handoffs / Autopilot public API
+    // -----------------------------------------------------------------------
+
+    /// Phase 2 atomic projection of one live-epoch room event into SQLite
+    /// (`room_items` / `room_artifacts` / `room_handoffs` / `room_autopilot_runs` +
+    /// durable local handoff jobs). Must be called inside the SAME `BEGIN IMMEDIATE` tx
+    /// that persisted the event. Returns enqueued local handoff execution jobs.
+    fn project_phase2_event_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        room_id: &str,
+        epoch: u64,
+        event_id: &str,
+        sender_device_id: &str,
+        payload: &RoomEventPayload,
+        is_owner_online: bool,
+    ) -> CollabRoomResult<Vec<HandoffJobRecord>> {
+        let mut jobs = Vec::new();
+        if let Some(op) = payload.as_item_op() {
+            project_item_op_conn(tx, event_id, sender_device_id, &op)?;
+            apply_autopilot_event_conn(tx, &AutopilotEvent::ItemProgress, "")?;
+        } else if let Some(art) = payload.as_artifact_ref() {
+            project_artifact_ref_conn(tx, event_id, sender_device_id, &art)?;
+            apply_autopilot_event_conn(tx, &AutopilotEvent::ArtifactProgress, "")?;
+        } else if let Some(d) = payload.as_handoff_dispatch() {
+            project_handoff_dispatch_conn(tx, event_id, sender_device_id, &d)?;
+            let transition = apply_autopilot_event_conn(
+                tx,
+                &AutopilotEvent::HandoffDispatch {
+                    autopilot_run_id: d.autopilot_run_id.clone(),
+                    hop_index: d.hop_index,
+                    manual: d.is_manual,
+                },
+                &d.autopilot_run_id,
+            )?;
+            if !transition.hop_accepted {
+                // Circuit breaker fired: mark the handoff rejected with the deterministic reason.
+                let _ = tx.execute(
+                    "UPDATE room_handoffs SET status = 'rejected', ack_note = ?1, updated_at = ?2
+                     WHERE handoff_id = ?3",
+                    rusqlite::params![
+                        transition
+                            .breaker_reason
+                            .clone()
+                            .unwrap_or_else(|| "circuit_breaker".to_string()),
+                        now_unix_secs(),
+                        d.handoff_id
+                    ],
+                )?;
+                return Ok(jobs);
+            }
+            // Enqueue a durable execution job when the dispatch targets a locally mounted agent.
+            if let Some(agent) = list_local_agent_grants_conn(tx)?.into_iter().find(|a| {
+                a.room_agent_id == d.target_agent_id && a.principal_id == self.device_id()
+            }) {
+                let tier = PolicyGuard::effective_tier(
+                    agent.access_tier,
+                    agent.offline_access_tier,
+                    is_owner_online,
+                );
+                let sender_active = get_member_conn(tx, sender_device_id)?.is_some_and(|m| m.active);
+                let sender_display = get_member_conn(tx, sender_device_id)?
+                    .map(|m| m.display_name)
+                    .unwrap_or_else(|| sender_device_id.to_string());
+                let (grant_version, _) = crate::jobs::binding(tx, &agent.room_agent_id)?;
+                if tier.allows_agent_trigger() && sender_active && grant_version > 0 {
+                    let trigger = HandoffJobTrigger {
+                        room_id: room_id.to_string(),
+                        event_id: event_id.to_string(),
+                        sender_device_id: sender_device_id.to_string(),
+                        sender_display_name: sender_display,
+                        thread_id: None,
+                        handoff: d.clone(),
+                        agent: agent.clone(),
+                        effective_tier: tier,
+                        epoch,
+                        grant_version,
+                    };
+                    let json = serde_json::to_string(&trigger)?;
+                    if enqueue_handoff_job_conn(tx, &d.handoff_id, event_id, &agent.room_agent_id, &json)? {
+                        jobs.push(HandoffJobRecord {
+                            handoff_id: d.handoff_id.clone(),
+                            event_id: event_id.to_string(),
+                            room_agent_id: agent.room_agent_id.clone(),
+                            payload_json: json,
+                        });
+                    }
+                }
+            }
+        } else if let Some(ack) = payload.as_handoff_ack() {
+            project_handoff_ack_conn(tx, &ack)?;
+            if ack.status == flint_collab_protocol::HandoffAckStatus::Completed {
+                apply_autopilot_event_conn(tx, &AutopilotEvent::HandoffAckCompleted, "")?;
+            }
+        } else if let Some(ctl) = payload.as_autopilot_control() {
+            // Sender-role attribution for the three breakers: a sender that is one of THIS host's
+            // mounted agents counts as `Agent`; anyone else (local owner or remote peer) is
+            // conservatively treated as `Human` so human preemption can never be bypassed.
+            let sender_is_local_agent = list_local_agent_grants_conn(tx)?
+                .iter()
+                .any(|a| a.principal_id == sender_device_id);
+            let control_sender_role = if sender_is_local_agent {
+                SenderRole::Agent
+            } else {
+                SenderRole::Human
+            };
+            apply_autopilot_event_conn(
+                tx,
+                &AutopilotEvent::Control {
+                    action: ctl.action,
+                    autopilot_run_id: ctl.autopilot_run_id.clone(),
+                    max_handoff_hops: ctl.max_handoff_hops,
+                    goal: ctl.goal.clone(),
+                    sender_role: control_sender_role,
+                },
+                &ctl.autopilot_run_id,
+            )?;
+        } else if let Some(chat) = payload.as_chat_message() {
+            // Remote human chat preemption (local posts preempt inside `post_chat_message_with_mentions`).
+            if chat.sender_role == SenderRole::Human {
+                apply_autopilot_event_conn(tx, &AutopilotEvent::HumanChatMessage, "")?;
+            }
+        }
+        Ok(jobs)
+    }
+
+    /// Phase 2: update the room playbook and broadcast `room.meta` (Owner/Admin only).
+    pub fn update_playbook(
+        &self,
+        room_id: &str,
+        playbook: Option<RoomPlaybook>,
+    ) -> CollabRoomResult<(RoomSummaryView, SignedRoomEnvelope)> {
+        if let Some(ref pb) = playbook {
+            if pb.repo_guide_paths.len() > 32 {
+                return Err(CollabRoomError::InvalidState(
+                    "playbook repo_guide_paths must contain at most 32 entries".into(),
+                ));
+            }
+            for path in &pb.repo_guide_paths {
+                validate_posix_relative_path(path)?;
+            }
+            if pb.shared_rules_markdown.len() > 64 * 1024 {
+                return Err(CollabRoomError::InvalidState(
+                    "playbook shared_rules_markdown exceeds 64 KiB".into(),
+                ));
+            }
+        }
+        let rid = RoomId::parse(room_id)?;
+        let lock = self.room_lock(rid.as_str());
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut journal = self.open_existing_journal(rid.as_str())?;
+        let env = journal.with_immediate_tx(|tx| {
+            let mut meta = load_meta_conn(tx)?
+                .ok_or_else(|| CollabRoomError::RoomNotFound(room_id.into()))?;
+            let member = get_member_conn(tx, &self.device_id())?
+                .filter(|m| m.active && meta.status == "active")
+                .ok_or_else(|| CollabRoomError::PermissionDenied("inactive membership".into()))?;
+            if !member.role.can_manage_members() {
+                return Err(CollabRoomError::PermissionDenied(
+                    "only room owner or admin can update the room playbook".into(),
+                ));
+            }
+            meta.playbook = playbook.clone();
+            meta.updated_at = now_unix_secs();
+            save_meta_conn(tx, &meta)?;
+            let epoch_key = get_epoch_key_conn(tx, meta.current_epoch)?.ok_or_else(|| {
+                CollabRoomError::MissingEpochKey {
+                    room_id: room_id.to_string(),
+                    epoch: meta.current_epoch,
+                }
+            })?;
+            let payload = RoomEventPayload::room_meta(RoomMetaPayload {
+                name: meta.name.clone(),
+                description: meta.description.clone(),
+                project_slug: meta.project_slug.clone(),
+                git_collab: meta.git_collab.clone(),
+                playbook,
+            })?;
+            let env = self.append_local_event_tx(tx, rid.as_str(), meta.current_epoch, &epoch_key, &payload)?;
+            enqueue_pending_broadcast_conn(tx, &env)?;
+            Ok(env)
+        })?;
+        Ok((self.build_summary(&journal)?, env))
+    }
+
+    /// Phase 2: post an `item.op` board event and project it atomically.
+    pub fn post_item_op(
+        &self,
+        room_id: &str,
+        op: ItemOpPayload,
+    ) -> CollabRoomResult<(TimelineItem, SignedRoomEnvelope)> {
+        if op.item_id.trim().is_empty() || op.item_id.len() > 128 {
+            return Err(CollabRoomError::InvalidState(
+                "item_id must be 1..=128 characters".into(),
+            ));
+        }
+        if let Some(t) = op.title.as_deref() {
+            if t.len() > 256 {
+                return Err(CollabRoomError::InvalidState(
+                    "item title must be at most 256 characters".into(),
+                ));
+            }
+        }
+        if let Some(n) = op.note.as_deref() {
+            if n.len() > 8 * 1024 {
+                return Err(CollabRoomError::InvalidState(
+                    "item note must be at most 8 KiB".into(),
+                ));
+            }
+        }
+        let rid = RoomId::parse(room_id)?;
+        let lock = self.room_lock(rid.as_str());
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut journal = self.open_existing_journal(rid.as_str())?;
+        journal.with_immediate_tx(|tx| {
+            let meta = load_meta_conn(tx)?
+                .ok_or_else(|| CollabRoomError::RoomNotFound(room_id.to_string()))?;
+            if RoomLifecycleStatus::parse(&meta.status) != RoomLifecycleStatus::Active {
+                return Err(CollabRoomError::InvalidState(
+                    "cannot post item.op to a room that is not active".into(),
+                ));
+            }
+            let sender = get_member_conn(tx, &self.device_id())?
+                .filter(|m| m.active)
+                .ok_or_else(|| CollabRoomError::PermissionDenied("inactive membership".into()))?;
+            let epoch_key = get_epoch_key_conn(tx, meta.current_epoch)?.ok_or_else(|| {
+                CollabRoomError::MissingEpochKey {
+                    room_id: room_id.to_string(),
+                    epoch: meta.current_epoch,
+                }
+            })?;
+            let payload = RoomEventPayload::item_op(op)?;
+            let env = self.append_local_event_tx(tx, rid.as_str(), meta.current_epoch, &epoch_key, &payload)?;
+            enqueue_pending_broadcast_conn(tx, &env)?;
+            self.project_phase2_event_tx(tx, rid.as_str(), meta.current_epoch, &env.event_id, &sender.device_id, &payload, true)?;
+            let item = build_local_timeline_item(&env, &payload);
+            Ok((item, env))
+        })
+    }
+
+    /// Phase 2: post an `artifact.ref` event and project it atomically.
+    pub fn post_artifact_ref(
+        &self,
+        room_id: &str,
+        art: ArtifactRefPayload,
+    ) -> CollabRoomResult<(TimelineItem, SignedRoomEnvelope)> {
+        if art.summary.trim().is_empty() {
+            return Err(CollabRoomError::InvalidState(
+                "artifact summary must not be empty".into(),
+            ));
+        }
+        if art.summary.len() > 8 * 1024 {
+            return Err(CollabRoomError::InvalidState(
+                "artifact summary must be at most 8 KiB".into(),
+            ));
+        }
+        if art.relative_paths.len() > 256 {
+            return Err(CollabRoomError::InvalidState(
+                "artifact relative_paths must contain at most 256 entries".into(),
+            ));
+        }
+        for path in &art.relative_paths {
+            validate_posix_relative_path(path)?;
+        }
+        let rid = RoomId::parse(room_id)?;
+        let lock = self.room_lock(rid.as_str());
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut journal = self.open_existing_journal(rid.as_str())?;
+        journal.with_immediate_tx(|tx| {
+            let meta = load_meta_conn(tx)?
+                .ok_or_else(|| CollabRoomError::RoomNotFound(room_id.to_string()))?;
+            if RoomLifecycleStatus::parse(&meta.status) != RoomLifecycleStatus::Active {
+                return Err(CollabRoomError::InvalidState(
+                    "cannot post artifact.ref to a room that is not active".into(),
+                ));
+            }
+            let sender = get_member_conn(tx, &self.device_id())?
+                .filter(|m| m.active)
+                .ok_or_else(|| CollabRoomError::PermissionDenied("inactive membership".into()))?;
+            let epoch_key = get_epoch_key_conn(tx, meta.current_epoch)?.ok_or_else(|| {
+                CollabRoomError::MissingEpochKey {
+                    room_id: room_id.to_string(),
+                    epoch: meta.current_epoch,
+                }
+            })?;
+            let payload = RoomEventPayload::artifact_ref(art)?;
+            let env = self.append_local_event_tx(tx, rid.as_str(), meta.current_epoch, &epoch_key, &payload)?;
+            enqueue_pending_broadcast_conn(tx, &env)?;
+            self.project_phase2_event_tx(tx, rid.as_str(), meta.current_epoch, &env.event_id, &sender.device_id, &payload, true)?;
+            let item = build_local_timeline_item(&env, &payload);
+            Ok((item, env))
+        })
+    }
+
+    /// Phase 2: post a `handoff.dispatch` event targeting `target_agent_id`, project it, and —
+    /// when the target is a locally mounted agent whose effective tier allows triggers —
+    /// atomically enqueue a durable execution job (same durability as `@mention`).
+    pub fn dispatch_handoff(
+        &self,
+        room_id: &str,
+        handoff: HandoffDispatchPayload,
+    ) -> CollabRoomResult<(TimelineItem, SignedRoomEnvelope)> {
+        if handoff.handoff_id.trim().is_empty() || handoff.handoff_id.len() > 128 {
+            return Err(CollabRoomError::InvalidState(
+                "handoff_id must be 1..=128 characters".into(),
+            ));
+        }
+        if handoff.autopilot_run_id.trim().is_empty() || handoff.autopilot_run_id.len() > 128 {
+            return Err(CollabRoomError::InvalidState(
+                "autopilot_run_id must be 1..=128 characters".into(),
+            ));
+        }
+        if handoff.target_agent_id.trim().is_empty() {
+            return Err(CollabRoomError::InvalidState(
+                "target_agent_id must not be empty".into(),
+            ));
+        }
+        if handoff.hop_index >= MAX_HANDOFF_HOPS_LIMIT {
+            return Err(CollabRoomError::InvalidState(format!(
+                "hop_index {} exceeds the hard limit of {MAX_HANDOFF_HOPS_LIMIT}",
+                handoff.hop_index
+            )));
+        }
+        if handoff.objective.trim().is_empty() || handoff.objective.len() > 32 * 1024 {
+            return Err(CollabRoomError::InvalidState(
+                "handoff objective must be 1..=32 KiB".into(),
+            ));
+        }
+        let rid = RoomId::parse(room_id)?;
+        let lock = self.room_lock(rid.as_str());
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut journal = self.open_existing_journal(rid.as_str())?;
+        journal.with_immediate_tx(|tx| {
+            let meta = load_meta_conn(tx)?
+                .ok_or_else(|| CollabRoomError::RoomNotFound(room_id.to_string()))?;
+            if RoomLifecycleStatus::parse(&meta.status) != RoomLifecycleStatus::Active {
+                return Err(CollabRoomError::InvalidState(
+                    "cannot dispatch handoff in a room that is not active".into(),
+                ));
+            }
+            let sender = get_member_conn(tx, &self.device_id())?
+                .filter(|m| m.active)
+                .ok_or_else(|| CollabRoomError::PermissionDenied("inactive membership".into()))?;
+            let epoch_key = get_epoch_key_conn(tx, meta.current_epoch)?.ok_or_else(|| {
+                CollabRoomError::MissingEpochKey {
+                    room_id: room_id.to_string(),
+                    epoch: meta.current_epoch,
+                }
+            })?;
+            let payload = RoomEventPayload::handoff_dispatch(handoff)?;
+            let env = self.append_local_event_tx(tx, rid.as_str(), meta.current_epoch, &epoch_key, &payload)?;
+            enqueue_pending_broadcast_conn(tx, &env)?;
+            self.project_phase2_event_tx(tx, rid.as_str(), meta.current_epoch, &env.event_id, &sender.device_id, &payload, true)?;
+            let item = build_local_timeline_item(&env, &payload);
+            Ok((item, env))
+        })
+    }
+
+    /// Phase 2: post a `handoff.ack` event (claimed/completed/rejected/yielded) and project it.
+    pub fn ack_handoff(
+        &self,
+        room_id: &str,
+        ack: HandoffAckPayload,
+    ) -> CollabRoomResult<(TimelineItem, SignedRoomEnvelope)> {
+        if ack.handoff_id.trim().is_empty() || ack.handoff_id.len() > 128 {
+            return Err(CollabRoomError::InvalidState(
+                "handoff_id must be 1..=128 characters".into(),
+            ));
+        }
+        if let Some(note) = ack.note.as_deref() {
+            if note.len() > 8 * 1024 {
+                return Err(CollabRoomError::InvalidState(
+                    "handoff ack note must be at most 8 KiB".into(),
+                ));
+            }
+        }
+        let rid = RoomId::parse(room_id)?;
+        let lock = self.room_lock(rid.as_str());
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut journal = self.open_existing_journal(rid.as_str())?;
+        journal.with_immediate_tx(|tx| {
+            let meta = load_meta_conn(tx)?
+                .ok_or_else(|| CollabRoomError::RoomNotFound(room_id.to_string()))?;
+            if RoomLifecycleStatus::parse(&meta.status) != RoomLifecycleStatus::Active {
+                return Err(CollabRoomError::InvalidState(
+                    "cannot ack handoff in a room that is not active".into(),
+                ));
+            }
+            let sender = get_member_conn(tx, &self.device_id())?
+                .filter(|m| m.active)
+                .ok_or_else(|| CollabRoomError::PermissionDenied("inactive membership".into()))?;
+            let epoch_key = get_epoch_key_conn(tx, meta.current_epoch)?.ok_or_else(|| {
+                CollabRoomError::MissingEpochKey {
+                    room_id: room_id.to_string(),
+                    epoch: meta.current_epoch,
+                }
+            })?;
+            let payload = RoomEventPayload::handoff_ack(ack)?;
+            let env = self.append_local_event_tx(tx, rid.as_str(), meta.current_epoch, &epoch_key, &payload)?;
+            enqueue_pending_broadcast_conn(tx, &env)?;
+            self.project_phase2_event_tx(tx, rid.as_str(), meta.current_epoch, &env.event_id, &sender.device_id, &payload, true)?;
+            let item = build_local_timeline_item(&env, &payload);
+            Ok((item, env))
+        })
+    }
+
+    /// Phase 2: post an `autopilot.control` event (Start/Pause/Resume/Stop) and project it.
+    pub fn control_autopilot(
+        &self,
+        room_id: &str,
+        control: AutopilotControlPayload,
+    ) -> CollabRoomResult<(TimelineItem, SignedRoomEnvelope)> {
+        if control.autopilot_run_id.trim().is_empty() || control.autopilot_run_id.len() > 128 {
+            return Err(CollabRoomError::InvalidState(
+                "autopilot_run_id must be 1..=128 characters".into(),
+            ));
+        }
+        if let Some(goal) = control.goal.as_deref() {
+            if goal.len() > 32 * 1024 {
+                return Err(CollabRoomError::InvalidState(
+                    "autopilot goal must be at most 32 KiB".into(),
+                ));
+            }
+        }
+        let rid = RoomId::parse(room_id)?;
+        let lock = self.room_lock(rid.as_str());
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut journal = self.open_existing_journal(rid.as_str())?;
+        journal.with_immediate_tx(|tx| {
+            let meta = load_meta_conn(tx)?
+                .ok_or_else(|| CollabRoomError::RoomNotFound(room_id.to_string()))?;
+            if RoomLifecycleStatus::parse(&meta.status) != RoomLifecycleStatus::Active {
+                return Err(CollabRoomError::InvalidState(
+                    "cannot control autopilot in a room that is not active".into(),
+                ));
+            }
+            let sender = get_member_conn(tx, &self.device_id())?
+                .filter(|m| m.active)
+                .ok_or_else(|| CollabRoomError::PermissionDenied("inactive membership".into()))?;
+            let epoch_key = get_epoch_key_conn(tx, meta.current_epoch)?.ok_or_else(|| {
+                CollabRoomError::MissingEpochKey {
+                    room_id: room_id.to_string(),
+                    epoch: meta.current_epoch,
+                }
+            })?;
+            let payload = RoomEventPayload::autopilot_control(control)?;
+            let env = self.append_local_event_tx(tx, rid.as_str(), meta.current_epoch, &epoch_key, &payload)?;
+            enqueue_pending_broadcast_conn(tx, &env)?;
+            self.project_phase2_event_tx(tx, rid.as_str(), meta.current_epoch, &env.event_id, &sender.device_id, &payload, true)?;
+            let item = build_local_timeline_item(&env, &payload);
+            Ok((item, env))
+        })
+    }
+
+    /// Phase 2: verify signature & strict membership/role authorization, decrypt, atomically persist event +
     /// projection + durable `@mention` jobs inside ONE `BEGIN IMMEDIATE` transaction (P0-03, P0-05,
     /// P1-04, P1-05, P1-09, P1-13, P2-03).
     pub fn ingest_envelope(
@@ -1945,6 +2523,7 @@ impl CollabRoomManager {
                     inserted: false,
                     item: None,
                     triggered_mentions: Vec::new(),
+                    triggered_handoffs: Vec::new(),
                 });
             }
 
@@ -1956,6 +2535,7 @@ impl CollabRoomManager {
             let supported = payload.is_supported_for_projection();
 
             let mut triggered_mentions = Vec::new();
+            let mut triggered_handoffs = Vec::new();
             if supported && is_live_epoch {
                 if let Some(rm) = payload.as_room_meta() {
                     // Only active Owner/Admin may mutate room metadata (P0-03).
@@ -1968,6 +2548,7 @@ impl CollabRoomManager {
                         }
                         meta.updated_at = now_unix_secs();
                         save_meta_conn(tx, &meta)?;
+                        project_room_meta_playbook_conn(tx, rm.playbook.as_ref())?;
                     }
                 } else if let Some(mu) = payload.as_member_update() {
                     apply_authorized_member_update_tx(
@@ -1978,13 +2559,25 @@ impl CollabRoomManager {
                         envelope,
                         mu,
                     )?;
-                } else if let Some(chat) = payload.as_chat_message() {
+                } else {
                     // Unified mention enqueue using authoritative `local_agent_grants` & `local_bindings` (P0-R07, P1-R06).
-                    triggered_mentions = crate::jobs::enqueue(
+                    if let Some(chat) = payload.as_chat_message() {
+                        triggered_mentions = crate::jobs::enqueue(
+                            tx,
+                            &self.identity.device_id(),
+                            envelope,
+                            chat,
+                            is_owner_online,
+                        )?;
+                    }
+                    // Phase 2 atomic projections (items / artifacts / handoffs / autopilot).
+                    triggered_handoffs = self.project_phase2_event_tx(
                         tx,
-                        &self.identity.device_id(),
-                        envelope,
-                        chat,
+                        rid.as_str(),
+                        envelope.epoch,
+                        &envelope.event_id,
+                        &envelope.sender_device_id,
+                        &payload,
                         is_owner_online,
                     )?;
                 }
@@ -2015,6 +2608,7 @@ impl CollabRoomManager {
                 inserted: true,
                 item: Some(item),
                 triggered_mentions,
+                triggered_handoffs,
             })
         })?;
 
@@ -2286,6 +2880,30 @@ impl CollabRoomManager {
         journal.list_local_agent_grants()
     }
 
+    /// Phase 2: load the persisted room playbook (from `room.meta` projection).
+    pub fn load_room_playbook(&self, room_id: &str) -> CollabRoomResult<Option<RoomPlaybook>> {
+        let journal = self.open_existing_journal(room_id)?;
+        Ok(journal.load_meta()?.and_then(|m| m.playbook))
+    }
+
+    /// Phase 2: pending durable `handoff.dispatch` execution jobs for locally mounted agents.
+    pub fn list_pending_handoff_jobs(&self, room_id: &str) -> CollabRoomResult<Vec<HandoffJobRecord>> {
+        let journal = self.open_existing_journal(room_id)?;
+        journal.list_pending_handoff_jobs()
+    }
+
+    /// Phase 2: transition a handoff job row (`completed` / `failed` / …).
+    pub fn mark_handoff_job_status(
+        &self,
+        room_id: &str,
+        handoff_id: &str,
+        room_agent_id: &str,
+        status: &str,
+    ) -> CollabRoomResult<()> {
+        let journal = self.open_existing_journal(room_id)?;
+        journal.mark_handoff_job_status(handoff_id, room_agent_id, status)
+    }
+
     pub fn get_or_create_agent_session(
         &self,
         room_id: &str,
@@ -2427,12 +3045,20 @@ impl CollabRoomManager {
         let topics = journal.list_topics()?;
         let timeline = journal.list_timeline(thread_id, limit)?;
         let sync_vector = journal.sync_vector()?;
+        let items = journal.list_items()?;
+        let artifacts = journal.list_artifacts()?;
+        let handoffs = journal.list_handoffs()?;
+        let autopilot = journal.get_autopilot_state()?;
         Ok(RoomDetailView {
             summary,
             members,
             topics,
             timeline,
             sync_vector,
+            items,
+            artifacts,
+            handoffs,
+            autopilot,
         })
     }
 
@@ -2491,11 +3117,37 @@ impl CollabRoomManager {
             status: RoomLifecycleStatus::parse(&meta.status),
             relay_urls: meta.relay_urls,
             git_collab: meta.git_collab,
+            playbook: meta.playbook,
             member_count: active_count,
             local_device_id: self.identity.device_id(),
             created_at: meta.created_at,
             updated_at: meta.updated_at,
         })
+    }
+}
+
+/// Build a local [`TimelineItem`] for an event appended inside an open transaction (Phase 2).
+fn build_local_timeline_item(
+    env: &SignedRoomEnvelope,
+    payload: &RoomEventPayload,
+) -> TimelineItem {
+    TimelineItem {
+        event_id: env.event_id.clone(),
+        room_id: env.room_id.clone(),
+        epoch: env.epoch,
+        sender_device_id: env.sender_device_id.clone(),
+        sender_seq: env.sender_seq,
+        hlc: env.hlc.clone(),
+        kind: payload.kind.clone(),
+        thread_id: payload
+            .data
+            .get("threadId")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+        schema_version: payload.schema_version,
+        payload: payload.clone(),
+        degraded: false,
+        received_at: now_unix_secs(),
     }
 }
 

@@ -3251,6 +3251,271 @@ impl DaemonKernelManager {
         Ok(outcome)
     }
 
+    /// Execute a host-controlled Collab Room L2 SandboxWrite turn hard-locked to the room's
+    /// isolated managed worktree (Phase 2 Lane 2; `kernel/` narrow extension).
+    ///
+    /// Security invariants (mirrors `run_collab_readonly_turn`):
+    /// 1. Fail-closed on invalid `RoomExecutionContext` or empty worktree root — the execution
+    ///    root is ALWAYS the isolated worktree, never the main checkout.
+    /// 2. `CollabSandboxWritePreset` registers only the frozen L1+L2 allowlist tools
+    ///    (read tools + `Write`/`Edit` + room-isolated memory), a confined `WorkspacePort`,
+    ///    and `DenyAllMutationsPermissionPort` (never interactive escalation).
+    /// 3. Memory policy stays `RoomIsolated` unless the host marks the agent
+    ///    `self_owned_trusted` (then the owner's own local memory policy applies).
+    /// 4. Evicts + wipes the session whenever the context or preset (L1↔L2) changes.
+    pub async fn run_collab_sandbox_write_turn(
+        &self,
+        session_id: String,
+        turn_id: Option<String>,
+        user_text: String,
+        model_id: Option<String>,
+        room_ctx: flint_harness::RoomExecutionContext,
+        events: DaemonEventBus,
+        memory_cfg: flint_harness::Memory2ExtensionConfig,
+    ) -> Result<flint_kernel::KernelTurnOutcome, String> {
+        use crate::kernel::collab_sandbox::{
+            CollabSandboxWritePreset, COLLAB_SANDBOX_WRITE_PRESET_ID,
+        };
+        let session_id = session_id.trim().to_string();
+        if !crate::sessions::is_collab_session_id(&session_id)
+            || session_id.len() > 128
+            || !session_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            return Err("invalid collab session_id".to_string());
+        }
+        room_ctx.validate()?;
+        if room_ctx.workspace_root.as_os_str().is_empty() {
+            return Err("L2 SandboxWrite requires a bound isolated room worktree".to_string());
+        }
+        let preset = CollabSandboxWritePreset::new(room_ctx.clone(), memory_cfg)?;
+
+        let _gate = self.selection_gate(&session_id).lock().await;
+        let existing_sess = self
+            .sessions
+            .get(&session_id)
+            .map(|e| Arc::clone(e.value()));
+
+        let mut reuse_sess: Option<Arc<Mutex<KernelSession>>> = None;
+        if let Some(existing) = existing_sess {
+            let Some(prev_ctx) = self.collab_contexts.get(&session_id).map(|e| e.value().clone())
+            else {
+                return Err(
+                    "refusing to reuse non-collab kernel session for a Collab Room turn"
+                        .to_string(),
+                );
+            };
+            if prev_ctx.room_id != room_ctx.room_id
+                || prev_ctx.room_agent_id != room_ctx.room_agent_id
+            {
+                return Err(
+                    "refusing to reuse collab session bound to a different room or agent"
+                        .to_string(),
+                );
+            }
+            let live_preset = existing.lock().await.preset_id().to_string();
+            if prev_ctx == room_ctx && live_preset == COLLAB_SANDBOX_WRITE_PRESET_ID {
+                reuse_sess = Some(existing);
+            } else {
+                // Context change or L1<->L2 tier switch: evict & wipe (never leak prior access).
+                let _ = self.close_session_internal(&session_id);
+                let old_dir = self.collab_session_dir(&session_id);
+                let _ = fs::remove_dir_all(&old_dir);
+            }
+        }
+
+        let sess = if let Some(existing) = reuse_sess {
+            existing
+        } else {
+            let session_dir = self.collab_session_dir(&session_id);
+            let domain_marker_path = session_dir.join("collab_domain.json");
+            let expected_marker = json!({
+                "domain": "collab_sandbox_write",
+                "roomId": room_ctx.room_id,
+                "roomAgentId": room_ctx.room_agent_id,
+                "worktreeRoot": room_ctx.workspace_root.to_string_lossy(),
+                "allowProjectMemoryRead": room_ctx.allow_project_memory_read,
+            });
+            if domain_marker_path.is_file() {
+                let on_disk = fs::read_to_string(&domain_marker_path)
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+                match on_disk {
+                    Some(ref v)
+                        if v.get("domain").and_then(Value::as_str)
+                            == Some("collab_sandbox_write")
+                            && v.get("roomId").and_then(Value::as_str)
+                                == Some(room_ctx.room_id.as_str())
+                            && v.get("roomAgentId").and_then(Value::as_str)
+                                == Some(room_ctx.room_agent_id.as_str()) =>
+                    {
+                        if v != &expected_marker {
+                            let _ = fs::remove_dir_all(&session_dir);
+                        }
+                    }
+                    _ => {
+                        return Err(
+                            "collab session domain marker mismatch; refusing to open".to_string()
+                        );
+                    }
+                }
+            } else if session_dir.exists() {
+                let _ = fs::remove_dir_all(&session_dir);
+            }
+            fs::create_dir_all(&session_dir)
+                .map_err(|e| format!("failed to prepare collab sandbox session dir: {e}"))?;
+            atomic_write_json(&domain_marker_path, &expected_marker)
+                .map_err(|e| format!("failed to persist collab domain marker: {e}"))?;
+
+            let mut cfg = KernelConfig {
+                // Hard boundary: the kernel workdir is the isolated worktree, never main.
+                workdir: room_ctx.workspace_root.clone(),
+                permission_policy: BashPermissionPolicy::AlwaysAsk,
+                batch_read_files: false,
+                ..KernelConfig::default()
+            };
+            let explicit_model = model_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(m) = explicit_model {
+                let (resolved, _) = self.resolve_model_with_fallback(m).await?;
+                resolved.apply_to(&mut cfg);
+            } else if let Some(default_id) = self.catalog.default_model_id().await {
+                if let Some(resolved) = self.catalog.resolve_model(&default_id).await {
+                    resolved.apply_to(&mut cfg);
+                } else {
+                    return Err("no configured AI model available for collab room turn".to_string());
+                }
+            } else {
+                return Err("no configured AI model available for collab room turn".to_string());
+            }
+            cfg.metadata
+                .insert("collab_room_id".into(), room_ctx.room_id.clone());
+            cfg.metadata
+                .insert("collab_room_agent_id".into(), room_ctx.room_agent_id.clone());
+            cfg.metadata
+                .insert("collab_domain".into(), "sandbox_write".into());
+
+            struct CollabStreamingEventSink {
+                room_id: String,
+                room_agent_id: String,
+                session_id: String,
+                workspace_root: PathBuf,
+                room_memory_dir: PathBuf,
+                events: DaemonEventBus,
+            }
+            #[async_trait]
+            impl EventSinkPort for CollabStreamingEventSink {
+                fn emit(&self, event: KernelEvent) {
+                    match event {
+                        KernelEvent::Stream(flint_kernel::providers::StreamEvent::TextDelta(delta))
+                            if !delta.is_empty() =>
+                        {
+                            let mut clean = delta.replace(&self.session_id, "[redacted]");
+                            for path in [&self.workspace_root, &self.room_memory_dir] {
+                                if let Some(s) = path.to_str().filter(|s| s.len() >= 4) {
+                                    clean = clean.replace(s, "[redacted-path]");
+                                }
+                            }
+                            self.events.emit(
+                                "collab://agent-status",
+                                json!({
+                                    "roomId": self.room_id,
+                                    "roomAgentId": self.room_agent_id,
+                                    "status": "streaming",
+                                    "delta": clean,
+                                }),
+                            );
+                        }
+                        KernelEvent::ToolStarted { tool_name, .. } => {
+                            self.events.emit(
+                                "collab://agent-status",
+                                json!({
+                                    "roomId": self.room_id,
+                                    "roomAgentId": self.room_agent_id,
+                                    "status": "tool",
+                                    "toolName": tool_name,
+                                }),
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let event_sink: Arc<dyn EventSinkPort> = Arc::new(CollabStreamingEventSink {
+                room_id: room_ctx.room_id.clone(),
+                room_agent_id: room_ctx.room_agent_id.clone(),
+                session_id: session_id.clone(),
+                workspace_root: room_ctx.workspace_root.clone(),
+                room_memory_dir: room_ctx.room_memory_dir.clone(),
+                events: events.clone(),
+            });
+            let ports = HostPorts {
+                workspace: Arc::new(flint_kernel::LocalWorkspacePort::new(
+                    room_ctx.workspace_root.clone(),
+                )),
+                permissions: Arc::new(flint_harness::DenyAllMutationsPermissionPort),
+                user_input: None,
+                checkpoints: Arc::new(flint_kernel::NoopCheckpointPort),
+                events: event_sink,
+            };
+
+            let mut session = KernelSession::open_with_session_id(
+                &session_dir,
+                Some(&session_id),
+                COLLAB_SANDBOX_WRITE_PRESET_ID,
+                "",
+                cfg,
+                ports,
+            )
+            .map_err(|e| format!("failed to open collab sandbox kernel session: {e}"))?;
+
+            HarnessRegistry::apply_preset_instance(&mut session, &preset).await?;
+
+            // Guarantee zero MCP / Orchestration / Chief context scopes exist on this session.
+            let _ = session
+                .extensions()
+                .unmount_scope(self.mcp_tool_scope, session.tools())
+                .await;
+            let _ = session
+                .extensions()
+                .unmount_scope(self.orchestration_tool_scope, session.tools())
+                .await;
+            let _ = session
+                .extensions()
+                .unmount_scope(self.chief_context_scope, session.tools())
+                .await;
+            let _ = session
+                .extensions()
+                .unmount_scope(self.session_context_scope, session.tools())
+                .await;
+
+            let queue = session.queue();
+            let arc_sess = Arc::new(Mutex::new(session));
+            self.collab_contexts.insert(session_id.clone(), room_ctx);
+            self.queues.insert(session_id.clone(), queue);
+            self.sessions.insert(session_id.clone(), Arc::clone(&arc_sess));
+            arc_sess
+        };
+        drop(_gate);
+
+        self.touch_session(&session_id);
+        let effective_turn_id = turn_id
+            .filter(|id| !id.trim().is_empty())
+            .unwrap_or_else(|| format!("collab_turn_{}", uuid::Uuid::new_v4().simple()));
+
+        let mut guard = sess.lock().await;
+        if guard.preset_id() != COLLAB_SANDBOX_WRITE_PRESET_ID {
+            return Err("collab sandbox session preset invariant violated; refusing turn".to_string());
+        }
+        let outcome = guard
+            .submit_turn_with_id(Some(effective_turn_id), user_text, Vec::new())
+            .await;
+        Ok(outcome)
+    }
+
     pub fn steer_turn(
         &self,
         session_id: &str,

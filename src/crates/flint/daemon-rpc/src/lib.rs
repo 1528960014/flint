@@ -24,6 +24,7 @@ pub mod chat_ai;
 pub mod checkpoint_bridge;
 mod chief_delivery;
 pub mod collab_bridge;
+pub mod collab_worktree;
 pub mod config;
 pub mod extensions;
 pub mod filesystem;
@@ -47,6 +48,7 @@ pub mod spark_bus_runtime;
 pub mod spark_runtime_bridge;
 pub mod system;
 pub mod terminal;
+pub mod weixin_bridge;
 pub mod workspace;
 pub mod worktree_runtime;
 
@@ -483,6 +485,12 @@ pub fn register_all_commands_with_roots(
     let mobile_gateway_root = roots.user_root.clone();
     let collab_root_parent = roots.user_root.clone();
     let memory_home_dir = roots.memory_home_dir();
+    let weixin_bridge = Arc::new(weixin_bridge::DaemonWeixinBridge::with_roots(
+        &roots,
+        Arc::clone(&workspace_store),
+        Arc::clone(&session_store),
+    ));
+    remote_spark_voice_store.attach_weixin_bridge(Arc::clone(&weixin_bridge));
     let mcp_server = Arc::new(mcp_orchestration::DaemonMcpOrchestrationServer::new(
         roots,
         Arc::clone(&flint_native_store),
@@ -490,6 +498,7 @@ pub fn register_all_commands_with_roots(
         Arc::clone(&session_store),
         Arc::clone(&config_store),
     ));
+    mcp_server.attach_weixin_bridge(Arc::clone(&weixin_bridge));
     let mobile_gateway = Arc::new(mobile_gateway::MobileGatewayManager::new(
         mobile_gateway_root,
         app_version,
@@ -545,8 +554,12 @@ pub fn register_all_commands_with_roots(
         Arc::clone(&workspace_store),
     );
     mobile_gateway::register_mobile_gateway_commands(router, Arc::clone(&mobile_gateway));
+    weixin_bridge::register_weixin_bridge_commands(router, Arc::clone(&weixin_bridge));
     let collab_bridge = match collab_bridge_res {
         Ok(collab_bridge) => {
+            // Phase 2: hand the `acp` engine collab agents the real ACP bridge (weak ref,
+            // zero reference cycle) before the invoker is installed by `start_with_kernel`.
+            collab_bridge.set_acp_bridge(Arc::downgrade(&acp_bridge));
             collab_bridge::register_collab_commands(router, Arc::clone(&collab_bridge));
             let cb = Arc::clone(&collab_bridge);
             let km = Arc::clone(&kernel_manager);
@@ -567,6 +580,17 @@ pub fn register_all_commands_with_roots(
         let mobile_gateway = Arc::clone(&mobile_gateway);
         router.on_startup_with_router(move |live_router, events| {
             mobile_gateway.start_with_router(live_router, events);
+        });
+    }
+
+    {
+        let weixin_bridge = Arc::clone(&weixin_bridge);
+        router.on_startup_with_router(move |live_router, events| {
+            let bridge = Arc::clone(&weixin_bridge);
+            let live_router = Arc::clone(live_router);
+            tokio::spawn(async move {
+                bridge.start_if_enabled(&live_router, events).await;
+            });
         });
     }
 
@@ -659,12 +683,14 @@ pub fn register_all_commands_with_roots(
         let acp_bridge = Arc::clone(&acp_bridge);
         let mcp_server = Arc::clone(&mcp_server);
         let mobile_gateway = Arc::clone(&mobile_gateway);
+        let weixin_bridge = Arc::clone(&weixin_bridge);
         let collab_bridge = collab_bridge.clone();
         let remote_spark_voice_store = Arc::clone(&remote_spark_voice_store);
         async move {
             if let Some(cb) = collab_bridge {
                 cb.shutdown().await;
             }
+            weixin_bridge.shutdown().await;
             mobile_gateway.shutdown().await;
             mcp_server.shutdown().await;
             remote_spark_voice_store.shutdown().await;

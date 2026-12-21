@@ -391,6 +391,11 @@ async fn dot_mcp_auth_challenge_verification_and_refresh_before_expiry() {
             engine_type: ENGINE_TYPE_DOT_WEBHOOK.into(),
             role_preset: Some(DOT_ROLE_BUILDER.into()),
             endpoint_slug: Some("dot1".into()),
+            acp_client_id: None,
+            online_agent_capabilities: Vec::new(),
+            self_owned_trusted: false,
+            playbook: None,
+            handoff: None,
             sender_device_id: rt.device_id(),
             sender_display_name: "Alice".into(),
             sender_role: SenderRole::Human,
@@ -533,6 +538,9 @@ async fn dual_dot_webhook_relay_ping_pong_circuit_breaker_human_reset_idempotenc
             allow_project_memory_read: false,
             role_preset: Some(DOT_ROLE_BUILDER.into()),
             endpoint_slug: Some("dot1".into()),
+            acp_client_id: None,
+            capabilities: Vec::new(),
+            self_owned_trusted: false,
         },
     )
     .await
@@ -554,6 +562,9 @@ async fn dual_dot_webhook_relay_ping_pong_circuit_breaker_human_reset_idempotenc
             allow_project_memory_read: false,
             role_preset: Some(DOT_ROLE_REVIEWER.into()),
             endpoint_slug: Some("dot2".into()),
+            acp_client_id: None,
+            capabilities: Vec::new(),
+            self_owned_trusted: false,
         },
     )
     .await
@@ -813,6 +824,11 @@ async fn dual_dot_webhook_relay_ping_pong_circuit_breaker_human_reset_idempotenc
             engine_type: ENGINE_TYPE_DOT_WEBHOOK.into(),
             role_preset: Some(DOT_ROLE_BUILDER.into()),
             endpoint_slug: Some("dot1".into()),
+            acp_client_id: None,
+            online_agent_capabilities: Vec::new(),
+            self_owned_trusted: false,
+            playbook: None,
+            handoff: None,
             sender_device_id: rt.device_id(),
             sender_display_name: "Alice".into(),
             sender_role: SenderRole::Human,
@@ -1006,6 +1022,9 @@ async fn dot_mcp2_2026_07_28_discover_subscribe_standard_webhooks_and_unsubscrib
             allow_project_memory_read: false,
             role_preset: Some(DOT_ROLE_BUILDER.into()),
             endpoint_slug: Some("dot1".into()),
+            acp_client_id: None,
+            capabilities: Vec::new(),
+            self_owned_trusted: false,
         },
     )
     .await
@@ -1363,6 +1382,9 @@ async fn dot_mcp2_2026_07_28_discover_subscribe_standard_webhooks_and_unsubscrib
             allow_project_memory_read: false,
             role_preset: Some(DOT_ROLE_REVIEWER.into()),
             endpoint_slug: Some("dot2".into()),
+            acp_client_id: None,
+            capabilities: Vec::new(),
+            self_owned_trusted: false,
         },
     )
     .await

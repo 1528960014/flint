@@ -1,0 +1,76 @@
+.weixin-connect {
+  &__header-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    flex-wrap: wrap;
+  }
+
+  &__row-controls {
+    display: flex;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    flex-wrap: wrap;
+  }
+
+  &__pill-icon {
+    margin-right: 4px;
+    flex-shrink: 0;
+  }
+
+  &__message-wrap {
+    padding: var(--openbitfun-space-2) var(--openbitfun-space-5);
+  }
+
+  &__assistant-select {
+    min-width: 200px;
+  }
+
+  &__quota-box {
+    display: flex;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    flex-wrap: wrap;
+  }
+
+  &__qr-body {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--openbitfun-space-3);
+    padding: var(--openbitfun-space-2) 0;
+  }
+
+  &__qr-frame {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 240px;
+    height: 240px;
+    padding: var(--openbitfun-space-3);
+    border-radius: var(--openbitfun-radius-md);
+    border: 1px solid var(--openbitfun-color-border-subtle);
+    background: var(--openbitfun-color-surface-elevated);
+  }
+
+  &__qr-image {
+    width: 216px;
+    height: 216px;
+    object-fit: contain;
+    display: block;
+  }
+
+  &__qr-status {
+    text-align: center;
+    font-size: var(--openbitfun-type-body-sm-font-size);
+    color: var(--openbitfun-color-content-secondary);
+  }
+
+  &__verify-row {
+    display: flex;
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    width: 100%;
+    max-width: 280px;
+  }
+}

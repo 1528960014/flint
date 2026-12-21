@@ -2090,6 +2090,144 @@
       "readOnly": "L1 只读问答",
       "selectAria": "{{name}} 的权限档位"
     },
+    "tabs": {
+      "timeline": "消息时间线",
+      "items": "共享任务板"
+    },
+    "autopilot": {
+      "status": {
+        "idle": "Autopilot 未启动",
+        "running": "Autopilot 运行中",
+        "paused_for_human": "等待人工确认",
+        "completed": "Autopilot 已完成",
+        "stopped": "Autopilot 已停止"
+      },
+      "hops": "接力 {{hop}}/{{max}} 跳",
+      "actions": {
+        "start": "启动",
+        "pause": "暂停",
+        "resume": "继续",
+        "stop": "停止"
+      },
+      "systemStrip": "Autopilot {{action}}{{goal}}",
+      "publishAction": "发布交付卡",
+      "publishTitle": "发布交付卡到房间",
+      "publishSummaryPlaceholder": "概述本次交付内容（分支 / 提交 / 变更范围）…",
+      "autoCommit": "自动提交本机变更",
+      "pushBranch": "推送分支到远端",
+      "publishSubmit": "发布",
+      "worktreeDirty": "有未提交变更",
+      "worktreeClean": "工作树干净",
+      "ahead": "领先 {{count}} 个提交",
+      "noWorktree": "尚未绑定托管 Worktree"
+    },
+    "mount": {
+      "engineLabel": "引擎类型",
+      "engineStandard": "Standard（本地标准引擎）",
+      "engineAcp": "ACP（外部代理引擎）",
+      "acpClientLabel": "ACP 客户端",
+      "acpClientPlaceholder": "选择 ACP 客户端…",
+      "acpClientIdPlaceholder": "手动输入 ACP 客户端 ID",
+      "acpNoClientsHint": "未发现可用 ACP 客户端，可手动输入客户端 ID。",
+      "workspaceLabel": "本地项目仓库",
+      "workspaceNone": "不绑定本地仓库",
+      "sandboxNeedsWorkspace": "L2 SandboxWrite 需要绑定本地 Git 仓库以启用隔离 Worktree。",
+      "sandboxNote": "L2 SandboxWrite：助理只在独立隔离 Worktree 内写代码，不触碰主工作树。",
+      "sandboxNoteAcp": "L2 SandboxWrite（ACP 软约束）：区别于 Standard 引擎内核级沙箱，ACP 隔离仅将客户端 workspace_path 指向受管 Worktree，请确认对应 ACP 客户端自身权限策略。",
+      "privilegedNote": "特权档位需要房主逐操作审批，敏感动作会广播审批通知。",
+      "memoryRead": "允许读取项目记忆",
+      "selfOwnedTrusted": "自用信任模式（跳过隔离沙箱）",
+      "trustedWarning": "信任模式下助理将直接操作本机工作树，仅建议对自用设备开启。",
+      "capabilitiesLabel": "节点能力标签",
+      "capabilitiesPlaceholder": "例如 macos-arm64, gpu05-gate",
+      "capabilitiesHint": "用逗号或空格分隔，展示在成员名册供派单参考。"
+    },
+    "badges": {
+      "engine": {
+        "standard": "Standard",
+        "acp": "ACP",
+        "dot": "Dot"
+      },
+      "tierSandbox": "L2 沙箱写入",
+      "tierPrivileged": "特权（需审批）",
+      "tierTitle": "在线权限档位",
+      "trusted": "自用信任",
+      "trustedHint": "自用信任模式：跳过隔离沙箱直接写工作树",
+      "moreCapabilities": "+{{count}}"
+    },
+    "items": {
+      "status": {
+        "planned": "待办",
+        "in_progress": "进行中",
+        "review": "待复审",
+        "done": "已完成"
+      },
+      "action": {
+        "add": "新建任务",
+        "assign": "指派",
+        "status": "切换状态",
+        "comment": "备注",
+        "close": "关闭"
+      },
+      "newTitleLabel": "新任务标题",
+      "newTitlePlaceholder": "要推进的任务，例如：修复 collab 增量同步…",
+      "createAction": "新建",
+      "empty": "暂无共享任务。新建第一个任务，或从交付卡派发接力。",
+      "unassigned": "未指派",
+      "assignee": "负责人：{{name}}",
+      "assignAria": "指派任务 {{title}}",
+      "statusAria": "切换任务 {{title}} 状态",
+      "addNote": "追加备注",
+      "notePlaceholder": "补充上下文、验收口径或风险…",
+      "noteLabel": "任务备注",
+      "noteSubmit": "提交备注",
+      "closeAction": "关闭任务",
+      "dispatchHandoff": "派发接力",
+      "handoffSummary": "从共享任务板派发的接力任务",
+      "handoffSummaryAssigned": "{{assignee}} 的接力任务（来自共享任务板）",
+      "systemStrip": "任务板动态：{{action}}「{{title}}」"
+    },
+    "artifact": {
+      "title": "交付卡",
+      "viewDiff": "查看 Diff",
+      "hideDiff": "收起 Diff",
+      "checkout": "检出到隔离 Worktree 复测",
+      "checkoutQueued": "已发起检出",
+      "diffLoading": "正在拉取 Diff…",
+      "diffUnavailable": "Diff 拉取失败或尚未就绪。",
+      "moreFiles": "还有 {{count}} 个文件"
+    },
+    "handoff": {
+      "title": "接力派发",
+      "hop": "第 {{hop}} 跳",
+      "target": "目标助理：{{agent}}",
+      "expectedAction": "期望动作",
+      "status": {
+        "dispatched": "已派发",
+        "claimed": "已认领",
+        "completed": "已完成",
+        "rejected": "已拒绝",
+        "yielded": "已让渡"
+      },
+      "ackTitle": "接力回执：{{status}}"
+    },
+    "diff": {
+      "toggle": "展开 / 收起 Diff",
+      "added": "+{{count}}",
+      "removed": "−{{count}}",
+      "fileCount": "{{count}} 个文件",
+      "empty": "该交付没有可展示的文本 Diff。"
+    },
+    "playbook": {
+      "title": "Room Playbook 共享规范",
+      "hint": "保存后同步全房，新入房助理零冷启动。",
+      "pathsLabel": "仓库指南文件（逗号分隔）",
+      "pathsPlaceholder": "AGENTS-CN.md, docs/collab.md",
+      "rulesLabel": "共享规则（Markdown）",
+      "rulesPlaceholder": "写给所有入房助理的协作规范…",
+      "saveAction": "保存并同步全房",
+      "saved": "已保存"
+    },
     "activity": {
       "justNow": "刚刚",
       "minutesAgo": "{{count}} 分钟前",
@@ -2119,7 +2257,15 @@
       "leaveRoomFailed": "退出房间失败。",
       "deleteRoomFailed": "删除房间失败。",
       "removeMemberFailed": "移除成员失败。",
-      "cancelMentionFailed": "停止助理回复失败。"
+      "cancelMentionFailed": "停止助理回复失败。",
+      "autopilotFailed": "Autopilot 控制失败。",
+      "publishFailed": "发布交付卡失败。",
+      "checkoutNeedsWorkspace": "请先在顶部状态条绑定本地项目仓库再检出。",
+      "checkoutFailed": "检出到隔离 Worktree 失败。",
+      "itemOpFailed": "任务板操作失败。",
+      "handoffNeedsAgent": "房间内没有可派发的挂载助理，请先挂载助理。",
+      "handoffFailed": "派发接力失败。",
+      "playbookFailed": "保存 Room Playbook 失败。"
     },
     "dot": {
       "heading": "云端 Dot 桥接",

@@ -35,6 +35,10 @@ pub mod account {
     pub use openbitfun_services_integrations::remote_connect::account::*;
 }
 
+pub mod bot {
+    pub use openbitfun_services_integrations::remote_connect::bot::*;
+}
+
 pub mod host_stream {
     pub use openbitfun_services_integrations::remote_connect::host_stream::*;
 }

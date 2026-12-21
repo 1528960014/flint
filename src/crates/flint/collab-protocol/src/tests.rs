@@ -581,6 +581,9 @@ fn mounted_agent_info_dot_webhook_backward_compat_and_validation() {
         allow_project_memory_read: false,
         role_preset: Some(crate::DOT_ROLE_BUILDER.to_string()),
         endpoint_slug: Some("dot1".to_string()),
+        acp_client_id: None,
+        capabilities: Vec::new(),
+        self_owned_trusted: false,
     };
     assert!(dot.is_dot_webhook());
     let serialized = serde_json::to_value(&dot).unwrap();
@@ -605,4 +608,144 @@ fn mounted_agent_info_dot_webhook_backward_compat_and_validation() {
     assert_eq!(crate::MountedAgentInfo::normalize_role_preset("REVIEWER"), Some("reviewer"));
     assert_eq!(crate::MountedAgentInfo::normalize_role_preset("general"), Some("general"));
     assert_eq!(crate::MountedAgentInfo::normalize_role_preset("admin"), None);
+}
+
+#[test]
+fn phase2_backward_compatible_serde_and_new_event_constructors() {
+    // 1. Old Phase 1 JSON (missing Phase 2 fields) deserializes with defaults.
+    let legacy_json = serde_json::json!({
+        "roomAgentId": "alice123:assistant-1",
+        "principalId": "alice1234567890",
+        "assistantId": "assistant-1",
+        "displayName": "ArchAssistant",
+        "engineType": "standard",
+        "roleTags": [],
+        "accessTier": "read_only",
+        "offlineAccessTier": "observe",
+        "status": "idle",
+        "priority": 100,
+        "allowProjectMemoryRead": false,
+    });
+    let legacy: crate::MountedAgentInfo = serde_json::from_value(legacy_json).unwrap();
+    assert_eq!(legacy.acp_client_id, None);
+    assert!(legacy.capabilities.is_empty());
+    assert!(!legacy.self_owned_trusted);
+    assert!(!legacy.is_acp());
+    assert!(!legacy.is_dot_webhook());
+
+    // 2. ACP engine type detection + capabilities round-trip.
+    let acp = crate::MountedAgentInfo {
+        engine_type: crate::ENGINE_TYPE_ACP.to_string(),
+        acp_client_id: Some("acp_k3".to_string()),
+        capabilities: vec!["macos-arm64".to_string(), "gpu05-gate".to_string()],
+        self_owned_trusted: true,
+        ..legacy.clone()
+    };
+    assert!(acp.is_acp());
+    let val = serde_json::to_value(&acp).unwrap();
+    assert_eq!(val["acpClientId"], "acp_k3");
+    assert_eq!(val["capabilities"][0], "macos-arm64");
+    let decoded: crate::MountedAgentInfo = serde_json::from_value(val).unwrap();
+    assert_eq!(decoded, acp);
+
+    // 3. RoomPlaybook round-trip on room.meta (absent playbook stays None).
+    let pb = crate::RoomPlaybook {
+        repo_guide_paths: vec!["docs/ARCH.md".to_string()],
+        shared_rules_markdown: "# Rules\n- be terse".to_string(),
+    };
+    let meta = crate::RoomMetaPayload {
+        name: "Room".into(),
+        description: String::new(),
+        project_slug: None,
+        git_collab: None,
+        playbook: Some(pb.clone()),
+    };
+    let ev = crate::RoomEventPayload::room_meta(meta).unwrap();
+    assert_eq!(ev.as_room_meta().unwrap().playbook.as_ref().unwrap(), &pb);
+    let old_meta_json = serde_json::json!({ "name": "Old" });
+    let old_meta: crate::RoomMetaPayload = serde_json::from_value(old_meta_json).unwrap();
+    assert!(old_meta.playbook.is_none());
+
+    // 4. New constructors + as_* parsers for item.op / handoff.dispatch / handoff.ack /
+    //    autopilot.control; ArtifactRefPayload.sender_agent_id & HandoffDispatchPayload.artifact_refs.
+    let item_ev = crate::RoomEventPayload::item_op(crate::ItemOpPayload {
+        action: crate::ItemOpAction::Status,
+        item_id: "itm_1".into(),
+        title: None,
+        status: Some("in_progress".into()),
+        assignee: Some("agent-a".into()),
+        note: Some("moving".into()),
+    })
+    .unwrap();
+    assert_eq!(item_ev.kind, "item.op");
+    let op = item_ev.as_item_op().unwrap();
+    assert_eq!(op.item_id, "itm_1");
+    assert_eq!(op.status.as_deref(), Some("in_progress"));
+
+    let disp = crate::HandoffDispatchPayload {
+        handoff_id: "ho_1".into(),
+        autopilot_run_id: "ap_1".into(),
+        hop_index: 2,
+        target_agent_id: "bob:agent".into(),
+        objective: "fix build".into(),
+        expected_action: "commit".into(),
+        done_criteria: vec!["cargo test passes".into()],
+        summary: String::new(),
+        artifact_refs: vec!["evt_art1".into()],
+        is_manual: false,
+    };
+    let disp_ev = crate::RoomEventPayload::handoff_dispatch(disp.clone()).unwrap();
+    assert_eq!(disp_ev.as_handoff_dispatch().unwrap(), disp);
+
+    let ack_ev = crate::RoomEventPayload::handoff_ack(crate::HandoffAckPayload {
+        handoff_id: "ho_1".into(),
+        status: crate::HandoffAckStatus::Completed,
+        note: Some("done".into()),
+    })
+    .unwrap();
+    assert_eq!(ack_ev.kind, "handoff.ack");
+    assert!(ack_ev.as_handoff_ack().is_some());
+
+    let ctl_ev = crate::RoomEventPayload::autopilot_control(crate::AutopilotControlPayload {
+        autopilot_run_id: "ap_1".into(),
+        action: crate::AutopilotAction::Pause,
+        max_handoff_hops: Some(8),
+        goal: Some("ship".into()),
+    })
+    .unwrap();
+    assert_eq!(ctl_ev.kind, "autopilot.control");
+    assert!(ctl_ev.as_autopilot_control().is_some());
+
+    let art = crate::ArtifactRefPayload {
+        thread_id: None,
+        git_remote_ref: Some("origin/collab/x".into()),
+        branch: Some("collab/x".into()),
+        commit_sha: Some("abc123".into()),
+        diff_stats: Some("+12 -3".into()),
+        summary: "shipped".into(),
+        relative_paths: vec!["src/lib.rs".into()],
+        sender_agent_id: Some("alice:agent".into()),
+    };
+    let art_ev = crate::RoomEventPayload::artifact_ref(art.clone()).unwrap();
+    assert_eq!(art_ev.as_artifact_ref().unwrap().sender_agent_id, art.sender_agent_id);
+
+    // 5. Legacy artifact JSON without senderAgentId deserializes with default.
+    let legacy_art: crate::ArtifactRefPayload =
+        serde_json::from_value(serde_json::json!({ "summary": "old" })).unwrap();
+    assert_eq!(legacy_art.sender_agent_id, None);
+    let legacy_disp: crate::HandoffDispatchPayload = serde_json::from_value(serde_json::json!({
+        "handoffId": "ho_2", "autopilotRunId": "ap_2", "hopIndex": 0, "targetAgentId": "x", "objective": "y"
+    }))
+    .unwrap();
+    assert!(legacy_disp.artifact_refs.is_empty());
+
+    // 6. All new kinds are known + supported for projection.
+    for kind in ["item.op", "handoff.dispatch", "handoff.ack", "autopilot.control"] {
+        assert!(crate::RoomEventPayload {
+            schema_version: crate::COLLAB_PROTOCOL_VERSION,
+            kind: kind.to_string(),
+            data: serde_json::json!({}),
+        }
+        .is_supported_for_projection());
+    }
 }

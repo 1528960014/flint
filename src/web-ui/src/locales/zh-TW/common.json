@@ -2005,7 +2005,8 @@
       "today": "今天",
       "yesterday": "昨天",
       "scrollToBottom": "回到底部",
-      "agentThinking": "{{name}} 正在思考…"
+      "agentThinking": "{{name}} 正在思考…",
+      "agentTool": "正在呼叫 {{tool}}…"
     },
     "message": {
       "selfBadge": "你",
@@ -2028,15 +2029,32 @@
       "createRoom": "新建房間",
       "joinRoom": "加入房間",
       "send": "傳送",
+      "stopAgent": "停止",
+      "cancel": "取消",
+      "confirm": "確認",
+      "retry": "重試",
+      "dismiss": "關閉提示",
       "reconnect": "重連中繼",
       "generateInvite": "產生邀請碼",
       "copyInvite": "複製邀請碼",
       "copied": "已複製",
-      "mountAgent": "掛載助理"
+      "mountAgent": "掛載助理",
+      "unmountAgent": "卸載助理",
+      "renameRoom": "重新命名房間",
+      "saveRename": "儲存名稱",
+      "leaveRoom": "退出房間",
+      "confirmLeaveRoom": "確認退出",
+      "deleteRoom": "刪除房間",
+      "confirmDeleteRoom": "確認刪除",
+      "removeMember": "移除成員",
+      "confirmRemoveMember": "確認移除",
+      "confirmDelete": "確認刪除"
     },
     "forms": {
+      "searchRoomsPlaceholder": "篩選房間…",
       "roomNamePlaceholder": "房間名稱",
       "roomNameLabel": "房間名稱",
+      "advancedRelaySummary": "進階設定：自訂中繼伺服器（可選）",
       "relayUrlPlaceholder": "中繼位址（例如 wss://relay.example.com/v2/room）",
       "relayUrlLabel": "中繼位址",
       "displayNamePlaceholder": "你的顯示名稱",
@@ -2072,6 +2090,144 @@
       "readOnly": "L1 唯讀問答",
       "selectAria": "{{name}} 的權限檔位"
     },
+    "tabs": {
+      "timeline": "訊息時間線",
+      "items": "共享任務板"
+    },
+    "autopilot": {
+      "status": {
+        "idle": "Autopilot 未啟動",
+        "running": "Autopilot 執行中",
+        "paused_for_human": "等待人工確認",
+        "completed": "Autopilot 已完成",
+        "stopped": "Autopilot 已停止"
+      },
+      "hops": "接力 {{hop}}/{{max}} 跳",
+      "actions": {
+        "start": "啟動",
+        "pause": "暫停",
+        "resume": "繼續",
+        "stop": "停止"
+      },
+      "systemStrip": "Autopilot {{action}}{{goal}}",
+      "publishAction": "發布交付卡",
+      "publishTitle": "發布交付卡到房間",
+      "publishSummaryPlaceholder": "概述本次交付內容（分支 / 提交 / 變更範圍）…",
+      "autoCommit": "自動提交本機變更",
+      "pushBranch": "推送分支到遠端",
+      "publishSubmit": "發布",
+      "worktreeDirty": "有未提交變更",
+      "worktreeClean": "工作樹乾淨",
+      "ahead": "領先 {{count}} 個提交",
+      "noWorktree": "尚未綁定託管 Worktree"
+    },
+    "mount": {
+      "engineLabel": "引擎類型",
+      "engineStandard": "Standard（本地標準引擎）",
+      "engineAcp": "ACP（外部代理引擎）",
+      "acpClientLabel": "ACP 用戶端",
+      "acpClientPlaceholder": "選擇 ACP 用戶端…",
+      "acpClientIdPlaceholder": "手動輸入 ACP 用戶端 ID",
+      "acpNoClientsHint": "未發現可用 ACP 用戶端，可手動輸入用戶端 ID。",
+      "workspaceLabel": "本地專案倉庫",
+      "workspaceNone": "不綁定本地倉庫",
+      "sandboxNeedsWorkspace": "L2 SandboxWrite 需要綁定本地 Git 倉庫以啟用隔離 Worktree。",
+      "sandboxNote": "L2 SandboxWrite：助理只在獨立隔離 Worktree 內寫程式，不會碰主工作樹。",
+      "sandboxNoteAcp": "L2 SandboxWrite（ACP 軟約束）：區別於 Standard 引擎核心級沙箱，ACP 隔離僅將用戶端 workspace_path 指向託管 Worktree，請確認對應 ACP 用戶端自身權限策略。",
+      "privilegedNote": "特權檔位需要房主逐操作審批，敏感動作會廣播審批通知。",
+      "memoryRead": "允許讀取專案記憶",
+      "selfOwnedTrusted": "自用信任模式（跳過隔離沙箱）",
+      "trustedWarning": "信任模式下助理將直接操作本機工作樹，僅建議對自用裝置開啟。",
+      "capabilitiesLabel": "節點能力標籤",
+      "capabilitiesPlaceholder": "例如 macos-arm64, gpu05-gate",
+      "capabilitiesHint": "以逗號或空格分隔，展示在成員名冊供派單參考。"
+    },
+    "badges": {
+      "engine": {
+        "standard": "Standard",
+        "acp": "ACP",
+        "dot": "Dot"
+      },
+      "tierSandbox": "L2 沙箱寫入",
+      "tierPrivileged": "特權（需審批）",
+      "tierTitle": "線上權限檔位",
+      "trusted": "自用信任",
+      "trustedHint": "自用信任模式：跳過隔離沙箱直接寫工作樹",
+      "moreCapabilities": "+{{count}}"
+    },
+    "items": {
+      "status": {
+        "planned": "待辦",
+        "in_progress": "進行中",
+        "review": "待複審",
+        "done": "已完成"
+      },
+      "action": {
+        "add": "新增任務",
+        "assign": "指派",
+        "status": "切換狀態",
+        "comment": "備註",
+        "close": "關閉"
+      },
+      "newTitleLabel": "新任務標題",
+      "newTitlePlaceholder": "要推進的任務，例如：修復 collab 增量同步…",
+      "createAction": "新增",
+      "empty": "暫無共享任務。新增第一個任務，或從交付卡派發接力。",
+      "unassigned": "未指派",
+      "assignee": "負責人：{{name}}",
+      "assignAria": "指派任務 {{title}}",
+      "statusAria": "切換任務 {{title}} 狀態",
+      "addNote": "追加備註",
+      "notePlaceholder": "補充上下文、驗收口徑或風險…",
+      "noteLabel": "任務備註",
+      "noteSubmit": "提交備註",
+      "closeAction": "關閉任務",
+      "dispatchHandoff": "派發接力",
+      "handoffSummary": "從共享任務板派發的接力任務",
+      "handoffSummaryAssigned": "{{assignee}} 的接力任務（來自共享任務板）",
+      "systemStrip": "任務板動態：{{action}}「{{title}}」"
+    },
+    "artifact": {
+      "title": "交付卡",
+      "viewDiff": "查看 Diff",
+      "hideDiff": "收起 Diff",
+      "checkout": "檢出到隔離 Worktree 複測",
+      "checkoutQueued": "已發起檢出",
+      "diffLoading": "正在擷取 Diff…",
+      "diffUnavailable": "Diff 擷取失敗或尚未就緒。",
+      "moreFiles": "還有 {{count}} 個檔案"
+    },
+    "handoff": {
+      "title": "接力派發",
+      "hop": "第 {{hop}} 跳",
+      "target": "目標助理：{{agent}}",
+      "expectedAction": "期望動作",
+      "status": {
+        "dispatched": "已派發",
+        "claimed": "已認領",
+        "completed": "已完成",
+        "rejected": "已拒絕",
+        "yielded": "已讓渡"
+      },
+      "ackTitle": "接力回執：{{status}}"
+    },
+    "diff": {
+      "toggle": "展開 / 收起 Diff",
+      "added": "+{{count}}",
+      "removed": "−{{count}}",
+      "fileCount": "{{count}} 個檔案",
+      "empty": "該交付沒有可展示的文字 Diff。"
+    },
+    "playbook": {
+      "title": "Room Playbook 共享規範",
+      "hint": "儲存後同步全房，新入房助理零冷啟動。",
+      "pathsLabel": "倉庫指南檔案（逗號分隔）",
+      "pathsPlaceholder": "AGENTS-CN.md, docs/collab.md",
+      "rulesLabel": "共享規則（Markdown）",
+      "rulesPlaceholder": "寫給所有入房助理的協作規範…",
+      "saveAction": "儲存並同步全房",
+      "saved": "已儲存"
+    },
     "activity": {
       "justNow": "剛剛",
       "minutesAgo": "{{count}} 分鐘前",
@@ -2095,7 +2251,21 @@
       "mountAgentFailed": "掛載本地助理失敗。",
       "updateTierFailed": "更新權限檔位失敗。",
       "sendMessageFailed": "傳送加密訊息失敗。",
-      "connectFailed": "連線中繼失敗。"
+      "connectFailed": "連線中繼失敗。",
+      "unmountAgentFailed": "卸載本機助理失敗。",
+      "renameRoomFailed": "重新命名房間失敗。",
+      "leaveRoomFailed": "退出房間失敗。",
+      "deleteRoomFailed": "刪除房間失敗。",
+      "removeMemberFailed": "移除成員失敗。",
+      "cancelMentionFailed": "停止助理回覆失敗。",
+      "autopilotFailed": "Autopilot 控制失敗。",
+      "publishFailed": "發布交付卡失敗。",
+      "checkoutNeedsWorkspace": "請先在頂部狀態條綁定本地專案倉庫再檢出。",
+      "checkoutFailed": "檢出到隔離 Worktree 失敗。",
+      "itemOpFailed": "任務板操作失敗。",
+      "handoffNeedsAgent": "房間內沒有可派發的掛載助理，請先掛載助理。",
+      "handoffFailed": "派發接力失敗。",
+      "playbookFailed": "儲存 Room Playbook 失敗。"
     },
     "dot": {
       "heading": "雲端 Dot 橋接",

@@ -45,7 +45,9 @@ use crate::engine::{
 };
 use crate::error::CollabRoomError;
 use crate::journal::TimelineItem;
-use crate::policy::{wrap_untrusted_peer_message, PolicyGuard};
+use crate::policy::{
+    wrap_untrusted_peer_message_ex, PolicyGuard,
+};
 
 /// Live host-to-UI events emitted onto the host event sink.
 pub const COLLAB_ROOM_UPDATED_EVENT: &str = "collab://room-updated";
@@ -86,7 +88,7 @@ pub struct CollabRoomDetailResponse {
 }
 
 /// Host-constructed invocation context passed to [`CollabAgentInvoker`] when a locally mounted
-/// agent is explicitly `@mention`ed.
+/// agent is explicitly `@mention`ed or targeted by a Phase 2 `handoff.dispatch`.
 #[derive(Debug, Clone)]
 pub struct CollabAgentInvocation {
     pub room_id: String,
@@ -99,6 +101,16 @@ pub struct CollabAgentInvocation {
     pub engine_type: String,
     pub role_preset: Option<String>,
     pub endpoint_slug: Option<String>,
+    /// Phase 2: opaque ACP client id for `acp` engine agents.
+    pub acp_client_id: Option<String>,
+    /// Phase 2: mounted agent's advertised capabilities (e.g. `"gpu05-gate"`, `"electron-build"`).
+    pub online_agent_capabilities: Vec<String>,
+    /// Phase 2: same-owner self-use trust mode (skips external untrusted peer wrapping).
+    pub self_owned_trusted: bool,
+    /// Phase 2: room playbook (repo guide paths + shared rules markdown) for prompt assembly.
+    pub playbook: Option<flint_collab_protocol::RoomPlaybook>,
+    /// Phase 2: set only when this turn was triggered by a `handoff.dispatch` job.
+    pub handoff: Option<flint_collab_protocol::HandoffDispatchPayload>,
     pub sender_device_id: String,
     pub sender_display_name: String,
     pub sender_role: SenderRole,
@@ -337,6 +349,7 @@ impl CollabRuntime {
                                 .manager
                                 .replay_deferred_envelopes(&room.room_id, rt.is_owner_online());
                             rt.dispatch_pending_mention_jobs(&room.room_id).await;
+                            rt.dispatch_pending_handoff_jobs(&room.room_id).await;
                         }
                     }
                 }
@@ -635,6 +648,167 @@ impl CollabRuntime {
                 offline_access_tier,
                 allow_project_memory_read,
             )
+            .map_err(|e| e.to_string())?;
+        self.publish_room_envelope(room_id, &envelope).await;
+        self.broadcast_local_presence(room_id).await;
+        self.emit_event(COLLAB_ROOM_UPDATED_EVENT, json!({ "roomId": room_id }));
+        Ok(summary)
+    }
+
+    // -----------------------------------------------------------------------
+    // Phase 2: item board / artifacts / handoffs / Autopilot (Lane 2/3 surface)
+    // -----------------------------------------------------------------------
+
+    /// Phase 2: update the room playbook and broadcast `room.meta`.
+    pub async fn update_playbook(
+        &self,
+        room_id: &str,
+        playbook: Option<flint_collab_protocol::RoomPlaybook>,
+    ) -> Result<RoomSummaryView, String> {
+        let (summary, envelope) = self
+            .manager
+            .update_playbook(room_id, playbook)
+            .map_err(|e| e.to_string())?;
+        if self.publish_room_envelope(room_id, &envelope).await {
+            let _ = self.manager.delete_pending_broadcast(room_id, &envelope.event_id);
+        }
+        self.emit_event(COLLAB_ROOM_UPDATED_EVENT, json!({ "roomId": room_id }));
+        Ok(summary)
+    }
+
+    /// Phase 2: post an `item.op` board event and project it atomically.
+    pub async fn post_item_op(
+        self: &Arc<Self>,
+        room_id: &str,
+        op: flint_collab_protocol::ItemOpPayload,
+    ) -> Result<TimelineItem, String> {
+        let (item, envelope) = self
+            .manager
+            .post_item_op(room_id, op)
+            .map_err(|e| e.to_string())?;
+        if self.publish_room_envelope(room_id, &envelope).await {
+            let _ = self.manager.delete_pending_broadcast(room_id, &envelope.event_id);
+        }
+        self.emit_event(
+            COLLAB_MESSAGE_EVENT,
+            serde_json::to_value(&item).unwrap_or(Value::Null),
+        );
+        self.emit_event(COLLAB_ROOM_UPDATED_EVENT, json!({ "roomId": room_id }));
+        Ok(item)
+    }
+
+    /// Phase 2: post an `artifact.ref` event and project it atomically.
+    pub async fn post_artifact_ref(
+        self: &Arc<Self>,
+        room_id: &str,
+        art: flint_collab_protocol::ArtifactRefPayload,
+    ) -> Result<TimelineItem, String> {
+        let (item, envelope) = self
+            .manager
+            .post_artifact_ref(room_id, art)
+            .map_err(|e| e.to_string())?;
+        if self.publish_room_envelope(room_id, &envelope).await {
+            let _ = self.manager.delete_pending_broadcast(room_id, &envelope.event_id);
+        }
+        self.emit_event(
+            COLLAB_MESSAGE_EVENT,
+            serde_json::to_value(&item).unwrap_or(Value::Null),
+        );
+        self.emit_event(COLLAB_ROOM_UPDATED_EVENT, json!({ "roomId": room_id }));
+        Ok(item)
+    }
+
+    /// Phase 2: dispatch a handoff to `target_agent_id`; when the target is a locally mounted
+    /// agent whose tier allows triggers, drives the durable handoff execution dispatcher.
+    pub async fn dispatch_handoff(
+        self: &Arc<Self>,
+        room_id: &str,
+        handoff: flint_collab_protocol::HandoffDispatchPayload,
+    ) -> Result<TimelineItem, String> {
+        let (item, envelope) = self
+            .manager
+            .dispatch_handoff(room_id, handoff)
+            .map_err(|e| e.to_string())?;
+        if self.publish_room_envelope(room_id, &envelope).await {
+            let _ = self.manager.delete_pending_broadcast(room_id, &envelope.event_id);
+        }
+        self.emit_event(
+            COLLAB_MESSAGE_EVENT,
+            serde_json::to_value(&item).unwrap_or(Value::Null),
+        );
+        self.emit_event(COLLAB_ROOM_UPDATED_EVENT, json!({ "roomId": room_id }));
+        self.dispatch_pending_handoff_jobs(room_id).await;
+        Ok(item)
+    }
+
+    /// Phase 2: acknowledge a handoff (claimed/completed/rejected/yielded).
+    pub async fn ack_handoff(
+        self: &Arc<Self>,
+        room_id: &str,
+        ack: flint_collab_protocol::HandoffAckPayload,
+    ) -> Result<TimelineItem, String> {
+        let (item, envelope) = self
+            .manager
+            .ack_handoff(room_id, ack)
+            .map_err(|e| e.to_string())?;
+        if self.publish_room_envelope(room_id, &envelope).await {
+            let _ = self.manager.delete_pending_broadcast(room_id, &envelope.event_id);
+        }
+        self.emit_event(
+            COLLAB_MESSAGE_EVENT,
+            serde_json::to_value(&item).unwrap_or(Value::Null),
+        );
+        self.emit_event(COLLAB_ROOM_UPDATED_EVENT, json!({ "roomId": room_id }));
+        Ok(item)
+    }
+
+    /// Phase 2: control the room Autopilot (Start/Pause/Resume/Stop).
+    pub async fn control_autopilot(
+        self: &Arc<Self>,
+        room_id: &str,
+        control: flint_collab_protocol::AutopilotControlPayload,
+    ) -> Result<TimelineItem, String> {
+        let (item, envelope) = self
+            .manager
+            .control_autopilot(room_id, control)
+            .map_err(|e| e.to_string())?;
+        if self.publish_room_envelope(room_id, &envelope).await {
+            let _ = self.manager.delete_pending_broadcast(room_id, &envelope.event_id);
+        }
+        self.emit_event(
+            COLLAB_MESSAGE_EVENT,
+            serde_json::to_value(&item).unwrap_or(Value::Null),
+        );
+        self.emit_event(COLLAB_ROOM_UPDATED_EVENT, json!({ "roomId": room_id }));
+        Ok(item)
+    }
+
+    /// Phase 2 extended mount (L2 SandboxWrite tiers + ACP/extended fields).
+    pub async fn mount_agent_extended(
+        &self,
+        room_id: &str,
+        agent: MountedAgentInfo,
+    ) -> Result<RoomSummaryView, String> {
+        let (summary, envelope) = self
+            .manager
+            .mount_agent_extended(room_id, agent)
+            .map_err(|e| e.to_string())?;
+        self.publish_room_envelope(room_id, &envelope).await;
+        self.broadcast_local_presence(room_id).await;
+        self.emit_event(COLLAB_ROOM_UPDATED_EVENT, json!({ "roomId": room_id }));
+        Ok(summary)
+    }
+
+    /// Phase 2: update extended config of a locally mounted agent.
+    pub async fn update_agent_config(
+        &self,
+        room_id: &str,
+        room_agent_id: &str,
+        input: crate::engine::UpdateAgentConfigInput,
+    ) -> Result<RoomSummaryView, String> {
+        let (summary, envelope) = self
+            .manager
+            .update_agent_config(room_id, room_agent_id, input)
             .map_err(|e| e.to_string())?;
         self.publish_room_envelope(room_id, &envelope).await;
         self.broadcast_local_presence(room_id).await;
@@ -1040,12 +1214,13 @@ impl CollabRuntime {
                 trigger.sender_display_name, trigger.body_markdown
             )
         };
-        let wrapped_peer_message = wrap_untrusted_peer_message(
+        let wrapped_peer_message = wrap_untrusted_peer_message_ex(
             &trigger.room_id,
             &trigger.sender_device_id,
             &trigger.sender_display_name,
             trigger.sender_role,
             &peer_body_with_context,
+            PolicyGuard::classify_peer(grant.self_owned_trusted),
         );
 
         let allowed_tools = PolicyGuard::read_only_tool_allowlist();
@@ -1061,6 +1236,11 @@ impl CollabRuntime {
             engine_type: grant.engine_type.clone(),
             role_preset: grant.role_preset.clone(),
             endpoint_slug: grant.endpoint_slug.clone(),
+            acp_client_id: grant.acp_client_id.clone(),
+            online_agent_capabilities: grant.capabilities.clone(),
+            self_owned_trusted: grant.self_owned_trusted,
+            playbook: self.manager.load_room_playbook(&trigger.room_id).ok().flatten(),
+            handoff: None,
             sender_device_id: trigger.sender_device_id.clone(),
             sender_display_name: trigger.sender_display_name.clone(),
             sender_role: trigger.sender_role,
@@ -1249,6 +1429,246 @@ impl CollabRuntime {
                 );
             }
         }
+    }
+
+    /// Unified durable Phase 2 handoff dispatcher — same `BEGIN IMMEDIATE` + lease fencing as
+    /// `@mention` jobs, serialized per `(room_id, room_agent_id, thread_key)`.
+    async fn dispatch_pending_handoff_jobs(self: &Arc<Self>, room_id: &str) {
+        while let Ok(Some(lease)) = self.manager.claim_handoff(room_id) {
+            let rt = Arc::clone(self);
+            tokio::spawn(async move {
+                rt.execute_handoff_job(lease).await;
+            });
+        }
+    }
+
+    async fn execute_handoff_job(self: Arc<Self>, lease: crate::jobs::HandoffLease) {
+        let trigger = lease.trigger.clone();
+        let _permit = match self.mention_semaphore.clone().acquire_owned().await {
+            Ok(p) => p,
+            Err(_) => {
+                let _ = self.manager.end_handoff_lease(&lease, "failed");
+                return;
+            }
+        };
+        let thread_key = trigger
+            .thread_id
+            .clone()
+            .unwrap_or_else(|| "main".to_string());
+        let lane_key = format!("{}:{}:{}", trigger.room_id, trigger.agent.room_agent_id, thread_key);
+        let lane = self.mention_lane_lock(&lane_key).await;
+        let _lane_guard = lane.lock().await;
+
+        // Full post-queue re-authorization (same fencing as mention leases, Phase 2).
+        let workspace_root = match self
+            .manager
+            .check_handoff_lease(&lease, self.is_owner_online(), true)
+        {
+            Ok(path) => path,
+            Err(_) => {
+                let _ = self.manager.end_handoff_lease(&lease, "revoked");
+                return;
+            }
+        };
+        if !trigger.effective_tier.allows_agent_trigger() {
+            let _ = self.manager.end_handoff_lease(&lease, "denied");
+            return;
+        }
+
+        let candidate_sid = format!(
+            "collab_{}_{}",
+            trigger.room_id.chars().take(10).collect::<String>(),
+            uuid::Uuid::new_v4().simple()
+        );
+        let (local_session_id, reused_session) = match self.manager.get_or_create_agent_session(
+            &trigger.room_id,
+            &trigger.agent.room_agent_id,
+            &thread_key,
+            &candidate_sid,
+        ) {
+            Ok(pair) => pair,
+            Err(err) => {
+                warn!("collab_runtime: failed to allocate handoff session mapping: {err}");
+                let _ = self.manager.end_handoff_lease(&lease, "failed");
+                return;
+            }
+        };
+        let room_memory_dir = match self.manager.room_memory_dir_checked(&trigger.room_id) {
+            Ok(dir) => {
+                if let Err(err) = std::fs::create_dir_all(&dir) {
+                    warn!("collab_runtime: failed to initialize room memory dir: {err}");
+                    let _ = self.manager.end_handoff_lease(&lease, "failed");
+                    return;
+                }
+                dir
+            }
+            Err(err) => {
+                warn!("collab_runtime: invalid room memory dir: {err}");
+                let _ = self.manager.end_handoff_lease(&lease, "failed");
+                return;
+            }
+        };
+
+        let playbook = self
+            .manager
+            .load_room_playbook(&trigger.room_id)
+            .ok()
+            .flatten();
+        let handoff = trigger.handoff.clone();
+        let objective_message = format!(
+            "[Autopilot handoff #{hop} from {from}]\nObjective: {objective}\nExpected action: {action}\nDone criteria:\n{criteria}",
+            hop = handoff.hop_index,
+            from = trigger.sender_display_name,
+            objective = handoff.objective,
+            action = if handoff.expected_action.trim().is_empty() {
+                "(unspecified)".to_string()
+            } else {
+                handoff.expected_action.clone()
+            },
+            criteria = handoff
+                .done_criteria
+                .iter()
+                .map(|c| format!("- {c}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+        let wrapped_peer_message = wrap_untrusted_peer_message_ex(
+            &trigger.room_id,
+            &trigger.sender_device_id,
+            &trigger.sender_display_name,
+            SenderRole::Agent,
+            &objective_message,
+            PolicyGuard::classify_peer(trigger.agent.self_owned_trusted),
+        );
+
+        let invocation = CollabAgentInvocation {
+            room_id: trigger.room_id.clone(),
+            event_id: trigger.event_id.clone(),
+            thread_key: thread_key.clone(),
+            local_session_id: local_session_id.clone(),
+            reused_session,
+            room_agent_id: trigger.agent.room_agent_id.clone(),
+            assistant_id: trigger.agent.assistant_id.clone(),
+            engine_type: trigger.agent.engine_type.clone(),
+            role_preset: trigger.agent.role_preset.clone(),
+            endpoint_slug: trigger.agent.endpoint_slug.clone(),
+            acp_client_id: trigger.agent.acp_client_id.clone(),
+            online_agent_capabilities: trigger.agent.capabilities.clone(),
+            self_owned_trusted: trigger.agent.self_owned_trusted,
+            playbook,
+            handoff: Some(handoff),
+            sender_device_id: trigger.sender_device_id.clone(),
+            sender_display_name: trigger.sender_display_name.clone(),
+            sender_role: SenderRole::Agent,
+            effective_tier: trigger.effective_tier,
+            allowed_tools: PolicyGuard::read_only_tool_allowlist(),
+            allow_project_memory_read: trigger.agent.allow_project_memory_read,
+            room_memory_dir: room_memory_dir.clone(),
+            workspace_root: workspace_root.clone(),
+            wrapped_peer_message,
+            raw_peer_message: objective_message,
+        };
+
+        self.emit_event(
+            COLLAB_AGENT_STATUS_EVENT,
+            json!({
+                "roomId": trigger.room_id,
+                "roomAgentId": trigger.agent.room_agent_id,
+                "displayName": trigger.agent.display_name,
+                "threadKey": thread_key,
+                "eventId": trigger.event_id,
+                "handoffId": trigger.handoff.handoff_id,
+                "status": "thinking",
+            }),
+        );
+
+        // Heartbeat the handoff lease every 30s so long-running turns never lose their lease.
+        let hb_rt = Arc::clone(&self);
+        let hb_lease = crate::jobs::HandoffLease {
+            trigger: lease.trigger.clone(),
+            claim: lease.claim.clone(),
+        };
+        let hb_task = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(30));
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                let still_online = hb_rt.is_owner_online();
+                if still_online {
+                    hb_rt.touch_owner_activity();
+                }
+                if hb_rt
+                    .manager
+                    .check_handoff_lease(&hb_lease, still_online, true)
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+
+        let invoker = self.invoker.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let invoke_outcome = invoker.invoke(invocation).await;
+        hb_task.abort();
+
+        match invoke_outcome {
+            Ok(Some(reply_text)) if !reply_text.trim().is_empty() => {
+                let clean_reply = scrub_agent_reply(
+                    &reply_text,
+                    &local_session_id,
+                    &room_memory_dir,
+                    &workspace_root,
+                    self.manager.collab_root(),
+                );
+                match self.manager.commit_handoff_reply(
+                    &lease,
+                    clean_reply,
+                    trigger.agent.display_name.clone(),
+                    self.is_owner_online(),
+                ) {
+                    Ok((item, env)) => {
+                        if self.publish_room_envelope(&trigger.room_id, &env).await {
+                            let _ = self
+                                .manager
+                                .delete_pending_broadcast(&trigger.room_id, &env.event_id);
+                        }
+                        self.emit_event(
+                            COLLAB_MESSAGE_EVENT,
+                            serde_json::to_value(&item).unwrap_or(Value::Null),
+                        );
+                    }
+                    Err(err) => {
+                        warn!(
+                            "collab_runtime: failed to commit handoff reply for '{}': {}",
+                            trigger.agent.room_agent_id, err
+                        );
+                        let _ = self.manager.end_handoff_lease(&lease, "failed");
+                    }
+                }
+            }
+            Ok(_) => {
+                let _ = self.manager.end_handoff_lease(&lease, "completed");
+            }
+            Err(err) => {
+                warn!(
+                    "collab_runtime: handoff invocation failed for '{}': {}",
+                    trigger.agent.room_agent_id, err
+                );
+                let _ = self.manager.end_handoff_lease(&lease, "failed");
+            }
+        }
+        self.emit_event(
+            COLLAB_AGENT_STATUS_EVENT,
+            json!({
+                "roomId": trigger.room_id,
+                "roomAgentId": trigger.agent.room_agent_id,
+                "displayName": trigger.agent.display_name,
+                "threadKey": thread_key,
+                "eventId": trigger.event_id,
+                "handoffId": trigger.handoff.handoff_id,
+                "status": "idle",
+            }),
+        );
     }
 
     fn build_recent_room_context(
@@ -1875,8 +2295,13 @@ async fn handle_inbound_relay_frame(
                             );
                         }
                         rt.emit_event(COLLAB_ROOM_UPDATED_EVENT, json!({ "roomId": room_id }));
-                        if !outcome.triggered_mentions.is_empty() {
-                            rt.dispatch_pending_mention_jobs(room_id).await;
+                        if !outcome.triggered_mentions.is_empty() || !outcome.triggered_handoffs.is_empty() {
+                            if !outcome.triggered_mentions.is_empty() {
+                                rt.dispatch_pending_mention_jobs(room_id).await;
+                            }
+                            if !outcome.triggered_handoffs.is_empty() {
+                                rt.dispatch_pending_handoff_jobs(room_id).await;
+                            }
                         }
                     }
                 }
@@ -2034,6 +2459,7 @@ async fn handle_inbound_relay_frame(
                                 rt.manager.replay_deferred_envelopes(room_id, rt.is_owner_online())
                             {
                                 let mut has_mentions = false;
+                                let mut has_handoffs = false;
                                 for out in replayed {
                                     if out.inserted {
                                         if let Some(ref item) = out.item {
@@ -2045,10 +2471,16 @@ async fn handle_inbound_relay_frame(
                                         if !out.triggered_mentions.is_empty() {
                                             has_mentions = true;
                                         }
+                                        if !out.triggered_handoffs.is_empty() {
+                                            has_handoffs = true;
+                                        }
                                     }
                                 }
                                 if has_mentions {
                                     rt.dispatch_pending_mention_jobs(room_id).await;
+                                }
+                                if has_handoffs {
+                                    rt.dispatch_pending_handoff_jobs(room_id).await;
                                 }
                             }
 
@@ -2191,6 +2623,7 @@ async fn handle_inbound_relay_frame(
                 } => {
                     let mut any_inserted = false;
                     let mut any_mentions = false;
+                    let mut any_handoffs = false;
                     for env in envelopes {
                         match rt
                             .manager
@@ -2207,6 +2640,9 @@ async fn handle_inbound_relay_frame(
                                 if !outcome.triggered_mentions.is_empty() {
                                     any_mentions = true;
                                 }
+                                if !outcome.triggered_handoffs.is_empty() {
+                                    any_handoffs = true;
+                                }
                             }
                             Err(CollabRoomError::MissingEpochKey { .. }) => {
                                 let _ = rt.manager.store_deferred_envelope(room_id, &env, None);
@@ -2220,6 +2656,9 @@ async fn handle_inbound_relay_frame(
                     // Unified mention consumer across SyncVectorBatch as well as real-time/spool (P1-09)!
                     if any_mentions {
                         rt.dispatch_pending_mention_jobs(room_id).await;
+                    }
+                    if any_handoffs {
+                        rt.dispatch_pending_handoff_jobs(room_id).await;
                     }
                     // Paginated continuation if more missing events remain (P1-10)!
                     if has_more {

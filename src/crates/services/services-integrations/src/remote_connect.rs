@@ -8,6 +8,7 @@
 //! session/runtime hosts stay in `openbitfun-core` until their ports are explicit.
 
 pub mod account;
+pub mod bot;
 mod chat_projection;
 pub mod device;
 pub mod device_crypto;

@@ -398,6 +398,10 @@ async fn production_kernel_collab_e2e_isolates_memory_blocks_mutations_and_retur
                 allow_project_memory_read: false,
                 role_preset: None,
                 endpoint_slug: None,
+                // Phase 2 extended mount fields (Phase 1 defaults).
+                acp_client_id: None,
+                capabilities: Vec::new(),
+                self_owned_trusted: false,
             },
             Some(ws_a.clone()),
         )

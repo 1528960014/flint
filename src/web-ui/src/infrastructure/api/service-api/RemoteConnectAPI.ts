@@ -145,6 +145,7 @@ export interface RemoteConnectFormState {
 export interface WeixinQrStartResponse {
   session_key: string;
   qr_image_url: string;
+  qr_svg?: string | null;
   message: string;
 }
 
@@ -160,9 +161,37 @@ export interface WeixinQrPollResponse {
   status: WeixinQrPollStatus;
   message: string;
   qr_image_url: string | null;
+  qr_svg?: string | null;
   ilink_token: string | null;
   bot_account_id: string | null;
   base_url: string | null;
+}
+
+export interface WeixinStatus {
+  connected: boolean;
+  running: boolean;
+  has_credentials: boolean;
+  requires_login: boolean;
+  bot_account_id: string | null;
+  owner_bound: boolean;
+  owner_peer_hint: string | null;
+  default_assistant_id: string | null;
+  active_assistant_id: string | null;
+  active_assistant_name: string | null;
+  active_session_id: string | null;
+  proactive_push_enabled: boolean;
+  quota_remaining: number;
+  quota_max: number;
+  quota_exhausted: boolean;
+  pending_outbound_count: number;
+  last_error: string | null;
+  last_inbound_at_ms: number | null;
+  last_outbound_at_ms: number | null;
+}
+
+export interface WeixinUpdateConfigRequest {
+  default_assistant_id?: string | null;
+  proactive_push_enabled?: boolean;
 }
 
 export interface AccountLoginResult {
@@ -445,7 +474,97 @@ class RemoteConnectAPIService {
     }
   }
 
+  // ── Native WeChat (iLink) Direct Connect ────────────────────────────────
 
+  async weixinQrStart(baseUrl?: string | null): Promise<WeixinQrStartResponse> {
+    try {
+      return await this.adapter.request<WeixinQrStartResponse>('weixin_qr_start', {
+        request: {
+          ...(baseUrl ? { base_url: baseUrl } : {}),
+        },
+      });
+    } catch (e) {
+      log.error('weixinQrStart failed', e);
+      throw e;
+    }
+  }
+
+  async weixinQrPoll(
+    sessionKey: string,
+    verifyCode?: string | null,
+    baseUrl?: string | null,
+  ): Promise<WeixinQrPollResponse> {
+    try {
+      return await this.adapter.request<WeixinQrPollResponse>('weixin_qr_poll', {
+        request: {
+          session_key: sessionKey,
+          ...(verifyCode ? { verify_code: verifyCode } : {}),
+          ...(baseUrl ? { base_url: baseUrl } : {}),
+        },
+      });
+    } catch (e) {
+      log.error('weixinQrPoll failed', e);
+      throw e;
+    }
+  }
+
+  async weixinStart(credentials?: {
+    ilinkToken: string;
+    botAccountId: string;
+    baseUrl?: string | null;
+  }): Promise<WeixinStatus> {
+    try {
+      return await this.adapter.request<WeixinStatus>('weixin_start', {
+        request: credentials
+          ? {
+              ilink_token: credentials.ilinkToken,
+              bot_account_id: credentials.botAccountId,
+              ...(credentials.baseUrl ? { base_url: credentials.baseUrl } : {}),
+            }
+          : {},
+      });
+    } catch (e) {
+      log.error('weixinStart failed', e);
+      throw e;
+    }
+  }
+
+  async weixinStop(clearCredentials = false): Promise<WeixinStatus> {
+    try {
+      return await this.adapter.request<WeixinStatus>('weixin_stop', {
+        request: {
+          clear_credentials: clearCredentials,
+        },
+      });
+    } catch (e) {
+      log.error('weixinStop failed', e);
+      throw e;
+    }
+  }
+
+  async weixinStatus(): Promise<WeixinStatus> {
+    try {
+      return await this.adapter.request<WeixinStatus>('weixin_status', {});
+    } catch (e) {
+      log.error('weixinStatus failed', e);
+      throw e;
+    }
+  }
+
+  async weixinUpdateConfig(config: WeixinUpdateConfigRequest): Promise<WeixinStatus> {
+    try {
+      return await this.adapter.request<WeixinStatus>('weixin_update_config', {
+        request: config,
+      });
+    } catch (e) {
+      log.error('weixinUpdateConfig failed', e);
+      throw e;
+    }
+  }
+
+  onWeixinStatusChanged(callback: (status: WeixinStatus) => void): () => void {
+    return api.listen('weixin://status-changed', callback);
+  }
 }
 
 export const remoteConnectAPI = new RemoteConnectAPIService();

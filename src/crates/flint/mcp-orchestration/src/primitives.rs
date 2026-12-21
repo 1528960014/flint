@@ -532,6 +532,170 @@ pub trait FingerprintBrowserBackend: Send + Sync {
     fn fingerprint_browser_stop(&self, arguments: Value) -> Result<Value, McpToolError>;
 }
 
+/// Optional host-managed WeChat iLink proactive push adapter (`wechat_send_*`).
+pub trait WeixinBackend: Send + Sync {
+    fn wechat_send_message(&self, arguments: Value) -> Result<Value, McpToolError>;
+    fn wechat_send_file(&self, arguments: Value) -> Result<Value, McpToolError>;
+}
+
+// ---------------------------------------------------------------------------
+// Collab Room relay primitives (Phase 2, Lane 3)
+// ---------------------------------------------------------------------------
+
+/// An `@mention` target inside a `collab_post` message. Wire-compatible with
+/// the room protocol `MentionTarget` (`roomAgentId` required, others optional).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollabMention {
+    pub room_agent_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// `collab_read_feed` — read the room's decrypted timeline plus the shared
+/// task board, artifact cards, handoff ledger, and Autopilot state summary.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollabReadFeedRequest {
+    pub room_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    /// Return only events strictly after this event id (chronological order).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_event_id: Option<String>,
+    /// Max timeline events returned (clamped 1..=500, default 200).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// Optional caller identity (room-scoped `roomAgentId`) used for tier checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_room_agent_id: Option<String>,
+}
+
+/// `collab_post` — post a chat message to the room (optionally in a thread).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollabPostRequest {
+    pub room_id: String,
+    /// MCP wire name is `body` (kept for ergonomics), serde alias below.
+    #[serde(alias = "body")]
+    pub body_markdown: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<CollabMention>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to_event_id: Option<String>,
+    /// Optional caller identity (room-scoped `roomAgentId`) used for tier checks
+    /// and display-name attribution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_room_agent_id: Option<String>,
+    /// Optional explicit display name override for the posted message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_display_name: Option<String>,
+}
+
+/// `collab_item_update` action, wire-compatible with the room `item.op` actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CollabItemAction {
+    Add,
+    Assign,
+    Status,
+    Comment,
+    Close,
+}
+
+/// `collab_item_update` — create or update an item on the room's shared board.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollabItemUpdateRequest {
+    pub room_id: String,
+    pub action: Option<CollabItemAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_room_agent_id: Option<String>,
+}
+
+/// `collab_publish_artifact` — collect the room's managed worktree diff/commits
+/// and publish an `artifact.ref` delivery card to the room.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollabPublishArtifactRequest {
+    pub room_id: String,
+    pub summary: String,
+    /// Required to resolve the authorized local workspace backing the room worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    /// Commit the managed worktree changes before publishing (default true).
+    #[serde(default = "default_true")]
+    pub auto_commit: bool,
+    /// Push the artifact branch to the git remote (default false).
+    #[serde(default)]
+    pub push_branch: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_room_agent_id: Option<String>,
+}
+
+/// `collab_handoff` — dispatch a structured handoff order to another mounted
+/// agent in the room (the target host checks out the worktree and executes the
+/// objective under Autopilot hop/stagnation circuit breakers).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollabHandoffRequest {
+    pub room_id: String,
+    pub target_agent_id: String,
+    pub objective: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_action: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub done_criteria: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artifact_refs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// Tie this handoff to an existing Autopilot run (hop indexes advance).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autopilot_run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_room_agent_id: Option<String>,
+}
+
+/// `collab_yield_to_human` — yield a blocked or disputed run back to the
+/// humans: pauses the Autopilot run (`paused_for_human`) and posts a clear
+/// decision request message to the room.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollabYieldToHumanRequest {
+    pub room_id: String,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocking_questions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suggested_options: Vec<String>,
+    /// Pause this Autopilot run; defaults to the room's active run when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autopilot_run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_room_agent_id: Option<String>,
+}
+
 // ---------------------------------------------------------------------------
 // Backend contract
 // ---------------------------------------------------------------------------
@@ -556,6 +720,48 @@ pub trait OrchestrationBackend: Send + Sync {
 
     fn new_chat(&self, request: NewChatRequest) -> Result<NewChatResponse, McpToolError>;
     fn board_post(&self, request: BoardPostRequest) -> Result<BoardPostResponse, McpToolError>;
+
+    // -- Collab Room relay primitives (Phase 2, Lane 3) ---------------------
+    // Default implementations fail with UNAVAILABLE so every existing
+    // `OrchestrationBackend` implementor keeps compiling unchanged; hosts that
+    // run a Collab Room override them with the daemon bridge. Every override
+    // must enforce room-scope isolation: the response may only carry data of
+    // the requested `roomId`, never keys, relay routing secrets, or other rooms.
+    fn collab_read_feed(&self, request: CollabReadFeedRequest) -> Result<Value, McpToolError> {
+        let _ = request;
+        Err(not_available("collab_read_feed"))
+    }
+
+    fn collab_post(&self, request: CollabPostRequest) -> Result<Value, McpToolError> {
+        let _ = request;
+        Err(not_available("collab_post"))
+    }
+
+    fn collab_item_update(&self, request: CollabItemUpdateRequest) -> Result<Value, McpToolError> {
+        let _ = request;
+        Err(not_available("collab_item_update"))
+    }
+
+    fn collab_publish_artifact(
+        &self,
+        request: CollabPublishArtifactRequest,
+    ) -> Result<Value, McpToolError> {
+        let _ = request;
+        Err(not_available("collab_publish_artifact"))
+    }
+
+    fn collab_handoff(&self, request: CollabHandoffRequest) -> Result<Value, McpToolError> {
+        let _ = request;
+        Err(not_available("collab_handoff"))
+    }
+
+    fn collab_yield_to_human(
+        &self,
+        request: CollabYieldToHumanRequest,
+    ) -> Result<Value, McpToolError> {
+        let _ = request;
+        Err(not_available("collab_yield_to_human"))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -570,6 +776,7 @@ pub struct FlintOrchestrationTools<B: OrchestrationBackend> {
     super_agent: Option<Arc<dyn SuperAgentBackend>>,
     background_jobs: Option<Arc<dyn BackgroundJobBackend>>,
     fingerprint_browser: Option<Arc<dyn FingerprintBrowserBackend>>,
+    weixin: Option<Arc<dyn WeixinBackend>>,
     default_workspace_root: Option<String>,
 }
 
@@ -581,6 +788,7 @@ impl<B: OrchestrationBackend> FlintOrchestrationTools<B> {
             super_agent: None,
             background_jobs: None,
             fingerprint_browser: None,
+            weixin: None,
             default_workspace_root: None,
         }
     }
@@ -605,6 +813,11 @@ impl<B: OrchestrationBackend> FlintOrchestrationTools<B> {
         fingerprint_browser: Arc<dyn FingerprintBrowserBackend>,
     ) -> Self {
         self.fingerprint_browser = Some(fingerprint_browser);
+        self
+    }
+
+    pub fn with_weixin(mut self, weixin: Arc<dyn WeixinBackend>) -> Self {
+        self.weixin = Some(weixin);
         self
     }
 
@@ -950,6 +1163,149 @@ impl<B: OrchestrationBackend> FlintOrchestrationTools<B> {
             )),
             other => Err(McpToolError::not_found(format!(
                 "Unknown fingerprint browser tool: {other}"
+            ))),
+        }
+    }
+
+    fn call_weixin(
+        &self,
+        name: &str,
+        arguments: &Value,
+    ) -> Result<McpToolCallResult, McpToolError> {
+        let wx = self.weixin.as_ref().ok_or_else(|| {
+            McpToolError::unavailable("Flint WeChat integration is not enabled on this host")
+        })?;
+        match name {
+            "wechat_send_message" => Ok(McpToolCallResult::write(
+                wx.wechat_send_message(arguments.clone())?,
+            )),
+            "wechat_send_file" => Ok(McpToolCallResult::write(
+                wx.wechat_send_file(arguments.clone())?,
+            )),
+            other => Err(McpToolError::not_found(format!(
+                "Unknown WeChat tool: {other}"
+            ))),
+        }
+    }
+
+    fn call_collab(
+        &self,
+        name: &str,
+        arguments: &Value,
+    ) -> Result<McpToolCallResult, McpToolError> {
+        match name {
+            "collab_read_feed" => {
+                let mut request: CollabReadFeedRequest = parse_args(arguments)?;
+                if request.room_id.trim().is_empty() {
+                    return Err(McpToolError::invalid_params("roomId must not be empty"));
+                }
+                request.room_id = request.room_id.trim().to_string();
+                if let Some(limit) = request.limit {
+                    request.limit = Some(limit.clamp(1, 500));
+                }
+                Ok(McpToolCallResult::read(
+                    self.backend.collab_read_feed(request)?,
+                ))
+            }
+            "collab_post" => {
+                let request: CollabPostRequest = parse_args(arguments)?;
+                if request.room_id.trim().is_empty() {
+                    return Err(McpToolError::invalid_params("roomId must not be empty"));
+                }
+                if request.body_markdown.trim().is_empty() {
+                    return Err(McpToolError::invalid_params("body must not be empty"));
+                }
+                for mention in &request.mentions {
+                    if mention.room_agent_id.trim().is_empty() {
+                        return Err(McpToolError::invalid_params(
+                            "mentions[].roomAgentId must not be empty",
+                        ));
+                    }
+                }
+                Ok(McpToolCallResult::write(self.backend.collab_post(request)?))
+            }
+            "collab_item_update" => {
+                let request: CollabItemUpdateRequest = parse_args(arguments)?;
+                if request.room_id.trim().is_empty() {
+                    return Err(McpToolError::invalid_params("roomId must not be empty"));
+                }
+                let action = request.action.ok_or_else(|| {
+                    McpToolError::invalid_params("action must be one of add/assign/status/comment/close")
+                })?;
+                let item_id = request
+                    .item_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let title = request
+                    .title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                match action {
+                    CollabItemAction::Add => {
+                        if title.is_none() {
+                            return Err(McpToolError::invalid_params(
+                                "title is required for the add action",
+                            ));
+                        }
+                    }
+                    CollabItemAction::Assign
+                    | CollabItemAction::Status
+                    | CollabItemAction::Comment
+                    | CollabItemAction::Close => {
+                        if item_id.is_none() {
+                            return Err(McpToolError::invalid_params(
+                                "itemId is required for this action",
+                            ));
+                        }
+                    }
+                }
+                Ok(McpToolCallResult::write(
+                    self.backend.collab_item_update(request)?,
+                ))
+            }
+            "collab_publish_artifact" => {
+                let request: CollabPublishArtifactRequest = parse_args(arguments)?;
+                if request.room_id.trim().is_empty() {
+                    return Err(McpToolError::invalid_params("roomId must not be empty"));
+                }
+                if request.summary.trim().is_empty() {
+                    return Err(McpToolError::invalid_params("summary must not be empty"));
+                }
+                Ok(McpToolCallResult::write(
+                    self.backend.collab_publish_artifact(request)?,
+                ))
+            }
+            "collab_handoff" => {
+                let request: CollabHandoffRequest = parse_args(arguments)?;
+                if request.room_id.trim().is_empty() {
+                    return Err(McpToolError::invalid_params("roomId must not be empty"));
+                }
+                if request.target_agent_id.trim().is_empty() {
+                    return Err(McpToolError::invalid_params(
+                        "targetAgentId must not be empty",
+                    ));
+                }
+                if request.objective.trim().is_empty() {
+                    return Err(McpToolError::invalid_params("objective must not be empty"));
+                }
+                Ok(McpToolCallResult::write(self.backend.collab_handoff(request)?))
+            }
+            "collab_yield_to_human" => {
+                let request: CollabYieldToHumanRequest = parse_args(arguments)?;
+                if request.room_id.trim().is_empty() {
+                    return Err(McpToolError::invalid_params("roomId must not be empty"));
+                }
+                if request.reason.trim().is_empty() {
+                    return Err(McpToolError::invalid_params("reason must not be empty"));
+                }
+                Ok(McpToolCallResult::write(
+                    self.backend.collab_yield_to_human(request)?,
+                ))
+            }
+            other => Err(McpToolError::not_found(format!(
+                "Unknown collab tool: {other}"
             ))),
         }
     }
@@ -1594,6 +1950,161 @@ impl<B: OrchestrationBackend> ToolProvider for FlintOrchestrationTools<B> {
             ));
         }
 
+        if self.weixin.is_some() {
+            tools.push(McpToolDefinition::new(
+                "wechat_send_message",
+                "Send a proactive text message to the user's linked WeChat account. Use when a \
+                 long-running task finishes or when the user asks to be notified on WeChat. \
+                 Automatically formats for narrow mobile screens, enforces the proactive push \
+                 toggle and single-owner binding, and respects the 9-message proactive quota.",
+                super::protocol::object_schema(
+                    props(vec![("text", schema::non_empty_string())]),
+                    &["text"],
+                ),
+            ));
+            tools.push(McpToolDefinition::new(
+                "wechat_send_file",
+                "Send a local PDF, image, or document file (up to 30 MiB) to the user's linked \
+                 WeChat account, optionally followed by a short text caption.",
+                super::protocol::object_schema(
+                    props(vec![
+                        ("path", schema::non_empty_string()),
+                        ("caption", schema::string()),
+                    ]),
+                    &["path"],
+                ),
+            ));
+        }
+
+        // Collab Room relay tools are always registered so every engine can
+        // discover them; backends without a Collab Room answer UNAVAILABLE.
+        tools.push(McpToolDefinition::new(
+            "collab_read_feed",
+            "Read a Collab Room's decrypted timeline plus the shared task board, artifact cards, \
+             handoff ledger, and Autopilot state summary. Supports thread filtering, incremental \
+             reads via sinceEventId, and a result limit.",
+            super::protocol::object_schema(
+                props(vec![
+                    ("roomId", schema::non_empty_string()),
+                    ("threadId", schema::string()),
+                    ("sinceEventId", schema::string()),
+                    ("limit", schema::integer(1)),
+                    ("callerRoomAgentId", schema::string()),
+                ]),
+                &["roomId"],
+            ),
+        ));
+        tools.push(McpToolDefinition::new(
+            "collab_post",
+            "Post a chat message to a Collab Room (optionally inside a thread) and mention \
+             mounted agents to wake them.",
+            super::protocol::object_schema(
+                props(vec![
+                    ("roomId", schema::non_empty_string()),
+                    ("body", schema::non_empty_string()),
+                    ("threadId", schema::string()),
+                    (
+                        "mentions",
+                        schema::array_of(json!({
+                            "type": "object",
+                            "properties": {
+                                "roomAgentId": { "type": "string", "minLength": 1 },
+                                "principalId": { "type": "string" },
+                                "displayName": { "type": "string" }
+                            },
+                            "required": ["roomAgentId"],
+                            "additionalProperties": false
+                        })),
+                    ),
+                    ("replyToEventId", schema::string()),
+                    ("callerRoomAgentId", schema::string()),
+                    ("senderDisplayName", schema::string()),
+                ]),
+                &["roomId", "body"],
+            ),
+        ));
+        tools.push(McpToolDefinition::new(
+            "collab_item_update",
+            "Create or update an item on the room's shared task board. `add` requires `title`; \
+             `assign`/`status`/`comment`/`close` require `itemId`.",
+            super::protocol::object_schema(
+                props(vec![
+                    ("roomId", schema::non_empty_string()),
+                    (
+                        "action",
+                        json!({
+                            "type": "string",
+                            "enum": ["add", "assign", "status", "comment", "close"]
+                        }),
+                    ),
+                    ("itemId", schema::string()),
+                    ("title", schema::string()),
+                    ("status", schema::string()),
+                    ("assignee", schema::string()),
+                    ("note", schema::string()),
+                    ("callerRoomAgentId", schema::string()),
+                ]),
+                &["roomId", "action"],
+            ),
+        ));
+        tools.push(McpToolDefinition::new(
+            "collab_publish_artifact",
+            "Collect the room's managed isolated worktree diff/commits and publish an \
+             `artifact.ref` delivery card to the room. Requires an authorized local workspaceId.",
+            super::protocol::object_schema(
+                props(vec![
+                    ("roomId", schema::non_empty_string()),
+                    ("summary", schema::non_empty_string()),
+                    ("workspaceId", schema::string()),
+                    ("threadId", schema::string()),
+                    ("autoCommit", schema::boolean()),
+                    ("pushBranch", schema::boolean()),
+                    ("callerRoomAgentId", schema::string()),
+                ]),
+                &["roomId", "summary"],
+            ),
+        ));
+        tools.push(McpToolDefinition::new(
+            "collab_handoff",
+            "Dispatch a structured handoff order to another mounted agent in the room. The target \
+             host checks out the managed worktree and executes the objective under the Autopilot \
+             hop/stagnation circuit breakers.",
+            super::protocol::object_schema(
+                props(vec![
+                    ("roomId", schema::non_empty_string()),
+                    ("targetAgentId", schema::non_empty_string()),
+                    ("objective", schema::non_empty_string()),
+                    ("expectedAction", schema::string()),
+                    (
+                        "doneCriteria",
+                        schema::array_of(schema::non_empty_string()),
+                    ),
+                    ("artifactRefs", schema::array_of(schema::non_empty_string())),
+                    ("summary", schema::string()),
+                    ("autopilotRunId", schema::string()),
+                    ("callerRoomAgentId", schema::string()),
+                ]),
+                &["roomId", "targetAgentId", "objective"],
+            ),
+        ));
+        tools.push(McpToolDefinition::new(
+            "collab_yield_to_human",
+            "Yield a blocked or disputed Autopilot run back to the humans: pauses the run \
+             (paused_for_human) and posts a clear decision request with blocking questions and \
+             suggested options to the room.",
+            super::protocol::object_schema(
+                props(vec![
+                    ("roomId", schema::non_empty_string()),
+                    ("reason", schema::non_empty_string()),
+                    ("blockingQuestions", schema::array_of(schema::non_empty_string())),
+                    ("suggestedOptions", schema::array_of(schema::non_empty_string())),
+                    ("autopilotRunId", schema::string()),
+                    ("callerRoomAgentId", schema::string()),
+                ]),
+                &["roomId", "reason"],
+            ),
+        ));
+
         tools
     }
 
@@ -1647,6 +2158,13 @@ impl<B: OrchestrationBackend> ToolProvider for FlintOrchestrationTools<B> {
             | "fingerprint_browser_list_profiles"
             | "fingerprint_browser_launch"
             | "fingerprint_browser_stop" => self.call_fingerprint_browser(name, arguments),
+            "wechat_send_message" | "wechat_send_file" => self.call_weixin(name, arguments),
+            "collab_read_feed"
+            | "collab_post"
+            | "collab_item_update"
+            | "collab_publish_artifact"
+            | "collab_handoff"
+            | "collab_yield_to_human" => self.call_collab(name, arguments),
             other => Err(McpToolError::not_found(format!("Unknown tool: {other}"))),
         }
     }

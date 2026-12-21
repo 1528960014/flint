@@ -2090,6 +2090,144 @@
       "readOnly": "L1 ReadOnly",
       "selectAria": "Access tier for {{name}}"
     },
+    "tabs": {
+      "timeline": "Timeline",
+      "items": "Shared items"
+    },
+    "autopilot": {
+      "status": {
+        "idle": "Autopilot idle",
+        "running": "Autopilot running",
+        "paused_for_human": "Waiting for human",
+        "completed": "Autopilot completed",
+        "stopped": "Autopilot stopped"
+      },
+      "hops": "Handoff {{hop}}/{{max}}",
+      "actions": {
+        "start": "Start",
+        "pause": "Pause",
+        "resume": "Resume",
+        "stop": "Stop"
+      },
+      "systemStrip": "Autopilot {{action}}{{goal}}",
+      "publishAction": "Publish delivery card",
+      "publishTitle": "Publish delivery card to the room",
+      "publishSummaryPlaceholder": "Summarize the delivery (branch / commit / scope)…",
+      "autoCommit": "Auto-commit local changes",
+      "pushBranch": "Push branch to remote",
+      "publishSubmit": "Publish",
+      "worktreeDirty": "Dirty worktree",
+      "worktreeClean": "Worktree clean",
+      "ahead": "{{count}} commits ahead",
+      "noWorktree": "No managed worktree bound"
+    },
+    "mount": {
+      "engineLabel": "Engine",
+      "engineStandard": "Standard (local engine)",
+      "engineAcp": "ACP (external agent engine)",
+      "acpClientLabel": "ACP client",
+      "acpClientPlaceholder": "Pick an ACP client…",
+      "acpClientIdPlaceholder": "Enter ACP client id manually",
+      "acpNoClientsHint": "No enabled ACP client found; enter the client id manually.",
+      "workspaceLabel": "Local project repo",
+      "workspaceNone": "No local repo bound",
+      "sandboxNeedsWorkspace": "L2 SandboxWrite needs a bound local Git repo for isolated worktrees.",
+      "sandboxNote": "L2 SandboxWrite: the agent writes only inside an isolated worktree, never your main worktree.",
+      "sandboxNoteAcp": "L2 SandboxWrite (ACP soft constraint): unlike the Standard engine's kernel-level sandbox, ACP isolation only sets the client's workspace_path to the managed worktree. Verify the ACP client's own permissions.",
+      "privilegedNote": "Privileged tier requires per-action owner approval; sensitive actions broadcast approval notices.",
+      "memoryRead": "Allow project memory read",
+      "selfOwnedTrusted": "Self-owned trusted mode (skip sandbox)",
+      "trustedWarning": "In trusted mode the agent writes to your main worktree directly; only enable it on your own devices.",
+      "capabilitiesLabel": "Node capability tags",
+      "capabilitiesPlaceholder": "e.g. macos-arm64, gpu05-gate",
+      "capabilitiesHint": "Comma or space separated; shown on the roster for dispatch hints."
+    },
+    "badges": {
+      "engine": {
+        "standard": "Standard",
+        "acp": "ACP",
+        "dot": "Dot"
+      },
+      "tierSandbox": "L2 SandboxWrite",
+      "tierPrivileged": "Privileged (approval)",
+      "tierTitle": "Online access tier",
+      "trusted": "Trusted",
+      "trustedHint": "Self-owned trusted mode: writes the main worktree without sandboxing",
+      "moreCapabilities": "+{{count}}"
+    },
+    "items": {
+      "status": {
+        "planned": "Planned",
+        "in_progress": "In progress",
+        "review": "In review",
+        "done": "Done"
+      },
+      "action": {
+        "add": "Added item",
+        "assign": "Assigned",
+        "status": "Status",
+        "comment": "Comment",
+        "close": "Closed"
+      },
+      "newTitleLabel": "New item title",
+      "newTitlePlaceholder": "What to drive next, e.g. fix collab incremental sync…",
+      "createAction": "Create",
+      "empty": "No shared items yet. Create the first one, or dispatch a handoff from a delivery card.",
+      "unassigned": "Unassigned",
+      "assignee": "Assignee: {{name}}",
+      "assignAria": "Assign item {{title}}",
+      "statusAria": "Change status of {{title}}",
+      "addNote": "Add note",
+      "notePlaceholder": "Context, acceptance criteria, or risks…",
+      "noteLabel": "Item note",
+      "noteSubmit": "Submit note",
+      "closeAction": "Close item",
+      "dispatchHandoff": "Dispatch handoff",
+      "handoffSummary": "Handoff dispatched from the shared items board",
+      "handoffSummaryAssigned": "Handoff for {{assignee}} (from the shared items board)",
+      "systemStrip": "Items board: {{action}} \"{{title}}\""
+    },
+    "artifact": {
+      "title": "Delivery card",
+      "viewDiff": "View diff",
+      "hideDiff": "Hide diff",
+      "checkout": "Checkout to isolated worktree",
+      "checkoutQueued": "Checkout started",
+      "diffLoading": "Fetching diff…",
+      "diffUnavailable": "Diff fetch failed or not ready yet.",
+      "moreFiles": "{{count}} more files"
+    },
+    "handoff": {
+      "title": "Handoff dispatch",
+      "hop": "Hop {{hop}}",
+      "target": "Target agent: {{agent}}",
+      "expectedAction": "Expected action",
+      "status": {
+        "dispatched": "Dispatched",
+        "claimed": "Claimed",
+        "completed": "Completed",
+        "rejected": "Rejected",
+        "yielded": "Yielded"
+      },
+      "ackTitle": "Handoff ack: {{status}}"
+    },
+    "diff": {
+      "toggle": "Expand / collapse diff",
+      "added": "+{{count}}",
+      "removed": "−{{count}}",
+      "fileCount": "{{count}} files",
+      "empty": "This delivery has no text diff to show."
+    },
+    "playbook": {
+      "title": "Room Playbook",
+      "hint": "Saved to the whole room so newly mounted assistants cold-start with the same rules.",
+      "pathsLabel": "Repo guide files (comma separated)",
+      "pathsPlaceholder": "AGENTS-CN.md, docs/collab.md",
+      "rulesLabel": "Shared rules (Markdown)",
+      "rulesPlaceholder": "Collaboration rules for every agent joining the room…",
+      "saveAction": "Save & sync room",
+      "saved": "Saved"
+    },
     "activity": {
       "justNow": "just now",
       "minutesAgo": "{{count}} min ago",
@@ -2119,7 +2257,15 @@
       "leaveRoomFailed": "Failed to leave room.",
       "deleteRoomFailed": "Failed to delete room.",
       "removeMemberFailed": "Failed to remove member.",
-      "cancelMentionFailed": "Failed to stop assistant reply."
+      "cancelMentionFailed": "Failed to stop assistant reply.",
+      "autopilotFailed": "Failed to control Autopilot.",
+      "publishFailed": "Failed to publish the delivery card.",
+      "checkoutNeedsWorkspace": "Bind a local project repo in the top bar before checking out.",
+      "checkoutFailed": "Failed to check out into the isolated worktree.",
+      "itemOpFailed": "Items board operation failed.",
+      "handoffNeedsAgent": "No mounted agent to dispatch; mount one first.",
+      "handoffFailed": "Failed to dispatch the handoff.",
+      "playbookFailed": "Failed to save the Room Playbook."
     },
     "dot": {
       "heading": "Cloud Dot Bridge",

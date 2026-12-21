@@ -47,14 +47,16 @@ use openbitfun_core::flint_mcp_orchestration::{
     acp_injection::authenticate_loopback_caller, build_injection, generate_session_token,
     loopback_server_for_workspace, register_loopback_base,
     super_agent_bridge::with_delivery_source, AcpHarness, AcpInjection, BackgroundJobBackend,
-    BoardPostRequest, BoardPostResponse, FingerprintBrowserBackend, FlintMcpTransport,
+    BoardPostRequest, BoardPostResponse, CollabHandoffRequest, CollabItemAction,
+    CollabItemUpdateRequest, CollabPostRequest, CollabPublishArtifactRequest,
+    CollabReadFeedRequest, CollabYieldToHumanRequest, FingerprintBrowserBackend, FlintMcpTransport,
     FlintOrchestrationTools, InjectionRequest, ItemAddRequest, ItemCloseRequest,
     ItemCommentRequest, ItemDetailView, ItemEventView, ItemKey, ItemListFilter, ItemSetRequest,
     ItemSummary, ItemView, McpServer, McpToolCallResult, McpToolDefinition, McpToolError,
     Memory2McpBackend, NewChatRequest, NewChatResponse, OrchestrationBackend,
-    StreamableHttpFraming, SuperAgentMcpBackend, ToolProvider, WorkerListFilter, WorkerReadRequest,
-    WorkerReadResponse, WorkerSendRequest, WorkerStartRequest, WorkerStopRequest, WorkerView,
-    SERVER_NAME,
+    StreamableHttpFraming, SuperAgentMcpBackend, ToolProvider, WeixinBackend, WorkerListFilter,
+    WorkerReadRequest, WorkerReadResponse, WorkerSendRequest, WorkerStartRequest,
+    WorkerStopRequest, WorkerView, SERVER_NAME,
 };
 use openbitfun_core::flint_orchestration::WorkerStatus;
 use openbitfun_core::util::process_manager::create_tokio_command;
@@ -857,6 +859,7 @@ pub struct DaemonMcpRuntimeAdapter {
     pub config: Arc<ConfigStore>,
     events: Arc<StdRwLock<Option<DaemonEventBus>>>,
     router: Arc<StdRwLock<Option<Weak<DaemonRouter>>>>,
+    weixin_bridge: Arc<StdRwLock<Option<Arc<crate::weixin_bridge::DaemonWeixinBridge>>>>,
     runtime_handle: Arc<StdRwLock<Option<tokio::runtime::Handle>>>,
     live_bg_jobs: Arc<TokioMutex<LiveBackgroundJobs>>,
     fallback_workers: Arc<StdMutex<Vec<LocalWorkerRecord>>>,
@@ -879,6 +882,7 @@ impl DaemonMcpRuntimeAdapter {
             config,
             events: Arc::new(StdRwLock::new(events)),
             router: Arc::new(StdRwLock::new(None)),
+            weixin_bridge: Arc::new(StdRwLock::new(None)),
             runtime_handle: Arc::new(StdRwLock::new(None)),
             live_bg_jobs: Arc::new(TokioMutex::new(LiveBackgroundJobs::default())),
             fallback_workers: Arc::new(StdMutex::new(Vec::new())),
@@ -898,6 +902,19 @@ impl DaemonMcpRuntimeAdapter {
         if let Ok(mut guard) = self.router.write() {
             *guard = Some(Arc::downgrade(router));
         }
+    }
+
+    pub fn attach_weixin_bridge(&self, bridge: Arc<crate::weixin_bridge::DaemonWeixinBridge>) {
+        if let Ok(mut guard) = self.weixin_bridge.write() {
+            *guard = Some(bridge);
+        }
+    }
+
+    fn weixin_bridge(&self) -> Option<Arc<crate::weixin_bridge::DaemonWeixinBridge>> {
+        self.weixin_bridge
+            .read()
+            .ok()
+            .and_then(|guard| guard.clone())
     }
 
     fn set_runtime_handle(&self, handle: tokio::runtime::Handle) {
@@ -1175,6 +1192,122 @@ impl DaemonOrchestrationBackend {
             )));
         }
         Ok(worker)
+    }
+
+    // -- Collab Room relay (Phase 2, Lane 3) --------------------------------
+
+    /// Dispatches a `collab_*` daemon RPC command registered by
+    /// `collab_bridge::register_collab_commands`. Returns UNAVAILABLE when no
+    /// Collab Room bridge is active (fail-closed handlers answer the same way).
+    async fn collab_dispatch(
+        adapter: &DaemonMcpRuntimeAdapter,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, McpToolError> {
+        adapter
+            .try_dispatch_command(method, params)
+            .await
+            .map_err(McpToolError::internal)?
+            .ok_or_else(|| {
+                McpToolError::unavailable("Flint Collab Room is not enabled on this host")
+            })
+    }
+
+    /// Room-scope + tier guard: the room must exist AND this host must be an
+    /// active member; when `caller_room_agent_id` is provided it must resolve to
+    /// a mounted agent of THIS room (fail-closed), and `require_non_observe`
+    /// additionally rejects L0 Observe callers for mutating actions.
+    /// Cross-room isolation: the returned detail belongs to `room_id` only.
+    async fn collab_room_guard(
+        adapter: &DaemonMcpRuntimeAdapter,
+        room_id: &str,
+        caller_room_agent_id: Option<&str>,
+        require_non_observe: bool,
+    ) -> Result<Value, McpToolError> {
+        let rooms = Self::collab_dispatch(adapter, "collab_list_rooms", json!({})).await?;
+        let joined = rooms
+            .as_array()
+            .is_some_and(|arr| {
+                arr.iter().any(|room| {
+                    room.get("roomId").and_then(Value::as_str) == Some(room_id)
+                })
+            });
+        if !joined {
+            return Err(McpToolError::forbidden(format!(
+                "Room {room_id} does not exist or this host is not an active member"
+            )));
+        }
+        let detail = Self::collab_dispatch(
+            adapter,
+            "collab_get_room",
+            json!({ "roomId": room_id, "limit": 1 }),
+        )
+        .await?;
+        if let Some(caller) = caller_room_agent_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let Some(agent) = Self::find_mounted_agent(&detail, caller) else {
+                return Err(McpToolError::forbidden(format!(
+                    "Caller identity {caller} is not a mounted agent of room {room_id}"
+                )));
+            };
+            if require_non_observe
+                && agent.get("accessTier").and_then(Value::as_str) == Some("observe")
+            {
+                return Err(McpToolError::forbidden(format!(
+                    "Mounted agent {caller} runs at L0 Observe and may not perform this action"
+                )));
+            }
+        }
+        Ok(detail)
+    }
+
+    fn find_mounted_agent<'a>(detail: &'a Value, room_agent_id: &str) -> Option<&'a Value> {
+        detail
+            .get("members")?
+            .as_array()?
+            .iter()
+            .filter_map(|member| member.get("mountedAgents")?.as_array())
+            .flatten()
+            .find(|agent| agent.get("roomAgentId").and_then(Value::as_str) == Some(room_agent_id))
+    }
+
+    /// Selective timeline projection: no room ids beyond the requested room,
+    /// no relay routing metadata, no crypto material — room views never carry
+    /// private keys, and this keeps it that way by construction.
+    fn collab_project_event(item: &Value) -> Value {
+        json!({
+            "eventId": item.get("eventId"),
+            "kind": item.get("kind"),
+            "threadId": item.get("threadId"),
+            "senderDeviceId": item.get("senderDeviceId"),
+            "hlc": item.get("hlc"),
+            "epoch": item.get("epoch"),
+            "degraded": item.get("degraded"),
+            "receivedAt": item.get("receivedAt"),
+            "payload": item.get("payload"),
+        })
+    }
+
+    /// Resolves the display name for a posted message: explicit override first,
+    /// then the mounted agent's display name for the caller identity.
+    fn collab_display_name(
+        detail: &Value,
+        override_name: Option<&str>,
+        caller_room_agent_id: Option<&str>,
+    ) -> Option<String> {
+        if let Some(name) = override_name.map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(name.to_string());
+        }
+        let caller = caller_room_agent_id?.trim();
+        if caller.is_empty() {
+            return None;
+        }
+        Self::find_mounted_agent(detail, caller)?
+            .get("displayName")
+            .and_then(Value::as_str)
+            .map(str::to_string)
     }
 }
 
@@ -1803,6 +1936,320 @@ impl OrchestrationBackend for DaemonOrchestrationBackend {
             target_element: request.target_element,
             lock_acquired,
         })
+    }
+
+    // -- Collab Room relay primitives (Phase 2, Lane 3) ---------------------
+
+    fn collab_read_feed(&self, request: CollabReadFeedRequest) -> Result<Value, McpToolError> {
+        let adapter = self.adapter.clone();
+        block_on_daemon(async move {
+            let room_id = request.room_id.clone();
+            Self::collab_room_guard(
+                &adapter,
+                &room_id,
+                request.caller_room_agent_id.as_deref(),
+                false,
+            )
+            .await?;
+            let detail_name = Self::collab_dispatch(&adapter, "collab_list_rooms", json!({}))
+                .await
+                .ok()
+                .and_then(|rooms| {
+                    rooms
+                        .as_array()?
+                        .iter()
+                        .find(|room| room.get("roomId").and_then(Value::as_str) == Some(&room_id))
+                        .and_then(|room| room.get("name"))
+                        .cloned()
+                });
+            let limit = request.limit.unwrap_or(200).clamp(1, 500) as usize;
+            let fetched = Self::collab_dispatch(
+                &adapter,
+                "collab_get_room",
+                json!({
+                    "roomId": room_id,
+                    "threadId": request.thread_id,
+                    "limit": limit,
+                }),
+            )
+            .await?;
+            // `collab_get_room` returns the timeline in chronological ASC order
+            // (journal projects the newest DESC window back to ASC).
+            let timeline = fetched
+                .get("timeline")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let start = request
+                .since_event_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|since| {
+                    timeline
+                        .iter()
+                        .position(|event| {
+                            event.get("eventId").and_then(Value::as_str) == Some(since)
+                        })
+                        .map(|position| position + 1)
+                        .unwrap_or(0)
+                })
+                .unwrap_or(0);
+            let window: Vec<Value> = timeline.into_iter().skip(start).collect();
+            let truncated = window.len() > limit;
+            let events: Vec<Value> = window
+                .iter()
+                .rev()
+                .take(limit)
+                .rev()
+                .map(|event| Self::collab_project_event(event))
+                .collect();
+            Ok(json!({
+                "roomId": room_id,
+                "name": detail_name,
+                "threadId": request.thread_id,
+                "events": events,
+                "truncated": truncated,
+                "items": fetched.get("items").cloned().unwrap_or(json!([])),
+                "artifacts": fetched.get("artifacts").cloned().unwrap_or(json!([])),
+                "handoffs": fetched.get("handoffs").cloned().unwrap_or(json!([])),
+                "autopilot": fetched.get("autopilot").cloned().unwrap_or(Value::Null),
+            }))
+        })?
+    }
+
+    fn collab_post(&self, request: CollabPostRequest) -> Result<Value, McpToolError> {
+        let adapter = self.adapter.clone();
+        block_on_daemon(async move {
+            let room_id = request.room_id.clone();
+            let detail = Self::collab_room_guard(
+                &adapter,
+                &room_id,
+                request.caller_room_agent_id.as_deref(),
+                false,
+            )
+            .await?;
+            let display_name = Self::collab_display_name(
+                &detail,
+                request.sender_display_name.as_deref(),
+                request.caller_room_agent_id.as_deref(),
+            );
+            let caller_agent_id = request
+                .caller_room_agent_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let item = Self::collab_dispatch(
+                &adapter,
+                "collab_send_message",
+                json!({
+                    "roomId": room_id,
+                    "threadId": request.thread_id,
+                    "bodyMarkdown": request.body_markdown,
+                    "mentions": request.mentions,
+                    "replyToEventId": request.reply_to_event_id,
+                    "senderDisplayName": display_name,
+                    "senderRole": "agent",
+                    "senderAgentId": caller_agent_id,
+                }),
+            )
+            .await?;
+            Ok(Self::collab_project_event(&item))
+        })?
+    }
+
+    fn collab_item_update(&self, request: CollabItemUpdateRequest) -> Result<Value, McpToolError> {
+        let adapter = self.adapter.clone();
+        block_on_daemon(async move {
+            let room_id = request.room_id.clone();
+            Self::collab_room_guard(
+                &adapter,
+                &room_id,
+                request.caller_room_agent_id.as_deref(),
+                true,
+            )
+            .await?;
+            let action = request
+                .action
+                .ok_or_else(|| McpToolError::invalid_params("action is required"))?;
+            let action_str = match action {
+                CollabItemAction::Add => "add",
+                CollabItemAction::Assign => "assign",
+                CollabItemAction::Status => "status",
+                CollabItemAction::Comment => "comment",
+                CollabItemAction::Close => "close",
+            };
+            let item = Self::collab_dispatch(
+                &adapter,
+                "collab_item_op",
+                json!({
+                    "roomId": room_id,
+                    "action": action_str,
+                    "itemId": request.item_id,
+                    "title": request.title,
+                    "status": request.status,
+                    "assignee": request.assignee,
+                    "note": request.note,
+                }),
+            )
+            .await?;
+            Ok(item)
+        })?
+    }
+
+    fn collab_publish_artifact(
+        &self,
+        request: CollabPublishArtifactRequest,
+    ) -> Result<Value, McpToolError> {
+        let adapter = self.adapter.clone();
+        block_on_daemon(async move {
+            let room_id = request.room_id.clone();
+            Self::collab_room_guard(
+                &adapter,
+                &room_id,
+                request.caller_room_agent_id.as_deref(),
+                true,
+            )
+            .await?;
+            let artifact = Self::collab_dispatch(
+                &adapter,
+                "collab_publish_artifact",
+                json!({
+                    "roomId": room_id,
+                    "workspaceId": request.workspace_id,
+                    "threadId": request.thread_id,
+                    "summary": request.summary,
+                    "autoCommit": request.auto_commit,
+                    "pushBranch": request.push_branch,
+                }),
+            )
+            .await?;
+            Ok(artifact)
+        })?
+    }
+
+    fn collab_handoff(&self, request: CollabHandoffRequest) -> Result<Value, McpToolError> {
+        let adapter = self.adapter.clone();
+        block_on_daemon(async move {
+            let room_id = request.room_id.clone();
+            Self::collab_room_guard(
+                &adapter,
+                &room_id,
+                request.caller_room_agent_id.as_deref(),
+                true,
+            )
+            .await?;
+            let view = Self::collab_dispatch(
+                &adapter,
+                "collab_handoff_dispatch",
+                json!({
+                    "roomId": room_id,
+                    "autopilotRunId": request.autopilot_run_id,
+                    "targetAgentId": request.target_agent_id,
+                    "objective": request.objective,
+                    "expectedAction": request.expected_action,
+                    "doneCriteria": request.done_criteria,
+                    "artifactRefs": request.artifact_refs,
+                    "summary": request.summary,
+                }),
+            )
+            .await?;
+            Ok(view)
+        })?
+    }
+
+    fn collab_yield_to_human(
+        &self,
+        request: CollabYieldToHumanRequest,
+    ) -> Result<Value, McpToolError> {
+        let adapter = self.adapter.clone();
+        block_on_daemon(async move {
+            let room_id = request.room_id.clone();
+            let detail = Self::collab_room_guard(
+                &adapter,
+                &room_id,
+                request.caller_room_agent_id.as_deref(),
+                false,
+            )
+            .await?;
+            // Prefer the explicitly requested run; otherwise pause the room's
+            // currently running Autopilot run (if any).
+            let run_id = request
+                .autopilot_run_id
+                .clone()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    let autopilot = detail.get("autopilot")?;
+                    if autopilot.get("status").and_then(Value::as_str) != Some("running") {
+                        return None;
+                    }
+                    autopilot
+                        .get("autopilotRunId")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                });
+            let autopilot = match run_id {
+                Some(run_id) => Some(
+                    Self::collab_dispatch(
+                        &adapter,
+                        "collab_autopilot_control",
+                        json!({
+                            "roomId": room_id,
+                            "action": "pause",
+                            "autopilotRunId": run_id,
+                        }),
+                    )
+                    .await?,
+                ),
+                None => None,
+            };
+            let display_name = Self::collab_display_name(
+                &detail,
+                None,
+                request.caller_room_agent_id.as_deref(),
+            );
+            let mut body = String::from("⏸ **需要人类决策(Autopilot 已暂停)**\n\n");
+            body.push_str(&format!(
+                "原因:{}\n",
+                truncate_chars(&request.reason, 4_000)
+            ));
+            if !request.blocking_questions.is_empty() {
+                body.push_str("\n待确认问题:\n");
+                for question in request.blocking_questions.iter().take(20) {
+                    body.push_str(&format!("- {}\n", truncate_chars(question, 1_000)));
+                }
+            }
+            if !request.suggested_options.is_empty() {
+                body.push_str("\n建议选项:\n");
+                for option in request.suggested_options.iter().take(20) {
+                    body.push_str(&format!("- {}\n", truncate_chars(option, 1_000)));
+                }
+            }
+            let caller_agent_id = request
+                .caller_room_agent_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let message = Self::collab_dispatch(
+                &adapter,
+                "collab_send_message",
+                json!({
+                    "roomId": room_id,
+                    "bodyMarkdown": body,
+                    "senderDisplayName": display_name,
+                    "senderRole": "agent",
+                    "senderAgentId": caller_agent_id,
+                }),
+            )
+            .await?;
+            Ok(json!({
+                "roomId": room_id,
+                "pausedAutopilot": autopilot.is_some(),
+                "autopilot": autopilot,
+                "message": Self::collab_project_event(&message),
+            }))
+        })?
     }
 }
 
@@ -3211,6 +3658,62 @@ impl FingerprintBrowserBackend for DaemonFingerprintBrowserBackend {
 }
 
 // ============================================================================
+// WeixinBackend (wechat_send_message, wechat_send_file)
+// ============================================================================
+
+struct DaemonWeixinBackend {
+    adapter: DaemonMcpRuntimeAdapter,
+    workspace_root: PathBuf,
+}
+
+impl WeixinBackend for DaemonWeixinBackend {
+    fn wechat_send_message(&self, arguments: Value) -> Result<Value, McpToolError> {
+        let text = arguments
+            .get("text")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| McpToolError::invalid_params("text is required"))?
+            .to_string();
+        let bridge = self.adapter.weixin_bridge().ok_or_else(|| {
+            McpToolError::unavailable("微信桥接服务尚未挂载，请重启 Flint 或检查设置")
+        })?;
+        block_on_daemon(async move {
+            bridge
+                .send_proactive_text(&text)
+                .await
+                .map_err(McpToolError::internal)
+        })?
+    }
+
+    fn wechat_send_file(&self, arguments: Value) -> Result<Value, McpToolError> {
+        let path = arguments
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| McpToolError::invalid_params("path is required"))?
+            .to_string();
+        let caption = arguments
+            .get("caption")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let bridge = self.adapter.weixin_bridge().ok_or_else(|| {
+            McpToolError::unavailable("微信桥接服务尚未挂载，请重启 Flint 或检查设置")
+        })?;
+        let workspace_root = self.workspace_root.clone();
+        block_on_daemon(async move {
+            bridge
+                .send_proactive_file(&path, caption.as_deref(), Some(&workspace_root))
+                .await
+                .map_err(McpToolError::internal)
+        })?
+    }
+}
+
+// ============================================================================
 // Workspace Server Builder + Loopback HTTP Host
 // ============================================================================
 
@@ -3319,6 +3822,10 @@ impl DaemonMcpOrchestrationServer {
 
     pub fn attach_event_bus(&self, events: DaemonEventBus) {
         self.adapter.attach_event_bus(events);
+    }
+
+    pub fn attach_weixin_bridge(&self, bridge: Arc<crate::weixin_bridge::DaemonWeixinBridge>) {
+        self.adapter.attach_weixin_bridge(bridge);
     }
 
     pub fn attach_router(&self, router: &Arc<DaemonRouter>) {
@@ -3555,10 +4062,14 @@ impl DaemonMcpOrchestrationServer {
 
         let background_jobs = Arc::new(DaemonBackgroundJobBackend {
             adapter: self.adapter.clone(),
-            workspace_root: bound_workspace_root,
+            workspace_root: bound_workspace_root.clone(),
         });
         let fingerprint_browser = Arc::new(DaemonFingerprintBrowserBackend {
             adapter: self.adapter.clone(),
+        });
+        let weixin_backend = Arc::new(DaemonWeixinBackend {
+            adapter: self.adapter.clone(),
+            workspace_root: bound_workspace_root,
         });
 
         let inner_provider: Arc<dyn ToolProvider> = Arc::new(
@@ -3567,6 +4078,7 @@ impl DaemonMcpOrchestrationServer {
                 .with_super_agent(super_agent)
                 .with_background_jobs(background_jobs)
                 .with_fingerprint_browser(fingerprint_browser)
+                .with_weixin(weixin_backend)
                 .with_default_workspace_root(workspace_key.clone()),
         );
         let provider: Arc<dyn ToolProvider> =
@@ -5891,5 +6403,502 @@ pub(crate) mod tests {
             "teardown cancellation must not inject a cancellation notice"
         );
         set_wake_cancel_no_delivery_hook(Arc::new(|_, _| {}));
+    }
+
+    // -----------------------------------------------------------------------
+    // Collab Room relay MCP tools (Phase 2, Lane 3)
+    // -----------------------------------------------------------------------
+
+    struct CollabRouterFixture {
+        router: Arc<DaemonRouter>,
+        calls: Arc<StdMutex<Vec<(String, Value)>>>,
+    }
+
+    fn room_detail_fixture() -> Value {
+        let message = |event_id: &str, body: &str| {
+            json!({
+                "eventId": event_id,
+                "roomId": "room-1",
+                "epoch": 1,
+                "senderDeviceId": "dev-1",
+                "senderSeq": 1,
+                "hlc": format!("h-{event_id}"),
+                "kind": "chat.message",
+                "threadId": null,
+                "schemaVersion": 1,
+                "degraded": false,
+                "receivedAt": 1,
+                "payload": {
+                    "schemaVersion": 1,
+                    "kind": "chat.message",
+                    "data": { "body": body }
+                }
+            })
+        };
+        json!({
+            "roomId": "room-1",
+            "summary": { "roomId": "room-1", "name": "Lane 3 Room" },
+            "members": [
+                {
+                    "deviceId": "dev-1",
+                    "mountedAgents": [
+                        {
+                            "roomAgentId": "dev1:ast-rw",
+                            "accessTier": "read_only",
+                            "displayName": "Reader"
+                        },
+                        {
+                            "roomAgentId": "dev1:ast-l0",
+                            "accessTier": "observe",
+                            "displayName": "Observer"
+                        }
+                    ]
+                }
+            ],
+            "timeline": [
+                message("ev-1", "one"),
+                message("ev-2", "two"),
+                message("ev-3", "three")
+            ],
+            "items": [
+                {
+                    "itemId": "item-1",
+                    "title": "T",
+                    "status": "open",
+                    "assignee": null,
+                    "notes": "",
+                    "createdAt": 1,
+                    "updatedAt": 1,
+                    "lastEventId": "ev-2"
+                }
+            ],
+            "artifacts": [],
+            "handoffs": [],
+            "autopilot": {
+                "autopilotRunId": "ap-1",
+                "status": "running",
+                "goal": "lane 3",
+                "maxHandoffHops": 6,
+                "currentHop": 1,
+                "stagnationCount": 0,
+                "pauseReason": null,
+                "updatedAt": 1
+            }
+        })
+    }
+
+    impl CollabRouterFixture {
+        fn new() -> Self {
+            let calls: Arc<StdMutex<Vec<(String, Value)>>> =
+                Arc::new(StdMutex::new(Vec::new()));
+            let mut router = DaemonRouter::new();
+            let known_rooms = json!([{ "roomId": "room-1", "name": "Lane 3 Room" }]);
+            {
+                let calls = Arc::clone(&calls);
+                let rooms = known_rooms.clone();
+                router.register("collab_list_rooms", move |_params, _events| {
+                    let rooms = rooms.clone();
+                    let calls = Arc::clone(&calls);
+                    async move {
+                        calls
+                            .lock()
+                            .unwrap()
+                            .push(("collab_list_rooms".into(), json!({})));
+                        Ok(rooms)
+                    }
+                });
+            }
+            {
+                let calls = Arc::clone(&calls);
+                router.register("collab_get_room", move |params, _events| {
+                    let calls = Arc::clone(&calls);
+                    async move {
+                        calls
+                            .lock()
+                            .unwrap()
+                            .push(("collab_get_room".into(), params.clone()));
+                        let room_id =
+                            params.get("roomId").and_then(Value::as_str).unwrap_or("");
+                        if room_id != "room-1" {
+                            return Err(format!("room not found: {room_id}"));
+                        }
+                        Ok(room_detail_fixture())
+                    }
+                });
+            }
+            {
+                let calls = Arc::clone(&calls);
+                router.register("collab_send_message", move |params, _events| {
+                    let calls = Arc::clone(&calls);
+                    async move {
+                        calls
+                            .lock()
+                            .unwrap()
+                            .push(("collab_send_message".into(), params.clone()));
+                        let body = params
+                            .get("bodyMarkdown")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        if body.trim().is_empty() {
+                            return Err("body must not be empty".into());
+                        }
+                        Ok(json!({
+                            "eventId": "ev-new",
+                            "roomId": params.get("roomId"),
+                            "epoch": 1,
+                            "senderDeviceId": "dev-1",
+                            "senderSeq": 9,
+                            "hlc": "h-new",
+                            "kind": "chat.message",
+                            "threadId": params.get("threadId"),
+                            "schemaVersion": 1,
+                            "degraded": false,
+                            "receivedAt": 99,
+                            "payload": {
+                                "schemaVersion": 1,
+                                "kind": "chat.message",
+                                "data": { "body": body }
+                            }
+                        }))
+                    }
+                });
+            }
+            {
+                let calls = Arc::clone(&calls);
+                router.register("collab_item_op", move |params, _events| {
+                    let calls = Arc::clone(&calls);
+                    async move {
+                        calls
+                            .lock()
+                            .unwrap()
+                            .push(("collab_item_op".into(), params.clone()));
+                        let item_id = params
+                            .get("itemId")
+                            .and_then(Value::as_str)
+                            .unwrap_or("item-new")
+                            .to_string();
+                        Ok(json!({
+                            "itemId": item_id,
+                            "title": params.get("title"),
+                            "status": params.get("status"),
+                            "assignee": params.get("assignee"),
+                            "notes": "",
+                            "createdAt": 1,
+                            "updatedAt": 2,
+                            "lastEventId": "ev-item"
+                        }))
+                    }
+                });
+            }
+            {
+                let calls = Arc::clone(&calls);
+                router.register("collab_publish_artifact", move |params, _events| {
+                    let calls = Arc::clone(&calls);
+                    async move {
+                        calls
+                            .lock()
+                            .unwrap()
+                            .push(("collab_publish_artifact".into(), params.clone()));
+                        Ok(json!({
+                            "eventId": "ev-art",
+                            "roomId": params.get("roomId"),
+                            "threadId": null,
+                            "senderDeviceId": "dev-1",
+                            "senderAgentId": null,
+                            "branch": "collab/lane3",
+                            "commitSha": "abc123",
+                            "gitRemoteRef": null,
+                            "diffStats": "1 file changed",
+                            "summary": params.get("summary"),
+                            "relativePaths": ["a.rs"],
+                            "createdAt": 5
+                        }))
+                    }
+                });
+            }
+            {
+                let calls = Arc::clone(&calls);
+                router.register("collab_handoff_dispatch", move |params, _events| {
+                    let calls = Arc::clone(&calls);
+                    async move {
+                        calls
+                            .lock()
+                            .unwrap()
+                            .push(("collab_handoff_dispatch".into(), params.clone()));
+                        Ok(json!({
+                            "handoffId": "ho-1",
+                            "autopilotRunId": params.get("autopilotRunId"),
+                            "hopIndex": 0,
+                            "fromDeviceId": "dev-1",
+                            "targetAgentId": params.get("targetAgentId"),
+                            "objective": params.get("objective"),
+                            "expectedAction": "",
+                            "doneCriteria": [],
+                            "artifactRefs": [],
+                            "summary": "",
+                            "status": "dispatched",
+                            "ackNote": null,
+                            "createdAt": 1,
+                            "updatedAt": 1
+                        }))
+                    }
+                });
+            }
+            {
+                let calls = Arc::clone(&calls);
+                router.register("collab_autopilot_control", move |params, _events| {
+                    let calls = Arc::clone(&calls);
+                    async move {
+                        calls
+                            .lock()
+                            .unwrap()
+                            .push(("collab_autopilot_control".into(), params.clone()));
+                        Ok(json!({
+                            "autopilotRunId": params.get("autopilotRunId"),
+                            "status": "paused_for_human",
+                            "goal": "lane 3",
+                            "maxHandoffHops": 6,
+                            "currentHop": 1,
+                            "stagnationCount": 0,
+                            "pauseReason": "yielded to human",
+                            "updatedAt": 2
+                        }))
+                    }
+                });
+            }
+            Self {
+                router: Arc::new(router),
+                calls,
+            }
+        }
+
+        fn calls_for(&self, method: &str) -> Vec<Value> {
+            self.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(name, _)| name == method)
+                .map(|(_, value)| value.clone())
+                .collect()
+        }
+    }
+
+    fn collab_tools_for(
+        harness: &TestHarness,
+        fixture: Option<&CollabRouterFixture>,
+    ) -> FlintOrchestrationTools<DaemonOrchestrationBackend> {
+        let adapter = harness.server.adapter().clone();
+        if let Some(fixture) = fixture {
+            adapter.attach_router(&fixture.router);
+        }
+        let backend = DaemonOrchestrationBackend::new(
+            adapter,
+            harness.workspace_dir.clone(),
+            None,
+            false,
+            Vec::new(),
+        );
+        FlintOrchestrationTools::new(backend)
+    }
+
+    fn collab_call_async(
+        tools: &FlintOrchestrationTools<DaemonOrchestrationBackend>,
+        name: &str,
+        arguments: Value,
+    ) -> Result<Value, McpToolError> {
+        let content = tools.call_tool(name, &arguments)?.into_content();
+        let text = content["content"][0]["text"].as_str().unwrap_or("null");
+        serde_json::from_str(text)
+            .map_err(|err| McpToolError::internal(format!("malformed tool response: {err}")))
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn collab_read_feed_projects_feed_and_enforces_room_membership() {
+        let harness = TestHarness::new("flint-collab-mcp-feed").await;
+        let fixture = CollabRouterFixture::new();
+        let tools = collab_tools_for(&harness, Some(&fixture));
+
+        let feed = collab_call_async(
+            &tools,
+            "collab_read_feed",
+            json!({ "roomId": "room-1", "sinceEventId": "ev-1", "limit": 2 }),
+        )
+        .expect("read_feed dispatches");
+        assert_eq!(feed["roomId"], "room-1");
+        assert_eq!(feed["name"], "Lane 3 Room");
+        let events = feed["events"].as_array().expect("events array");
+        let ids: Vec<&str> = events
+            .iter()
+            .map(|event| event["eventId"].as_str().expect("eventId"))
+            .collect();
+        assert_eq!(ids, ["ev-2", "ev-3"], "sinceEventId must slice the ASC window");
+        assert_eq!(feed["truncated"], Value::Bool(false));
+        assert_eq!(feed["items"][0]["itemId"], "item-1");
+        assert_eq!(feed["handoffs"], json!([]));
+        assert_eq!(feed["autopilot"]["autopilotRunId"], "ap-1");
+        // Selective projection: internal ledger fields never leak through MCP.
+        assert!(events[0].get("senderSeq").is_none());
+        assert!(events[0].get("roomId").is_none());
+
+        // Membership guard: an unknown room (or a room this host left) is
+        // forbidden before any room data is touched.
+        let denied = collab_call_async(
+            &tools,
+            "collab_read_feed",
+            json!({ "roomId": "room-404" }),
+        )
+        .unwrap_err();
+        assert_eq!(denied.code, -32005, "expected FORBIDDEN: {denied}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn collab_write_tools_enforce_tiers_and_route_to_collab_bridge() {
+        let harness = TestHarness::new("flint-collab-mcp-write").await;
+        let fixture = CollabRouterFixture::new();
+        let tools = collab_tools_for(&harness, Some(&fixture));
+
+        // L0 Observe callers may not mutate the shared board.
+        let l0 = collab_call_async(
+            &tools,
+            "collab_item_update",
+            json!({
+                "roomId": "room-1",
+                "action": "status",
+                "itemId": "item-1",
+                "status": "done",
+                "callerRoomAgentId": "dev1:ast-l0"
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(l0.code, -32005, "L0 Observe must be forbidden: {l0}");
+        assert!(fixture.calls_for("collab_item_op").is_empty());
+
+        // Unknown caller identity is rejected fail-closed.
+        let unknown = collab_call_async(
+            &tools,
+            "collab_item_update",
+            json!({
+                "roomId": "room-1",
+                "action": "status",
+                "itemId": "item-1",
+                "status": "done",
+                "callerRoomAgentId": "dev9:ghost"
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(unknown.code, -32005, "unknown identity must be forbidden: {unknown}");
+
+        // A valid mounted identity passes through to the collab bridge RPC.
+        let item = collab_call_async(
+            &tools,
+            "collab_item_update",
+            json!({
+                "roomId": "room-1",
+                "action": "status",
+                "itemId": "item-1",
+                "status": "done",
+                "callerRoomAgentId": "dev1:ast-rw"
+            }),
+        )
+        .expect("item_update dispatches");
+        assert_eq!(item["itemId"], "item-1");
+        let op = &fixture.calls_for("collab_item_op")[0];
+        assert_eq!(op["action"], "status");
+        assert_eq!(op["roomId"], "room-1");
+
+        let artifact = collab_call_async(
+            &tools,
+            "collab_publish_artifact",
+            json!({
+                "roomId": "room-1",
+                "summary": "lane3 tools",
+                "workspaceId": "ws-1",
+                "pushBranch": false
+            }),
+        )
+        .expect("publish dispatches");
+        assert_eq!(artifact["eventId"], "ev-art");
+        let publish = &fixture.calls_for("collab_publish_artifact")[0];
+        assert_eq!(publish["autoCommit"], Value::Bool(true));
+        assert_eq!(publish["pushBranch"], Value::Bool(false));
+
+        let handoff = collab_call_async(
+            &tools,
+            "collab_handoff",
+            json!({
+                "roomId": "room-1",
+                "targetAgentId": "dev2:ast-b",
+                "objective": "review",
+                "doneCriteria": ["tests green"],
+                "autopilotRunId": "ap-1"
+            }),
+        )
+        .expect("handoff dispatches");
+        assert_eq!(handoff["handoffId"], "ho-1");
+        assert_eq!(handoff["targetAgentId"], "dev2:ast-b");
+
+        // Host-attributed post (no caller identity) forwards body + mentions.
+        let posted = collab_call_async(
+            &tools,
+            "collab_post",
+            json!({
+                "roomId": "room-1",
+                "body": "hello",
+                "threadId": "thread-1",
+                "mentions": [{ "roomAgentId": "dev2:ast-b" }]
+            }),
+        )
+        .expect("post dispatches");
+        assert_eq!(posted["eventId"], "ev-new");
+        let send = &fixture.calls_for("collab_send_message")[0];
+        assert_eq!(send["bodyMarkdown"], "hello");
+        assert_eq!(send["mentions"][0]["roomAgentId"], "dev2:ast-b");
+        assert_eq!(send["senderRole"], "agent");
+
+        // yield: no explicit run -> pauses the room's running Autopilot and
+        // posts a decision request containing reason + questions + options.
+        let yielded = collab_call_async(
+            &tools,
+            "collab_yield_to_human",
+            json!({
+                "roomId": "room-1",
+                "reason": "need human call",
+                "blockingQuestions": ["which option?"],
+                "suggestedOptions": ["a", "b"],
+                "callerRoomAgentId": "dev1:ast-rw"
+            }),
+        )
+        .expect("yield dispatches");
+        assert_eq!(yielded["pausedAutopilot"], Value::Bool(true));
+        assert_eq!(yielded["autopilot"]["status"], "paused_for_human");
+        assert_eq!(yielded["message"]["eventId"], "ev-new");
+        let pause = &fixture.calls_for("collab_autopilot_control")[0];
+        assert_eq!(pause["action"], "pause");
+        assert_eq!(pause["autopilotRunId"], "ap-1");
+        let send_calls = fixture.calls_for("collab_send_message");
+        let yield_send = send_calls
+            .last()
+            .expect("decision request posted");
+        assert_eq!(yield_send["senderRole"], "agent");
+        assert_eq!(yield_send["senderAgentId"], "dev1:ast-rw");
+        let decision_body = yield_send["bodyMarkdown"]
+            .as_str()
+            .expect("body text")
+            .to_string();
+        assert!(decision_body.contains("need human call"), "{decision_body}");
+        assert!(decision_body.contains("which option?"), "{decision_body}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn collab_tools_fail_closed_without_collab_bridge() {
+        let harness = TestHarness::new("flint-collab-mcp-off").await;
+        let tools = collab_tools_for(&harness, None);
+        let unavailable = collab_call_async(
+            &tools,
+            "collab_read_feed",
+            json!({ "roomId": "room-1" }),
+        )
+        .unwrap_err();
+        assert_eq!(unavailable.code, -32006, "expected UNAVAILABLE: {unavailable}");
     }
 }

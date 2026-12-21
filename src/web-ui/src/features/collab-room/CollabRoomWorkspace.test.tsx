@@ -333,6 +333,86 @@ function createMockApi(initialRooms: CollabRoomSummary[] = [makeSummary()]): {
         },
       ];
     }),
+    updatePlaybook: vi.fn(async ({ roomId, repoGuidePaths, sharedRulesMarkdown }) =>
+      makeSummary({ roomId, playbook: { repoGuidePaths, sharedRulesMarkdown } }),
+    ),
+    itemOp: vi.fn(async ({ itemId, title, status, assignee, note }) => ({
+      itemId: itemId ?? 'itm_new',
+      title: title ?? 'Task',
+      status: status ?? 'planned',
+      assignee: assignee ?? null,
+      notes: note ? [{ author: 'Alice', body: note, createdAt: 1797000400 }] : [],
+      createdAt: 1797000400,
+      updatedAt: 1797000400,
+      lastEventId: 'evt_item_1',
+    })),
+    publishArtifact: vi.fn(async ({ threadId, summary }) => ({
+      eventId: 'evt_art_1',
+      threadId: threadId ?? null,
+      senderDeviceId: 'dev_alice',
+      senderAgentId: null,
+      branch: 'flint-collab/rm-phase1-001/builder',
+      commitSha: 'deadbeef123456',
+      gitRemoteRef: null,
+      diffStats: '1 file changed',
+      summary,
+      relativePaths: ['src/lib.rs'],
+      createdAt: 1797000401,
+    })),
+    worktreeStatus: vi.fn(async ({ roomId }) => [
+      {
+        roomId,
+        worktreeId: 'wt_primary',
+        worktreePath: '/repo/.flint-worktrees/collab-rm-phase1-001-builder',
+        branch: 'flint-collab/rm-phase1-001/builder',
+        headSha: 'deadbeef123456',
+        dirty: true,
+        aheadCount: 2,
+        repoRoot: '/repo',
+      },
+    ]),
+    getArtifactDiff: vi.fn(async () => ({
+      diffText: '+line',
+      diffStats: '1 insertion',
+      files: ['src/lib.rs'],
+      truncated: false,
+    })),
+    checkoutArtifactWorktree: vi.fn(async ({ roomId }) => ({
+      roomId,
+      worktreeId: 'wt_review',
+      worktreePath: '/repo/.flint-worktrees/collab-rm-phase1-001-review',
+      branch: 'flint-collab/rm-phase1-001/review',
+      headSha: 'deadbeef123456',
+      dirty: false,
+      aheadCount: 0,
+      repoRoot: '/repo',
+    })),
+    handoffDispatch: vi.fn(async ({ targetAgentId, objective, summary }) => ({
+      handoffId: 'ho_1',
+      autopilotRunId: 'manual_1',
+      hopIndex: 0,
+      fromDeviceId: 'dev_alice',
+      targetAgentId,
+      objective,
+      expectedAction: '',
+      doneCriteria: [],
+      artifactRefs: [],
+      summary: summary ?? '',
+      status: 'dispatched',
+      ackNote: null,
+      createdAt: 1797000402,
+      updatedAt: 1797000402,
+    })),
+    autopilotControl: vi.fn(async ({ action }) => ({
+      autopilotRunId: 'ap_1',
+      status: action === 'pause' ? 'paused_for_human' : action === 'stop' ? 'stopped' : 'running',
+      goal: null,
+      maxHandoffHops: 6,
+      currentHop: 0,
+      stagnationCount: 0,
+      pauseReason: null,
+      updatedAt: 1797000403,
+    })),
     onRoomUpdated: vi.fn(() => () => {}),
     onMessage: vi.fn(() => () => {}),
     onPresence: vi.fn(() => () => {}),
@@ -1780,5 +1860,68 @@ describe('CollabRoomWorkspace (wave 2 & 3: live streaming, room lifecycle, incre
       (container.querySelector('[data-testid="collab-room-delete-confirm"]') as HTMLButtonElement).click();
     });
     expect(client.deleteRoom).toHaveBeenCalledWith({ roomId: 'rm_phase1_001' });
+  });
+
+  it('handles Phase 2 wire contracts cleanly (worktree array, RoomArtifactView publish, RoomItemView op, Autopilot state)', async () => {
+    const flush = async () => {
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    };
+    const { client } = createMockApi();
+    await act(async () => {
+      root.render(<CollabRoomWorkspace api={client} />);
+    });
+    await flush();
+
+    // P1-1: worktreeStatus returns an array -> Autopilot bar renders branch/dirty/ahead immediately.
+    const chip = container.querySelector('[data-testid="collab-worktree-chip"]');
+    expect(chip?.textContent).toContain('flint-collab/rm-phase1-001/builder');
+    expect(chip?.textContent).toContain('collabRoom.autopilot.worktreeDirty');
+
+    // P2-2: autopilotControl returns RoomAutopilotStateView -> updates status pill cleanly.
+    await act(async () => {
+      (container.querySelector('[data-testid="collab-autopilot-start"]') as HTMLButtonElement).click();
+    });
+    await flush();
+    expect(container.querySelector('[data-testid="collab-autopilot-status"]')?.textContent).toBe(
+      'collabRoom.autopilot.status.running',
+    );
+
+    // P1-3: publishArtifact returns RoomArtifactView (no payload) -> must NOT crash timeline render.
+    await act(async () => {
+      (container.querySelector('[data-testid="collab-publish-open"]') as HTMLButtonElement).click();
+    });
+    const summaryInput = container.querySelector(
+      '[data-testid="collab-publish-summary"]',
+    ) as HTMLTextAreaElement;
+    await act(async () => {
+      setNativeValue(summaryInput, 'Phase 2 delivery card');
+    });
+    await act(async () => {
+      (container.querySelector('[data-testid="collab-publish-submit"]') as HTMLButtonElement).click();
+    });
+    await flush();
+    expect(client.publishArtifact).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-testid="collab-autopilot-bar"]')).not.toBeNull();
+
+    // P1-2 & P2-2: itemOp returns single RoomItemView -> merges into items tab without crashing.
+    await act(async () => {
+      (container.querySelector('[data-testid="collab-tab-items"]') as HTMLButtonElement).click();
+    });
+    const itemTitle = container.querySelector(
+      '[data-testid="collab-items-new-title"]',
+    ) as HTMLInputElement;
+    await act(async () => {
+      setNativeValue(itemTitle, 'Ship Phase 2');
+    });
+    await act(async () => {
+      (container.querySelector('[data-testid="collab-items-create"]') as HTMLButtonElement).click();
+    });
+    await flush();
+    expect(container.querySelector('[data-testid="collab-item-itm_new"]')?.textContent).toContain(
+      'Ship Phase 2',
+    );
   });
 });

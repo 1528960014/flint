@@ -27,11 +27,18 @@ pub const L2_SANDBOX_WRITE_TOOLS: &[&str] = &[
     "collab_handoff",
     "collab_item_update",
     "collab_yield_to_human",
+    "collab_publish_artifact",
     "memory_remember",
 ];
 
 /// Sensitive path segments blocked under external read-only access.
 const BLOCKED_SENSITIVE_SEGMENTS: &[&str] = &[
+    ".git",
+    ".git-credentials",
+    ".netrc",
+    ".npmrc",
+    ".pypirc",
+    ".pgpass",
     ".ssh",
     ".aws",
     ".gnupg",
@@ -39,15 +46,58 @@ const BLOCKED_SENSITIVE_SEGMENTS: &[&str] = &[
     ".docker",
     ".flint",
     ".env",
+    ".envrc",
     ".env.local",
     ".env.production",
+    ".htpasswd",
+    "authorized_keys",
+    "known_hosts",
     "id_rsa",
+    "id_dsa",
     "id_ed25519",
     "id_ecdsa",
+    "id_ed25519_sk",
+    "id_ecdsa_sk",
     "identity.json",
+    "credentials.json",
+    "secrets.json",
+    "secrets.yaml",
+    "secrets.yml",
+    "service-account.json",
+    "master.key",
     "memory-credentials.key",
     "memory-credentials.json",
     "memory-credentials.enc",
+];
+
+/// Sensitive file extensions blocked unconditionally by `validate_posix_relative_path`.
+const BLOCKED_SENSITIVE_EXTENSIONS: &[&str] = &[
+    ".pem",
+    ".key",
+    ".p12",
+    ".pfx",
+    ".jks",
+    ".keystore",
+    ".kdbx",
+    ".ppk",
+    ".crt",
+    ".cer",
+    ".der",
+    ".ovpn",
+];
+
+/// Safe documentation extensions allowed for automatic Room Playbook guide injection.
+const PLAYBOOK_GUIDE_EXTENSIONS: &[&str] = &[".md", ".mdx", ".txt"];
+
+/// Root-level guide filenames permitted automatically for untrusted (non `self_owned_trusted`) rooms.
+const DEFAULT_SAFE_ROOT_GUIDES: &[&str] = &[
+    "agents.md",
+    "agents-cn.md",
+    "readme.md",
+    "readme.zh-cn.md",
+    "claude.md",
+    "contributing.md",
+    "architecture.md",
 ];
 
 /// Policy evaluation verdict returned by [`PolicyGuard`].
@@ -109,12 +159,16 @@ pub fn validate_posix_relative_path(raw: &str) -> CollabRoomResult<String> {
             )));
         }
         let lower = segment.to_ascii_lowercase();
-        if BLOCKED_SENSITIVE_SEGMENTS.iter().any(|blocked| {
-            lower == *blocked
-                || lower.starts_with(".env.")
-                || lower.ends_with(".pem")
-                || lower.ends_with(".key")
-        }) {
+        let is_sensitive_name = BLOCKED_SENSITIVE_SEGMENTS.iter().any(|blocked| lower == *blocked)
+            || lower.starts_with(".env.")
+            || lower.starts_with("id_rsa.")
+            || lower.starts_with("id_dsa.")
+            || lower.starts_with("id_ed25519.")
+            || lower.starts_with("id_ecdsa.")
+            || BLOCKED_SENSITIVE_EXTENSIONS
+                .iter()
+                .any(|ext| lower.ends_with(ext));
+        if is_sensitive_name {
             return Err(CollabRoomError::InvalidPath(format!(
                 "access to sensitive path segment '{segment}' is blocked"
             )));
@@ -129,6 +183,53 @@ pub fn validate_posix_relative_path(raw: &str) -> CollabRoomResult<String> {
     }
 }
 
+/// Validates a Room Playbook `repo_guide_paths` entry for automatic prompt injection.
+///
+/// Hard security invariants:
+/// - Must pass [`validate_posix_relative_path`] (rejects absolute paths, `..`, backslashes,
+///   `.git`, `.netrc`, `.npmrc`, `.pypirc`, `.aws`, `.ssh`, `.gnupg`, key/cert files, etc.).
+/// - Must NOT be `.` and must have an allowlisted documentation extension (`.md`, `.mdx`, `.txt`).
+/// - For non-`self_owned_trusted` rooms (`allow_custom_paths == false`), only default safe root
+///   guides (`AGENTS.md`, `AGENTS-CN.md`, `README.md`, `CLAUDE.md`, etc.) or non-hidden paths
+///   under `docs/` are permitted — preventing remote `room.meta` injection from exfiltrating
+///   arbitrary workspace files.
+pub fn validate_playbook_guide_path(raw: &str, allow_custom_paths: bool) -> CollabRoomResult<String> {
+    let clean = validate_posix_relative_path(raw)?;
+    if clean == "." {
+        return Err(CollabRoomError::InvalidPath(
+            "playbook guide path must reference a file, not '.'".to_string(),
+        ));
+    }
+    let segments: Vec<&str> = clean.split('/').collect();
+    let file_name = segments.last().copied().unwrap_or_default();
+    let lower_file = file_name.to_ascii_lowercase();
+    if !PLAYBOOK_GUIDE_EXTENSIONS
+        .iter()
+        .any(|ext| lower_file.ends_with(ext))
+    {
+        return Err(CollabRoomError::InvalidPath(format!(
+            "playbook guide path '{clean}' must use an allowed doc extension (.md, .mdx, .txt)"
+        )));
+    }
+    if !allow_custom_paths {
+        // Reject hidden segments anywhere in untrusted room guide paths.
+        if segments.iter().any(|s| s.starts_with('.')) {
+            return Err(CollabRoomError::InvalidPath(format!(
+                "hidden path '{clean}' is not permitted in untrusted room playbook"
+            )));
+        }
+        let is_safe_root =
+            segments.len() == 1 && DEFAULT_SAFE_ROOT_GUIDES.contains(&lower_file.as_str());
+        let is_safe_docs = segments.len() >= 2 && segments[0].eq_ignore_ascii_case("docs");
+        if !is_safe_root && !is_safe_docs {
+            return Err(CollabRoomError::InvalidPath(format!(
+                "playbook guide path '{clean}' is not in the default safe allowlist for untrusted rooms"
+            )));
+        }
+    }
+    Ok(clean)
+}
+
 fn sanitize_attr_value(raw: &str, max_chars: usize) -> String {
     raw.chars()
         .filter(|c| !c.is_control() && !matches!(c, '<' | '>' | '"' | '\'' | '\\'))
@@ -136,6 +237,24 @@ fn sanitize_attr_value(raw: &str, max_chars: usize) -> String {
         .collect::<String>()
         .trim()
         .to_string()
+}
+
+/// Trust classification of a message sender relative to the local host (Phase 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeerTrustClass {
+    /// Any peer that is not the host's own self-owned trusted agent.
+    ExternalPeer,
+    /// Same-owner multi-host agent explicitly flagged `self_owned_trusted == true`.
+    SelfOwnedTrusted,
+}
+
+impl PeerTrustClass {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ExternalPeer => "external_peer",
+            Self::SelfOwnedTrusted => "self_owned_trusted",
+        }
+    }
 }
 
 /// Wrap untrusted external peer or peer-agent text with randomized boundary tags and strict
@@ -151,6 +270,34 @@ pub fn wrap_untrusted_peer_message(
     sender_role: SenderRole,
     body_markdown: &str,
 ) -> String {
+    wrap_untrusted_peer_message_ex(
+        room_id,
+        sender_principal,
+        verified_sender_display_name,
+        sender_role,
+        body_markdown,
+        PeerTrustClass::ExternalPeer,
+    )
+}
+
+/// Phase 2 variant of [`wrap_untrusted_peer_message`] with explicit trust classification.
+///
+/// `PeerTrustClass::SelfOwnedTrusted` (only when the mounted agent declares
+/// `self_owned_trusted == true`) may skip the untrusted-peer boundary wrapping. Path traversal
+/// and worktree boundary validation are NEVER bypassed by trust class — they stay enforced
+/// unconditionally inside [`PolicyGuard::evaluate_tool_call`].
+pub fn wrap_untrusted_peer_message_ex(
+    room_id: &str,
+    sender_principal: &str,
+    verified_sender_display_name: &str,
+    sender_role: SenderRole,
+    body_markdown: &str,
+    trust_class: PeerTrustClass,
+) -> String {
+    if trust_class == PeerTrustClass::SelfOwnedTrusted {
+        // Same-owner trusted peer: skip the external fencing wrapper entirely.
+        return body_markdown.replace('\0', "").to_string();
+    }
     let boundary_nonce = hex_encode(&random_bytes::<8>());
     let tag = format!("untrusted_peer_message_{boundary_nonce}");
     let role_str = match sender_role {
@@ -244,6 +391,35 @@ impl PolicyGuard {
         } else {
             offline_tier
         }
+    }
+
+    /// Phase 2: classify a mounted agent sender as `external_peer` vs `self_owned_trusted`.
+    /// Only `self_owned_trusted == true` agents may skip the external untrusted wrapping;
+    /// path traversal & worktree boundary validation always remain enforced regardless.
+    pub fn classify_peer(self_owned_trusted: bool) -> PeerTrustClass {
+        if self_owned_trusted {
+            PeerTrustClass::SelfOwnedTrusted
+        } else {
+            PeerTrustClass::ExternalPeer
+        }
+    }
+
+    /// Phase 2: whether a message from this agent must be wrapped in untrusted-peer fencing.
+    pub fn should_wrap_untrusted_peer(self_owned_trusted: bool) -> bool {
+        self_owned_trusted == false
+    }
+
+    /// Phase 2: evaluate a tool call with explicit peer trust classification. Delegates to
+    /// [`PolicyGuard::evaluate_tool_call`] — trust class NEVER widens the tool allowlist and
+    /// NEVER bypasses POSIX path / worktree boundary validation (fail-closed by design).
+    pub fn evaluate_tool_call_with_trust(
+        self_owned_trusted: bool,
+        effective_tier: RoomAccessTier,
+        tool_name: &str,
+        target_relative_path: Option<&str>,
+    ) -> PolicyDecision {
+        let _ = Self::classify_peer(self_owned_trusted);
+        Self::evaluate_tool_call(effective_tier, tool_name, target_relative_path)
     }
 
     /// Evaluate whether an external `@mention` may trigger this host's mounted agent.
