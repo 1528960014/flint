@@ -1546,6 +1546,419 @@ fn chief_delivery_elects_one_winner_and_isolates_origins_and_cancelled_work() {
 }
 
 #[test]
+fn chief_delivery_isolates_replacement_batch_after_failure_on_same_workflow() {
+    use crate::ChiefDeliveryTarget;
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb.coord.clone().with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+    let dispatch = |title: &str, workflow: &str, sid: &str| {
+        coord
+            .dispatch_mission(DispatchMissionRequest {
+                caller_tier: Some(AgentTier::Chief),
+                chief_delivery: Some(ChiefDeliveryTarget {
+                    session_id: sid.into(),
+                    workspace_id: "chief".into(),
+                }),
+                title: title.into(),
+                lead_assistant_id: "lead".into(),
+                workflow_id: Some(workflow.into()),
+                ..Default::default()
+            })
+            .unwrap()
+            .delegation
+            .unwrap()
+            .delegation_id
+    };
+    let bind = |id: &str, session: &str| {
+        sb.store
+            .bind_delegation(
+                id,
+                DelegationBinding {
+                    target_workspace_id: "child",
+                    project_workspace_id: None,
+                    session_id: session,
+                    turn_id: "turn",
+                    engine: "standard",
+                    reused_session: false,
+                },
+            )
+            .unwrap();
+    };
+    let settle = |id: &str, status| {
+        assert!(sb
+            .store
+            .transition_delegation(id, status, Some("report"))
+            .unwrap());
+    };
+    let titles = |id: &str, target: &ChiefDeliveryTarget| {
+        sb.store
+            .chief_delivery_group(id, target)
+            .unwrap()
+            .into_iter()
+            .map(|d| d.title)
+            .collect::<Vec<_>>()
+    };
+
+    // 第 1 批：a 失败并唤醒 Chief；b 尚在运行被封存，迟到完成也不再重复唤醒。
+    let a = dispatch("a", "wf-retry", "one");
+    let b = dispatch("b", "wf-retry", "one");
+    bind(&a, "s-a");
+    bind(&b, "s-b");
+    settle(&a, DelegationStatus::Failed);
+    let db = rusqlite::Connection::open(sb.store.path()).unwrap();
+    db.execute(
+        "UPDATE delegations SET mandate_json = json_set(mandate_json, '$.futureField', 42),
+            updated_at = '2026-01-01T00:00:00Z' WHERE delegation_id IN (?1, ?2)",
+        rusqlite::params![&a, &b],
+    )
+    .unwrap();
+    let first_target = sb.store.claim_chief_delivery(&a).unwrap().unwrap();
+    assert_eq!(titles(&a, &first_target), vec!["a"]);
+    // 校验未知字段与 updated_at 未被 claim 覆盖。
+    for id in [&a, &b] {
+        let (future, updated): (i64, String) = db
+            .query_row(
+                "SELECT json_extract(mandate_json, '$.futureField'), updated_at
+                 FROM delegations WHERE delegation_id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(future, 42);
+        assert_eq!(updated, "2026-01-01T00:00:00Z");
+    }
+
+    // 同 workflowId 补派第 2 批（a2, b2），其中 b2 暂保持 queued/planned。
+    let a2 = dispatch("a2", "wf-retry", "one");
+    let b2 = dispatch("b2", "wf-retry", "one");
+    bind(&a2, "s-a2");
+    settle(&a2, DelegationStatus::Completed);
+    // b2 仍处于 queued，新批次必须继续等待。
+    assert!(sb.store.claim_chief_delivery(&a2).unwrap().is_none());
+
+    // b2 绑定运行中仍需等待。
+    bind(&b2, "s-b2");
+    assert!(sb.store.claim_chief_delivery(&a2).unwrap().is_none());
+
+    // 旧批次迟到的 b 完成时，既不会唤醒 Chief，也不会影响新批次。
+    settle(&b, DelegationStatus::Completed);
+    assert!(sb.store.claim_chief_delivery(&b).unwrap().is_none());
+    assert!(sb.store.claim_chief_delivery(&a2).unwrap().is_none());
+
+    // b2 完成后并发抢占，新批次严格只唤醒 1 次，且不包含旧批次的 a / b。
+    settle(&b2, DelegationStatus::Completed);
+    let (left, right) = std::thread::scope(|scope| {
+        let l = scope.spawn(|| sb.store.claim_chief_delivery(&a2).unwrap());
+        let r = scope.spawn(|| sb.store.claim_chief_delivery(&b2).unwrap());
+        (l.join().unwrap(), r.join().unwrap())
+    });
+    assert_ne!(left.is_some(), right.is_some());
+    let (winner, loser) = if left.is_some() { (&a2, &b2) } else { (&b2, &a2) };
+    let second_target = left.or(right).unwrap();
+    assert_eq!(titles(winner, &second_target), vec!["a2", "b2"]);
+    assert!(titles(loser, &second_target).is_empty());
+    assert_eq!(titles(&a, &first_target), vec!["a"]);
+    for id in [&a, &b, &a2, &b2] {
+        assert!(sb.store.claim_chief_delivery(id).unwrap().is_none());
+    }
+}
+
+#[test]
+fn chief_delivery_supports_multiple_retry_rounds_without_in_flight_old_sibling_blocking() {
+    use crate::ChiefDeliveryTarget;
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb.coord.clone().with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+    let dispatch = |title: &str| {
+        let d = coord
+            .dispatch_mission(DispatchMissionRequest {
+                caller_tier: Some(AgentTier::Chief),
+                chief_delivery: Some(ChiefDeliveryTarget {
+                    session_id: "chief-1".into(),
+                    workspace_id: "chief".into(),
+                }),
+                title: title.into(),
+                lead_assistant_id: "lead".into(),
+                workflow_id: Some("wf-multi".into()),
+                ..Default::default()
+            })
+            .unwrap()
+            .delegation
+            .unwrap();
+        sb.store
+            .bind_delegation(
+                &d.delegation_id,
+                DelegationBinding {
+                    target_workspace_id: "child",
+                    project_workspace_id: None,
+                    session_id: title,
+                    turn_id: "turn",
+                    engine: "standard",
+                    reused_session: false,
+                },
+            )
+            .unwrap();
+        d.delegation_id
+    };
+
+    let g0_fail = dispatch("g0-fail");
+    let g0_slow = dispatch("g0-slow");
+    assert!(sb
+        .store
+        .transition_delegation(&g0_fail, DelegationStatus::Failed, Some("err0"))
+        .unwrap());
+    let t0 = sb.store.claim_chief_delivery(&g0_fail).unwrap().unwrap();
+    assert_eq!(
+        sb.store
+            .chief_delivery_group(&g0_fail, &t0)
+            .unwrap()
+            .into_iter()
+            .map(|d| d.title)
+            .collect::<Vec<_>>(),
+        vec!["g0-fail"]
+    );
+
+    // g0-slow 仍在运行，第 1 轮补派失败依然能正常独立结算唤醒。
+    let g1_fail = dispatch("g1-fail");
+    assert!(sb
+        .store
+        .transition_delegation(&g1_fail, DelegationStatus::Failed, Some("err1"))
+        .unwrap());
+    let t1 = sb.store.claim_chief_delivery(&g1_fail).unwrap().unwrap();
+    assert_eq!(
+        sb.store
+            .chief_delivery_group(&g1_fail, &t1)
+            .unwrap()
+            .into_iter()
+            .map(|d| d.title)
+            .collect::<Vec<_>>(),
+        vec!["g1-fail"]
+    );
+
+    // 第 2 轮补派成功时不会被旧批次仍 running 的 g0-slow 或历史失败卡死。
+    let g2_ok = dispatch("g2-ok");
+    assert!(sb
+        .store
+        .transition_delegation(&g2_ok, DelegationStatus::Completed, Some("ok2"))
+        .unwrap());
+    let t2 = sb.store.claim_chief_delivery(&g2_ok).unwrap().unwrap();
+    assert_eq!(
+        sb.store
+            .chief_delivery_group(&g2_ok, &t2)
+            .unwrap()
+            .into_iter()
+            .map(|d| d.title)
+            .collect::<Vec<_>>(),
+        vec!["g2-ok"]
+    );
+
+    // 旧批次 g0-slow 最终完成也不会补发通知。
+    assert!(sb
+        .store
+        .transition_delegation(&g0_slow, DelegationStatus::Completed, Some("late"))
+        .unwrap());
+    assert!(sb.store.claim_chief_delivery(&g0_slow).unwrap().is_none());
+}
+
+#[test]
+fn chief_delivery_handles_legacy_claimed_rows_with_unconsumed_failed_sibling() {
+    use crate::ChiefDeliveryTarget;
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb.coord.clone().with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+    let dispatch = |title: &str| {
+        let d = coord
+            .dispatch_mission(DispatchMissionRequest {
+                caller_tier: Some(AgentTier::Chief),
+                chief_delivery: Some(ChiefDeliveryTarget {
+                    session_id: "chief-legacy".into(),
+                    workspace_id: "chief".into(),
+                }),
+                title: title.into(),
+                lead_assistant_id: "lead".into(),
+                workflow_id: Some("wf-legacy".into()),
+                ..Default::default()
+            })
+            .unwrap()
+            .delegation
+            .unwrap();
+        sb.store
+            .bind_delegation(
+                &d.delegation_id,
+                DelegationBinding {
+                    target_workspace_id: "child",
+                    project_workspace_id: None,
+                    session_id: title,
+                    turn_id: "turn",
+                    engine: "standard",
+                    reused_session: false,
+                },
+            )
+            .unwrap();
+        d.delegation_id
+    };
+
+    let old_win = dispatch("old-win");
+    let old_fail = dispatch("old-fail");
+    let old_ok = dispatch("old-ok");
+    sb.store
+        .transition_delegation(&old_win, DelegationStatus::Failed, Some("legacy-err"))
+        .unwrap();
+    sb.store
+        .transition_delegation(&old_fail, DelegationStatus::Failed, Some("legacy-err-2"))
+        .unwrap();
+    sb.store
+        .transition_delegation(&old_ok, DelegationStatus::Completed, Some("legacy-ok"))
+        .unwrap();
+    // 模拟升级前 SQLite 记录：仅 old_win 写了 $.chiefDeliveryClaimed = true，无 batch/sealed/generation。
+    let db = rusqlite::Connection::open(sb.store.path()).unwrap();
+    db.execute(
+        "UPDATE delegations SET mandate_json = json_set(mandate_json, '$.chiefDeliveryClaimed', json('true'))
+         WHERE delegation_id = ?1",
+        [&old_win],
+    )
+    .unwrap();
+    assert!(sb.store.claim_chief_delivery(&old_win).unwrap().is_none());
+    assert!(sb.store.claim_chief_delivery(&old_fail).unwrap().is_none());
+    assert!(sb.store.claim_chief_delivery(&old_ok).unwrap().is_none());
+    let target = ChiefDeliveryTarget {
+        session_id: "chief-legacy".into(),
+        workspace_id: "chief".into(),
+    };
+    assert_eq!(
+        sb.store
+            .chief_delivery_group(&old_win, &target)
+            .unwrap()
+            .into_iter()
+            .map(|d| d.title)
+            .collect::<Vec<_>>(),
+        vec!["old-win", "old-fail", "old-ok"]
+    );
+
+    // 升级后在同一 workflowId 补派新批次：不被旧的未消费 failed 卡死，但仍需等待本批次全部完成。
+    let new_a = dispatch("new-a");
+    let new_b = dispatch("new-b");
+    sb.store
+        .transition_delegation(&new_a, DelegationStatus::Completed, Some("ok-a"))
+        .unwrap();
+    assert!(sb.store.claim_chief_delivery(&new_a).unwrap().is_none());
+    sb.store
+        .transition_delegation(&new_b, DelegationStatus::Completed, Some("ok-b"))
+        .unwrap();
+    let new_target = sb.store.claim_chief_delivery(&new_b).unwrap().unwrap();
+    assert_eq!(
+        sb.store
+            .chief_delivery_group(&new_b, &new_target)
+            .unwrap()
+            .into_iter()
+            .map(|d| d.title)
+            .collect::<Vec<_>>(),
+        vec!["new-a", "new-b"]
+    );
+    // 旧版胜出记录的分组查询不会混入新批次记录。
+    assert_eq!(
+        sb.store
+            .chief_delivery_group(&old_win, &target)
+            .unwrap()
+            .into_iter()
+            .map(|d| d.title)
+            .collect::<Vec<_>>(),
+        vec!["old-win", "old-fail", "old-ok"]
+    );
+}
+
+#[test]
+fn chief_delivery_unclaimed_failure_blocks_green_sibling_in_same_batch_and_isolates_followups() {
+    use crate::ChiefDeliveryTarget;
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb.coord.clone().with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+    let dispatch = |title: &str, workflow: &str, sid: &str| {
+        let d = coord
+            .dispatch_mission(DispatchMissionRequest {
+                caller_tier: Some(AgentTier::Chief),
+                chief_delivery: Some(ChiefDeliveryTarget {
+                    session_id: sid.into(),
+                    workspace_id: "chief".into(),
+                }),
+                title: title.into(),
+                lead_assistant_id: "lead".into(),
+                workflow_id: Some(workflow.into()),
+                ..Default::default()
+            })
+            .unwrap()
+            .delegation
+            .unwrap();
+        sb.store
+            .bind_delegation(
+                &d.delegation_id,
+                DelegationBinding {
+                    target_workspace_id: "child",
+                    project_workspace_id: None,
+                    session_id: title,
+                    turn_id: "turn",
+                    engine: "standard",
+                    reused_session: false,
+                },
+            )
+            .unwrap();
+        d.delegation_id
+    };
+
+    // 同一批次内 s1 失败尚未 claim 时，s2（completed）不得抢先报绿。
+    let s1 = dispatch("s1", "wf-same-fail", "one");
+    let s2 = dispatch("s2", "wf-same-fail", "one");
+    let other = dispatch("other", "wf-same-fail", "two");
+    sb.store
+        .transition_delegation(&s1, DelegationStatus::Failed, Some("boom"))
+        .unwrap();
+    sb.store
+        .transition_delegation(&s2, DelegationStatus::Completed, Some("ok"))
+        .unwrap();
+    assert!(sb.store.claim_chief_delivery(&s2).unwrap().is_none());
+    let t1 = sb.store.claim_chief_delivery(&s1).unwrap().unwrap();
+    assert_eq!(
+        sb.store
+            .chief_delivery_group(&s1, &t1)
+            .unwrap()
+            .into_iter()
+            .map(|d| d.title)
+            .collect::<Vec<_>>(),
+        vec!["s1", "s2"]
+    );
+    assert!(sb.store.claim_chief_delivery(&s2).unwrap().is_none());
+    assert!(sb.store.chief_delivery_group(&s2, &t1).unwrap().is_empty());
+
+    // 不同来源独立结算。
+    sb.store
+        .transition_delegation(&other, DelegationStatus::Completed, Some("other-ok"))
+        .unwrap();
+    let t_other = sb.store.claim_chief_delivery(&other).unwrap().unwrap();
+    assert_eq!(t_other.session_id, "two");
+    assert_eq!(
+        sb.store
+            .chief_delivery_group(&other, &t_other)
+            .unwrap()
+            .into_iter()
+            .map(|d| d.title)
+            .collect::<Vec<_>>(),
+        vec!["other"]
+    );
+
+    // 同来源在完成后继续派发 follow-up，同样形成独立批次且不重复带上旧批次。
+    let follow = dispatch("follow", "wf-same-fail", "one");
+    sb.store
+        .transition_delegation(&follow, DelegationStatus::Completed, Some("follow-ok"))
+        .unwrap();
+    let t_follow = sb.store.claim_chief_delivery(&follow).unwrap().unwrap();
+    assert_eq!(
+        sb.store
+            .chief_delivery_group(&follow, &t_follow)
+            .unwrap()
+            .into_iter()
+            .map(|d| d.title)
+            .collect::<Vec<_>>(),
+        vec!["follow"]
+    );
+}
+
+#[test]
 fn draft_delivery_is_bound_before_even_a_synchronous_first_completion() {
     let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
     let store = sb.store.clone();

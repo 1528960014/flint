@@ -635,6 +635,7 @@ impl SuperAgentStore {
             insert_worker_tx(tx, worker)?;
         }
         if let Some((row, mandate, epoch)) = delegation {
+            let mandate_json = chief_delivery::encode_mandate_for_insert(tx, mission, mandate)?;
             tx.execute(
                 "INSERT INTO delegations (delegation_id, mission_id, target_assistant_id, project_workspace_id,
                     status, title, summary, created_at, updated_at, execution_epoch, mandate_json)
@@ -649,7 +650,7 @@ impl SuperAgentStore {
                     row.summary,
                     row.created_at,
                     epoch,
-                    serde_json::to_string(mandate)?
+                    mandate_json
                 ],
             )?;
         }
