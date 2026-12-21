@@ -1,6 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { formatFullDate, formatHourRange, formatMonthShort, formatPct, formatVibeTokens } from './homeFormat';
-import type { HomeTelemetrySnapshot } from './homeTelemetryTypes';
+import type { HomeHeatDay, HomeTelemetrySnapshot } from './homeTelemetryTypes';
 import { useI18n } from '@/infrastructure/i18n/hooks/useI18n';
 
 export type HeatmapSpan = '30d' | '90d' | 'all';
@@ -23,6 +23,12 @@ export interface VibeHeatmapViewProps {
   onRetryAnnual?: () => void;
 }
 
+interface HeatTipState {
+  text: string;
+  x: number;
+  y: number;
+}
+
 export const VibeHeatmapView: React.FC<VibeHeatmapViewProps> = ({
   snapshot,
   locale,
@@ -42,8 +48,8 @@ export const VibeHeatmapView: React.FC<VibeHeatmapViewProps> = ({
     && (snapshot.annualStatus === 'failed' || snapshot.annualStatus === 'unsupported');
   const [uncontrolledSpan, setUncontrolledSpan] = useState<HeatmapSpan>(initialSpan);
   const span = controlledSpan ?? uncontrolledSpan;
-  const [hoveredDayKey, setHoveredDayKey] = useState<string | null>(null);
   const [hoveredHour, setHoveredHour] = useState<number | null>(null);
+  const [heatTip, setHeatTip] = useState<HeatTipState | null>(null);
 
   useEffect(() => {
     if (controlledSpan === undefined) {
@@ -59,7 +65,7 @@ export const VibeHeatmapView: React.FC<VibeHeatmapViewProps> = ({
   };
 
   useEffect(() => {
-    setHoveredDayKey(null);
+    setHeatTip(null);
     setHoveredHour(null);
   }, [contextKey]);
 
@@ -69,6 +75,15 @@ export const VibeHeatmapView: React.FC<VibeHeatmapViewProps> = ({
     if (span === 'all') return snapshot.heatDays;
     return snapshot.heatDays.slice(-spanMeta.days);
   }, [snapshot.heatDays, span, spanMeta.days]);
+
+  // Group days into vertical 7-day week columns so the matrix fills 100% container width evenly
+  const weekColumns = useMemo(() => {
+    const cols: HomeHeatDay[][] = [];
+    for (let i = 0; i < visibleDays.length; i += 7) {
+      cols.push(visibleDays.slice(i, i + 7));
+    }
+    return cols;
+  }, [visibleDays]);
 
   const { maxDayTokens, spanTotalTokens, activeDaysCount } = useMemo(() => {
     let max = 1;
@@ -97,26 +112,38 @@ export const VibeHeatmapView: React.FC<VibeHeatmapViewProps> = ({
   );
 
   const peakWindow = formatHourRange(snapshot.peakHour);
-  const hoveredDay = useMemo(
-    () => (hoveredDayKey ? visibleDays.find((d) => d.date === hoveredDayKey) ?? null : null),
-    [visibleDays, hoveredDayKey],
-  );
   const hoveredHourPt = hoveredHour !== null ? snapshot.hourly[hoveredHour] ?? null : null;
 
   const spanMonthLabels = useMemo(() => {
-    if (visibleDays.length === 0) return [];
-    const steps = span === 'all' ? 7 : span === '90d' ? 4 : 3;
+    if (weekColumns.length === 0) return [];
+    const steps = span === 'all' ? Math.min(12, weekColumns.length) : span === '90d' ? Math.min(4, weekColumns.length) : Math.min(5, weekColumns.length);
     const labels: string[] = [];
     for (let i = 0; i < steps; i += 1) {
       const idx = Math.min(
-        visibleDays.length - 1,
-        Math.round((i / Math.max(1, steps - 1)) * (visibleDays.length - 1)),
+        weekColumns.length - 1,
+        Math.round((i / Math.max(1, steps - 1)) * (weekColumns.length - 1)),
       );
-      const iso = visibleDays[idx].date;
-      labels.push(span === '30d' ? iso.slice(5) : formatMonthShort(iso, locale));
+      const iso = weekColumns[idx]?.[0]?.date;
+      if (iso) {
+        labels.push(span === '30d' ? iso.slice(5) : formatMonthShort(iso, locale));
+      }
     }
     return labels;
-  }, [visibleDays, span, locale]);
+  }, [weekColumns, span, locale]);
+
+  const handleCellEnter = useCallback((ev: React.MouseEvent<HTMLButtonElement>, day: HomeHeatDay) => {
+    const rect = ev.currentTarget.getBoundingClientRect();
+    const stateText = day.inRange === false
+      ? t('home.overviewRow.notQueried')
+      : day.total > 0
+        ? `${formatVibeTokens(day.total, locale)} tokens`
+        : t('home.overviewRow.restDay');
+    setHeatTip({
+      text: `${formatFullDate(day.date, locale)} · ${stateText}`,
+      x: rect.left + rect.width / 2,
+      y: rect.top - 8,
+    });
+  }, [locale, t]);
 
   return (
     <section className="vb-heatmap-view" data-testid="flint-home-heatmap-view">
@@ -139,17 +166,15 @@ export const VibeHeatmapView: React.FC<VibeHeatmapViewProps> = ({
         </div>
       ) : null}
 
-      {/* Top KPI summary bar */}
+      {/* Top 3 clean summary KPIs + poster CTA */}
       <div className="vb-heatmap-kpis">
-        <div className="vb-card vb-heatmap-kpi-card is-obsidian">
-          <span className="vb-hkpi-lbl">{t('home.heatmap.streak')}</span>
-          <div className="vb-hkpi-val-row">
-            <strong className="vb-hkpi-val" data-testid="flint-home-streak">
-              {annualReady ? snapshot.currentStreak : '—'}
-            </strong>
-            <span className="vb-hkpi-unit">{t('home.heatmap.daysUnit')}</span>
+        <article className="vb-card vb-kpi-simple">
+          <span className="vb-card-label">{t('home.heatmap.streak')}</span>
+          <div className="vb-kpi-simple-val vb-tabular">
+            <span data-testid="flint-home-streak">{annualReady ? snapshot.currentStreak : '—'}</span>
+            {annualReady ? <span className="vb-kpi-simple-unit"> {t('home.heatmap.daysUnit')}</span> : null}
           </div>
-          <span className="vb-hkpi-sub">
+          <div className="vb-kpi-simple-sub">
             {annualReady
               ? t('home.heatmap.streakSub', { count: snapshot.longestStreak })
               : isQuotaOnly
@@ -157,143 +182,132 @@ export const VibeHeatmapView: React.FC<VibeHeatmapViewProps> = ({
                 : annualFailed
                   ? t('home.heatmap.unavailableSub')
                   : t('home.heatmap.loadingSub')}
-          </span>
-        </div>
-
-        <div className="vb-card vb-heatmap-kpi-card">
-          <span className="vb-hkpi-lbl">{t('home.heatmap.totalLabel', { span: t(spanMeta.labelKey) })}</span>
-          <div className="vb-hkpi-val-row">
-            <strong className="vb-hkpi-val">
-              {annualReady ? formatVibeTokens(spanTotalTokens, locale) : '—'}
-            </strong>
           </div>
-          <span className="vb-hkpi-sub">
+        </article>
+
+        <article className="vb-card vb-kpi-simple">
+          <span className="vb-card-label">{t('home.heatmap.totalLabel', { span: t(spanMeta.labelKey) })}</span>
+          <div className="vb-kpi-simple-val vb-tabular">
+            {annualReady ? formatVibeTokens(spanTotalTokens, locale) : '—'}
+          </div>
+          <div className="vb-kpi-simple-sub">
             {annualReady
               ? t('home.heatmap.activeDays', { count: activeDaysCount })
               : isQuotaOnly
                 ? t('home.heatmap.noRecords')
                 : '—'}
-          </span>
-        </div>
-
-        <div className="vb-card vb-heatmap-kpi-card">
-          <span className="vb-hkpi-lbl">{t('home.heatmap.goldenHours')}</span>
-          <div className="vb-hkpi-val-row">
-            <strong className="vb-hkpi-val">
-              {ready && !isQuotaOnly && snapshot.hasHourlyData ? peakWindow.start : '—'}
-            </strong>
           </div>
-          <span className="vb-hkpi-sub">
+        </article>
+
+        <article className="vb-card vb-kpi-simple">
+          <span className="vb-card-label">{t('home.heatmap.goldenHours')}</span>
+          <div className="vb-kpi-simple-val vb-tabular">
             {ready && !isQuotaOnly && snapshot.hasHourlyData
               ? `${peakWindow.start} – ${peakWindow.end}`
+              : '—'}
+          </div>
+          <div className="vb-kpi-simple-sub">
+            {ready && !isQuotaOnly && snapshot.hasHourlyData
+              ? t('home.heatmap.peakShareSub', {
+                share: formatPct(snapshot.hourly[snapshot.peakHour]?.tokens ?? 0, hourlyTotal),
+              })
               : t('home.heatmap.noHourly')}
-          </span>
-        </div>
-
-        <div className="vb-card vb-heatmap-kpi-card vb-heatmap-cta-card">
-          <span className="vb-hkpi-lbl">{t('home.heatmap.posterStudio')}</span>
-          <p className="vb-hkpi-desc">{t('home.heatmap.posterStudioDesc')}</p>
-          <button
-            type="button"
-            className="vb-cta-btn"
-            data-testid="flint-home-heatmap-open-poster"
-            disabled={!annualReady || isQuotaOnly}
-            onClick={onOpenPoster}
-          >
-            <span>{t('home.heatmap.generatePoster')}</span>
-            <span aria-hidden="true">↗</span>
-          </button>
-        </div>
+          </div>
+        </article>
       </div>
 
-      {/* Activity Heatmap Card with safe horizontal scrolling (V06) */}
+      {/* Full-Width Adaptive Heatmap Matrix */}
       <article className="vb-card vb-heatmap-matrix-card">
         <div className="vb-card-head">
-          <div className="vb-analytics-head-left">
-            <h2 className="vb-card-title">{t(spanMeta.titleKey)}</h2>
-            <span className="vb-scope-badge">
-              {hoveredDay
-                ? `${formatFullDate(hoveredDay.date, locale)} · ${
-                    hoveredDay.inRange === false
-                      ? t('home.overviewRow.notQueried')
-                      : hoveredDay.total > 0
-                        ? formatVibeTokens(hoveredDay.total, locale)
-                        : t('home.overviewRow.restDay')
-                  }`
-                : snapshot.focusLabel ?? t('home.sources.all')}
-            </span>
-          </div>
-
-          <div className="vb-range-pills" role="group" aria-label={t('home.heatmap.rangeAria')}>
-            {HEATMAP_SPANS.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                className={`vb-range-btn${span === item.id ? ' is-active' : ''}`}
-                aria-pressed={span === item.id}
-                onClick={() => handleSelectSpan(item.id)}
-              >
-                {item.id === '30d' ? t('home.heatmap.range30') : item.id === '90d' ? t('home.heatmap.range90') : t('home.heatmap.rangeAll')}
-              </button>
-            ))}
+          <h2 className="vb-card-label">{t(spanMeta.titleKey)}</h2>
+          <div className="vb-heatmap-head-tools">
+            <div className="vb-time-scale" role="group" aria-label={t('home.heatmap.rangeAria')}>
+              {HEATMAP_SPANS.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`vb-time-btn${span === item.id ? ' is-active' : ''}`}
+                  aria-pressed={span === item.id}
+                  onClick={() => handleSelectSpan(item.id)}
+                >
+                  {item.id === '30d' ? t('home.heatmap.range30') : item.id === '90d' ? t('home.heatmap.range90') : t('home.heatmap.rangeAll')}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              className="vb-ghost-btn is-compact"
+              data-testid="flint-home-heatmap-open-poster"
+              disabled={!annualReady || isQuotaOnly}
+              onClick={onOpenPoster}
+            >
+              <span>{t('home.heatmap.generatePoster')}</span>
+              <span aria-hidden="true">↗</span>
+            </button>
           </div>
         </div>
 
-        <div className="vb-heat-matrix-scroll">
-          <div className="vb-heat-matrix-wrap">
+        <div className="vb-heat-well" onMouseLeave={() => setHeatTip(null)}>
+          {spanMonthLabels.length > 0 ? (
             <div
-              className="vb-heat-matrix"
-              onMouseLeave={() => setHoveredDayKey(null)}
+              className="vb-heat-months"
+              style={{ gridTemplateColumns: `repeat(${spanMonthLabels.length}, 1fr)` }}
+              aria-hidden="true"
             >
-              {visibleDays.map((day) => {
-                const isOut = day.inRange === false;
-                const ratio = isOut ? 0 : day.total / maxDayTokens;
-                const level: 0 | 1 | 2 | 3 | 4 =
-                  isOut || day.total <= 0 ? 0 : ratio < 0.2 ? 1 : ratio < 0.45 ? 2 : ratio < 0.72 ? 3 : 4;
-                const stateText = isOut
-                  ? t('home.overviewRow.notQueried')
-                  : day.total > 0
-                    ? formatVibeTokens(day.total, locale)
-                    : t('home.overviewRow.restDay');
-                return (
-                  <button
-                    key={day.date}
-                    type="button"
-                    className={`vb-heat-cell is-lv-${level}${isOut ? ' is-out' : ''}`}
-                    aria-label={`${day.date}: ${stateText}`}
-                    onMouseEnter={() => setHoveredDayKey(day.date)}
-                    onFocus={() => setHoveredDayKey(day.date)}
-                    onBlur={() => setHoveredDayKey((prev) => (prev === day.date ? null : prev))}
-                  />
-                );
-              })}
+              {spanMonthLabels.map((label, idx) => (
+                <span key={`${label}-${idx}`}>{label}</span>
+              ))}
             </div>
+          ) : null}
 
-            <div className="vb-heat-matrix-foot">
-              <div className="vb-heat-months">
-                {spanMonthLabels.map((label, idx) => (
-                  <span key={`${label}-${idx}`}>{label}</span>
-                ))}
+          <div
+            className="vb-annual-matrix"
+            style={{ gridTemplateColumns: `repeat(${Math.max(1, weekColumns.length)}, minmax(0, 1fr))` }}
+          >
+            {weekColumns.map((week, wIdx) => (
+              <div className="vb-heat-col" key={week[0]?.date ?? wIdx}>
+                {week.map((day) => {
+                  const isOut = day.inRange === false;
+                  const ratio = isOut ? 0 : day.total / maxDayTokens;
+                  const lv: 0 | 1 | 2 | 3 | 4 =
+                    isOut || day.total <= 0 ? 0 : ratio < 0.2 ? 1 : ratio < 0.45 ? 2 : ratio < 0.72 ? 3 : 4;
+                  const stateText = isOut
+                    ? t('home.overviewRow.notQueried')
+                    : day.total > 0
+                      ? formatVibeTokens(day.total, locale)
+                      : t('home.overviewRow.restDay');
+                  return (
+                    <button
+                      key={day.date}
+                      type="button"
+                      className={`vb-heat-cell-sq${lv > 0 ? ` lv-${lv}` : ''}${isOut ? ' is-out' : ''}`}
+                      aria-label={`${day.date}: ${stateText}`}
+                      onMouseEnter={(ev) => handleCellEnter(ev, day)}
+                      onFocus={() => setHeatTip(null)}
+                    />
+                  );
+                })}
               </div>
-              <div className="vb-heat-legend" aria-hidden="true">
-                <span>{t('home.heatmap.less')}</span>
-                <span className="vb-heat-legend-dot is-lv-0" />
-                <span className="vb-heat-legend-dot is-lv-1" />
-                <span className="vb-heat-legend-dot is-lv-2" />
-                <span className="vb-heat-legend-dot is-lv-3" />
-                <span className="vb-heat-legend-dot is-lv-4" />
-                <span>{t('home.heatmap.more')}</span>
-              </div>
-            </div>
+            ))}
+          </div>
+
+          <div className="vb-heat-legend-bar" aria-hidden="true">
+            <span>{t('home.heatmap.less')}</span>
+            <span className="vb-heat-legend-dot lv-0" />
+            <span className="vb-heat-legend-dot lv-1" />
+            <span className="vb-heat-legend-dot lv-2" />
+            <span className="vb-heat-legend-dot lv-3" />
+            <span className="vb-heat-legend-dot lv-4" />
+            <span>{t('home.heatmap.more')}</span>
           </div>
         </div>
       </article>
 
-      {/* 24-Hour Active Pulse Card */}
+      {/* Clean 24-Hour Spectrum Pulse Card (no diagonal hatch clutter) */}
       <article className="vb-card vb-hourly-card">
         <div className="vb-card-head">
-          <h2 className="vb-card-title">{t('home.heatmap.hourlyTitle', { span: t(spanMeta.labelKey) })}</h2>
-          <span className="vb-chart-selected-readout">
+          <h2 className="vb-card-label">{t('home.heatmap.hourlyTitle', { span: t(spanMeta.labelKey) })}</h2>
+          <span className="vb-link-subtle is-static vb-tabular">
             {hoveredHourPt
               ? `${String(hoveredHourPt.hour).padStart(2, '0')}:00 · ${formatVibeTokens(hoveredHourPt.tokens, locale)} (${formatPct(hoveredHourPt.tokens, hourlyTotal)})`
               : snapshot.hasHourlyData
@@ -321,7 +335,7 @@ export const VibeHeatmapView: React.FC<VibeHeatmapViewProps> = ({
               >
                 <span
                   className={`vb-hourly-bar${pt.tokens <= 0 ? ' is-zero' : ''}${isPeak ? ' is-peak' : ''}${hoveredHour === idx ? ' is-hovered' : ''}`}
-                  style={{ transform: `scaleY(${pt.tokens > 0 ? Math.max(0.04, Math.min(1, pct / 100)) : 0.02})` }}
+                  style={{ transform: `scaleY(${pt.tokens > 0 ? Math.max(0.05, Math.min(1, pct / 100)) : 0.03})` }}
                 />
               </button>
             );
@@ -335,6 +349,16 @@ export const VibeHeatmapView: React.FC<VibeHeatmapViewProps> = ({
           <span>23:00</span>
         </div>
       </article>
+
+      {heatTip ? (
+        <div
+          className="vb-heat-tip is-visible"
+          style={{ left: `${heatTip.x}px`, top: `${heatTip.y}px` }}
+          aria-hidden="true"
+        >
+          {heatTip.text}
+        </div>
+      ) : null}
     </section>
   );
 };

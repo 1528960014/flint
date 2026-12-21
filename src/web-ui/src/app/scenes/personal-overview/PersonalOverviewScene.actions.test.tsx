@@ -354,7 +354,7 @@ afterEach(() => {
 });
 
 describe('PersonalOverviewScene VibeBar Bento dashboard', () => {
-  it('renders sidebar sources, assistants with stableKey, segmented gauge, and capsule trend chart', async () => {
+  it('renders hairline filter rail, assistants with stableKey, Smartisan VU meter, LED bank, and 3-mode trend chart', async () => {
     await render();
     expect(container.querySelector('[data-testid="flint-home-root"]')?.getAttribute('data-home-mode')).toBe('dark');
     expect(container.querySelector('[data-testid="flint-home-total-tokens"]')?.textContent).toContain('1.20亿');
@@ -362,6 +362,46 @@ describe('PersonalOverviewScene VibeBar Bento dashboard', () => {
     expect(container.querySelector('[data-testid="flint-home-agent-hajimi"]')).not.toBeNull();
     expect(mocks.lastAvatarStableKey).toBe('ws-hajimi');
     expect(container.querySelector('[data-testid="flint-home-channel-antigravity"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="flint-home-vu-bezel"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="flint-home-vu-needle"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="flint-home-led-bank"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="flint-home-chart-stage"]')?.getAttribute('data-chart-style')).toBe('spline');
+
+    // Switch trend chart style across all 3 modes and verify localStorage persistence
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="flint-home-chart-style-spectrum"]')?.click();
+    });
+    expect(container.querySelector('[data-testid="flint-home-chart-stage"]')?.getAttribute('data-chart-style')).toBe('spectrum');
+    expect(window.localStorage.getItem('flint.home.trendChartStyle')).toBe('spectrum');
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="flint-home-chart-style-pin"]')?.click();
+    });
+    expect(container.querySelector('[data-testid="flint-home-chart-stage"]')?.getAttribute('data-chart-style')).toBe('pin');
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="flint-home-chart-style-spline"]')?.click();
+    });
+    expect(container.querySelector('[data-testid="flint-home-chart-stage"]')?.getAttribute('data-chart-style')).toBe('spline');
+
+    // Clicking VU meter bezel triggers calibration + quota refresh
+    await act(async () => {
+      container.querySelector<HTMLDivElement>('[data-testid="flint-home-vu-bezel"]')?.click();
+    });
+    expect(mocks.refreshAntigravity).toHaveBeenCalledTimes(1);
+
+    // Keyboard scrubbing updates in-place hero readout and scrub tag without blocking tooltip
+    const stage = container.querySelector<HTMLDivElement>('[data-testid="flint-home-chart-stage"]');
+    expect(stage).not.toBeNull();
+    await act(async () => {
+      stage?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    });
+    expect(container.querySelector('[data-testid="flint-home-scrub-tag"]')?.textContent).toBe('周四');
+    expect(container.querySelector('[data-testid="flint-home-total-tokens"]')?.textContent).toContain('1000万');
+    await act(async () => {
+      stage?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(container.querySelector('[data-testid="flint-home-scrub-tag"]')).toBeNull();
   });
 
   it('isolates non-Antigravity channels from Antigravity quota pools and links ranges, tabs, and assistants', async () => {
@@ -417,7 +457,9 @@ describe('PersonalOverviewScene VibeBar Bento dashboard', () => {
 
     expect(container.querySelector('[data-testid="flint-home-theme-toggle"]')).toBeNull();
     expect(container.querySelector('.vb-sidebar')).toBeNull();
-    expect(container.querySelector('.vb-source-strip')).not.toBeNull();
+    expect(container.querySelector('.vb-source-strip')).toBeNull();
+    expect(container.querySelector('.vb-hero-ribbon')).toBeNull();
+    expect(container.querySelector('.vb-filter-rail')).not.toBeNull();
     expect(container.textContent).not.toContain('VibeBar');
 
     await act(async () => {
