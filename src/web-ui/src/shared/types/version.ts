@@ -22,6 +22,8 @@ export interface VersionInfo {
   buildEnv: 'development' | 'production' | 'preview';
 
   releaseChannel?: 'stable' | 'beta' | 'nightly';
+
+  releaseTag?: string;
 }
 
  

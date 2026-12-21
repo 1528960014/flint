@@ -893,12 +893,66 @@ pub(crate) fn redact_config_value_for_path(path: &str, value: &Value) -> Value {
     redact_sensitive_config(value)
 }
 
+fn find_existing_object_field<'a>(obj: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
+    obj.get(key).or_else(|| {
+        if is_custom_headers(key) {
+            obj.iter()
+                .find(|(ek, _)| is_custom_headers(ek))
+                .map(|(_, ev)| ev)
+        } else if key.eq_ignore_ascii_case("api_key") || key.eq_ignore_ascii_case("apikey") {
+            obj.iter()
+                .find(|(ek, _)| {
+                    ek.eq_ignore_ascii_case("api_key") || ek.eq_ignore_ascii_case("apikey")
+                })
+                .map(|(_, ev)| ev)
+        } else {
+            None
+        }
+    })
+}
+
+fn get_existing_for_redaction<'a>(data: &'a Value, dot_path: &str) -> Option<&'a Value> {
+    let mut cur = data;
+    for segment in dot_path.split('.') {
+        if segment.is_empty() {
+            return None;
+        }
+        cur = find_existing_object_field(cur.as_object()?, segment)?;
+    }
+    Some(cur)
+}
+
+fn find_existing_array_item<'a>(
+    existing_arr: Option<&'a Vec<Value>>,
+    incoming_item: &Value,
+    idx: usize,
+) -> Option<&'a Value> {
+    let arr = existing_arr?;
+    if let Some(id) = incoming_item
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Some(matched) = arr.iter().find(|old| {
+            old.get("id").and_then(Value::as_str).map(str::trim) == Some(id)
+        }) {
+            return Some(matched);
+        }
+    }
+    arr.get(idx)
+}
+
 fn find_redacted_overwrite(existing: Option<&Value>, incoming: &Value, path: &str) -> Option<String> {
     match incoming {
         Value::String(s) if s == "[REDACTED]" => {
-            // A redacted header container must not replace live headers on import.
-            if path.rsplit('.').next().is_some_and(is_custom_headers)
-                && existing.is_some_and(|v| v.is_object() || v.is_array())
+            // A redacted header container placeholder is never a valid header map on import,
+            // regardless of alias spelling (custom_headers vs customHeaders) or array position.
+            if path
+                .rsplit('.')
+                .next()
+                .map(|seg| seg.split('[').next().unwrap_or(seg))
+                .is_some_and(is_custom_headers)
             {
                 return Some(path.to_string());
             }
@@ -917,9 +971,8 @@ fn find_redacted_overwrite(existing: Option<&Value>, incoming: &Value, path: &st
                 } else {
                     format!("{path}.{k}")
                 };
-                if let Some(hit) =
-                    find_redacted_overwrite(existing_obj.and_then(|o| o.get(k)), v, &child_path)
-                {
+                let existing_child = existing_obj.and_then(|o| find_existing_object_field(o, k));
+                if let Some(hit) = find_redacted_overwrite(existing_child, v, &child_path) {
                     return Some(hit);
                 }
             }
@@ -929,9 +982,8 @@ fn find_redacted_overwrite(existing: Option<&Value>, incoming: &Value, path: &st
             let existing_arr = existing.and_then(Value::as_array);
             for (idx, item) in items.iter().enumerate() {
                 let child_path = format!("{path}[{idx}]");
-                if let Some(hit) =
-                    find_redacted_overwrite(existing_arr.and_then(|a| a.get(idx)), item, &child_path)
-                {
+                let existing_item = find_existing_array_item(existing_arr, item, idx);
+                if let Some(hit) = find_redacted_overwrite(existing_item, item, &child_path) {
                     return Some(hit);
                 }
             }
@@ -1251,7 +1303,7 @@ impl ConfigStore {
                 if trimmed.is_empty() {
                     return Err("Imported configuration contains an empty key".to_string());
                 }
-                let existing = get_by_dot_path(&guard.data, trimmed);
+                let existing = get_existing_for_redaction(&guard.data, trimmed);
                 if let Some(hit) = find_redacted_overwrite(existing, value, trimmed) {
                     return Err(format!(
                         "Refusing to overwrite live value at '{hit}' with '[REDACTED]' placeholder"
@@ -2043,6 +2095,126 @@ mod tests {
         let import = json!({"ai.models":redact_sensitive_config(&models)});
         assert!(store.import_atomic(import.as_object().unwrap(), &events).await.is_err());
         assert_eq!(store.get_path(Some("ai.models")).await.unwrap(), models);
+        fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn import_atomic_refuses_redacted_custom_headers_across_aliases_and_reordering() {
+        use serde_json::json;
+        let path = fresh_temp_config_path("header-alias-reorder");
+        let store = ConfigStore::new(path.clone());
+        let events = DaemonEventBus::new(16);
+        let mut rx = events.subscribe();
+
+        let headers = json!({"X-Auth": "secret-val", "Authorization": "Bearer live-tok"});
+        let initial_models = json!([
+            {
+                "id": "one",
+                "api_key": "sk-live-one",
+                "custom_headers": headers.clone(),
+            },
+            {
+                "id": "two",
+                "api_key": "sk-live-two",
+            }
+        ]);
+        store
+            .set_path("ai.models", initial_models.clone(), &events)
+            .await
+            .unwrap();
+        let _ = rx.try_recv().unwrap();
+
+        let initial_provider = json!({"custom_headers": headers.clone()});
+        store
+            .set_path("ai.providers.demo", initial_provider.clone(), &events)
+            .await
+            .unwrap();
+        let _ = rx.try_recv().unwrap();
+
+        let disk_before = fs::read_to_string(&path).unwrap();
+
+        let rejected_imports = [
+            // Same index, alias switched custom_headers -> customHeaders with container placeholder
+            json!({
+                "ai.models": [
+                    {"id": "one", "api_key": "sk-live-one", "customHeaders": "[REDACTED]"},
+                    {"id": "two", "api_key": "sk-live-two"}
+                ]
+            }),
+            // Reordered models with snake_case container placeholder
+            json!({
+                "ai.models": [
+                    {"id": "two", "api_key": "sk-live-two"},
+                    {"id": "one", "api_key": "sk-live-one", "custom_headers": "[REDACTED]"}
+                ]
+            }),
+            // Reordered models + alias switched customHeaders container placeholder
+            json!({
+                "ai.models": [
+                    {"id": "two", "api_key": "sk-live-two"},
+                    {"id": "one", "api_key": "sk-live-one", "customHeaders": "[REDACTED]"}
+                ]
+            }),
+            // Reordered models + alias switched nested header value placeholder
+            json!({
+                "ai.models": [
+                    {"id": "two", "api_key": "sk-live-two"},
+                    {"id": "one", "api_key": "sk-live-one", "customHeaders": {"X-Auth": "[REDACTED]"}}
+                ]
+            }),
+            // Reordered models + alias switched api_key -> apiKey placeholder
+            json!({
+                "ai.models": [
+                    {"id": "two", "api_key": "sk-live-two"},
+                    {"id": "one", "apiKey": "[REDACTED]", "custom_headers": headers.clone()}
+                ]
+            }),
+            // Dotted provider path with alias switched container placeholder
+            json!({
+                "ai.providers.demo.customHeaders": "[REDACTED]"
+            }),
+            // Dotted provider path with alias switched nested header value placeholder
+            json!({
+                "ai.providers.demo.customHeaders": {"X-Auth": "[REDACTED]"}
+            }),
+        ];
+
+        for payload in rejected_imports {
+            let err = store
+                .import_atomic(payload.as_object().unwrap(), &events)
+                .await
+                .expect_err("redacted placeholder import must be refused");
+            assert!(err.contains("[REDACTED]"), "unexpected error: {err}");
+            assert!(
+                rx.try_recv().is_err(),
+                "refused import must not emit config://changed"
+            );
+            assert_eq!(store.get_path(Some("ai.models")).await.unwrap(), initial_models);
+            assert_eq!(
+                store.get_path(Some("ai.providers.demo")).await.unwrap(),
+                initial_provider
+            );
+            assert_eq!(fs::read_to_string(&path).unwrap(), disk_before);
+        }
+
+        // Valid reordered import with real header values succeeds and emits a change event.
+        let valid_reordered = json!({
+            "ai.models": [
+                {"id": "two", "api_key": "sk-live-two"},
+                {"id": "one", "api_key": "sk-live-one", "customHeaders": {"X-Auth": "fresh-val"}}
+            ]
+        });
+        store
+            .import_atomic(valid_reordered.as_object().unwrap(), &events)
+            .await
+            .expect("valid reordered import should succeed");
+        let evt = rx.try_recv().expect("valid import should emit config://changed");
+        assert_eq!(evt.event, "config://changed");
+        assert_eq!(
+            store.get_path(Some("ai.models")).await.unwrap(),
+            valid_reordered["ai.models"]
+        );
+
         fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).unwrap();
     }
 
