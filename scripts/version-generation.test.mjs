@@ -100,6 +100,84 @@ test('ensureFreshVersionFiles generates missing files, reuses fresh metadata, an
   }
 });
 
+test('verify-release-version-sync enforces Electron shell package.json alignment', () => {
+  const result = spawnSync(process.execPath, ['scripts/verify-release-version-sync.mjs'], {
+    cwd: root,
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flint-version-sync-'));
+  try {
+    const write = (rel, content) => {
+      const target = path.join(tmpDir, rel);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, content, 'utf8');
+    };
+    write('package.json', JSON.stringify({ version: '1.2.1' }, null, 2));
+    write('Cargo.toml', '[workspace.package]\nversion = "1.2.1" # x-release-please-version\n');
+    write('OpenBitFun-Installer/package.json', JSON.stringify({ version: '1.2.1' }, null, 2));
+    write('OpenBitFun-Installer/src-tauri/Cargo.toml', '[package]\nversion = "1.2.1"\n');
+    write('src/web-ui/package.json', JSON.stringify({ version: '1.2.1' }, null, 2));
+    write('src/apps/electron/package.json', JSON.stringify({ version: '1.2.0' }, null, 2));
+    write('src/crates/services/page-function-runtime/Cargo.toml', '[package]\nversion = "1.2.1"\n');
+    write('.release-please-manifest.json', JSON.stringify({ '.': '1.2.1' }, null, 2));
+
+    const mismatch = spawnSync(
+      process.execPath,
+      [path.join(root, 'scripts/verify-release-version-sync.mjs'), '--version', '1.2.1'],
+      { cwd: tmpDir, encoding: 'utf8' },
+    );
+    assert.notEqual(mismatch.status, 0, 'stale Electron package.json version must fail');
+    assert.match(mismatch.stderr, /src\/apps\/electron\/package\.json/);
+
+    write('src/apps/electron/package.json', JSON.stringify({ version: '1.2.1' }, null, 2));
+    const aligned = spawnSync(
+      process.execPath,
+      [path.join(root, 'scripts/verify-release-version-sync.mjs'), '--version', '1.2.1'],
+      { cwd: tmpDir, encoding: 'utf8' },
+    );
+    assert.equal(aligned.status, 0, aligned.stderr);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('set-build-version updates Electron package.json and release-please manifest together', async () => {
+  const { setBuildVersion } = await import('./set-build-version.mjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flint-set-version-'));
+  try {
+    const write = (rel, content) => {
+      const target = path.join(tmpDir, rel);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, content, 'utf8');
+    };
+    write('package.json', JSON.stringify({ version: '1.2.0' }, null, 2));
+    write('Cargo.toml', '[workspace.package]\nversion = "1.2.0" # x-release-please-version\n');
+    write('OpenBitFun-Installer/package.json', JSON.stringify({ version: '1.2.0' }, null, 2));
+    write('OpenBitFun-Installer/src-tauri/Cargo.toml', '[package]\nversion = "1.2.0"\n');
+    write('src/web-ui/package.json', JSON.stringify({ version: '1.2.0' }, null, 2));
+    write('src/apps/electron/package.json', JSON.stringify({ version: '1.2.0' }, null, 2));
+    write('src/crates/services/page-function-runtime/Cargo.toml', '[package]\nversion = "1.2.0"\n');
+    write('.release-please-manifest.json', JSON.stringify({ '.': '1.2.0' }, null, 2));
+
+    setBuildVersion(tmpDir, '1.2.1');
+
+    const verify = spawnSync(
+      process.execPath,
+      [path.join(root, 'scripts/verify-release-version-sync.mjs'), '--version', '1.2.1'],
+      { cwd: tmpDir, encoding: 'utf8' },
+    );
+    assert.equal(verify.status, 0, verify.stderr);
+    const electronPkg = JSON.parse(fs.readFileSync(path.join(tmpDir, 'src/apps/electron/package.json'), 'utf8'));
+    const manifest = JSON.parse(fs.readFileSync(path.join(tmpDir, '.release-please-manifest.json'), 'utf8'));
+    assert.equal(electronPkg.version, '1.2.1');
+    assert.equal(manifest['.'], '1.2.1');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 function run(args, extraEnv = {}) {
   return spawnSync(process.execPath, ['scripts/generate-version.cjs', ...args], {
     cwd: root,

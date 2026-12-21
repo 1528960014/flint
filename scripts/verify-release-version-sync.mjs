@@ -10,6 +10,7 @@ const versions = new Map([
   ['OpenBitFun-Installer/package.json', readJsonVersion('OpenBitFun-Installer/package.json')],
   ['OpenBitFun-Installer/src-tauri/Cargo.toml', readTomlVersion('OpenBitFun-Installer/src-tauri/Cargo.toml', /^version = "([^"]+)"/m)],
   ['src/web-ui/package.json', readJsonVersion('src/web-ui/package.json')],
+  ['src/apps/electron/package.json', readJsonVersion('src/apps/electron/package.json')],
   ['src/crates/services/page-function-runtime/Cargo.toml', readTomlVersion('src/crates/services/page-function-runtime/Cargo.toml', /^version = "([^"]+)"/m)],
 ]);
 

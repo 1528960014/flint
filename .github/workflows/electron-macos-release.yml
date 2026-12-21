@@ -169,6 +169,12 @@ jobs:
           node-version: "22"
           cache: pnpm
 
+      - name: Verify release version metadata matches target version
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/verify-release-version-sync.mjs --version "${{ needs.prepare.outputs.version }}"
+
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -348,6 +354,14 @@ jobs:
           echo "Inspecting packaged bundle: ${APP_BUNDLE}"
           test -f "${BUNDLED_DAEMON}"
           test -x "${BUNDLED_DAEMON}"
+          PLIST_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${APP_BUNDLE}/Contents/Info.plist")"
+          WEB_VERSION="$(jq -r '.version' "${APP_BUNDLE}/Contents/Resources/web-ui/dist/version.json")"
+          EXPECTED_VERSION="${{ needs.prepare.outputs.version }}"
+          echo "Packaged versions: Info.plist=${PLIST_VERSION}, web-ui=${WEB_VERSION}, expected=${EXPECTED_VERSION}"
+          if [[ "${PLIST_VERSION}" != "${EXPECTED_VERSION}" || "${WEB_VERSION}" != "${EXPECTED_VERSION}" ]]; then
+            echo "ERROR: Packaged version mismatch (expected ${EXPECTED_VERSION}, plist=${PLIST_VERSION}, web-ui=${WEB_VERSION})" >&2
+            exit 1
+          fi
           lipo "${BUNDLED_DAEMON}" -verify_arch "${{ matrix.platform.lipo_arch }}"
           file "${BUNDLED_DAEMON}"
           node src/apps/electron/verify-daemon.mjs "${BUNDLED_DAEMON}" --arch "${{ matrix.platform.lipo_arch }}" --arch-only

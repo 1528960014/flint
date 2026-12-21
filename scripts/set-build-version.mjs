@@ -15,11 +15,21 @@ export function setBuildVersion(root, version) {
     'package.json',
     'OpenBitFun-Installer/package.json',
     'src/web-ui/package.json',
+    'src/apps/electron/package.json',
   ]) {
     const file = path.join(root, relative);
     const data = JSON.parse(readFileSync(file, 'utf8'));
     data.version = version;
     writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+  }
+
+  if (!version.includes('-')) {
+    const manifestPath = path.join(root, '.release-please-manifest.json');
+    if (existsSync(manifestPath)) {
+      const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+      manifest['.'] = version;
+      writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+    }
   }
 
   replaceVersion(
