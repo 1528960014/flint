@@ -248,13 +248,23 @@ jobs:
             --target "${{ matrix.platform.target }}" \
             --profile flint-release
 
-      - name: Verify built flint-daemon Mach-O architecture
+      - name: Verify built flint-daemon Mach-O architecture and system-only dylibs
         shell: bash
         run: |
           set -euo pipefail
           DAEMON_BIN="target/${{ matrix.platform.target }}/flint-release/flint-daemon"
           test -x "${DAEMON_BIN}"
           node src/apps/electron/verify-daemon.mjs "${DAEMON_BIN}" --arch "${{ matrix.platform.lipo_arch }}" --arch-only
+          echo "=== otool -L ${DAEMON_BIN} ==="
+          otool -L "${DAEMON_BIN}"
+          echo "=== LC_BUILD_VERSION ${DAEMON_BIN} ==="
+          otool -l "${DAEMON_BIN}" | grep -A 3 LC_BUILD_VERSION || true
+          BAD_DEPS="$(otool -L "${DAEMON_BIN}" | tail -n +2 | awk '{print $1}' | grep -Ev '^(/System/Library/|/usr/lib/|@rpath/|@loader_path/|@executable_path/)' || true)"
+          if [[ -n "${BAD_DEPS}" ]]; then
+            echo "ERROR: ${DAEMON_BIN} links against non-system dynamic libraries:" >&2
+            echo "${BAD_DEPS}" >&2
+            exit 1
+          fi
 
       - name: Package macOS DMG and ZIP (${{ matrix.platform.arch }})
         shell: bash
@@ -341,6 +351,25 @@ jobs:
           lipo "${BUNDLED_DAEMON}" -verify_arch "${{ matrix.platform.lipo_arch }}"
           file "${BUNDLED_DAEMON}"
           node src/apps/electron/verify-daemon.mjs "${BUNDLED_DAEMON}" --arch "${{ matrix.platform.lipo_arch }}" --arch-only
+
+          check_system_dylibs() {
+            local bin="$1"
+            echo "=== otool -L ${bin} ==="
+            otool -L "${bin}"
+            local bad_deps
+            bad_deps="$(otool -L "${bin}" | tail -n +2 | awk '{print $1}' | grep -Ev '^(/System/Library/|/usr/lib/|@rpath/|@loader_path/|@executable_path/)' || true)"
+            if [[ -n "${bad_deps}" ]]; then
+              echo "ERROR: ${bin} links against non-system dynamic libraries:" >&2
+              echo "${bad_deps}" >&2
+              exit 1
+            fi
+          }
+          check_system_dylibs "${BUNDLED_DAEMON}"
+          for fg in "${APP_BUNDLE}"/Contents/Resources/flashgrep/flashgrep*; do
+            if [[ -f "${fg}" && "${fg}" != *.json ]]; then
+              check_system_dylibs "${fg}"
+            fi
+          done
 
           test -s "${WEB_UI_INDEX}"
           test -s "${WEB_UI_NEXT_INDEX}"
