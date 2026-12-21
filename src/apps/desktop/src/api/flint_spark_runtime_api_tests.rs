@@ -39,7 +39,8 @@ fn export_fixture(root: &Path, metadata: bool) -> PathBuf {
 #[test]
 fn library_rejects_bundle_that_would_not_appear_after_install() {
     let dir = tempfile::tempdir().unwrap();
-    let archive_path = export_fixture(dir.path(), false);
+    let base = dir.path().canonicalize().unwrap();
+    let archive_path = export_fixture(&base, false);
     let error = inspect_library_bundle(&archive_path).unwrap_err();
     assert!(error.contains("Sparks Library") && error.contains("meta.json"));
 }
@@ -47,8 +48,9 @@ fn library_rejects_bundle_that_would_not_appear_after_install() {
 #[tokio::test]
 async fn imported_spark_is_listed_and_opens_using_reviewed_source() {
     let dir = tempfile::tempdir().unwrap();
-    let archive_path = export_fixture(dir.path(), true);
-    let root = dir.path().join("library");
+    let base = dir.path().canonicalize().unwrap();
+    let archive_path = export_fixture(&base, true);
+    let root = base.join("library");
     let review = inspect_library_bundle(&archive_path).unwrap();
     install_library_bundle(&root, review, &[]).await.unwrap();
 

@@ -16,7 +16,7 @@ pub use openbitfun_services_integrations::remote_ssh::{
 use std::path::Path;
 
 /// Workspace routing identity. Filesystem projections must never enter this key.
-#[cfg(any(feature = "external-sources", feature = "mcp-runtime"))]
+#[cfg(any(test, feature = "external-sources", feature = "mcp-runtime"))]
 pub(crate) fn workspace_route_key(workspace_id: Option<&str>) -> String {
     workspace_id
         .map(|id| format!("workspace:{id}"))
