@@ -44,6 +44,10 @@ rl.on('line', (line) => {
     setTimeout(() => process.stdout.write(JSON.stringify({
       jsonrpc: '2.0', id: req.id, result: 'approved',
     }) + '\\n'), 80);
+  } else if (req.method === 'fingerprint_browser_install' && !req.params?.waitForever) {
+    setTimeout(() => process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0', id: req.id, result: { installed: true, engine: 'camoufox' },
+    }) + '\\n'), 80);
   } else if (req.method === 'fail') {
     process.stdout.write(JSON.stringify({
       jsonrpc: '2.0',
@@ -252,6 +256,34 @@ test('the Chrome RPC timer gives the 125s daemon deadline time to return, but is
     await Promise.resolve();
     assert.equal(pending, true);
     t.mock.timers.tick(5_000);
+    await rejected;
+  } finally {
+    t.mock.timers.reset();
+    await client.stopAndWait();
+  }
+});
+
+test('fingerprint_browser_install outlives the ordinary IPC timeout and enforces a 30m bound', async t => {
+  const client = new FlintDaemonClient({
+    binaryPath: process.execPath,
+    args: ['-e', MOCK_DAEMON_SCRIPT],
+    requestTimeoutMs: 20,
+    onHostEvent: () => {},
+  });
+  client.start();
+  try {
+    assert.deepEqual(await client.invoke('fingerprint_browser_install'), { installed: true, engine: 'camoufox' });
+    await assert.rejects(client.invoke('hang'), /timed out after 20ms/);
+
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let pending = true;
+    const install = client.invoke('fingerprint_browser_install', { waitForever: true })
+      .finally(() => { pending = false; });
+    const rejected = assert.rejects(install, /timed out after 1800000ms/);
+    t.mock.timers.tick(120_000);
+    await Promise.resolve();
+    assert.equal(pending, true);
+    t.mock.timers.tick(30 * 60_000 - 120_000);
     await rejected;
   } finally {
     t.mock.timers.reset();

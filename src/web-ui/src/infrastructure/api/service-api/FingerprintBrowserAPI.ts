@@ -113,9 +113,13 @@ export const fingerprintBrowserAPI = {
   },
 
   install(mirrorPrefix?: string): Promise<FingerprintBrowserStatus> {
-    return api.invoke<FingerprintBrowserStatus>('fingerprint_browser_install', {
-      request: mirrorPrefix ? { mirrorPrefix } : {},
-    });
+    // Downloading and extracting large browser kernels (~1.3 GiB) easily exceeds
+    // ApiClient's 30s default deadline and must never be auto-retried on failure.
+    return api.invoke<FingerprintBrowserStatus>(
+      'fingerprint_browser_install',
+      { request: mirrorPrefix ? { mirrorPrefix } : {} },
+      { timeout: 0, retries: 0 },
+    );
   },
 
   importLocal(path: string, engine?: BrowserEngineKind): Promise<FingerprintBrowserStatus> {

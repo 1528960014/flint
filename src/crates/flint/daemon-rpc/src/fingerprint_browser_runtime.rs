@@ -1156,7 +1156,7 @@ impl DaemonFingerprintBrowserRuntime {
             }
             .ok_or_else(|| match engine {
                 BrowserEngineKind::Camoufox => {
-                    "Extracted archive did not contain a recognizable Camoufox executable (`camoufox.exe` / `firefox.exe`)".to_string()
+                    "Extracted archive did not contain a recognizable Camoufox executable (`camoufox.exe` / `camoucat.exe` / `firefox.exe`)".to_string()
                 }
                 BrowserEngineKind::Chromium => {
                     "Extracted archive did not contain a recognizable Chromium executable".to_string()
@@ -2247,8 +2247,11 @@ fn ensure_extract_path_confined(dest_root: &Path, target: &Path) -> Result<(), S
 }
 
 const MAX_ARCHIVE_FILES: usize = 20_000;
-const MAX_ARCHIVE_SINGLE_FILE_BYTES: u64 = 512 * 1024 * 1024;
-const MAX_ARCHIVE_TOTAL_BYTES: u64 = 1536 * 1024 * 1024; // 1.5 GiB
+const MAX_ARCHIVE_SINGLE_FILE_BYTES: u64 = 1024 * 1024 * 1024; // 1 GiB
+// Camoufox/Camoucat release archives already exceed 1.25 GiB compressed (e.g.
+// camoucat-159.0-beta.51-win.x86_64.zip), so a 1.5 GiB extracted cap rejects valid
+// official kernels while still keeping an explicit anti-zip-bomb ceiling.
+const MAX_ARCHIVE_TOTAL_BYTES: u64 = 4 * 1024 * 1024 * 1024; // 4 GiB
 
 fn copy_bounded_archive_entry<R: Read, W: Write>(
     reader: &mut R,
@@ -3754,6 +3757,15 @@ mod tests {
         let err = extract_archive_with_limits(&bomb_zip, &dest, 10, 1024, 2048).unwrap_err();
         assert!(err.contains("limit"), "{err}");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn default_archive_limits_accommodate_large_camoufox_bundles() {
+        // Official camoucat Windows zip archives are ~1.29 GiB compressed, so the
+        // extracted budget must comfortably exceed the legacy 1.5 GiB ceiling.
+        assert!(MAX_ARCHIVE_TOTAL_BYTES >= 4 * 1024 * 1024 * 1024);
+        assert!(MAX_ARCHIVE_SINGLE_FILE_BYTES >= 1024 * 1024 * 1024);
+        assert!(MAX_ARCHIVE_TOTAL_BYTES >= MAX_ARCHIVE_SINGLE_FILE_BYTES);
     }
 
     #[tokio::test]

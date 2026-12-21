@@ -99,6 +99,9 @@ export default function FingerprintBrowserSection({ onStatusChanged }: Fingerpri
     void refresh();
   }, [refresh]);
 
+  const onStatusChangedRef = useRef(onStatusChanged);
+  onStatusChangedRef.current = onStatusChanged;
+
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let active = true;
@@ -109,6 +112,21 @@ export default function FingerprintBrowserSection({ onStatusChanged }: Fingerpri
       .then(({ listenDesktopEvent }) =>
         listenDesktopEvent<FingerprintBrowserDownloadProgress>(FINGERPRINT_BROWSER_PROGRESS_EVENT, payload => {
           if (!active) return;
+          if (payload.phase === 'completed') {
+            setProgress(null);
+            setError(null);
+            void refresh();
+            onStatusChangedRef.current?.();
+            return;
+          }
+          if (payload.phase === 'error') {
+            setProgress(null);
+            if (payload.message) {
+              setError(payload.message);
+            }
+            void refresh();
+            return;
+          }
           setProgress(payload);
         }),
       )
@@ -125,7 +143,7 @@ export default function FingerprintBrowserSection({ onStatusChanged }: Fingerpri
       active = false;
       unlisten?.();
     };
-  }, []);
+  }, [refresh]);
 
   const handleInstall = async () => {
     setBusy(true);
