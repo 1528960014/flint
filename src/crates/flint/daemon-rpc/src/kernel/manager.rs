@@ -596,6 +596,9 @@ impl KernelTool for GenerateImageKernelTool {
         ctx: &ToolCtx,
         _on_update: ToolUpdateSink,
     ) -> Result<ToolOutput, ToolError> {
+        if ctx.cancel.is_cancelled() {
+            return Err(ToolError::Cancelled);
+        }
         let prompt = input
             .get("prompt")
             .and_then(Value::as_str)
@@ -619,22 +622,29 @@ impl KernelTool for GenerateImageKernelTool {
             .map(str::trim)
             .filter(|s| !s.is_empty());
 
-        let outcome = crate::chat_ai::image_service_probe::generate_from_config(
-            &self.config_store,
-            crate::chat_ai::image_service_probe::ImageGenerationCall {
-                service_id,
-                prompt,
-                size,
-                n,
-                negative_prompt,
-            },
-        )
-        .await
-        .map_err(ToolError::Execution)?;
+        let outcome = tokio::select! {
+            biased;
+            _ = ctx.cancel.cancelled() => return Err(ToolError::Cancelled),
+            res = crate::chat_ai::image_service_probe::generate_from_config(
+                &self.config_store,
+                crate::chat_ai::image_service_probe::ImageGenerationCall {
+                    service_id,
+                    prompt,
+                    size,
+                    n,
+                    negative_prompt,
+                },
+            ) => res.map_err(ToolError::Execution)?,
+        };
 
         let mut persisted = Vec::with_capacity(outcome.images.len());
         for image in &outcome.images {
-            persisted.push(Self::persist_image(ctx, image).await?);
+            let saved = tokio::select! {
+                biased;
+                _ = ctx.cancel.cancelled() => return Err(ToolError::Cancelled),
+                res = Self::persist_image(ctx, image) => res?,
+            };
+            persisted.push(saved);
         }
         if persisted.is_empty() {
             return Err(ToolError::Execution(

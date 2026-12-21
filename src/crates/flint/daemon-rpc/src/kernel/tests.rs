@@ -3898,7 +3898,38 @@ async fn generate_image_tool_syncs_with_media_config_and_skips_readonly_presets(
         assert!(guard.tools().get("generate_image").is_some());
     }
 
-    // 5. Disable service -> tool is removed on next sync.
+    // 5. Subscription-only service -> not supported by daemon, tool is not mounted.
+    config_store
+        .set_path(
+            "media",
+            json!({
+                "default_image_service": "svc-sub",
+                "image_services": [{
+                    "id": "svc-sub",
+                    "name": "Codex Sub",
+                    "dialect": "chatgpt_codex",
+                    "base_url": "",
+                    "model_name": "",
+                    "api_key": "",
+                    "auth": { "type": "subscription", "provider": "codex" },
+                    "enabled": true
+                }]
+            }),
+            &events,
+        )
+        .await
+        .unwrap();
+    manager.open_session(open_req("standard"), events.clone()).await.unwrap();
+    {
+        let sess = manager.sessions.get("sess-gen-img-sync").unwrap().clone();
+        let guard = sess.lock().await;
+        assert!(
+            guard.tools().get("generate_image").is_none(),
+            "subscription-only image service should not mount generate_image in daemon"
+        );
+    }
+
+    // 6. Disable API-key service -> tool is removed on next sync.
     config_store
         .set_path(
             "media",
@@ -4174,5 +4205,117 @@ async fn generate_image_rejects_ambiguous_multi_service_and_subscription_auth() 
     assert!(
         err.contains("Subscription image generation is not supported"),
         "unexpected err: {err}"
+    );
+}
+
+#[tokio::test]
+async fn generate_image_tool_aborts_immediately_on_cancel() {
+    use axum::{routing::post, Router};
+
+    let app = Router::new().route(
+        "/v1/images/generations",
+        post(|| async {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            axum::Json(json!({ "data": [] }))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let base = make_temp_base("gen-img-cancel");
+    let ws_dir = base.join("ws");
+    fs::create_dir_all(&ws_dir).unwrap();
+    let (config_store, manager) = build_test_manager(&base);
+    let events = DaemonEventBus::new(32);
+    seed_test_config(&config_store, &events).await;
+    config_store
+        .set_path(
+            "media",
+            json!({
+                "default_image_service": "svc-slow",
+                "image_services": [{
+                    "id": "svc-slow",
+                    "name": "Slow Mock",
+                    "dialect": "openai_images",
+                    "base_url": format!("http://{addr}/v1"),
+                    "model_name": "gpt-image-mock",
+                    "api_key": "sk-mock",
+                    "auth": { "type": "api_key" },
+                    "enabled": true
+                }]
+            }),
+            &events,
+        )
+        .await
+        .unwrap();
+
+    manager
+        .open_session(
+            OpenKernelSessionRequest {
+                session_id: "sess-img-cancel".into(),
+                workspace_path: Some(ws_dir.to_string_lossy().into_owned()),
+                preset_id: Some("standard".into()),
+                ..Default::default()
+            },
+            events,
+        )
+        .await
+        .unwrap();
+    let (tool, cfg) = {
+        let sess = manager.sessions.get("sess-img-cancel").unwrap().clone();
+        let guard = sess.lock().await;
+        (
+            guard.tools().get("generate_image").expect("generate_image mounted"),
+            Arc::new(guard.config().clone()),
+        )
+    };
+
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let cancel_trigger = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        cancel_trigger.cancel();
+    });
+
+    let ctx = ToolCtx {
+        session_id: "sess-img-cancel".into(),
+        session_dir: base.join("sess"),
+        turn_id: "turn-1".into(),
+        call_id: "call-1".into(),
+        config: cfg,
+        ports: HostPorts {
+            workspace: Arc::new(flint_kernel::LocalWorkspacePort::new(ws_dir)),
+            permissions: Arc::new(DaemonPermissionPort::new(
+                "sess-img-cancel",
+                manager.permission_broker.clone(),
+                Arc::new(|_, _| {}),
+            )),
+            user_input: None,
+            checkpoints: Arc::new(flint_kernel::NoopCheckpointPort),
+            events: Arc::new(flint_kernel::NoopEventSink),
+        },
+        cancel,
+    };
+
+    let started = Instant::now();
+    let err = tool
+        .execute(
+            json!({ "prompt": "a puppy" }),
+            &ctx,
+            flint_kernel::noop_update_sink(),
+        )
+        .await
+        .err()
+        .expect("execution must cancel");
+    server.abort();
+
+    assert!(matches!(err, ToolError::Cancelled), "expected Cancelled, got {err:?}");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "cancellation took too long: {:?}",
+        started.elapsed()
     );
 }

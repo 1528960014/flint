@@ -2362,9 +2362,25 @@ pub(crate) mod image_service_probe {
     const MAX_IMAGE: usize = 16 * 1024 * 1024;
     const MAX_BASE64: usize = MAX_IMAGE.div_ceil(3) * 4;
     const MAX_JSON: usize = MAX_BASE64 + 1024 * 1024;
+    const MAX_MULTI_IMAGE_JSON: usize = 64 * 1024 * 1024;
     const DEFAULT_PROMPT: &str = "A cute minimalist mascot icon with a rounded-rectangle body, two small friendly oval eyes, and a short top antenna ending in a round joystick knob. Use a playful, harmonious color palette selected randomly for each generation, with no fixed colors. Centered composition, clean uncluttered background, polished product illustration.";
 
+    fn json_response_limit(max_images: usize) -> usize {
+        max_images
+            .max(1)
+            .saturating_mul(MAX_BASE64)
+            .saturating_add(1024 * 1024)
+            .min(MAX_MULTI_IMAGE_JSON)
+    }
+
+    fn is_supported_daemon_service(service: &ImageServiceConfig) -> bool {
+        service.enabled
+            && service.auth == AuthConfig::ApiKey
+            && !service.dialect.requires_subscription()
+    }
+
     // Never return a provider body, signed URL, header, or raw reqwest error.
+    #[cfg_attr(test, derive(Debug))]
     struct Failure(&'static str, String);
 
     impl Failure {
@@ -2781,7 +2797,8 @@ pub(crate) mod image_service_probe {
             .send()
             .await
             .map_err(Failure::network)?;
-        let value = serde_json::from_slice(&read_response(response, MAX_JSON).await?)
+        let json_limit = json_response_limit(max_images.unwrap_or(1));
+        let value = serde_json::from_slice(&read_response(response, json_limit).await?)
             .map_err(|_| Failure::protocol("Image service returned invalid JSON"))?;
         let mut sources = image_sources(&value, service.dialect)?;
         if let Some(limit) = max_images {
@@ -2809,7 +2826,7 @@ pub(crate) mod image_service_probe {
     pub(crate) async fn has_enabled_image_service(store: &ConfigStore) -> bool {
         read_media_config(store)
             .await
-            .map(|media| media.image_services.iter().any(|service| service.enabled))
+            .map(|media| media.image_services.iter().any(is_supported_daemon_service))
             .unwrap_or(false)
     }
 
@@ -2869,6 +2886,94 @@ pub(crate) mod image_service_probe {
         assert!(
             matches!(result, Err(Failure("provider", ref message)) if message.contains("size limit"))
         );
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn json_response_limit_scales_for_multi_image_and_caps_at_64_mib() {
+        assert_eq!(json_response_limit(0), MAX_JSON);
+        assert_eq!(json_response_limit(1), MAX_JSON);
+        assert!(json_response_limit(2) > MAX_JSON);
+        assert!(json_response_limit(2) < MAX_MULTI_IMAGE_JSON);
+        assert_eq!(json_response_limit(4), MAX_MULTI_IMAGE_JSON);
+        assert_eq!(
+            json_response_limit(MAX_IMAGES_PER_GENERATION_REQUEST as usize),
+            MAX_MULTI_IMAGE_JSON
+        );
+    }
+
+    #[cfg(test)]
+    #[tokio::test]
+    async fn multi_image_json_response_above_single_image_cap_is_accepted_within_64_mib() {
+        use axum::{routing::post, Router};
+        use std::sync::Arc;
+
+        // Two ~9 MiB PNG-prefixed payloads produce ~24 MiB of base64 JSON,
+        // exceeding single-image MAX_JSON (~22.3 MiB) while staying under 64 MiB.
+        const PNG_HEADER: &[u8] = &[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+        let mut raw = vec![0u8; 9 * 1024 * 1024];
+        raw[..PNG_HEADER.len()].copy_from_slice(PNG_HEADER);
+        let encoded = STANDARD.encode(&raw);
+        let body_json = Arc::new(
+            json!({
+                "data": [
+                    { "b64_json": encoded },
+                    { "b64_json": encoded }
+                ]
+            })
+            .to_string(),
+        );
+        assert!(body_json.len() > MAX_JSON);
+        assert!(body_json.len() < MAX_MULTI_IMAGE_JSON);
+
+        let payload = Arc::clone(&body_json);
+        let app = Router::new().route(
+            "/v1/images/generations",
+            post(move || {
+                let payload = Arc::clone(&payload);
+                async move {
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "application/json")],
+                        (*payload).clone(),
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let service = ImageServiceConfig {
+            id: "svc-multi".into(),
+            name: "Multi Mock".into(),
+            dialect: ImageDialect::OpenAiImages,
+            base_url: format!("http://{addr}/v1"),
+            model_name: "gpt-image-mock".into(),
+            api_key: "sk-test".into(),
+            auth: AuthConfig::ApiKey,
+            enabled: true,
+            ..ImageServiceConfig::default()
+        };
+        let proxy = ProxyConfig::default();
+
+        // Single-image cap rejects the >22.3 MiB payload.
+        let single_err = call_service(&service, &proxy, "test", None, Some(1), None, Some(1))
+            .await
+            .err()
+            .expect("single-image cap should reject >MAX_JSON body");
+        assert!(single_err.1.contains("size limit"), "unexpected err: {}", single_err.1);
+
+        // Multi-image cap (n=2) accepts the ~24 MiB payload and decodes both images.
+        let images = call_service(&service, &proxy, "test", None, Some(2), None, Some(2))
+            .await
+            .expect("multi-image cap should accept ~24 MiB payload");
+        assert_eq!(images.len(), 2);
+        assert_eq!(images[0].mime, "image/png");
+        assert_eq!(images[0].bytes.len(), raw.len());
+
+        server.abort();
     }
 
     pub(super) async fn test(store: &ConfigStore, req: &Value) -> Value {
