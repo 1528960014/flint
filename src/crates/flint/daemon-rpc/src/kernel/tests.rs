@@ -4319,3 +4319,64 @@ async fn generate_image_tool_aborts_immediately_on_cancel() {
         started.elapsed()
     );
 }
+
+#[test]
+fn attach_image_display_metadata_preserves_queue_attachments_and_fallbacks() {
+    // 1. manage_dialog_queue remote_image attachments preserve id/name/mime/path/data_url
+    let queue_message = json!({
+        "content": "describe these",
+        "attachments": [
+            {
+                "kind": "remote_image",
+                "id": "img-clip-1",
+                "metadata": {
+                    "dataUrl": "data:image/png;base64,AAAA",
+                    "mimeType": "image/png",
+                    "metadata": { "name": "screenshot.png" }
+                }
+            },
+            {
+                "kind": "remote_image",
+                "id": "img-local-2",
+                "metadata": {
+                    "imagePath": "C:/pics/photo.jpg",
+                    "mimeType": "image/jpeg",
+                    "metadata": { "name": "photo.jpg" }
+                }
+            }
+        ]
+    });
+    let mut meta = Some(json!({ "composerPresentation": { "version": 1 } }));
+    attach_image_display_metadata(&mut meta, Some(&queue_message), &[]);
+    let images = meta.as_ref().unwrap()["images"].as_array().unwrap();
+    assert_eq!(images.len(), 2);
+    assert_eq!(images[0]["id"], "img-clip-1");
+    assert_eq!(images[0]["name"], "screenshot.png");
+    assert_eq!(images[0]["mime_type"], "image/png");
+    assert_eq!(images[0]["data_url"], "data:image/png;base64,AAAA");
+    assert_eq!(images[1]["id"], "img-local-2");
+    assert_eq!(images[1]["name"], "photo.jpg");
+    assert_eq!(images[1]["mime_type"], "image/jpeg");
+    assert_eq!(images[1]["image_path"], "C:/pics/photo.jpg");
+    assert_eq!(meta.as_ref().unwrap()["composerPresentation"]["version"], 1);
+
+    // 2. Fallback from already-extracted input_image parts (e.g. dispatch_kernel_turn)
+    let mut fallback_meta: Option<Value> = None;
+    let parts = vec![
+        json!({ "type": "input_image", "image_url": "data:image/webp;base64,BBBB" }),
+        json!({ "type": "input_image", "image_url": "data:image/png;base64,CCCC" }),
+    ];
+    attach_image_display_metadata(&mut fallback_meta, None, &parts);
+    let fallback_images = fallback_meta.as_ref().unwrap()["images"].as_array().unwrap();
+    assert_eq!(fallback_images.len(), 2);
+    assert_eq!(fallback_images[0]["id"], "image-1");
+    assert_eq!(fallback_images[0]["mime_type"], "image/webp");
+    assert_eq!(fallback_images[0]["data_url"], "data:image/webp;base64,BBBB");
+    assert_eq!(fallback_images[1]["id"], "image-2");
+    assert_eq!(fallback_images[1]["data_url"], "data:image/png;base64,CCCC");
+
+    // 3. Existing non-empty metadata.images is never overwritten
+    let mut preserved = Some(json!({ "images": [{ "id": "keep-me", "data_url": "data:image/png;base64,KEEP" }] }));
+    attach_image_display_metadata(&mut preserved, Some(&queue_message), &parts);
+    assert_eq!(preserved.unwrap()["images"][0]["id"], "keep-me");
+}

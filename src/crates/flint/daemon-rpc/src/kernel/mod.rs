@@ -197,7 +197,8 @@ pub use manager::{
     OrchestrationToolDef,
 };
 pub(crate) use manager::{
-    dialog_prompt, extract_image_parts, NativeExecutionSelection, SelectionGuard,
+    attach_image_display_metadata, dialog_prompt, extract_image_parts, NativeExecutionSelection,
+    SelectionGuard,
 };
 #[cfg(test)]
 use manager::{

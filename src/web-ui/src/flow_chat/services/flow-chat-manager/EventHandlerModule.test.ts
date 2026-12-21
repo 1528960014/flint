@@ -34,7 +34,8 @@ import { chatInputSessionSubscriptionKey } from '../../utils/chatInputSessionSub
 import { selectInterruptedTurnRecovery } from '../../utils/interruptedTurnRecovery';
 import { promptSuggestionKey, usePromptSuggestionStore } from '../../store/promptSuggestionStore';
 import { clearAgentCanvasForPeerSwitch, switchAgentCanvasScope, useAgentCanvasStore } from '@/app/components/panels/content-canvas/stores';
-import { activateSurface } from '@/infrastructure/peer-device/deviceSurface';
+import { activateSurface, getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
+import { beginSubmittedMessagePreview } from '../submittedMessagePresentation';
 import {
   isRuntimeSessionProjectionStale,
   resetRuntimeSessionEventGateForTest,
@@ -2805,5 +2806,123 @@ describe('model round host timing', () => {
     expect(updatedTurn?.storageTurnIndex).toBe(366);
     expect(context.saveDebouncers.has('acp-live-session:turn-366')).toBe(false);
     expect(context.deferredStorageIdentitySaves?.has('acp-live-session:turn-366')).toBe(false);
+  });
+
+  it('preserves submittedPreview images when DialogTurnStarted omits metadata.images', () => {
+    const store = FlowChatStore.getInstance();
+    store.createSession(
+      'img-preview-session',
+      { modelName: 'gpt-6.2', agentType: 'Standard', workspaceId: 'ws-1', workspacePath: '/ws' },
+      undefined,
+      'Image Preview Session',
+      32_000,
+      'Standard',
+      '/ws',
+    );
+    const previewImages = [
+      { id: 'clip-1', name: 'capture.png', dataUrl: 'data:image/png;base64,AAAA', mimeType: 'image/png' },
+    ];
+    beginSubmittedMessagePreview(getActiveSurfaceScope(), 'img-preview-session', 'turn-img-1', {
+      id: 'user-preview-1',
+      content: 'look at this',
+      timestamp: 1000,
+      hasImages: true,
+      images: previewImages,
+    });
+
+    __test_only__.handleDialogTurnStarted(createFlowChatContext(), {
+      sessionId: 'img-preview-session',
+      turnId: 'turn-img-1',
+      turnIndex: 0,
+      userInput: 'look at this',
+      originalUserInput: 'look at this',
+    });
+
+    const turn = store.getState().sessions.get('img-preview-session')?.dialogTurns[0];
+    expect(turn?.userMessage.hasImages).toBe(true);
+    expect(turn?.userMessage.images).toEqual(previewImages);
+  });
+
+  it('preserves optimistic turn images when adopted DialogTurnStarted omits metadata.images', () => {
+    const store = FlowChatStore.getInstance();
+    store.createSession(
+      'img-optimistic-session',
+      {
+        modelName: 'gpt-6.2',
+        agentType: 'Standard',
+        workspaceId: 'ws-1',
+        workspacePath: '/ws',
+        dispatchJobId: 'job-img-1',
+      },
+      undefined,
+      'Optimistic Image Session',
+      32_000,
+      'Standard',
+      '/ws',
+    );
+    const optimisticImages = [
+      { id: 'opt-1', name: 'diagram.png', dataUrl: 'data:image/png;base64,BBBB', mimeType: 'image/png' },
+    ];
+    store.addDialogTurn('img-optimistic-session', {
+      id: 'dispatch_pending_job-img-1',
+      sessionId: 'img-optimistic-session',
+      userMessage: {
+        id: 'user-opt-1',
+        content: 'check diagram',
+        timestamp: 1000,
+        hasImages: true,
+        images: optimisticImages,
+        metadata: markOptimisticDispatchTurnMetadata(undefined, 'job-img-1'),
+      },
+      modelRounds: [],
+      status: 'pending',
+      startTime: 1000,
+    });
+
+    __test_only__.handleDialogTurnStarted(createFlowChatContext(), {
+      sessionId: 'img-optimistic-session',
+      turnId: 'turn-real-1',
+      turnIndex: 0,
+      userInput: 'check diagram',
+      originalUserInput: 'check diagram',
+    });
+
+    const turn = store.getState().sessions.get('img-optimistic-session')?.dialogTurns[0];
+    expect(turn?.id).toBe('turn-real-1');
+    expect(turn?.userMessage.hasImages).toBe(true);
+    expect(turn?.userMessage.images).toEqual(optimisticImages);
+  });
+
+  it('assigns distinct fallback ids for multiple anonymous images from DialogTurnStarted', () => {
+    const store = FlowChatStore.getInstance();
+    store.createSession(
+      'img-multi-session',
+      { modelName: 'gpt-6.2', agentType: 'Standard', workspaceId: 'ws-1', workspacePath: '/ws' },
+      undefined,
+      'Multi Image Session',
+      32_000,
+      'Standard',
+      '/ws',
+    );
+
+    __test_only__.handleDialogTurnStarted(createFlowChatContext(), {
+      sessionId: 'img-multi-session',
+      turnId: 'turn-multi-1',
+      turnIndex: 0,
+      userInput: 'compare',
+      userMessageMetadata: {
+        images: [
+          { data_url: 'data:image/png;base64,AAA1' },
+          { dataUrl: 'data:image/png;base64,AAA2', mimeType: 'image/png' },
+        ],
+      },
+    });
+
+    const images = store.getState().sessions.get('img-multi-session')?.dialogTurns[0]?.userMessage.images;
+    expect(images).toHaveLength(2);
+    expect(images?.[0]?.id).not.toBe(images?.[1]?.id);
+    expect(images?.[0]?.dataUrl).toBe('data:image/png;base64,AAA1');
+    expect(images?.[1]?.dataUrl).toBe('data:image/png;base64,AAA2');
+    expect(images?.[1]?.mimeType).toBe('image/png');
   });
 });

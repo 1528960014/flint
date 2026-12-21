@@ -4388,3 +4388,164 @@ pub(crate) fn extract_image_parts(req: &Value) -> Vec<Value> {
         .collect()
 }
 
+fn infer_mime_from_data_url(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix("data:")?;
+    let mime = rest.split([';', ',']).next()?.trim();
+    mime.starts_with("image/").then_some(mime)
+}
+
+fn extract_image_display_entries(req: Option<&Value>, image_parts: &[Value]) -> Vec<Value> {
+    let from_req: Vec<Value> = req
+        .and_then(|value| {
+            value
+                .get("imageContexts")
+                .or_else(|| value.get("image_contexts"))
+                .or_else(|| value.get("images"))
+                .or_else(|| value.get("attachments"))
+                .and_then(Value::as_array)
+        })
+        .map(|list| {
+            list.iter()
+                .enumerate()
+                .filter_map(|(index, item)| {
+                    let meta = item.get("metadata").filter(|v| v.is_object());
+                    let nested_meta = meta
+                        .and_then(|m| m.get("metadata"))
+                        .filter(|v| v.is_object());
+
+                    let mime_from_item = value_str(item, &["mime_type", "mimeType"])
+                        .or_else(|| meta.and_then(|m| value_str(m, &["mime_type", "mimeType"])))
+                        .or_else(|| {
+                            nested_meta.and_then(|m| value_str(m, &["mime_type", "mimeType"]))
+                        });
+
+                    let raw_data_url =
+                        value_str(item, &["data_url", "dataUrl", "image_url", "imageUrl"])
+                            .or_else(|| item.get("image_url").and_then(|v| value_str(v, &["url"])))
+                            .or_else(|| {
+                                meta.and_then(|m| {
+                                    value_str(m, &["data_url", "dataUrl", "image_url", "imageUrl"])
+                                })
+                            })
+                            .map(ToOwned::to_owned)
+                            .or_else(|| {
+                                let b64 = value_str(item, &["base64Data", "base64_data", "data"])
+                                    .or_else(|| {
+                                        meta.and_then(|m| {
+                                            value_str(m, &["base64Data", "base64_data", "data"])
+                                        })
+                                    })?;
+                                if b64.starts_with("data:") {
+                                    Some(b64.to_owned())
+                                } else {
+                                    let mime = mime_from_item.unwrap_or("image/png");
+                                    Some(format!("data:{mime};base64,{b64}"))
+                                }
+                            });
+
+                    let image_path = value_str(item, &["image_path", "imagePath"]).or_else(|| {
+                        meta.and_then(|m| value_str(m, &["image_path", "imagePath"]))
+                    });
+
+                    if raw_data_url.is_none() && image_path.is_none() {
+                        return None;
+                    }
+
+                    let id = value_str(item, &["id"])
+                        .or_else(|| meta.and_then(|m| value_str(m, &["id"])))
+                        .map(ToOwned::to_owned)
+                        .unwrap_or_else(|| format!("image-{}", index + 1));
+
+                    let name = value_str(item, &["name", "imageName", "image_name"])
+                        .or_else(|| {
+                            meta.and_then(|m| value_str(m, &["name", "imageName", "image_name"]))
+                        })
+                        .or_else(|| {
+                            nested_meta
+                                .and_then(|m| value_str(m, &["name", "imageName", "image_name"]))
+                        })
+                        .or_else(|| {
+                            image_path
+                                .and_then(|p| Path::new(p).file_name())
+                                .and_then(|f| f.to_str())
+                        })
+                        .unwrap_or("image");
+
+                    let mime_type = mime_from_item
+                        .or_else(|| raw_data_url.as_deref().and_then(infer_mime_from_data_url))
+                        .or_else(|| image_path.map(|p| infer_image_mime_from_path(Path::new(p))))
+                        .unwrap_or("image/png");
+
+                    let mut entry = json!({
+                        "id": id,
+                        "name": name,
+                        "mime_type": mime_type,
+                    });
+                    if let Some(url) = raw_data_url {
+                        entry["data_url"] = Value::String(url);
+                    }
+                    if let Some(path) = image_path {
+                        entry["image_path"] = Value::String(path.to_owned());
+                    }
+                    Some(entry)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    if !from_req.is_empty() {
+        return from_req;
+    }
+
+    image_parts
+        .iter()
+        .enumerate()
+        .filter_map(|(index, part)| {
+            let url = part["image_url"]
+                .as_str()
+                .or_else(|| part.pointer("/image_url/url")?.as_str())?
+                .trim();
+            if url.is_empty() {
+                return None;
+            }
+            let mime_type = infer_mime_from_data_url(url).unwrap_or("image/png");
+            Some(json!({
+                "id": format!("image-{}", index + 1),
+                "name": format!("image-{}.png", index + 1),
+                "mime_type": mime_type,
+                "data_url": url,
+            }))
+        })
+        .collect()
+}
+
+/// Ensures `user_message_metadata["images"]` carries FlowChat display metadata whenever a
+/// user turn includes images, preserving `id`, `name`, `mime_type`, `image_path`, and `data_url`.
+pub(crate) fn attach_image_display_metadata(
+    user_message_metadata: &mut Option<Value>,
+    req: Option<&Value>,
+    image_parts: &[Value],
+) {
+    if user_message_metadata
+        .as_ref()
+        .and_then(|m| m.get("images"))
+        .and_then(Value::as_array)
+        .is_some_and(|existing| !existing.is_empty())
+    {
+        return;
+    }
+
+    let display_entries = extract_image_display_entries(req, image_parts);
+    if display_entries.is_empty() {
+        return;
+    }
+
+    if !user_message_metadata.as_ref().is_some_and(Value::is_object) {
+        *user_message_metadata = Some(json!({}));
+    }
+    if let Some(obj) = user_message_metadata.as_mut().and_then(Value::as_object_mut) {
+        obj.insert("images".to_string(), Value::Array(display_entries));
+    }
+}
+
+

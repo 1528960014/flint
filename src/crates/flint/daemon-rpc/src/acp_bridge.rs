@@ -833,6 +833,13 @@ impl DaemonAcpBridge {
             ),
             None => (None, None, None, None),
         };
+        let user_metadata = attach_acp_prompt_image_metadata(
+            origin.map(|value| json!({ "origin": value })),
+            &prompt,
+            &image_contexts,
+            turn_id,
+            display,
+        );
         let policy = self.session_policy(session_id);
         let gate = policy.config_gate.lock().await;
         let Some(start_payload) = service
@@ -844,7 +851,7 @@ impl DaemonAcpBridge {
                 // transcript and UI must only see the compact delivery notice.
                 display,
                 display,
-                origin.map(|value| json!({ "origin": value })),
+                user_metadata,
                 storage_path.as_deref(),
             )
             .await?
@@ -2278,6 +2285,60 @@ fn desktop_user_message_metadata(metadata: Option<Value>) -> Map<String, Value> 
         Some(other) => Map::from_iter([("raw_metadata".to_string(), other)]),
         None => Map::new(),
     }
+}
+
+fn attach_acp_prompt_image_metadata(
+    user_metadata: Option<Value>,
+    prompt: &[ContentBlock],
+    image_contexts: &[ImageContextData],
+    turn_id: &str,
+    original_user_input: &str,
+) -> Option<Value> {
+    if !prompt
+        .iter()
+        .any(|block| matches!(block, ContentBlock::Image(_)))
+    {
+        return user_metadata;
+    }
+
+    let mut fields = desktop_user_message_metadata(user_metadata);
+    let has_existing_images = fields
+        .get("images")
+        .and_then(Value::as_array)
+        .is_some_and(|images| !images.is_empty());
+    if !has_existing_images {
+        let context_start = prompt.len().saturating_sub(image_contexts.len());
+        let images = prompt.iter().enumerate().filter_map(|(index, block)| {
+            let ContentBlock::Image(image) = block else {
+                return None;
+            };
+            let context = index
+                .checked_sub(context_start)
+                .and_then(|i| image_contexts.get(i));
+            let id = context
+                .map(|c| c.id.clone())
+                .unwrap_or_else(|| format!("{turn_id}-image-{index}"));
+            let name = context
+                .and_then(|c| c.metadata.as_ref())
+                .and_then(|m| m.get("name"))
+                .and_then(Value::as_str);
+            let image_path = context.and_then(|c| c.image_path.as_deref());
+            let data_url = (!image.data.is_empty())
+                .then(|| format!("data:{};base64,{}", image.mime_type, image.data));
+            Some(json!({
+                "id": id,
+                "name": name,
+                "mime_type": &image.mime_type,
+                "image_path": image_path,
+                "data_url": data_url,
+            }))
+        });
+        fields.insert("images".to_string(), Value::Array(images.collect()));
+    }
+    fields
+        .entry("original_text")
+        .or_insert_with(|| original_user_input.to_owned().into());
+    Some(fields.into())
 }
 
 fn resolve_missing_image_payloads(
@@ -3723,47 +3784,13 @@ fn register_acp_session_and_turn_commands(
                         None => (None, None, None, None),
                     };
 
-                let mut user_metadata = req.user_message_metadata;
-                if prompt
-                    .iter()
-                    .any(|block| matches!(block, ContentBlock::Image(_)))
-                {
-                    let mut fields = desktop_user_message_metadata(user_metadata);
-                    fields.entry("images").or_insert_with(|| {
-                        let context_start = prompt.len().saturating_sub(image_contexts.len());
-                        let images = prompt.iter().enumerate().filter_map(|(index, block)| {
-                            let ContentBlock::Image(image) = block else {
-                                return None;
-                            };
-                            let context = index
-                                .checked_sub(context_start)
-                                .and_then(|i| image_contexts.get(i));
-                            let id = context
-                                .map(|c| c.id.clone())
-                                .unwrap_or_else(|| format!("{turn_id}-image-{index}"));
-                            let name = context
-                                .and_then(|c| c.metadata.as_ref())
-                                .and_then(|m| m.get("name"))
-                                .and_then(Value::as_str);
-                            let image_path = context.and_then(|c| c.image_path.as_deref());
-                            let data_url = (!image.data.is_empty()).then(|| {
-                                format!("data:{};base64,{}", image.mime_type, image.data)
-                            });
-                            Some(json!({
-                                "id": id,
-                                "name": name,
-                                "mime_type": &image.mime_type,
-                                "image_path": image_path,
-                                "data_url": data_url,
-                            }))
-                        });
-                        Value::Array(images.collect())
-                    });
-                    fields
-                        .entry("original_text")
-                        .or_insert_with(|| original_user_input.clone().into());
-                    user_metadata = Some(fields.into());
-                }
+                let user_metadata = attach_acp_prompt_image_metadata(
+                    req.user_message_metadata,
+                    &prompt,
+                    &image_contexts,
+                    &turn_id,
+                    &original_user_input,
+                );
 
                 let policy = bridge.session_policy(&session_id);
                 let gate = policy.config_gate.lock().await;
@@ -4438,11 +4465,44 @@ mod turn_permissions_tests {
             "idle policy cache should stay bounded (len={})",
             bridge.session_permission_modes.len()
         );
-        assert!(
+        assert_eq!(
             bridge.session_permission_modes.contains_key("active-session"),
+            true,
             "actively leased session policy must never be pruned"
         );
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn attach_acp_prompt_image_metadata_populates_queued_and_direct_turns() {
+        let prompt = vec![
+            ContentBlock::from("describe"),
+            ContentBlock::Image(ImageContent::new("AAAA", "image/png")),
+        ];
+        let contexts = vec![ImageContextData {
+            id: "acp-img-1".to_string(),
+            image_path: Some("C:/tmp/shot.png".to_string()),
+            data_url: Some("data:image/png;base64,AAAA".to_string()),
+            mime_type: "image/png".to_string(),
+            metadata: Some(json!({ "name": "shot.png" })),
+        }];
+        let meta = attach_acp_prompt_image_metadata(
+            Some(json!({ "origin": "user" })),
+            &prompt,
+            &contexts,
+            "turn-q1",
+            "describe",
+        )
+        .expect("metadata object");
+        assert_eq!(meta["origin"], "user");
+        assert_eq!(meta["original_text"], "describe");
+        let images = meta["images"].as_array().expect("images array");
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0]["id"], "acp-img-1");
+        assert_eq!(images[0]["name"], "shot.png");
+        assert_eq!(images[0]["mime_type"], "image/png");
+        assert_eq!(images[0]["image_path"], "C:/tmp/shot.png");
+        assert_eq!(images[0]["data_url"], "data:image/png;base64,AAAA");
     }
 }
 

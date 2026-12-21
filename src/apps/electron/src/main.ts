@@ -18,7 +18,13 @@ import {
   type SaveDialogOptions,
 } from 'electron';
 import fsSync from 'node:fs';
-import { handOffInstaller } from './installerHandoff.ts';
+import {
+  handOffInstaller,
+  handOffMacOsAppReplace,
+  handOffPortableReplace,
+  resolveWritableMacOsAppBundle,
+  resolveWritablePortableExecutable,
+} from './installerHandoff.ts';
 import {
   detectUserDataInsideInstallDir,
   formatInstallDirGuardBlockDialog,
@@ -651,6 +657,14 @@ export function extractSafeUpdateReleaseUrl(payload: unknown): string | null {
 export type AppUpdateApplyAction =
   | { kind: 'blocked-unpacked-direct'; releaseUrl: string | null }
   | { kind: 'launch-installer'; assetPath: string; sha256: string }
+  | { kind: 'replace-portable'; assetPath: string; sha256: string; targetExePath: string }
+  | {
+      kind: 'replace-macos-app';
+      assetPath: string;
+      sha256: string;
+      targetAppPath: string;
+      artifactKind: 'dmg' | 'archive';
+    }
   | { kind: 'open-package'; assetPath: string }
   | { kind: 'reveal-package'; assetPath: string }
   | { kind: 'open-release-url'; releaseUrl: string }
@@ -658,6 +672,8 @@ export type AppUpdateApplyAction =
 
 export interface PlanAppUpdateApplyOptions {
   isFileSync?: (targetPath: string) => boolean;
+  portableTargetExePath?: string | null;
+  macOsTargetAppPath?: string | null;
 }
 
 function defaultIsFileSync(targetPath: string): boolean {
@@ -733,9 +749,36 @@ export function planAppUpdateApplyAction(
           : { kind: 'noop', reason: 'Inconsistent installer metadata' };
       }
       if (
+        artifactKind === 'portable-exe' &&
+        installMode === 'portable' &&
+        /-portable\.exe$/i.test(path.basename(resolvedAssetPath)) &&
+        typeof options.portableTargetExePath === 'string' &&
+        options.portableTargetExePath.trim().length > 0
+      ) {
+        return {
+          kind: 'replace-portable',
+          assetPath: resolvedAssetPath,
+          sha256,
+          targetExePath: options.portableTargetExePath.trim(),
+        };
+      }
+      if (
         (applyMode === 'open-package' || artifactKind === 'dmg' || artifactKind === 'archive') &&
         (ext === '.dmg' || ext === '.zip' || ext === '.gz' || ext === '.tgz')
       ) {
+        if (
+          (ext === '.dmg' || ext === '.zip') &&
+          typeof options.macOsTargetAppPath === 'string' &&
+          options.macOsTargetAppPath.trim().length > 0
+        ) {
+          return {
+            kind: 'replace-macos-app',
+            assetPath: resolvedAssetPath,
+            sha256,
+            targetAppPath: options.macOsTargetAppPath.trim(),
+            artifactKind: ext === '.dmg' ? 'dmg' : 'archive',
+          };
+        }
         return { kind: 'open-package', assetPath: resolvedAssetPath };
       }
       return { kind: 'reveal-package', assetPath: resolvedAssetPath };
@@ -756,6 +799,13 @@ export interface ExecuteAppUpdateApplyDeps {
   showItemInFolder: (targetPath: string) => void;
   openExternal: (url: string) => Promise<void>;
   requestInstallerQuit: (path: string, sha256: string) => Promise<void>;
+  requestPortableReplaceQuit?: (path: string, sha256: string, targetExePath: string) => Promise<void>;
+  requestMacOsAppReplaceQuit?: (
+    path: string,
+    sha256: string,
+    targetAppPath: string,
+    artifactKind: 'dmg' | 'archive',
+  ) => Promise<void>;
   warn?: (message: string) => void;
 }
 
@@ -775,6 +825,29 @@ export async function executeAppUpdateApplyAction(
     }
     case 'launch-installer':
       await deps.requestInstallerQuit(action.assetPath, action.sha256);
+      return action.kind;
+    case 'replace-portable':
+      if (deps.requestPortableReplaceQuit) {
+        await deps.requestPortableReplaceQuit(action.assetPath, action.sha256, action.targetExePath);
+      } else {
+        deps.showItemInFolder(action.assetPath);
+      }
+      return action.kind;
+    case 'replace-macos-app':
+      if (deps.requestMacOsAppReplaceQuit) {
+        await deps.requestMacOsAppReplaceQuit(
+          action.assetPath,
+          action.sha256,
+          action.targetAppPath,
+          action.artifactKind,
+        );
+      } else {
+        const openErr = await deps.openPath(action.assetPath);
+        if (openErr) {
+          deps.warn?.(`[flint:update] Failed to open update package (${action.assetPath}): ${openErr}`);
+          deps.showItemInFolder(action.assetPath);
+        }
+      }
       return action.kind;
     case 'open-package': {
       const openErr = await deps.openPath(action.assetPath);
@@ -1337,15 +1410,30 @@ export function handleHostEventSideEffects(
       break;
     }
     case 'host://app-update-apply': {
-      const action = planAppUpdateApplyAction(envelope.payload);
+      const broadcastApplyAborted = (reason: string): void => {
+        windowManager.broadcastHostEvent({
+          event: 'app-update://apply-aborted',
+          payload: { reason },
+        });
+      };
+      const action = planAppUpdateApplyAction(envelope.payload, {
+        portableTargetExePath: resolveWritablePortableExecutable(process.env, process.platform),
+        macOsTargetAppPath: app.isPackaged
+          ? resolveWritableMacOsAppBundle(process.execPath, process.platform)
+          : null,
+      });
       void executeAppUpdateApplyAction(action, {
         openPath: targetPath => shell.openPath(targetPath),
         showItemInFolder: targetPath => shell.showItemInFolder(targetPath),
         openExternal: url => shell.openExternal(url),
         requestInstallerQuit: async (installer, sha256) => {
-          if (isSmokeTestMode || process.platform !== 'win32') return;
-          if (app.isPackaged) {
-            const guard = detectUserDataInsideInstallDir(path.dirname(process.execPath));
+          if (isSmokeTestMode || process.platform !== 'win32') {
+            broadcastApplyAborted('unsupported-host');
+            return;
+          }
+          const installDir = app.isPackaged ? path.dirname(process.execPath) : null;
+          if (installDir) {
+            const guard = detectUserDataInsideInstallDir(installDir);
             if (guard.blocked) {
               const copy = formatInstallDirGuardBlockDialog(guard, currentAppLocale);
               console.warn(
@@ -1358,18 +1446,38 @@ export function handleHostEventSideEffects(
                 detail: copy.detail,
                 buttons: ['OK'],
               });
+              broadcastApplyAborted('install-dir-guard');
               return;
             }
           }
-          const strings = resolveTrayStrings(currentAppLocale);
-          const { response } = await dialog.showMessageBox({
-            type: 'question', message: strings.quitApp, detail: path.basename(installer),
-            buttons: [strings.cancel, strings.quitApp], defaultId: 0, cancelId: 0,
-          });
-          if (response === 1) quitLifecycle.request(false, () => handOffInstaller(installer, sha256));
+          quitLifecycle.request(false, () =>
+            handOffInstaller(installer, sha256, {
+              installDir,
+              appExePath: app.isPackaged ? process.execPath : null,
+            }),
+          );
+        },
+        requestPortableReplaceQuit: async (stagedExe, sha256, targetExePath) => {
+          if (isSmokeTestMode || process.platform !== 'win32') {
+            broadcastApplyAborted('unsupported-host');
+            return;
+          }
+          quitLifecycle.request(false, () => handOffPortableReplace(stagedExe, sha256, targetExePath));
+        },
+        requestMacOsAppReplaceQuit: async (packagePath, sha256, targetAppPath, artifactKind) => {
+          if (isSmokeTestMode || process.platform !== 'darwin') {
+            broadcastApplyAborted('unsupported-host');
+            return;
+          }
+          quitLifecycle.request(false, () =>
+            handOffMacOsAppReplace(packagePath, sha256, targetAppPath, artifactKind),
+          );
         },
         warn: msg => console.warn(msg),
-      }).catch(error => console.warn("[flint:update] Apply failed:", error));
+      }).catch(error => {
+        console.warn('[flint:update] Apply failed:', error);
+        broadcastApplyAborted('apply-failed');
+      });
       break;
     }
     default:
@@ -3362,10 +3470,17 @@ function bootstrapElectronMain(): void {
         if (win.isMinimized()) win.restore();
         if (!win.isVisible()) win.show();
         const strings = resolveTrayStrings(currentAppLocale);
-        return dialog.showMessageBoxSync(win, {
+        const discard = dialog.showMessageBoxSync(win, {
           type: 'warning', title: 'Flint', message: strings.discardPrompt,
           buttons: [strings.cancel, strings.quitApp], cancelId: 0, defaultId: 0,
         }) === 1;
+        if (!discard) {
+          windowManager.broadcastHostEvent({
+            event: 'app-update://apply-aborted',
+            payload: { reason: 'unload-veto' },
+          });
+        }
+        return discard;
       });
     });
   });

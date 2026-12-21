@@ -176,6 +176,30 @@ export const AppUpdateSettingsSection: React.FC = () => {
     };
   }, [isDesktop, loadStatus]);
 
+  useEffect(() => {
+    if (!isDesktop || typeof appUpdateAPI.onApplyAborted !== 'function') return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void appUpdateAPI
+      .onApplyAborted(() => {
+        if (!active) return;
+        setRestarting(false);
+        setMessage(null);
+      })
+      .then((fn) => {
+        if (active) {
+          unlisten = fn;
+        } else {
+          fn();
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [isDesktop]);
+
   const openRelease = useCallback(async (tag?: string) => {
     try {
       await openUpdateRelease(status?.repo, tag);
@@ -283,9 +307,10 @@ export const AppUpdateSettingsSection: React.FC = () => {
       setMessage({ type: 'info', text: reveal
         ? t('common:file.revealOpening') : t('updates.messages.restarting') });
       await appUpdateAPI.applyStagedAndRestart();
-      // The host reveals a portable executable; it deliberately does not quit or replace it.
-      if (!reveal && !electron) setRestarting(true);
+      // Only reveal-package opens the containing folder without restarting.
+      if (!reveal) setRestarting(true);
     } catch (error) {
+      setRestarting(false);
       const detail = error instanceof Error ? error.message : String(error);
       log.error('Failed to apply staged update', error);
       setMessage({
@@ -293,7 +318,7 @@ export const AppUpdateSettingsSection: React.FC = () => {
         text: t('updates.messages.applyFailed', { detail }),
       });
     }
-  }, [electron, status?.staged, t, verifyStage]);
+  }, [status?.staged, t, verifyStage]);
 
   const handleDiscardStaged = useCallback(async () => {
     setMessage(null);

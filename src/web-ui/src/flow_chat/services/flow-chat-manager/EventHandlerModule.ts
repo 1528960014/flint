@@ -2099,14 +2099,14 @@ function handleDialogTurnStarted(context: FlowChatContext, event: any): void {
 
   // Extract image display data from metadata (sent by coordinator for all platforms)
   const metaImages = userMessageMetadata?.images;
-  const hasImages = Array.isArray(metaImages) && metaImages.length > 0;
-  const images = hasImages
-    ? metaImages.map((img: any) => ({
-        id: img.id || img.name || `img-${Date.now()}`,
+  const hasMetaImages = Array.isArray(metaImages) && metaImages.length > 0;
+  const eventImages = hasMetaImages
+    ? metaImages.map((img: any, index: number) => ({
+        id: img.id || img.name || `img-${Date.now()}-${index}`,
         name: img.name || 'image',
-        dataUrl: img.data_url,
-        imagePath: img.image_path,
-        mimeType: img.mime_type,
+        dataUrl: img.data_url ?? img.dataUrl,
+        imagePath: img.image_path ?? img.imagePath,
+        mimeType: img.mime_type ?? img.mimeType,
       }))
     : undefined;
   const displayContent = resolveDialogTurnDisplayContent(
@@ -2141,6 +2141,10 @@ function handleDialogTurnStarted(context: FlowChatContext, event: any): void {
         optimisticMetadata || userMessageMetadata
           ? { ...optimisticMetadata, ...userMessageMetadata }
           : undefined;
+      const adoptedImages = eventImages ?? optimisticTurn.userMessage.images;
+      const adoptedHasImages =
+        Boolean(adoptedImages && adoptedImages.length > 0)
+        || Boolean(optimisticTurn.userMessage.hasImages);
       store.replaceOptimisticDialogTurn(sessionId, optimisticTurn.id, {
         ...optimisticTurn,
         id: turnId,
@@ -2148,9 +2152,9 @@ function handleDialogTurnStarted(context: FlowChatContext, event: any): void {
         userMessage: {
           ...optimisticTurn.userMessage,
           content: optimisticTurn.userMessage.content || displayContent,
-          hasImages,
+          hasImages: adoptedHasImages,
           metadata: mergedMetadata,
-          images,
+          images: adoptedImages,
         },
         status: 'pending',
         storageTurnIndex: typeof turnIndex === 'number' ? turnIndex : undefined,
@@ -2180,6 +2184,10 @@ function handleDialogTurnStarted(context: FlowChatContext, event: any): void {
       // ACP replay can reconstruct a turn after the optimistic copy was lost.
       storageTurnIndex = resolveStorageTurnIndex(freshSession, turnId) ?? nextStorageTurnIndex(freshSession);
     }
+    const resolvedImages = eventImages ?? submittedPreview?.message.images;
+    const resolvedHasImages =
+      Boolean(resolvedImages && resolvedImages.length > 0)
+      || Boolean(submittedPreview?.message.hasImages);
     const newTurn: DialogTurn = {
       id: turnId,
       sessionId,
@@ -2188,9 +2196,9 @@ function handleDialogTurnStarted(context: FlowChatContext, event: any): void {
         id: submittedPreview?.message.id ?? `user_remote_${Date.now()}`,
         content: displayContent,
         timestamp: Date.now(),
-        hasImages,
+        hasImages: resolvedHasImages,
         metadata: userMessageMetadata,
-        images,
+        images: resolvedImages,
       },
       modelRounds: [],
       status: 'pending',
@@ -2242,26 +2250,34 @@ function handleDialogTurnStarted(context: FlowChatContext, event: any): void {
   const hasIncomingMetadata = Boolean(
     userMessageMetadata && Object.keys(userMessageMetadata).length > 0,
   );
+  const needsImages = Boolean(
+    eventImages?.length && !dialogTurn.userMessage.images?.length,
+  );
   const needsStorageTurnIndex =
     typeof turnIndex === 'number' && dialogTurn.storageTurnIndex === undefined;
   const needsBackendTurnIndex =
     typeof turnIndex === 'number' && dialogTurn.backendTurnIndex === undefined;
   const needsKind = !dialogTurn.kind && Boolean(turnKind);
 
-  if (needsStorageTurnIndex || needsBackendTurnIndex || hasIncomingMetadata || needsKind) {
+  if (needsStorageTurnIndex || needsBackendTurnIndex || hasIncomingMetadata || needsKind || needsImages) {
     const runtimeOwnsAcpHistory =
       userMessageMetadata?.acpRuntimeOwnsHistory === true
       || dialogTurn.userMessage.metadata?.acpRuntimeOwnsHistory === true;
     store.updateDialogTurn(sessionId, turnId, turn => ({
       ...turn,
       kind: turn.kind || turnKind,
-      userMessage: hasIncomingMetadata
+      userMessage: hasIncomingMetadata || needsImages
         ? {
             ...turn.userMessage,
-            metadata: {
-              ...(turn.userMessage.metadata ?? {}),
-              ...(userMessageMetadata ?? {}),
-            },
+            ...(needsImages ? { hasImages: true, images: eventImages } : {}),
+            ...(hasIncomingMetadata
+              ? {
+                  metadata: {
+                    ...(turn.userMessage.metadata ?? {}),
+                    ...(userMessageMetadata ?? {}),
+                  },
+                }
+              : {}),
           }
         : turn.userMessage,
       storageTurnIndex: typeof turnIndex === 'number' ? turnIndex : turn.storageTurnIndex,

@@ -1941,6 +1941,12 @@ impl ChatAiStore {
             ..Default::default()
         };
         km.open_session(open_req, events.clone()).await?;
+        let mut turn_user_message_metadata = payload.user_message_metadata.clone();
+        crate::kernel::attach_image_display_metadata(
+            &mut turn_user_message_metadata,
+            None,
+            &payload.images,
+        );
         km.prepare_turn_context(
             session_id,
             crate::kernel::TurnStartMetadata {
@@ -1950,7 +1956,7 @@ impl ChatAiStore {
                     payload.content.clone()
                 },
                 original_user_input: payload.original_user_input.clone(),
-                user_message_metadata: payload.user_message_metadata.clone(),
+                user_message_metadata: turn_user_message_metadata,
                 workspace_path,
                 workspace_id,
                 remote_connection_id,
@@ -2077,18 +2083,25 @@ impl ChatAiStore {
         let km = self
             .get_kernel_manager()
             .ok_or_else(|| "Kernel runtime is unavailable for queued turn".to_string())?;
-        let images = crate::kernel::extract_image_parts(&json!({
+        let images_req = json!({
             "imageContexts": prompt.image_contexts
-        }));
+        });
+        let images = crate::kernel::extract_image_parts(&images_req);
+        let mut user_message_metadata = prompt
+            .origin
+            .as_ref()
+            .map(|o| json!({ "origin": o }));
+        crate::kernel::attach_image_display_metadata(
+            &mut user_message_metadata,
+            Some(&images_req),
+            &images,
+        );
         let payload = DialogQueueExecutionPayload {
             turn_id: Some(prompt.id.clone()),
             content: prompt.content.clone(),
             original_user_input: Some(prompt.display_text().to_owned()),
             images,
-            user_message_metadata: prompt
-                .origin
-                .as_ref()
-                .map(|o| json!({ "origin": o })),
+            user_message_metadata,
             workspace_id: ws_id,
             workspace_path: ws_path,
             remote_connection_id: remote_conn,
@@ -5433,15 +5446,21 @@ fn register_queue_and_tools_commands(router: &mut DaemonRouter, store: Arc<ChatA
                                 })
                                 .map(ToOwned::to_owned);
                             let images = crate::kernel::extract_image_parts(message);
+                            let mut user_message_metadata = message
+                                .get("metadata")
+                                .or_else(|| message.get("userMessageMetadata"))
+                                .cloned();
+                            crate::kernel::attach_image_display_metadata(
+                                &mut user_message_metadata,
+                                Some(message),
+                                &images,
+                            );
                             let exec_payload = Arc::new(DialogQueueExecutionPayload {
                                 turn_id: Some(turn_id.clone()),
                                 content: content.to_string(),
                                 original_user_input: Some(raw_display.to_string()),
                                 images,
-                                user_message_metadata: message
-                                    .get("metadata")
-                                    .or_else(|| message.get("userMessageMetadata"))
-                                    .cloned(),
+                                user_message_metadata,
                                 workspace_id: get_non_empty_str(
                                     req,
                                     &["workspaceId", "workspace_id"],
@@ -8608,11 +8627,16 @@ fn register_orchestration_and_stream_commands(
                     get_non_empty_str(req, &["childSessionId", "child_session_id"])
                         .ok_or_else(|| "childSessionId is required".to_string())?
                         .to_string();
-                let user_message_metadata = req
+                let mut user_message_metadata = req
                     .get("userMessageMetadata")
                     .or_else(|| req.get("user_message_metadata"))
                     .cloned();
                 let image_parts = chat_ai_streams::extract_btw_image_parts(req);
+                crate::kernel::attach_image_display_metadata(
+                    &mut user_message_metadata,
+                    Some(req),
+                    &image_parts,
+                );
 
                 let km = store.get_kernel_manager();
                 let kernel_sessions_root = km

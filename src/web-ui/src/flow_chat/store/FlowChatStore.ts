@@ -7660,6 +7660,13 @@ export class FlowChatStore {
       dialogTurns[turnIndex] = {
         ...current,
         ...reconciled,
+        userMessage: !reconciled.userMessage.images?.length && current.userMessage.images?.length
+          ? {
+              ...reconciled.userMessage,
+              hasImages: true,
+              images: current.userMessage.images,
+            }
+          : reconciled.userMessage,
         tokenUsage: reconciled.tokenUsage ?? current.tokenUsage,
         success: reconciled.success ?? current.success,
         finishReason: reconciled.finishReason ?? current.finishReason,

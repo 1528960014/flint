@@ -951,7 +951,8 @@ test('planAppUpdateApplyAction and executeAppUpdateApplyAction enforce install-m
   assert.deepEqual(openedPaths, []);
   assert.equal(quitCount, 1);
 
-  // 3. Portable executable reveals in folder without force-quitting
+  // 3. Portable executable reveals in folder when target is not writable,
+  // or plans atomic self-replace + relaunch when running from a writable portable exe
   const portableAction = planAppUpdateApplyAction(
     {
       installMode: 'portable',
@@ -965,6 +966,40 @@ test('planAppUpdateApplyAction and executeAppUpdateApplyAction enforce install-m
   );
   assert.deepEqual(portableAction, { kind: 'reveal-package', assetPath: portableExe });
 
+  const portableReplaceAction = planAppUpdateApplyAction(
+    {
+      installMode: 'portable',
+      staged: { checksumVerified: true, binarySha256: sha256, stageDir,
+      assetPath: portableExe,
+      artifactKind: 'portable-exe',
+      applyMode: 'replace-portable',
+      }, releaseUrl,
+    },
+    { isFileSync, portableTargetExePath: 'D:\\Apps\\Flint-portable.exe' },
+  );
+  assert.deepEqual(portableReplaceAction, {
+    kind: 'replace-portable',
+    assetPath: portableExe,
+    sha256,
+    targetExePath: 'D:\\Apps\\Flint-portable.exe',
+  });
+  let portableReplaceCalls = 0;
+  await executeAppUpdateApplyAction(portableReplaceAction, {
+    openPath: async () => '',
+    showItemInFolder: () => {
+      throw new Error('should replace portable instead of revealing');
+    },
+    openExternal: async () => {},
+    requestInstallerQuit: async () => {},
+    requestPortableReplaceQuit: async (asset, digest, target) => {
+      assert.equal(asset, portableExe);
+      assert.equal(digest, sha256);
+      assert.equal(target, 'D:\\Apps\\Flint-portable.exe');
+      portableReplaceCalls += 1;
+    },
+  });
+  assert.equal(portableReplaceCalls, 1);
+
   const revealedPaths: string[] = [];
   await executeAppUpdateApplyAction(portableAction, {
     openPath: async () => '',
@@ -977,7 +1012,9 @@ test('planAppUpdateApplyAction and executeAppUpdateApplyAction enforce install-m
   assert.deepEqual(revealedPaths, [portableExe]);
   assert.equal(quitCount, 1);
 
-  // 4. macOS DMG opens package directly
+  // 4. macOS DMG/ZIP opens package when bundle is read-only, or plans in-place .app replace + relaunch when writable
+  const macZip = path.join(stageDir, 'Flint-1.0.12-mac-arm64.zip');
+  existingFiles.add(macZip);
   const dmgAction = planAppUpdateApplyAction(
     {
       staged: { checksumVerified: true, binarySha256: sha256, stageDir,
@@ -989,6 +1026,41 @@ test('planAppUpdateApplyAction and executeAppUpdateApplyAction enforce install-m
     { isFileSync },
   );
   assert.deepEqual(dmgAction, { kind: 'open-package', assetPath: macDmg });
+
+  const macReplaceAction = planAppUpdateApplyAction(
+    {
+      staged: { checksumVerified: true, binarySha256: sha256, stageDir,
+      assetPath: macZip,
+      artifactKind: 'archive',
+      applyMode: 'open-package',
+      }, releaseUrl,
+    },
+    { isFileSync, macOsTargetAppPath: '/Applications/Flint.app' },
+  );
+  assert.deepEqual(macReplaceAction, {
+    kind: 'replace-macos-app',
+    assetPath: macZip,
+    sha256,
+    targetAppPath: '/Applications/Flint.app',
+    artifactKind: 'archive',
+  });
+  let macReplaceCalls = 0;
+  await executeAppUpdateApplyAction(macReplaceAction, {
+    openPath: async () => {
+      throw new Error('should replace macOS app instead of opening archive');
+    },
+    showItemInFolder: () => {},
+    openExternal: async () => {},
+    requestInstallerQuit: async () => {},
+    requestMacOsAppReplaceQuit: async (asset, digest, target, kind) => {
+      assert.equal(asset, macZip);
+      assert.equal(digest, sha256);
+      assert.equal(target, '/Applications/Flint.app');
+      assert.equal(kind, 'archive');
+      macReplaceCalls += 1;
+    },
+  });
+  assert.equal(macReplaceCalls, 1);
 
   // 5. Path traversal outside stageDir is rejected and falls back to safe GitHub release URL
   const traversalAction = planAppUpdateApplyAction(

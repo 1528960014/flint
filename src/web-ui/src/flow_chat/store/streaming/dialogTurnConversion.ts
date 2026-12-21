@@ -227,12 +227,12 @@ export function convertPersistedTurnsToDialogTurns(
     const metaImages = metadata?.images;
     const hasImages = Array.isArray(metaImages) && metaImages.length > 0;
     const images = hasImages
-      ? metaImages.map((img: any) => ({
-          id: img.id || img.name || `img-${Date.now()}`,
+      ? metaImages.map((img: any, index: number) => ({
+          id: img.id || img.name || `img-${Date.now()}-${index}`,
           name: img.name || 'image',
-          dataUrl: img.data_url,
-          imagePath: img.image_path,
-          mimeType: img.mime_type,
+          dataUrl: img.data_url ?? img.dataUrl,
+          imagePath: img.image_path ?? img.imagePath,
+          mimeType: img.mime_type ?? img.mimeType,
         }))
       : undefined;
 

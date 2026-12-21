@@ -324,7 +324,7 @@
       "downloadComplete": "更新套件已驗證並暫存，點選「重新啟動並套用更新」生效",
       "downloadStarted": "已開始下載更新 {{tag}}，可在「通知」中檢視即時進度",
       "downloadFailed": "下載或驗證更新失敗：{{detail}}",
-      "restarting": "正在啟動更新腳本並重新啟動 Flint…",
+      "restarting": "正在結束並自動靜默安裝更新，完成後將自動重新啟動 Flint…",
       "applyFailed": "套用更新失敗：{{detail}}",
       "stagedDiscarded": "已清理暫存更新套件",
       "discardFailed": "清理暫存套件失敗：{{detail}}"

@@ -324,7 +324,7 @@
       "downloadComplete": "Update verified and staged. Click Restart & apply update to finish.",
       "downloadStarted": "Downloading update {{tag}} in the background. Open Notifications to track progress.",
       "downloadFailed": "Failed to download or verify update: {{detail}}",
-      "restarting": "Launching updater and restarting Flint…",
+      "restarting": "Quitting to install the update automatically; Flint will relaunch when ready…",
       "applyFailed": "Failed to apply update: {{detail}}",
       "stagedDiscarded": "Staged update removed",
       "discardFailed": "Failed to discard staged update: {{detail}}"

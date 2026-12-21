@@ -20,6 +20,7 @@ use tauri::AppHandle;
 use tokio::sync::Mutex;
 
 const DEFAULT_GITHUB_REPO: &str = "YunMengXue42/flint";
+const DEFAULT_RELEASES_MIRROR_URL: &str = "https://leiyuyun.com/api/releases";
 const FLINT_PRODUCT_ID: &str = "flint";
 const FLINT_DATA_NAMESPACE: &str = "flint";
 const FLINT_BINARY_NAME: &str = "flint-desktop";
@@ -166,6 +167,42 @@ struct GitHubReleaseAsset {
     name: String,
     browser_download_url: String,
     size: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MirrorReleaseAsset {
+    name: String,
+    #[serde(default)]
+    size: u64,
+    #[serde(default)]
+    github_url: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MirrorReleaseItem {
+    tag: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    highlights: Vec<String>,
+    #[serde(default)]
+    html_url: Option<String>,
+    #[serde(default)]
+    published_at: Option<String>,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    assets: Vec<MirrorReleaseAsset>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MirrorReleasesEnvelope {
+    #[serde(default)]
+    releases: Vec<MirrorReleaseItem>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -719,20 +756,147 @@ fn build_http_client() -> Result<reqwest::Client, String> {
         .map_err(|e| format!("Failed to construct HTTP client: {e}"))
 }
 
+fn resolve_releases_mirror_url(repo: &str) -> Option<String> {
+    if let Ok(raw) = std::env::var("FLINT_UPDATE_RELEASES_MIRROR_URL") {
+        let trimmed = raw.trim();
+        return (!trimmed.is_empty()).then(|| trimmed.to_string());
+    }
+    repo.trim()
+        .eq_ignore_ascii_case(DEFAULT_GITHUB_REPO)
+        .then(|| DEFAULT_RELEASES_MIRROR_URL.to_string())
+}
+
+async fn fetch_releases_from_mirror(
+    client: &reqwest::Client,
+    mirror_url: &str,
+    repo: &str,
+) -> Result<Vec<GitHubRelease>, String> {
+    let response = client
+        .get(mirror_url)
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .map_err(|e| format!("Failed to contact update mirror: {e}"))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "Update mirror returned HTTP {}",
+            response.status().as_u16()
+        ));
+    }
+    let envelope: MirrorReleasesEnvelope = response
+        .json()
+        .await
+        .map_err(|e| format!("Failed to parse update mirror response: {e}"))?;
+    let releases: Vec<GitHubRelease> = envelope
+        .releases
+        .into_iter()
+        .filter(|item| !item.tag.trim().is_empty())
+        .map(|item| {
+            let tag = item.tag.trim().to_string();
+            let body = item.body.filter(|b| !b.trim().is_empty()).or_else(|| {
+                (!item.highlights.is_empty()).then(|| {
+                    item.highlights
+                        .iter()
+                        .map(|h| format!("- {}", h.trim()))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                })
+            });
+            let html_url = item
+                .html_url
+                .filter(|u| !u.trim().is_empty())
+                .unwrap_or_else(|| {
+                    format!("https://github.com/{}/releases/tag/{}", repo.trim(), tag)
+                });
+            let assets = item
+                .assets
+                .into_iter()
+                .map(|asset| {
+                    let browser_download_url = asset
+                        .github_url
+                        .filter(|u| !u.trim().is_empty())
+                        .unwrap_or_else(|| {
+                            format!(
+                                "https://github.com/{}/releases/download/{}/{}",
+                                repo.trim(),
+                                tag,
+                                asset.name.trim()
+                            )
+                        });
+                    GitHubReleaseAsset {
+                        name: asset.name,
+                        browser_download_url,
+                        size: asset.size,
+                    }
+                })
+                .collect();
+            GitHubRelease {
+                tag_name: tag,
+                name: item.name,
+                body,
+                html_url,
+                draft: false,
+                prerelease: item.prerelease,
+                published_at: item.published_at,
+                assets,
+            }
+        })
+        .collect();
+    if releases.is_empty() {
+        return Err("Update mirror returned no releases".to_string());
+    }
+    Ok(releases)
+}
+
 async fn fetch_latest_github_release(repo: &str) -> Result<Option<RemoteReleaseInfo>, String> {
     let client = build_http_client()?;
-    let url = format!("https://api.github.com/repos/{repo}/releases?per_page=10");
-    let response = client
+    if let Some(mirror_url) = resolve_releases_mirror_url(repo) {
+        if let Ok(releases) = fetch_releases_from_mirror(&client, &mirror_url, repo).await {
+            if let Some(selected) = select_windows_release(releases) {
+                return Ok(Some(selected));
+            }
+        }
+    }
+
+    let url = format!("https://api.github.com/repos/{repo}/releases?per_page=15");
+    let mut req = client
         .get(&url)
-        .header("Accept", "application/vnd.github+json")
+        .header("Accept", "application/vnd.github+json");
+    if let Ok(token) = std::env::var("GITHUB_TOKEN").or_else(|_| std::env::var("GH_TOKEN")) {
+        let trimmed = token.trim();
+        if !trimmed.is_empty() {
+            req = req.bearer_auth(trimmed);
+        }
+    }
+    let response = req
         .send()
         .await
         .map_err(|e| format!("Failed to contact GitHub Releases API: {e}"))?;
 
     if !response.status().is_success() {
+        let status = response.status();
+        let remaining_zero = response
+            .headers()
+            .get("x-ratelimit-remaining")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            == Some("0");
+        let body = response.text().await.unwrap_or_default();
+        let body_lower = body.to_ascii_lowercase();
+        if (status == reqwest::StatusCode::FORBIDDEN
+            || status == reqwest::StatusCode::TOO_MANY_REQUESTS)
+            && (remaining_zero
+                || body_lower.contains("rate limit")
+                || body_lower.contains("abuse detection"))
+        {
+            return Err(format!(
+                "GitHub Releases API rate limit exceeded (HTTP {}) for {repo}. Normal app use is unaffected; try again later or download from https://leiyuyun.com",
+                status.as_u16()
+            ));
+        }
         return Err(format!(
             "GitHub Releases API returned HTTP {}",
-            response.status().as_u16()
+            status.as_u16()
         ));
     }
 

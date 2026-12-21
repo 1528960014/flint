@@ -1080,9 +1080,10 @@ fn detect_installed_release_metadata(
         }
     }
 
-    // 3. Check Electron/web-ui version.json for gitCommit
+    // 3. Check Electron/web-ui version.json for gitCommit (include macOS capitalized Resources/)
     let version_candidates = [
         install_dir.join("resources").join("web-ui").join("dist").join("version.json"),
+        install_dir.join("Resources").join("web-ui").join("dist").join("version.json"),
         install_dir.join("frontend").join("dist").join("version.json"),
         install_dir.join("version.json"),
     ];
@@ -1413,7 +1414,8 @@ fn score_electron_release_asset(
         "windows" if lower.ends_with("-portable.exe") =>
             (lower.strip_suffix("-portable.exe")?, 90),
         "windows" => (lower.strip_suffix(".zip")?, 75),
-        "macos" => (lower.strip_suffix(".dmg")?, 100),
+        "macos" if lower.ends_with(".zip") => (lower.strip_suffix(".zip")?, 100),
+        "macos" => (lower.strip_suffix(".dmg")?, 90),
         "linux" => (lower.strip_suffix(".appimage")?, 100),
         _ => return None,
     };
@@ -1951,6 +1953,35 @@ fn inspect_staged_electron_update(stage_root: &Path) -> Option<Value> {
     Some(manifest)
 }
 
+fn is_portable_self_replace_supported() -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    let Some(raw) = std::env::var_os("PORTABLE_EXECUTABLE_FILE") else {
+        return false;
+    };
+    let path = PathBuf::from(raw);
+    if !path.is_absolute() || !path.is_file() {
+        return false;
+    }
+    let is_exe = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"));
+    if !is_exe {
+        return false;
+    }
+    path.parent().is_some_and(is_update_dir_writable)
+}
+
+fn resolve_runtime_apply_mode(artifact_kind: &str, default_mode: &'static str) -> &'static str {
+    if artifact_kind == "portable-exe" && is_portable_self_replace_supported() {
+        "replace-portable"
+    } else {
+        default_mode
+    }
+}
+
 fn revalidate_staged_update_for_apply(stage_root: &Path, staged: &Value) -> Result<Value, String> {
     if staged["checksumVerified"].as_bool() != Some(true) {
         return Err("No publisher checksum for this update; use the release page".into());
@@ -1994,7 +2025,8 @@ fn revalidate_staged_update_for_apply(stage_root: &Path, staged: &Value) -> Resu
         }
     }
     let mut verified = staged.clone();
-    let (kind, mode) = classify_update_artifact(&name);
+    let (kind, default_mode) = classify_update_artifact(&name);
+    let mode = resolve_runtime_apply_mode(kind, default_mode);
     verified["stageDir"] = Value::String(strip_windows_verbatim(stage_dir));
     verified["artifactKind"] = kind.into();
     verified["applyMode"] = mode.into();
@@ -2059,13 +2091,18 @@ impl AppUpdateRuntimeState {
         let staged = if is_unpacked_direct {
             None
         } else {
-            inspect_staged_electron_update(&stage_root).and_then(|manifest| {
+            inspect_staged_electron_update(&stage_root).and_then(|mut manifest| {
                 if is_staged_update_already_installed(&manifest, installed.release_tag.as_deref()) {
                     // The staged package is already installed (or older than the running build);
                     // remove it so restart never loops back into "update ready to install".
                     let _ = fs::remove_dir_all(stage_root.join("staged"));
                     None
                 } else {
+                    if let Some(asset_name) = manifest.get("assetName").and_then(Value::as_str) {
+                        let (kind, default_mode) = classify_update_artifact(asset_name);
+                        manifest["artifactKind"] = kind.into();
+                        manifest["applyMode"] = resolve_runtime_apply_mode(kind, default_mode).into();
+                    }
                     Some(manifest)
                 }
             })
@@ -2401,7 +2438,8 @@ async fn download_verify_and_stage_electron_update_with_mirror(
 
     let final_stage_dir_display = strip_windows_verbatim(stage_dir.clone());
     let final_asset_path_display = strip_windows_verbatim(stage_dir.join(&safe_asset_name));
-    let (artifact_kind, apply_mode) = classify_update_artifact(&safe_asset_name);
+    let (artifact_kind, default_apply_mode) = classify_update_artifact(&safe_asset_name);
+    let apply_mode = resolve_runtime_apply_mode(artifact_kind, default_apply_mode);
     let staged_manifest = serde_json::json!({
         "stageDir": final_stage_dir_display,
         "source": "github",
@@ -11428,7 +11466,9 @@ mod tests {
             ("Flint-1.0.12-x64-portable.exe", "windows", "x64"),
             ("Flint-1.0.12-arm64.dmg", "macos", "aarch64"),
             ("Flint-1.2.0-preview.20261221-1-mac-arm64.dmg", "macos", "aarch64"),
+            ("Flint-1.2.0-preview.20261221-1-mac-arm64.zip", "macos", "aarch64"),
             ("Flint-1.2.0-preview.20261221-1-mac-x64.dmg", "macos", "x86_64"),
+            ("Flint-1.2.0-preview.20261221-1-mac-x64.zip", "macos", "x86_64"),
             ("Flint-1.0.12-x64.AppImage", "linux", "x64"),
         ] {
             assert!(score_electron_release_asset(name, os, arch, false).is_some());
@@ -11466,6 +11506,20 @@ mod tests {
             "mirror checksum URL should preserve Flint-macOS-SHA256SUMS.txt: {:?}",
             checksum_candidates
         );
+
+        let mac_zip_release = select_electron_platform_release(
+            preview_assets(&[
+                "Flint-1.2.0-preview.20261221-1-mac-arm64.dmg",
+                "Flint-1.2.0-preview.20261221-1-mac-arm64.zip",
+                "Flint-macOS-SHA256SUMS.txt",
+            ]),
+            "macos",
+            "aarch64",
+            None,
+            false,
+        )
+        .expect("macOS arm64 release should prefer .zip when both .zip and .dmg exist");
+        assert_eq!(mac_zip_release.asset_name, "Flint-1.2.0-preview.20261221-1-mac-arm64.zip");
     }
 
     #[test]

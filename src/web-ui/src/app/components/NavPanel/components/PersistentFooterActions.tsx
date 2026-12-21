@@ -125,6 +125,8 @@ const PersistentFooterActions: React.FC = () => {
       setUpdateStatus(checked);
 
       if (checked.staged) {
+        const isManual = manualStage(checked, isElectronRuntime());
+        const isReveal = checked.staged.applyMode === 'reveal-package';
         notificationService.info(
           i18nService.t('settings/application:updates.messages.stagedReady'),
           {
@@ -132,10 +134,16 @@ const PersistentFooterActions: React.FC = () => {
             duration: 12000,
             actions: [
               {
-                label: i18nService.t(manualStage(checked, isElectronRuntime()) ? 'settings/application:updates.actions.openRelease' : 'settings/application:updates.actions.restartAndApply'),
+                label: i18nService.t(
+                  isManual
+                    ? 'settings/application:updates.actions.openRelease'
+                    : isReveal
+                      ? 'common:file.reveal'
+                      : 'settings/application:updates.actions.restartAndApply',
+                ),
                 variant: 'primary',
                 onClick: () => {
-                  void (manualStage(checked, isElectronRuntime()) ? openUpdateRelease(checked.repo, checked.staged?.releaseTag) : appUpdateAPI.applyStagedAndRestart()).catch((error) => {
+                  void (isManual ? openUpdateRelease(checked.repo, checked.staged?.releaseTag) : appUpdateAPI.applyStagedAndRestart()).catch((error) => {
                     notificationService.error(
                       i18nService.t('settings/application:updates.messages.applyFailed', {
                         detail: error instanceof Error ? error.message : String(error),
@@ -179,6 +187,7 @@ const PersistentFooterActions: React.FC = () => {
                           return;
                         }
                         const isManual = manualStage(downloaded, isElectronRuntime());
+                        const isReveal = downloaded.staged.applyMode === 'reveal-package';
                         notificationService.success(
                           i18nService.t(isManual
                             ? 'settings/application:updates.staged.githubTitle'
@@ -192,7 +201,9 @@ const PersistentFooterActions: React.FC = () => {
                                 label: i18nService.t(
                                   isManual
                                     ? 'settings/application:updates.actions.openRelease'
-                                    : 'settings/application:updates.actions.restartAndApply',
+                                    : isReveal
+                                      ? 'common:file.reveal'
+                                      : 'settings/application:updates.actions.restartAndApply',
                                 ),
                                 variant: 'primary',
                                 onClick: () => {

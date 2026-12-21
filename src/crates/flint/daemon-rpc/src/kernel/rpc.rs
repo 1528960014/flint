@@ -275,15 +275,7 @@ pub fn register_kernel_commands(router: &mut DaemonRouter, manager: Arc<DaemonKe
                     .or_else(|| req.get("user_message_metadata"))
                     .filter(|m| m.is_object())
                     .cloned();
-                if !images.is_empty() {
-                    let meta = user_message_metadata.get_or_insert_with(|| json!({}));
-                    if !meta["images"].as_array().is_some_and(|a| !a.is_empty()) {
-                        meta["images"] = Value::Array(images.iter().filter_map(|p| {
-                            let url = p["image_url"].as_str().or_else(|| p.pointer("/image_url/url")?.as_str())?;
-                            Some(json!({ "data_url": url }))
-                        }).collect());
-                    }
-                }
+                attach_image_display_metadata(&mut user_message_metadata, Some(req), &images);
 
                 let explicit_preset = user_message_metadata
                     .as_ref()

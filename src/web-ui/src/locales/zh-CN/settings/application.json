@@ -323,7 +323,7 @@
       "downloadComplete": "更新包已校验并暂存，点击「重启并应用更新」生效",
       "downloadStarted": "已开始下载更新 {{tag}}，可在「通知」中查看实时进度",
       "downloadFailed": "下载或校验更新失败：{{detail}}",
-      "restarting": "正在启动更新脚本并重启 Flint…",
+      "restarting": "正在退出并自动静默安装更新，完成后将自动重启 Flint…",
       "applyFailed": "应用更新失败：{{detail}}",
       "stagedDiscarded": "已清理暂存更新包",
       "discardFailed": "清理暂存包失败：{{detail}}"

@@ -59,6 +59,7 @@ export interface AppUpdateStatus {
 }
 
 const APP_UPDATE_PROGRESS_EVENT = 'app-update://progress';
+const APP_UPDATE_APPLY_ABORTED_EVENT = 'app-update://apply-aborted';
 
 export class AppUpdateAPI {
   async getStatus(): Promise<AppUpdateStatus> {
@@ -145,6 +146,17 @@ export class AppUpdateAPI {
     }
     return listenDesktopEvent<DownloadProgressState>(APP_UPDATE_PROGRESS_EVENT, (progress) => {
       listener(progress);
+    });
+  }
+
+  async onApplyAborted(
+    listener: (payload: { reason?: string }) => void
+  ): Promise<DesktopHostUnlisten> {
+    if (!isElectronDesktopHost() && !isTauriRuntime()) {
+      return () => undefined;
+    }
+    return listenDesktopEvent<{ reason?: string }>(APP_UPDATE_APPLY_ABORTED_EVENT, (payload) => {
+      listener(payload ?? {});
     });
   }
 }
