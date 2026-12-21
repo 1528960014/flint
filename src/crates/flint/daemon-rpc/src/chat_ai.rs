@@ -2345,14 +2345,15 @@ fn default_base_url_for_provider(provider: &str) -> &'static str {
 
 // The daemon does not link the image-generation adapter. Use the image protocol,
 // not a chat health check or TCP probe. Keep credentials scoped to the POST.
-mod image_service_probe {
+pub(crate) mod image_service_probe {
     use super::{chat_ai_streams, get_non_empty_str, ConfigStore};
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     use flint_kernel::providers::{is_loopback_url, resolve_endpoint_url};
     use flint_kernel::transcript::{parse_data_url, sniff_image_mime};
     use openbitfun_core::service::config::types::{
-        AuthConfig, ImageDialect, ImageServiceConfig, ProxyConfig,
+        AuthConfig, ImageDialect, ImageServiceConfig, MediaConfig, ProxyConfig,
     };
+    use openbitfun_core_types::MAX_IMAGES_PER_GENERATION_REQUEST;
     use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
     use serde_json::{json, Value};
     use std::time::{Duration, Instant};
@@ -2468,18 +2469,54 @@ mod image_service_probe {
         Ok(headers)
     }
 
-    fn body(service: &ImageServiceConfig, prompt: &str) -> Value {
+    pub(crate) struct GeneratedImageAsset {
+        pub(crate) bytes: Vec<u8>,
+        pub(crate) mime: &'static str,
+    }
+
+    pub(crate) struct ImageGenerationOutcome {
+        pub(crate) service_id: String,
+        pub(crate) service_name: String,
+        pub(crate) dialect: String,
+        pub(crate) model: String,
+        pub(crate) images: Vec<GeneratedImageAsset>,
+    }
+
+    pub(crate) struct ImageGenerationCall<'a> {
+        pub(crate) service_id: Option<&'a str>,
+        pub(crate) prompt: &'a str,
+        pub(crate) size: Option<&'a str>,
+        pub(crate) n: Option<u32>,
+        pub(crate) negative_prompt: Option<&'a str>,
+    }
+
+    fn body_with_overrides(
+        service: &ImageServiceConfig,
+        prompt: &str,
+        size_override: Option<&str>,
+        n_override: Option<u32>,
+        negative_prompt_override: Option<&str>,
+    ) -> Value {
         let params = &service.params;
         let dash = service.dialect == ImageDialect::DashScopeNative;
-        // A settings check must not bill the user for the configured n.
-        let mut options = json!({ "n": 1 });
-        if let Some(size) = &params.size {
+        let max_n = service.dialect.max_images_per_request().max(1);
+        let requested_n = n_override.or(params.n).unwrap_or(1).clamp(1, max_n);
+        let mut options = json!({ "n": requested_n });
+        if let Some(size) = size_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or(params.size.as_deref())
+        {
             options["size"] = json!(size
                 .trim()
                 .replace(['x', 'X', '×', '*'], if dash { "*" } else { "x" }));
         }
         if dash {
-            if let Some(v) = &params.negative_prompt {
+            if let Some(v) = negative_prompt_override
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or(params.negative_prompt.as_deref())
+            {
                 options["negative_prompt"] = json!(v);
             }
             if let Some(v) = params.prompt_extend {
@@ -2559,7 +2596,7 @@ mod image_service_probe {
             })
     }
 
-    fn image_source(value: &Value, dialect: ImageDialect) -> Result<Source<'_>, Failure> {
+    fn image_sources(value: &Value, dialect: ImageDialect) -> Result<Vec<Source<'_>>, Failure> {
         let code = ["/error/code", "/code", "/output/code"]
             .iter()
             .find_map(|path| value.pointer(path).and_then(Value::as_str))
@@ -2588,32 +2625,130 @@ mod image_service_probe {
                 "Image provider reported a generation error".into(),
             ));
         }
-        let found = if dialect == ImageDialect::DashScopeNative {
+        let found: Vec<Source<'_>> = if dialect == ImageDialect::DashScopeNative {
             let choices = value.pointer("/output/choices").and_then(Value::as_array);
             let results = value.pointer("/output/results").and_then(Value::as_array);
             if choices.is_none() && results.is_none() {
                 return Err(Failure::protocol("Missing DashScope image results"));
             }
-            choices
+            let mut items: Vec<Source<'_>> = choices
                 .into_iter()
                 .flatten()
                 .filter_map(|v| v.pointer("/message/content").and_then(Value::as_array))
                 .flatten()
-                .find_map(source)
-                .or_else(|| results.into_iter().flatten().find_map(source))
+                .filter_map(source)
+                .collect();
+            if items.is_empty() {
+                items = results.into_iter().flatten().filter_map(source).collect();
+            }
+            items
         } else {
             value
                 .get("data")
                 .and_then(Value::as_array)
                 .ok_or_else(|| Failure::protocol("Missing OpenAI Images data array"))?
                 .iter()
-                .find_map(source)
+                .filter_map(source)
+                .collect()
         };
-        found.ok_or_else(|| Failure("empty_result", "Image provider returned no image".into()))
+        if found.is_empty() {
+            return Err(Failure("empty_result", "Image provider returned no image".into()));
+        }
+        Ok(found)
     }
 
-    async fn generate(store: &ConfigStore, req: &Value) -> Result<(&'static str, String), Failure> {
-        let service = draft(req)?;
+    async fn read_proxy(store: &ConfigStore) -> Result<ProxyConfig, Failure> {
+        match store.get_path(Some("ai.proxy")).await {
+            Ok(value) if !value.is_null() => serde_json::from_value(value)
+                .map_err(|_| Failure::config("Invalid HTTP proxy configuration")),
+            _ => Ok(ProxyConfig::default()),
+        }
+    }
+
+    async fn read_media_config(store: &ConfigStore) -> Result<MediaConfig, Failure> {
+        match store.get_path(Some("media")).await {
+            Ok(value) if !value.is_null() => serde_json::from_value(value)
+                .map_err(|_| Failure::config("Invalid image generation configuration")),
+            _ => Ok(MediaConfig::default()),
+        }
+    }
+
+    fn resolve_service_from_media(
+        media: &MediaConfig,
+        requested: Option<&str>,
+    ) -> Result<ImageServiceConfig, Failure> {
+        let trimmed = requested.map(str::trim).filter(|id| !id.is_empty());
+        let service = match trimmed {
+            Some(id) => media.enabled_image_service(id).ok_or_else(|| {
+                Failure::config(&format!(
+                    "Image generation service '{id}' is not configured or is disabled."
+                ))
+            })?,
+            None => {
+                if media.default_image_service.is_none() {
+                    let enabled = media.image_services.iter().filter(|s| s.enabled).count();
+                    if enabled > 1 {
+                        return Err(Failure::config(
+                            "Multiple image generation services are enabled but no default is selected. Set one in Settings > Models > Image generation.",
+                        ));
+                    }
+                }
+                media.effective_image_service().ok_or_else(|| {
+                    Failure::config(
+                        "No image generation service is configured. Add one in Settings > Models > Image generation.",
+                    )
+                })?
+            }
+        };
+        Ok(service.clone())
+    }
+
+    async fn download_source(
+        src: Source<'_>,
+        endpoint_url: &Url,
+        proxy: &ProxyConfig,
+        skip_ssl_verify: bool,
+    ) -> Result<GeneratedImageAsset, Failure> {
+        let bytes = match src {
+            Source::Base64(encoded) => {
+                if encoded.len() > MAX_BASE64 {
+                    return Err(Failure::protocol("Encoded image exceeds the size limit"));
+                }
+                let decoded = STANDARD
+                    .decode(encoded)
+                    .map_err(|_| Failure::protocol("Image payload is not valid base64"))?;
+                if decoded.len() > MAX_IMAGE {
+                    return Err(Failure::protocol("Decoded image exceeds the size limit"));
+                }
+                decoded
+            }
+            Source::Url(raw) => {
+                let download =
+                    http_url(raw).ok_or_else(|| Failure::protocol("Invalid image download URL"))?;
+                // No generation headers on this GET, even for same-origin artifacts.
+                let skip_tls = skip_ssl_verify && download.origin() == endpoint_url.origin();
+                let response = client(&download, proxy, skip_tls)?
+                    .get(download)
+                    .send()
+                    .await
+                    .map_err(Failure::network)?;
+                read_response(response, MAX_IMAGE).await?
+            }
+        };
+        let mime = sniff_image_mime(&bytes)
+            .ok_or_else(|| Failure::protocol("Unrecognized image signature"))?;
+        Ok(GeneratedImageAsset { bytes, mime })
+    }
+
+    async fn call_service(
+        service: &ImageServiceConfig,
+        proxy: &ProxyConfig,
+        prompt: &str,
+        size_override: Option<&str>,
+        n_override: Option<u32>,
+        negative_prompt_override: Option<&str>,
+        max_images: Option<usize>,
+    ) -> Result<Vec<GeneratedImageAsset>, Failure> {
         // subscription-auth is not selected by the daemon build. Never fall
         // back to inline credentials or send an account token to a draft URL.
         if service.auth != AuthConfig::ApiKey || service.dialect.requires_subscription() {
@@ -2632,50 +2767,97 @@ mod image_service_probe {
         );
         let url = http_url(&endpoint)
             .ok_or_else(|| Failure::config("Expected an absolute HTTP(S) image service URL"))?;
-        let proxy: ProxyConfig = match store.get_path(Some("ai.proxy")).await {
-            Ok(value) if !value.is_null() => serde_json::from_value(value)
-                .map_err(|_| Failure::config("Invalid HTTP proxy configuration"))?,
-            _ => ProxyConfig::default(),
-        };
-        let prompt = get_non_empty_str(req, &["prompt"]).unwrap_or(DEFAULT_PROMPT);
-        let response = client(&url, &proxy, service.skip_ssl_verify)?
+        let payload = body_with_overrides(
+            service,
+            prompt,
+            size_override,
+            n_override,
+            negative_prompt_override,
+        );
+        let response = client(&url, proxy, service.skip_ssl_verify)?
             .post(url.clone())
-            .headers(headers(&service)?)
-            .body(body(&service, prompt).to_string())
+            .headers(headers(service)?)
+            .body(payload.to_string())
             .send()
             .await
             .map_err(Failure::network)?;
         let value = serde_json::from_slice(&read_response(response, MAX_JSON).await?)
             .map_err(|_| Failure::protocol("Image service returned invalid JSON"))?;
-        let bytes = match image_source(&value, service.dialect)? {
-            Source::Base64(encoded) => {
-                if encoded.len() > MAX_BASE64 {
-                    return Err(Failure::protocol("Encoded image exceeds the size limit"));
-                }
-                let decoded = STANDARD
-                    .decode(encoded)
-                    .map_err(|_| Failure::protocol("Image payload is not valid base64"))?;
-                if decoded.len() > MAX_IMAGE {
-                    return Err(Failure::protocol("Decoded image exceeds the size limit"));
-                }
-                decoded
+        let mut sources = image_sources(&value, service.dialect)?;
+        if let Some(limit) = max_images {
+            sources.truncate(limit);
+        }
+        let mut images = Vec::with_capacity(sources.len());
+        for src in sources {
+            images.push(download_source(src, &url, proxy, service.skip_ssl_verify).await?);
+        }
+        Ok(images)
+    }
+
+    async fn generate(store: &ConfigStore, req: &Value) -> Result<(&'static str, String), Failure> {
+        let service = draft(req)?;
+        let proxy = read_proxy(store).await?;
+        let prompt = get_non_empty_str(req, &["prompt"]).unwrap_or(DEFAULT_PROMPT);
+        // A settings check must not bill the user for the configured n.
+        let mut images = call_service(&service, &proxy, prompt, None, Some(1), None, Some(1)).await?;
+        let first = images
+            .pop()
+            .ok_or_else(|| Failure("empty_result", "Image provider returned no image".into()))?;
+        Ok((first.mime, STANDARD.encode(first.bytes)))
+    }
+
+    pub(crate) async fn has_enabled_image_service(store: &ConfigStore) -> bool {
+        read_media_config(store)
+            .await
+            .map(|media| media.image_services.iter().any(|service| service.enabled))
+            .unwrap_or(false)
+    }
+
+    pub(crate) async fn generate_from_config(
+        store: &ConfigStore,
+        call: ImageGenerationCall<'_>,
+    ) -> Result<ImageGenerationOutcome, String> {
+        let prompt = call.prompt.trim();
+        if prompt.is_empty() {
+            return Err("prompt is required".to_string());
+        }
+        if let Some(n) = call.n {
+            if n == 0 || n > MAX_IMAGES_PER_GENERATION_REQUEST {
+                return Err(format!(
+                    "n must be between 1 and {MAX_IMAGES_PER_GENERATION_REQUEST}"
+                ));
             }
-            Source::Url(raw) => {
-                let download =
-                    http_url(raw).ok_or_else(|| Failure::protocol("Invalid image download URL"))?;
-                // No generation headers on this GET, even for same-origin artifacts.
-                let skip_tls = service.skip_ssl_verify && download.origin() == url.origin();
-                let response = client(&download, &proxy, skip_tls)?
-                    .get(download)
-                    .send()
-                    .await
-                    .map_err(Failure::network)?;
-                read_response(response, MAX_IMAGE).await?
-            }
-        };
-        let mime = sniff_image_mime(&bytes)
-            .ok_or_else(|| Failure::protocol("Unrecognized image signature"))?;
-        Ok((mime, STANDARD.encode(bytes)))
+        }
+        let media = read_media_config(store).await.map_err(|err| err.1)?;
+        let service = resolve_service_from_media(&media, call.service_id).map_err(|err| err.1)?;
+        let proxy = read_proxy(store).await.map_err(|err| err.1)?;
+        let max_images = call
+            .n
+            .or(service.params.n)
+            .unwrap_or(1)
+            .clamp(1, service.dialect.max_images_per_request().max(1)) as usize;
+        let images = tokio::time::timeout(
+            Duration::from_secs(180),
+            call_service(
+                &service,
+                &proxy,
+                prompt,
+                call.size,
+                call.n,
+                call.negative_prompt,
+                Some(max_images),
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| Err(Failure("timeout", "Image generation timed out".into())))
+        .map_err(|err| format!("Image generation failed: {}", err.1))?;
+        Ok(ImageGenerationOutcome {
+            service_id: service.id,
+            service_name: service.name,
+            dialect: format!("{:?}", service.dialect),
+            model: service.model_name.trim().to_string(),
+            images,
+        })
     }
 
     #[cfg(test)]

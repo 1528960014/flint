@@ -3827,3 +3827,352 @@ async fn switch_preset_is_idempotent_and_preserved_against_default_standard_agen
         .unwrap();
     assert_eq!(s3.preset_id, "freehand");
 }
+
+#[tokio::test]
+async fn generate_image_tool_syncs_with_media_config_and_skips_readonly_presets() {
+    let base = make_temp_base("gen-img-sync");
+    let ws_dir = base.join("ws");
+    fs::create_dir_all(&ws_dir).unwrap();
+    let (config_store, manager) = build_test_manager(&base);
+    let events = DaemonEventBus::new(32);
+    seed_test_config(&config_store, &events).await;
+
+    let open_req = |preset: &str| OpenKernelSessionRequest {
+        session_id: "sess-gen-img-sync".to_string(),
+        workspace_path: Some(ws_dir.to_string_lossy().into_owned()),
+        preset_id: Some(preset.to_string()),
+        ..Default::default()
+    };
+
+    // 1. No media config -> tool is absent.
+    manager.open_session(open_req("standard"), events.clone()).await.unwrap();
+    {
+        let sess = manager.sessions.get("sess-gen-img-sync").unwrap().clone();
+        let guard = sess.lock().await;
+        assert!(guard.tools().get("generate_image").is_none());
+    }
+
+    // 2. Enable an image service -> tool appears eagerly on standard preset.
+    config_store
+        .set_path(
+            "media",
+            json!({
+                "default_image_service": "svc-img",
+                "image_services": [{
+                    "id": "svc-img",
+                    "name": "Test Image",
+                    "dialect": "openai_images",
+                    "base_url": "https://example.invalid/v1",
+                    "model_name": "gpt-image-test",
+                    "api_key": "sk-test-image",
+                    "auth": { "type": "api_key" },
+                    "enabled": true,
+                    "params": { "n": 1 }
+                }]
+            }),
+            &events,
+        )
+        .await
+        .unwrap();
+    manager.open_session(open_req("standard"), events.clone()).await.unwrap();
+    {
+        let sess = manager.sessions.get("sess-gen-img-sync").unwrap().clone();
+        let guard = sess.lock().await;
+        let tool = guard.tools().get("generate_image").expect("generate_image mounted");
+        assert_eq!(tool.exposure(), ToolExposure::Eager);
+    }
+
+    // 3. Switch to read-only preset -> tool is removed.
+    manager.switch_preset("sess-gen-img-sync", "research").await.unwrap();
+    {
+        let sess = manager.sessions.get("sess-gen-img-sync").unwrap().clone();
+        let guard = sess.lock().await;
+        assert!(guard.tools().get("generate_image").is_none());
+    }
+
+    // 4. Switch back to standard -> tool returns.
+    manager.switch_preset("sess-gen-img-sync", "standard").await.unwrap();
+    {
+        let sess = manager.sessions.get("sess-gen-img-sync").unwrap().clone();
+        let guard = sess.lock().await;
+        assert!(guard.tools().get("generate_image").is_some());
+    }
+
+    // 5. Disable service -> tool is removed on next sync.
+    config_store
+        .set_path(
+            "media",
+            json!({
+                "default_image_service": "svc-img",
+                "image_services": [{
+                    "id": "svc-img",
+                    "name": "Test Image",
+                    "dialect": "openai_images",
+                    "base_url": "https://example.invalid/v1",
+                    "model_name": "gpt-image-test",
+                    "api_key": "sk-test-image",
+                    "auth": { "type": "api_key" },
+                    "enabled": false,
+                    "params": { "n": 1 }
+                }]
+            }),
+            &events,
+        )
+        .await
+        .unwrap();
+    manager.open_session(open_req("standard"), events).await.unwrap();
+    {
+        let sess = manager.sessions.get("sess-gen-img-sync").unwrap().clone();
+        let guard = sess.lock().await;
+        assert!(guard.tools().get("generate_image").is_none());
+    }
+}
+
+#[tokio::test]
+async fn generate_image_tool_persists_image_and_matches_card_contract() {
+    use axum::{extract::State, http::HeaderMap, routing::post, Json, Router};
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+    const ONE_BY_ONE_PNG: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+        0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00,
+        0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+        0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+
+    let captured = Arc::new(Mutex::new(None::<(String, Value)>));
+    let app = Router::new()
+        .route(
+            "/v1/images/generations",
+            post(
+                |State(cap): State<Arc<Mutex<Option<(String, Value)>>>>,
+                 headers: HeaderMap,
+                 Json(body): Json<Value>| async move {
+                    let auth = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    *cap.lock().await = Some((auth, body));
+                    let encoded = STANDARD.encode(ONE_BY_ONE_PNG);
+                    Json(json!({
+                        "data": [
+                            { "b64_json": encoded },
+                            { "b64_json": encoded }
+                        ]
+                    }))
+                },
+            ),
+        )
+        .with_state(Arc::clone(&captured));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let base = make_temp_base("gen-img-exec");
+    let ws_dir = base.join("ws");
+    fs::create_dir_all(&ws_dir).unwrap();
+    let (config_store, manager) = build_test_manager(&base);
+    let events = DaemonEventBus::new(32);
+    seed_test_config(&config_store, &events).await;
+    config_store
+        .set_path(
+            "media",
+            json!({
+                "default_image_service": "svc-local",
+                "image_services": [{
+                    "id": "svc-local",
+                    "name": "Local Mock",
+                    "dialect": "openai_images",
+                    "base_url": format!("http://{addr}/v1"),
+                    "model_name": "gpt-image-mock",
+                    "api_key": "sk-mock-secret",
+                    "auth": { "type": "api_key" },
+                    "enabled": true,
+                    "params": { "n": 1, "size": "512x512" }
+                }]
+            }),
+            &events,
+        )
+        .await
+        .unwrap();
+
+    manager
+        .open_session(
+            OpenKernelSessionRequest {
+                session_id: "sess-img".into(),
+                workspace_path: Some(ws_dir.to_string_lossy().into_owned()),
+                preset_id: Some("standard".into()),
+                ..Default::default()
+            },
+            events,
+        )
+        .await
+        .unwrap();
+    let (tool, cfg) = {
+        let sess = manager.sessions.get("sess-img").unwrap().clone();
+        let guard = sess.lock().await;
+        (
+            guard
+                .tools()
+                .get("generate_image")
+                .expect("generate_image must be mounted"),
+            Arc::new(guard.config().clone()),
+        )
+    };
+    let ctx = ToolCtx {
+        session_id: "sess-img".into(),
+        session_dir: base.join("sess"),
+        turn_id: "turn-1".into(),
+        call_id: "call-1".into(),
+        config: cfg,
+        ports: HostPorts {
+            workspace: Arc::new(flint_kernel::LocalWorkspacePort::new(ws_dir.clone())),
+            permissions: Arc::new(DaemonPermissionPort::new(
+                "sess-img",
+                manager.permission_broker.clone(),
+                Arc::new(|_, _| {}),
+            )),
+            user_input: None,
+            checkpoints: Arc::new(flint_kernel::NoopCheckpointPort),
+            events: Arc::new(flint_kernel::NoopEventSink),
+        },
+        cancel: tokio_util::sync::CancellationToken::new(),
+    };
+    let out = tool
+        .execute(
+            json!({
+                "prompt": "a puppy running in a vegetable garden",
+                "size": "1024x1024",
+                "n": 2
+            }),
+            &ctx,
+            flint_kernel::noop_update_sink(),
+        )
+        .await
+        .unwrap();
+
+    server.abort();
+
+    let (auth, body) = captured.lock().await.clone().expect("request captured");
+    assert_eq!(auth, "Bearer sk-mock-secret");
+    assert_eq!(body["model"], "gpt-image-mock");
+    assert_eq!(body["prompt"], "a puppy running in a vegetable garden");
+    assert_eq!(body["size"], "1024x1024");
+    assert_eq!(body["n"], 2);
+
+    assert!(out.images.is_empty(), "generated image bytes must not bloat LLM input");
+    let data = out.structured_result.expect("structured result");
+    assert_eq!(data["count"], 2);
+    assert_eq!(data["service_id"], "svc-local");
+    assert_eq!(data["service"], "Local Mock");
+    assert_eq!(data["dialect"], "OpenAiImages");
+    assert_eq!(data["model"], "gpt-image-mock");
+    assert_eq!(data["mime_type"], "image/png");
+    assert_eq!(data["bytes"], ONE_BY_ONE_PNG.len() as u64);
+    let paths = data["paths"].as_array().expect("paths array");
+    assert_eq!(paths.len(), 2);
+    for p in paths {
+        let path = PathBuf::from(p.as_str().unwrap());
+        assert!(path.starts_with(ws_dir.join(".openbitfun").join("generated-images")));
+        assert_eq!(fs::read(&path).unwrap(), ONE_BY_ONE_PNG);
+    }
+    assert_eq!(data["path"], paths[0]);
+}
+
+#[tokio::test]
+async fn generate_image_rejects_ambiguous_multi_service_and_subscription_auth() {
+    let base = make_temp_base("gen-img-errors");
+    let (config_store, _) = build_test_manager(&base);
+    let events = DaemonEventBus::new(32);
+
+    // Multiple enabled services without default -> explicit error.
+    config_store
+        .set_path(
+            "media",
+            json!({
+                "image_services": [
+                    {
+                        "id": "svc-1",
+                        "name": "One",
+                        "dialect": "openai_images",
+                        "base_url": "https://example.invalid/v1",
+                        "model_name": "m1",
+                        "api_key": "k1",
+                        "auth": { "type": "api_key" },
+                        "enabled": true
+                    },
+                    {
+                        "id": "svc-2",
+                        "name": "Two",
+                        "dialect": "openai_images",
+                        "base_url": "https://example.invalid/v1",
+                        "model_name": "m2",
+                        "api_key": "k2",
+                        "auth": { "type": "api_key" },
+                        "enabled": true
+                    }
+                ]
+            }),
+            &events,
+        )
+        .await
+        .unwrap();
+    let err = crate::chat_ai::image_service_probe::generate_from_config(
+        &config_store,
+        crate::chat_ai::image_service_probe::ImageGenerationCall {
+            service_id: None,
+            prompt: "test",
+            size: None,
+            n: None,
+            negative_prompt: None,
+        },
+    )
+    .await
+    .err()
+    .expect("must reject ambiguous default");
+    assert!(err.contains("Multiple image generation services"), "unexpected err: {err}");
+
+    // Subscription service -> explicitly rejected without network call.
+    config_store
+        .set_path(
+            "media",
+            json!({
+                "default_image_service": "svc-sub",
+                "image_services": [{
+                    "id": "svc-sub",
+                    "name": "Sub",
+                    "dialect": "chatgpt_codex",
+                    "base_url": "",
+                    "model_name": "",
+                    "api_key": "",
+                    "auth": { "type": "subscription", "provider": "codex" },
+                    "enabled": true
+                }]
+            }),
+            &events,
+        )
+        .await
+        .unwrap();
+    let err = crate::chat_ai::image_service_probe::generate_from_config(
+        &config_store,
+        crate::chat_ai::image_service_probe::ImageGenerationCall {
+            service_id: None,
+            prompt: "test",
+            size: None,
+            n: None,
+            negative_prompt: None,
+        },
+    )
+    .await
+    .err()
+    .expect("must reject subscription auth");
+    assert!(
+        err.contains("Subscription image generation is not supported"),
+        "unexpected err: {err}"
+    );
+}
