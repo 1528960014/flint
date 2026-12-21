@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
   "generatedFrom": "src/shared/interactive-capabilities/catalog.json",
-  "catalogDigest": "c1b1a5a59d2cd19bd8ca2867a30a11a7c5919049c0427d9ed8c67fee1ba553a6",
-  "count": 211,
+  "catalogDigest": "9e051044df5594981f46f877fc81a2c1ff11bf22fb04678b7ca13c1a5055c7a1",
+  "count": 182,
   "reasonCounts": {
-    "externalAuth": 3,
+    "externalAuth": 4,
     "secretEntry": 6,
-    "unstructuredInteraction": 176,
-    "visualSelection": 26
+    "unstructuredInteraction": 145,
+    "visualSelection": 27
   },
   "entries": [
     {
@@ -112,7 +112,6 @@
         "command:delete_session",
         "command:copy_session",
         "command:fork_session",
-        "command:export_session_transcript",
         "command:archive_all_sessions",
         "command:get_session_lineage"
       ]
@@ -555,8 +554,7 @@
         "sceneId": "assistant"
       },
       "evidence": [
-        "source:src/web-ui/src/app/scenes/profile/views/AssistantConfigPage.tsx#updateIdentityField",
-        "source:src/web-ui/src/app/scenes/profile/views/AssistantAvatarPicker.tsx#ASSISTANT_AVATAR_PRESETS"
+        "source:src/web-ui/src/app/scenes/profile/views/AssistantConfigPage.tsx#updateIdentityField"
       ]
     },
     {
@@ -771,7 +769,6 @@
         "command:get_app_state",
         "command:get_health_status",
         "command:get_statistics",
-        "command:get_global_config_status",
         "command:update_app_status"
       ]
     },
@@ -993,92 +990,6 @@
       ]
     },
     {
-      "capabilityId": "feature.cli-tui",
-      "itemId": "install-quickstart",
-      "titleZh": "一键安装 `openbitfun` 命令行工具，并用 `doctor` 自检运行环境与配置状态",
-      "titleEn": "Install the `openbitfun` executable and run `openbitfun doctor` to verify environment health",
-      "reasonCode": "unstructuredInteraction",
-      "reasonZh": "「一键安装 `openbitfun` 命令行工具，并用 `doctor` 自检运行环境与配置状态」是在你的系统终端或内置终端中执行的命令行安装与环境巡检操作，智能体可为你打开终端方便直接运行。",
-      "reasonEn": "“Install the `openbitfun` executable and run `openbitfun doctor` to verify environment health” is run directly from your terminal shell; the Agent can open the terminal surface so you can run install or doctor commands.",
-      "presentationTarget": {
-        "kind": "scene",
-        "sceneId": "terminal"
-      },
-      "evidence": [
-        "source:src/apps/cli/README.md#pnpm run cli:install",
-        "source:src/apps/cli/src/main.rs#Commands::Doctor"
-      ]
-    },
-    {
-      "capabilityId": "feature.cli-tui",
-      "itemId": "interactive-tui",
-      "titleZh": "在交互式 TUI 中使用 `/sessions`、`/fork`、`/goal`、`/queue`、`/diff`、`/undo`、`/editor` 与子智能体树检视器",
-      "titleEn": "Work in the interactive TUI with `/sessions`, `/fork`, `/goal`, `/queue`, `/diff`, `/undo`, `/editor`, prompt stash, and subagent tree view",
-      "reasonCode": "unstructuredInteraction",
-      "reasonZh": "「在交互式 TUI 中使用 `/sessions`、`/fork`、`/goal`、`/queue`、`/diff`、`/undo`、`/editor` 与子智能体树检视器」是运行在终端中的全屏交互界面能力，启动 `openbitfun` 后即可通过斜杠命令与命令面板调出。",
-      "reasonEn": "“Work in the interactive TUI with `/sessions`, `/fork`, `/goal`, `/queue`, `/diff`, `/undo`, `/editor`, prompt stash, and subagent tree view” is an interactive full-screen terminal session launched by running `openbitfun` in your project directory.",
-      "presentationTarget": {
-        "kind": "scene",
-        "sceneId": "terminal"
-      },
-      "evidence": [
-        "source:src/apps/cli/README.md#Interactive TUI",
-        "source:src/apps/cli/src/main.rs#use modes::chat::ChatMode;"
-      ]
-    },
-    {
-      "capabilityId": "feature.cli-tui",
-      "itemId": "shell-and-attachments",
-      "titleZh": "在空输入框按 `!` 秒进 SHELL 命令模式，或按 `Ctrl+V` 粘贴剪贴板图片与本地图片路径",
-      "titleEn": "Type `!` on an empty prompt for SHELL mode, or press `Ctrl+V` to attach clipboard images and local image paths",
-      "reasonCode": "unstructuredInteraction",
-      "reasonZh": "「在空输入框按 `!` 秒进 SHELL 命令模式，或按 `Ctrl+V` 粘贴剪贴板图片与本地图片路径」属于 TUI 输入框内的即时键盘交互，打开 `openbitfun` 聊天界面后即可直接使用。",
-      "reasonEn": "“Type `!` on an empty prompt for SHELL mode, or press `Ctrl+V` to attach clipboard images and local image paths” is an immediate keyboard workflow inside the interactive TUI composer.",
-      "presentationTarget": {
-        "kind": "scene",
-        "sceneId": "terminal"
-      },
-      "evidence": [
-        "source:src/apps/cli/README.md#Shell mode",
-        "source:src/apps/cli/README.md#Image attachments"
-      ]
-    },
-    {
-      "capabilityId": "feature.cli-tui",
-      "itemId": "shared-tui",
-      "titleZh": "通过 `openbitfun chat --shared` 让多个终端窗口共享同一个工作区运行时",
-      "titleEn": "Reuse one workspace runtime across multiple terminal windows with `openbitfun chat --shared`",
-      "reasonCode": "unstructuredInteraction",
-      "reasonZh": "「通过 `openbitfun chat --shared` 让多个终端窗口共享同一个工作区运行时」需要从多个系统终端窗口启动共享客户端会话，由你在终端环境中按需开启。",
-      "reasonEn": "“Reuse one workspace runtime across multiple terminal windows with `openbitfun chat --shared`” is launched across your terminal windows whenever you want multi-pane TUI access to one shared runtime.",
-      "presentationTarget": {
-        "kind": "scene",
-        "sceneId": "terminal"
-      },
-      "evidence": [
-        "source:src/apps/cli/README.md#Shared TUI",
-        "source:src/apps/cli/src/main.rs#mod shared_runtime;"
-      ]
-    },
-    {
-      "capabilityId": "feature.cli-tui",
-      "itemId": "daemon-dispatch-server",
-      "titleZh": "使用 `daemon` 托管远控机器人与定时任务，用 `dispatch outbound` 远程派发，或启动 `server` 标准流服务",
-      "titleEn": "Host bots and Cron jobs via `daemon`, submit remote jobs with `dispatch outbound`, or run the stdio `server` host",
-      "reasonCode": "unstructuredInteraction",
-      "reasonZh": "「使用 `daemon` 托管远控机器人与定时任务，用 `dispatch outbound` 远程派发，或启动 `server` 标准流服务」涵盖守护进程、跨机派发与编辑器协议宿主等命令行入口，可根据部署场景在终端中直接运行对应子命令。",
-      "reasonEn": "“Host bots and Cron jobs via `daemon`, submit remote jobs with `dispatch outbound`, or run the stdio `server` host” provides dedicated CLI subcommands for background daemons, cross-device dispatch, and stdio JSON-RPC editor integrations.",
-      "presentationTarget": {
-        "kind": "scene",
-        "sceneId": "terminal"
-      },
-      "evidence": [
-        "source:src/apps/cli/README.md#Persistent tasks",
-        "source:src/apps/cli/README.md#App server",
-        "source:src/apps/cli/src/main.rs#mod server_host;"
-      ]
-    },
-    {
       "capabilityId": "feature.git",
       "itemId": "trust-worktrees",
       "titleZh": "管理仓库信任授权，以及创建、绑定、提升、重建和清理隔离的 Git Worktree",
@@ -1109,22 +1020,6 @@
     },
     {
       "capabilityId": "feature.code-review",
-      "itemId": "issues",
-      "titleZh": "读取关联 Issue 的需求背景、验收标准与讨论上下文",
-      "titleEn": "Load linked Issue titles, descriptions, acceptance criteria, and discussion context",
-      "reasonCode": "unstructuredInteraction",
-      "reasonZh": "「读取关联 Issue 的需求背景、验收标准与讨论上下文」与评审面板中选定的仓库及 Issue 编号联动，可在查看 PR 与评审详情时一并展开核对。",
-      "reasonEn": "“Load linked Issue titles, descriptions, acceptance criteria, and discussion context” connects to the selected repository and issue reference inside your review workflow.",
-      "presentationTarget": {
-        "kind": "action",
-        "actionId": "surface.files.open"
-      },
-      "evidence": [
-        "command:review_platform_get_issue"
-      ]
-    },
-    {
-      "capabilityId": "feature.code-review",
       "itemId": "commit-message",
       "titleZh": "一键预览、生成或快速填充贴合改动的提交信息",
       "titleEn": "Preview, generate, or quick-fill commit messages tailored to your staged changes",
@@ -1139,6 +1034,35 @@
         "command:preview_commit_message",
         "command:generate_commit_message",
         "command:quick_commit_message"
+      ]
+    },
+    {
+      "capabilityId": "feature.browser",
+      "itemId": "fingerprint-browser-profiles",
+      "titleZh": "内置指纹浏览器内核安装与隔离档案管理",
+      "titleEn": "Managed fingerprint browser kernel installation and isolated profile management",
+      "reasonCode": "visualSelection",
+      "reasonZh": "「内置指纹浏览器内核安装与隔离档案管理」涉及下载进度确认、本地目录选择与多档案启停，适合在浏览器设置页中直接操作。",
+      "reasonEn": "“Managed fingerprint browser kernel installation and isolated profile management” involves download progress, local imports, and profile lifecycle controls best operated directly in Settings.",
+      "presentationTarget": {
+        "kind": "action",
+        "actionId": "surface.browser.open"
+      },
+      "evidence": [
+        "command:fingerprint_browser_get_status",
+        "command:fingerprint_browser_install",
+        "command:fingerprint_browser_import_local",
+        "command:fingerprint_browser_uninstall",
+        "command:fingerprint_browser_update_settings",
+        "command:fingerprint_browser_upsert_profile",
+        "command:fingerprint_browser_delete_profile",
+        "command:fingerprint_browser_set_default_profile",
+        "command:fingerprint_browser_launch_profile",
+        "command:fingerprint_browser_stop_profile",
+        "command:fingerprint_browser_open_runtime_dir",
+        "command:fingerprint_browser_open_preview_target",
+        "command:fingerprint_browser_close_preview_target",
+        "source:src/web-ui/src/app/scenes/settings/pages/tools/FingerprintBrowserSection.tsx#FingerprintBrowserSection"
       ]
     },
     {
@@ -1159,157 +1083,23 @@
     },
     {
       "capabilityId": "feature.computer-use",
-      "itemId": "request-permissions",
-      "titleZh": "在界面内一键触发桌面控制所需的操作系统权限申请",
-      "titleEn": "Request required operating-system permissions for desktop control",
-      "reasonCode": "unstructuredInteraction",
-      "reasonZh": "「在界面内一键触发桌面控制所需的操作系统权限申请」必须由本机用户在操作系统原生权限弹窗中亲自确认；智能体会打开授权设置入口但绝不能代你越权开启。",
-      "reasonEn": "\"Request required operating-system permissions for desktop control\" must be confirmed personally in the operating system’s native consent prompt; the Agent opens the setup page and never grants permissions itself.",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.execution"
-      },
-      "evidence": [
-        "command:computer_use_request_permissions",
-        "command:computer_use_request_permission"
-      ]
-    },
-    {
-      "capabilityId": "feature.computer-use",
-      "itemId": "system-settings",
-      "titleZh": "直达系统「隐私与安全性」对应设置面板",
-      "titleEn": "Jump straight to the matching OS Privacy & Security settings pane",
-      "reasonCode": "unstructuredInteraction",
-      "reasonZh": "「直达系统「隐私与安全性」对应设置面板」会唤起操作系统的外部系统设置窗口供你手动勾选开关；智能体会为你打开对应的控制设置页触发跳转。",
-      "reasonEn": "\"Jump straight to the matching OS Privacy & Security settings pane\" opens your operating system’s external Settings app for manual toggling; the Agent opens the control settings entry so you can launch it.",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.execution"
-      },
-      "evidence": [
-        "command:computer_use_open_system_settings"
-      ]
-    },
-    {
-      "capabilityId": "feature.computer-use",
-      "itemId": "browser-discovery",
-      "titleZh": "自动发现本机受支持的浏览器并查看实时 CDP 连接状态",
-      "titleEn": "Discover installed supported browsers and inspect live CDP connection status",
-      "reasonCode": "unstructuredInteraction",
-      "reasonZh": "「自动发现本机受支持的浏览器并查看实时 CDP 连接状态」依赖实时扫描本机浏览器进程与调试端口状态；智能体会打开设置页展示当前检测到的浏览器列表。",
-      "reasonEn": "\"Discover installed supported browsers and inspect live CDP connection status\" scans local browser installations and live debugging ports; the Agent opens Browser & Desktop Control settings to display the detected list.",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.execution"
-      },
-      "evidence": [
-        "command:browser_control_list_browsers",
-        "command:browser_control_get_status"
-      ]
-    },
-    {
-      "capabilityId": "feature.computer-use",
-      "itemId": "launch-connect",
-      "titleZh": "启动受控浏览器，或随时连接 / 断开已开启 CDP 的浏览器",
-      "titleEn": "Launch browser control, or connect to and disconnect from a CDP-enabled browser",
-      "reasonCode": "unstructuredInteraction",
-      "reasonZh": "「启动受控浏览器，或随时连接 / 断开已开启 CDP 的浏览器」涉及你日常浏览器的连接授权与会话切换；智能体会为你打开「浏览器与桌面控制」页面由你点击连接或断开。",
-      "reasonEn": "\"Launch browser control, or connect to and disconnect from a CDP-enabled browser\" controls live access to your personal browser session; the Agent opens Browser & Desktop Control settings so you can connect or disconnect explicitly.",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.execution"
-      },
-      "evidence": [
-        "command:browser_control_launch",
-        "command:browser_control_disconnect"
-      ]
-    },
-    {
-      "capabilityId": "feature.computer-use",
-      "itemId": "default-cdp",
-      "titleZh": "一键配置默认 CDP 远程调试参数并按需优雅重启浏览器",
-      "titleEn": "Enable default CDP debugging setup and restart the browser when needed",
-      "reasonCode": "unstructuredInteraction",
-      "reasonZh": "「一键配置默认 CDP 远程调试参数并按需优雅重启浏览器」重启浏览器可能影响你当前打开的网页标签，必须由你在界面确认后执行；智能体会打开对应设置入口。",
-      "reasonEn": "\"Enable default CDP debugging setup and restart the browser when needed\" restarting your browser affects open tabs and requires your explicit confirmation; the Agent opens the setup panel so you decide when to restart.",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.execution"
-      },
-      "evidence": [
-        "command:browser_control_enable_default_cdp",
-        "command:browser_control_restart_with_cdp"
-      ]
-    },
-    {
-      "capabilityId": "feature.computer-use",
-      "itemId": "control-session-preview",
-      "titleZh": "在会话控制卡片中实时查看当前受控目标、模式与授权画面预览",
-      "titleEn": "Watch the current target, control mode, and live capture preview in the session card",
-      "reasonCode": "unstructuredInteraction",
-      "reasonZh": "「在会话控制卡片中实时查看当前受控目标、模式与授权画面预览」需要当前存在活动的桌面控制会话并在界面展开控制卡片查看（预览仅限已授权目标与虚拟指针，远程设备不会回退截取控制端本机画面）。",
-      "reasonEn": "\"Watch the current target, control mode, and live capture preview in the session card\" requires an active control session and expanding the live card in chat (the preview shows only the authorized target and virtual pointer, without local fallback on remote hosts).",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.execution"
-      },
-      "evidence": [
-        "command:computer_use_control_status",
-        "command:computer_use_control_preview",
-        "source:src/web-ui/src/app/components/ComputerUseControlCard.tsx#ComputerUseControlCard"
-      ]
-    },
-    {
-      "capabilityId": "feature.computer-use",
-      "itemId": "app-sharing",
-      "titleZh": "按单个 App 窗口精细共享，先确认画面再独立授权键鼠控制",
-      "titleEn": "Share an individual App window and grant or revoke input control separately",
+      "itemId": "browser-handoff",
+      "titleZh": "配置设备与浏览器接管模式及默认浏览器",
+      "titleEn": "Configure device and browser control mode and default browser",
       "reasonCode": "visualSelection",
-      "reasonZh": "共享窗口及控制模式由用户明确选择；智能体只能请求共享，不能代替用户授权。",
-      "reasonEn": "Window selection and input mode require an explicit user choice; agents can request sharing but cannot grant themselves control.",
+      "reasonZh": "「配置设备与浏览器接管模式及默认浏览器」需要用户在设置页确认授权状态并选择目标浏览器，系统会直接打开设备控制页。",
+      "reasonEn": "“Configure device and browser control mode and default browser” requires inspecting host authorization and selecting the target browser directly in Device Control settings.",
       "presentationTarget": {
         "kind": "settings",
         "pageId": "tools.execution"
       },
       "evidence": [
-        "command:computer_use_share_request",
-        "command:computer_use_share_targets",
-        "command:computer_use_share_start",
-        "command:computer_use_share_control"
-      ]
-    },
-    {
-      "capabilityId": "feature.computer-use",
-      "itemId": "preview-input",
-      "titleZh": "直接在共享预览画面中点击、拖拽、滚动与输入交互",
-      "titleEn": "Click, drag, scroll, and type directly through the authorized shared preview",
-      "reasonCode": "visualSelection",
-      "reasonZh": "预览输入需要用户授权，并绑定共享窗口、图像坐标及授权版本。",
-      "reasonEn": "Preview input requires user authorization and is bound to the shared window, image coordinates and authorization revision.",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.execution"
-      },
-      "evidence": [
-        "command:computer_use_share_observe",
-        "command:computer_use_share_input"
-      ]
-    },
-    {
-      "capabilityId": "feature.computer-use",
-      "itemId": "remembered-control",
-      "titleZh": "按应用可执行文件与控制模式记住常用授权，或随时撤销记忆",
-      "titleEn": "Remember or revoke control grants per application executable and input mode",
-      "reasonCode": "visualSelection",
-      "reasonZh": "记住授权只在用户选定并共享同一应用后生效，应用文件或输入模式改变时需要重新授权。",
-      "reasonEn": "Remembered control applies only after the user shares the same application; changed executable contents or input modes require a new grant.",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.execution"
-      },
-      "evidence": [
-        "command:computer_use_share_grants",
-        "command:computer_use_share_forget_grant"
+        "command:computer_use_get_status",
+        "command:slipwing_browser_connect",
+        "command:slipwing_browser_disconnect",
+        "command:slipwing_set_default_mode",
+        "command:slipwing_set_default_browser",
+        "source:src/web-ui/src/app/scenes/settings/pages/tools/DeviceControlSettingsPage.tsx#DeviceControlSettingsPage"
       ]
     },
     {
@@ -1449,91 +1239,78 @@
     {
       "capabilityId": "feature.miniapps",
       "itemId": "permissions",
-      "titleZh": "按具体文件夹或工作区精细授权，并在星火定制前审查权限变更",
+      "titleZh": "按具体文件夹或工作区精细授权，并在Spark定制前审查权限变更",
       "titleEn": "Grant scoped folder or workspace access and review permission diffs before applying",
       "reasonCode": "unstructuredInteraction",
-      "reasonZh": "「按具体文件夹或工作区精细授权，并在星火定制前审查权限变更」涉及文件系统访问边界与安全授权决策，必须由你在界面亲自核对路径与权限差异后确认。",
+      "reasonZh": "「按具体文件夹或工作区精细授权，并在Spark定制前审查权限变更」涉及文件系统访问边界与安全授权决策，必须由你在界面亲自核对路径与权限差异后确认。",
       "reasonEn": "\"Grant scoped folder or workspace access and review permission diffs before applying\" governs filesystem access boundaries and requires your explicit review of path scopes and permission diffs in the UI.",
       "presentationTarget": {
         "kind": "action",
         "actionId": "surface.miniapps.open"
       },
       "evidence": [
-        "command:grant_miniapp_path",
-        "command:grant_miniapp_workspace",
-        "command:miniapp_permission_diff_for_draft",
-        "command:miniapp_set_draft_permissions"
+        "command:flint_spark_bus_authorize",
+        "command:flint_spark_manage"
       ]
     },
     {
       "capabilityId": "feature.miniapps",
       "itemId": "runtime",
-      "titleZh": "运行星火前端与后台 Worker、自动安装依赖并管理运行状态",
+      "titleZh": "运行Spark前端与后台 Worker、自动安装依赖并管理运行状态",
       "titleEn": "Run Spark UI and background Workers, manage dependencies, and stop workers",
       "reasonCode": "unstructuredInteraction",
-      "reasonZh": "「运行星火前端与后台 Worker、自动安装依赖并管理运行状态」绑定正在运行的星火实例生命周期与后台 Worker 控制；智能体会打开星火库供你查看运行中状态或停止任务。",
+      "reasonZh": "「运行Spark前端与后台 Worker、自动安装依赖并管理运行状态」绑定正在运行的Spark实例生命周期与后台 Worker 控制；智能体会打开Spark库供你查看运行中状态或停止任务。",
       "reasonEn": "\"Run Spark UI and background Workers, manage dependencies, and stop workers\" tracks live Spark instances and background Worker lifecycles; the Agent opens the Sparks surface so you can inspect or stop running workers.",
       "presentationTarget": {
         "kind": "action",
         "actionId": "surface.miniapps.open"
       },
       "evidence": [
-        "command:miniapp_host_call",
-        "command:miniapp_worker_call",
-        "command:miniapp_runtime_status",
-        "command:miniapp_presentation",
-        "command:miniapp_worker_list_running",
-        "command:miniapp_worker_stop",
-        "command:miniapp_draft_host_call",
-        "command:miniapp_draft_worker_call",
-        "command:miniapp_draft_worker_stop",
-        "command:miniapp_install_deps",
-        "command:miniapp_recompile",
-        "command:miniapp_sync_from_fs"
+        "command:flint_spark_worker",
+        "command:flint_spark_surface_mark_ready",
+        "command:flint_spark_surface_report_result",
+        "command:flint_spark_pip_open",
+        "command:flint_spark_pip_snap",
+        "command:flint_spark_pip_close"
       ]
     },
     {
       "capabilityId": "feature.miniapps",
       "itemId": "storage",
-      "titleZh": "为正式版星火与定制草稿分别提供互不干扰的持久化存储",
+      "titleZh": "为正式版Spark与定制草稿分别提供互不干扰的持久化存储",
       "titleEn": "Persist Spark state separately for installed Sparks and customization drafts",
       "reasonCode": "unstructuredInteraction",
-      "reasonZh": "「为正式版星火与定制草稿分别提供互不干扰的持久化存储」属于星火内部运行时的状态读写隔离机制；智能体会打开对应星火让你直接在界面中使用并保存数据。",
+      "reasonZh": "「为正式版Spark与定制草稿分别提供互不干扰的持久化存储」属于Spark内部运行时的状态读写隔离机制；智能体会打开对应Spark让你直接在界面中使用并保存数据。",
       "reasonEn": "\"Persist Spark state separately for installed Sparks and customization drafts\" is managed automatically by each Spark's runtime storage sandbox; the Agent opens the Spark so you can view and edit your saved state.",
       "presentationTarget": {
         "kind": "action",
         "actionId": "surface.miniapps.open"
       },
       "evidence": [
-        "command:get_miniapp_storage",
-        "command:set_miniapp_storage",
-        "command:get_miniapp_draft_storage",
-        "command:set_miniapp_draft_storage"
+        "command:flint_spark_storage",
+        "command:flint_spark_db_execute",
+        "command:flint_spark_db_query"
       ]
     },
     {
       "capabilityId": "feature.miniapps",
       "itemId": "agent-ai",
-      "titleZh": "在星火内部直接调用大模型补全、流式对话与专属智能体会话",
+      "titleZh": "在Spark内部直接调用大模型补全、流式对话与专属智能体会话",
       "titleEn": "Power Sparks with built-in model completions, chat streams, and agent sessions",
       "reasonCode": "unstructuredInteraction",
-      "reasonZh": "「在星火内部直接调用大模型补全、流式对话与专属智能体会话」由星火内部界面触发实时流式生成与会话交互；智能体会为你打开对应星火体验内置 AI 能力。",
+      "reasonZh": "「在Spark内部直接调用大模型补全、流式对话与专属智能体会话」由Spark内部界面触发实时流式生成与会话交互；智能体会为你打开对应Spark体验内置 AI 能力。",
       "reasonEn": "\"Power Sparks with built-in model completions, chat streams, and agent sessions\" runs interactively inside the Spark's own interface; the Agent opens the Spark so you can use its embedded AI features.",
       "presentationTarget": {
         "kind": "action",
         "actionId": "surface.miniapps.open"
       },
       "evidence": [
-        "command:miniapp_ai_complete",
-        "command:miniapp_ai_chat",
-        "command:miniapp_agent_ensure_session",
-        "command:miniapp_agent_run",
-        "command:miniapp_agent_cancel",
-        "command:miniapp_agent_cancel_stale_runs",
-        "command:miniapp_agent_turn_text",
-        "command:miniapp_ai_cancel",
-        "command:miniapp_ai_list_models",
-        "command:miniapp_dialog_message"
+        "command:flint_spark_ai",
+        "command:flint_spark_agent_ensure_session",
+        "command:flint_spark_agent_run",
+        "command:flint_spark_agent_cancel",
+        "command:flint_spark_agent_turn_text",
+        "command:flint_spark_agent_cancel_stale_runs"
       ]
     },
     {
@@ -1542,53 +1319,49 @@
       "titleZh": "开启定制草稿边改边实时预览，满意后再应用或随时丢弃草稿",
       "titleEn": "Create live customization drafts to preview edits before applying or discarding",
       "reasonCode": "unstructuredInteraction",
-      "reasonZh": "「开启定制草稿边改边实时预览，满意后再应用或随时丢弃草稿」涉及草稿与正式版并排预览对比及最终应用/丢弃确认；智能体会打开星火定制视图供你把关效果。",
+      "reasonZh": "「开启定制草稿边改边实时预览，满意后再应用或随时丢弃草稿」涉及草稿与正式版并排预览对比及最终应用/丢弃确认；智能体会打开Spark定制视图供你把关效果。",
       "reasonEn": "\"Create live customization drafts to preview edits before applying or discarding\" lets you preview visual changes live before committing or discarding the draft; the Agent opens the customization view for your review.",
       "presentationTarget": {
         "kind": "action",
         "actionId": "surface.miniapps.open"
       },
       "evidence": [
-        "command:miniapp_create_draft",
-        "command:miniapp_get_draft",
-        "command:miniapp_apply_draft",
-        "command:miniapp_sync_draft_from_fs",
-        "command:miniapp_discard_draft",
-        "command:miniapp_get_customization_metadata"
+        "command:flint_spark_draft",
+        "command:flint_spark_manage"
       ]
     },
     {
       "capabilityId": "feature.miniapps",
       "itemId": "versions",
-      "titleZh": "浏览星火的每次修改版本历史，随时一键回滚到旧版本",
+      "titleZh": "浏览Spark的每次修改版本历史，随时一键回滚到旧版本",
       "titleEn": "Browse Spark version history and roll back to an earlier release anytime",
       "reasonCode": "unstructuredInteraction",
-      "reasonZh": "「浏览星火的每次修改版本历史，随时一键回滚到旧版本」需要你从历史版本号列表中选定回退目标并确认回滚；智能体会打开星火详情的历史面板供你选择。",
+      "reasonZh": "「浏览Spark的每次修改版本历史，随时一键回滚到旧版本」需要你从历史版本号列表中选定回退目标并确认回滚；智能体会打开Spark详情的历史面板供你选择。",
       "reasonEn": "\"Browse Spark version history and roll back to an earlier release anytime\" requires choosing a target revision from version history and confirming the rollback; the Agent opens the Spark's version panel for you.",
       "presentationTarget": {
         "kind": "action",
         "actionId": "surface.miniapps.open"
       },
       "evidence": [
-        "command:get_miniapp_versions",
-        "command:rollback_miniapp",
-        "command:miniapp_decline_builtin_update"
+        "command:flint_spark_snapshot_list",
+        "command:flint_spark_snapshot_capture",
+        "command:flint_spark_snapshot_rollback"
       ]
     },
     {
       "capabilityId": "feature.miniapps",
       "itemId": "slide-rendering",
-      "titleZh": "在内置 PPT Live 星火中渲染幻灯片页面",
+      "titleZh": "在内置 PPT Live Spark中渲染幻灯片页面",
       "titleEn": "Render slide pages in the built-in PPT Live Spark",
       "reasonCode": "unstructuredInteraction",
-      "reasonZh": "渲染由 PPT Live 的导出界面发起，智能体可打开该星火供你操作。",
-      "reasonEn": "Rendering is driven by the PPT Live export interface; the agent can open the Spark for you.",
+      "reasonZh": "「在内置 PPT Live Spark中渲染幻灯片页面」由 PPT Live 的导出界面发起，智能体可打开该 Spark 供你操作。",
+      "reasonEn": "“Render slide pages in the built-in PPT Live Spark” is driven by the PPT Live export interface; the agent can open the Spark for you.",
       "presentationTarget": {
         "kind": "action",
         "actionId": "surface.miniapps.open"
       },
       "evidence": [
-        "command:miniapp_render_slide_page"
+        "command:flint_spark_render_slide_page"
       ]
     },
     {
@@ -1674,207 +1447,19 @@
     },
     {
       "capabilityId": "feature.ecosystem-compatibility",
-      "itemId": "source-discovery",
-      "titleZh": "自动扫描并发现 Claude Code、Codex、OpenCode、ZCode 等外部来源与可用内容",
-      "titleEn": "Discover Claude Code, Codex, OpenCode, ZCode, and other external AI sources and assets",
-      "reasonCode": "unstructuredInteraction",
-      "reasonZh": "“自动扫描并发现 Claude Code、Codex、OpenCode、ZCode 等外部来源与可用内容”涉及多项联动表单、实时状态检查或用户确认，无法由单一结构化命令静默替代；智能体会直接打开对应设置位置，方便你在界面中确认调整。",
-      "reasonEn": "“Discover Claude Code, Codex, OpenCode, ZCode, and other external AI sources and assets” involves linked form fields, live state checks, or explicit confirmation that no single structured command should silently bypass; the Agent opens the exact settings section so you can review and adjust visibly.",
+      "itemId": "config-backup-import",
+      "titleZh": "导出与导入 Flint 配置备份文件",
+      "titleEn": "Export and import Flint configuration backup files",
+      "reasonCode": "visualSelection",
+      "reasonZh": "「导出与导入 Flint 配置备份文件」涉及本地文件选择与覆盖前危险确认，系统会直接打开数据备份与导入设置页。",
+      "reasonEn": "“Export and import Flint configuration backup files” requires local file selection and explicit overwrite confirmation inside the Backup & Import settings page.",
       "presentationTarget": {
         "kind": "settings",
         "pageId": "tools.external-import"
       },
       "evidence": [
-        "command:get_external_ecosystem_awareness_command",
-        "command:get_external_source_snapshot",
-        "command:get_instruction_source_catalog",
-        "command:get_external_source_discovery_snapshot",
-        "source:src/web-ui/src/app/scenes/ecosystem-compatibility/ExternalDiscoveryToggle.tsx#ExternalDiscoveryToggle"
-      ]
-    },
-    {
-      "capabilityId": "feature.ecosystem-compatibility",
-      "itemId": "codex-session-import",
-      "titleZh": "发现、移除与恢复 Codex 来源会话，并在 Flint 独立分支中安全续聊",
-      "titleEn": "Discover, remove, and restore Codex source sessions, then continue in independent Flint branches",
-      "reasonCode": "unstructuredInteraction",
-      "reasonZh": "“发现、移除与恢复 Codex 来源会话，并在 Flint 独立分支中安全续聊”由用户在“外部导入”设置页开启自动发现或管理已移除来源；打开来源会话时刷新历史，首次发送自动派生独立分支，原应用历史保持不变。智能体会为你打开精确入口。",
-      "reasonEn": "“Discover, remove, and restore Codex source sessions, then continue in independent Flint branches” lets you enable discovery or restore removed sources on the External import settings page; opening a source refreshes its history and your first send forks an independent branch without modifying original history. The Agent opens the entry for you.",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.external-import"
-      },
-      "evidence": [
-        "command:list_removed_external_sessions",
-        "command:restore_removed_external_session",
-        "source:src/web-ui/src/app/scenes/ecosystem-compatibility/RemovedExternalSessions.tsx#RemovedExternalSessions",
-        "source:src/web-ui/src/app/scenes/ecosystem-compatibility/ExternalAgentSessions.tsx#ExternalAgentSessions"
-      ]
-    },
-    {
-      "capabilityId": "feature.ecosystem-compatibility",
-      "itemId": "zcode-session-import",
-      "titleZh": "发现、移除与恢复 ZCode 来源会话，并在 Flint 独立分支中安全续聊",
-      "titleEn": "Discover, remove, and restore ZCode source sessions, then continue in independent Flint branches",
-      "reasonCode": "unstructuredInteraction",
-      "reasonZh": "“发现、移除与恢复 ZCode 来源会话，并在 Flint 独立分支中安全续聊”由用户在“外部导入”设置页开启自动发现或管理已移除来源；打开来源会话时刷新历史，首次发送自动派生独立分支，原应用历史保持不变。智能体会为你打开精确入口。",
-      "reasonEn": "“Discover, remove, and restore ZCode source sessions, then continue in independent Flint branches” lets you enable discovery or restore removed sources on the External import settings page; opening a source refreshes its history and your first send forks an independent branch without modifying original history. The Agent opens the entry for you.",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.external-import"
-      },
-      "evidence": [
-        "command:list_removed_external_sessions",
-        "command:restore_removed_external_session",
-        "source:src/web-ui/src/app/scenes/ecosystem-compatibility/RemovedExternalSessions.tsx#RemovedExternalSessions",
-        "source:src/web-ui/src/app/scenes/ecosystem-compatibility/ExternalAgentSessions.tsx#ExternalAgentSessions"
-      ]
-    },
-    {
-      "capabilityId": "feature.ecosystem-compatibility",
-      "itemId": "mcp-import",
-      "titleZh": "预览外部 MCP 服务器导入计划，逐个解决同名冲突并保存副本",
-      "titleEn": "Preview external MCP import plans, resolve server conflicts individually, and save copies",
-      "reasonCode": "unstructuredInteraction",
-      "reasonZh": "“预览外部 MCP 服务器导入计划，逐个解决同名冲突并保存副本”涉及多项联动表单、实时状态检查或用户确认，无法由单一结构化命令静默替代；智能体会直接打开对应设置位置，方便你在界面中确认调整。",
-      "reasonEn": "“Preview external MCP import plans, resolve server conflicts individually, and save copies” involves linked form fields, live state checks, or explicit confirmation that no single structured command should silently bypass; the Agent opens the exact settings section so you can review and adjust visibly.",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.external-import"
-      },
-      "evidence": [
-        "command:plan_external_mcp_import_command",
-        "command:choose_external_mcp_conflict_command",
-        "command:set_external_mcp_server_decision_command",
-        "command:apply_external_mcp_import_command",
-        "command:set_external_mcp_servers_enabled_command"
-      ]
-    },
-    {
-      "capabilityId": "feature.ecosystem-compatibility",
-      "itemId": "hooks",
-      "titleZh": "浏览外部 Hooks 目录，制定、调整并应用 Hook 导入计划",
-      "titleEn": "Inspect external Hook catalogs and plan, edit, and apply Hook imports",
-      "reasonCode": "unstructuredInteraction",
-      "reasonZh": "“浏览外部 Hooks 目录，制定、调整并应用 Hook 导入计划”涉及多项联动表单、实时状态检查或用户确认，无法由单一结构化命令静默替代；智能体会直接打开对应设置位置，方便你在界面中确认调整。",
-      "reasonEn": "“Inspect external Hook catalogs and plan, edit, and apply Hook imports” involves linked form fields, live state checks, or explicit confirmation that no single structured command should silently bypass; the Agent opens the exact settings section so you can review and adjust visibly.",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.external-import"
-      },
-      "evidence": [
-        "command:get_external_hook_catalog",
-        "command:plan_external_hook_import_command",
-        "command:mutate_external_hook_import_command",
-        "command:apply_external_hook_import_command"
-      ]
-    },
-    {
-      "capabilityId": "feature.ecosystem-compatibility",
-      "itemId": "source-policy",
-      "titleZh": "按外部来源启用或停用兼容集成，并选择管理、预览或只读策略",
-      "titleEn": "Enable or disable integration per source and choose managed, preview, or read-only policy",
-      "reasonCode": "unstructuredInteraction",
-      "reasonZh": "“按外部来源启用或停用兼容集成，并选择管理、预览或只读策略”涉及多项联动表单、实时状态检查或用户确认，无法由单一结构化命令静默替代；智能体会直接打开对应设置位置，方便你在界面中确认调整。",
-      "reasonEn": "“Enable or disable integration per source and choose managed, preview, or read-only policy” involves linked form fields, live state checks, or explicit confirmation that no single structured command should silently bypass; the Agent opens the exact settings section so you can review and adjust visibly.",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.external-import"
-      },
-      "evidence": [
-        "command:set_external_source_enabled_command",
-        "command:update_external_integration_policy_command",
-        "command:set_external_source_conflict_choice_command"
-      ]
-    },
-    {
-      "capabilityId": "feature.ecosystem-compatibility",
-      "itemId": "prompts-commands",
-      "titleZh": "查看展开外部 Prompt / Command 内容并处理与原生命令的同名冲突",
-      "titleEn": "Expand external Prompt/Command content and resolve naming conflicts with native commands",
-      "reasonCode": "unstructuredInteraction",
-      "reasonZh": "“查看展开外部 Prompt / Command 内容并处理与原生命令的同名冲突”涉及多项联动表单、实时状态检查或用户确认，无法由单一结构化命令静默替代；智能体会直接打开对应设置位置，方便你在界面中确认调整。",
-      "reasonEn": "“Expand external Prompt/Command content and resolve naming conflicts with native commands” involves linked form fields, live state checks, or explicit confirmation that no single structured command should silently bypass; the Agent opens the exact settings section so you can review and adjust visibly.",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.external-import"
-      },
-      "evidence": [
-        "command:expand_external_prompt_command_command",
-        "command:get_native_prompt_command_conflicts_command",
-        "command:set_native_prompt_command_conflict_choice_command"
-      ]
-    },
-    {
-      "capabilityId": "feature.ecosystem-compatibility",
-      "itemId": "subagents",
-      "titleZh": "管理外部子智能体兼容启用状态、解决同名冲突并绑定运行模型",
-      "titleEn": "Enable external subagents, resolve naming conflicts, and bind Flint models",
-      "reasonCode": "unstructuredInteraction",
-      "reasonZh": "“管理外部子智能体兼容启用状态、解决同名冲突并绑定运行模型”涉及多项联动表单、实时状态检查或用户确认，无法由单一结构化命令静默替代；智能体会直接打开对应设置位置，方便你在界面中确认调整。",
-      "reasonEn": "“Enable external subagents, resolve naming conflicts, and bind Flint models” involves linked form fields, live state checks, or explicit confirmation that no single structured command should silently bypass; the Agent opens the exact settings section so you can review and adjust visibly.",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.external-import"
-      },
-      "evidence": [
-        "command:choose_external_subagent_conflict_command",
-        "command:set_external_subagent_activation_command",
-        "command:set_external_subagent_model_binding_command",
-        "command:set_external_subagents_enabled_command"
-      ]
-    },
-    {
-      "capabilityId": "feature.ecosystem-compatibility",
-      "itemId": "tool-targets",
-      "titleZh": "选择外部工具目标、处理同名冲突并控制激活范围",
-      "titleEn": "Choose external tool targets, resolve conflicts, and control activation",
-      "reasonCode": "unstructuredInteraction",
-      "reasonZh": "“选择外部工具目标、处理同名冲突并控制激活范围”涉及多项联动表单、实时状态检查或用户确认，无法由单一结构化命令静默替代；智能体会直接打开对应设置位置，方便你在界面中确认调整。",
-      "reasonEn": "“Choose external tool targets, resolve conflicts, and control activation” involves linked form fields, live state checks, or explicit confirmation that no single structured command should silently bypass; the Agent opens the exact settings section so you can review and adjust visibly.",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.external-import"
-      },
-      "evidence": [
-        "command:set_external_tool_target_decision_command",
-        "command:set_external_tool_conflict_choice_command",
-        "command:set_external_tool_targets_enabled_command"
-      ]
-    },
-    {
-      "capabilityId": "feature.ecosystem-compatibility",
-      "itemId": "security-review",
-      "titleZh": "在导入前集中审查配置冲突、执行安全影响与来源控制快照",
-      "titleEn": "Review configuration conflicts, security impact, and source-control snapshots before importing",
-      "reasonCode": "unstructuredInteraction",
-      "reasonZh": "“在导入前集中审查配置冲突、执行安全影响与来源控制快照”涉及多项联动表单、实时状态检查或用户确认，无法由单一结构化命令静默替代；智能体会直接打开对应设置位置，方便你在界面中确认调整。",
-      "reasonEn": "“Review configuration conflicts, security impact, and source-control snapshots before importing” involves linked form fields, live state checks, or explicit confirmation that no single structured command should silently bypass; the Agent opens the exact settings section so you can review and adjust visibly.",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.external-import"
-      },
-      "evidence": [
-        "command:get_external_source_control_snapshot",
-        "command:apply_external_source_control_action_command",
-        "command:acknowledge_external_ecosystems_command"
-      ]
-    },
-    {
-      "capabilityId": "feature.ecosystem-compatibility",
-      "itemId": "reveal-source",
-      "titleZh": "在系统文件管理器或远程环境中直接定位外部配置文件来源路径",
-      "titleEn": "Reveal external configuration source files in your file manager or remote environment",
-      "reasonCode": "unstructuredInteraction",
-      "reasonZh": "“在系统文件管理器或远程环境中直接定位外部配置文件来源路径”涉及多项联动表单、实时状态检查或用户确认，无法由单一结构化命令静默替代；智能体会直接打开对应设置位置，方便你在界面中确认调整。",
-      "reasonEn": "“Reveal external configuration source files in your file manager or remote environment” involves linked form fields, live state checks, or explicit confirmation that no single structured command should silently bypass; the Agent opens the exact settings section so you can review and adjust visibly.",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.external-import"
-      },
-      "evidence": [
-        "command:reveal_external_source_location",
-        "command:get_workspace_reference_snapshot"
+        "source:src/web-ui/src/app/scenes/settings/pages/data/BackupImportSettingsPage.tsx#BackupImportSettingsPage",
+        "source:src/web-ui/src/app/scenes/settings/pages/data/BackupImportSettingsPage.tsx#external-import"
       ]
     },
     {
@@ -2033,9 +1618,7 @@
         "eventName": "openbitfun:open-remote-connect"
       },
       "evidence": [
-        "command:remote_connect_get_methods",
-        "source:src/apps/desktop/src/api/remote_connect_api/relay_routes_tests.rs#dual_relay_rpc_persistence_and_teardown_are_independent",
-        "source:src/crates/services/relay-service/src/identity.rs#FLINT_ACCOUNT_API_URL"
+        "command:remote_connect_get_methods"
       ]
     },
     {
@@ -2052,9 +1635,7 @@
       },
       "evidence": [
         "command:remote_connect_get_lan_ip",
-        "command:remote_connect_get_lan_network_info",
-        "command:remote_connect_get_form_state",
-        "command:remote_connect_set_form_state"
+        "command:remote_connect_get_lan_network_info"
       ]
     },
     {
@@ -2215,7 +1796,6 @@
       "evidence": [
         "command:desktop_card_set_always_on_top",
         "source:src/apps/desktop/src/desktop_cards/desktop_layer.rs#SHELLDLL_DefView",
-        "source:src/web-ui/src/app/scenes/personal-overview/OverviewDesktopCardsSection.tsx#desktopCards.pin",
         "source:src/web-ui/src/app/scenes/settings/pages/application/DesktopCardsSettingsSection.tsx#desktop-card-pin-row"
       ]
     },
@@ -2254,6 +1834,22 @@
       ]
     },
     {
+      "capabilityId": "setting.application.general",
+      "itemId": "remote-devices",
+      "titleZh": "管理已保存的 SSH 远程主机、端口转发与跨设备远控开关",
+      "titleEn": "Manage saved SSH hosts, port forwards, and remote device control",
+      "reasonCode": "unstructuredInteraction",
+      "reasonZh": "「管理已保存的 SSH 远程主机、端口转发与跨设备远控开关」：远程主机与设备连接管理涉及交互式凭据和连接状态确认，直接打开“远程与设备”设置页操作。",
+      "reasonEn": "“Manage saved SSH hosts, port forwards, and remote device control”: Remote host and device management involves interactive credentials and connection status checks; open the Remote & Devices settings page directly.",
+      "presentationTarget": {
+        "kind": "settings",
+        "pageId": "application.general"
+      },
+      "evidence": [
+        "source:src/web-ui/src/app/scenes/settings/pages/application/RemoteDevicesSettingsPage.tsx#RemoteDevicesSettingsPage"
+      ]
+    },
+    {
       "capabilityId": "setting.application.appearance",
       "itemId": "visual-skins",
       "titleZh": "导入、预览、启用或停用自定义视觉皮肤包（支持动态视频背景）",
@@ -2267,22 +1863,6 @@
       },
       "evidence": [
         "source:src/web-ui/src/infrastructure/config/components/VisualSkinConfigSection.tsx#VisualSkinConfigSection"
-      ]
-    },
-    {
-      "capabilityId": "setting.application.appearance",
-      "itemId": "ui-font-size",
-      "titleZh": "调整全局界面字号档位，或按 12–20 px 自定义像素大小并实时预览",
-      "titleEn": "Adjust global UI font-size presets or set a custom 12–20 px size with live preview",
-      "reasonCode": "unstructuredInteraction",
-      "reasonZh": "“调整全局界面字号档位，或按 12–20 px 自定义像素大小并实时预览”适合边看实时预览边微调最顺眼的阅读比例；智能体会为你打开外观页字号区域。",
-      "reasonEn": "“Adjust global UI font-size presets or set a custom 12–20 px size with live preview” works best with visual inspection against the live preview card; the Agent opens the Appearance font-size section for you.",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "application.appearance"
-      },
-      "evidence": [
-        "source:src/web-ui/src/locales/zh-CN/settings/application.json#appearance.fontSize.uiSizeLabel"
       ]
     },
     {
@@ -2403,25 +1983,6 @@
     },
     {
       "capabilityId": "setting.ai.models",
-      "itemId": "providers",
-      "titleZh": "添加内置或自定义供应商、探测 Magpie 网关与配置独立生图服务",
-      "titleEn": "Add built-in or custom providers, probe Magpie gateways, and set up standalone image services",
-      "reasonCode": "unstructuredInteraction",
-      "reasonZh": "“添加内置或自定义供应商、探测 Magpie 网关与配置独立生图服务”涉及多项联动表单、实时状态检查或用户确认，无法由单一结构化命令静默替代；智能体会直接打开对应设置位置，方便你在界面中确认调整。",
-      "reasonEn": "“Add built-in or custom providers, probe Magpie gateways, and set up standalone image services” involves linked form fields, live state checks, or explicit confirmation that no single structured command should silently bypass; the Agent opens the exact settings section so you can review and adjust visibly.",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "ai.models"
-      },
-      "evidence": [
-        "command:get_model_configs",
-        "command:refresh_model_client",
-        "source:src/web-ui/src/locales/zh-CN/settings/models.json#providerSelection.customTitle",
-        "source:src/web-ui/src/app/scenes/settings/pages/ai/MagpieSourceSection.tsx#MagpieSourceSection"
-      ]
-    },
-    {
-      "capabilityId": "setting.ai.models",
       "itemId": "credentials-endpoint",
       "titleZh": "配置 API Key、Base URL、请求格式（含实时派生 URL 预览）与备用通道",
       "titleEn": "Configure API keys, base URLs, API formats with live derived URL preview, and fallback channels",
@@ -2460,24 +2021,6 @@
     },
     {
       "capabilityId": "setting.ai.models",
-      "itemId": "default-models",
-      "titleZh": "选择主模型、快速模型、经济模型以及图像理解、图像生成和语音识别默认模型",
-      "titleEn": "Choose Primary, Fast, Economy, image-understanding, image-generation, and speech-recognition defaults",
-      "reasonCode": "unstructuredInteraction",
-      "reasonZh": "“选择主模型、快速模型、经济模型以及图像理解、图像生成和语音识别默认模型”涉及多项联动表单、实时状态检查或用户确认，无法由单一结构化命令静默替代；智能体会直接打开对应设置位置，方便你在界面中确认调整。",
-      "reasonEn": "“Choose Primary, Fast, Economy, image-understanding, image-generation, and speech-recognition defaults” involves linked form fields, live state checks, or explicit confirmation that no single structured command should silently bypass; the Agent opens the exact settings section so you can review and adjust visibly.",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "ai.models"
-      },
-      "evidence": [
-        "source:src/web-ui/src/locales/zh-CN/settings/default-model.json#core.primary.label",
-        "source:src/web-ui/src/locales/zh-CN/settings/default-model.json#core.economy.label",
-        "source:src/web-ui/src/locales/zh-CN/settings/default-model.json#optional.capabilities.image_generation.label"
-      ]
-    },
-    {
-      "capabilityId": "setting.ai.models",
       "itemId": "reasoning",
       "titleZh": "按模型能力选择推理预设或自定义思考预算",
       "titleEn": "Choose reasoning presets or a custom thinking budget per model",
@@ -2508,41 +2051,6 @@
         "command:get_model_routing_status",
         "source:src/web-ui/src/infrastructure/config/components/ModelRouterSettings.tsx#ModelRouterSettings",
         "source:src/web-ui/src/flow_chat/components/NativeModelSelectionPanel.tsx#model-routing-settings"
-      ]
-    },
-    {
-      "capabilityId": "setting.ai.models",
-      "itemId": "connection-test",
-      "titleZh": "测试模型连接或实测图像生成服务，并刷新运行时客户端",
-      "titleEn": "Test model connections or standalone image generation and refresh the runtime client",
-      "reasonCode": "unstructuredInteraction",
-      "reasonZh": "“测试模型连接或实测图像生成服务，并刷新运行时客户端”需要用户在具体配置卡片中主动发起；图像生成测试会实际调用远端接口并可能产生费用，智能体只会打开对应设置入口。",
-      "reasonEn": "“Test model connections or standalone image generation and refresh the runtime client” requires starting the check on a chosen configuration; image-service tests generate an actual image and may consume quota, so the Agent only opens the settings entry.",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "ai.models"
-      },
-      "evidence": [
-        "command:test_ai_connection",
-        "command:test_ai_config_connection",
-        "command:test_image_generation_service",
-        "command:refresh_model_client"
-      ]
-    },
-    {
-      "capabilityId": "setting.ai.models",
-      "itemId": "proxy",
-      "titleZh": "配置 AI 请求使用的 HTTP / HTTPS / SOCKS5 网络代理与绕过规则",
-      "titleEn": "Configure HTTP, HTTPS, or SOCKS5 network proxies and bypass rules for AI requests",
-      "reasonCode": "unstructuredInteraction",
-      "reasonZh": "“配置 AI 请求使用的 HTTP / HTTPS / SOCKS5 网络代理与绕过规则”涉及多项联动表单、实时状态检查或用户确认，无法由单一结构化命令静默替代；智能体会直接打开对应设置位置，方便你在界面中确认调整。",
-      "reasonEn": "“Configure HTTP, HTTPS, or SOCKS5 network proxies and bypass rules for AI requests” involves linked form fields, live state checks, or explicit confirmation that no single structured command should silently bypass; the Agent opens the exact settings section so you can review and adjust visibly.",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "ai.models"
-      },
-      "evidence": [
-        "source:src/web-ui/src/locales/zh-CN/settings/default-model.json#sections.proxy"
       ]
     },
     {
@@ -2579,6 +2087,22 @@
         "command:get_models_dev_catalog_status",
         "command:refresh_models_dev_catalog_now",
         "command:reveal_models_dev_cache_directory"
+      ]
+    },
+    {
+      "capabilityId": "setting.ai.models",
+      "itemId": "media-voice",
+      "titleZh": "配置图像生成、语音输入与多媒体模型通道",
+      "titleEn": "Configure image generation, speech input, and media model endpoints",
+      "reasonCode": "visualSelection",
+      "reasonZh": "图像生成和语音输入配置包含设备测试与多模态模型选择，直接打开“语音与多媒体”设置页查看和调整。",
+      "reasonEn": "Image generation and voice input involve device testing and multimodal provider selection; open the Media & Voice settings page directly.",
+      "presentationTarget": {
+        "kind": "settings",
+        "pageId": "ai.models"
+      },
+      "evidence": [
+        "source:src/web-ui/src/app/scenes/settings/pages/ai/MediaVoiceSettingsPage.tsx#MediaVoiceSettingsPage"
       ]
     },
     {
@@ -2865,7 +2389,6 @@
         "viewId": "advanced"
       },
       "evidence": [
-        "source:src/web-ui/src/app/scenes/settings/pages/ai/ExecutionSettingsPage.tsx#user_question_timeout_secs",
         "source:src/web-ui/src/locales/zh-CN/settings/agentic-tools.json#config.userQuestionTimeout"
       ]
     },
@@ -2883,7 +2406,6 @@
         "viewId": "advanced"
       },
       "evidence": [
-        "source:src/web-ui/src/app/scenes/settings/pages/ai/ExecutionSettingsPage.tsx#subagentDefaultModel",
         "source:src/web-ui/src/locales/zh-CN/settings/agentic-tools.json#config.subagentDefaultModel"
       ]
     },
@@ -2975,8 +2497,7 @@
         "pageId": "tools.execution"
       },
       "evidence": [
-        "command:computer_use_get_status",
-        "command:computer_use_request_permissions"
+        "command:computer_use_get_status"
       ]
     },
     {
@@ -2992,8 +2513,9 @@
         "pageId": "tools.execution"
       },
       "evidence": [
-        "command:browser_control_list_browsers",
-        "command:browser_control_enable_default_cdp"
+        "command:slipwing_browser_connect",
+        "command:slipwing_set_default_browser",
+        "source:src/web-ui/src/app/scenes/settings/pages/tools/DeviceControlSettingsPage.tsx#DeviceControlSettingsPage"
       ]
     },
     {
@@ -3026,7 +2548,6 @@
       },
       "evidence": [
         "command:computer_use_get_status",
-        "command:computer_use_request_permissions",
         "source:src/web-ui/src/locales/zh-CN/settings/runtime.json#computerUse.sectionTitle"
       ]
     },
@@ -3077,10 +2598,10 @@
         "pageId": "tools.desktop-control"
       },
       "evidence": [
-        "command:browser_control_get_status",
-        "command:browser_control_list_browsers",
-        "command:browser_control_enable_default_cdp",
-        "source:src/web-ui/src/locales/zh-CN/settings/runtime.json#browserControl.sectionTitle"
+        "command:slipwing_browser_connect",
+        "command:slipwing_browser_disconnect",
+        "command:slipwing_set_default_browser",
+        "source:src/web-ui/src/app/scenes/settings/pages/tools/DeviceControlSettingsPage.tsx#DeviceControlSettingsPage"
       ]
     },
     {
@@ -3137,59 +2658,6 @@
       ]
     },
     {
-      "capabilityId": "setting.tools.automation",
-      "itemId": "external-hooks",
-      "titleZh": "只读预览外部 AI 应用（如 Claude Code、Codex）的现有 Hook 目录",
-      "titleEn": "Browse read-only external-AI hook catalogs from tools like Claude Code and Codex",
-      "reasonCode": "unstructuredInteraction",
-      "reasonZh": "“只读预览外部 AI 应用（如 Claude Code、Codex）的现有 Hook 目录”涉及多项联动表单、实时状态检查或用户确认，无法由单一结构化命令静默替代；智能体会直接打开对应设置位置，方便你在界面中确认调整。",
-      "reasonEn": "“Browse read-only external-AI hook catalogs from tools like Claude Code and Codex” involves linked form fields, live state checks, or explicit confirmation that no single structured command should silently bypass; the Agent opens the exact settings section so you can review and adjust visibly.",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.automation",
-        "viewId": "hooks"
-      },
-      "evidence": [
-        "command:get_external_hook_catalog",
-        "command:get_external_hook_import_snapshot"
-      ]
-    },
-    {
-      "capabilityId": "setting.tools.automation",
-      "itemId": "hook-import",
-      "titleZh": "预览、筛选并应用外部 Hook 导入计划，保留冲突与兼容性提示",
-      "titleEn": "Preview, customize, and apply external hook import plans with conflict diagnostics",
-      "reasonCode": "unstructuredInteraction",
-      "reasonZh": "“预览、筛选并应用外部 Hook 导入计划，保留冲突与兼容性提示”涉及多项联动表单、实时状态检查或用户确认，无法由单一结构化命令静默替代；智能体会直接打开对应设置位置，方便你在界面中确认调整。",
-      "reasonEn": "“Preview, customize, and apply external hook import plans with conflict diagnostics” involves linked form fields, live state checks, or explicit confirmation that no single structured command should silently bypass; the Agent opens the exact settings section so you can review and adjust visibly.",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.automation",
-        "viewId": "hooks"
-      },
-      "evidence": [
-        "command:plan_external_hook_import_command",
-        "command:mutate_external_hook_import_command",
-        "command:apply_external_hook_import_command"
-      ]
-    },
-    {
-      "capabilityId": "setting.tools.web-search",
-      "itemId": "provider",
-      "titleZh": "在 Exa MCP（免费）、Exa Search API、Tavily、DeepSeek、Keenable 与自定义 HTTP 服务间选择搜索服务",
-      "titleEn": "Choose Exa MCP (free), Exa Search API, Tavily, DeepSeek, Keenable, or Custom HTTP service",
-      "reasonCode": "unstructuredInteraction",
-      "reasonZh": "“在 Exa MCP（免费）、Exa Search API、Tavily、DeepSeek、Keenable 与自定义 HTTP 服务间选择搜索服务”与所选服务商的端点及密钥就绪状态联动，需在网页搜索设置页核对后点击保存；智能体会直接为你打开该页面。",
-      "reasonEn": "“Choose Exa MCP (free), Exa Search API, Tavily, DeepSeek, Keenable, or Custom HTTP service” depends on provider-specific endpoint and credential readiness that must be reviewed and saved together on the Web Search settings page; the Agent opens the exact entry for you.",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.webSearch"
-      },
-      "evidence": [
-        "source:src/web-ui/src/locales/zh-CN/settings/web-search.json#providers"
-      ]
-    },
-    {
       "capabilityId": "setting.tools.web-search",
       "itemId": "device-credential",
       "titleZh": "查看当前执行主机的搜索凭据状态，并加密保存、替换或清除 API Key / Secret",
@@ -3206,24 +2674,6 @@
         "command:save_web_search_credential",
         "command:clear_web_search_credential",
         "source:src/web-ui/src/locales/zh-CN/settings/web-search.json#sections.credential.description"
-      ]
-    },
-    {
-      "capabilityId": "setting.tools.web-search",
-      "itemId": "http-endpoint",
-      "titleZh": "为 Flint Search HTTP Protocol 配置请求端点、鉴权方式与安全受限 Header 名",
-      "titleEn": "Configure the endpoint URL, auth mode, and validated header name for Flint Search HTTP Protocol",
-      "reasonCode": "unstructuredInteraction",
-      "reasonZh": "“为 Flint Search HTTP Protocol 配置请求端点、鉴权方式与安全受限 Header 名”包含端点 URL、安全限制与鉴权头等关联字段，需要在设置页一起校验并明确保存；智能体会打开对应入口而不猜测端点配置。",
-      "reasonEn": "“Configure the endpoint URL, auth mode, and validated header name for Flint Search HTTP Protocol” combines endpoint URL, transport restrictions, and authentication fields that must be validated and explicitly saved together in Settings; the Agent opens the entry without guessing.",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.webSearch"
-      },
-      "evidence": [
-        "source:src/web-ui/src/locales/zh-CN/settings/web-search.json#fields.endpoint",
-        "source:src/web-ui/src/locales/zh-CN/settings/web-search.json#fields.authMode",
-        "source:src/web-ui/src/locales/zh-CN/settings/web-search.json#fields.headerName"
       ]
     },
     {
@@ -3336,8 +2786,8 @@
       "titleZh": "登录 Antigravity 并管理账户",
       "titleEn": "Sign in to Antigravity and manage accounts",
       "reasonCode": "unstructuredInteraction",
-      "reasonZh": "用户在设置页选择账户并亲自完成 Google 验证或输入 API 密钥。",
-      "reasonEn": "The user selects the account in settings and completes Google verification or enters an API key there.",
+      "reasonZh": "「登录 Antigravity 并管理账户」：用户在设置页选择账户并亲自完成 Google 验证或输入 API 密钥。",
+      "reasonEn": "“Sign in to Antigravity and manage accounts”: The user selects the account in settings and completes Google verification or enters an API key there.",
       "presentationTarget": {
         "kind": "settings",
         "pageId": "tools.acp",
@@ -3388,6 +2838,23 @@
       "evidence": [
         "command:install_acp_client_cli",
         "command:predownload_acp_client_adapter"
+      ]
+    },
+    {
+      "capabilityId": "setting.tools.acp",
+      "itemId": "accounts-pool",
+      "titleZh": "在“账号池”页签管理外部智能体 OAuth 账号、额度与自动切号",
+      "titleEn": "Manage external-agent OAuth accounts, quotas, and automatic rotation on the Accounts tab",
+      "reasonCode": "externalAuth",
+      "reasonZh": "外部智能体账号池涉及浏览器 OAuth 授权与敏感凭据管理，直接打开“外部智能体 → 账号池”页签操作。",
+      "reasonEn": "External-agent account pools involve browser OAuth sign-in and credential management; open External Agents → Accounts directly.",
+      "presentationTarget": {
+        "kind": "settings",
+        "pageId": "tools.acp",
+        "viewId": "accounts"
+      },
+      "evidence": [
+        "source:src/web-ui/src/locales/zh-CN/settings/acp-agents.json#antigravity.title"
       ]
     },
     {
@@ -3484,8 +2951,8 @@
       "titleZh": "管理可选模块并导入本地面板",
       "titleEn": "Manage optional modules and import local panels",
       "reasonCode": "unstructuredInteraction",
-      "reasonZh": "打开设置页后，由你选择模块或检查并提交本地面板 JSON。",
-      "reasonEn": "Open the settings page to choose a module or review and submit local panel JSON.",
+      "reasonZh": "「管理可选模块并导入本地面板」：打开设置页后，由你选择模块或检查并提交本地面板 JSON。",
+      "reasonEn": "“Manage optional modules and import local panels”: Open the settings page to choose a module or review and submit local panel JSON.",
       "presentationTarget": {
         "kind": "settings",
         "pageId": "tools.modules"

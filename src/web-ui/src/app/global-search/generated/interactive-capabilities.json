@@ -3,21 +3,9 @@
   "product": "Flint",
   "title": "Flint Playbook",
   "source": "src/shared/interactive-capabilities/catalog.json",
-  "digest": "4db3ec4e70c19c6c2635f3300fc8ab43904264637d36c5b7cf1d76816ecf610d",
+  "digest": "9e051044df5594981f46f877fc81a2c1ff11bf22fb04678b7ca13c1a5055c7a1",
   "ownerDigest": "86b2c90fab7b805d3ab49df9d9dcd4513c4988f43593a7e23e3ca01c5f7e1372",
   "searchAcceptance": [
-    {
-      "id": "native-office-generation",
-      "query": "GenOfficeFile",
-      "expectedFirstCapabilityId": "feature.ai-assistant",
-      "expectedCapabilityIds": [
-        "feature.ai-assistant"
-      ],
-      "expectedItem": {
-        "capabilityId": "feature.ai-assistant",
-        "itemId": "office-document-generation"
-      }
-    },
     {
       "id": "native-image-generation",
       "query": "generate_image",
@@ -40,14 +28,14 @@
     },
     {
       "id": "builtin-element-picker",
-      "query": "内置浏览器 element picker 元素选择",
+      "query": "指纹浏览器",
       "expectedFirstCapabilityId": "feature.browser",
       "expectedCapabilityIds": [
         "feature.browser"
       ],
       "expectedItem": {
         "capabilityId": "feature.browser",
-        "itemId": "element-picker"
+        "itemId": "fingerprint-browser-profiles"
       }
     },
     {
@@ -152,14 +140,14 @@
     }
   ],
   "counts": {
-    "features": 20,
+    "features": 19,
     "settings": 24,
-    "userFacing": 44,
-    "documentedItems": 328,
+    "userFacing": 43,
+    "documentedItems": 291,
     "controlCoverage": {
       "direct": 61,
-      "delegated": 61,
-      "interactive": 206,
+      "delegated": 48,
+      "interactive": 182,
       "unsupported": 0
     }
   },
@@ -502,7 +490,6 @@
         "btw-editor-ai",
         "creative-frontend-authoring",
         "image-generation",
-        "office-document-generation",
         "tool-activity",
         "usage",
         "context-memory",
@@ -1339,51 +1326,6 @@
       },
       "delegateTools": [
         "generate_image"
-      ],
-      "presentationTarget": {
-        "kind": "scene",
-        "sceneId": "session"
-      }
-    },
-    {
-      "id": "feature.ai-assistant:delegate:office-document-generation",
-      "capabilityId": "feature.ai-assistant",
-      "itemIds": [
-        "office-document-generation"
-      ],
-      "kind": "delegate",
-      "risk": "execute",
-      "executionHost": "workspaceHost",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": true
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": true
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "delegateTools": [
-        "GenOfficeFile"
       ],
       "presentationTarget": {
         "kind": "scene",
@@ -4020,331 +3962,6 @@
       }
     },
     {
-      "id": "feature.cli-tui:query",
-      "capabilityId": "feature.cli-tui",
-      "itemIds": [
-        "install-quickstart",
-        "interactive-tui",
-        "shell-and-attachments",
-        "headless-exec",
-        "shared-tui",
-        "daemon-dispatch-server"
-      ],
-      "kind": "query",
-      "risk": "read",
-      "executionHost": "productHost",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": true
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": true
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "valueSource": {
-        "kind": "static"
-      },
-      "presentationTarget": {
-        "kind": "scene",
-        "sceneId": "terminal"
-      }
-    },
-    {
-      "id": "feature.cli-tui:open:install-quickstart",
-      "capabilityId": "feature.cli-tui",
-      "itemIds": [
-        "install-quickstart"
-      ],
-      "kind": "open",
-      "risk": "ui",
-      "executionHost": "presentationSurface",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1",
-            "product_control_presentation_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "openReason": "unstructuredInteraction",
-      "presentationTarget": {
-        "kind": "scene",
-        "sceneId": "terminal"
-      }
-    },
-    {
-      "id": "feature.cli-tui:open:interactive-tui",
-      "capabilityId": "feature.cli-tui",
-      "itemIds": [
-        "interactive-tui"
-      ],
-      "kind": "open",
-      "risk": "ui",
-      "executionHost": "presentationSurface",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1",
-            "product_control_presentation_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "openReason": "unstructuredInteraction",
-      "presentationTarget": {
-        "kind": "scene",
-        "sceneId": "terminal"
-      }
-    },
-    {
-      "id": "feature.cli-tui:open:shell-and-attachments",
-      "capabilityId": "feature.cli-tui",
-      "itemIds": [
-        "shell-and-attachments"
-      ],
-      "kind": "open",
-      "risk": "ui",
-      "executionHost": "presentationSurface",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1",
-            "product_control_presentation_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "openReason": "unstructuredInteraction",
-      "presentationTarget": {
-        "kind": "scene",
-        "sceneId": "terminal"
-      }
-    },
-    {
-      "id": "feature.cli-tui:delegate:headless-exec",
-      "capabilityId": "feature.cli-tui",
-      "itemIds": [
-        "headless-exec"
-      ],
-      "kind": "delegate",
-      "risk": "execute",
-      "executionHost": "workspaceHost",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": true
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": true
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "delegateTools": [
-        "ExecCommand"
-      ],
-      "presentationTarget": {
-        "kind": "scene",
-        "sceneId": "terminal"
-      }
-    },
-    {
-      "id": "feature.cli-tui:open:shared-tui",
-      "capabilityId": "feature.cli-tui",
-      "itemIds": [
-        "shared-tui"
-      ],
-      "kind": "open",
-      "risk": "ui",
-      "executionHost": "presentationSurface",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1",
-            "product_control_presentation_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "openReason": "unstructuredInteraction",
-      "presentationTarget": {
-        "kind": "scene",
-        "sceneId": "terminal"
-      }
-    },
-    {
-      "id": "feature.cli-tui:open:daemon-dispatch-server",
-      "capabilityId": "feature.cli-tui",
-      "itemIds": [
-        "daemon-dispatch-server"
-      ],
-      "kind": "open",
-      "risk": "ui",
-      "executionHost": "presentationSurface",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1",
-            "product_control_presentation_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "openReason": "unstructuredInteraction",
-      "presentationTarget": {
-        "kind": "scene",
-        "sceneId": "terminal"
-      }
-    },
-    {
       "id": "feature.git:query",
       "capabilityId": "feature.git",
       "itemIds": [
@@ -4945,18 +4562,9 @@
       "id": "feature.browser:query",
       "capabilityId": "feature.browser",
       "itemIds": [
-        "open-urls",
-        "scene-and-panel",
-        "element-picker",
-        "element-context",
-        "element-picker-cancel",
-        "agent-page-automation",
-        "agent-web-research",
-        "history-navigation",
-        "reload-status",
-        "shared-browser-action-contract",
-        "browser-target-selection",
-        "embedded-webview"
+        "fingerprint-browser-profiles",
+        "native-browser-cdp-control",
+        "agent-web-research"
       ],
       "kind": "query",
       "risk": "read",
@@ -4998,55 +4606,56 @@
       }
     },
     {
-      "id": "feature.browser:delegate:open-urls",
+      "id": "feature.browser:open:fingerprint-browser-profiles",
       "capabilityId": "feature.browser",
       "itemIds": [
-        "open-urls"
+        "fingerprint-browser-profiles"
       ],
-      "kind": "delegate",
-      "risk": "execute",
-      "executionHost": "workspaceHost",
+      "kind": "open",
+      "risk": "ui",
+      "executionHost": "presentationSurface",
       "availability": {
         "desktop": {
           "available": true
         },
         "cli": {
-          "available": true
+          "available": false,
+          "reason": "This delivery profile has no live presentation surface"
         },
         "peer": {
           "available": true,
           "requiredCapabilities": [
-            "product_control_v1"
+            "product_control_v1",
+            "product_control_presentation_v1"
           ]
         },
         "remoteControl": {
           "available": true
         },
         "detachedDispatch": {
-          "available": true
+          "available": false,
+          "reason": "This delivery profile has no live presentation surface"
         }
       },
       "inputSchema": {
         "type": "object",
-        "additionalProperties": true
+        "additionalProperties": false
       },
       "outputSchema": {
         "type": "object",
         "additionalProperties": true
       },
-      "delegateTools": [
-        "ControlHub"
-      ],
+      "openReason": "visualSelection",
       "presentationTarget": {
         "kind": "action",
         "actionId": "surface.browser.open"
       }
     },
     {
-      "id": "feature.browser:delegate:scene-and-panel",
+      "id": "feature.browser:delegate:native-browser-cdp-control",
       "capabilityId": "feature.browser",
       "itemIds": [
-        "scene-and-panel"
+        "native-browser-cdp-control"
       ],
       "kind": "delegate",
       "risk": "execute",
@@ -5080,187 +4689,6 @@
         "additionalProperties": true
       },
       "delegateTools": [
-        "ControlHub"
-      ],
-      "presentationTarget": {
-        "kind": "action",
-        "actionId": "surface.browser.open"
-      }
-    },
-    {
-      "id": "feature.browser:delegate:element-picker",
-      "capabilityId": "feature.browser",
-      "itemIds": [
-        "element-picker"
-      ],
-      "kind": "delegate",
-      "risk": "execute",
-      "executionHost": "workspaceHost",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": true
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": true
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "delegateTools": [
-        "ControlHub"
-      ],
-      "presentationTarget": {
-        "kind": "action",
-        "actionId": "surface.browser.open"
-      }
-    },
-    {
-      "id": "feature.browser:delegate:element-context",
-      "capabilityId": "feature.browser",
-      "itemIds": [
-        "element-context"
-      ],
-      "kind": "delegate",
-      "risk": "execute",
-      "executionHost": "workspaceHost",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": true
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": true
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "delegateTools": [
-        "ControlHub"
-      ],
-      "presentationTarget": {
-        "kind": "action",
-        "actionId": "surface.browser.open"
-      }
-    },
-    {
-      "id": "feature.browser:delegate:element-picker-cancel",
-      "capabilityId": "feature.browser",
-      "itemIds": [
-        "element-picker-cancel"
-      ],
-      "kind": "delegate",
-      "risk": "execute",
-      "executionHost": "workspaceHost",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": true
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": true
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "delegateTools": [
-        "ControlHub"
-      ],
-      "presentationTarget": {
-        "kind": "action",
-        "actionId": "surface.browser.open"
-      }
-    },
-    {
-      "id": "feature.browser:delegate:agent-page-automation",
-      "capabilityId": "feature.browser",
-      "itemIds": [
-        "agent-page-automation"
-      ],
-      "kind": "delegate",
-      "risk": "execute",
-      "executionHost": "workspaceHost",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": true
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": true
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "delegateTools": [
-        "ControlHub",
         "Playbook"
       ],
       "presentationTarget": {
@@ -5315,246 +4743,12 @@
       }
     },
     {
-      "id": "feature.browser:delegate:history-navigation",
-      "capabilityId": "feature.browser",
-      "itemIds": [
-        "history-navigation"
-      ],
-      "kind": "delegate",
-      "risk": "execute",
-      "executionHost": "workspaceHost",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": true
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": true
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "delegateTools": [
-        "ControlHub"
-      ],
-      "presentationTarget": {
-        "kind": "action",
-        "actionId": "surface.browser.open"
-      }
-    },
-    {
-      "id": "feature.browser:delegate:reload-status",
-      "capabilityId": "feature.browser",
-      "itemIds": [
-        "reload-status"
-      ],
-      "kind": "delegate",
-      "risk": "execute",
-      "executionHost": "workspaceHost",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": true
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": true
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "delegateTools": [
-        "ControlHub"
-      ],
-      "presentationTarget": {
-        "kind": "action",
-        "actionId": "surface.browser.open"
-      }
-    },
-    {
-      "id": "feature.browser:delegate:shared-browser-action-contract",
-      "capabilityId": "feature.browser",
-      "itemIds": [
-        "shared-browser-action-contract"
-      ],
-      "kind": "delegate",
-      "risk": "execute",
-      "executionHost": "workspaceHost",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": true
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": true
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "delegateTools": [
-        "ControlHub"
-      ],
-      "presentationTarget": {
-        "kind": "action",
-        "actionId": "surface.browser.open"
-      }
-    },
-    {
-      "id": "feature.browser:delegate:browser-target-selection",
-      "capabilityId": "feature.browser",
-      "itemIds": [
-        "browser-target-selection"
-      ],
-      "kind": "delegate",
-      "risk": "execute",
-      "executionHost": "workspaceHost",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": true
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": true
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "delegateTools": [
-        "ControlHub"
-      ],
-      "presentationTarget": {
-        "kind": "action",
-        "actionId": "surface.browser.open"
-      }
-    },
-    {
-      "id": "feature.browser:delegate:embedded-webview",
-      "capabilityId": "feature.browser",
-      "itemIds": [
-        "embedded-webview"
-      ],
-      "kind": "delegate",
-      "risk": "execute",
-      "executionHost": "workspaceHost",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": true
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": true
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "delegateTools": [
-        "ControlHub"
-      ],
-      "presentationTarget": {
-        "kind": "action",
-        "actionId": "surface.browser.open"
-      }
-    },
-    {
       "id": "feature.computer-use:query",
       "capabilityId": "feature.computer-use",
       "itemIds": [
         "status",
-        "request-permissions",
-        "system-settings",
-        "browser-discovery",
-        "launch-connect",
-        "default-cdp",
         "agent-actions",
-        "control-session-preview",
-        "stop-control-session",
-        "app-sharing",
-        "preview-input",
-        "remembered-control"
+        "browser-handoff"
       ],
       "kind": "query",
       "risk": "read",
@@ -5642,236 +4836,6 @@
       }
     },
     {
-      "id": "feature.computer-use:open:request-permissions",
-      "capabilityId": "feature.computer-use",
-      "itemIds": [
-        "request-permissions"
-      ],
-      "kind": "open",
-      "risk": "ui",
-      "executionHost": "presentationSurface",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1",
-            "product_control_presentation_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "openReason": "unstructuredInteraction",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.execution"
-      }
-    },
-    {
-      "id": "feature.computer-use:open:system-settings",
-      "capabilityId": "feature.computer-use",
-      "itemIds": [
-        "system-settings"
-      ],
-      "kind": "open",
-      "risk": "ui",
-      "executionHost": "presentationSurface",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1",
-            "product_control_presentation_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "openReason": "unstructuredInteraction",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.execution"
-      }
-    },
-    {
-      "id": "feature.computer-use:open:browser-discovery",
-      "capabilityId": "feature.computer-use",
-      "itemIds": [
-        "browser-discovery"
-      ],
-      "kind": "open",
-      "risk": "ui",
-      "executionHost": "presentationSurface",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1",
-            "product_control_presentation_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "openReason": "unstructuredInteraction",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.execution"
-      }
-    },
-    {
-      "id": "feature.computer-use:open:launch-connect",
-      "capabilityId": "feature.computer-use",
-      "itemIds": [
-        "launch-connect"
-      ],
-      "kind": "open",
-      "risk": "ui",
-      "executionHost": "presentationSurface",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1",
-            "product_control_presentation_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "openReason": "unstructuredInteraction",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.execution"
-      }
-    },
-    {
-      "id": "feature.computer-use:open:default-cdp",
-      "capabilityId": "feature.computer-use",
-      "itemIds": [
-        "default-cdp"
-      ],
-      "kind": "open",
-      "risk": "ui",
-      "executionHost": "presentationSurface",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1",
-            "product_control_presentation_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "openReason": "unstructuredInteraction",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.execution"
-      }
-    },
-    {
       "id": "feature.computer-use:delegate:agent-actions",
       "capabilityId": "feature.computer-use",
       "itemIds": [
@@ -5917,193 +4881,10 @@
       }
     },
     {
-      "id": "feature.computer-use:open:control-session-preview",
+      "id": "feature.computer-use:open:browser-handoff",
       "capabilityId": "feature.computer-use",
       "itemIds": [
-        "control-session-preview"
-      ],
-      "kind": "open",
-      "risk": "ui",
-      "executionHost": "presentationSurface",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1",
-            "product_control_presentation_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "openReason": "unstructuredInteraction",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.execution"
-      }
-    },
-    {
-      "id": "feature.computer-use:delegate:stop-control-session",
-      "capabilityId": "feature.computer-use",
-      "itemIds": [
-        "stop-control-session"
-      ],
-      "kind": "delegate",
-      "risk": "execute",
-      "executionHost": "workspaceHost",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": true
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": true
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "delegateTools": [
-        "ComputerUse"
-      ],
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.execution"
-      }
-    },
-    {
-      "id": "feature.computer-use:open:app-sharing",
-      "capabilityId": "feature.computer-use",
-      "itemIds": [
-        "app-sharing"
-      ],
-      "kind": "open",
-      "risk": "ui",
-      "executionHost": "presentationSurface",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1",
-            "product_control_presentation_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "openReason": "visualSelection",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.execution"
-      }
-    },
-    {
-      "id": "feature.computer-use:open:preview-input",
-      "capabilityId": "feature.computer-use",
-      "itemIds": [
-        "preview-input"
-      ],
-      "kind": "open",
-      "risk": "ui",
-      "executionHost": "presentationSurface",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1",
-            "product_control_presentation_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "openReason": "visualSelection",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.execution"
-      }
-    },
-    {
-      "id": "feature.computer-use:open:remembered-control",
-      "capabilityId": "feature.computer-use",
-      "itemIds": [
-        "remembered-control"
+        "browser-handoff"
       ],
       "kind": "open",
       "risk": "ui",
@@ -7901,17 +6682,7 @@
       "id": "feature.ecosystem-compatibility:query",
       "capabilityId": "feature.ecosystem-compatibility",
       "itemIds": [
-        "source-discovery",
-        "codex-session-import",
-        "zcode-session-import",
-        "mcp-import",
-        "hooks",
-        "source-policy",
-        "prompts-commands",
-        "subagents",
-        "tool-targets",
-        "security-review",
-        "reveal-source"
+        "config-backup-import"
       ],
       "kind": "query",
       "risk": "read",
@@ -7953,10 +6724,10 @@
       }
     },
     {
-      "id": "feature.ecosystem-compatibility:open:source-discovery",
+      "id": "feature.ecosystem-compatibility:open:config-backup-import",
       "capabilityId": "feature.ecosystem-compatibility",
       "itemIds": [
-        "source-discovery"
+        "config-backup-import"
       ],
       "kind": "open",
       "risk": "ui",
@@ -7992,467 +6763,7 @@
         "type": "object",
         "additionalProperties": true
       },
-      "openReason": "unstructuredInteraction",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.external-import"
-      }
-    },
-    {
-      "id": "feature.ecosystem-compatibility:open:codex-session-import",
-      "capabilityId": "feature.ecosystem-compatibility",
-      "itemIds": [
-        "codex-session-import"
-      ],
-      "kind": "open",
-      "risk": "ui",
-      "executionHost": "presentationSurface",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1",
-            "product_control_presentation_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "openReason": "unstructuredInteraction",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.external-import"
-      }
-    },
-    {
-      "id": "feature.ecosystem-compatibility:open:zcode-session-import",
-      "capabilityId": "feature.ecosystem-compatibility",
-      "itemIds": [
-        "zcode-session-import"
-      ],
-      "kind": "open",
-      "risk": "ui",
-      "executionHost": "presentationSurface",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1",
-            "product_control_presentation_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "openReason": "unstructuredInteraction",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.external-import"
-      }
-    },
-    {
-      "id": "feature.ecosystem-compatibility:open:mcp-import",
-      "capabilityId": "feature.ecosystem-compatibility",
-      "itemIds": [
-        "mcp-import"
-      ],
-      "kind": "open",
-      "risk": "ui",
-      "executionHost": "presentationSurface",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1",
-            "product_control_presentation_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "openReason": "unstructuredInteraction",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.external-import"
-      }
-    },
-    {
-      "id": "feature.ecosystem-compatibility:open:hooks",
-      "capabilityId": "feature.ecosystem-compatibility",
-      "itemIds": [
-        "hooks"
-      ],
-      "kind": "open",
-      "risk": "ui",
-      "executionHost": "presentationSurface",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1",
-            "product_control_presentation_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "openReason": "unstructuredInteraction",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.external-import"
-      }
-    },
-    {
-      "id": "feature.ecosystem-compatibility:open:source-policy",
-      "capabilityId": "feature.ecosystem-compatibility",
-      "itemIds": [
-        "source-policy"
-      ],
-      "kind": "open",
-      "risk": "ui",
-      "executionHost": "presentationSurface",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1",
-            "product_control_presentation_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "openReason": "unstructuredInteraction",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.external-import"
-      }
-    },
-    {
-      "id": "feature.ecosystem-compatibility:open:prompts-commands",
-      "capabilityId": "feature.ecosystem-compatibility",
-      "itemIds": [
-        "prompts-commands"
-      ],
-      "kind": "open",
-      "risk": "ui",
-      "executionHost": "presentationSurface",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1",
-            "product_control_presentation_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "openReason": "unstructuredInteraction",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.external-import"
-      }
-    },
-    {
-      "id": "feature.ecosystem-compatibility:open:subagents",
-      "capabilityId": "feature.ecosystem-compatibility",
-      "itemIds": [
-        "subagents"
-      ],
-      "kind": "open",
-      "risk": "ui",
-      "executionHost": "presentationSurface",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1",
-            "product_control_presentation_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "openReason": "unstructuredInteraction",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.external-import"
-      }
-    },
-    {
-      "id": "feature.ecosystem-compatibility:open:tool-targets",
-      "capabilityId": "feature.ecosystem-compatibility",
-      "itemIds": [
-        "tool-targets"
-      ],
-      "kind": "open",
-      "risk": "ui",
-      "executionHost": "presentationSurface",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1",
-            "product_control_presentation_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "openReason": "unstructuredInteraction",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.external-import"
-      }
-    },
-    {
-      "id": "feature.ecosystem-compatibility:open:security-review",
-      "capabilityId": "feature.ecosystem-compatibility",
-      "itemIds": [
-        "security-review"
-      ],
-      "kind": "open",
-      "risk": "ui",
-      "executionHost": "presentationSurface",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1",
-            "product_control_presentation_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "openReason": "unstructuredInteraction",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.external-import"
-      }
-    },
-    {
-      "id": "feature.ecosystem-compatibility:open:reveal-source",
-      "capabilityId": "feature.ecosystem-compatibility",
-      "itemIds": [
-        "reveal-source"
-      ],
-      "kind": "open",
-      "risk": "ui",
-      "executionHost": "presentationSurface",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1",
-            "product_control_presentation_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "openReason": "unstructuredInteraction",
+      "openReason": "visualSelection",
       "presentationTarget": {
         "kind": "settings",
         "pageId": "tools.external-import"
@@ -17379,9 +15690,7 @@
         "hooks-enabled",
         "project-hooks",
         "hook-files",
-        "hook-events",
-        "external-hooks",
-        "hook-import"
+        "hook-events"
       ],
       "kind": "query",
       "risk": "read",
@@ -17657,100 +15966,6 @@
       "capabilityId": "setting.tools.automation",
       "itemIds": [
         "hook-events"
-      ],
-      "kind": "open",
-      "risk": "ui",
-      "executionHost": "presentationSurface",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1",
-            "product_control_presentation_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "openReason": "unstructuredInteraction",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.automation",
-        "viewId": "hooks"
-      }
-    },
-    {
-      "id": "setting.tools.automation:open:external-hooks",
-      "capabilityId": "setting.tools.automation",
-      "itemIds": [
-        "external-hooks"
-      ],
-      "kind": "open",
-      "risk": "ui",
-      "executionHost": "presentationSurface",
-      "availability": {
-        "desktop": {
-          "available": true
-        },
-        "cli": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        },
-        "peer": {
-          "available": true,
-          "requiredCapabilities": [
-            "product_control_v1",
-            "product_control_presentation_v1"
-          ]
-        },
-        "remoteControl": {
-          "available": true
-        },
-        "detachedDispatch": {
-          "available": false,
-          "reason": "This delivery profile has no live presentation surface"
-        }
-      },
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "type": "object",
-        "additionalProperties": true
-      },
-      "openReason": "unstructuredInteraction",
-      "presentationTarget": {
-        "kind": "settings",
-        "pageId": "tools.automation",
-        "viewId": "hooks"
-      }
-    },
-    {
-      "id": "setting.tools.automation:open:hook-import",
-      "capabilityId": "setting.tools.automation",
-      "itemIds": [
-        "hook-import"
       ],
       "kind": "open",
       "risk": "ui",
@@ -21366,27 +19581,6 @@
           }
         },
         {
-          "id": "office-document-generation",
-          "titleZh": "用 GenOfficeFile 免安装 Office 创建并编辑 Word、Excel 与 PowerPoint 文档",
-          "titleEn": "Create and revise Word, Excel, and PowerPoint files with GenOfficeFile — no Office installation required",
-          "control": {
-            "kind": "delegate",
-            "tools": [
-              "GenOfficeFile"
-            ],
-            "workflowZh": [
-              "先用 GenOfficeFile guide 读取格式指南，再通过 create 和 edit 分批生成或修改 .docx、.xlsx、.pptx 文件，无需安装 Office",
-              "用 read 分页查看文档结构；文件和引用图片通过当前工作区文件系统读写，支持本地或远程工作区",
-              "仅能继续编辑由该工具生成的文件；其他程序改过的内容默认拒绝覆盖，需要用户明确同意丢弃外部修改"
-            ],
-            "workflowEn": [
-              "Read the format guide with GenOfficeFile guide, then use create and edit to build or revise .docx, .xlsx, and .pptx files in batches without installing Office",
-              "Use read to page through document structure; documents and referenced images use the active local or remote workspace filesystem",
-              "Only files generated by this tool can be reopened for editing; external changes are rejected by default and may be discarded only with the user's explicit agreement"
-            ]
-          }
-        },
-        {
           "id": "tool-activity",
           "titleZh": "展开工具胶囊查看调用详情，并查看、输入或终止正在后台运行的命令",
           "titleEn": "Inspect tool call capsules and monitor, send input to, or stop background shell commands",
@@ -21603,8 +19797,6 @@
         "Switch to Creative mode to customize the live Flint interface with automatic 15-second rollback protection",
         "通过已配置的默认图像模型在对话中直接生成配图与素材",
         "Generate illustrations, icons, and visual assets directly in chat with your configured image model",
-        "用 GenOfficeFile 免安装 Office 创建并编辑 Word、Excel 与 PowerPoint 文档",
-        "Create and revise Word, Excel, and PowerPoint files with GenOfficeFile — no Office installation required",
         "展开工具胶囊查看调用详情，并查看、输入或终止正在后台运行的命令",
         "Inspect tool call capsules and monitor, send input to, or stop background shell commands",
         "点击上下文与用量徽章，透视系统提示词、规则、技能、MCP 与对话的 Token 构成及缓存命中率",
@@ -21673,13 +19865,6 @@
         "Use generate_image to create images from the user's description; omit service_id to use the configured default image model",
         "Specify count and size when needed and deliver the returned file paths; access remote workspace files through the active workspace data plane",
         "Report missing configuration, authentication failures, or quota limits explicitly without automatically switching services",
-        "GenOfficeFile",
-        "先用 GenOfficeFile guide 读取格式指南，再通过 create 和 edit 分批生成或修改 .docx、.xlsx、.pptx 文件，无需安装 Office",
-        "用 read 分页查看文档结构；文件和引用图片通过当前工作区文件系统读写，支持本地或远程工作区",
-        "仅能继续编辑由该工具生成的文件；其他程序改过的内容默认拒绝覆盖，需要用户明确同意丢弃外部修改",
-        "Read the format guide with GenOfficeFile guide, then use create and edit to build or revise .docx, .xlsx, and .pptx files in batches without installing Office",
-        "Use read to page through document structure; documents and referenced images use the active local or remote workspace filesystem",
-        "Only files generated by this tool can be reopened for editing; external changes are rejected by default and may be discarded only with the user's explicit agreement",
         "ListWorkspaces",
         "SessionControl",
         "SessionHistory",
@@ -23004,202 +21189,6 @@
       ]
     },
     {
-      "id": "feature.cli-tui",
-      "kind": "feature",
-      "categoryId": "workspace",
-      "titleZh": "Flint CLI 与终端交互界面（TUI）",
-      "titleEn": "Flint CLI & interactive TUI",
-      "summaryZh": "在系统终端直接运行 `openbitfun`：既有快捷键顺手的全屏交互式 TUI（含 `!` Shell 模式、图片粘贴与多窗口共享运行时），也支持可写进脚本与 CI 的 `exec`、后台 `daemon` 与远程派发。",
-      "summaryEn": "Run `openbitfun` right in your system terminal: enjoy a full-featured interactive TUI (with `!` Shell mode, image paste, and `--shared` multi-terminal sessions) plus scriptable `exec`, `daemon`, `dispatch`, and stdio `server` commands.",
-      "keywordsZh": [
-        "CLI",
-        "TUI",
-        "终端版",
-        "CLI 命令",
-        "无头执行",
-        "exec 命令",
-        "daemon 守护进程",
-        "草稿暂存",
-        "Shared TUI"
-      ],
-      "keywordsEn": [
-        "CLI",
-        "TUI",
-        "command-line client",
-        "CLI client",
-        "headless exec",
-        "exec command",
-        "daemon",
-        "prompt stash",
-        "Shared TUI"
-      ],
-      "highlightsZh": [
-        "输入 `openbitfun` 即开全功能交互式 TUI：支持 `/sessions`、`/fork`、`/goal`、`/queue`、`/diff`、`/undo`、`/editor` 等全套斜杠命令",
-        "空输入框按 `!` 秒切 SHELL 模式直接跑命令，结果会作为标准对话轮次保存，回到桌面版也能看到同一张工具卡片",
-        "用 `openbitfun exec \"...\" --output-format text|json|stream-json` 轻松接入自动化脚本与流水线",
-        "与桌面版共用同一套配置、模型、Skills、MCP、Hooks 和会话存储，还能作为无界面的 Peer Host 或远控守护进程长驻服务器"
-      ],
-      "highlightsEn": [
-        "Full interactive TUI via `openbitfun`: `/sessions`, `/fork`, `/goal`, `/queue`, `/diff`, `/undo`, `/editor`, subagent tree viewer, and prompt stash",
-        "Press `!` in an empty composer for instant SHELL mode — commands save as standard turns visible in both CLI and Desktop",
-        "Scriptable `openbitfun exec` with `text`, `json`, or `stream-json` JSONL output and explicit `--auto` permission control",
-        "Shares one config, session store, MCP, Skills, and Hooks runtime with Desktop — and hosts headless Peer Mode, bots, and Cron via `daemon`"
-      ],
-      "items": [
-        {
-          "id": "install-quickstart",
-          "titleZh": "一键安装 `openbitfun` 命令行工具，并用 `doctor` 自检运行环境与配置状态",
-          "titleEn": "Install the `openbitfun` executable and run `openbitfun doctor` to verify environment health",
-          "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "「一键安装 `openbitfun` 命令行工具，并用 `doctor` 自检运行环境与配置状态」是在你的系统终端或内置终端中执行的命令行安装与环境巡检操作，智能体可为你打开终端方便直接运行。",
-            "reasonEn": "“Install the `openbitfun` executable and run `openbitfun doctor` to verify environment health” is run directly from your terminal shell; the Agent can open the terminal surface so you can run install or doctor commands."
-          }
-        },
-        {
-          "id": "interactive-tui",
-          "titleZh": "在交互式 TUI 中使用 `/sessions`、`/fork`、`/goal`、`/queue`、`/diff`、`/undo`、`/editor` 与子智能体树检视器",
-          "titleEn": "Work in the interactive TUI with `/sessions`, `/fork`, `/goal`, `/queue`, `/diff`, `/undo`, `/editor`, prompt stash, and subagent tree view",
-          "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "「在交互式 TUI 中使用 `/sessions`、`/fork`、`/goal`、`/queue`、`/diff`、`/undo`、`/editor` 与子智能体树检视器」是运行在终端中的全屏交互界面能力，启动 `openbitfun` 后即可通过斜杠命令与命令面板调出。",
-            "reasonEn": "“Work in the interactive TUI with `/sessions`, `/fork`, `/goal`, `/queue`, `/diff`, `/undo`, `/editor`, prompt stash, and subagent tree view” is an interactive full-screen terminal session launched by running `openbitfun` in your project directory."
-          }
-        },
-        {
-          "id": "shell-and-attachments",
-          "titleZh": "在空输入框按 `!` 秒进 SHELL 命令模式，或按 `Ctrl+V` 粘贴剪贴板图片与本地图片路径",
-          "titleEn": "Type `!` on an empty prompt for SHELL mode, or press `Ctrl+V` to attach clipboard images and local image paths",
-          "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "「在空输入框按 `!` 秒进 SHELL 命令模式，或按 `Ctrl+V` 粘贴剪贴板图片与本地图片路径」属于 TUI 输入框内的即时键盘交互，打开 `openbitfun` 聊天界面后即可直接使用。",
-            "reasonEn": "“Type `!` on an empty prompt for SHELL mode, or press `Ctrl+V` to attach clipboard images and local image paths” is an immediate keyboard workflow inside the interactive TUI composer."
-          }
-        },
-        {
-          "id": "headless-exec",
-          "titleZh": "用 `openbitfun exec` 执行非交互式任务，输出纯文本、JSON 或流式 JSONL 并显式控制 `--auto` 审批",
-          "titleEn": "Run non-interactive tasks with `openbitfun exec`, `--output-format text|json|stream-json`, and explicit `--auto` approval",
-          "control": {
-            "kind": "delegate",
-            "tools": [
-              "ExecCommand"
-            ],
-            "workflowZh": [
-              "在需要脚本化调用 CLI 子命令（如 `openbitfun --help` 或只读状态检查）时，通过 ExecCommand 在目标工作区执行并读取标准输出"
-            ],
-            "workflowEn": [
-              "When invoking CLI subcommands programmatically (such as --help or read-only status checks), run them via ExecCommand in the target workspace and inspect stdout"
-            ]
-          }
-        },
-        {
-          "id": "shared-tui",
-          "titleZh": "通过 `openbitfun chat --shared` 让多个终端窗口共享同一个工作区运行时",
-          "titleEn": "Reuse one workspace runtime across multiple terminal windows with `openbitfun chat --shared`",
-          "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "「通过 `openbitfun chat --shared` 让多个终端窗口共享同一个工作区运行时」需要从多个系统终端窗口启动共享客户端会话，由你在终端环境中按需开启。",
-            "reasonEn": "“Reuse one workspace runtime across multiple terminal windows with `openbitfun chat --shared`” is launched across your terminal windows whenever you want multi-pane TUI access to one shared runtime."
-          }
-        },
-        {
-          "id": "daemon-dispatch-server",
-          "titleZh": "使用 `daemon` 托管远控机器人与定时任务，用 `dispatch outbound` 远程派发，或启动 `server` 标准流服务",
-          "titleEn": "Host bots and Cron jobs via `daemon`, submit remote jobs with `dispatch outbound`, or run the stdio `server` host",
-          "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "「使用 `daemon` 托管远控机器人与定时任务，用 `dispatch outbound` 远程派发，或启动 `server` 标准流服务」涵盖守护进程、跨机派发与编辑器协议宿主等命令行入口，可根据部署场景在终端中直接运行对应子命令。",
-            "reasonEn": "“Host bots and Cron jobs via `daemon`, submit remote jobs with `dispatch outbound`, or run the stdio `server` host” provides dedicated CLI subcommands for background daemons, cross-device dispatch, and stdio JSON-RPC editor integrations."
-          }
-        }
-      ],
-      "stepsZh": [
-        "从官方发行包获取 `openbitfun`，或在仓库根目录运行 `pnpm run cli:install` 后重开一个终端窗口使 `PATH` 生效",
-        "进入任意项目目录，直接输入 `openbitfun` 启动交互式 TUI（首次使用可先跑 `openbitfun doctor` 检查环境）",
-        "在 TUI 中直接打字对话，输入 `/` 浏览 `/goal`、`/fork`、`/diff`、`/queue` 等命令，或在空行按 `!` 快速运行 Shell 命令",
-        "需要脚本化批处理时运行 `openbitfun exec \"你的指令\" --output-format json`；需要后台长驻远控或定时任务时启用远控渠道自动拉起 `daemon`"
-      ],
-      "stepsEn": [
-        "Install `openbitfun` from an official release archive or run `pnpm run cli:install` and open a fresh terminal so `PATH` updates",
-        "cd into any project directory and run `openbitfun` to launch the interactive TUI (run `openbitfun doctor` anytime to verify setup)",
-        "Chat naturally, type `/` for `/goal`, `/fork`, `/diff`, `/queue`, and `/compact`, or type `!` on an empty line for quick shell commands",
-        "Use `openbitfun exec \"your prompt\" --output-format json` in scripts and CI, or start Remote Connect channels so the background `daemon` stays listening after you exit"
-      ],
-      "agentExamplesZh": [
-        "打开终端，帮我跑一下 `openbitfun --help` 看看支持哪些子命令",
-        "我想了解怎么在无界面的 Linux 服务器上用 `openbitfun` CLI 开启微信机器人远控",
-        "告诉我怎么用 `openbitfun exec` 在脚本里输出 JSON 结果"
-      ],
-      "agentExamplesEn": [
-        "Open a terminal and check `openbitfun --help` for available subcommands",
-        "How do I set up WeChat bot remote control on a headless Linux server using the Flint CLI?",
-        "Show me how to run `openbitfun exec` with structured JSON output in a CI script"
-      ],
-      "destination": {
-        "kind": "scene",
-        "sceneId": "terminal"
-      },
-      "operations": [],
-      "options": [],
-      "searchTerms": [
-        "feature.cli-tui",
-        "Flint CLI 与终端交互界面（TUI）",
-        "Flint CLI & interactive TUI",
-        "项目与开发",
-        "Projects & development",
-        "CLI",
-        "TUI",
-        "终端版",
-        "CLI 命令",
-        "无头执行",
-        "exec 命令",
-        "daemon 守护进程",
-        "草稿暂存",
-        "Shared TUI",
-        "command-line client",
-        "CLI client",
-        "headless exec",
-        "exec command",
-        "daemon",
-        "prompt stash",
-        "输入 `openbitfun` 即开全功能交互式 TUI：支持 `/sessions`、`/fork`、`/goal`、`/queue`、`/diff`、`/undo`、`/editor` 等全套斜杠命令",
-        "空输入框按 `!` 秒切 SHELL 模式直接跑命令，结果会作为标准对话轮次保存，回到桌面版也能看到同一张工具卡片",
-        "用 `openbitfun exec \"...\" --output-format text|json|stream-json` 轻松接入自动化脚本与流水线",
-        "与桌面版共用同一套配置、模型、Skills、MCP、Hooks 和会话存储，还能作为无界面的 Peer Host 或远控守护进程长驻服务器",
-        "Full interactive TUI via `openbitfun`: `/sessions`, `/fork`, `/goal`, `/queue`, `/diff`, `/undo`, `/editor`, subagent tree viewer, and prompt stash",
-        "Press `!` in an empty composer for instant SHELL mode — commands save as standard turns visible in both CLI and Desktop",
-        "Scriptable `openbitfun exec` with `text`, `json`, or `stream-json` JSONL output and explicit `--auto` permission control",
-        "Shares one config, session store, MCP, Skills, and Hooks runtime with Desktop — and hosts headless Peer Mode, bots, and Cron via `daemon`",
-        "一键安装 `openbitfun` 命令行工具，并用 `doctor` 自检运行环境与配置状态",
-        "Install the `openbitfun` executable and run `openbitfun doctor` to verify environment health",
-        "在交互式 TUI 中使用 `/sessions`、`/fork`、`/goal`、`/queue`、`/diff`、`/undo`、`/editor` 与子智能体树检视器",
-        "Work in the interactive TUI with `/sessions`, `/fork`, `/goal`, `/queue`, `/diff`, `/undo`, `/editor`, prompt stash, and subagent tree view",
-        "在空输入框按 `!` 秒进 SHELL 命令模式，或按 `Ctrl+V` 粘贴剪贴板图片与本地图片路径",
-        "Type `!` on an empty prompt for SHELL mode, or press `Ctrl+V` to attach clipboard images and local image paths",
-        "用 `openbitfun exec` 执行非交互式任务，输出纯文本、JSON 或流式 JSONL 并显式控制 `--auto` 审批",
-        "Run non-interactive tasks with `openbitfun exec`, `--output-format text|json|stream-json`, and explicit `--auto` approval",
-        "通过 `openbitfun chat --shared` 让多个终端窗口共享同一个工作区运行时",
-        "Reuse one workspace runtime across multiple terminal windows with `openbitfun chat --shared`",
-        "使用 `daemon` 托管远控机器人与定时任务，用 `dispatch outbound` 远程派发，或启动 `server` 标准流服务",
-        "Host bots and Cron jobs via `daemon`, submit remote jobs with `dispatch outbound`, or run the stdio `server` host",
-        "打开终端，帮我跑一下 `openbitfun --help` 看看支持哪些子命令",
-        "我想了解怎么在无界面的 Linux 服务器上用 `openbitfun` CLI 开启微信机器人远控",
-        "告诉我怎么用 `openbitfun exec` 在脚本里输出 JSON 结果",
-        "Open a terminal and check `openbitfun --help` for available subcommands",
-        "How do I set up WeChat bot remote control on a headless Linux server using the Flint CLI?",
-        "Show me how to run `openbitfun exec` with structured JSON output in a CI script",
-        "ExecCommand",
-        "在需要脚本化调用 CLI 子命令（如 `openbitfun --help` 或只读状态检查）时，通过 ExecCommand 在目标工作区执行并读取标准输出",
-        "When invoking CLI subcommands programmatically (such as --help or read-only status checks), run them via ExecCommand in the target workspace and inspect stdout"
-      ]
-    },
-    {
       "id": "feature.git",
       "kind": "feature",
       "categoryId": "workspace",
@@ -23730,134 +21719,39 @@
       ],
       "items": [
         {
-          "id": "open-urls",
-          "titleZh": "输入完整网址、本地域名或开发服务端口并在 Flint 内打开",
-          "titleEn": "Open full URLs, local hostnames, or development-service ports inside Flint",
+          "id": "fingerprint-browser-profiles",
+          "titleZh": "内置指纹浏览器内核安装与隔离档案管理",
+          "titleEn": "Managed fingerprint browser kernel installation and isolated profile management",
           "control": {
-            "kind": "delegate",
-            "tools": [
-              "ControlHub"
-            ],
-            "workflowZh": [
-              "用户给出网址时，用 browser.navigate（target=builtin）直接打开，缺少页面时自动创建；需要读取或交互时附带 observe=article 或 snapshot，并复用返回的 session_id；用户只要求显示内置浏览器且没有网址时，改用 OpenBitFunControl 打开 feature.browser 能力根入口，不得臆造 about:blank",
-              "对同一个 session_id 指定 target 为 builtin；选择已打开页面时，用 browser.connect 和唯一匹配的 target_url 或 target_title；快照、点击、填写、滚动和截图等动作与外部 CDP 浏览器共用同一套契约",
-              "复用 navigate 返回的观察结果，只在下一步需要新页面状态时重新快照；涉及用户账号登录态时，优先使用用户在设置中已授权连接的 external 浏览器，未授权时请用户连接，不得自行开启权限；CDP 协议扩展同样需要可用的外接连接"
-            ],
-            "workflowEn": [
-              "When the user supplies a URL, use browser.navigate with target=builtin (creates a page when needed), add observe=article or snapshot for reading/interaction, and keep the returned session_id; when they only want the built-in browser surface, open the feature.browser capability root with OpenBitFunControl and never invent about:blank",
-              "Address that session_id with target set to builtin; to select an existing page, use browser.connect with a unique target_url or target_title match. Portable actions share the external CDP contract",
-              "Reuse the observation returned by navigate; refresh only when the next decision needs new page state. For account/login-dependent work, prefer the external browser the user authorized in Settings; if unavailable, ask the user to connect it and never enable permissions yourself. CDP extensions also require an available external connection"
-            ]
+            "kind": "open",
+            "reasonCode": "visualSelection",
+            "reasonZh": "「内置指纹浏览器内核安装与隔离档案管理」涉及下载进度确认、本地目录选择与多档案启停，适合在浏览器设置页中直接操作。",
+            "reasonEn": "“Managed fingerprint browser kernel installation and isolated profile management” involves download progress, local imports, and profile lifecycle controls best operated directly in Settings."
           }
         },
         {
-          "id": "scene-and-panel",
-          "titleZh": "既可作为独立浏览器场景，也可在会话旁的辅助面板中打开",
-          "titleEn": "Use the browser as a standalone scene or an auxiliary panel beside a session",
+          "id": "native-browser-cdp-control",
+          "titleZh": "一键接管本机 Chrome / Edge 浏览器（CDP）",
+          "titleEn": "One-click local Chrome and Edge browser control over CDP",
           "control": {
             "kind": "delegate",
             "tools": [
-              "ControlHub"
-            ],
-            "workflowZh": [
-              "用户给出网址时，用 browser.navigate（target=builtin）直接打开，缺少页面时自动创建；需要读取或交互时附带 observe=article 或 snapshot，并复用返回的 session_id；用户只要求显示内置浏览器且没有网址时，改用 OpenBitFunControl 打开 feature.browser 能力根入口，不得臆造 about:blank",
-              "对同一个 session_id 指定 target 为 builtin；选择已打开页面时，用 browser.connect 和唯一匹配的 target_url 或 target_title；快照、点击、填写、滚动和截图等动作与外部 CDP 浏览器共用同一套契约",
-              "复用 navigate 返回的观察结果，只在下一步需要新页面状态时重新快照；涉及用户账号登录态时，优先使用用户在设置中已授权连接的 external 浏览器，未授权时请用户连接，不得自行开启权限；CDP 协议扩展同样需要可用的外接连接"
-            ],
-            "workflowEn": [
-              "When the user supplies a URL, use browser.navigate with target=builtin (creates a page when needed), add observe=article or snapshot for reading/interaction, and keep the returned session_id; when they only want the built-in browser surface, open the feature.browser capability root with OpenBitFunControl and never invent about:blank",
-              "Address that session_id with target set to builtin; to select an existing page, use browser.connect with a unique target_url or target_title match. Portable actions share the external CDP contract",
-              "Reuse the observation returned by navigate; refresh only when the next decision needs new page state. For account/login-dependent work, prefer the external browser the user authorized in Settings; if unavailable, ask the user to connect it and never enable permissions yourself. CDP extensions also require an available external connection"
-            ]
-          }
-        },
-        {
-          "id": "element-picker",
-          "titleZh": "启动元素选择器，悬停时高亮页面元素并显示标签、ID 和 Class",
-          "titleEn": "Start the element picker to highlight hovered elements and show tag, ID, and class details",
-          "control": {
-            "kind": "delegate",
-            "tools": [
-              "ControlHub"
-            ],
-            "workflowZh": [
-              "用户给出网址时，用 browser.navigate（target=builtin）直接打开，缺少页面时自动创建；需要读取或交互时附带 observe=article 或 snapshot，并复用返回的 session_id；用户只要求显示内置浏览器且没有网址时，改用 OpenBitFunControl 打开 feature.browser 能力根入口，不得臆造 about:blank",
-              "对同一个 session_id 指定 target 为 builtin；选择已打开页面时，用 browser.connect 和唯一匹配的 target_url 或 target_title；快照、点击、填写、滚动和截图等动作与外部 CDP 浏览器共用同一套契约",
-              "复用 navigate 返回的观察结果，只在下一步需要新页面状态时重新快照；涉及用户账号登录态时，优先使用用户在设置中已授权连接的 external 浏览器，未授权时请用户连接，不得自行开启权限；CDP 协议扩展同样需要可用的外接连接"
-            ],
-            "workflowEn": [
-              "When the user supplies a URL, use browser.navigate with target=builtin (creates a page when needed), add observe=article or snapshot for reading/interaction, and keep the returned session_id; when they only want the built-in browser surface, open the feature.browser capability root with OpenBitFunControl and never invent about:blank",
-              "Address that session_id with target set to builtin; to select an existing page, use browser.connect with a unique target_url or target_title match. Portable actions share the external CDP contract",
-              "Reuse the observation returned by navigate; refresh only when the next decision needs new page state. For account/login-dependent work, prefer the external browser the user authorized in Settings; if unavailable, ask the user to connect it and never enable permissions yourself. CDP extensions also require an available external connection"
-            ]
-          }
-        },
-        {
-          "id": "element-context",
-          "titleZh": "点击元素后捕获 CSS 路径、属性、文本和 HTML，并加入当前会话上下文",
-          "titleEn": "Click an element to capture its CSS path, attributes, text, and HTML into the current session context",
-          "control": {
-            "kind": "delegate",
-            "tools": [
-              "ControlHub"
-            ],
-            "workflowZh": [
-              "用户给出网址时，用 browser.navigate（target=builtin）直接打开，缺少页面时自动创建；需要读取或交互时附带 observe=article 或 snapshot，并复用返回的 session_id；用户只要求显示内置浏览器且没有网址时，改用 OpenBitFunControl 打开 feature.browser 能力根入口，不得臆造 about:blank",
-              "对同一个 session_id 指定 target 为 builtin；选择已打开页面时，用 browser.connect 和唯一匹配的 target_url 或 target_title；快照、点击、填写、滚动和截图等动作与外部 CDP 浏览器共用同一套契约",
-              "复用 navigate 返回的观察结果，只在下一步需要新页面状态时重新快照；涉及用户账号登录态时，优先使用用户在设置中已授权连接的 external 浏览器，未授权时请用户连接，不得自行开启权限；CDP 协议扩展同样需要可用的外接连接"
-            ],
-            "workflowEn": [
-              "When the user supplies a URL, use browser.navigate with target=builtin (creates a page when needed), add observe=article or snapshot for reading/interaction, and keep the returned session_id; when they only want the built-in browser surface, open the feature.browser capability root with OpenBitFunControl and never invent about:blank",
-              "Address that session_id with target set to builtin; to select an existing page, use browser.connect with a unique target_url or target_title match. Portable actions share the external CDP contract",
-              "Reuse the observation returned by navigate; refresh only when the next decision needs new page state. For account/login-dependent work, prefer the external browser the user authorized in Settings; if unavailable, ask the user to connect it and never enable permissions yourself. CDP extensions also require an available external connection"
-            ]
-          }
-        },
-        {
-          "id": "element-picker-cancel",
-          "titleZh": "再次点击选择按钮或按 Esc 取消元素选择并清理高亮",
-          "titleEn": "Click the picker again or press Escape to cancel selection and remove overlays",
-          "control": {
-            "kind": "delegate",
-            "tools": [
-              "ControlHub"
-            ],
-            "workflowZh": [
-              "用户给出网址时，用 browser.navigate（target=builtin）直接打开，缺少页面时自动创建；需要读取或交互时附带 observe=article 或 snapshot，并复用返回的 session_id；用户只要求显示内置浏览器且没有网址时，改用 OpenBitFunControl 打开 feature.browser 能力根入口，不得臆造 about:blank",
-              "对同一个 session_id 指定 target 为 builtin；选择已打开页面时，用 browser.connect 和唯一匹配的 target_url 或 target_title；快照、点击、填写、滚动和截图等动作与外部 CDP 浏览器共用同一套契约",
-              "复用 navigate 返回的观察结果，只在下一步需要新页面状态时重新快照；涉及用户账号登录态时，优先使用用户在设置中已授权连接的 external 浏览器，未授权时请用户连接，不得自行开启权限；CDP 协议扩展同样需要可用的外接连接"
-            ],
-            "workflowEn": [
-              "When the user supplies a URL, use browser.navigate with target=builtin (creates a page when needed), add observe=article or snapshot for reading/interaction, and keep the returned session_id; when they only want the built-in browser surface, open the feature.browser capability root with OpenBitFunControl and never invent about:blank",
-              "Address that session_id with target set to builtin; to select an existing page, use browser.connect with a unique target_url or target_title match. Portable actions share the external CDP contract",
-              "Reuse the observation returned by navigate; refresh only when the next decision needs new page state. For account/login-dependent work, prefer the external browser the user authorized in Settings; if unavailable, ask the user to connect it and never enable permissions yourself. CDP extensions also require an available external connection"
-            ]
-          }
-        },
-        {
-          "id": "agent-page-automation",
-          "titleZh": "让智能体对内置网页执行快照、读取、点击、悬停、填写、按键、滚动、等待、脚本求值和截图",
-          "titleEn": "Let an agent snapshot, read, click, hover, fill, press keys, scroll, wait, evaluate scripts, and capture the built-in page",
-          "control": {
-            "kind": "delegate",
-            "tools": [
-              "ControlHub",
               "Playbook"
             ],
             "workflowZh": [
-              "普通页面操作直接用 ControlHub；匹配内置常见流程时可先让 Playbook 返回已解析步骤，再逐步交给 ControlHub 执行",
-              "每次页面变化后重新快照并使用最新元素引用；Playbook 只是步骤指南，不能把尚未执行的步骤报告为完成"
+              "先确认用户已在设置页完成 Chrome 或 Edge 接管授权，再通过 Playbook 编排可复用的网页操作流程",
+              "涉及登录确认、验证码或敏感提交时暂停交由用户在真实浏览器窗口完成"
             ],
             "workflowEn": [
-              "Use ControlHub directly for normal page actions; for a matching built-in common flow, resolve steps with Playbook and execute each through ControlHub",
-              "Take a fresh snapshot after page changes and use current element refs; Playbook is only a step guide and unexecuted steps must never be reported as complete"
+              "Confirm the user has enabled Chrome or Edge control in Settings, then orchestrate repeatable browser flows with Playbook",
+              "Pause and hand back control to the user in the live browser window whenever login, CAPTCHA, or sensitive confirmation is required"
             ]
           }
         },
         {
           "id": "agent-web-research",
-          "titleZh": "让智能体搜索公开网页并按需抓取指定页面正文用于技术查证",
-          "titleEn": "Let an agent search the web and fetch clean article text on demand for fast research",
+          "titleZh": "让智能体联网检索并读取网页正文",
+          "titleEn": "Let the Agent search the web and fetch page content",
           "control": {
             "kind": "delegate",
             "tools": [
@@ -23865,117 +21759,12 @@
               "WebFetch"
             ],
             "workflowZh": [
-              "先用 WebSearch 找到候选来源并保留标题与 URL，再只对需要核实的页面调用 WebFetch",
-              "需要登录态、点击或填写时改用 ControlHub 控制内置/外部浏览器；不要把文本抓取当成交互浏览"
+              "使用 WebSearch 检索最新资料，再用 WebFetch 抓取并提炼具体网页正文",
+              "如遇登录墙或反爬校验，明确回报用户而非绕过限制"
             ],
             "workflowEn": [
-              "Use WebSearch to find candidate sources and retain their titles and URLs, then call WebFetch only for pages that need verification",
-              "Switch to ControlHub for authenticated, click, or form workflows; do not treat text fetching as interactive browsing"
-            ]
-          }
-        },
-        {
-          "id": "history-navigation",
-          "titleZh": "使用后退、前进和地址栏顺畅浏览页面访问历史",
-          "titleEn": "Navigate page history with Back, Forward, and the address bar",
-          "control": {
-            "kind": "delegate",
-            "tools": [
-              "ControlHub"
-            ],
-            "workflowZh": [
-              "用户给出网址时，用 browser.navigate（target=builtin）直接打开，缺少页面时自动创建；需要读取或交互时附带 observe=article 或 snapshot，并复用返回的 session_id；用户只要求显示内置浏览器且没有网址时，改用 OpenBitFunControl 打开 feature.browser 能力根入口，不得臆造 about:blank",
-              "对同一个 session_id 指定 target 为 builtin；选择已打开页面时，用 browser.connect 和唯一匹配的 target_url 或 target_title；快照、点击、填写、滚动和截图等动作与外部 CDP 浏览器共用同一套契约",
-              "复用 navigate 返回的观察结果，只在下一步需要新页面状态时重新快照；涉及用户账号登录态时，优先使用用户在设置中已授权连接的 external 浏览器，未授权时请用户连接，不得自行开启权限；CDP 协议扩展同样需要可用的外接连接"
-            ],
-            "workflowEn": [
-              "When the user supplies a URL, use browser.navigate with target=builtin (creates a page when needed), add observe=article or snapshot for reading/interaction, and keep the returned session_id; when they only want the built-in browser surface, open the feature.browser capability root with OpenBitFunControl and never invent about:blank",
-              "Address that session_id with target set to builtin; to select an existing page, use browser.connect with a unique target_url or target_title match. Portable actions share the external CDP contract",
-              "Reuse the observation returned by navigate; refresh only when the next decision needs new page state. For account/login-dependent work, prefer the external browser the user authorized in Settings; if unavailable, ask the user to connect it and never enable permissions yourself. CDP extensions also require an available external connection"
-            ]
-          }
-        },
-        {
-          "id": "reload-status",
-          "titleZh": "一键刷新页面，并实时同步当前 URL、加载进度与错误提示",
-          "titleEn": "Reload pages and synchronize the live URL, loading state, and error feedback",
-          "control": {
-            "kind": "delegate",
-            "tools": [
-              "ControlHub"
-            ],
-            "workflowZh": [
-              "用户给出网址时，用 browser.navigate（target=builtin）直接打开，缺少页面时自动创建；需要读取或交互时附带 observe=article 或 snapshot，并复用返回的 session_id；用户只要求显示内置浏览器且没有网址时，改用 OpenBitFunControl 打开 feature.browser 能力根入口，不得臆造 about:blank",
-              "对同一个 session_id 指定 target 为 builtin；选择已打开页面时，用 browser.connect 和唯一匹配的 target_url 或 target_title；快照、点击、填写、滚动和截图等动作与外部 CDP 浏览器共用同一套契约",
-              "复用 navigate 返回的观察结果，只在下一步需要新页面状态时重新快照；涉及用户账号登录态时，优先使用用户在设置中已授权连接的 external 浏览器，未授权时请用户连接，不得自行开启权限；CDP 协议扩展同样需要可用的外接连接"
-            ],
-            "workflowEn": [
-              "When the user supplies a URL, use browser.navigate with target=builtin (creates a page when needed), add observe=article or snapshot for reading/interaction, and keep the returned session_id; when they only want the built-in browser surface, open the feature.browser capability root with OpenBitFunControl and never invent about:blank",
-              "Address that session_id with target set to builtin; to select an existing page, use browser.connect with a unique target_url or target_title match. Portable actions share the external CDP contract",
-              "Reuse the observation returned by navigate; refresh only when the next decision needs new page state. For account/login-dependent work, prefer the external browser the user authorized in Settings; if unavailable, ask the user to connect it and never enable permissions yourself. CDP extensions also require an available external connection"
-            ]
-          }
-        },
-        {
-          "id": "shared-browser-action-contract",
-          "titleZh": "内置 WebView 与外部 CDP 浏览器共用同一套 BrowserActions 参数、元素引用、结果与错误契约",
-          "titleEn": "Use one BrowserActions parameter, element-ref, result, and error contract across the built-in WebView and external CDP browsers",
-          "control": {
-            "kind": "delegate",
-            "tools": [
-              "ControlHub"
-            ],
-            "workflowZh": [
-              "用户给出网址时，用 browser.navigate（target=builtin）直接打开，缺少页面时自动创建；需要读取或交互时附带 observe=article 或 snapshot，并复用返回的 session_id；用户只要求显示内置浏览器且没有网址时，改用 OpenBitFunControl 打开 feature.browser 能力根入口，不得臆造 about:blank",
-              "对同一个 session_id 指定 target 为 builtin；选择已打开页面时，用 browser.connect 和唯一匹配的 target_url 或 target_title；快照、点击、填写、滚动和截图等动作与外部 CDP 浏览器共用同一套契约",
-              "复用 navigate 返回的观察结果，只在下一步需要新页面状态时重新快照；涉及用户账号登录态时，优先使用用户在设置中已授权连接的 external 浏览器，未授权时请用户连接，不得自行开启权限；CDP 协议扩展同样需要可用的外接连接"
-            ],
-            "workflowEn": [
-              "When the user supplies a URL, use browser.navigate with target=builtin (creates a page when needed), add observe=article or snapshot for reading/interaction, and keep the returned session_id; when they only want the built-in browser surface, open the feature.browser capability root with OpenBitFunControl and never invent about:blank",
-              "Address that session_id with target set to builtin; to select an existing page, use browser.connect with a unique target_url or target_title match. Portable actions share the external CDP contract",
-              "Reuse the observation returned by navigate; refresh only when the next decision needs new page state. For account/login-dependent work, prefer the external browser the user authorized in Settings; if unavailable, ask the user to connect it and never enable permissions yourself. CDP extensions also require an available external connection"
-            ]
-          }
-        },
-        {
-          "id": "browser-target-selection",
-          "titleZh": "通过 target 选择内置或外部浏览器，并用 session_id、URL 或标题精确定位页面",
-          "titleEn": "Choose the built-in or external browser with target and locate a page by session_id, URL, or title",
-          "control": {
-            "kind": "delegate",
-            "tools": [
-              "ControlHub"
-            ],
-            "workflowZh": [
-              "用户给出网址时，用 browser.navigate（target=builtin）直接打开，缺少页面时自动创建；需要读取或交互时附带 observe=article 或 snapshot，并复用返回的 session_id；用户只要求显示内置浏览器且没有网址时，改用 OpenBitFunControl 打开 feature.browser 能力根入口，不得臆造 about:blank",
-              "对同一个 session_id 指定 target 为 builtin；选择已打开页面时，用 browser.connect 和唯一匹配的 target_url 或 target_title；快照、点击、填写、滚动和截图等动作与外部 CDP 浏览器共用同一套契约",
-              "复用 navigate 返回的观察结果，只在下一步需要新页面状态时重新快照；涉及用户账号登录态时，优先使用用户在设置中已授权连接的 external 浏览器，未授权时请用户连接，不得自行开启权限；CDP 协议扩展同样需要可用的外接连接"
-            ],
-            "workflowEn": [
-              "When the user supplies a URL, use browser.navigate with target=builtin (creates a page when needed), add observe=article or snapshot for reading/interaction, and keep the returned session_id; when they only want the built-in browser surface, open the feature.browser capability root with OpenBitFunControl and never invent about:blank",
-              "Address that session_id with target set to builtin; to select an existing page, use browser.connect with a unique target_url or target_title match. Portable actions share the external CDP contract",
-              "Reuse the observation returned by navigate; refresh only when the next decision needs new page state. For account/login-dependent work, prefer the external browser the user authorized in Settings; if unavailable, ask the user to connect it and never enable permissions yourself. CDP extensions also require an available external connection"
-            ]
-          }
-        },
-        {
-          "id": "embedded-webview",
-          "titleZh": "桌面端采用独立原生 WebView 渲染，Web 端回退受限 iframe，并在当前页接管新窗口链接",
-          "titleEn": "Render with a native WebView on desktop and a sandboxed iframe on web, opening new-window links cleanly in place",
-          "control": {
-            "kind": "delegate",
-            "tools": [
-              "ControlHub"
-            ],
-            "workflowZh": [
-              "用户给出网址时，用 browser.navigate（target=builtin）直接打开，缺少页面时自动创建；需要读取或交互时附带 observe=article 或 snapshot，并复用返回的 session_id；用户只要求显示内置浏览器且没有网址时，改用 OpenBitFunControl 打开 feature.browser 能力根入口，不得臆造 about:blank",
-              "对同一个 session_id 指定 target 为 builtin；选择已打开页面时，用 browser.connect 和唯一匹配的 target_url 或 target_title；快照、点击、填写、滚动和截图等动作与外部 CDP 浏览器共用同一套契约",
-              "复用 navigate 返回的观察结果，只在下一步需要新页面状态时重新快照；涉及用户账号登录态时，优先使用用户在设置中已授权连接的 external 浏览器，未授权时请用户连接，不得自行开启权限；CDP 协议扩展同样需要可用的外接连接"
-            ],
-            "workflowEn": [
-              "When the user supplies a URL, use browser.navigate with target=builtin (creates a page when needed), add observe=article or snapshot for reading/interaction, and keep the returned session_id; when they only want the built-in browser surface, open the feature.browser capability root with OpenBitFunControl and never invent about:blank",
-              "Address that session_id with target set to builtin; to select an existing page, use browser.connect with a unique target_url or target_title match. Portable actions share the external CDP contract",
-              "Reuse the observation returned by navigate; refresh only when the next decision needs new page state. For account/login-dependent work, prefer the external browser the user authorized in Settings; if unavailable, ask the user to connect it and never enable permissions yourself. CDP extensions also require an available external connection"
+              "Use WebSearch to find current sources and WebFetch to read specific target pages",
+              "Report login gates or anti-bot challenges transparently instead of attempting to bypass them"
             ]
           }
         }
@@ -23993,16 +21782,14 @@
         "Tell the Agent how to restyle or fix it — or ask the Agent to click through, fill forms, and verify the updated page automatically"
       ],
       "agentControl": {
-        "tool": "ControlHub",
+        "tool": "Playbook",
         "workflowZh": [
-          "用户给出网址时，用 browser.navigate（target=builtin）直接打开，缺少页面时自动创建；需要读取或交互时附带 observe=article 或 snapshot，并复用返回的 session_id；用户只要求显示内置浏览器且没有网址时，改用 OpenBitFunControl 打开 feature.browser 能力根入口，不得臆造 about:blank",
-          "对同一个 session_id 指定 target 为 builtin；选择已打开页面时，用 browser.connect 和唯一匹配的 target_url 或 target_title；快照、点击、填写、滚动和截图等动作与外部 CDP 浏览器共用同一套契约",
-          "复用 navigate 返回的观察结果，只在下一步需要新页面状态时重新快照；涉及用户账号登录态时，优先使用用户在设置中已授权连接的 external 浏览器，未授权时请用户连接，不得自行开启权限；CDP 协议扩展同样需要可用的外接连接"
+          "在设置中安装或导入内置指纹浏览器（Camoufox / Chromium）内核，或通过原生 CDP 一键接管本机 Chrome / Edge 浏览器",
+          "创建隔离指纹档案并通过 Playbook / WebFetch 等能力协同驱动网页自动化与信息采集"
         ],
         "workflowEn": [
-          "When the user supplies a URL, use browser.navigate with target=builtin (creates a page when needed), add observe=article or snapshot for reading/interaction, and keep the returned session_id; when they only want the built-in browser surface, open the feature.browser capability root with OpenBitFunControl and never invent about:blank",
-          "Address that session_id with target set to builtin; to select an existing page, use browser.connect with a unique target_url or target_title match. Portable actions share the external CDP contract",
-          "Reuse the observation returned by navigate; refresh only when the next decision needs new page state. For account/login-dependent work, prefer the external browser the user authorized in Settings; if unavailable, ask the user to connect it and never enable permissions yourself. CDP extensions also require an available external connection"
+          "Install or import a managed fingerprint browser kernel (Camoufox / Chromium) in Settings, or connect to your local Chrome / Edge browser over native CDP",
+          "Create isolated browser profiles and pair them with Playbook or WebFetch workflows for reliable browser automation and web research"
         ]
       },
       "agentExamplesZh": [
@@ -24056,54 +21843,33 @@
         "Use the Element Picker to click any component on the page and drop its exact CSS path, attributes, and HTML straight into your prompt",
         "Let the Agent snapshot, click, fill forms, scroll, and verify UI changes — sharing one BrowserActions contract with external CDP browsers",
         "Need your signed-in cookies? Seamlessly target the external Chrome/Edge browser you authorized in Settings",
-        "输入完整网址、本地域名或开发服务端口并在 Flint 内打开",
-        "Open full URLs, local hostnames, or development-service ports inside Flint",
-        "既可作为独立浏览器场景，也可在会话旁的辅助面板中打开",
-        "Use the browser as a standalone scene or an auxiliary panel beside a session",
-        "启动元素选择器，悬停时高亮页面元素并显示标签、ID 和 Class",
-        "Start the element picker to highlight hovered elements and show tag, ID, and class details",
-        "点击元素后捕获 CSS 路径、属性、文本和 HTML，并加入当前会话上下文",
-        "Click an element to capture its CSS path, attributes, text, and HTML into the current session context",
-        "再次点击选择按钮或按 Esc 取消元素选择并清理高亮",
-        "Click the picker again or press Escape to cancel selection and remove overlays",
-        "让智能体对内置网页执行快照、读取、点击、悬停、填写、按键、滚动、等待、脚本求值和截图",
-        "Let an agent snapshot, read, click, hover, fill, press keys, scroll, wait, evaluate scripts, and capture the built-in page",
-        "让智能体搜索公开网页并按需抓取指定页面正文用于技术查证",
-        "Let an agent search the web and fetch clean article text on demand for fast research",
-        "使用后退、前进和地址栏顺畅浏览页面访问历史",
-        "Navigate page history with Back, Forward, and the address bar",
-        "一键刷新页面，并实时同步当前 URL、加载进度与错误提示",
-        "Reload pages and synchronize the live URL, loading state, and error feedback",
-        "内置 WebView 与外部 CDP 浏览器共用同一套 BrowserActions 参数、元素引用、结果与错误契约",
-        "Use one BrowserActions parameter, element-ref, result, and error contract across the built-in WebView and external CDP browsers",
-        "通过 target 选择内置或外部浏览器，并用 session_id、URL 或标题精确定位页面",
-        "Choose the built-in or external browser with target and locate a page by session_id, URL, or title",
-        "桌面端采用独立原生 WebView 渲染，Web 端回退受限 iframe，并在当前页接管新窗口链接",
-        "Render with a native WebView on desktop and a sandboxed iframe on web, opening new-window links cleanly in place",
+        "内置指纹浏览器内核安装与隔离档案管理",
+        "Managed fingerprint browser kernel installation and isolated profile management",
+        "一键接管本机 Chrome / Edge 浏览器（CDP）",
+        "One-click local Chrome and Edge browser control over CDP",
+        "让智能体联网检索并读取网页正文",
+        "Let the Agent search the web and fetch page content",
         "在内置浏览器打开 http://localhost:5173，帮我测一下登录表单空提交时的错误提示对不对",
         "读取当前内置浏览器打开的文档页面，帮我总结核心配置参数",
         "我刚用元素选择器选中了顶栏按钮，帮我把它的内边距调紧凑一点并在深色模式下加深边框对比度",
         "Open http://localhost:5173 in the built-in browser and test whether submitting an empty sign-in form shows validation errors",
         "Read the documentation page currently open in the built-in browser and summarize the required config fields",
         "Using the navbar button I just picked with the element picker, tighten its padding and improve its dark-mode border contrast",
-        "用户给出网址时，用 browser.navigate（target=builtin）直接打开，缺少页面时自动创建；需要读取或交互时附带 observe=article 或 snapshot，并复用返回的 session_id；用户只要求显示内置浏览器且没有网址时，改用 OpenBitFunControl 打开 feature.browser 能力根入口，不得臆造 about:blank",
-        "对同一个 session_id 指定 target 为 builtin；选择已打开页面时，用 browser.connect 和唯一匹配的 target_url 或 target_title；快照、点击、填写、滚动和截图等动作与外部 CDP 浏览器共用同一套契约",
-        "复用 navigate 返回的观察结果，只在下一步需要新页面状态时重新快照；涉及用户账号登录态时，优先使用用户在设置中已授权连接的 external 浏览器，未授权时请用户连接，不得自行开启权限；CDP 协议扩展同样需要可用的外接连接",
-        "When the user supplies a URL, use browser.navigate with target=builtin (creates a page when needed), add observe=article or snapshot for reading/interaction, and keep the returned session_id; when they only want the built-in browser surface, open the feature.browser capability root with OpenBitFunControl and never invent about:blank",
-        "Address that session_id with target set to builtin; to select an existing page, use browser.connect with a unique target_url or target_title match. Portable actions share the external CDP contract",
-        "Reuse the observation returned by navigate; refresh only when the next decision needs new page state. For account/login-dependent work, prefer the external browser the user authorized in Settings; if unavailable, ask the user to connect it and never enable permissions yourself. CDP extensions also require an available external connection",
-        "ControlHub",
+        "在设置中安装或导入内置指纹浏览器（Camoufox / Chromium）内核，或通过原生 CDP 一键接管本机 Chrome / Edge 浏览器",
+        "创建隔离指纹档案并通过 Playbook / WebFetch 等能力协同驱动网页自动化与信息采集",
+        "Install or import a managed fingerprint browser kernel (Camoufox / Chromium) in Settings, or connect to your local Chrome / Edge browser over native CDP",
+        "Create isolated browser profiles and pair them with Playbook or WebFetch workflows for reliable browser automation and web research",
         "Playbook",
-        "普通页面操作直接用 ControlHub；匹配内置常见流程时可先让 Playbook 返回已解析步骤，再逐步交给 ControlHub 执行",
-        "每次页面变化后重新快照并使用最新元素引用；Playbook 只是步骤指南，不能把尚未执行的步骤报告为完成",
-        "Use ControlHub directly for normal page actions; for a matching built-in common flow, resolve steps with Playbook and execute each through ControlHub",
-        "Take a fresh snapshot after page changes and use current element refs; Playbook is only a step guide and unexecuted steps must never be reported as complete",
+        "先确认用户已在设置页完成 Chrome 或 Edge 接管授权，再通过 Playbook 编排可复用的网页操作流程",
+        "涉及登录确认、验证码或敏感提交时暂停交由用户在真实浏览器窗口完成",
+        "Confirm the user has enabled Chrome or Edge control in Settings, then orchestrate repeatable browser flows with Playbook",
+        "Pause and hand back control to the user in the live browser window whenever login, CAPTCHA, or sensitive confirmation is required",
         "WebSearch",
         "WebFetch",
-        "先用 WebSearch 找到候选来源并保留标题与 URL，再只对需要核实的页面调用 WebFetch",
-        "需要登录态、点击或填写时改用 ControlHub 控制内置/外部浏览器；不要把文本抓取当成交互浏览",
-        "Use WebSearch to find candidate sources and retain their titles and URLs, then call WebFetch only for pages that need verification",
-        "Switch to ControlHub for authenticated, click, or form workflows; do not treat text fetching as interactive browsing"
+        "使用 WebSearch 检索最新资料，再用 WebFetch 抓取并提炼具体网页正文",
+        "如遇登录墙或反爬校验，明确回报用户而非绕过限制",
+        "Use WebSearch to find current sources and WebFetch to read specific target pages",
+        "Report login gates or anti-bot challenges transparently instead of attempting to bypass them"
       ]
     },
     {
@@ -24159,61 +21925,6 @@
           }
         },
         {
-          "id": "request-permissions",
-          "titleZh": "在界面内一键触发桌面控制所需的操作系统权限申请",
-          "titleEn": "Request required operating-system permissions for desktop control",
-          "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "「在界面内一键触发桌面控制所需的操作系统权限申请」必须由本机用户在操作系统原生权限弹窗中亲自确认；智能体会打开授权设置入口但绝不能代你越权开启。",
-            "reasonEn": "\"Request required operating-system permissions for desktop control\" must be confirmed personally in the operating system’s native consent prompt; the Agent opens the setup page and never grants permissions itself."
-          }
-        },
-        {
-          "id": "system-settings",
-          "titleZh": "直达系统「隐私与安全性」对应设置面板",
-          "titleEn": "Jump straight to the matching OS Privacy & Security settings pane",
-          "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "「直达系统「隐私与安全性」对应设置面板」会唤起操作系统的外部系统设置窗口供你手动勾选开关；智能体会为你打开对应的控制设置页触发跳转。",
-            "reasonEn": "\"Jump straight to the matching OS Privacy & Security settings pane\" opens your operating system’s external Settings app for manual toggling; the Agent opens the control settings entry so you can launch it."
-          }
-        },
-        {
-          "id": "browser-discovery",
-          "titleZh": "自动发现本机受支持的浏览器并查看实时 CDP 连接状态",
-          "titleEn": "Discover installed supported browsers and inspect live CDP connection status",
-          "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "「自动发现本机受支持的浏览器并查看实时 CDP 连接状态」依赖实时扫描本机浏览器进程与调试端口状态；智能体会打开设置页展示当前检测到的浏览器列表。",
-            "reasonEn": "\"Discover installed supported browsers and inspect live CDP connection status\" scans local browser installations and live debugging ports; the Agent opens Browser & Desktop Control settings to display the detected list."
-          }
-        },
-        {
-          "id": "launch-connect",
-          "titleZh": "启动受控浏览器，或随时连接 / 断开已开启 CDP 的浏览器",
-          "titleEn": "Launch browser control, or connect to and disconnect from a CDP-enabled browser",
-          "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "「启动受控浏览器，或随时连接 / 断开已开启 CDP 的浏览器」涉及你日常浏览器的连接授权与会话切换；智能体会为你打开「浏览器与桌面控制」页面由你点击连接或断开。",
-            "reasonEn": "\"Launch browser control, or connect to and disconnect from a CDP-enabled browser\" controls live access to your personal browser session; the Agent opens Browser & Desktop Control settings so you can connect or disconnect explicitly."
-          }
-        },
-        {
-          "id": "default-cdp",
-          "titleZh": "一键配置默认 CDP 远程调试参数并按需优雅重启浏览器",
-          "titleEn": "Enable default CDP debugging setup and restart the browser when needed",
-          "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "「一键配置默认 CDP 远程调试参数并按需优雅重启浏览器」重启浏览器可能影响你当前打开的网页标签，必须由你在界面确认后执行；智能体会打开对应设置入口。",
-            "reasonEn": "\"Enable default CDP debugging setup and restart the browser when needed\" restarting your browser affects open tabs and requires your explicit confirmation; the Agent opens the setup panel so you decide when to restart."
-          }
-        },
-        {
           "id": "agent-actions",
           "titleZh": "获权后由智能体完成画面读取、元素定位、点击、输入与滚动",
           "titleEn": "Let authorized agents capture, locate elements, click, type, and scroll",
@@ -24233,66 +21944,14 @@
           }
         },
         {
-          "id": "control-session-preview",
-          "titleZh": "在会话控制卡片中实时查看当前受控目标、模式与授权画面预览",
-          "titleEn": "Watch the current target, control mode, and live capture preview in the session card",
-          "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "「在会话控制卡片中实时查看当前受控目标、模式与授权画面预览」需要当前存在活动的桌面控制会话并在界面展开控制卡片查看（预览仅限已授权目标与虚拟指针，远程设备不会回退截取控制端本机画面）。",
-            "reasonEn": "\"Watch the current target, control mode, and live capture preview in the session card\" requires an active control session and expanding the live card in chat (the preview shows only the authorized target and virtual pointer, without local fallback on remote hosts)."
-          }
-        },
-        {
-          "id": "stop-control-session",
-          "titleZh": "随时一键停止桌面控制会话并立即释放截图与输入占用",
-          "titleEn": "Stop the active desktop-control session immediately and release all resources",
-          "control": {
-            "kind": "delegate",
-            "tools": [
-              "ComputerUse"
-            ],
-            "workflowZh": [
-              "通过 ComputerUse control_status 确认当前会话的目标、所有者与模式；没有活动会话时不要启动新会话",
-              "使用 ComputerUse stop_control 释放该工具拥有的会话；用户也可在执行端控制卡片点击停止，按钮只针对显示的会话代次，不停止后来创建的会话"
-            ],
-            "workflowEn": [
-              "Use ComputerUse control_status to inspect the current target, owner, and mode; do not start a session when none is active",
-              "Use ComputerUse stop_control to release the tool-owned session. Users can also stop from the executing Desktop control card; its button addresses the displayed generation rather than a subsequently created session."
-            ]
-          }
-        },
-        {
-          "id": "app-sharing",
-          "titleZh": "按单个 App 窗口精细共享，先确认画面再独立授权键鼠控制",
-          "titleEn": "Share an individual App window and grant or revoke input control separately",
+          "id": "browser-handoff",
+          "titleZh": "配置设备与浏览器接管模式及默认浏览器",
+          "titleEn": "Configure device and browser control mode and default browser",
           "control": {
             "kind": "open",
             "reasonCode": "visualSelection",
-            "reasonZh": "共享窗口及控制模式由用户明确选择；智能体只能请求共享，不能代替用户授权。",
-            "reasonEn": "Window selection and input mode require an explicit user choice; agents can request sharing but cannot grant themselves control."
-          }
-        },
-        {
-          "id": "preview-input",
-          "titleZh": "直接在共享预览画面中点击、拖拽、滚动与输入交互",
-          "titleEn": "Click, drag, scroll, and type directly through the authorized shared preview",
-          "control": {
-            "kind": "open",
-            "reasonCode": "visualSelection",
-            "reasonZh": "预览输入需要用户授权，并绑定共享窗口、图像坐标及授权版本。",
-            "reasonEn": "Preview input requires user authorization and is bound to the shared window, image coordinates and authorization revision."
-          }
-        },
-        {
-          "id": "remembered-control",
-          "titleZh": "按应用可执行文件与控制模式记住常用授权，或随时撤销记忆",
-          "titleEn": "Remember or revoke control grants per application executable and input mode",
-          "control": {
-            "kind": "open",
-            "reasonCode": "visualSelection",
-            "reasonZh": "记住授权只在用户选定并共享同一应用后生效，应用文件或输入模式改变时需要重新授权。",
-            "reasonEn": "Remembered control applies only after the user shares the same application; changed executable contents or input modes require a new grant."
+            "reasonZh": "「配置设备与浏览器接管模式及默认浏览器」需要用户在设置页确认授权状态并选择目标浏览器，系统会直接打开设备控制页。",
+            "reasonEn": "“Configure device and browser control mode and default browser” requires inspecting host authorization and selecting the target browser directly in Device Control settings."
           }
         }
       ],
@@ -24354,28 +22013,10 @@
         "Watch a live authorized preview card with virtual pointer feedback in chat, and stop control anytime in one click",
         "一键检查桌面控制可用性及「辅助功能」「屏幕录制」授权状态",
         "Check Computer Use availability plus Accessibility and Screen Recording status",
-        "在界面内一键触发桌面控制所需的操作系统权限申请",
-        "Request required operating-system permissions for desktop control",
-        "直达系统「隐私与安全性」对应设置面板",
-        "Jump straight to the matching OS Privacy & Security settings pane",
-        "自动发现本机受支持的浏览器并查看实时 CDP 连接状态",
-        "Discover installed supported browsers and inspect live CDP connection status",
-        "启动受控浏览器，或随时连接 / 断开已开启 CDP 的浏览器",
-        "Launch browser control, or connect to and disconnect from a CDP-enabled browser",
-        "一键配置默认 CDP 远程调试参数并按需优雅重启浏览器",
-        "Enable default CDP debugging setup and restart the browser when needed",
         "获权后由智能体完成画面读取、元素定位、点击、输入与滚动",
         "Let authorized agents capture, locate elements, click, type, and scroll",
-        "在会话控制卡片中实时查看当前受控目标、模式与授权画面预览",
-        "Watch the current target, control mode, and live capture preview in the session card",
-        "随时一键停止桌面控制会话并立即释放截图与输入占用",
-        "Stop the active desktop-control session immediately and release all resources",
-        "按单个 App 窗口精细共享，先确认画面再独立授权键鼠控制",
-        "Share an individual App window and grant or revoke input control separately",
-        "直接在共享预览画面中点击、拖拽、滚动与输入交互",
-        "Click, drag, scroll, and type directly through the authorized shared preview",
-        "按应用可执行文件与控制模式记住常用授权，或随时撤销记忆",
-        "Remember or revoke control grants per application executable and input mode",
+        "配置设备与浏览器接管模式及默认浏览器",
+        "Configure device and browser control mode and default browser",
         "打开浏览器与桌面控制设置，我想把 Chrome 连进来",
         "检查一下当前电脑的桌面控制权限是不是都已经配好了",
         "停止当前的桌面控制会话",
@@ -24386,11 +22027,7 @@
         "先让 ComputerUse 检查当前可用动作和授权；缺少系统权限时明确引导用户授权",
         "授权后使用最新截图或元素定位结果执行点击、输入、滚动和可见界面读取",
         "Ask ComputerUse to inspect available actions and permissions first; surface missing operating-system permissions explicitly",
-        "After authorization, use the latest screenshot or element-location result to click, type, scroll, and inspect the visible interface",
-        "通过 ComputerUse control_status 确认当前会话的目标、所有者与模式；没有活动会话时不要启动新会话",
-        "使用 ComputerUse stop_control 释放该工具拥有的会话；用户也可在执行端控制卡片点击停止，按钮只针对显示的会话代次，不停止后来创建的会话",
-        "Use ComputerUse control_status to inspect the current target, owner, and mode; do not start a session when none is active",
-        "Use ComputerUse stop_control to release the tool-owned session. Users can also stop from the executing Desktop control card; its button addresses the displayed generation rather than a subsequently created session."
+        "After authorization, use the latest screenshot or element-location result to click, type, scroll, and inspect the visible interface"
       ]
     },
     {
@@ -24757,8 +22394,8 @@
           "control": {
             "kind": "open",
             "reasonCode": "unstructuredInteraction",
-            "reasonZh": "渲染由 PPT Live 的导出界面发起，智能体可打开该Spark供你操作。",
-            "reasonEn": "Rendering is driven by the PPT Live export interface; the agent can open the Spark for you."
+            "reasonZh": "「在内置 PPT Live Spark中渲染幻灯片页面」由 PPT Live 的导出界面发起，智能体可打开该 Spark 供你操作。",
+            "reasonEn": "“Render slide pages in the built-in PPT Live Spark” is driven by the PPT Live export interface; the agent can open the Spark for you."
           }
         },
         {
@@ -25443,124 +23080,14 @@
       ],
       "items": [
         {
-          "id": "source-discovery",
-          "titleZh": "自动扫描并发现 Claude Code、Codex、OpenCode、ZCode 等外部来源与可用内容",
-          "titleEn": "Discover Claude Code, Codex, OpenCode, ZCode, and other external AI sources and assets",
+          "id": "config-backup-import",
+          "titleZh": "导出与导入 Flint 配置备份文件",
+          "titleEn": "Export and import Flint configuration backup files",
           "control": {
             "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "“自动扫描并发现 Claude Code、Codex、OpenCode、ZCode 等外部来源与可用内容”涉及多项联动表单、实时状态检查或用户确认，无法由单一结构化命令静默替代；智能体会直接打开对应设置位置，方便你在界面中确认调整。",
-            "reasonEn": "“Discover Claude Code, Codex, OpenCode, ZCode, and other external AI sources and assets” involves linked form fields, live state checks, or explicit confirmation that no single structured command should silently bypass; the Agent opens the exact settings section so you can review and adjust visibly."
-          }
-        },
-        {
-          "id": "codex-session-import",
-          "titleZh": "发现、移除与恢复 Codex 来源会话，并在 Flint 独立分支中安全续聊",
-          "titleEn": "Discover, remove, and restore Codex source sessions, then continue in independent Flint branches",
-          "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "“发现、移除与恢复 Codex 来源会话，并在 Flint 独立分支中安全续聊”由用户在“外部导入”设置页开启自动发现或管理已移除来源；打开来源会话时刷新历史，首次发送自动派生独立分支，原应用历史保持不变。智能体会为你打开精确入口。",
-            "reasonEn": "“Discover, remove, and restore Codex source sessions, then continue in independent Flint branches” lets you enable discovery or restore removed sources on the External import settings page; opening a source refreshes its history and your first send forks an independent branch without modifying original history. The Agent opens the entry for you."
-          }
-        },
-        {
-          "id": "zcode-session-import",
-          "titleZh": "发现、移除与恢复 ZCode 来源会话，并在 Flint 独立分支中安全续聊",
-          "titleEn": "Discover, remove, and restore ZCode source sessions, then continue in independent Flint branches",
-          "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "“发现、移除与恢复 ZCode 来源会话，并在 Flint 独立分支中安全续聊”由用户在“外部导入”设置页开启自动发现或管理已移除来源；打开来源会话时刷新历史，首次发送自动派生独立分支，原应用历史保持不变。智能体会为你打开精确入口。",
-            "reasonEn": "“Discover, remove, and restore ZCode source sessions, then continue in independent Flint branches” lets you enable discovery or restore removed sources on the External import settings page; opening a source refreshes its history and your first send forks an independent branch without modifying original history. The Agent opens the entry for you."
-          }
-        },
-        {
-          "id": "mcp-import",
-          "titleZh": "预览外部 MCP 服务器导入计划，逐个解决同名冲突并保存副本",
-          "titleEn": "Preview external MCP import plans, resolve server conflicts individually, and save copies",
-          "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "“预览外部 MCP 服务器导入计划，逐个解决同名冲突并保存副本”涉及多项联动表单、实时状态检查或用户确认，无法由单一结构化命令静默替代；智能体会直接打开对应设置位置，方便你在界面中确认调整。",
-            "reasonEn": "“Preview external MCP import plans, resolve server conflicts individually, and save copies” involves linked form fields, live state checks, or explicit confirmation that no single structured command should silently bypass; the Agent opens the exact settings section so you can review and adjust visibly."
-          }
-        },
-        {
-          "id": "hooks",
-          "titleZh": "浏览外部 Hooks 目录，制定、调整并应用 Hook 导入计划",
-          "titleEn": "Inspect external Hook catalogs and plan, edit, and apply Hook imports",
-          "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "“浏览外部 Hooks 目录，制定、调整并应用 Hook 导入计划”涉及多项联动表单、实时状态检查或用户确认，无法由单一结构化命令静默替代；智能体会直接打开对应设置位置，方便你在界面中确认调整。",
-            "reasonEn": "“Inspect external Hook catalogs and plan, edit, and apply Hook imports” involves linked form fields, live state checks, or explicit confirmation that no single structured command should silently bypass; the Agent opens the exact settings section so you can review and adjust visibly."
-          }
-        },
-        {
-          "id": "source-policy",
-          "titleZh": "按外部来源启用或停用兼容集成，并选择管理、预览或只读策略",
-          "titleEn": "Enable or disable integration per source and choose managed, preview, or read-only policy",
-          "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "“按外部来源启用或停用兼容集成，并选择管理、预览或只读策略”涉及多项联动表单、实时状态检查或用户确认，无法由单一结构化命令静默替代；智能体会直接打开对应设置位置，方便你在界面中确认调整。",
-            "reasonEn": "“Enable or disable integration per source and choose managed, preview, or read-only policy” involves linked form fields, live state checks, or explicit confirmation that no single structured command should silently bypass; the Agent opens the exact settings section so you can review and adjust visibly."
-          }
-        },
-        {
-          "id": "prompts-commands",
-          "titleZh": "查看展开外部 Prompt / Command 内容并处理与原生命令的同名冲突",
-          "titleEn": "Expand external Prompt/Command content and resolve naming conflicts with native commands",
-          "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "“查看展开外部 Prompt / Command 内容并处理与原生命令的同名冲突”涉及多项联动表单、实时状态检查或用户确认，无法由单一结构化命令静默替代；智能体会直接打开对应设置位置，方便你在界面中确认调整。",
-            "reasonEn": "“Expand external Prompt/Command content and resolve naming conflicts with native commands” involves linked form fields, live state checks, or explicit confirmation that no single structured command should silently bypass; the Agent opens the exact settings section so you can review and adjust visibly."
-          }
-        },
-        {
-          "id": "subagents",
-          "titleZh": "管理外部子智能体兼容启用状态、解决同名冲突并绑定运行模型",
-          "titleEn": "Enable external subagents, resolve naming conflicts, and bind Flint models",
-          "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "“管理外部子智能体兼容启用状态、解决同名冲突并绑定运行模型”涉及多项联动表单、实时状态检查或用户确认，无法由单一结构化命令静默替代；智能体会直接打开对应设置位置，方便你在界面中确认调整。",
-            "reasonEn": "“Enable external subagents, resolve naming conflicts, and bind Flint models” involves linked form fields, live state checks, or explicit confirmation that no single structured command should silently bypass; the Agent opens the exact settings section so you can review and adjust visibly."
-          }
-        },
-        {
-          "id": "tool-targets",
-          "titleZh": "选择外部工具目标、处理同名冲突并控制激活范围",
-          "titleEn": "Choose external tool targets, resolve conflicts, and control activation",
-          "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "“选择外部工具目标、处理同名冲突并控制激活范围”涉及多项联动表单、实时状态检查或用户确认，无法由单一结构化命令静默替代；智能体会直接打开对应设置位置，方便你在界面中确认调整。",
-            "reasonEn": "“Choose external tool targets, resolve conflicts, and control activation” involves linked form fields, live state checks, or explicit confirmation that no single structured command should silently bypass; the Agent opens the exact settings section so you can review and adjust visibly."
-          }
-        },
-        {
-          "id": "security-review",
-          "titleZh": "在导入前集中审查配置冲突、执行安全影响与来源控制快照",
-          "titleEn": "Review configuration conflicts, security impact, and source-control snapshots before importing",
-          "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "“在导入前集中审查配置冲突、执行安全影响与来源控制快照”涉及多项联动表单、实时状态检查或用户确认，无法由单一结构化命令静默替代；智能体会直接打开对应设置位置，方便你在界面中确认调整。",
-            "reasonEn": "“Review configuration conflicts, security impact, and source-control snapshots before importing” involves linked form fields, live state checks, or explicit confirmation that no single structured command should silently bypass; the Agent opens the exact settings section so you can review and adjust visibly."
-          }
-        },
-        {
-          "id": "reveal-source",
-          "titleZh": "在系统文件管理器或远程环境中直接定位外部配置文件来源路径",
-          "titleEn": "Reveal external configuration source files in your file manager or remote environment",
-          "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "“在系统文件管理器或远程环境中直接定位外部配置文件来源路径”涉及多项联动表单、实时状态检查或用户确认，无法由单一结构化命令静默替代；智能体会直接打开对应设置位置，方便你在界面中确认调整。",
-            "reasonEn": "“Reveal external configuration source files in your file manager or remote environment” involves linked form fields, live state checks, or explicit confirmation that no single structured command should silently bypass; the Agent opens the exact settings section so you can review and adjust visibly."
+            "reasonCode": "visualSelection",
+            "reasonZh": "「导出与导入 Flint 配置备份文件」涉及本地文件选择与覆盖前危险确认，系统会直接打开数据备份与导入设置页。",
+            "reasonEn": "“Export and import Flint configuration backup files” requires local file selection and explicit overwrite confirmation inside the Backup & Import settings page."
           }
         }
       ],
@@ -25626,28 +23153,8 @@
         "Preview conflicts and import local copies of supported Skills, MCP servers, and Hooks",
         "Toggle Automatic discovery anytime: turning it off hides live source-following session views while keeping branches you already forked",
         "Imported copies stay safe until you confirm activation or credentials on the Skills, MCP, or Automation pages",
-        "自动扫描并发现 Claude Code、Codex、OpenCode、ZCode 等外部来源与可用内容",
-        "Discover Claude Code, Codex, OpenCode, ZCode, and other external AI sources and assets",
-        "发现、移除与恢复 Codex 来源会话，并在 Flint 独立分支中安全续聊",
-        "Discover, remove, and restore Codex source sessions, then continue in independent Flint branches",
-        "发现、移除与恢复 ZCode 来源会话，并在 Flint 独立分支中安全续聊",
-        "Discover, remove, and restore ZCode source sessions, then continue in independent Flint branches",
-        "预览外部 MCP 服务器导入计划，逐个解决同名冲突并保存副本",
-        "Preview external MCP import plans, resolve server conflicts individually, and save copies",
-        "浏览外部 Hooks 目录，制定、调整并应用 Hook 导入计划",
-        "Inspect external Hook catalogs and plan, edit, and apply Hook imports",
-        "按外部来源启用或停用兼容集成，并选择管理、预览或只读策略",
-        "Enable or disable integration per source and choose managed, preview, or read-only policy",
-        "查看展开外部 Prompt / Command 内容并处理与原生命令的同名冲突",
-        "Expand external Prompt/Command content and resolve naming conflicts with native commands",
-        "管理外部子智能体兼容启用状态、解决同名冲突并绑定运行模型",
-        "Enable external subagents, resolve naming conflicts, and bind Flint models",
-        "选择外部工具目标、处理同名冲突并控制激活范围",
-        "Choose external tool targets, resolve conflicts, and control activation",
-        "在导入前集中审查配置冲突、执行安全影响与来源控制快照",
-        "Review configuration conflicts, security impact, and source-control snapshots before importing",
-        "在系统文件管理器或远程环境中直接定位外部配置文件来源路径",
-        "Reveal external configuration source files in your file manager or remote environment",
+        "导出与导入 Flint 配置备份文件",
+        "Export and import Flint configuration backup files",
         "打开外部导入，我想把 Claude Code 的 Skills 和 MCP 迁过来",
         "怎么在 Flint 里接着聊之前的 Codex 会话？带我去设置",
         "Open External import so I can migrate my Claude Code Skills and MCP servers",
@@ -27050,8 +24557,8 @@
           "control": {
             "kind": "open",
             "reasonCode": "unstructuredInteraction",
-            "reasonZh": "远程主机与设备连接管理涉及交互式凭据和连接状态确认，直接打开“远程与设备”设置页操作。",
-            "reasonEn": "Remote host and device management involves interactive credentials and connection status checks; open the Remote & Devices settings page directly."
+            "reasonZh": "「管理已保存的 SSH 远程主机、端口转发与跨设备远控开关」：远程主机与设备连接管理涉及交互式凭据和连接状态确认，直接打开“远程与设备”设置页操作。",
+            "reasonEn": "“Manage saved SSH hosts, port forwards, and remote device control”: Remote host and device management involves interactive credentials and connection status checks; open the Remote & Devices settings page directly."
           }
         }
       ],
@@ -31404,38 +28911,6 @@
             "reasonZh": "“在会话、用户输入、工具调用前后及结束等 Codex Hook 事件上运行处理器”涉及多项联动表单、实时状态检查或用户确认，无法由单一结构化命令静默替代；智能体会直接打开对应设置位置，方便你在界面中确认调整。",
             "reasonEn": "“Run handlers on Codex hook events across session, prompt, tool, and stop stages” involves linked form fields, live state checks, or explicit confirmation that no single structured command should silently bypass; the Agent opens the exact settings section so you can review and adjust visibly."
           }
-        },
-        {
-          "id": "external-hooks",
-          "titleZh": "只读预览外部 AI 应用（如 Claude Code、Codex）的现有 Hook 目录",
-          "titleEn": "Browse read-only external-AI hook catalogs from tools like Claude Code and Codex",
-          "destination": {
-            "kind": "settings",
-            "pageId": "tools.automation",
-            "viewId": "hooks"
-          },
-          "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "“只读预览外部 AI 应用（如 Claude Code、Codex）的现有 Hook 目录”涉及多项联动表单、实时状态检查或用户确认，无法由单一结构化命令静默替代；智能体会直接打开对应设置位置，方便你在界面中确认调整。",
-            "reasonEn": "“Browse read-only external-AI hook catalogs from tools like Claude Code and Codex” involves linked form fields, live state checks, or explicit confirmation that no single structured command should silently bypass; the Agent opens the exact settings section so you can review and adjust visibly."
-          }
-        },
-        {
-          "id": "hook-import",
-          "titleZh": "预览、筛选并应用外部 Hook 导入计划，保留冲突与兼容性提示",
-          "titleEn": "Preview, customize, and apply external hook import plans with conflict diagnostics",
-          "destination": {
-            "kind": "settings",
-            "pageId": "tools.automation",
-            "viewId": "hooks"
-          },
-          "control": {
-            "kind": "open",
-            "reasonCode": "unstructuredInteraction",
-            "reasonZh": "“预览、筛选并应用外部 Hook 导入计划，保留冲突与兼容性提示”涉及多项联动表单、实时状态检查或用户确认，无法由单一结构化命令静默替代；智能体会直接打开对应设置位置，方便你在界面中确认调整。",
-            "reasonEn": "“Preview, customize, and apply external hook import plans with conflict diagnostics” involves linked form fields, live state checks, or explicit confirmation that no single structured command should silently bypass; the Agent opens the exact settings section so you can review and adjust visibly."
-          }
         }
       ],
       "stepsZh": [
@@ -31533,10 +29008,6 @@
         "Locate and edit user or project hooks.json files with instant hot-reload on save",
         "在会话、用户输入、工具调用前后及结束等 Codex Hook 事件上运行处理器",
         "Run handlers on Codex hook events across session, prompt, tool, and stop stages",
-        "只读预览外部 AI 应用（如 Claude Code、Codex）的现有 Hook 目录",
-        "Browse read-only external-AI hook catalogs from tools like Claude Code and Codex",
-        "预览、筛选并应用外部 Hook 导入计划，保留冲突与兼容性提示",
-        "Preview, customize, and apply external hook import plans with conflict diagnostics",
         "打开 Hooks 设置",
         "帮我暂时关闭所有生命周期 Hooks 排查问题",
         "带我去添加一个编码后自动跑测试的快捷动作",
@@ -32354,8 +29825,8 @@
           "control": {
             "kind": "open",
             "reasonCode": "unstructuredInteraction",
-            "reasonZh": "用户在设置页选择账户并亲自完成 Google 验证或输入 API 密钥。",
-            "reasonEn": "The user selects the account in settings and completes Google verification or enters an API key there."
+            "reasonZh": "「登录 Antigravity 并管理账户」：用户在设置页选择账户并亲自完成 Google 验证或输入 API 密钥。",
+            "reasonEn": "“Sign in to Antigravity and manage accounts”: The user selects the account in settings and completes Google verification or enters an API key there."
           }
         },
         {
@@ -32582,8 +30053,8 @@
           "control": {
             "kind": "open",
             "reasonCode": "unstructuredInteraction",
-            "reasonZh": "打开设置页后，由你选择模块或检查并提交本地面板 JSON。",
-            "reasonEn": "Open the settings page to choose a module or review and submit local panel JSON."
+            "reasonZh": "「管理可选模块并导入本地面板」：打开设置页后，由你选择模块或检查并提交本地面板 JSON。",
+            "reasonEn": "“Manage optional modules and import local panels”: Open the settings page to choose a module or review and submit local panel JSON."
           }
         }
       ],

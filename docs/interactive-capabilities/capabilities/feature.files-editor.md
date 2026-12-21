@@ -50,7 +50,7 @@ Browse and edit code right beside your chat, review or roll back AI changes by f
   - Edit and preview Markdown, implementation plans, and LaTeX builds, and annotate PDFs with highlights, notes, and ink
   - 说明：打开 `.md` 享受所见即所得排版与图表渲染，打开 `.tex` 可直接调用本机环境编译预览 PDF，打开 `.pdf` 则支持添加标准高亮、批注回复与手写批改并处理多端写入冲突。
   - Why & how: Open `.md` files in the rich Markdown editor, compile `.tex` documents in place, inspect `.openbitfun/plans` specs, and review `.pdf` files with persistent Highlight, comment, and Ink annotations.
-- **由专用智能体工具控制 / Delegated Agent tool** · `Glob` / `Grep` · 支持文件名通配与正则全文搜索，流式展示工作区匹配行与上下文
+- **由专用智能体工具控制 / Delegated Agent tool** · `Glob` / `Grep` / `FileStats` · 支持文件名通配与正则全文搜索，流式展示工作区匹配行与上下文
   - Search the workspace by filename globs, plain text, or regular expressions with streaming context previews
   - 说明：无论是你自己按关键词搜代码，还是智能体在后台定位调用链，都会直接运行在当前本地或远程工作区数据面上，绝不会把远程工作区误搜成本机目录。
   - Why & how: Stream filename and regex content matches across local or remote workspaces without ever falling back to local files when working remotely.

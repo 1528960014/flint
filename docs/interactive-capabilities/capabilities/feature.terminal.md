@@ -102,7 +102,7 @@ Run multiple shells scoped to your local or remote workspace: separate Mine vs. 
 - 在连接 SSH 远程工作区时新建终端，不会读取你本机的默认 Shell 路径，而是直接启动远端服务器的原生登录 Shell。
   - New SSH workspace terminals always launch the remote server’s native shell rather than reusing your local computer’s shell executable.
 
-关联条目 / Related: `setting.application.terminal`, `feature.cli-tui`, `feature.remote-workspaces`, `feature.files-editor`
+关联条目 / Related: `setting.application.terminal`, `feature.remote-workspaces`, `feature.files-editor`
 
 智能体会先查找相关功能或设置，确认目标后再替你打开、执行或修改。完整能力目录不会预先塞进对话上下文。
 

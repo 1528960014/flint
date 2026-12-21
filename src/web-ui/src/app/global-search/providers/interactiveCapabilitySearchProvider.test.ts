@@ -138,8 +138,8 @@ describe('interactiveCapabilitySearchProvider', () => {
     expect(match?.target).toEqual({ kind: 'capability', capabilityId, itemId });
   });
 
-  it('finds the browser element picker from Chinese and English sub-capability text', async () => {
-    for (const query of ['元素选择器', 'element picker']) {
+  it('finds the fingerprint browser capability from Chinese and English sub-capability text', async () => {
+    for (const query of ['指纹浏览器', 'fingerprint browser']) {
       const result = await interactiveCapabilitySearchProvider.search(
         request(query),
         new AbortController().signal,
@@ -148,7 +148,7 @@ describe('interactiveCapabilitySearchProvider', () => {
         && item.target.capabilityId === 'feature.browser');
       expect(browser).toBeDefined();
       expect(browser?.subtitle.toLowerCase()).toContain(
-        'element picker',
+        'fingerprint browser',
       );
       expect(browser?.context).toBe('Projects & development');
     }

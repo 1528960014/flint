@@ -1075,7 +1075,7 @@ mod tests {
         assert!(!invalid_operation.result);
         let operation_message = invalid_operation.message.unwrap_or_default();
         assert!(operation_message.contains("Valid operation_id values: []"));
-        assert!(operation_message.contains("ControlHub"));
+        assert!(operation_message.contains("Playbook"));
         assert!(operation_message.contains("cannot be executed as an operation"));
     }
 

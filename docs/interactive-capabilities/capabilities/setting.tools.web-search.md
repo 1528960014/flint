@@ -26,7 +26,7 @@ Choose the runtime search provider backing the agent WebSearch tool—from zero-
 
 ## 完整功能清单 / Everything included
 
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 在 Exa MCP（免费）、Exa Search API、Tavily、DeepSeek、Keenable 与自定义 HTTP 服务间选择搜索服务
+- **智能体可直接控制 / Direct Agent control** · 在 Exa MCP（免费）、Exa Search API、Tavily、DeepSeek、Keenable 与自定义 HTTP 服务间选择搜索服务
   - Choose Exa MCP (free), Exa Search API, Tavily, DeepSeek, Keenable, or Custom HTTP service
   - 说明：当智能体判断本地仓库信息不足、需要核实最新外部文档或网页事实时会自动调用所选服务；切换后记得点击页面上的“保存更改”。
   - Why & how: Powers the `WebSearch` tool whenever an agent needs fresh documentation, release notes, or online facts; remember to click Save changes after switching.
@@ -34,7 +34,7 @@ Choose the runtime search provider backing the agent WebSearch tool—from zero-
   - Inspect search credential status on the current execution host and save, replace, or clear API keys
   - 说明：凭据严格绑定在当前执行智能体轮次的主机上加密保存（对端或远程主机拥有各自独立的设备凭据状态），智能体永远无法读取明文密钥。
   - Why & how: Credentials are stored encrypted on the host that executes agent turns (peer/remote hosts maintain their own vault state) and are never readable in plaintext by agents.
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 为 Flint Search HTTP Protocol 配置请求端点、鉴权方式与安全受限 Header 名
+- **智能体可直接控制 / Direct Agent control** · 为 Flint Search HTTP Protocol 配置请求端点、鉴权方式与安全受限 Header 名
   - Configure the endpoint URL, auth mode, and validated header name for Flint Search HTTP Protocol
   - 说明：支持无需认证、Bearer Token 或自定义请求头（自动拦截覆盖 Host / Content-Length 等危险保留头），确保自建搜索网关接入规范安全。
   - Why & how: Supports unauthenticated, Bearer token, or custom header auth (automatically blocking unsafe reserved HTTP headers) for custom search gateways.
@@ -66,7 +66,10 @@ Choose the runtime search provider backing the agent WebSearch tool—from zero-
 
 | 选项 / Option | 可用值 / Values | 中文说明 | English description |
 | --- | --- | --- | --- |
-| 在界面中配置 / Configure in the UI | — | 此页面的设置在对应界面中完成。 | Configure this page in its matching UI. |
+| 网页搜索服务商 / Web search provider | `exa_mcp_free` / `exa_search_api` / `tavily` / `deepseek` / `keenable` / `openbitfun_search_http` | 切换智能体 WebSearch 工具使用的搜索服务商（exa_mcp_free / exa_search_api / tavily / deepseek / keenable / openbitfun_search_http）。 | Select the runtime provider backing the `WebSearch` tool (`exa_mcp_free`, `exa_search_api`, `tavily`, `deepseek`, `keenable`, or `openbitfun_search_http`). |
+| 自定义搜索 HTTP 端点 / Custom search HTTP endpoint | `string` | Flint Search HTTP Protocol v1 的请求 URL（选择 openbitfun_search_http 时生效）。 | Endpoint URL for the Flint Search HTTP Protocol v1 adapter (used when `openbitfun_search_http` is selected). |
+| 自定义搜索鉴权方式 / Custom search auth mode | `none` / `bearer` / `header` | Flint Search HTTP Protocol v1 的请求鉴权方式：none（无认证）、bearer（Bearer Token）或 header（自定义请求头）。 | Authentication mode for Flint Search HTTP Protocol v1: `none`, `bearer`, or `header`. |
+| 自定义搜索鉴权请求头名称 / Custom search auth header name | `string` | 当鉴权方式为 header 时使用的 HTTP Header 名称。 | HTTP header name used when `http-auth-mode` is set to `header`. |
 
 ## 可以直接对智能体说 / Try saying
 

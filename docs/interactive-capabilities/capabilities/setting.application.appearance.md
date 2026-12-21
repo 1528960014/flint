@@ -34,7 +34,7 @@ Switch between system mode and all 9 built-in themes, import visual skin packs w
   - Import, preview, activate, or deactivate custom visual skin packs (including video backdrops)
   - 说明：支持导入 `.openbitfun-skin`、`.zip` 或 `.json` 格式的声明式皮肤包，先预览静态或循环视频背景效果再正式启用，也可随时一键停用回退到内置主题。
   - Why & how: Import `.openbitfun-skin`, `.zip`, or `.json` skin packages, preview static imagery or looping video backdrops before activating, and deactivate or clean up invalid packs anytime.
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 调整全局界面字号档位，或按 12–20 px 自定义像素大小并实时预览
+- **智能体可直接控制 / Direct Agent control** · 调整全局界面字号档位，或按 12–20 px 自定义像素大小并实时预览
   - Adjust global UI font-size presets or set a custom 12–20 px size with live preview
   - 说明：内置紧凑、小、默认、中等、大 5 个档位，并支持 12–20 px 精确自定义。这里控制的是界面与对话字号，代码字号可在“编程与开发 → 编辑器”中独立调节。
   - Why & how: Offers Compact, Small, Default, Medium, and Large presets plus custom 12–20 px sizing with a live preview box. Controls UI and chat text independently from code editor font size.
@@ -76,8 +76,10 @@ Switch between system mode and all 9 built-in themes, import visual skin packs w
 
 | 选项 / Option | 可用值 / Values | 中文说明 | English description |
 | --- | --- | --- | --- |
-| 主题 / Theme | `system` / `flint-paper` / `flint-obsidian` / `openbitfun-light` / `openbitfun-monochrome` / `openbitfun-slate` / `openbitfun-dark` / `openbitfun-midnight` / `openbitfun-china-style` / `openbitfun-china-night` / `openbitfun-cyber` / `openbitfun-tokyo-night` | 选择跟随系统（system）或 9 套内置主题：暗色、浅色、黑白撞色、午夜、墨韵、墨夜、赛博、石板灰、东京夜。 | Choose Follow System (`system`) or any of the 9 built-in themes: Dark, Light, Black & White, Midnight, Ink Charm, Ink Night, Cyber, Slate, or Tokyo Night. |
+| 主题 / Theme | `system` / `flint-paper` / `flint-obsidian` / `flint-prism-obsidian` / `flint-prism-warm` / `flint-prism-crystal` / `flint-prism-alabaster` / `openbitfun-light` / `openbitfun-monochrome` / `openbitfun-slate` / `openbitfun-dark` / `openbitfun-midnight` / `openbitfun-china-style` / `openbitfun-china-night` / `openbitfun-cyber` / `openbitfun-tokyo-night` | 选择跟随系统（system）或 9 套内置主题：暗色、浅色、黑白撞色、午夜、墨韵、墨夜、赛博、石板灰、东京夜。 | Choose Follow System (`system`) or any of the 9 built-in themes: Dark, Light, Black & White, Midnight, Ink Charm, Ink Night, Cyber, Slate, or Tokyo Night. |
 | 界面语言 / Interface language | `zh-CN` / `en-US` / `zh-TW` | 在简体中文（zh-CN）、English（en-US）与繁體中文（zh-TW）之间切换界面语言（图形界面入口位于“应用与界面 → 通用”）。 | Switch UI language among Simplified Chinese (`zh-CN`), English (`en-US`), and Traditional Chinese (`zh-TW`) (graphical selector lives in Application & Interface → General). |
+| 界面字号档位 / UI font size preset | `compact` / `small` / `default` / `medium` / `large` / `custom` | 选择全局界面字号档位：compact（紧凑）、small（小）、default（默认）、medium（中等）、large（大）或 custom（自定义像素）。 | Choose the global UI font-size preset: `compact`, `small`, `default`, `medium`, `large`, or `custom`. |
+| 自定义界面字号（px） / Custom UI font size (px) | `integer` (12–20) / `null` | 设置 12–20 px 的自定义全局界面字号（设置非空值时会自动切换为 custom 档位；设为 null 清除自定义像素）。 | Set a custom global UI font size from 12 to 20 px (setting a non-null pixel value selects the `custom` level; `null` clears it). |
 
 ## 可以直接对智能体说 / Try saying
 

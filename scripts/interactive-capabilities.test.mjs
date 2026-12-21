@@ -31,12 +31,12 @@ test('historical settings wire targets resolve through the current presentation 
   });
   const input = runtimeCatalog.capabilities.find(({ id }) => id === 'setting.application.input');
   const btwClose = input.items.find(({ id }) => id === 'btw-close-confirmation');
-  assert.deepEqual(btwClose.destination, { kind: 'settings', pageId: 'application.voice', sectionId: 'btw-close-confirmation' });
+  assert.deepEqual(btwClose.destination, { kind: 'settings', pageId: 'application.input', sectionId: 'btw-close-confirmation' });
   assert.deepEqual(projectSettingsCatalogDestination(input.id, btwClose.destination, btwClose.id), {
-    kind: 'settings', pageId: 'ai.session-memory', sectionId: 'btw',
+    kind: 'settings', pageId: 'ai.session', sectionId: 'btw',
   });
   assert.deepEqual(projectSettingsCatalogDestination('legacy', { kind: 'settings', pageId: 'application.input', sectionId: 'btw-close-confirmation' }), {
-    kind: 'settings', pageId: 'ai.session-memory', sectionId: 'btw',
+    kind: 'settings', pageId: 'ai.session', sectionId: 'btw',
   });
   const computerUse = runtimeCatalog.capabilities.find(({ id }) => id === 'feature.computer-use');
   assert.deepEqual(projectSettingsCatalogDestination(computerUse.id, computerUse.destination), {
@@ -235,16 +235,15 @@ test('every product Agent tool is mapped to a user capability or explicitly clas
   assert.ok(item('setting.tools.mcp', 'resources').control.tools.includes('ReadMCPResource'));
 });
 
-test('the built-in browser manual covers its element picker in both languages', () => {
+test('the browser manual covers fingerprint browser profiles and native CDP control in both languages', () => {
   const { publicCatalog } = buildCapabilityCatalog();
   const browser = publicCatalog.capabilities.find(({ id }) => id === 'feature.browser');
   assert.ok(browser);
   assert.ok(browser.items.some(({ id, titleZh, titleEn }) =>
-    id === 'element-picker' && titleZh.includes('元素选择器') && /element picker/iu.test(titleEn)));
+    id === 'fingerprint-browser-profiles' && titleZh.includes('指纹浏览器') && /fingerprint browser/iu.test(titleEn)));
   assert.ok(browser.items.some(({ id, titleZh, titleEn }) =>
-    id === 'element-context' && titleZh.includes('CSS 路径') && /session context/iu.test(titleEn)));
-  assert.ok(browser.searchTerms.includes('启动元素选择器，悬停时高亮页面元素并显示标签、ID 和 Class'));
-  assert.ok(browser.searchTerms.includes('Start the element picker to highlight hovered elements and show tag, ID, and class details'));
+    id === 'native-browser-cdp-control' && titleZh.includes('Chrome') && /CDP/iu.test(titleEn)));
+  assert.equal(browser.agentControl.tool, 'Playbook');
 });
 
 test('the files and editor manual exposes provider-backed actions without retired LSP facts', async () => {
@@ -260,54 +259,22 @@ test('the files and editor manual exposes provider-backed actions without retire
   assert.equal(technicalMap.commands.some(({ id }) => id.startsWith('lsp_')), false);
 });
 
-test('built-in and external browsers share one agent action contract', async () => {
+test('fingerprint browser and Slipwing control surfaces remain backed by real settings views', async () => {
   const { publicCatalog } = buildCapabilityCatalog();
   const browser = publicCatalog.capabilities.find(({ id }) => id === 'feature.browser');
   assert.ok(browser);
-  assert.ok(browser.items.some(({ id }) => id === 'agent-page-automation'));
-  assert.ok(browser.items.some(({ id }) => id === 'shared-browser-action-contract'));
-  assert.ok(browser.searchTerms.some((term) => /智能体.*内置网页/u.test(term)));
-  assert.ok(browser.searchTerms.some((term) => /one BrowserActions/iu.test(term)));
-  assert.equal(browser.agentControl.tool, 'ControlHub');
-  assert.ok(browser.agentControl.workflowZh.some((step) => step.includes('browser.navigate') && step.includes('observe')));
-  assert.ok(browser.agentControl.workflowEn.some((step) => step.includes('browser.navigate') && step.includes('observe')));
-  assert.ok(browser.agentControl.workflowEn.some((step) => /user authorized in Settings/iu.test(step)));
-  assert.ok(browser.agentControl.workflowZh.some((step) => step.includes('OpenBitFunControl') && step.includes('about:blank')));
-  assert.ok(browser.agentControl.workflowEn.some((step) => /share.*contract/iu.test(step)));
-  assert.ok(browser.agentControl.workflowEn.some((step) => /OpenBitFunControl/iu.test(step) && /about:blank/iu.test(step)));
+  assert.ok(browser.items.some(({ id }) => id === 'fingerprint-browser-profiles'));
+  assert.ok(browser.items.some(({ id }) => id === 'native-browser-cdp-control'));
+  assert.equal(browser.agentControl.tool, 'Playbook');
 
-  const actions = await read(
-    'src/crates/assembly/core/src/agentic/tools/browser_control/actions.rs',
+  const fpSection = await read(
+    'src/web-ui/src/app/scenes/settings/pages/tools/FingerprintBrowserSection.tsx',
   );
-  const clientContract = await read(
-    'src/crates/assembly/core/src/agentic/tools/browser_control/automation_client.rs',
+  const deviceControl = await read(
+    'src/web-ui/src/app/scenes/settings/pages/tools/DeviceControlSettingsPage.tsx',
   );
-  const cdpAdapter = await read(
-    'src/crates/assembly/core/src/agentic/tools/browser_control/cdp_client.rs',
-  );
-  const builtinCoreAdapter = await read(
-    'src/crates/assembly/core/src/agentic/tools/browser_control/builtin_browser.rs',
-  );
-  const builtinDesktopAdapter = await read('src/apps/desktop/src/builtin_browser_host.rs');
-  const controlHub = await read(
-    'src/crates/assembly/core/src/agentic/tools/implementations/control_hub_tool.rs',
-  );
-  const browserSurface = await read(
-    'src/web-ui/src/app/scenes/browser/useEmbeddedBrowserWebview.ts',
-  );
-
-  assert.match(actions, /client: &'a dyn BrowserAutomationClient/u);
-  assert.match(clientContract, /trait BrowserAutomationClient/u);
-  assert.match(clientContract, /struct BrowserAutomationEvent/u);
-  assert.doesNotMatch(clientContract, /use super::cdp_client/u);
-  assert.match(cdpAdapter, /impl BrowserAutomationClient for CdpClient/u);
-  assert.match(builtinCoreAdapter, /impl BrowserAutomationClient for BuiltInBrowserClient/u);
-  assert.match(builtinDesktopAdapter, /EmbeddedWebviewAutomation/u);
-  assert.doesNotMatch(builtinDesktopAdapter, /SNAPSHOT_SCRIPT|data-cdp-ref|element_center_js/u);
-  assert.match(controlHub, /SHARED_BROWSER_ACTIONS/u);
-  assert.match(controlHub, /BrowserActions::new\(target\.client\(\)\)/u);
-  assert.match(browserSurface, /browser_webview_set_agent_target_state/u);
-  assert.doesNotMatch(browserSurface, /BrowserActions|SHARED_BROWSER_ACTIONS/u);
+  assert.match(fpSection, /FingerprintBrowserSection/u);
+  assert.match(deviceControl, /DeviceControlSettingsPage/u);
 });
 
 test('docs, runtime, and technical views are generated projections of one semantic source', async () => {
@@ -359,7 +326,7 @@ test('docs, runtime, and technical views are generated projections of one semant
   assert.deepEqual(interactionSourceFiles, [...interactionSourceFiles].sort());
   assert.ok(interactionSourceFiles.every((sourceFile) => !sourceFile.includes('/generated/')));
   assert.ok(interactionAudit.files.some(({ sourceFile }) =>
-    sourceFile.endsWith('/BrowserPanel.tsx')));
+    sourceFile.endsWith('/FingerprintBrowserSection.tsx')));
   assert.ok(interactionAudit.files.some(({ sourceFile }) =>
     sourceFile.endsWith('/AssistantConfigPage.tsx')));
   assert.ok(interactionAudit.files.some(({ sourceFile }) =>
@@ -446,14 +413,10 @@ test('GUI, Agent, CLI, and Peer config writes converge on the ProductControl exe
   const desktopConfigApi = await read('src/apps/desktop/src/api/config_api.rs');
   const desktopHost = await read('src/apps/desktop/src/openbitfun_control_host.rs');
   const sharedExecutor = await read(
-    'src/crates/assembly/core/src/agentic/tools/openbitfun_control_config.rs',
+    'src/crates/assembly/core/src/service/product_control/openbitfun_control_config.rs',
   );
   const controlTool = await read(
     'src/crates/assembly/core/src/agentic/tools/implementations/openbitfun_control_tool.rs',
-  );
-  const cliConfigHost = await read('src/apps/cli/src/peer_host/commands/config.rs');
-  const cliProductControlHost = await read(
-    'src/apps/cli/src/peer_host/commands/product_control.rs',
   );
 
   assert.match(productControlApi, /product_control_invoke/u);
@@ -472,10 +435,6 @@ test('GUI, Agent, CLI, and Peer config writes converge on the ProductControl exe
   assert.match(sharedExecutor, /struct SharedProductControlExecutor/u);
   assert.match(sharedExecutor, /configure_legacy_path/u);
   assert.match(controlTool, /global_shared_product_control_executor/u);
-  assert.match(cliConfigHost, /configure_legacy_path/u);
-  assert.doesNotMatch(cliConfigHost, /config_service\.set_config/u);
-  assert.match(cliProductControlHost, /global_shared_product_control_executor/u);
-  assert.match(cliProductControlHost, /ProductControlSource::Peer/u);
   assert.match(generatedBindings, new RegExp(publicCatalog.digest, 'u'));
   assert.match(generatedBindings, /ProductControlOptionIdsByCapability/u);
 });
@@ -562,10 +521,10 @@ test('public playbook metadata enriches docs and website while keeping runtime c
     'feature.personal-assistants',
     'feature.files-editor',
     'feature.terminal',
-    'feature.cli-tui',
     'feature.git',
     'feature.code-review',
     'feature.browser',
+    'feature.miniapps',
   ]) {
     const pub = publicById.get(id);
     const lean = frontendById.get(id);
@@ -586,8 +545,8 @@ test('public playbook metadata enriches docs and website while keeping runtime c
     assert.ok(lean.items.every((item) => !Object.hasOwn(item, 'descriptionZh')));
   }
 
-  const cliDoc = await read('docs/interactive-capabilities/capabilities/feature.cli-tui.md');
-  assert.match(cliDoc, /## 适用场景 \/ When to use it/u);
-  assert.match(cliDoc, /## 实用贴士 \/ Good to know/u);
-  assert.match(cliDoc, /说明：/u);
+  const browserDoc = await read('docs/interactive-capabilities/capabilities/feature.browser.md');
+  assert.match(browserDoc, /## 适用场景 \/ When to use it/u);
+  assert.match(browserDoc, /## 实用贴士 \/ Good to know/u);
+  assert.match(browserDoc, /说明：/u);
 });

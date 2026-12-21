@@ -26,7 +26,7 @@ Manage AI providers and subscription accounts in one place, assign Primary, Fast
 
 ## 完整功能清单 / Everything included
 
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 添加内置或自定义供应商、探测 Magpie 网关与配置独立生图服务
+- **智能体可直接控制 / Direct Agent control** · 添加内置或自定义供应商、探测 Magpie 网关与配置独立生图服务
   - Add built-in or custom providers, probe Magpie gateways, and set up standalone image services
   - 说明：除主流厂商与兼容端点外，还支持一键探测 Magpie 网关批量导入模型，以及按 OpenAI Images 或阿里云百炼（DashScope Native）方言配置独立生图服务（含分辨率、质量、透明背景、水印与提示词扩展）。
   - Why & how: Supports built-in vendors, custom compatible endpoints, one-click Magpie gateway discovery, and standalone image services using OpenAI Images or DashScope Native dialects (with resolution, quality, background, watermark, and prompt extension controls).
@@ -38,7 +38,7 @@ Manage AI providers and subscription accounts in one place, assign Primary, Fast
   - Sign in to Codex, ZCode, OpenCode, Grok, Hermes, and multi-account subscription pools
   - 说明：支持浏览器或设备码授权登录（含智谱国内版与 Z.ai 国际版 ZCode），可在卡片上直观查看 OpenCode 与 Grok 实时额度面板，并将多个账号编成订阅池在限流时自动故障轮换。
   - Why & how: Sign in via browser or device code (including ZCode CN and Z.ai Intl), view live OpenCode and Grok quota panels, and group multiple accounts into a subscription pool that rotates automatically on rate limits.
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 选择主模型、快速模型、经济模型以及图像理解、图像生成和语音识别默认模型
+- **智能体可直接控制 / Direct Agent control** · 选择主模型、快速模型、经济模型以及图像理解、图像生成和语音识别默认模型
   - Choose Primary, Fast, Economy, image-understanding, image-generation, and speech-recognition defaults
   - 说明：主模型承担主力编码与推理，快速模型负责自动标题与即时交互，经济模型承接轻量后台或智能路由分流；主模型不含对应多模态能力时，可单独指定视觉、生图与语音模型。
   - Why & how: Primary drives core coding and reasoning, Fast powers snappy helpers like session titles, and Economy handles lightweight background or routed turns, complemented by dedicated vision, image-generation, and speech slots.
@@ -50,7 +50,7 @@ Manage AI providers and subscription accounts in one place, assign Primary, Fast
   - Configure Smart Mode routing with Primary, Economy, and router classifier models
   - 说明：当执行宿主支持模型路由时，可在“智能模式”弹窗中绑定主模型、经济模型与路由分类模型并一键测试连通性，在会话中选择智能模式后即可按任务复杂度自动分流。
   - Why & how: When the execution host supports model routing, open the Smart Mode dialog to pair Primary, Economy, and router classifier models with built-in connectivity checks so turns automatically route by complexity.
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 测试模型连接或实测图像生成服务，并刷新运行时客户端
+- **智能体可直接控制 / Direct Agent control** · 测试模型连接或实测图像生成服务，并刷新运行时客户端
   - Test model connections or standalone image generation and refresh the runtime client
   - 说明：随时验证供应商密钥与网络连通性；注意对独立图像生成服务点击测试会真实调用生图接口生成图片，可能消耗对应平台的额度。
   - Why & how: Verify provider credentials and network reachability anytime; note that testing a standalone image service generates a real sample image and may consume provider quota.
@@ -58,7 +58,7 @@ Manage AI providers and subscription accounts in one place, assign Primary, Fast
   - Set or disable First response timeout and Response idle timeout (600s default)
   - 说明：两项默认均为 600 秒，留空（或设为 null）表示不设超时；深度推理模型首段输出较慢时可调高“首次响应超时”，修改后分别点击“保存首次响应超时”或“保存响应超时”。
   - Why & how: Both default to 600 seconds, and leaving a field blank (or null) disables that timeout; raise First response timeout for long-thinking models, then click Save first response timeout or Save response timeouts.
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 配置 AI 请求使用的 HTTP / HTTPS / SOCKS5 网络代理与绕过规则
+- **智能体可直接控制 / Direct Agent control** · 配置 AI 请求使用的 HTTP / HTTPS / SOCKS5 网络代理与绕过规则
   - Configure HTTP, HTTPS, or SOCKS5 network proxies and bypass rules for AI requests
   - 说明：仅作用于模型请求流量，支持认证凭据与免代理域名列表（如内网网关或本地地址），在“更多设置”填写后点击代理区块的“保存”生效。
   - Why & how: Applies specifically to AI model traffic with optional proxy credentials and bypass hosts (such as localhost or intranet gateways); click Save in the proxy section under More settings after editing.
@@ -74,6 +74,10 @@ Manage AI providers and subscription accounts in one place, assign Primary, Fast
   - Inspect models.dev catalog sync status, refresh manually, and reveal the local cache folder
   - 说明：同步最新的模型上下文长度、视觉/工具支持与推理挡位元数据，无外网环境时自动沿用本地缓存。
   - Why & how: Keep context-window sizes, vision/tool support flags, and reasoning metadata up to date while seamlessly falling back to the local cache offline.
+- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 配置图像生成、语音输入与多媒体模型通道
+  - Configure image generation, speech input, and media model endpoints
+  - 说明：集中管理默认图像生成服务、语音识别（STT）和语音播报偏好。
+  - Why & how: Manage default image generation providers, speech-to-text recognition, and voice preferences.
 
 ## 怎么用 / How to use it
 
@@ -92,7 +96,12 @@ Manage AI providers and subscription accounts in one place, assign Primary, Fast
 
 | 操作 / Action | 中文说明 | English description |
 | --- | --- | --- |
-| 打开对应界面 / Open the UI | 进入 OpenBitFun 中对应的功能界面。 | Open the matching feature in OpenBitFun. |
+| 列出已配置模型与默认槽位 / List configured models and default slots | 只读返回当前宿主已配置的模型清单及默认槽位分配；API Key 严格脱敏，仅返回 hasApiKey 状态。 | Read-only listing of configured models and default slot assignments; API keys are never echoed, returning only `hasApiKey`. |
+| 添加 AI 模型配置 / Add an AI model configuration | 向当前宿主添加一条模型配置（支持 openai / responses / anthropic / gemini 格式及可选主/快/经济默认分配），写入后自动刷新模型客户端缓存且不回显密钥。 | Add a model configuration on the executing host (`openai`, `responses`, `anthropic`, or `gemini`, with optional default-slot assignment), refreshing AI client caches without echoing secrets. |
+| 更新已有模型配置 / Update an existing model configuration | 按 modelId 局部更新模型名称、端点、格式、能力或启用状态；未传入的字段与既有 API Key 会原样保留。 | Patch fields of an existing model by `modelId`; omitted fields and any existing API key are preserved intact. |
+| 删除已有模型配置 / Delete a model configuration | 按 modelId 删除指定模型配置，并自动清理指向该模型的默认槽位引用（破坏性操作，需用户显式确认）。 | Delete a model configuration by `modelId` and clear any default-model slots referencing it (destructive operation requiring explicit confirmation). |
+| 设置默认模型槽位 / Set default model slots | 更新主模型、快速模型、经济模型以及搜索、视觉、生图、语音等默认槽位绑定（传入 null 可清空对应槽位）。 | Assign or clear (`null`) Primary, Fast, Economy, Search, Vision, Image Generation, and Speech Recognition default slots. |
+| 测试模型连通性 / Test model connectivity | 按 modelId 对已配置的模型发起一次真实连通性探测，返回是否成功、耗时毫秒数与错误诊断。 | Run a live connectivity probe against a configured model by `modelId`, returning reachability, latency in ms, and error diagnostics. |
 
 ## 可配置选项 / Configurable options
 
@@ -100,15 +109,19 @@ Manage AI providers and subscription accounts in one place, assign Primary, Fast
 | --- | --- | --- | --- |
 | 首次响应超时 / First response timeout | `integer` (1–86400) / `null` | 发出请求后等待首段有效响应的最长秒数（默认 600 秒）；设为 null（或界面留空）表示不限时，适合深度思考耗时较长的推理模型。 | Maximum seconds to wait for the first valid output after sending a request (600s default); null (or blank in UI) disables the timeout. |
 | 响应间隔超时 / Response idle timeout | `integer` (1–86400) / `null` | 响应开始后等待下一段数据块的最长秒数（默认 600 秒）；设为 null（或界面留空）表示不限时。 | Maximum seconds to wait for the next data chunk after streaming starts (600s default); null (or blank in UI) disables the timeout. |
+| 启用 AI 网络代理 / Enable AI network proxy | `boolean` | 开启或关闭模型请求的 HTTP / HTTPS / SOCKS5 网络代理。 | Enable or disable the HTTP, HTTPS, or SOCKS5 network proxy for AI model requests. |
+| AI 网络代理地址 / AI network proxy URL | `string` | 设置模型请求使用的代理地址（如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080）。 | Proxy endpoint URL for AI model requests (for example `http://127.0.0.1:7890` or `socks5://127.0.0.1:1080`). |
 
 ## 可以直接对智能体说 / Try saying
 
-- “打开模型设置帮我配置默认模型”
-  - “Open model settings so I can pick default models”
+- “帮我添加一个 DeepSeek 模型并设为主模型，顺便测下连通性”
+  - “Add a DeepSeek model, set it as Primary, and test its connection”
+- “列出我当前配置的所有模型和默认模型分配”
+  - “List all configured models and my current default model slots”
 - “深度思考模型经常断流，把首次响应超时调到 900 秒”
   - “Raise the first response timeout to 900 seconds for reasoning models”
-- “我想查看并配置 AI 网络代理”
-  - “Take me to the AI network proxy settings”
+- “把 AI 网络代理改成 http://127.0.0.1:7890 并启用”
+  - “Enable the AI network proxy and point it to http://127.0.0.1:7890”
 
 ## 实用贴士 / Good to know
 

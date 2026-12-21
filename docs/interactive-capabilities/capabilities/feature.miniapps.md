@@ -3,90 +3,92 @@
 id: feature.miniapps
 kind: feature
 category: automation
-title_zh: "星火 (Sparks)"
+title_zh: "Spark 应用"
 title_en: "Sparks"
 ---
 
-# 星火 (Sparks) / Sparks
+# Spark 应用 / Sparks
 
 > 功能 / Feature
 
-用自然语言让智能体直接为你创建或更新带独立交互界面、本地持久存储、后台 Worker 和内置 AI 能力的星火（Spark），并在对话流中即时内联预览、支持固定到星火库或弹出独立窗口。
+用自然语言让智能体直接为你创建或更新带独立交互界面、本地持久存储、后台 Worker 和内置 AI 能力的Spark，并在对话流中即时内联预览、支持固定到Spark库或弹出独立窗口。
 
 Ask an agent in plain language to build or update a Spark with interactive UI, persistent storage, background Worker, and embedded AI—rendered live inline in chat with Pin, Dock, and Pop-out actions.
 
 ## 适用场景 / When to use it
 
-- 需要一个顺手的正则调试器、日志可视化面板、番茄钟或每日站会记录板，在聊天里说清楚需求，几十秒就能生成星火并在对话里直接使用
+- 需要一个顺手的正则调试器、日志可视化面板、番茄钟或每日站会记录板，在聊天里说清楚需求，几十秒就能生成Spark并在对话里直接使用
   - Need a custom regex workbench, log viewer, Pomodoro timer, or personal CRM? Describe it in chat and launch a live Spark in seconds
-- 想把已有星火改成符合自己习惯的布局——让 AI 读取源码更新字段，同时完整保留你之前存好的业务数据
+- 想把已有Spark改成符合自己习惯的布局——让 AI 读取源码更新字段，同时完整保留你之前存好的业务数据
   - Tweak an installed Spark's layout or add an export button—patch it cleanly or test in a customization draft without losing your saved data
-- 让智能体通过 MiniAppBrowser 直接操作你当前打开的星火界面，帮你批量录入或整理里面的内容
+- 让智能体通过 SparkBrowser 直接操作你当前打开的Spark界面，帮你批量录入或整理里面的内容
   - Ask the agent to inspect and operate an open Spark on screen for you while preserving your in-progress drafts
 
 ## 完整功能清单 / Everything included
 
-- **智能体可直接控制 / Direct Agent control** · 列出、查看源码、直接创建、增量更新或删除已安装星火
+- **智能体可直接控制 / Direct Agent control** · 列出、查看源码、直接创建、增量更新或删除已安装Spark
   - List, inspect source, create, update, or delete installed Sparks
-  - 说明：既能在星火库可视化管理、从本地目录导入，也能在聊天里直接让 AI 创建新星火或无损升级已有星火。
+  - 说明：既能在Spark库可视化管理、从本地目录导入，也能在聊天里直接让 AI 创建新Spark或无损升级已有Spark。
   - Why & how: Manage Sparks visually or let the agent list, inspect, compile, patch, and remove installed Sparks directly.
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 按具体文件夹或工作区精细授权，并在星火定制前审查权限变更
+- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 按具体文件夹或工作区精细授权，并在Spark定制前审查权限变更
   - Grant scoped folder or workspace access and review permission diffs before applying
-  - 说明：星火默认受沙盒约束，只有经过你点头授权的路径或工作区才能读写；草稿若新增了权限要求会高亮提醒你审查。
+  - 说明：Spark默认受沙盒约束，只有经过你点头授权的路径或工作区才能读写；草稿若新增了权限要求会高亮提醒你审查。
   - Why & how: Sparks stay sandboxed by default—grant access only to chosen paths or workspaces, and review clear diffs whenever a draft requests new permissions.
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 运行星火前端与后台 Worker、自动安装依赖并管理运行状态
+- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 运行Spark前端与后台 Worker、自动安装依赖并管理运行状态
   - Run Spark UI and background Workers, manage dependencies, and stop workers
   - 说明：不仅能画前端界面，还支持运行后台 Worker 处理数据、安装声明的依赖包、从文件同步重编译或随时停止后台任务。
   - Why & how: Beyond static UI, Sparks can run background JS Workers, install declared dependencies, recompile on sync, and stop workers cleanly.
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 为正式版星火与定制草稿分别提供互不干扰的持久化存储
+- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 为正式版Spark与定制草稿分别提供互不干扰的持久化存储
   - Persist Spark state separately for installed Sparks and customization drafts
-  - 说明：你在星火里记的笔记、配好的参数都会稳妥保存在本地，关掉重开甚至编辑草稿都不会冲掉正式数据。
+  - 说明：你在Spark里记的笔记、配好的参数都会稳妥保存在本地，关掉重开甚至编辑草稿都不会冲掉正式数据。
   - Why & how: Notes, settings, and state inside each Spark persist across restarts while draft experiments use isolated storage.
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 在星火内部直接调用大模型补全、流式对话与专属智能体会话
+- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 在Spark内部直接调用大模型补全、流式对话与专属智能体会话
   - Power Sparks with built-in model completions, chat streams, and agent sessions
-  - 说明：无需在星火里重复配置 API Key，可直接复用客户端已配好的模型能力，打造真正的 AI 原生星火。
+  - 说明：无需在Spark里重复配置 API Key，可直接复用客户端已配好的模型能力，打造真正的 AI 原生Spark。
   - Why & how: Build true AI-native tools without hardcoding API keys—Sparks can call your configured models and run dedicated agent turns.
 - **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 开启定制草稿边改边实时预览，满意后再应用或随时丢弃草稿
   - Create live customization drafts to preview edits before applying or discarding
-  - 说明：想给现有星火大改版？先拉一份草稿实时看效果，改满意了一键合并上线，不满意直接丢弃，零风险试错。
+  - 说明：想给现有Spark大改版？先拉一份草稿实时看效果，改满意了一键合并上线，不满意直接丢弃，零风险试错。
   - Why & how: Experiment freely in a live preview draft—apply changes when they feel right, or discard the draft with zero impact on your installed version.
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 浏览星火的每次修改版本历史，随时一键回滚到旧版本
+- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 浏览Spark的每次修改版本历史，随时一键回滚到旧版本
   - Browse Spark version history and roll back to an earlier release anytime
   - 说明：每次升级或定制都会留下清晰足迹，遇到新版本不顺手或内置更新不想接受时，随时退回熟悉的旧版。
   - Why & how: Every update keeps a version checkpoint so you can revert to a known-good release in seconds if an edit misses the mark.
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 在内置 PPT Live 星火中渲染幻灯片页面
+- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 在内置 PPT Live Spark中渲染幻灯片页面
   - Render slide pages in the built-in PPT Live Spark
-- **由专用智能体工具控制 / Delegated Agent tool** · `InitMiniApp` / `Read` / `Write` / `Edit` / `FinalizeMiniApp` · 由智能体包办星火初始化、前后端编写与编译内联发布
+  - 说明：在内置 PPT Live Spark 中实时预览并导出幻灯片页面，支持逐页渲染与演示核对。
+  - Why & how: Preview and export slide pages in the built-in PPT Live Spark with per-page rendering and presentation checks.
+- **由专用智能体工具控制 / Delegated Agent tool** · `InitSpark` / `Read` / `Write` / `Edit` / `FinalizeSpark` · 由智能体包办Spark初始化、前后端编写与编译内联发布
   - Let an agent scaffold, author, compile, and publish a complete Spark
-  - 说明：AI 会通过 InitMiniApp 初始化星火骨架，写入界面与逻辑后调用 FinalizeMiniApp 编译并在对话中即时内联渲染星火卡片。
-  - Why & how: The agent initializes a Spark workspace with InitMiniApp, writes UI and worker code, and finalizes it with FinalizeMiniApp so it renders inline in chat.
-- **由专用智能体工具控制 / Delegated Agent tool** · `OpenBitFunControl` / `MiniAppBrowser` · 让智能体读懂星火源码并直接在当前窗口帮你交互操作
+  - 说明：AI 会通过 InitSpark 初始化Spark骨架，写入界面与逻辑后调用 FinalizeSpark 编译并在对话中即时内联渲染Spark卡片。
+  - Why & how: The agent initializes a Spark workspace with InitSpark, writes UI and worker code, and finalizes it with FinalizeSpark so it renders inline in chat.
+- **由专用智能体工具控制 / Delegated Agent tool** · `OpenBitFunControl` / `SparkBrowser` · 让智能体读懂Spark源码并直接在当前窗口帮你交互操作
   - Let an agent understand a Spark's source and operate its live UI for you
-  - 说明：AI 能先看懂星火的业务接口与数据结构，再直接在你眼前打开的实例里读取状态、填写或触发动作，且不会弄丢你的未保存草稿。
+  - 说明：AI 能先看懂Spark的业务接口与数据结构，再直接在你眼前打开的实例里读取状态、填写或触发动作，且不会弄丢你的未保存草稿。
   - Why & how: The agent inspects the Spark's semantic bridge and source, then operates the live open instance right in front of you without clobbering drafts.
 
 ## 怎么用 / How to use it
 
-1. 从左侧边栏「星火」（或按 ⌘K / Ctrl+K 搜索「打开星火」）进入星火库，浏览已安装星火
+1. 从左侧边栏「Spark」（或按 ⌘K / Ctrl+K 搜索「打开Spark」）进入Spark库，浏览已安装Spark
    Open Sparks from the left sidebar (or press ⌘K / Ctrl+K → Open Sparks) to browse installed Sparks
-2. 直接在任意会话里告诉智能体你想做什么星火，智能体会创建并在对话中直接内联呈现可交互星火卡片
+2. 直接在任意会话里告诉智能体你想做什么Spark，智能体会创建并在对话中直接内联呈现可交互Spark卡片
    Describe any tool you want in chat—the agent builds it and renders an interactive InlineSparkCard directly in the conversation
-3. 在内联星火卡片顶部可一键固定到星火库、停靠或弹出独立窗口，随时复用
+3. 在内联Spark卡片顶部可一键固定到Spark库、停靠或弹出独立窗口，随时复用
    Pin to the Sparks Library, dock in the workspace, or pop out to a standalone window directly from the inline card topbar
-4. 需要二次改造时，既可直接让智能体修改指定星火，也可开启定制草稿边改边预览，不满意随时回滚旧版本
+4. 需要二次改造时，既可直接让智能体修改指定Spark，也可开启定制草稿边改边预览，不满意随时回滚旧版本
    Iterate anytime by asking the agent to update the Spark, opening a live customization draft, or rolling back in version history
 
-入口 / Entry: 左侧边栏「星火」，或按 ⌘K / Ctrl+K → 打开星火（常用星火可固定到左侧边栏） / Left sidebar → Sparks, or press ⌘K / Ctrl+K → Open Sparks (favorite Sparks can also be pinned to the left sidebar) (`⌘K / Ctrl+K`)
+入口 / Entry: 左侧边栏「Spark」，或按 ⌘K / Ctrl+K → 打开Spark（常用Spark可固定到左侧边栏） / Left sidebar → Sparks, or press ⌘K / Ctrl+K → Open Sparks (favorite Sparks can also be pinned to the left sidebar) (`⌘K / Ctrl+K`)
 
 ## 智能体可替你做什么 / What an agent can do for you
 
 | 操作 / Action | 中文说明 | English description |
 | --- | --- | --- |
-| 列出已安装星火 / List installed Sparks | 读取产品宿主上的已安装星火及版本。 | Read installed Sparks and versions from the product host. |
-| 读取星火源码 / Inspect a Spark | 按星火 ID 读取可编辑字段、源码、权限和版本，不返回控制端路径。 | Read editable fields, source, permissions and version by Spark ID without controller-local paths. |
-| 创建星火 / Create a Spark | 直接提交名称和源码，编译并保存为星火；无需源码仓库或构建工具。 | Compile and install a Spark name and source directly in Flint, without a repository or build tools. |
-| 修改星火 / Update a Spark | 按星火 ID 修改指定字段，保留未提供的源码和用户数据，通知已打开的星火刷新。expectedVersion 可防止覆盖新的修改。 | Patch specified fields by Spark ID, preserve omitted source and user data, and notify open runtimes. expectedVersion guards against stale edits. |
-| 删除星火 / Delete a Spark | 按星火 ID 停止后台任务并删除星火；仅在用户明确要求删除时使用。 | Stop the worker and delete an installed Spark by ID, only on an explicit deletion request. |
+| 列出已安装Spark / List installed Sparks | 读取产品宿主上的已安装Spark及版本。 | Read installed Sparks and versions from the product host. |
+| 读取Spark源码 / Inspect a Spark | 按Spark ID 读取可编辑字段、源码、权限和版本，不返回控制端路径。 | Read editable fields, source, permissions and version by Spark ID without controller-local paths. |
+| 创建Spark / Create a Spark | 直接提交名称和源码，编译并保存为Spark；无需源码仓库或构建工具。 | Compile and install a Spark name and source directly in Flint, without a repository or build tools. |
+| 修改Spark / Update a Spark | 按Spark ID 修改指定字段，保留未提供的源码和用户数据，通知已打开的Spark刷新。expectedVersion 可防止覆盖新的修改。 | Patch specified fields by Spark ID, preserve omitted source and user data, and notify open runtimes. expectedVersion guards against stale edits. |
+| 删除Spark / Delete a Spark | 按Spark ID 停止后台任务并删除Spark；仅在用户明确要求删除时使用。 | Stop the worker and delete an installed Spark by ID, only on an explicit deletion request. |
 
 ## 可配置选项 / Configurable options
 
@@ -96,18 +98,18 @@ Ask an agent in plain language to build or update a Spark with interactive UI, p
 
 ## 可以直接对智能体说 / Try saying
 
-- “帮我创建一个高颜值的极简番茄钟星火”
+- “帮我创建一个高颜值的极简番茄钟Spark”
   - “Create a minimal Pomodoro Spark with daily stats and custom break lengths”
-- “列出我目前已安装的所有星火”
+- “列出我目前已安装的所有Spark”
   - “List all the Sparks installed on this machine”
-- “把「每日清单」星火里的按钮改成圆角并加上按标签筛选功能”
+- “把「每日清单」Spark里的按钮改成圆角并加上按标签筛选功能”
   - “Update my Daily Notes Spark with tag filtering while keeping my saved notes”
-- “打开我的星火库”
+- “打开我的Spark库”
   - “Open my Sparks library”
 
 ## 实用贴士 / Good to know
 
-- 修改星火不丢数据：让智能体直接修改升级星火的界面或逻辑时，会自动保留你已经保存在该星火里的用户数据，并通知已打开的窗口实时刷新。
+- 修改Spark不丢数据：让智能体直接修改升级Spark的界面或逻辑时，会自动保留你已经保存在该Spark里的用户数据，并通知已打开的窗口实时刷新。
   - Updates preserve your data: patching an installed Spark updates its code and refreshes open tabs without wiping your stored Spark data.
 - 草稿沙盒放心试错：大改功能时使用定制草稿，草稿拥有独立的存储和权限对比提示，确认应用前完全不影响正式版。
   - Safe customization drafts: drafts keep separate storage and show permission diffs upfront so experiments never break your live Spark.

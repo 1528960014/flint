@@ -46,6 +46,10 @@ Configure interface language, launch at login, sleep prevention during active ru
   - Independently toggle turn-completion and permission-request notifications
   - 说明：两项默认均开启。当你切到浏览器或终端干别的事时，智能体跑完任务或卡在权限审批上都会发系统通知提醒你，避免干等。
   - Why & how: Both are enabled by default. When Flint is in the background, you get a native OS notification as soon as a turn finishes or an agent needs approval.
+- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 管理已保存的 SSH 远程主机、端口转发与跨设备远控开关
+  - Manage saved SSH hosts, port forwards, and remote device control
+  - 说明：集中查看并维护已保存的 SSH 连接、活动端口转发与远程设备访问开关。
+  - Why & how: Review and manage saved SSH connections, active port forwards, and remote device access toggles in one place.
 
 ## 怎么用 / How to use it
 

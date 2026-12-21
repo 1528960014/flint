@@ -26,54 +26,18 @@ Preview local dev servers and web pages right beside your chat: click any DOM no
 
 ## 完整功能清单 / Everything included
 
-- **由专用智能体工具控制 / Delegated Agent tool** · `ControlHub` · 输入完整网址、本地域名或开发服务端口并在 Flint 内打开
-  - Open full URLs, local hostnames, or development-service ports inside Flint
-  - 说明：支持直接输入 `localhost:5173`、局域网预览地址、外部文档链接，或直接预览工作区内的本地 HTML 文件。
-  - Why & how: Enter `localhost:5173`, LAN preview hosts, public documentation URLs, or open local HTML files right inside Flint.
-- **由专用智能体工具控制 / Delegated Agent tool** · `ControlHub` · 既可作为独立浏览器场景，也可在会话旁的辅助面板中打开
-  - Use the browser as a standalone scene or an auxiliary panel beside a session
-  - 说明：当你在会话中呼出浏览器时，它会自动停靠在对话旁边的分栏里，方便边聊边看实时渲染效果；也可拖拽到顶部成为独立场景标签。
-  - Why & how: Opens automatically in the split pane beside an active chat for side-by-side UI iteration, or runs as a full-width scene tab.
-- **由专用智能体工具控制 / Delegated Agent tool** · `ControlHub` · 启动元素选择器，悬停时高亮页面元素并显示标签、ID 和 Class
-  - Start the element picker to highlight hovered elements and show tag, ID, and class details
-  - 说明：点击浏览器地址栏旁的拾取按钮进入指哪打哪模式，鼠标移过之处会实时浮现半透明蓝色高亮框与节点标签信息。
-  - Why & how: Click the inspector button in the browser toolbar to hover over live DOM nodes with a blue highlight overlay showing tag, ID, and class names.
-- **由专用智能体工具控制 / Delegated Agent tool** · `ControlHub` · 点击元素后捕获 CSS 路径、属性、文本和 HTML，并加入当前会话上下文
-  - Click an element to capture its CSS path, attributes, text, and HTML into the current session context
-  - 说明：点选目标元素后无需手动复制粘贴选择器，节点特征会自动变成上下文标签插入你正在编写的聊天草稿中。
-  - Why & how: Clicking a highlighted element automatically inserts a structured context chip with its CSS selector, attributes, text, and outerHTML into your chat composer.
-- **由专用智能体工具控制 / Delegated Agent tool** · `ControlHub` · 再次点击选择按钮或按 Esc 取消元素选择并清理高亮
-  - Click the picker again or press Escape to cancel selection and remove overlays
-  - 说明：不想选了随时按一下 Esc 或再点一次拾取图标，页面立即恢复正常点击与滚动交互。
-  - Why & how: Press Escape or click the picker button again anytime to clear highlight overlays and return to normal page interaction.
-- **由专用智能体工具控制 / Delegated Agent tool** · `ControlHub` / `Playbook` · 让智能体对内置网页执行快照、读取、点击、悬停、填写、按键、滚动、等待、脚本求值和截图
-  - Let an agent snapshot, read, click, hover, fill, press keys, scroll, wait, evaluate scripts, and capture the built-in page
-  - 说明：智能体可以先观察页面结构拿到精确的元素引用，再模拟真实用户操作走完端到端流程并截图验收。
-  - Why & how: Agents inspect structured page snapshots, interact with current element refs, run scripts, and capture screenshots to verify end-to-end UI flows.
-- **由专用智能体工具控制 / Delegated Agent tool** · `WebSearch` / `WebFetch` · 让智能体搜索公开网页并按需抓取指定页面正文用于技术查证
-  - Let an agent search the web and fetch clean article text on demand for fast research
-  - 说明：只需查公开 API 文档或报错信息时，智能体会用轻量的网页搜索与正文抓取快速核实，不必每次大动干戈拉起可视浏览器。
-  - Why & how: When checking public docs or error messages that don’t need clicks or login state, the Agent uses fast WebSearch + WebFetch instead of spinning up a browser window.
-- **由专用智能体工具控制 / Delegated Agent tool** · `ControlHub` · 使用后退、前进和地址栏顺畅浏览页面访问历史
-  - Navigate page history with Back, Forward, and the address bar
-  - 说明：具备熟悉的浏览器前进、后退与地址输入体验，方便在多级路由页面间来回验证。
-  - Why & how: Move back and forth across client-side and multi-page routes with standard address-bar and history controls.
-- **由专用智能体工具控制 / Delegated Agent tool** · `ControlHub` · 一键刷新页面，并实时同步当前 URL、加载进度与错误提示
-  - Reload pages and synchronize the live URL, loading state, and error feedback
-  - 说明：当开发服务器还没启动完成或端口填错时，会给出清晰的加载状态与错误反馈，改好后点刷新即可重连。
-  - Why & how: Surfaces clear loading indicators and connection errors while dev servers boot up, with one-click reload when ready.
-- **由专用智能体工具控制 / Delegated Agent tool** · `ControlHub` · 内置 WebView 与外部 CDP 浏览器共用同一套 BrowserActions 参数、元素引用、结果与错误契约
-  - Use one BrowserActions parameter, element-ref, result, and error contract across the built-in WebView and external CDP browsers
-  - 说明：无论目标选内置浏览器还是你本机的外部 Chrome/Edge，智能体的操作方式完全一致，行为稳定可预期。
-  - Why & how: Whether targeting the built-in WebView or an external Chrome/Edge instance over CDP, the Agent uses the exact same action semantics and error reporting.
-- **由专用智能体工具控制 / Delegated Agent tool** · `ControlHub` · 通过 target 选择内置或外部浏览器，并用 session_id、URL 或标题精确定位页面
-  - Choose the built-in or external browser with target and locate a page by session_id, URL, or title
-  - 说明：同时开了多个预览标签也不怕点错窗口：智能体会按会话 ID、网址或页面标题精准锁定你要操作的那一页。
-  - Why & how: Targets the exact open tab you mean by session ID, URL, or page title so automation never clicks into the wrong browser tab.
-- **由专用智能体工具控制 / Delegated Agent tool** · `ControlHub` · 桌面端采用独立原生 WebView 渲染，Web 端回退受限 iframe，并在当前页接管新窗口链接
-  - Render with a native WebView on desktop and a sandboxed iframe on web, opening new-window links cleanly in place
-  - 说明：桌面端原生 WebView 不受普通网页跨域 iframe 拦截限制；页面内带有 `target="_blank"` 的跳转也会自动留在当前面板打开，不会乱弹外部窗口。
-  - Why & how: Desktop uses a native WebView (avoiding typical X-Frame-Options blocks) and intercepts `target="_blank"` links so navigation stays neatly inside your panel.
+- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 内置指纹浏览器内核安装与隔离档案管理
+  - Managed fingerprint browser kernel installation and isolated profile management
+  - 说明：支持一键安装或本地导入 Camoufox / Chromium 内核，为不同站点创建独立指纹档案并按需启动或停止。
+  - Why & how: Install or import Camoufox / Chromium kernels locally and manage isolated browser profiles with one-click launch and stop controls.
+- **由专用智能体工具控制 / Delegated Agent tool** · `Playbook` · 一键接管本机 Chrome / Edge 浏览器（CDP）
+  - One-click local Chrome and Edge browser control over CDP
+  - 说明：通过 Slipwing 运行时接管本机已登录的 Chrome 或 Microsoft Edge，复用已有登录态执行网页操作并随时断开。
+  - Why & how: Connect to an existing local Chrome or Microsoft Edge session via Slipwing over CDP to reuse authenticated tabs and disconnect cleanly at any time.
+- **由专用智能体工具控制 / Delegated Agent tool** · `WebSearch` / `WebFetch` · 让智能体联网检索并读取网页正文
+  - Let the Agent search the web and fetch page content
+  - 说明：无需手动打开浏览器，智能体可直接通过 WebSearch 检索资料并用 WebFetch 抓取目标页面正文。
+  - Why & how: Let the Agent search online with WebSearch and retrieve clean page content with WebFetch without manual browsing.
 
 ## 怎么用 / How to use it
 
@@ -92,9 +56,8 @@ Preview local dev servers and web pages right beside your chat: click any DOM no
 
 | 操作 / Action | 中文说明 | English description |
 | --- | --- | --- |
-| ControlHub · 1 | 用户给出网址时，用 browser.navigate（target=builtin）直接打开，缺少页面时自动创建；需要读取或交互时附带 observe=article 或 snapshot，并复用返回的 session_id；用户只要求显示内置浏览器且没有网址时，改用 OpenBitFunControl 打开 feature.browser 能力根入口，不得臆造 about:blank | When the user supplies a URL, use browser.navigate with target=builtin (creates a page when needed), add observe=article or snapshot for reading/interaction, and keep the returned session_id; when they only want the built-in browser surface, open the feature.browser capability root with OpenBitFunControl and never invent about:blank |
-| ControlHub · 2 | 对同一个 session_id 指定 target 为 builtin；选择已打开页面时，用 browser.connect 和唯一匹配的 target_url 或 target_title；快照、点击、填写、滚动和截图等动作与外部 CDP 浏览器共用同一套契约 | Address that session_id with target set to builtin; to select an existing page, use browser.connect with a unique target_url or target_title match. Portable actions share the external CDP contract |
-| ControlHub · 3 | 复用 navigate 返回的观察结果，只在下一步需要新页面状态时重新快照；涉及用户账号登录态时，优先使用用户在设置中已授权连接的 external 浏览器，未授权时请用户连接，不得自行开启权限；CDP 协议扩展同样需要可用的外接连接 | Reuse the observation returned by navigate; refresh only when the next decision needs new page state. For account/login-dependent work, prefer the external browser the user authorized in Settings; if unavailable, ask the user to connect it and never enable permissions yourself. CDP extensions also require an available external connection |
+| Playbook · 1 | 在设置中安装或导入内置指纹浏览器（Camoufox / Chromium）内核，或通过原生 CDP 一键接管本机 Chrome / Edge 浏览器 | Install or import a managed fingerprint browser kernel (Camoufox / Chromium) in Settings, or connect to your local Chrome / Edge browser over native CDP |
+| Playbook · 2 | 创建隔离指纹档案并通过 Playbook / WebFetch 等能力协同驱动网页自动化与信息采集 | Create isolated browser profiles and pair them with Playbook or WebFetch workflows for reliable browser automation and web research |
 
 ## 可配置选项 / Configurable options
 

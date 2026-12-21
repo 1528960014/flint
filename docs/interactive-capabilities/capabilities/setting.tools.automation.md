@@ -50,14 +50,6 @@ Customize one-click post-coding Quick actions (Commit, Create PR, or custom prom
   - Run handlers on Codex hook events across session, prompt, tool, and stop stages
   - 说明：严格遵循 Codex Hook 事件负载与决策返回结构，可用于上下文注入、命令合规阻断、自动格式化或完成通知。
   - Why & how: Follows the standard Codex hook event payload and decision schema for context injection, pre-tool policy checks, post-edit formatting, or notifications.
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 只读预览外部 AI 应用（如 Claude Code、Codex）的现有 Hook 目录
-  - Browse read-only external-AI hook catalogs from tools like Claude Code and Codex
-  - 说明：自动扫描本机已安装的外部 AI 工具中配置了哪些 Hooks，让你在决定迁移前先看清每条命令的作用。
-  - Why & how: Inspect existing hooks discovered from external AI tools in read-only mode before deciding what to bring over.
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 预览、筛选并应用外部 Hook 导入计划，保留冲突与兼容性提示
-  - Preview, customize, and apply external hook import plans with conflict diagnostics
-  - 说明：将选中的外部 Hooks 安全转换为 Flint 副本并展示事件兼容或同名冲突诊断，绝不改动原外部应用的配置文件。
-  - Why & how: Convert selected external hooks into Flint copies with clear compatibility and conflict diagnostics while leaving original external files untouched.
 
 ## 怎么用 / How to use it
 

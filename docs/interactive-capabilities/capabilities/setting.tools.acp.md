@@ -42,6 +42,10 @@ Connect external CLI coding agents into Flint over Agent Client Protocol (ACP) a
   - Install supported external-agent CLIs or click Predownload ACP to cache adapters
   - 说明：对支持应用内安装的预设可直接触发 CLI 安装，并通过“预下载 ACP”为 Claude Code / Codex 预热适配器缓存；注意 `Oh My Pi (omp)` 需你在系统终端手动安装并加入 `PATH` 后再回来探测。
   - Why & how: Install supported preset CLIs and click Predownload ACP to warm `npx` adapter caches right from Settings; note that `Oh My Pi (omp)` must be installed manually in your system `PATH` before probing.
+- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 在“账号池”页签管理外部智能体 OAuth 账号、额度与自动切号
+  - Manage external-agent OAuth accounts, quotas, and automatic rotation on the Accounts tab
+  - 说明：集中查看已登录的 Antigravity 等外部账号余额、添加新账号或切换活跃凭据。
+  - Why & how: Review quotas, add accounts, or switch active OAuth credentials for external agents in one place.
 - **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 在“SSH”页签探测远程工作区服务器上的可用 ACP 智能体并查看不支持原因
   - Detect available ACP agents on SSH remote hosts on the SSH tab with explicit unsupported reasons
   - 说明：连接 SSH 远程工作区时直接检测远端机器环境，支持刷新探测与按需隐藏条目，绝不拿本机安装的 CLI 冒充远端能力。

@@ -30,50 +30,14 @@ Let agents connect to your everyday Chrome or Edge browser (reusing signed-in we
   - Check Computer Use availability plus Accessibility and Screen Recording status
   - 说明：清楚告诉你当前系统环境支持哪些能力、还差哪一项系统权限没开，不用盲目猜为什么点不动。
   - Why & how: See immediately whether your OS session supports desktop control and exactly which system permissions are granted or missing.
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 在界面内一键触发桌面控制所需的操作系统权限申请
-  - Request required operating-system permissions for desktop control
-  - 说明：直接唤起 macOS 等系统的原生授权弹窗，按指引勾选 Flint（或在 CLI 下勾选所用终端应用）即可。
-  - Why & how: Trigger the native OS consent prompt directly so you can authorize Flint without hunting through menus.
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 直达系统「隐私与安全性」对应设置面板
-  - Jump straight to the matching OS Privacy & Security settings pane
-  - 说明：如果之前点过拒绝导致系统不再弹窗，点一下就能精准跳到系统设置的对应权限列表手动勾选。
-  - Why & how: If an OS prompt was previously dismissed, jump directly to the exact system privacy pane to flip the toggle on.
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 自动发现本机受支持的浏览器并查看实时 CDP 连接状态
-  - Discover installed supported browsers and inspect live CDP connection status
-  - 说明：自动扫描本机已安装的 Chrome、Edge 等 Chromium 内核浏览器，展示当前是否已就绪连通。
-  - Why & how: Automatically scan installed Chromium-based browsers such as Chrome and Edge and show whether a live CDP link is active.
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 启动受控浏览器，或随时连接 / 断开已开启 CDP 的浏览器
-  - Launch browser control, or connect to and disconnect from a CDP-enabled browser
-  - 说明：要用的时候连上让 AI 协作操作，处理私密事务时随时点「断开」切断智能体访问。
-  - Why & how: Connect your browser when you want AI assistance, and disconnect in one click whenever you want private manual browsing.
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 一键配置默认 CDP 远程调试参数并按需优雅重启浏览器
-  - Enable default CDP debugging setup and restart the browser when needed
-  - 说明：不用自己去命令行拼 `--remote-debugging-port` 启动参数，在界面按提示确认即可自动配好并重启生效。
-  - Why & how: Skip manual `--remote-debugging-port` flags—enable the default CDP setup from the UI and restart your browser cleanly when prompted.
 - **由专用智能体工具控制 / Delegated Agent tool** · `ComputerUse` · 获权后由智能体完成画面读取、元素定位、点击、输入与滚动
   - Let authorized agents capture, locate elements, click, type, and scroll
   - 说明：授权完成后，智能体会结合最新画面与无障碍树稳健执行点击、填表和快捷键操作；缺权限时会主动停下提示你。
   - Why & how: Once authorized, the agent combines fresh captures and accessibility trees to click, type, and scroll reliably—and stops to tell you if permissions are missing.
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 在会话控制卡片中实时查看当前受控目标、模式与授权画面预览
-  - Watch the current target, control mode, and live capture preview in the session card
-  - 说明：展开聊天流里的控制状态卡片，就能看清 AI 正在看哪个窗口、虚拟鼠标指在哪里，全程透明不黑盒。
-  - Why & how: Expand the in-chat control status card to see the exact window being shared and where the virtual pointer is acting in real time.
-- **由专用智能体工具控制 / Delegated Agent tool** · `ComputerUse` · 随时一键停止桌面控制会话并立即释放截图与输入占用
-  - Stop the active desktop-control session immediately and release all resources
-  - 说明：无论是对 AI 说“停下”还是直接点控制卡片上的停止按钮，都会立刻终止当前接管并释放屏幕捕获资源。
-  - Why & how: Click Stop on the control card or ask the agent to stop—screen capture and input hooks are released immediately.
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 按单个 App 窗口精细共享，先确认画面再独立授权键鼠控制
-  - Share an individual App window and grant or revoke input control separately
-  - 说明：不必把整个桌面暴露出来——你可以只选定某一个软件窗口给 AI 看，并随时单独开启或收回输入控制权。
-  - Why & how: Keep the rest of your desktop private by picking a single application window to share and toggling input permissions independently.
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 直接在共享预览画面中点击、拖拽、滚动与输入交互
-  - Click, drag, scroll, and type directly through the authorized shared preview
-  - 说明：在获权预览画面上的交互严格绑定当前共享窗口与坐标版本，不会误点到窗口外的其他软件。
-  - Why & how: Interactions inside the preview stay strictly bound to the shared window and authorization revision so clicks never stray elsewhere.
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 按应用可执行文件与控制模式记住常用授权，或随时撤销记忆
-  - Remember or revoke control grants per application executable and input mode
-  - 说明：对信任的常测应用勾选记住后更省心；一旦程序文件更新或请求更高控制模式，会自动重新向你确认。
-  - Why & how: Save time on trusted apps you test repeatedly—if the app binary changes or a different input mode is requested, Flint asks again automatically.
+- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 配置设备与浏览器接管模式及默认浏览器
+  - Configure device and browser control mode and default browser
+  - 说明：在「设备控制」设置页检查本机运行时状态，选择默认接管模式与 Chrome / Edge 默认浏览器并随时断开连接。
+  - Why & how: Inspect local runtime readiness in Device Control settings, choose the default control mode and Chrome / Edge browser, and disconnect at any time.
 
 ## 怎么用 / How to use it
 
