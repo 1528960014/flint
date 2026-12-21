@@ -1657,14 +1657,14 @@ async fn fetch_github_release_for_tag_with_mirror(
                 ) {
                     return Ok(Some(selected));
                 }
-                tracing::debug!(
+                log::debug!(
                     "Update mirror ({mirror}) had no matching release for {}/{}; falling back to GitHub API",
                     std::env::consts::OS,
                     std::env::consts::ARCH
                 );
             }
             Err(err) => {
-                tracing::warn!(
+                log::warn!(
                     "Update mirror metadata fetch failed ({err}); falling back to GitHub Releases API"
                 );
             }
