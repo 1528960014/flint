@@ -1410,7 +1410,7 @@ pub struct AIConfig {
     #[serde(default = "default_slipwing_default_mode")]
     pub slipwing_default_mode: String,
 
-    /// Default Slipwing web browser target: `"clean"`, `"chrome"`, or `"space"`.
+    /// Default Slipwing web browser target: `"clean"`, `"chrome"`, `"edge"`, or `"space"`.
     #[serde(default = "default_slipwing_default_browser")]
     pub slipwing_default_browser: String,
 

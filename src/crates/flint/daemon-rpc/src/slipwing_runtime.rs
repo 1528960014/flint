@@ -36,8 +36,12 @@ pub const SLIPWING_MCP_SERVER_ID: &str = "flint-slipwing";
 pub const SLIPWING_MCP_SERVER_NAME: &str = "slipwing";
 pub const SLIPWING_MIN_NODE_MAJOR: u32 = 22;
 pub const SLIPWING_VALID_MODES: [&str; 4] = ["background", "watch", "record", "direct"];
-pub const SLIPWING_VALID_BROWSERS: [&str; 3] = ["clean", "chrome", "space"];
+pub const SLIPWING_VALID_BROWSERS: [&str; 4] = ["clean", "chrome", "edge", "space"];
 pub const SLIPWING_WEB_SESSION: &str = "agent-desktop-web";
+/// The user's own Microsoft Edge, connected over CDP from its `DevToolsActivePort` file.
+pub const SLIPWING_EDGE_BROWSER: &str = "edge";
+/// Actionable guidance shown whenever an Edge connect cannot reach remote debugging.
+pub const EDGE_REMOTE_DEBUGGING_GUIDE: &str = "Microsoft Edge is not reachable with remote debugging. Open edge://inspect/#remote-debugging in Edge, enable remote debugging, then connect again. 请在 Edge 地址栏打开 edge://inspect/#remote-debugging 并开启远程调试后再连接。";
 // The bundle allows 120s for Chrome approval. The renderer/IPC deadline
 // should exceed this *whole RPC* budget, not just the CLI's approval window.
 const CONNECT_BUDGET: Duration = Duration::from_secs(125);
@@ -175,6 +179,19 @@ pub struct SlipwingBrowserConnectionStatus {
     pub chrome_installed: bool,
     pub chrome_running: bool,
     pub remote_debugging_ready: bool,
+    /// Microsoft Edge probe results; older hosts that never probed Edge keep
+    /// them `false` on the wire, so clients must treat them as additive.
+    #[serde(default)]
+    pub edge_installed: bool,
+    #[serde(default)]
+    pub edge_running: bool,
+    #[serde(default)]
+    pub edge_remote_debugging_ready: bool,
+    /// Which browser the saved route points at when it can be told apart:
+    /// `"chrome"` (auto-connect), `"edge"` (route recorded `browser: "edge"`),
+    /// `"wisp"` (BiDi engine), or `None` for a custom CDP endpoint of unknown kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connected_browser: Option<String>,
     pub error: Option<String>,
 }
 
@@ -194,6 +211,10 @@ impl Default for SlipwingBrowserConnectionStatus {
             chrome_installed: false,
             chrome_running: false,
             remote_debugging_ready: false,
+            edge_installed: false,
+            edge_running: false,
+            edge_remote_debugging_ready: false,
+            connected_browser: None,
             error: None,
         }
     }
@@ -282,6 +303,10 @@ struct ParsedWebRoute {
     session: String,
     cdp_url: Option<String>,
     bidi_url: Option<String>,
+    /// `browser: "edge"` is recorded by the bundled CLI when a connect targeted Edge.
+    browser: Option<String>,
+    /// `flags: ["--auto-connect"]` marks the user's own Chrome channel.
+    auto_connect: bool,
 }
 
 fn read_saved_web_route(data_dir: &Path) -> Option<ParsedWebRoute> {
@@ -318,7 +343,34 @@ fn read_saved_web_route(data_dir: &Path) -> Option<ParsedWebRoute> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .and_then(|raw| validate_loopback_cdp_url(raw).ok());
-    Some(ParsedWebRoute { session, cdp_url, bidi_url })
+    let browser = json
+        .get("browser")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let auto_connect = json
+        .get("flags")
+        .and_then(Value::as_array)
+        .is_some_and(|flags| flags.iter().any(|f| f.as_str() == Some("--auto-connect")));
+    Some(ParsedWebRoute { session, cdp_url, bidi_url, browser, auto_connect })
+}
+
+/// Best-effort identity of the browser a saved route points at. A custom CDP
+/// endpoint without a recorded `browser` stays `None` instead of guessing.
+fn route_browser_kind(route: &ParsedWebRoute) -> Option<String> {
+    if route.bidi_url.is_some() {
+        return Some("wisp".to_string());
+    }
+    if let Some(browser) = route.browser.as_deref() {
+        if SLIPWING_VALID_BROWSERS.contains(&browser) && browser != "clean" {
+            return Some(browser.to_string());
+        }
+    }
+    if route.auto_connect {
+        return Some("chrome".to_string());
+    }
+    None
 }
 
 fn read_slipwing_pref(data_dir: &Path, key: &str) -> Option<String> {
@@ -397,6 +449,123 @@ async fn probe_local_chrome_environment() -> (bool, bool, bool) {
             });
 
         (chrome_installed, chrome_running, remote_debugging_ready)
+    }
+
+    #[cfg(not(all(target_os = "windows", not(test))))]
+    {
+        (false, false, false)
+    }
+}
+
+/// Parses `%LOCALAPPDATA%\Microsoft\Edge\User Data\DevToolsActivePort`:
+/// line 1 is the debug port, line 2 the browser WebSocket path.
+#[allow(dead_code)] // live behind the Windows probe/tests on other hosts
+fn parse_devtools_active_port(content: &str) -> Result<(u16, String), String> {
+    let mut lines = content.lines().map(str::trim).filter(|line| !line.is_empty());
+    let port_line = lines
+        .next()
+        .ok_or_else(|| "DevToolsActivePort file is empty".to_string())?;
+    let port: u16 = port_line
+        .parse()
+        .map_err(|_| format!("DevToolsActivePort port '{port_line}' is not a valid port"))?;
+    if port == 0 {
+        return Err("DevToolsActivePort port must not be 0".to_string());
+    }
+    let ws_path = lines
+        .next()
+        .ok_or_else(|| "DevToolsActivePort file is missing the browser WebSocket path".to_string())?;
+    if !ws_path.starts_with('/') {
+        return Err(format!(
+            "DevToolsActivePort WebSocket path '{ws_path}' must start with '/'"
+        ));
+    }
+    if ws_path.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("DevToolsActivePort WebSocket path must not contain whitespace or control characters".to_string());
+    }
+    Ok((port, ws_path.to_string()))
+}
+
+/// `%LOCALAPPDATA%\Microsoft\Edge\User Data\DevToolsActivePort`.
+#[allow(dead_code)] // live behind the Windows probe/tests on other hosts
+fn edge_devtools_active_port_path(local_app_data: &Path) -> PathBuf {
+    local_app_data
+        .join("Microsoft")
+        .join("Edge")
+        .join("User Data")
+        .join("DevToolsActivePort")
+}
+
+/// Resolves Edge's loopback browser WebSocket endpoint from its
+/// `DevToolsActivePort` file. Pure over the provided base directory, so tests
+/// can exercise it on every host.
+#[allow(dead_code)] // live behind the Windows probe/tests on other hosts
+fn edge_cdp_url_from_local_app_data(local_app_data: &str) -> Result<String, String> {
+    let base = local_app_data.trim();
+    if base.is_empty() {
+        return Err(EDGE_REMOTE_DEBUGGING_GUIDE.to_string());
+    }
+    let path = edge_devtools_active_port_path(Path::new(base));
+    let content = std::fs::read_to_string(&path).map_err(|err| {
+        format!(
+            "{EDGE_REMOTE_DEBUGGING_GUIDE} (read {}: {err})",
+            path.display()
+        )
+    })?;
+    let (port, ws_path) = parse_devtools_active_port(&content)?;
+    let url = format!("ws://127.0.0.1:{port}{ws_path}");
+    // Defense in depth: the address we hand to the CLI must pass the same
+    // loopback validation an explicit --cdp endpoint goes through.
+    validate_loopback_cdp_url(&url).map_err(|err| format!("{EDGE_REMOTE_DEBUGGING_GUIDE} ({err})"))?;
+    Ok(url)
+}
+
+async fn probe_local_edge_environment() -> (bool, bool, bool) {
+    #[cfg(all(target_os = "windows", not(test)))]
+    {
+        let (edge_installed, edge_remote_debugging_ready) = tokio::task::spawn_blocking(|| {
+            let mut install_candidates: Vec<PathBuf> = Vec::new();
+            for env_key in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+                if let Ok(base) = std::env::var(env_key) {
+                    if !base.is_empty() {
+                        install_candidates.push(
+                            PathBuf::from(base)
+                                .join("Microsoft")
+                                .join("Edge")
+                                .join("Application")
+                                .join("msedge.exe"),
+                        );
+                    }
+                }
+            }
+            let edge_installed = install_candidates.iter().any(|p| p.is_file());
+
+            let edge_remote_debugging_ready = std::env::var("LOCALAPPDATA")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .map(|local| {
+                    edge_devtools_active_port_path(Path::new(&local))
+                })
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .is_some_and(|content| parse_devtools_active_port(&content).is_ok());
+
+            (edge_installed, edge_remote_debugging_ready)
+        })
+        .await
+        .unwrap_or_default();
+
+        let mut cmd = process_manager::create_command("tasklist");
+        cmd.args(["/FI", "IMAGENAME eq msedge.exe", "/FO", "CSV", "/NH"]);
+        let edge_running = run_command_with_timeout(cmd, PROBE_BUDGET)
+            .await
+            .ok()
+            .filter(|out| out.status.success())
+            .is_some_and(|out| {
+                String::from_utf8_lossy(&out.stdout)
+                    .to_ascii_lowercase()
+                    .contains("msedge.exe")
+            });
+
+        (edge_installed, edge_running, edge_remote_debugging_ready)
     }
 
     #[cfg(not(all(target_os = "windows", not(test))))]
@@ -751,6 +920,23 @@ fn workflow_command(node: &Path, workflow: &Path, args: &[String]) -> Result<Com
     Ok(cmd)
 }
 
+/// The browser a connect call targets. An explicit `--cdp` endpoint keeps the
+/// historical Chrome channel; without one, the saved default browser decides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConnectTarget {
+    Chrome,
+    Edge,
+}
+
+impl ConnectTarget {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Chrome => "chrome",
+            Self::Edge => SLIPWING_EDGE_BROWSER,
+        }
+    }
+}
+
 /// Host-agnostic manager for the bundled Slipwing MCP runtime.
 pub struct DaemonSlipwingRuntime {
     data_dir: PathBuf,
@@ -764,6 +950,10 @@ pub struct DaemonSlipwingRuntime {
     prefs_change: Mutex<()>,
     #[cfg(test)]
     node_override: Option<NodeRuntimeProbe>,
+    /// Test-only replacement for reading Edge's DevToolsActivePort, so Edge
+    /// connect flows are exercised on every host without a real Edge install.
+    #[cfg(test)]
+    edge_cdp_override: Option<Result<String, String>>,
 }
 
 impl DaemonSlipwingRuntime {
@@ -784,12 +974,20 @@ impl DaemonSlipwingRuntime {
             prefs_change: Mutex::new(()),
             #[cfg(test)]
             node_override: None,
+            #[cfg(test)]
+            edge_cdp_override: None,
         }
     }
 
     #[cfg(test)]
     pub(crate) fn with_root_override(mut self, root: Option<PathBuf>) -> Self {
         self.root_override = Some(root);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_edge_cdp_override(mut self, result: Result<String, String>) -> Self {
+        self.edge_cdp_override = Some(result);
         self
     }
 
@@ -917,6 +1115,43 @@ impl DaemonSlipwingRuntime {
         settings
     }
 
+    /// The browser preference that actually applies: Slipwing's own
+    /// preferences.json wins, then the Flint AI config default.
+    async fn effective_default_browser(&self) -> String {
+        let dir = self.data_dir.clone();
+        let saved = tokio::task::spawn_blocking(move || read_slipwing_pref(&dir, "browser"))
+            .await
+            .ok()
+            .flatten()
+            .filter(|b| SLIPWING_VALID_BROWSERS.contains(&b.as_str()));
+        match saved {
+            Some(browser) => browser,
+            None => self.load_ai_settings().await.slipwing_default_browser,
+        }
+    }
+
+    /// Resolves Edge's browser WebSocket endpoint from its DevToolsActivePort
+    /// file. Tests inject the answer via `with_edge_cdp_override`.
+    async fn resolve_edge_cdp_url(&self) -> Result<String, String> {
+        #[cfg(test)]
+        if let Some(override_result) = &self.edge_cdp_override {
+            return override_result.clone();
+        }
+        #[cfg(all(target_os = "windows", not(test)))]
+        {
+            let local = std::env::var("LOCALAPPDATA")
+                .map_err(|_| EDGE_REMOTE_DEBUGGING_GUIDE.to_string())?;
+            let url = tokio::task::spawn_blocking(move || edge_cdp_url_from_local_app_data(&local))
+                .await
+                .map_err(|e| format!("Probe Edge DevToolsActivePort: {e}"))??;
+            return Ok(url);
+        }
+        #[cfg(not(all(target_os = "windows", not(test))))]
+        {
+            Err(EDGE_REMOTE_DEBUGGING_GUIDE.to_string())
+        }
+    }
+
     async fn probe_browser_connection(
         &self,
         root: Option<&Path>,
@@ -928,18 +1163,24 @@ impl DaemonSlipwingRuntime {
             .ok()
             .flatten();
 
-        let (chrome_installed, chrome_running, remote_debugging_ready) =
-            probe_local_chrome_environment().await;
+        let (chrome_probe, edge_probe) =
+            tokio::join!(probe_local_chrome_environment(), probe_local_edge_environment());
+        let (chrome_installed, chrome_running, remote_debugging_ready) = chrome_probe;
+        let (edge_installed, edge_running, edge_remote_debugging_ready) = edge_probe;
 
         let Some(route) = saved_route else {
             return SlipwingBrowserConnectionStatus {
                 chrome_installed,
                 chrome_running,
                 remote_debugging_ready,
+                edge_installed,
+                edge_running,
+                edge_remote_debugging_ready,
                 ..Default::default()
             };
         };
 
+        let connected_browser = route_browser_kind(&route);
         let mut status = SlipwingBrowserConnectionStatus {
             status: "stale".to_string(),
             connected: false,
@@ -951,6 +1192,10 @@ impl DaemonSlipwingRuntime {
             chrome_installed,
             chrome_running,
             remote_debugging_ready,
+            edge_installed,
+            edge_running,
+            edge_remote_debugging_ready,
+            connected_browser,
             ..Default::default()
         };
 
@@ -1055,14 +1300,7 @@ impl DaemonSlipwingRuntime {
         };
 
         let default_mode = ai.slipwing_default_mode;
-        let dir = self.data_dir.clone();
-        let default_browser =
-            tokio::task::spawn_blocking(move || read_slipwing_pref(&dir, "browser"))
-                .await
-                .ok()
-                .flatten()
-                .filter(|b| SLIPWING_VALID_BROWSERS.contains(&b.as_str()))
-                .unwrap_or(ai.slipwing_default_browser);
+        let default_browser = self.effective_default_browser().await;
         let browser_connection = self
             .probe_browser_connection(root.as_deref(), receipt)
             .await;
@@ -1327,16 +1565,33 @@ impl DaemonSlipwingRuntime {
             Some(raw) => Some(validate_loopback_cdp_url(raw)?),
             None => None,
         };
-        let cdp_url = validated_cdp_url.as_deref();
         // One deadline, starting before lock acquisition. In particular, a
         // slow approval cannot be followed by fresh prefs and status budgets.
         timeout(budget, async {
             let _route = self.route_change.lock().await;
-            let args = match cdp_url {
-                Some(url) => vec!["connect", "--cdp", url],
-                None => vec!["connect"],
+            // An explicit endpoint always wins; otherwise the saved default
+            // browser decides whether this connects Chrome or Edge.
+            let (resolved_cdp_url, target) = match validated_cdp_url {
+                Some(url) => (Some(url), ConnectTarget::Chrome),
+                None => {
+                    if self.effective_default_browser().await == SLIPWING_EDGE_BROWSER {
+                        let url = self.resolve_edge_cdp_url().await?;
+                        (Some(url), ConnectTarget::Edge)
+                    } else {
+                        (None, ConnectTarget::Chrome)
+                    }
+                }
             };
-            let cmd = self.prepare_workflow(&args).await?;
+            let mut args = match resolved_cdp_url.as_deref() {
+                Some(url) => vec!["connect".to_string(), "--cdp".to_string(), url.to_string()],
+                None => vec!["connect".to_string()],
+            };
+            if target == ConnectTarget::Edge {
+                args.push("--browser".to_string());
+                args.push(SLIPWING_EDGE_BROWSER.to_string());
+            }
+            let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            let cmd = self.prepare_workflow(&arg_refs).await?;
             let out = run_command_with_timeout(cmd, budget).await?;
             let receipt = workflow_receipt("connect", &out)?;
             let data = &receipt["data"];
@@ -1346,7 +1601,7 @@ impl DaemonSlipwingRuntime {
                 return Err("Slipwing did not confirm the requested browser session".into());
             }
             let verified = ConnectedRoute {
-                cdp_url,
+                cdp_url: resolved_cdp_url.as_deref(),
                 tabs: tabs.ok_or("Slipwing did not return a tab count")?,
             };
             let mut status = self.status_with_receipt(Some(&verified)).await;
@@ -1354,8 +1609,9 @@ impl DaemonSlipwingRuntime {
                 return Err("Slipwing did not save the requested browser route".into());
             }
             if set_as_default {
-                let outcome = self.save_and_apply(Preference::Browser, "chrome", events, PREFS_BUDGET).await?;
-                status.default_browser = "chrome".into();
+                let browser = target.as_str();
+                let outcome = self.save_and_apply(Preference::Browser, browser, events, PREFS_BUDGET).await?;
+                status.default_browser = browser.into();
                 status.preference_outcome = Some(outcome);
             }
             Ok(status)
@@ -1391,7 +1647,16 @@ impl DaemonSlipwingRuntime {
         let _route = self.route_change.lock().await;
         // Leave the saved route for workflow.js. The current bundle only
         // forgets it; a later bundle can use it to safely release its connection.
-        // Never close Chrome or kill a potentially shared browser daemon.
+        // Never close Chrome, Edge, or kill a potentially shared browser daemon.
+        let prior_route = {
+            let dir = self.data_dir.clone();
+            tokio::task::spawn_blocking(move || {
+                read_saved_web_route(&dir).and_then(|route| route_browser_kind(&route))
+            })
+            .await
+            .ok()
+            .flatten()
+        };
         let release = self.run_disconnect().await;
 
         let failure = |message: String, forgotten: bool| {
@@ -1416,7 +1681,7 @@ impl DaemonSlipwingRuntime {
             ));
         }
         let mut status = self.get_status().await;
-        if status.default_browser == "chrome" {
+        if matches!(status.default_browser.as_str(), "chrome" | "edge") {
             let outcome = self
                 .save_and_apply(Preference::Browser, "clean", events, PREFS_BUDGET)
                 .await
@@ -1434,8 +1699,13 @@ impl DaemonSlipwingRuntime {
         status.browser_connection.route_forgotten = Some(true);
         status.browser_connection.connection_released = Some(released);
         if !released {
+            let browser_label = match prior_route.as_deref() {
+                Some(SLIPWING_EDGE_BROWSER) => "Edge",
+                Some("wisp") => "the Wisp engine",
+                _ => "Chrome",
+            };
             status.browser_connection.disconnect_note =
-                Some("Saved route removed. Slipwing did not confirm release of the browser connection; Chrome was left open.".into());
+                Some(format!("Saved route removed. Slipwing did not confirm release of the browser connection; {browser_label} was left open."));
         }
         Ok(status)
     }
@@ -1632,16 +1902,16 @@ mod tests {
         let args: Vec<_> = args.iter().map(|arg| arg.to_str().unwrap()).collect();
         let mut code = 0;
         let stdout = match args.as_slice() {
-            ["connect"] | ["connect", "--cdp", _] => {
+            ["connect"] | ["connect", "--cdp", _] | ["connect", "--cdp", _, "--browser", _] => {
                 let flags = match args.get(2) {
                     Some(url) => json!(["--cdp", url, "--pin-tab"]),
                     None => json!(["--auto-connect"]),
                 };
-                fs::write(
-                    route,
-                    json!({"session": SLIPWING_WEB_SESSION, "flags": flags}).to_string(),
-                )
-                .unwrap();
+                let mut route_json = json!({"session": SLIPWING_WEB_SESSION, "flags": flags});
+                if args.get(3) == Some(&"--browser") {
+                    route_json["browser"] = json!(args[4]);
+                }
+                fs::write(route, route_json.to_string()).unwrap();
                 receipt(json!({"connected": true, "session": SLIPWING_WEB_SESSION, "tabs": 2}))
             }
             ["prefs", "set", assignment, "--always"] => {
@@ -2191,6 +2461,198 @@ mod tests {
         assert_eq!(parsed.bidi_url, None);
 
         let _ = std::fs::remove_file(&route);
+    }
+
+    #[test]
+    fn parses_devtools_active_port_and_rejects_garbage() {
+        assert_eq!(
+            parse_devtools_active_port("9333\n/devtools/browser/abc").unwrap(),
+            (9333u16, "/devtools/browser/abc".to_string())
+        );
+        assert_eq!(
+            parse_devtools_active_port("9333\r\n/devtools/browser/abc\r\n").unwrap(),
+            (9333u16, "/devtools/browser/abc".to_string())
+        );
+        for bad in [
+            "",
+            "\n",
+            "not-a-port\n/devtools/browser/abc",
+            "0\n/devtools/browser/abc",
+            "65536\n/devtools/browser/abc",
+            "9333",
+            "9333\ndevtools/browser/abc",
+            "9333\n/devtools/browser/a b",
+        ] {
+            assert!(
+                parse_devtools_active_port(bad).is_err(),
+                "should reject {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn edge_cdp_url_resolves_loopback_ws_from_local_app_data() {
+        let dir = fresh_temp_dir("edge-devtools-port");
+        let port_file = edge_devtools_active_port_path(&dir);
+        fs::create_dir_all(port_file.parent().unwrap()).unwrap();
+        fs::write(&port_file, "9333\n/devtools/browser/abc-123\n").unwrap();
+        let url = edge_cdp_url_from_local_app_data(dir.to_str().unwrap()).unwrap();
+        assert_eq!(url, "ws://127.0.0.1:9333/devtools/browser/abc-123");
+
+        let missing = fresh_temp_dir("edge-missing-port");
+        let err = edge_cdp_url_from_local_app_data(missing.to_str().unwrap()).unwrap_err();
+        assert!(
+            err.contains("edge://inspect/#remote-debugging"),
+            "guidance must be actionable: {err}"
+        );
+        assert!(edge_cdp_url_from_local_app_data("  ").is_err());
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&missing);
+    }
+
+    #[test]
+    fn saved_web_route_exposes_the_connected_browser_kind() {
+        let dir = std::env::temp_dir().join(format!("slipwing-route-kind-{}", std::process::id()));
+        let route = web_route_file(&dir);
+        let kind = |raw: &str| {
+            fs::write(&route, raw).unwrap();
+            read_saved_web_route(&dir).as_ref().and_then(route_browser_kind)
+        };
+        assert_eq!(
+            kind(r#"{"session":"agent-desktop-web","flags":["--auto-connect"]}"#).as_deref(),
+            Some("chrome")
+        );
+        assert_eq!(
+            kind(r#"{"session":"agent-desktop-web","browser":"edge","flags":["--cdp","ws://127.0.0.1:9333/devtools/browser/e"]}"#).as_deref(),
+            Some("edge")
+        );
+        assert_eq!(
+            kind(r#"{"session":"agent-desktop-web","engine":"wisp","bidi":"ws://127.0.0.1:9333/session"}"#).as_deref(),
+            Some("wisp")
+        );
+        assert_eq!(
+            kind(r#"{"session":"agent-desktop-web","flags":["--cdp","http://127.0.0.1:9222"]}"#).as_deref(),
+            None,
+            "a custom CDP endpoint of unknown kind is not guessed"
+        );
+        let _ = fs::remove_file(&route);
+    }
+
+    #[tokio::test]
+    async fn connect_targets_edge_from_the_saved_default_browser_and_records_the_route() {
+        let mut f = Fixture::new("connect-edge");
+        f.runtime
+            .set_default_browser("edge", &f.events)
+            .await
+            .unwrap();
+        let url = "ws://127.0.0.1:9333/devtools/browser/edge-1";
+        f.runtime.edge_cdp_override = Some(Ok(url.to_string()));
+        let status = f
+            .runtime
+            .connect_browser(None, true, &f.events)
+            .await
+            .unwrap();
+        assert!(status.browser_connection.connected);
+        assert_eq!(status.browser_connection.cdp_url.as_deref(), Some(url));
+        assert_eq!(
+            status.browser_connection.connected_browser.as_deref(),
+            Some("edge")
+        );
+        assert_eq!(status.default_browser, "edge");
+        let route: Value = serde_json::from_str(&fs::read_to_string(f.route()).unwrap()).unwrap();
+        assert_eq!(route["browser"], "edge");
+        assert_eq!(route["flags"], json!(["--cdp", url, "--pin-tab"]));
+    }
+
+    #[tokio::test]
+    async fn connect_without_explicit_endpoint_keeps_the_chrome_route_shape() {
+        let f = Fixture::new("connect-chrome-default");
+        let status = f
+            .runtime
+            .connect_browser(None, false, &f.events)
+            .await
+            .unwrap();
+        assert!(status.browser_connection.connected);
+        assert_eq!(status.browser_connection.cdp_url, None);
+        assert_eq!(
+            status.browser_connection.connected_browser.as_deref(),
+            Some("chrome")
+        );
+        let route: Value = serde_json::from_str(&fs::read_to_string(f.route()).unwrap()).unwrap();
+        assert!(
+            route.get("browser").is_none(),
+            "chrome auto-connect keeps the legacy route shape: {route}"
+        );
+    }
+
+    #[tokio::test]
+    async fn connect_edge_without_remote_debugging_reports_actionable_guidance() {
+        let mut f = Fixture::new("connect-edge-error");
+        f.runtime
+            .set_default_browser("edge", &f.events)
+            .await
+            .unwrap();
+        f.runtime.edge_cdp_override = Some(Err(EDGE_REMOTE_DEBUGGING_GUIDE.to_string()));
+        let err = f
+            .runtime
+            .connect_browser(None, false, &f.events)
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("edge://inspect/#remote-debugging"),
+            "guidance must be actionable: {err}"
+        );
+        assert!(!f.route().exists());
+    }
+
+    #[tokio::test]
+    async fn disconnect_resets_an_edge_default_browser_to_clean() {
+        let f = Fixture::new("disconnect-edge");
+        f.runtime
+            .set_default_browser("edge", &f.events)
+            .await
+            .unwrap();
+        fs::write(
+            f.route(),
+            json!({
+                "session": SLIPWING_WEB_SESSION,
+                "browser": "edge",
+                "flags": ["--cdp", "ws://127.0.0.1:9333/devtools/browser/e"]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let status = f.runtime.disconnect_browser(&f.events).await.unwrap();
+        assert!(!f.route().exists());
+        assert_eq!(status.default_browser, "clean");
+        assert_eq!(
+            read_slipwing_pref(f.runtime.data_dir(), "browser").as_deref(),
+            Some("clean")
+        );
+    }
+
+    #[tokio::test]
+    async fn probe_browser_connection_reports_edge_fields_additively() {
+        let f = Fixture::new("probe-edge-fields");
+        let route = web_route_file(f.runtime.data_dir());
+        fs::write(
+            &route,
+            json!({
+                "session": SLIPWING_WEB_SESSION,
+                "browser": "edge",
+                "flags": ["--cdp", "ws://127.0.0.1:9333/devtools/browser/e"]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let status = f.runtime.get_status().await;
+        // Linux/test hosts probe nothing; the route identity must still be reported.
+        assert_eq!(
+            status.browser_connection.connected_browser.as_deref(),
+            Some("edge")
+        );
+        assert_eq!(status.browser_connection.status, "stale");
+        let _ = fs::remove_file(&route);
     }
 
     #[tokio::test]

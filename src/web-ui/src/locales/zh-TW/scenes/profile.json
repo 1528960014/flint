@@ -804,6 +804,8 @@
       "sessionWindowContinue": "續跑：{{title}}",
       "sessionWindowTurns": " · {{count}} 輪",
       "reusedSessionBadge": " · 續跑歷史窗",
+      "historyTruncatedNotice": "工作台僅載入最近 {{shown}} 條任務記錄，歷史累計 {{total}} 條",
+      "historyTruncatedBrowseList": "去清單篩選查看",
       "globalFeed": "全域動態",
       "unifiedApprovalsTitle": "統一待過審",
       "capabilityProfilesTitle": "助理能力畫像卡（唯讀彙整）"

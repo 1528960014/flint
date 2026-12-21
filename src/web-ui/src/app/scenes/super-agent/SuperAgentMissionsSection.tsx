@@ -370,7 +370,12 @@ const SuperAgentMissionsSection: React.FC<SuperAgentMissionsSectionProps> = ({
                 </div>
 
                 <h4 className="sa2-card-title">{mission.title}</h4>
-                {delegation?.progress && <DelegationProgressLine progress={delegation.progress} />}
+                {delegation?.progress && (
+                  <DelegationProgressLine
+                    progress={delegation.progress}
+                    delegationId={delegation.delegationId}
+                  />
+                )}
                 {upstreamMissions.length > 0 && (
                   <div className="sa2-chain-hint" data-testid={`sa-mission-chain-${mission.id}`}>
                     <Link2 size={11} />

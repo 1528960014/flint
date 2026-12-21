@@ -2,7 +2,7 @@
 
 /** The options each workflow command accepts. The command line and the MCP tools both read this table. */
 const COMMAND_OPTIONS = {
-  connect: ['cdp'],
+  connect: ['cdp', 'browser'],
   disconnect: [],
   current: ['window', 'page', 'visible'],
   follow: ['page', 'link', 'button', 'expect-url', 'visible', 'human', 'seed'],

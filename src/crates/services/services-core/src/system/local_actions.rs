@@ -132,6 +132,18 @@ impl LocalSystemProvider {
         Self
     }
 
+    #[cfg(windows)]
+    pub fn open_app_shell(
+        &self,
+        app_name: &str,
+    ) -> Result<PlatformOpenAppOutcome, LocalSystemActionError> {
+        windows_open(app_name)?;
+        Ok(PlatformOpenAppOutcome {
+            via_command: "ShellExecuteW".into(),
+        })
+    }
+
+    #[cfg(not(windows))]
     pub fn open_app_shell(
         &self,
         app_name: &str,
@@ -311,6 +323,19 @@ impl LocalSystemProvider {
             ));
         }
 
+        self.open_validated_url(url)
+    }
+
+    #[cfg(windows)]
+    fn open_validated_url(&self, url: &str) -> Result<LocalOpenOutcome, LocalSystemActionError> {
+        windows_open(url)?;
+        Ok(LocalOpenOutcome {
+            method: "ShellExecuteW".into(),
+        })
+    }
+
+    #[cfg(not(windows))]
+    fn open_validated_url(&self, url: &str) -> Result<LocalOpenOutcome, LocalSystemActionError> {
         let (program, args) = open_url_command(url);
         let status = process_manager::create_command(&program)
             .args(&args)
@@ -423,6 +448,52 @@ fn safe_str_slice(s: &str, n: usize) -> &str {
     &s[..cut]
 }
 
+#[cfg(windows)]
+fn windows_open(target: &str) -> Result<(), LocalSystemActionError> {
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+
+    windows_open_with(target, |wide| {
+        // SAFETY: wide is NUL-terminated and live throughout the call. The entire
+        // target is lpFile, never a command line or a string of parameters.
+        let result = unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                PCWSTR(wide.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        result.0 as isize
+    })
+}
+
+#[cfg(any(windows, test))]
+fn windows_open_with(
+    target: &str,
+    execute: impl FnOnce(&[u16]) -> isize,
+) -> Result<(), LocalSystemActionError> {
+    if target.trim().is_empty() || target.contains(['\0', '"', '\r', '\n']) {
+        return Err(LocalSystemActionError::new(
+            LocalSystemActionErrorKind::InvalidParams,
+            "Invalid Windows open target; encode quotes and control characters in URLs",
+        ));
+    }
+    let wide: Vec<_> = target.encode_utf16().chain([0]).collect();
+    let code = execute(&wide);
+    // ShellExecute returns a pseudo-handle, not a process exit code.
+    if code <= 32 {
+        return Err(LocalSystemActionError::new(
+            LocalSystemActionErrorKind::Internal,
+            format!("ShellExecuteW failed (code {code})"),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
 fn platform_open_attempts(app_name: &str) -> Vec<(String, Vec<String>)> {
     let primary = platform_open_command(app_name);
     #[cfg(target_os = "linux")]
@@ -441,24 +512,13 @@ fn platform_open_attempts(app_name: &str) -> Vec<(String, Vec<String>)> {
     }
 }
 
+#[cfg(not(windows))]
 fn platform_open_command(app_name: &str) -> (String, Vec<String>) {
     #[cfg(target_os = "macos")]
     {
         (
             "open".to_string(),
             vec!["-a".to_string(), app_name.to_string()],
-        )
-    }
-    #[cfg(target_os = "windows")]
-    {
-        (
-            "cmd".to_string(),
-            vec![
-                "/C".to_string(),
-                "start".to_string(),
-                "".to_string(),
-                app_name.to_string(),
-            ],
         )
     }
     #[cfg(target_os = "linux")]
@@ -475,13 +535,10 @@ fn platform_open_command(app_name: &str) -> (String, Vec<String>) {
     }
 }
 
+#[cfg(not(windows))]
 fn open_url_command(url: &str) -> (String, Vec<String>) {
     match std::env::consts::OS {
         "macos" => ("open".to_string(), vec![url.to_string()]),
-        "windows" => (
-            "rundll32".to_string(),
-            vec!["url.dll,FileProtocolHandler".to_string(), url.to_string()],
-        ),
         _ => ("xdg-open".to_string(), vec![url.to_string()]),
     }
 }
@@ -800,6 +857,39 @@ mod tests {
                 LocalSystemActionError::new(kind, "test").stable_code(),
                 expected_code
             );
+        }
+    }
+
+    #[test]
+    fn windows_open_preserves_one_literal_target() {
+        for target in [
+            "https://example.org/中文 path?q=a&b=^%PATH%&c=%20#ok",
+            r"C:\Program Files\A & B\browser.exe",
+        ] {
+            super::windows_open_with(target, |wide| {
+                assert_eq!(wide.last(), Some(&0));
+                assert_eq!(String::from_utf16(&wide[..wide.len() - 1]).unwrap(), target);
+                33
+            })
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn windows_open_rejects_invalid_targets_before_dispatch() {
+        for target in [" ", "a\0b", "a\r\nb", "https://example.org/\" & calc"] {
+            let err = super::windows_open_with(target, |_| panic!("unexpected dispatch"))
+                .unwrap_err();
+            assert_eq!(err.kind(), LocalSystemActionErrorKind::InvalidParams);
+        }
+    }
+
+    #[test]
+    fn windows_open_reports_shell_failures_including_zero_and_no_association() {
+        for code in [0, 2, 5, 31, 32] {
+            let err = super::windows_open_with("https://example.org", |_| code).unwrap_err();
+            assert_eq!(err.kind(), LocalSystemActionErrorKind::Internal);
+            assert!(err.message().contains(&format!("code {code}")));
         }
     }
 

@@ -2000,6 +2000,9 @@
 .sa2-preview-item:focus-visible,
 .sa2-preview-assistant-chip:focus-visible,
 .sa2-playbook-chip:focus-visible,
+.sa2-mode-opt:focus-visible,
+.sa2-template-card:focus-visible,
+.sa2-history-notice__browse:focus-visible,
 .sa2-mc-action-btn:focus-visible,
 .sa2-mc-header-btn:focus-visible,
 .sa2-mc-tpl-card:focus-visible,
@@ -3997,5 +4000,269 @@
   .sa2-mc-inspector,
   .sa2-mc-quick-pick {
     animation: none;
+  }
+}
+
+// ── Dispatch Mission Modal Form (sa2- prefix; deep/light parity via tokens) ──
+// The modal renders through a portal, so these stay top-level. Every color
+// derives from semantic Flint tokens — no hardcoded hex values.
+
+.sa2-modal-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.sa2-modal-row-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.sa2-modal-row-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.sa2-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.sa2-field__label {
+  font-size: var(--openbitfun-type-label-sm-font-size);
+  font-weight: 500;
+  color: var(--openbitfun-color-content-secondary);
+}
+
+.sa2-agent-sub {
+  margin: 0;
+  font-size: var(--openbitfun-type-body-xs-font-size);
+  color: var(--openbitfun-color-status-warning-content);
+}
+
+.sa-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--openbitfun-color-border-subtle);
+  background: var(--openbitfun-color-surface-subtle, transparent);
+  color: var(--openbitfun-color-content-secondary);
+  font-size: var(--openbitfun-type-micro-font-size);
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.sa2-playbook-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sa2-playbook-chip {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--openbitfun-color-border-subtle);
+  background: var(--openbitfun-color-surface-subtle, transparent);
+  color: var(--openbitfun-color-content-secondary);
+  font-family: inherit;
+  font-size: var(--openbitfun-type-label-sm-font-size);
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    border-color 0.14s ease,
+    background 0.14s ease,
+    color 0.14s ease;
+
+  &:hover {
+    border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 48%, transparent);
+    color: var(--openbitfun-color-content-primary);
+  }
+
+  &.is-active {
+    border-color: var(--openbitfun-color-accent-default);
+    background: color-mix(in srgb, var(--openbitfun-color-accent-default) 12%, transparent);
+    color: var(--openbitfun-color-accent-default);
+  }
+}
+
+.sa2-race-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sa2-mode-pick {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.sa2-mode-pick__label {
+  font-size: var(--openbitfun-type-label-sm-font-size);
+  font-weight: 500;
+  color: var(--openbitfun-color-content-secondary);
+}
+
+.sa2-mode-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--openbitfun-color-border-subtle);
+  background: var(--openbitfun-color-surface-subtle, transparent);
+  color: var(--openbitfun-color-content-secondary);
+  font-size: var(--openbitfun-type-label-sm-font-size);
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    border-color 0.14s ease,
+    background 0.14s ease,
+    color 0.14s ease;
+
+  &:hover {
+    border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 48%, transparent);
+    color: var(--openbitfun-color-content-primary);
+  }
+
+  &.is-active {
+    border-color: var(--openbitfun-color-accent-default);
+    background: color-mix(in srgb, var(--openbitfun-color-accent-default) 12%, transparent);
+    color: var(--openbitfun-color-accent-default);
+  }
+}
+
+.sa2-template-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+}
+
+.sa2-template-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--openbitfun-color-border-subtle);
+  background: var(--openbitfun-color-surface-panel);
+  color: var(--openbitfun-color-content-secondary);
+  text-align: left;
+  font-family: inherit;
+  cursor: pointer;
+  transition:
+    border-color 0.14s ease,
+    background 0.14s ease,
+    color 0.14s ease;
+
+  &:hover {
+    border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 48%, transparent);
+    color: var(--openbitfun-color-content-primary);
+  }
+
+  &.is-selected {
+    border-color: var(--openbitfun-color-accent-default);
+    background: color-mix(in srgb, var(--openbitfun-color-accent-default) 10%, transparent);
+    color: var(--openbitfun-color-content-primary);
+  }
+}
+
+.sa2-template-card__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.sa2-template-card__title {
+  font-size: var(--openbitfun-type-label-sm-font-size);
+  font-weight: 600;
+  color: var(--openbitfun-color-content-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sa2-template-card__desc {
+  font-size: var(--openbitfun-type-body-xs-font-size);
+  color: var(--openbitfun-color-content-muted);
+}
+
+// ── Keep-Alive Slots (canvas / ops panel hidden but never unmounted) ────────
+
+.sa2-keep-slot {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+
+  > .sa2-ops,
+  > .sa2-canvas-shell {
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+
+  &[hidden] {
+    display: none !important;
+  }
+}
+
+// ── History Truncation Notice (real ledger size instead of silent cutoff) ───
+
+.sa2-history-notice {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 12px 0;
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--openbitfun-color-status-warning-content) 32%, var(--openbitfun-color-border-subtle));
+  background: color-mix(in srgb, var(--openbitfun-color-status-warning-content) 8%, var(--openbitfun-color-surface-panel));
+  color: var(--openbitfun-color-content-secondary);
+  font-size: var(--openbitfun-type-body-xs-font-size);
+}
+
+.sa2-history-notice__icon {
+  flex: 0 0 auto;
+  color: var(--openbitfun-color-status-warning-content);
+}
+
+.sa2-history-notice__text {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.sa2-history-notice__browse {
+  flex: 0 0 auto;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--openbitfun-color-border-subtle);
+  background: var(--openbitfun-color-surface-scene);
+  color: var(--openbitfun-color-content-primary);
+  font-family: inherit;
+  font-size: var(--openbitfun-type-body-xs-font-size);
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease;
+
+  &:hover {
+    border-color: var(--openbitfun-color-accent-default);
+    color: var(--openbitfun-color-accent-default);
   }
 }

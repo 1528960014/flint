@@ -806,7 +806,9 @@
       "sessionWindowNew": "Open fresh window (do not reuse history)",
       "sessionWindowContinue": "Continue: {{title}}",
       "sessionWindowTurns": " · {{count}} turns",
-      "reusedSessionBadge": " · Continued"
+      "reusedSessionBadge": " · Continued",
+      "historyTruncatedNotice": "Showing only the {{shown}} most recent missions; {{total}} in total history",
+      "historyTruncatedBrowseList": "Filter in list view"
     }
   }
 }

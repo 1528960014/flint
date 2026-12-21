@@ -10,7 +10,7 @@ import { activateSurface } from '@/infrastructure/peer-device/deviceSurface';
 const mocks = vi.hoisted(() => {
   Object.defineProperty(window, '__TAURI__', { configurable: true, value: {} });
   return {
-    invoke: vi.fn(), setConfig: vi.fn(), setEnabled: vi.fn(), getConfig: vi.fn(), error: vi.fn(), success: vi.fn(),
+    invoke: vi.fn(), setConfig: vi.fn(), setEnabled: vi.fn(), getConfig: vi.fn(), error: vi.fn(), success: vi.fn(), info: vi.fn(),
     t: (key: string) => key,
     workspace: null as { workspaceKind: string } | null,
     computerUseEnabled: false,
@@ -55,7 +55,7 @@ vi.mock('../../../../../infrastructure/config/services/PermissionConfigService',
 }));
 vi.mock('@/infrastructure/peer-device/peerDeviceContextState', () => ({ usePeerDeviceModeOptional: () => null }));
 vi.mock('@/infrastructure/confirm-dialog', () => ({ confirmDanger: vi.fn() }));
-vi.mock('@/shared/notification-system', () => ({ useNotification: () => ({}), notificationService: { dismiss: vi.fn(), success: mocks.success, error: mocks.error, info: vi.fn(), warning: vi.fn() } }));
+vi.mock('@/shared/notification-system', () => ({ useNotification: () => ({}), notificationService: { dismiss: vi.fn(), success: mocks.success, error: mocks.error, info: mocks.info, warning: vi.fn() } }));
 vi.mock('../../../../../infrastructure/config/components/GlobalPermissionRulesDialog', () => ({ GlobalPermissionRulesDialog: () => null }));
 vi.mock('../ai/SessionTitleSection', () => ({ default: () => null }));
 vi.mock('../ai/DefaultHarnessSection', () => ({ default: () => <div>default-harness-config</div> }));
@@ -384,8 +384,102 @@ describe('Browser and desktop control settings', () => {
     expect(confirmations).toHaveLength(released === true ? 1 : 0);
     expect(container.textContent).toContain('computerUse.slipwing.browserStatusDisconnected');
   });
-});
 
+  const edgeSlipwing = (browserConnection: Record<string, unknown>, defaultBrowser = 'edge') => ({
+    supported: true, engine: 'slipwing', bundled: true, bundleVersion: '0.4.0',
+    nodeAvailable: true, nodeSupported: true, nodeVersion: '22.0.0',
+    running: true, status: 'running', toolCount: 14, defaultMode: 'background',
+    defaultBrowser, shareWithAcp: true, dataDir: '/tmp/slipwing', error: null, browserConnection,
+  });
+  const edgeDisconnected = {
+    status: 'disconnected', connected: false, routeSaved: false, session: null, cdpUrl: null, tabs: null,
+    chromeInstalled: true, chromeRunning: true, remoteDebuggingReady: true,
+    edgeInstalled: true, edgeRunning: true, edgeRemoteDebuggingReady: false, connectedBrowser: null, error: null,
+  };
+  const mockEdgeStatus = (browserConnection: Record<string, unknown>, defaultBrowser = 'edge') => {
+    mocks.computerUseEnabled = true;
+    const original = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, ...args: unknown[]) => command === 'computer_use_get_status'
+      ? { computerUseEnabled: true, accessibilityGranted: true, screenCaptureGranted: true, platformNote: null, slipwing: edgeSlipwing(browserConnection, defaultBrowser) }
+      : original(command, ...args));
+  };
+
+  it('shows Edge probe state and copies the edge debugging URL when Edge is the default browser', async () => {
+    mockEdgeStatus(edgeDisconnected);
+    await render();
+    const toggle = container.querySelector<HTMLInputElement>('input[aria-label="computerUse.slipwing.browserConnectToggleEdge"]');
+    expect(toggle).toBeDefined();
+    expect(toggle!.checked).toBe(false);
+    expect(container.textContent).toContain('computerUse.slipwing.browserEdgeNeedRemoteDebuggingDesc');
+    const copy = button('computerUse.slipwing.browserCopyEdgeDebugUrl');
+    expect(copy).toBeDefined();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    await act(async () => copy!.click());
+    expect(writeText).toHaveBeenCalledWith('edge://inspect/#remote-debugging');
+    expect(mocks.success).toHaveBeenCalledWith('computerUse.slipwing.browserEdgeDebugUrlCopied', { duration: 3500 });
+  });
+
+  it.each([
+    [{ edgeInstalled: false }, 'computerUse.slipwing.browserEdgeNotInstalledDesc'],
+    [{ edgeInstalled: true, edgeRunning: false }, 'computerUse.slipwing.browserEdgeNotRunningDesc'],
+    [{ edgeRemoteDebuggingReady: true }, 'computerUse.slipwing.browserEdgeReadyToConnectDesc'],
+  ])('reports the Edge probe gap %j as %s', async (overrides, expected) => {
+    mockEdgeStatus({ ...edgeDisconnected, ...overrides });
+    await render();
+    expect(container.textContent).toContain(expected);
+  });
+
+  it('keeps the Chrome guidance when Edge fields are absent (older host)', async () => {
+    mockEdgeStatus({ ...edgeDisconnected, edgeInstalled: undefined, edgeRunning: undefined, edgeRemoteDebuggingReady: undefined });
+    await render();
+    expect(container.textContent).not.toContain('computerUse.slipwing.browserEdgeNotInstalledDesc');
+    expect(container.textContent).not.toContain('computerUse.slipwing.browserEdgeNotRunningDesc');
+  });
+
+  it('connects and disconnects the Edge route through the same toggle', async () => {
+    mockEdgeStatus(edgeDisconnected);
+    const connectedEdge = edgeSlipwing({
+      ...edgeDisconnected, status: 'connected', connected: true, routeSaved: true,
+      session: 'agent-desktop-web', tabs: 4, cdpUrl: 'ws://127.0.0.1:9333/devtools/browser/e',
+      connectedBrowser: 'edge', edgeRemoteDebuggingReady: true,
+    });
+    const original = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, ...args: unknown[]) => {
+      if (command === 'slipwing_browser_connect') return connectedEdge;
+      if (command === 'slipwing_browser_disconnect') {
+        return { ...edgeSlipwing(edgeDisconnected), browserConnection: { ...edgeDisconnected, routeForgotten: true, connectionReleased: true } };
+      }
+      return original(command, ...args);
+    });
+    await render();
+    const toggle = container.querySelector<HTMLInputElement>('input[aria-label="computerUse.slipwing.browserConnectToggleEdge"]')!;
+    await act(async () => { toggle.click(); });
+    expect(mocks.invoke).toHaveBeenCalledWith('slipwing_browser_connect', { request: { setAsDefault: false } }, { timeout: 135_000, retries: 0 });
+    expect(container.textContent).toContain('computerUse.slipwing.browserConnectedEdgeDesc');
+    expect(mocks.success).toHaveBeenCalledWith('computerUse.slipwing.browserConnectSuccessEdge', { duration: 2500 });
+    await act(async () => { toggle.click(); });
+    expect(mocks.invoke).toHaveBeenCalledWith('slipwing_browser_disconnect');
+    expect(mocks.success).toHaveBeenCalledWith('computerUse.slipwing.browserDisconnectSuccessEdge', { duration: 2500 });
+  });
+
+  it('hints at the Edge debugging page after Edge becomes the default browser', async () => {
+    mockEdgeStatus(edgeDisconnected, 'clean');
+    const original = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, ...args: unknown[]) => {
+      if (command === 'slipwing_set_default_browser') return edgeSlipwing(edgeDisconnected, 'edge');
+      return original(command, ...args);
+    });
+    await render();
+    const browserSelect = Array.from(container.querySelectorAll('select')).find(s => s.value === 'clean')!;
+    await act(async () => {
+      browserSelect.value = 'edge';
+      browserSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(mocks.invoke).toHaveBeenCalledWith('slipwing_set_default_browser', { request: { browser: 'edge' } });
+    expect(mocks.info).toHaveBeenCalledWith('computerUse.slipwing.browserSwitchEdgeHint', { duration: 4000 });
+  });
+});
 
 describe('Flashgrep settings availability', () => {
   it.each(['normal', 'remote'])('only exposes indexing for local workspaces (%s)', async (workspaceKind) => {

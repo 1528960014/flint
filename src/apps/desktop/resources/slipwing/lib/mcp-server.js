@@ -20,7 +20,7 @@ const LEGACY_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']
 const MAX_CONCURRENT_CALLS = 4;
 const WAIT_DEFAULT_MS = 50000;
 const MODES = ['background', 'watch', 'record', 'direct'];
-const BROWSERS = ['clean', 'chrome', 'space'];
+const BROWSERS = ['clean', 'chrome', 'edge', 'space'];
 
 const text = description => ({ type: 'string', description });
 const flag = description => ({ type: 'boolean', description });
@@ -29,7 +29,7 @@ const json = description => ({ type: 'object', description, additionalProperties
 
 const RUN_SHARED = {
   mode: { type: 'string', enum: MODES, description: 'How the user sees the work: background (default, mouse and keyboard untouched), watch (on screen at a human pace, amber pointer), record (on screen at a human pace, the user\'s own pointer), direct (real input whenever a step needs it). Leave it out unless the user asked for one; saved preferences apply otherwise.' },
-  browser: { type: 'string', enum: BROWSERS, description: 'Which browser web steps use, separate from mode: clean (a private window with no sign-ins), chrome (the user\'s own Chrome with their sign-ins, in its own tab; it stays behind unless mode puts work on screen; workflow_connect once), space (the agent\'s own profile signed in once). Leave it out to use the saved preference.' },
+  browser: { type: 'string', enum: BROWSERS, description: 'Which browser web steps use, separate from mode: clean (a private window with no sign-ins), chrome (the user\'s own Chrome with their sign-ins, in its own tab; it stays behind unless mode puts work on screen; workflow_connect once), edge (the user\'s own Edge, connected once with workflow_connect and browser "edge"), space (the agent\'s own profile signed in once). Leave it out to use the saved preference.' },
   session: text('A named agent-browser session instead of browser; never one that was connected to the user\'s Chrome.'),
   allow_input: flag('Let steps use the real mouse and keyboard. Only after the user agreed in this chat, or said so in this request.'),
   allow_final: flag('Let send, submit, pay, delete and post steps go through. Only when the user asked for that step in this request or agreed in this chat.'),
@@ -53,7 +53,7 @@ const TOOLS = [
     properties: { action: { type: 'string', enum: ['remove', 'allow', 'permissions', 'revoke'] }, name: text('Routine name; not for permissions.') }, required: ['action'] },
   { name: 'workflow_prefs', command: ['prefs'], description: 'Read-only. Shows the way of working that applies in a folder (mode, pointer and browser) and where each value comes from: this run, the routine, the project folder, everywhere, or the built-in default. Use it when the user asks how Slipwing is set up; workflow_prefs_set changes a value and workflow_prefs_unset forgets one.', properties: { dir: text('Show it for this folder instead of the server\'s working folder.') } },
   { name: 'workflow_prefs_set', command: ['prefs', 'set'], description: 'Remember how the user wants to work, only when the user said so ("from now on in this project ...", "from now on ...", "this routine always ..."). Writes the user\'s own settings file and returns what changed and what applies now. Tell the user what changed and that workflow_prefs_unset undoes it.',
-    properties: { mode: { type: 'string', enum: MODES, description: 'The way of working: background, watch, record or direct, as in workflow_run.' }, pointer: text('amber, red, green, off, or the path of a square PNG.'), browser: { type: 'string', enum: BROWSERS, description: 'Where web steps run: clean, chrome or space, as in workflow_run.' },
+    properties: { mode: { type: 'string', enum: MODES, description: 'The way of working: background, watch, record or direct, as in workflow_run.' }, pointer: text('amber, red, green, off, or the path of a square PNG.'), browser: { type: 'string', enum: BROWSERS, description: 'Where web steps run: clean, chrome, edge or space, as in workflow_run.' },
       scope: { type: 'string', enum: ['project', 'always', 'routine'], description: 'project: the folder in dir; always: everywhere; routine: the routine named in routine.' },
       dir: text('The project folder (scope project).'), routine: text('The routine name (scope routine).') }, required: ['scope'] },
   { name: 'workflow_prefs_unset', command: ['prefs', 'unset'], description: 'Forget saved settings in one scope, so the next one applies again: a routine, then the project folder, then everywhere, then the built-in default. Use it only when the user asks to undo a setting. Returns what was removed and what applies now; tell the user.',
@@ -70,7 +70,7 @@ const TOOLS = [
       timeout_ms: number('For wait: how long to wait, default 50000.') }, required: ['action'] },
   { name: 'workflow_read_url', command: ['read'], description: 'Read-only. The text of a public web page, from a plain request and a background browser with no sign-ins, whichever answers fully first; nothing is clicked. Fastest when only the text is needed. For a page behind the user\'s sign-in, or one that needs clicks or typing, use workflow_run.', properties: { url: text('http or https address.') }, required: ['url'] },
   { name: 'workflow_current', command: ['current'], description: 'Read-only (Chrome browser tabs only; not for native desktop apps). Reads the page in one of the user\'s Chrome windows: address, text and a page handle, and whether it is reachable in the background (route web) or only with the real mouse and keyboard (route desktop). Use when the user says "this page" or "the page I have open".', properties: { window: text('Window id from a desktop read.'), visible: flag('Bind the visible tab for the real mouse and keyboard only.') } },
-  { name: 'workflow_connect', command: ['connect'], description: 'Connect to the user\'s running Chrome once, so browser chrome works in the background. Chrome shows an approval prompt the user must accept; tell them first. A ws://127.0.0.1:<port>/session address (or cdp "bidi" with FLINT_WISP_BIDI_URL set) connects the Wisp BiDi engine (Camoufox) instead, with no Chrome prompt.', properties: { cdp: text('A DevTools address instead of finding the running Chrome; a ws://127.0.0.1:<port>/session address selects the Wisp BiDi engine.') } },
+  { name: 'workflow_connect', command: ['connect'], description: 'Connect to the user\'s running Chrome (or their Edge with browser "edge") once, so browser chrome works in the background. Chrome shows an approval prompt the user must accept; tell them first. Edge needs remote debugging enabled first (edge://inspect/#remote-debugging) and connects without a prompt. A ws://127.0.0.1:<port>/session address (or cdp "bidi" with FLINT_WISP_BIDI_URL set) connects the Wisp BiDi engine (Camoufox) instead, with no browser prompt.', properties: { cdp: text('A DevTools address instead of finding the running browser; a ws://127.0.0.1:<port>/session address selects the Wisp BiDi engine.'), browser: { type: 'string', enum: ['chrome', 'edge'], description: 'Which browser to connect: chrome (default, finds the running Chrome) or edge (the user\'s own Edge over its DevTools remote debugging port).' } } },
 ];
 
 /** Maps each tool argument to the command-line option it becomes. */
@@ -146,8 +146,14 @@ function toArgv(tool, input) {
   if (input.value !== undefined) add('value', JSON.stringify(input.value));
   if (input.seconds !== undefined) add('for', input.seconds);
   if (input.params !== undefined) for (const [name, about] of Object.entries(input.params)) add('param', name + '=' + about);
-  if (input.browser === 'chrome') add('chrome', true);
-  if (input.browser === 'space') add('space', true);
+  if (tool.name === 'workflow_connect') {
+    // connect takes --browser chrome|edge; --chrome is a script-run flag connect must not receive.
+    if (input.browser === 'edge') add('browser', 'edge');
+  } else if (allowed.has('chrome') && (input.browser === 'chrome' || input.browser === 'edge')) {
+    // Script runs attach the user's own browser channel; edge rides the same saved route.
+    add('chrome', true);
+  }
+  if (allowed.has('space') && input.browser === 'space') add('space', true);
   const handled = new Set(['script', 'args', 'patch', 'options', 'value', 'seconds', 'params', 'browser', 'action', 'id', 'keys', 'scope', 'pointer', ...(tool.positional ?? []), ...(tool.optional ?? []),
     ...(tool.name === 'workflow_routine_manage' ? ['name'] : []),
     ...(tool.name === 'workflow_prefs_set' ? ['mode', 'routine', 'dir'] : []), ...(tool.name === 'workflow_prefs_unset' ? ['routine', 'dir'] : [])]);

@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import SuperAgentMissionCanvas from './SuperAgentMissionCanvas';
 import { canvasGrid, collectCanvasScopes, viewportToWorld } from './superAgentMissionCanvasLayout';
 import type { AssistantViewItem } from './superAgentViewModel';
+import type { ApprovalItem } from '@/core/super-agent';
 
 vi.mock('@/app/components/AssistantAvatar', () => ({ AssistantAvatar: () => null }));
 vi.mock('@/shared/notification-system', () => ({ notificationService: { success: vi.fn() } }));
@@ -290,5 +291,77 @@ describe('Mission Canvas world and camera', () => {
     expect(parseFloat(downstream.style.left)).toBeCloseTo(to.x);
     expect(parseFloat(downstream.style.top)).toBeCloseTo(to.y - 54);
     expect(host.querySelectorAll('.sa2-mc-edge')).toHaveLength(2);
+  });
+});
+
+describe('Mission Canvas approval bar guards', () => {
+  const approval = (overrides: Partial<ApprovalItem> & { id: string }): ApprovalItem => ({
+    missionId: 'm1', leadAssistantId: 'a', kind: 'merge_worktree', title: 'Approval', summary: '',
+    status: 'pending', options: [], createdAt: '', ...overrides,
+  });
+
+  function renderCanvas(pendingApprovals: ApprovalItem[], onApproveSingle: (item: ApprovalItem, decision: 'approve' | 'reject') => void = () => {}, onApproveAll: (items: ApprovalItem[]) => void = () => {}) {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    const noop = () => {};
+    act(() => root.render(
+      <SuperAgentMissionCanvas
+        scopes={[]} assistants={[assistant]} assistantLookup={[assistant]} projectRepos={[]}
+        rightExpanded={false} viewMode="canvas" onViewModeChange={noop} busyAction={null} steerDrafts={{}}
+        onSteerDraftChange={noop} onClearSteerDraft={noop} onOpenLiveTarget={noop} onQuoteToChief={noop}
+        onApproveSingle={onApproveSingle} onResumeWorker={noop}
+        pendingApprovals={pendingApprovals} onApproveAll={onApproveAll}
+      />,
+    ));
+    return { host, root };
+  }
+
+  it('disables approve for non-approvable kinds and keeps escalation discardable', () => {
+    const single = vi.fn();
+    const { host, root } = renderCanvas([
+      approval({ id: 'esc-1', kind: 'escalation', title: 'Escalate' }),
+      approval({ id: 'merge-1', kind: 'merge_worktree', title: 'Merge' }),
+    ], single);
+    const card = host.querySelector('[data-testid="sa-approval-card-esc-1"]');
+    expect(card).not.toBeNull();
+    const approve = card!.querySelector<HTMLButtonElement>('[data-testid="sa-canvas-approval-approve"]')!;
+    const reject = card!.querySelector<HTMLButtonElement>('[data-testid="sa-canvas-approval-reject"]')!;
+    expect(approve.disabled).toBe(true);
+    expect(reject.disabled).toBe(false);
+    act(() => approve.click());
+    expect(single).not.toHaveBeenCalled();
+    act(() => reject.click());
+    expect(single).toHaveBeenCalledWith(expect.objectContaining({ id: 'esc-1' }), 'reject');
+    act(() => root.unmount());
+    host.remove();
+  });
+
+  it('batch-approves only the items that are actually approvable', () => {
+    const approveAll = vi.fn();
+    const { host, root } = renderCanvas([
+      approval({ id: 'merge-1', kind: 'merge_worktree' }),
+      approval({ id: 'readonly-1', kind: 'accept_readonly' }),
+      approval({ id: 'esc-1', kind: 'escalation' }),
+      approval({ id: 'dec-1', kind: 'decision' }),
+    ], () => {}, approveAll);
+    const all = host.querySelector<HTMLButtonElement>('.sa2-mc-hud-approval__actions .sa2-ghost-btn--accent');
+    expect(all).not.toBeNull();
+    act(() => all!.click());
+    expect(approveAll).toHaveBeenCalledTimes(1);
+    expect(approveAll.mock.calls[0][0].map((item: ApprovalItem) => item.id)).toEqual(['merge-1', 'readonly-1']);
+    act(() => root.unmount());
+    host.remove();
+  });
+
+  it('keeps the approve bar actionable for plain merge approvals', () => {
+    const single = vi.fn();
+    const { host, root } = renderCanvas([approval({ id: 'merge-2', kind: 'merge_worktree' })], single);
+    const approve = host.querySelector<HTMLButtonElement>('[data-testid="sa-canvas-approval-approve"]')!;
+    expect(approve.disabled).toBe(false);
+    act(() => approve.click());
+    expect(single).toHaveBeenCalledWith(expect.objectContaining({ id: 'merge-2' }), 'approve');
+    act(() => root.unmount());
+    host.remove();
   });
 });

@@ -179,7 +179,16 @@ const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
   const detailId = isActive && overview?.historyTotals && target.type !== 'assistant'
     ? (target.type === 'mission' ? target.missionId : listed.worker?.missionId)
     : undefined;
-  const revision = [listed.mission?.updatedAt, listed.delegation?.updatedAt, listed.worker?.updatedAt].join(':');
+  // Streaming heartbeats bump `delegation.updatedAt` on every model round. The
+  // detail pull is only needed for structural state (reports, lifecycle
+  // transitions, rebinding), so the revision key must exclude those heartbeats —
+  // otherwise every progress event would refetch the full mission detail over IPC.
+  const revision = [
+    listed.mission?.updatedAt, listed.mission?.status, listed.mission?.summary,
+    listed.delegation?.status, listed.delegation?.sessionId, listed.delegation?.turnId,
+    listed.delegation?.summary, listed.delegation?.lastReport,
+    listed.worker?.status, listed.worker?.retryRound, listed.worker?.finishedAt, listed.worker?.supersededBy,
+  ].join(':');
   const [detail, setDetail] = useState<{
     scope: ReturnType<typeof getActiveSurfaceScope>; id: string; revision: string;
     mission?: MissionRecord; delegation?: DelegationRecord; workers: WorkerRunRecord[];
@@ -634,7 +643,10 @@ const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
       {showingAssignedSession && resolved.mission && (resolved.delegation || resolved.worker) && (
         <div className="sa2-live-telemetry">
           {target.type !== 'worker' && resolved.delegation?.progress && (
-            <DelegationProgressLine progress={resolved.delegation.progress} />
+            <DelegationProgressLine
+              progress={resolved.delegation.progress}
+              delegationId={resolved.delegation.delegationId}
+            />
           )}
           <MissionExecutionSettings mission={resolved.mission} worker={resolved.worker}
             delegation={target.type === 'worker' ? undefined : resolved.delegation} onConfigure={onConfigureDispatch}

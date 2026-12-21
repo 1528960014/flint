@@ -324,6 +324,7 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
     }));
     useSuperAgentStore.setState({
       overview: null,
+      progressByDelegation: {},
       loading: false,
       error: null,
       busyAction: null,
@@ -1380,7 +1381,11 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
     // Quick jump to Alpha's filtered preview
     act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-team-presence-preview-btn"]')!.click());
     expect(container.querySelector('[data-testid="sa-preview-pane"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="sa-team-presence-strip"]')).toBeNull();
+    // The canvas is kept alive behind the preview pane: the strip must still be
+    // mounted but hidden inside a keep-alive slot, never visible.
+    const hiddenStrip = container.querySelector('[data-testid="sa-team-presence-strip"]');
+    expect(hiddenStrip).not.toBeNull();
+    expect(hiddenStrip!.closest('[hidden]')).not.toBeNull();
     expect(container.querySelector('[data-testid="sa-preview-assistant-filters"]')).not.toBeNull();
 
     // Back to board, filter Alpha, then jump directly to Alpha live pane
@@ -1388,7 +1393,10 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
     expect(container.querySelector('[data-testid="sa-team-presence-strip"]')).not.toBeNull();
     act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-team-presence-live-btn"]')!.click());
     expect(container.querySelector('[data-testid="sa-live-pane"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="sa-team-presence-strip"]')).toBeNull();
+    // Live pane sits on top while the canvas stays mounted inside a hidden keep-alive slot.
+    const stripBehindLive = container.querySelector('[data-testid="sa-team-presence-strip"]');
+    expect(stripBehindLive).not.toBeNull();
+    expect(stripBehindLive!.closest('[hidden]')).not.toBeNull();
   });
 
   it('keeps Chief draft session and chatInputRegistration stable across overview refreshes during a new chat', async () => {
@@ -1874,5 +1882,46 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
     act(() => secondScopeBtn.click());
     expect(container.querySelector('[data-testid="sa-canvas-scope-menu"]')).toBeNull();
     expect(container.querySelector('[data-testid="sa-canvas-scope-trigger"]')?.textContent).toContain('第二份规划');
+  });
+
+  it('keeps the ops panel mounted while the live pane is open and surfaces the truncated history total', async () => {
+    const overview = await superAgentApi.overview();
+    useSuperAgentStore.setState({
+      overview: {
+        ...overview,
+        historyTotals: { missions: 250, workers: 0, delegations: 250 },
+        missions: [{
+          id: 'msn-keep', leadAssistantId: 'beta-omp', delegatedByChief: true, kind: 'solo',
+          status: 'running', title: 'Keep alive probe', summary: 'Probe keep-alive routing',
+          retryCount: 0, maxRetries: 2, createdAt: '', updatedAt: '',
+        }],
+      },
+    });
+
+    await act(async () => root.render(<SuperAgentScene />));
+    const opsPanel = () => container.querySelector('[data-testid="sa-ops-panel"]');
+    const canvas = () => container.querySelector('[data-testid="sa-mission-canvas"]');
+    expect(opsPanel()).not.toBeNull();
+    expect(canvas()).not.toBeNull();
+
+    // The truncation notice shows the real ledger size and offers the list entry
+    const banner = container.querySelector('[data-testid="sa-history-truncated-banner"]');
+    expect(banner).not.toBeNull();
+    expect(banner!.textContent).toContain('superAgent.mc.historyTruncatedNotice');
+    const browse = container.querySelector<HTMLButtonElement>('[data-testid="sa-history-truncated-browse"]');
+    expect(browse).not.toBeNull();
+    act(() => browse!.click());
+    expect(container.querySelector('[data-testid="sa-missions-section"]')).not.toBeNull();
+
+    // Entering the live pane hides (but never unmounts) the ops panel & canvas
+    switchToListView();
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-mission-live-msn-keep"]')!.click());
+    expect(container.querySelector('[data-testid="sa-live-pane"]')).not.toBeNull();
+    expect(opsPanel()).not.toBeNull();
+    expect(canvas()).not.toBeNull();
+
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-live-back-btn"]')!.click());
+    expect(opsPanel()).not.toBeNull();
+    expect(canvas()).not.toBeNull();
   });
 });

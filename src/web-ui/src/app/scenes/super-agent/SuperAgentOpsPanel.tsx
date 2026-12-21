@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, List, Maximize2, Minimize2, Plus, Workflow } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import { ChevronDown, History, List, Maximize2, Minimize2, Plus, Workflow } from 'lucide-react';
 import type {
   ApprovalItem,
   ChiefMemorySearchResponse,
@@ -144,6 +145,7 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
   onClearMemorySearch,
   onUpdateAssistantProfile,
 }) => {
+  const { t } = useTranslation('scenes/profile');
   const [selectedTeamAssistantId, setSelectedTeamAssistantId] = useState<string | null>(null);
   const [internalBoardViewMode, setInternalBoardViewMode] = useState<'canvas' | 'list'>('canvas');
   const boardViewMode = controlledBoardViewMode ?? internalBoardViewMode;
@@ -372,6 +374,15 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
   const isCanvasBoard = rightTab === 'board' && boardViewMode === 'canvas';
   const isListBoard = rightTab === 'board' && boardViewMode === 'list';
 
+  // The host returns only a recent window of terminal missions; surface the
+  // real ledger size instead of silently truncating history.
+  const historyTruncation = useMemo(() => {
+    const totals = overview?.historyTotals;
+    if (!totals?.missions) return null;
+    const shown = allMissions.length;
+    return totals.missions > shown ? { shown, total: totals.missions } : null;
+  }, [overview?.historyTotals, allMissions.length]);
+
   return (
     <div className="sa2-ops" data-testid="sa-ops-panel">
       <div className="sa2-ops-tabs">
@@ -527,6 +538,28 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
         </div>
       </div>
 
+      {rightTab === 'board' && historyTruncation && (
+        <div className="sa2-history-notice" data-testid="sa-history-truncated-banner" role="note">
+          <History size={13} className="sa2-history-notice__icon" aria-hidden="true" />
+          <span className="sa2-history-notice__text">
+            {t('superAgent.mc.historyTruncatedNotice', {
+              shown: historyTruncation.shown,
+              total: historyTruncation.total,
+            })}
+          </span>
+          {isCanvasBoard && (
+            <button
+              type="button"
+              className="sa2-history-notice__browse"
+              data-testid="sa-history-truncated-browse"
+              onClick={() => setBoardViewMode('list')}
+            >
+              {t('superAgent.mc.historyTruncatedBrowseList')}
+            </button>
+          )}
+        </div>
+      )}
+
       <div
         className={`sa2-ops-body ${
           rightTab === 'preview'
@@ -556,7 +589,10 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
           />
         )}
 
-        {isCanvasBoard && (
+        {/* Keep the canvas mounted across tab switches and the live pane so the
+            focused scope, hand-dragged node coordinates, expanded workers and
+            camera survive; CSS only toggles its visibility. */}
+        <div className="sa2-keep-slot" hidden={!isCanvasBoard}>
           <SuperAgentMissionCanvas
             scopes={canvasScopes}
             activeScopeId={activeCanvasScopeId}
@@ -592,7 +628,7 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
             onDiscardWorkflowDraft={onDiscardWorkflowDraft}
             onLaunchWorkflowDraft={onLaunchWorkflowDraft}
           />
-        )}
+        </div>
 
         {rightTab === 'board' && boardViewMode === 'list' && (
           <>

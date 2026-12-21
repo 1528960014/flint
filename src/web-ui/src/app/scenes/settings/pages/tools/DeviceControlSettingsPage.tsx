@@ -51,6 +51,10 @@ type SlipwingBrowserConnectionStatus = {
   chromeInstalled: boolean;
   chromeRunning: boolean;
   remoteDebuggingReady: boolean;
+  edgeInstalled?: boolean;
+  edgeRunning?: boolean;
+  edgeRemoteDebuggingReady?: boolean;
+  connectedBrowser?: string | null;
   error: string | null;
 };
 
@@ -74,6 +78,7 @@ type SlipwingStatusPayload = {
 };
 
 const CHROME_REMOTE_DEBUGGING_URL = 'chrome://inspect/#remote-debugging';
+const EDGE_REMOTE_DEBUGGING_URL = 'edge://inspect/#remote-debugging';
 // End-to-end ceiling: the daemon bounds the approval operation, then Electron
 // has time to return its result over stdio before the renderer stops waiting.
 const BROWSER_CONNECT_TIMEOUT_MS = 135_000;
@@ -232,6 +237,7 @@ const DeviceControlSettingsPage: React.FC = () => {
   };
 
   const handleBrowserConnect = async () => {
+    const edgeTarget = slipwingStatus?.defaultBrowser === 'edge';
     setBrowserConnectBusy(true);
     setBrowserConnectPending(true);
     setBrowserConnectError(null);
@@ -242,12 +248,12 @@ const DeviceControlSettingsPage: React.FC = () => {
         { timeout: BROWSER_CONNECT_TIMEOUT_MS, retries: 0 },
       );
       setSlipwingStatus(nextSlipwing);
-      notificationService.success(t('computerUse.slipwing.browserConnectSuccess'), { duration: 2500 });
+      notificationService.success(t(edgeTarget ? 'computerUse.slipwing.browserConnectSuccessEdge' : 'computerUse.slipwing.browserConnectSuccess'), { duration: 2500 });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error ?? '');
       log.error('slipwing_browser_connect failed', error);
-      setBrowserConnectError(message || t('computerUse.slipwing.browserConnectFailed'));
-      notificationService.error(t('computerUse.slipwing.browserConnectFailed'));
+      setBrowserConnectError(message || t(edgeTarget ? 'computerUse.slipwing.browserConnectFailedEdge' : 'computerUse.slipwing.browserConnectFailed'));
+      notificationService.error(t(edgeTarget ? 'computerUse.slipwing.browserConnectFailedEdge' : 'computerUse.slipwing.browserConnectFailed'));
       await refreshComputerUseStatus();
     } finally {
       setBrowserConnectPending(false);
@@ -256,6 +262,10 @@ const DeviceControlSettingsPage: React.FC = () => {
   };
 
   const handleBrowserDisconnect = async () => {
+    // The disconnect receipt no longer knows which browser the route served;
+    // remember it from the status the switch was showing.
+    const wasEdge = slipwingStatus?.defaultBrowser === 'edge'
+      || slipwingStatus?.browserConnection?.connectedBrowser === 'edge';
     setBrowserConnectBusy(true);
     setBrowserConnectError(null);
     try {
@@ -266,7 +276,7 @@ const DeviceControlSettingsPage: React.FC = () => {
         throw new Error(receipt.error || t('computerUse.slipwing.browserDisconnectFailed'));
       }
       if (receipt?.connectionReleased === true) {
-        notificationService.success(t('computerUse.slipwing.browserDisconnectSuccess'), { duration: 2500 });
+        notificationService.success(t(wasEdge ? 'computerUse.slipwing.browserDisconnectSuccessEdge' : 'computerUse.slipwing.browserDisconnectSuccess'), { duration: 2500 });
       } else if (receipt?.routeForgotten) {
         // The bundled CLI removes its saved route; it does not detach Chrome.
         // Older hosts have neither receipt field: update status, don't claim release.
@@ -305,6 +315,8 @@ const DeviceControlSettingsPage: React.FC = () => {
       setSlipwingStatus(nextSlipwing);
       if (browser === 'chrome' && !nextSlipwing.browserConnection?.connected) {
         notificationService.info(t('computerUse.slipwing.browserSwitchChromeHint'), { duration: 4000 });
+      } else if (browser === 'edge' && !nextSlipwing.browserConnection?.connected) {
+        notificationService.info(t('computerUse.slipwing.browserSwitchEdgeHint'), { duration: 4000 });
       } else {
         notificationService.success(t('messages.saveSuccess'), { duration: 2000 });
       }
@@ -316,20 +328,23 @@ const DeviceControlSettingsPage: React.FC = () => {
     }
   };
 
-  const handleCopyChromeDebugUrl = async () => {
+  const handleCopyDebugUrl = async () => {
+    const url = slipwingStatus?.defaultBrowser === 'edge' ? EDGE_REMOTE_DEBUGGING_URL : CHROME_REMOTE_DEBUGGING_URL;
     try {
-      await navigator.clipboard.writeText(CHROME_REMOTE_DEBUGGING_URL);
-      notificationService.success(t('computerUse.slipwing.browserDebugUrlCopied'), { duration: 3500 });
+      await navigator.clipboard.writeText(url);
+      notificationService.success(t(slipwingStatus?.defaultBrowser === 'edge' ? 'computerUse.slipwing.browserEdgeDebugUrlCopied' : 'computerUse.slipwing.browserDebugUrlCopied'), { duration: 3500 });
     } catch {
-      notificationService.info(CHROME_REMOTE_DEBUGGING_URL, { duration: 4000 });
+      notificationService.info(url, { duration: 4000 });
     }
   };
 
   const isSlipwingActive = Boolean(slipwingStatus?.supported);
+  const edgeTarget = slipwingStatus?.defaultBrowser === 'edge';
 
   const slipwingBrowserOptions: ComboboxOption[] = [
     { value: 'clean', label: t('computerUse.slipwing.browsers.clean') },
     { value: 'chrome', label: t('computerUse.slipwing.browsers.chrome') },
+    { value: 'edge', label: t('computerUse.slipwing.browsers.edge') },
     { value: 'space', label: t('computerUse.slipwing.browsers.space') },
   ];
 
@@ -356,22 +371,34 @@ const DeviceControlSettingsPage: React.FC = () => {
   const browserStatusDesc = !computerUseEnabled
     ? t('computerUse.slipwing.browserRequiresDesktopControl')
     : browserConnectPending
-      ? t('computerUse.slipwing.browserConnectWaiting')
+      ? t(edgeTarget ? 'computerUse.slipwing.browserConnectWaitingEdge' : 'computerUse.slipwing.browserConnectWaiting')
       : browserConnected
-        ? browserConnection?.cdpUrl
-          ? t('computerUse.slipwing.browserConnectedCdpDesc', { url: browserConnection.cdpUrl })
-          : browserConnection?.tabs != null
-            ? t('computerUse.slipwing.browserConnectedDesc', { tabs: browserConnection.tabs })
-            : t('computerUse.slipwing.browserConnectedSimpleDesc')
+        ? browserConnection?.connectedBrowser === 'edge'
+          ? browserConnection?.tabs != null
+            ? t('computerUse.slipwing.browserConnectedEdgeDesc', { tabs: browserConnection.tabs })
+            : t('computerUse.slipwing.browserConnectedEdgeSimpleDesc')
+          : browserConnection?.cdpUrl
+            ? t('computerUse.slipwing.browserConnectedCdpDesc', { url: browserConnection.cdpUrl })
+            : browserConnection?.tabs != null
+              ? t('computerUse.slipwing.browserConnectedDesc', { tabs: browserConnection.tabs })
+              : t('computerUse.slipwing.browserConnectedSimpleDesc')
         : browserConnection?.status === 'stale'
-          ? t('computerUse.slipwing.browserStaleDesc')
-          : browserConnection && !browserConnection.chromeInstalled
-            ? t('computerUse.slipwing.browserChromeNotInstalledDesc')
-            : browserConnection && !browserConnection.chromeRunning
-              ? t('computerUse.slipwing.browserChromeNotRunningDesc')
-              : browserConnection?.remoteDebuggingReady
-                ? t('computerUse.slipwing.browserReadyToConnectDesc')
-                : t('computerUse.slipwing.browserNeedRemoteDebuggingDesc');
+          ? t(edgeTarget ? 'computerUse.slipwing.browserEdgeStaleDesc' : 'computerUse.slipwing.browserStaleDesc')
+          : browserConnection && edgeTarget && browserConnection.edgeInstalled === false
+            ? t('computerUse.slipwing.browserEdgeNotInstalledDesc')
+            : browserConnection && edgeTarget && browserConnection.edgeRunning === false
+              ? t('computerUse.slipwing.browserEdgeNotRunningDesc')
+              : browserConnection && !edgeTarget && !browserConnection.chromeInstalled
+                ? t('computerUse.slipwing.browserChromeNotInstalledDesc')
+                : browserConnection && !edgeTarget && !browserConnection.chromeRunning
+                  ? t('computerUse.slipwing.browserChromeNotRunningDesc')
+                  : edgeTarget
+                    ? browserConnection?.edgeRemoteDebuggingReady
+                      ? t('computerUse.slipwing.browserEdgeReadyToConnectDesc')
+                      : t('computerUse.slipwing.browserEdgeNeedRemoteDebuggingDesc')
+                    : browserConnection?.remoteDebuggingReady
+                      ? t('computerUse.slipwing.browserReadyToConnectDesc')
+                      : t('computerUse.slipwing.browserNeedRemoteDebuggingDesc');
 
   const browserControlsDisabled = !computerUseEnabled
     || computerUseBusy
@@ -488,13 +515,13 @@ const DeviceControlSettingsPage: React.FC = () => {
             }
           />
           <ConfigPageRow
-            label={t('computerUse.slipwing.browserConnectToggle')}
-            description={t('computerUse.slipwing.browserConnectToggleDesc')}
+            label={t(edgeTarget ? 'computerUse.slipwing.browserConnectToggleEdge' : 'computerUse.slipwing.browserConnectToggle')}
+            description={t(edgeTarget ? 'computerUse.slipwing.browserConnectToggleDescEdge' : 'computerUse.slipwing.browserConnectToggleDesc')}
             align="center"
           >
             <div className="openbitfun-runtime-settings__row-control" data-openbitfun-component="runtime-settings" data-openbitfun-part="control">
               <Switch
-                aria-label={t('computerUse.slipwing.browserConnectToggle')}
+                aria-label={t(edgeTarget ? 'computerUse.slipwing.browserConnectToggleEdge' : 'computerUse.slipwing.browserConnectToggle')}
                 checked={browserConnected || browserConnectPending}
                 onChange={(e) => void handleBrowserConnectToggle(e.target.checked)}
                 disabled={browserControlsDisabled}
@@ -526,15 +553,17 @@ const DeviceControlSettingsPage: React.FC = () => {
                   {t('computerUse.slipwing.browserReconnect')}
                 </Button>
               )}
-              {!browserConnected && !browserConnectPending && browserConnection?.chromeInstalled && !browserConnection?.remoteDebuggingReady && (
+              {!browserConnected && !browserConnectPending && (edgeTarget
+                ? Boolean(browserConnection?.edgeInstalled) && !browserConnection?.edgeRemoteDebuggingReady
+                : Boolean(browserConnection?.chromeInstalled) && !browserConnection?.remoteDebuggingReady) && (
                 <Button
                   className="openbitfun-runtime-settings__row-action-btn"
                   size="sm"
                   variant="outline"
                   disabled={browserConnectBusy}
-                  onClick={() => void handleCopyChromeDebugUrl()}
+                  onClick={() => void handleCopyDebugUrl()}
                 >
-                  {t('computerUse.slipwing.browserCopyDebugUrl')}
+                  {t(edgeTarget ? 'computerUse.slipwing.browserCopyEdgeDebugUrl' : 'computerUse.slipwing.browserCopyDebugUrl')}
                 </Button>
               )}
             </div>

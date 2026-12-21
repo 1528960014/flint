@@ -17,6 +17,11 @@ const NO_ANSWER = 'The browser connection did not answer.';
 const NAVIGATION_WAIT_MS = 7000;
 const EXPECT_WAIT_MS = '3500';
 const MISS = /not found|no element|no match|did not match|could not find|unable to find|found 0/i;
+const EDGE_DEBUG_GUIDE = 'Open edge://inspect/#remote-debugging in Microsoft Edge and enable remote debugging first. 请在 Edge 地址栏打开 edge://inspect/#remote-debugging 并开启远程调试后再连接。';
+
+function invalid(message) {
+  return Object.assign(new Error(message), { code: 'INVALID_ARGS' });
+}
 
 function routeFile() {
   // Beside the state root, never inside it: the CLI must be the one to create that private folder.
@@ -71,16 +76,55 @@ async function wispConnect(bidi) {
   }
 }
 
-/** Opens the one connection later commands reuse: the Wisp engine, or the user's Chrome (which may ask to allow it). */
-async function connect(binary, { cdp } = {}) {
+/** Reads the browser WebSocket endpoint Edge recorded while remote debugging was on. */
+function edgeCdpUrl(localAppData = process.env.LOCALAPPDATA) {
+  if (!localAppData) throw new Error('Microsoft Edge remote debugging is unavailable on this platform. ' + EDGE_DEBUG_GUIDE);
+  const file = join(localAppData, 'Microsoft', 'Edge', 'User Data', 'DevToolsActivePort');
+  let content;
+  try { content = readFileSync(file, 'utf8'); } catch (err) {
+    throw new Error(`Microsoft Edge is not running with remote debugging (${err.code ?? err.message}). ` + EDGE_DEBUG_GUIDE);
+  }
+  const [portLine = '', pathLine = ''] = content.split(/\r?\n/);
+  const portText = portLine.trim();
+  const port = /^\d+$/.test(portText) ? Number(portText) : NaN;
+  const path = pathLine.trim();
+  if (!Number.isInteger(port) || port <= 0 || port > 65535 || !path.startsWith('/') || /[\s\u0000-\u001f\u007f]/.test(path)) {
+    throw new Error('The Edge DevToolsActivePort file is malformed. ' + EDGE_DEBUG_GUIDE);
+  }
+  return `ws://127.0.0.1:${port}${path}`;
+}
+
+/** The browser a connect call may target: the user's own Chrome, or their Edge over CDP. */
+function connectTarget(browser) {
+  if (browser === undefined || browser === null || String(browser).trim() === '') return undefined;
+  const kind = String(browser).trim().toLowerCase();
+  if (kind === 'chrome' || kind === 'edge') return kind;
+  throw invalid(`connect --browser takes chrome or edge, not '${browser}'.`);
+}
+
+/** The route a connect call persists. A Chrome connect keeps the legacy shape (no browser field). */
+function routeFor({ cdp, browser } = {}) {
+  const kind = connectTarget(browser);
+  return {
+    session: SESSION,
+    ...(kind === 'edge' ? { browser: 'edge' } : {}),
+    flags: cdp ? ['--cdp', cdp, '--pin-tab'] : ['--auto-connect'],
+  };
+}
+
+/** Opens the one connection later commands reuse: the Wisp engine, the user's Chrome, or their Edge (which may ask to allow it). */
+async function connect(binary, { cdp, browser } = {}) {
+  const kind = connectTarget(browser);
+  if (kind === 'edge' && !cdp) cdp = edgeCdpUrl();
   const bidi = bidiTarget(cdp) ?? (cdp ? undefined : resolveWispUrl());
+  if (bidi && kind === 'edge') throw invalid('connect --browser edge takes a DevTools address, not a Wisp BiDi engine address.');
   if (bidi) return wispConnect(bidi);
   if (!binary) throw new Error('Set AGENT_BROWSER_BIN to the installed agent-browser executable.');
-  const route = { session: SESSION, flags: cdp ? ['--cdp', cdp, '--pin-tab'] : ['--auto-connect'] };
+  const route = routeFor({ cdp, browser: kind });
   const { tabs } = call(binary, ['--session', route.session, ...route.flags, '--json', 'tab', 'list'], CONNECT_WAIT_MS);
   mkdirSync(dirname(routeFile()), { recursive: true });
   writeFileSync(routeFile(), JSON.stringify(route));
-  return { connected: true, session: route.session, tabs: tabs.length };
+  return { connected: true, session: route.session, tabs: tabs.length, ...(kind === 'edge' ? { browser: 'edge' } : {}) };
 }
 
 function disconnect() {
@@ -124,8 +168,9 @@ function withRoute(binary, data, run = call) {
     claim(browser(binary, route, ROUTE_PROBE_MS, run), data);
     return { ...data, page: encoded({ ...decoded(data.page), route: 'web', title: data.title }), route: 'web' };
   } catch (err) {
+    const browserLabel = route.browser === 'edge' ? 'Microsoft Edge' : 'Chrome';
     return { ...data, route: 'desktop', ...(err.message === NO_ANSWER
-      ? { route_note: 'The saved Chrome connection did not answer within ' + ROUTE_PROBE_MS / 1000 + ' s, so page commands use the real mouse and keyboard. Run connect to restore the background route.' }
+      ? { route_note: `The saved ${browserLabel} connection did not answer within ` + ROUTE_PROBE_MS / 1000 + ' s, so page commands use the real mouse and keyboard. Run connect to restore the background route.' }
       : {}) };
   }
 }
@@ -238,9 +283,9 @@ async function webPerform(binary, command, values) {
 }
 
 /**
- * Flags for page commands that work in the user's running Chrome. They reuse
+ * Flags for page commands that work in the user's running Chrome or Edge. They reuse
  * the connection `connect` opened, so Chrome asks for approval once, not once
- * per command family.
+ * per command family, and an Edge connect replays its saved CDP address.
  */
 function chromeFlags() {
   const route = savedRoute();
@@ -248,4 +293,4 @@ function chromeFlags() {
   return ['--session', route.session, ...route.flags];
 }
 
-module.exports = { bidiTarget, connect, disconnect, webPerform, withRoute, usable, chromeFlags };
+module.exports = { bidiTarget, connectTarget, connect, disconnect, webPerform, withRoute, usable, chromeFlags, routeFor, edgeCdpUrl };

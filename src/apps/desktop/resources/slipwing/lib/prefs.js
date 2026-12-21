@@ -27,9 +27,10 @@ const WAY_NAMES = { 后台: 'background', 看着做: 'watch', 录屏: 'record', 
 const BROWSERS = {
   clean: 'a fresh browser with no sign-ins, like a private window; never the user\'s own',
   chrome: 'the user\'s own Chrome with their sign-ins, in its own tab; it stays behind in the background way (connect once)',
+  edge: 'the user\'s own Edge with their sign-ins, in its own tab; it stays behind in the background way (connect --browser edge once)',
   space: 'the agent\'s own browser profile that keeps a sign-in the user made there once (space --login)',
 };
-const BROWSER_NAMES = { background: 'clean', 无痕: 'clean', 我的: 'chrome', 我的浏览器: 'chrome' };
+const BROWSER_NAMES = { background: 'clean', 无痕: 'clean', 我的: 'chrome', 我的浏览器: 'chrome', 我的edge: 'edge', 我的Edge: 'edge' };
 const POINTERS = ['amber', 'red', 'green', 'off'];
 const LAYERS = ['request', 'routine', 'project', 'everywhere'];
 const KEYS = ['mode', 'pointer', 'browser'];
@@ -97,7 +98,7 @@ function projectFor(dir, projects) {
 
 function browserName(value) {
   const name = BROWSER_NAMES[String(value).trim()] ?? String(value).trim().toLowerCase();
-  if (!Object.hasOwn(BROWSERS, name)) throw invalid('browser is one of ' + Object.keys(BROWSERS).join(', ') + ' (clean is a private window with no sign-ins; chrome is the user\'s own).');
+  if (!Object.hasOwn(BROWSERS, name)) throw invalid('browser is one of ' + Object.keys(BROWSERS).join(', ') + ' (clean is a private window with no sign-ins; chrome and edge are the user\'s own).');
   return name;
 }
 
@@ -159,6 +160,9 @@ function runnerOptions(settings, values) {
     ...(way.screen ? { screen: true } : {}),
     ...(settings.pointer.from !== 'built-in' ? { pointer: settings.pointer.value } : {}),
     ...(!own && settings.browser.value === 'chrome' ? { chrome: true } : {}),
+    // Edge reuses the user's-own-browser channel: the saved route (written by connect --browser edge)
+    // carries the Edge CDP flags, so the script attaches to Edge the same way it does to Chrome.
+    ...(!own && settings.browser.value === 'edge' ? { chrome: true } : {}),
     ...(!own && settings.browser.value === 'space' ? { space: true } : {}),
   };
 }
@@ -188,7 +192,7 @@ function describe(cwd, data = readPrefs().data) {
     ways: Object.fromEntries(Object.entries(WAYS).map(([name, way]) => [name, way.about])),
     browsers: BROWSERS,
     file: prefsPath(), saved: data,
-    change: 'prefs set mode=WAY|pointer=amber,red,green,off,FILE.png|browser=clean,chrome,space (--project | --dir FOLDER | --always | --routine NAME); prefs unset KEY with the same scope',
+    change: 'prefs set mode=WAY|pointer=amber,red,green,off,FILE.png|browser=clean,chrome,edge,space (--project | --dir FOLDER | --always | --routine NAME); prefs unset KEY with the same scope',
   };
 }
 

@@ -49,6 +49,16 @@ export type ActiveDelegationBinding = Pick<DelegationRecord,
   'delegationId' | 'sessionId' | 'turnId' | 'targetAssistantId' | 'targetWorkspaceId' | 'status'>;
 const NO_ACTIVE_DELEGATIONS: readonly ActiveDelegationBinding[] = [];
 
+/** One streaming progress sample, keyed by delegation. Kept OUTSIDE `overview` so
+ * high-frequency heartbeats never replace the overview identity that artifact
+ * sniffing, canvas scope grouping and graph layout are derived from. */
+export interface LiveDelegationProgress {
+  progress: DelegationProgress;
+  updatedAt: string;
+}
+export type ProgressByDelegation = Readonly<Record<string, LiveDelegationProgress>>;
+const NO_PROGRESS: ProgressByDelegation = {};
+
 function activeBindings(
   rows: readonly DelegationRecord[] | undefined, previous: readonly ActiveDelegationBinding[],
 ): readonly ActiveDelegationBinding[] {
@@ -66,6 +76,8 @@ function activeBindings(
 interface SuperAgentState {
   activeDelegations: readonly ActiveDelegationBinding[];
   overview: SuperAgentOverview | null;
+  /** Streaming-only progress patches; authoritative snapshots rebuild it from `overview`. */
+  progressByDelegation: ProgressByDelegation;
   loading: boolean;
   error: string | null;
   busyAction: string | null;
@@ -129,7 +141,7 @@ let unlistenWorker: (() => void) | null = null;
 let unlistenWorkspace: (() => void) | null = null;
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 
-const noOverview = { overview: null, activeDelegations: NO_ACTIVE_DELEGATIONS };
+const noOverview = { overview: null, activeDelegations: NO_ACTIVE_DELEGATIONS, progressByDelegation: NO_PROGRESS };
 
 const emptyProjection = {
   ...noOverview,
@@ -183,7 +195,13 @@ export const useSuperAgentStore = create<SuperAgentState>((set, get) => {
       // Progress patches below cannot start/settle/rebind a run. Keep their hot
       // path independent of sidebar selectors (and of the size of mission history).
       const activeDelegations = activeBindings(overview.delegations, get().activeDelegations);
-      set({ overview, activeDelegations, loading: false, error: null });
+      // Rebuild the streaming slice from the authoritative snapshot so stale
+      // heartbeats cannot outlive a structural refresh.
+      const progressByDelegation: Record<string, LiveDelegationProgress> = {};
+      for (const row of overview.delegations ?? []) {
+        if (row.progress) progressByDelegation[row.delegationId] = { progress: row.progress, updatedAt: row.updatedAt };
+      }
+      set({ overview, activeDelegations, progressByDelegation, loading: false, error: null });
       return flight.scope.isCurrent() ? overview : null;
     }
     return null;
@@ -351,10 +369,19 @@ export const useSuperAgentStore = create<SuperAgentState>((set, get) => {
             scheduleOverviewRefresh();
             return;
           }
-          if (Date.parse(event.updatedAt) < Date.parse(row.updatedAt)) return;
-          const delegations = overview.delegations.slice();
-          delegations[i] = { ...row, progress: event.progress, updatedAt: event.updatedAt };
-          set({ overview: { ...overview, delegations } });
+          // Monotonic guard against out-of-order heartbeats: the newest streaming
+          // sample wins, regardless of the authoritative snapshot's age.
+          const knownAt = Math.max(
+            Date.parse(row.updatedAt) || 0,
+            Date.parse(get().progressByDelegation[event.delegationId]?.updatedAt ?? '') || 0,
+          );
+          if (Date.parse(event.updatedAt) < knownAt) return;
+          set((state) => ({
+            progressByDelegation: {
+              ...state.progressByDelegation,
+              [event.delegationId]: { progress: event.progress, updatedAt: event.updatedAt },
+            },
+          }));
         });
         unlistenAlert = superAgentApi.listenChiefAlert(scheduleOverviewRefresh);
         unlistenWorker = orchestrationApi.listenWorkerUpdated(scheduleWorkerRefresh);

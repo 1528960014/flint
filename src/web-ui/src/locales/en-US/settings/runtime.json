@@ -281,9 +281,26 @@
       "defaultBrowser": "Default web browser",
       "defaultBrowserDesc": "Choose which browser environment agents use by default for web tasks",
       "browserSwitchChromeHint": "Default browser set to your Chrome. Turn on \"Connect to your Chrome\" above to authorize.",
+      "browserConnectToggleEdge": "Connect to your Edge",
+      "browserConnectToggleDescEdge": "Allow agents to reuse your signed-in Edge via its remote debugging endpoint in the background without stealing focus. Enable remote debugging at edge://inspect/#remote-debugging first. Turning this off disconnects without closing your tabs.",
+      "browserConnectWaitingEdge": "Connecting to your Edge via its remote debugging endpoint — no in-browser approval needed…",
+      "browserConnectedEdgeDesc": "Connected to your Edge ({{tabs}} open tabs) in background mode without stealing focus.",
+      "browserConnectedEdgeSimpleDesc": "Connected to your Edge in background mode without stealing focus.",
+      "browserEdgeStaleDesc": "Saved connection is no longer active (Edge may have restarted). Reconnect; if it still fails, make sure Edge remote debugging is still enabled.",
+      "browserEdgeNotInstalledDesc": "Microsoft Edge was not detected on this device.",
+      "browserEdgeNotRunningDesc": "Microsoft Edge is installed but not running. Open Edge first before connecting.",
+      "browserEdgeReadyToConnectDesc": "Edge is running with remote debugging enabled. Turn on the switch above to connect.",
+      "browserEdgeNeedRemoteDebuggingDesc": "Edge is running. Open edge://inspect/#remote-debugging in Edge and enable remote debugging first.",
+      "browserCopyEdgeDebugUrl": "Copy Edge debug URL",
+      "browserEdgeDebugUrlCopied": "Copied edge://inspect/#remote-debugging — paste it into Edge and enable remote debugging",
+      "browserConnectSuccessEdge": "Connected to your Edge",
+      "browserConnectFailedEdge": "Failed to connect to your Edge",
+      "browserDisconnectSuccessEdge": "Disconnected from your Edge (your tabs remain open)",
+      "browserSwitchEdgeHint": "Default browser set to your Edge. Turn on \"Connect to your Edge\" above; if connecting fails, enable remote debugging at edge://inspect/#remote-debugging first.",
       "browsers": {
         "clean": "Isolated browser (Fingerprint / Clean)",
         "chrome": "Your Chrome (keep sign-ins)",
+        "edge": "Your Edge (keep sign-ins)",
         "space": "Agent login space (persistent profile)"
       }
     }

@@ -46,7 +46,7 @@ const BACKGROUND_SESSION = 'agent-desktop-background';
 const usage = [
   'slipwing --version   (the version of this bundle, and for each program the installed version and the official release it is built on)',
   'slipwing desktop ARGS... | slipwing browser ARGS...   (run the bundled agent-desktop or agent-browser command, including --help)',
-  'slipwing connect [--cdp URL]   (once: lets page commands use your running Chrome without taking the foreground)',
+  'slipwing connect [--cdp URL] [--browser chrome|edge]   (once: lets page commands use your running Chrome, or Edge with --browser edge, without taking the foreground; Edge needs remote debugging enabled via edge://inspect/#remote-debugging)',
   'slipwing disconnect',
   'slipwing current [--window ID | --page PAGE] [--visible]   (--visible binds the tab for the real mouse and keyboard only and skips the background connection)',
   'slipwing follow --page PAGE (--link NAME [--expect-url URL] | --button NAME --expect-url URL) [--visible]',
@@ -76,7 +76,7 @@ const usage = [
   'slipwing watch add (--window TITLE [--gone] | --text TEXT --in WINDOW [--gone] | --notification TEXT | --file PATH) [--then ROUTINE [--args JSON] [--allow-final]] | watch list | watch show ID | watch wait ID | watch remove ID   (the host watches; --then starts a saved routine as a job, which stops before a final step unless the user agreed to it when the watch was set: --allow-final)',
   'slipwing job approve ID   (a job stopped before a final step, reason "approval": ask the user in the chat first; job approve lets that one step go, job skip passes it, job stop ends the job)',
   'slipwing job grant (ID | --all) --for SECONDS   (a job waits with reason "hands" before a step that needs the real mouse and keyboard: let it, or every job, use them that long; a person touching them makes the job wait until they stop for 3 seconds; nothing goes on while the screen is locked)',
-  'slipwing prefs [--dir FOLDER] | prefs set KEY=VALUE... (--project | --dir FOLDER | --always | --routine NAME) | prefs unset KEY... SCOPE   (how scripts work here: mode is background, watch, record or direct; pointer is amber, red, green, off or a PNG; browser is clean, chrome or space. The most specific wins: --mode for this run, the routine, the project folder, everywhere. Set them only when the user asks for it)',
+  'slipwing prefs [--dir FOLDER] | prefs set KEY=VALUE... (--project | --dir FOLDER | --always | --routine NAME) | prefs unset KEY... SCOPE   (how scripts work here: mode is background, watch, record or direct; pointer is amber, red, green, off or a PNG; browser is clean, chrome, edge or space. The most specific wins: --mode for this run, the routine, the project folder, everywhere. Set them only when the user asks for it)',
   'slipwing skill [NAME] | skill --list | skill --install [--dir FOLDER] [--force]   (the working guide for agents; --install puts a short entry that points here into the skill folders of Claude Code, Codex and, when it is installed, Antigravity)',
   'slipwing setup [AGENT...] [--list] [--remove] [--force]   (connects Slipwing to claude-code, codex and antigravity through their skill folders and to cursor, claude-desktop and windsurf through their MCP settings; without a name, every one found on this computer. A settings file is copied first; --remove takes out only what setup put in)',
   'slipwing mcp   (serves run, routines, preferences, jobs and watches as MCP tools over stdio, for any MCP client)',

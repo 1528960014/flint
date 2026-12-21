@@ -1261,7 +1261,12 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
               onConfigureDispatch={handleConfigureDispatch}
               onRetryMission={(mission) => void handleRetryMission(mission)}
             />
-          ) : (
+          ) : null}
+
+          {/* Keep the ops panel (and its mission canvas) mounted while the live
+              pane is open: entering「看现场」only hides it, so the focused scope,
+              hand-dragged node coordinates, expanded state and camera survive. */}
+          <div className="sa2-keep-slot" hidden={Boolean(liveTarget)}>
             <SuperAgentOpsPanel
               overview={overview}
               assistants={assistants}
@@ -1326,7 +1331,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
               onClearMemorySearch={clearSearch}
               onUpdateAssistantProfile={handleUpdateAssistantProfile}
             />
-          )}
+          </div>
 
           {(Boolean(liveTarget) || rightTab !== 'board') && pendingApprovals.length > 0 && (
             <SuperAgentApprovalDock

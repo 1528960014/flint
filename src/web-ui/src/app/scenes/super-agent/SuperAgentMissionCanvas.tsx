@@ -40,6 +40,7 @@ import type {
 } from '@/core/super-agent';
 import { pickExecutionOptions } from '@/core/super-agent/types';
 import { DelegationProgressLine } from './DelegationProgressLine';
+import { canApproveItem, canDiscardItem } from './SuperAgentApprovalsSection';
 import { ExecutionSettings, MissionExecutionSettings, type DispatchSettingsSeed } from './ExecutionSettings';
 import type { ProjectRepoOption } from './DispatchMissionModal';
 import {
@@ -434,6 +435,18 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
     new Set(scopes.filter((s) => s.kind === 'draft' && s.draft).map((s) => s.draft!.id)),
   );
 
+  // Pin the focused scope: the overview reorders scopes by activity on every
+  // background refresh, and an unpinned selection would silently jump to
+  // whatever rose to the top of the list. Re-pin only when the current scope is
+  // genuinely gone (or not chosen yet), so a declared-before effect keeps the
+  // Chief-draft auto-focus below in control when both fire in one commit.
+  const activeScopeIdPinned = activeScopeId ?? null;
+  useEffect(() => {
+    if (scopes.length === 0) return;
+    if (activeScopeIdPinned !== null && scopes.some((s) => s.id === activeScopeIdPinned)) return;
+    setActiveScopeId(scopes[0].id);
+  }, [scopes, activeScopeIdPinned, setActiveScopeId]);
+
   useEffect(() => {
     const currentDrafts = scopes.filter((s) => s.kind === 'draft' && s.draft).map((s) => s.draft!);
     let newlyProposed: WorkflowDraftRecord | null = null;
@@ -450,6 +463,19 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
       setSelectedNodeId(newlyProposed.steps[0] ? `draft:${newlyProposed.steps[0].id}` : null);
       setDismissedChiefBannerId(null);
     }
+  }, [scopes, setActiveScopeId]);
+
+  // A launched draft becomes a live workflow scope only after the next overview
+  // refresh; focus it by workflowId whenever its scope shows up.
+  const pendingWorkflowFocusRef = useRef<string | null>(null);
+  useEffect(() => {
+    const wfId = pendingWorkflowFocusRef.current;
+    if (!wfId) return;
+    const match = scopes.find((s) => s.kind === 'live' && s.workflowId === wfId);
+    if (!match) return;
+    pendingWorkflowFocusRef.current = null;
+    setActiveScopeId(match.id);
+    setSelectedNodeId(null);
   }, [scopes, setActiveScopeId]);
 
   useEffect(() => {
@@ -816,13 +842,13 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
       await flushDraftSave(localDraft);
       const result = await onLaunchWorkflowDraft(localDraft.id);
       if (result?.workflowId) {
-        setActiveScopeId(`wf:${result.workflowId}`);
+        pendingWorkflowFocusRef.current = result.workflowId;
         setSelectedNodeId(null);
       }
     } catch (error) {
       notificationService.error(error instanceof Error ? error.message : '启动规划失败');
     }
-  }, [flushDraftSave, localDraft, onLaunchWorkflowDraft, setActiveScopeId]);
+  }, [flushDraftSave, localDraft, onLaunchWorkflowDraft]);
 
   const handleDiscardDraft = useCallback(async () => {
     if (!localDraft || !onDiscardWorkflowDraft) return;
@@ -1212,6 +1238,16 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
   const firstApprovalOwner = firstApproval
     ? assistantLookup.find((a) => matchesAssistantId(firstApproval.leadAssistantId, a))
     : undefined;
+  // Safety guards: the bar shows the first pending item, but only
+  // merge/readonly-accept items may be approved and escalations may only be
+  // discarded. Batch approval additionally excludes non-approvable items so a
+  // mixed queue can never smuggle an escalation or a review into a bulk approve.
+  const firstApprovalApprovable = Boolean(firstApproval && canApproveItem(firstApproval));
+  const firstApprovalDiscardable = Boolean(firstApproval && canDiscardItem(firstApproval));
+  const approvableBatch = useMemo(
+    () => pendingApprovals.filter(canApproveItem),
+    [pendingApprovals],
+  );
 
   const showChiefBanner = Boolean(
     !firstApproval
@@ -1468,8 +1504,11 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
                   type="button"
                   className="sa2-ghost-btn sa2-ghost-btn--danger"
                   data-testid="sa-canvas-approval-reject"
-                  disabled={busyAction === 'resolveApprovals'}
-                  onClick={() => onApproveSingle(firstApproval, 'reject')}
+                  disabled={!firstApprovalDiscardable || busyAction === 'resolveApprovals'}
+                  onClick={() => {
+                    if (!firstApprovalDiscardable) return;
+                    onApproveSingle(firstApproval, 'reject');
+                  }}
                 >
                   丢弃
                 </button>
@@ -1478,18 +1517,21 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
                   variant="primary"
                   size="xs"
                   data-testid="sa-canvas-approval-approve"
-                  disabled={busyAction === 'resolveApprovals'}
-                  onClick={() => onApproveSingle(firstApproval, 'approve')}
+                  disabled={!firstApprovalApprovable || busyAction === 'resolveApprovals'}
+                  onClick={() => {
+                    if (!firstApprovalApprovable) return;
+                    onApproveSingle(firstApproval, 'approve');
+                  }}
                 >
                   <Check size={12} />
                   <span>{firstApproval.kind === 'merge_worktree' ? '合并' : '批准'}</span>
                 </Button>
-                {pendingApprovals.length > 1 && onApproveAll && (
+                {approvableBatch.length > 1 && onApproveAll && (
                   <button
                     type="button"
                     className="sa2-ghost-btn sa2-ghost-btn--accent"
                     disabled={busyAction === 'resolveApprovals'}
-                    onClick={() => onApproveAll(pendingApprovals)}
+                    onClick={() => onApproveAll(approvableBatch)}
                   >
                     全批
                   </button>
@@ -1748,7 +1790,13 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
                   </div>
                   <div className="sa2-mc-node__sub" title={node.subtitle}>
                     {node.delegation?.progress && node.tone === 'running'
-                      ? <DelegationProgressLine progress={node.delegation.progress} compact />
+                      ? (
+                        <DelegationProgressLine
+                          progress={node.delegation.progress}
+                          delegationId={node.delegation.delegationId}
+                          compact
+                        />
+                      )
                       : node.subtitle}
                   </div>
 
@@ -2160,8 +2208,11 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
                     type="button"
                     variant="outline"
                     size="xs"
-                    disabled={busyAction === 'resolveApprovals'}
-                    onClick={() => onApproveSingle(selectedNode.approval!, 'reject')}
+                    disabled={!canDiscardItem(selectedNode.approval) || busyAction === 'resolveApprovals'}
+                    onClick={() => {
+                      if (!selectedNode.approval || !canDiscardItem(selectedNode.approval)) return;
+                      onApproveSingle(selectedNode.approval, 'reject');
+                    }}
                   >
                     丢弃
                   </Button>
@@ -2169,8 +2220,11 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
                     type="button"
                     variant="primary"
                     size="xs"
-                    disabled={busyAction === 'resolveApprovals'}
-                    onClick={() => onApproveSingle(selectedNode.approval!, 'approve')}
+                    disabled={!canApproveItem(selectedNode.approval) || busyAction === 'resolveApprovals'}
+                    onClick={() => {
+                      if (!selectedNode.approval || !canApproveItem(selectedNode.approval)) return;
+                      onApproveSingle(selectedNode.approval, 'approve');
+                    }}
                   >
                     <Check size={11} />
                     {selectedNode.approval.kind === 'merge_worktree' ? '合并分支' : '确认采纳'}

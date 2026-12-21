@@ -806,7 +806,9 @@
       "sessionWindowNew": "新建独立窗口（不复用历史上下文）",
       "sessionWindowContinue": "续跑：{{title}}",
       "sessionWindowTurns": " · {{count}} 轮",
-      "reusedSessionBadge": " · 续跑历史窗"
+      "reusedSessionBadge": " · 续跑历史窗",
+      "historyTruncatedNotice": "工作台仅加载最近 {{shown}} 条任务记录，历史累计 {{total}} 条",
+      "historyTruncatedBrowseList": "去列表筛选查看"
     }
   }
 }

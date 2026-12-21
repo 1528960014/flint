@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
-import { renderToStaticMarkup } from 'react-dom/server';
+import React, { act } from 'react';
+import { createRoot } from 'react-dom/client';
 import { createInstance } from 'i18next';
 import { I18nextProvider, initReactI18next } from 'react-i18next';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { DelegationProgress } from '@/core/super-agent/types';
+import { useSuperAgentStore } from '@/core/super-agent/useSuperAgentStore';
 import en from '@/locales/en-US/scenes/profile.json';
 import cn from '@/locales/zh-CN/scenes/profile.json';
 import tw from '@/locales/zh-TW/scenes/profile.json';
@@ -19,14 +21,34 @@ beforeAll(async () => {
 });
 
 function line(progress: DelegationProgress, compact = false) {
-  const el = document.createElement('div');
-  el.innerHTML = renderToStaticMarkup(<I18nextProvider i18n={i18n}>
-    <DelegationProgressLine progress={progress} compact={compact} />
-  </I18nextProvider>);
-  return el;
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  act(() => root.render(
+    <I18nextProvider i18n={i18n}>
+      <DelegationProgressLine progress={progress} compact={compact} />
+    </I18nextProvider>,
+  ));
+  return host;
+}
+
+function lineWithDelegation(progress: DelegationProgress | undefined, delegationId: string | undefined) {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  act(() => root.render(
+    <I18nextProvider i18n={i18n}>
+      <DelegationProgressLine progress={progress} delegationId={delegationId} />
+    </I18nextProvider>,
+  ));
+  return host;
 }
 
 describe('delegation progress', () => {
+  afterEach(() => {
+    useSuperAgentStore.setState({ progressByDelegation: {} });
+    document.body.innerHTML = '';
+  });
   it('shows the round, cache rate and current tool in the canvas footprint, with full counters in the tooltip', () => {
     const progress = { roundIndex: 12, inputTokens: 800, cachedTokens: 600, lastToolName: 'Read', phase: 'tool' } as const;
     const compact = line(progress, true);
@@ -43,6 +65,25 @@ describe('delegation progress', () => {
     expect(line({ inputTokens: 30, cachedTokens: 0 }).textContent).toContain('0% cache hit');
     expect(line({ inputTokens: 0, cachedTokens: 0 }).textContent).not.toContain('%');
     expect(line({ inputTokens: 20, cachedTokens: 40 }).textContent).not.toContain('%');
+  });
+
+  it('prefers the streaming slice for the same delegation over the stale overview snapshot', () => {
+    useSuperAgentStore.setState({
+      progressByDelegation: {
+        'dlg-live': {
+          progress: { roundIndex: 7, lastToolName: 'Grep', phase: 'tool' },
+          updatedAt: '2026-12-08T10:02:00Z',
+        },
+      },
+    });
+    const el = lineWithDelegation({ roundIndex: 1 }, 'dlg-live');
+    expect(el.textContent).toContain('Round 7');
+    expect(el.textContent).toContain('Grep');
+  });
+
+  it('falls back to the overview snapshot progress when no streaming sample exists', () => {
+    const el = lineWithDelegation({ roundIndex: 3, phase: 'model' }, 'dlg-other');
+    expect(el.textContent).toContain('Round 3');
   });
 
   it('keeps the new controls and progress messages in sync across all supported locales', () => {

@@ -281,6 +281,67 @@ describe('Chief device projection', () => {
   });
 });
 
+describe('streaming progress slices', () => {
+  const mission = {
+    id: 'msn-live', leadAssistantId: 'assistant-1', delegatedByChief: true, kind: 'solo' as const,
+    status: 'running' as const, title: 'Live', summary: '', retryCount: 0, maxRetries: 2,
+    createdAt: '2026-12-08T10:00:00Z', updatedAt: '2026-12-08T10:01:00Z',
+  };
+  const delegation = {
+    delegationId: 'dlg-live', missionId: mission.id, targetAssistantId: mission.leadAssistantId,
+    sessionId: 's-live', turnId: 't-live', status: 'running' as const, title: 'Live', summary: '',
+    createdAt: mission.createdAt, updatedAt: mission.updatedAt,
+  };
+  const progressEvent = (updatedAt: string, roundIndex: number) => ({
+    kind: 'delegation_progress', delegationId: delegation.delegationId, missionId: delegation.missionId,
+    sessionId: delegation.sessionId, turnId: delegation.turnId, clearedStall: false, updatedAt,
+    progress: { roundIndex, lastToolName: 'Read', phase: 'tool' as const },
+  });
+
+  it('patches streaming progress outside the overview identity without refetching', async () => {
+    vi.useFakeTimers();
+    const snapshot = await superAgentApi.overview();
+    store.setState({ overview: { ...snapshot, missions: [mission], delegations: [delegation] } });
+    const listenUpdated = vi.spyOn(superAgentApi, 'listenUpdated').mockReturnValue(() => {});
+    const overviewSpy = vi.spyOn(superAgentApi, 'overview').mockResolvedValue(snapshot);
+    unsubscribe = store.getState().ensureSubscribed();
+    const notify = listenUpdated.mock.calls[0][0] as (event: unknown) => void;
+
+    const before = store.getState().overview;
+    notify(progressEvent('2026-12-08T10:02:00Z', 9));
+    expect(store.getState().overview).toBe(before);
+    expect(store.getState().overview!.delegations![0].progress).toBeUndefined();
+    expect(store.getState().progressByDelegation['dlg-live']?.progress)
+      .toEqual({ roundIndex: 9, lastToolName: 'Read', phase: 'tool' });
+    expect(overviewSpy).not.toHaveBeenCalled();
+
+    // An older heartbeat never wins.
+    notify(progressEvent('2026-12-08T10:01:30Z', 4));
+    expect(store.getState().progressByDelegation['dlg-live']?.progress.roundIndex).toBe(9);
+
+    // Unknown delegations are structural → coalesced authoritative refresh.
+    notify({ ...progressEvent('2026-12-08T10:03:00Z', 2), delegationId: 'dlg-unknown' });
+    await vi.advanceTimersByTimeAsync(120);
+    expect(overviewSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('rebuilds the streaming slice from every authoritative snapshot', async () => {
+    store.setState({
+      progressByDelegation: {
+        'dlg-stale': { progress: { roundIndex: 99 }, updatedAt: '2026-12-08T10:00:00Z' },
+      },
+    });
+    const snapshot = await superAgentApi.overview();
+    const withProgress = { ...delegation, progress: { roundIndex: 3 } };
+    vi.spyOn(superAgentApi, 'overview')
+      .mockResolvedValue({ ...snapshot, missions: [mission], delegations: [withProgress] });
+    await store.getState().refresh();
+    expect(store.getState().progressByDelegation).toEqual({
+      'dlg-live': { progress: { roundIndex: 3 }, updatedAt: delegation.updatedAt },
+    });
+  });
+});
+
 describe('Chief command receipts', () => {
   it('does not claim Chief delegation or steer delivery in the local preview', async () => {
     const request = { leadAssistantId: 'assistant', title: 'Review', templateIds: ['verifier'] };

@@ -355,3 +355,40 @@ describe('superAgentMissionCanvasLayout', () => {
     expect(spliced.find((s) => s.id === 's2')?.dependsOnStepIds).toEqual(['s_mid']);
   });
 });
+
+describe('superAgentMissionCanvasLayout scope identity', () => {
+  const base = {
+    workers: [] as WorkerRunRecord[],
+    delegations: [] as DelegationRecord[],
+    approvals: [] as ApprovalItem[],
+    workflowDrafts: [] as WorkflowDraftRecord[],
+    hiddenMissionIds: [] as string[],
+    assistantLookup: ASSISTANTS,
+  };
+
+  it('keeps live scope ids stable across overview activity reorders', () => {
+    const a = makeMission({ id: 'm-a', title: 'Alpha task', createdAt: '2026-12-06T10:00:00Z', status: 'completed' });
+    const b = makeMission({
+      id: 'm-b', title: 'Beta relay', createdAt: '2026-12-06T11:00:00Z',
+      dependsOnMissionIds: ['m-a'], status: 'running',
+    });
+    const first = collectCanvasScopes({ ...base, missions: [a, b] });
+    const reordered = collectCanvasScopes({ ...base, missions: [b, a] });
+    expect(reordered.map((s) => s.id)).toEqual(first.map((s) => s.id));
+    expect(first.map((s) => s.id)).toEqual(['mission:m-a']);
+  });
+
+  it('keeps the scope id when a downstream relay joins instead of swapping identity', () => {
+    const a = makeMission({ id: 'm-a', title: 'Alpha task', createdAt: '2026-12-06T10:00:00Z', status: 'completed' });
+    const before = collectCanvasScopes({ ...base, missions: [a] });
+    expect(before.map((s) => s.id)).toEqual(['mission:m-a']);
+
+    const relay = makeMission({
+      id: 'm-relay', title: 'Relay review', createdAt: '2026-12-06T12:00:00Z',
+      workflowId: 'wf_relay_m-a', dependsOnMissionIds: ['m-a'], status: 'running',
+    });
+    const after = collectCanvasScopes({ ...base, missions: [a, relay] });
+    expect(after.map((s) => s.id)).toEqual(['mission:m-a']);
+    expect(after[0].workflowId).toBe('wf_relay_m-a');
+  });
+});

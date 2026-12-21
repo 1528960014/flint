@@ -21,7 +21,7 @@ const TOOL_MAP = [
   'Over MCP each slipwing command in this guide is a tool call. Where the guide says:',
   '- `slipwing run --file task.js` with --args, --allow-final, --allow-input, --mode, --chrome or --space, --session,',
   '  --timeout-ms, --save, --about, --param, --replace, --detach: workflow_run with script (the text itself), args,',
-  '  allow_final, allow_input, mode, browser ("chrome" or "space"), session, timeout_ms, save, about, params, replace, detach',
+  '  allow_final, allow_input, mode, browser ("chrome", "edge" or "space"), session, timeout_ms, save, about, params, replace, detach',
   '- `routine list --for WORD`, `routine show NAME`, `routine run NAME ...`: workflow_routine_list, workflow_routine_show,',
   '  workflow_routine_run (the same arguments as workflow_run, without script)',
   '- `routine remove NAME`, `routine allow NAME`, `routine permissions`, `routine revoke NAME`: workflow_routine_manage',

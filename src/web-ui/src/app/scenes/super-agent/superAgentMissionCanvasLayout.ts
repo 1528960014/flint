@@ -452,8 +452,12 @@ export function collectCanvasScopes({
   }
 
   const liveScopes: CanvasScope[] = [];
-  for (const [rootId, list] of grouped.entries()) {
-    list.sort((a, b) => Date.parse(a.mission.createdAt || '0') - Date.parse(b.mission.createdAt || '0'));
+  for (const [, list] of grouped.entries()) {
+    // Deterministic order: the overview orders rows by activity, so sorting by
+    // createdAt (ties broken by id) keeps the component's shape stable across
+    // background refreshes regardless of where its missions happen to sit.
+    list.sort((a, b) => Date.parse(a.mission.createdAt || '0') - Date.parse(b.mission.createdAt || '0')
+      || a.mission.id.localeCompare(b.mission.id));
     const wfId = list.find((e) => e.mission.workflowId?.trim())?.mission.workflowId?.trim();
     const entryIds = new Set(list.map((e) => e.mission.id));
     const hasInternalDeps = list.some((e) =>
@@ -479,8 +483,13 @@ export function collectCanvasScopes({
           ? `${approvalCount} 项待拍板`
           : `${completedCount}/${list.length} 已完成`;
 
+    // Anchor the identity on the earliest-created member instead of the
+    // union-find root (which follows overview order) or the workflow id (which
+    // appears only once a downstream relay joins). Both used to swap the scope
+    // id behind the user's back and drop hand-dragged node coordinates.
+    const anchorId = list[0].mission.id;
     liveScopes.push({
-      id: wfId ? `wf:${wfId}` : `mission:${rootId}`,
+      id: `mission:${anchorId}`,
       kind: 'live',
       title,
       subtitle,
