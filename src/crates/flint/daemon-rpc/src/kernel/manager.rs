@@ -440,6 +440,260 @@ impl KernelTool for OrchestrationKernelTool {
     }
 }
 
+const GENERATE_IMAGE_TOOL_NAME: &str = "generate_image";
+const GENERATED_IMAGES_REL_DIR: &str = ".openbitfun/generated-images";
+
+pub(super) struct GenerateImageKernelTool {
+    pub(super) config_store: Arc<ConfigStore>,
+}
+
+impl GenerateImageKernelTool {
+    fn extension_for(mime: &str) -> &'static str {
+        match mime {
+            "image/jpeg" => "jpg",
+            "image/webp" => "webp",
+            "image/gif" => "gif",
+            _ => "png",
+        }
+    }
+
+    fn requested_count(input: &Value) -> Result<Option<u32>, ToolError> {
+        let max = openbitfun_core_types::MAX_IMAGES_PER_GENERATION_REQUEST;
+        match input.get("n") {
+            None | Some(Value::Null) => Ok(None),
+            Some(value) => {
+                let count = value
+                    .as_u64()
+                    .ok_or_else(|| ToolError::InvalidInput("n must be a positive integer".into()))?;
+                if count == 0 || count > u64::from(max) {
+                    return Err(ToolError::InvalidInput(format!(
+                        "n must be between 1 and {max}"
+                    )));
+                }
+                Ok(Some(count as u32))
+            }
+        }
+    }
+
+    async fn persist_image(
+        ctx: &ToolCtx,
+        image: &crate::chat_ai::image_service_probe::GeneratedImageAsset,
+    ) -> Result<Value, ToolError> {
+        let file_name = format!(
+            "{}.{}",
+            uuid::Uuid::new_v4(),
+            Self::extension_for(image.mime)
+        );
+        let (target_path, display_path) = if ctx.ports.workspace.is_remote() {
+            let root = ctx
+                .ports
+                .workspace
+                .root_path()
+                .to_string_lossy()
+                .trim_end_matches('/')
+                .to_string();
+            let rel = format!("{GENERATED_IMAGES_REL_DIR}/{file_name}");
+            let abs = if root.is_empty() {
+                format!("/{rel}")
+            } else {
+                format!("{root}/{rel}")
+            };
+            (PathBuf::from(rel), abs)
+        } else {
+            let abs = ctx
+                .ports
+                .workspace
+                .root_path()
+                .join(".openbitfun")
+                .join("generated-images")
+                .join(&file_name);
+            let display = abs.to_string_lossy().into_owned();
+            (abs, display)
+        };
+        ctx.ports
+            .workspace
+            .write_file(&target_path, &image.bytes)
+            .await
+            .map_err(|err| {
+                ToolError::Execution(format!(
+                    "unable to write the generated image {display_path}: {err}"
+                ))
+            })?;
+        Ok(json!({
+            "path": display_path,
+            "mime": image.mime,
+            "bytes": image.bytes.len(),
+        }))
+    }
+}
+
+#[async_trait]
+impl KernelTool for GenerateImageKernelTool {
+    fn name(&self) -> &str {
+        GENERATE_IMAGE_TOOL_NAME
+    }
+
+    fn description(&self) -> String {
+        "Generate images from a text prompt using the image service selected in Settings > Image Generation. Use this whenever the user asks for a picture, illustration, icon, poster or any other generated image. Returns the saved file paths.".to_string()
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "prompt": {
+                    "type": "string",
+                    "description": "What the image should show. Describe subject, style, composition and lighting."
+                },
+                "size": {
+                    "type": "string",
+                    "description": "Optional size override in the configured service's own syntax, such as 1024x1024. Omit to use the service default."
+                },
+                "n": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": openbitfun_core_types::MAX_IMAGES_PER_GENERATION_REQUEST,
+                    "description": "Number of images to generate. Omit to use the service default."
+                },
+                "negative_prompt": {
+                    "type": "string",
+                    "description": "Optional content to avoid. Only honored by services that support it."
+                },
+                "service_id": {
+                    "type": "string",
+                    "description": "Optional image service id. Omit to use the default service."
+                }
+            },
+            "required": ["prompt"],
+            "additionalProperties": false
+        })
+    }
+
+    fn exposure(&self) -> ToolExposure {
+        ToolExposure::Eager
+    }
+
+    fn concurrency_safe(&self, _input: &Value) -> bool {
+        false
+    }
+
+    fn permission_intents(&self, input: &Value, _ctx: &ToolCtx) -> Vec<PermissionIntent> {
+        let service = input
+            .get("service_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("default");
+        vec![PermissionIntent::Custom {
+            action: "image.generate".into(),
+            detail: format!("service:{service}"),
+        }]
+    }
+
+    async fn execute(
+        &self,
+        input: Value,
+        ctx: &ToolCtx,
+        _on_update: ToolUpdateSink,
+    ) -> Result<ToolOutput, ToolError> {
+        if ctx.cancel.is_cancelled() {
+            return Err(ToolError::Cancelled);
+        }
+        let prompt = input
+            .get("prompt")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .ok_or_else(|| ToolError::InvalidInput("prompt is required".into()))?;
+        let n = Self::requested_count(&input)?;
+        let size = input
+            .get("size")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let negative_prompt = input
+            .get("negative_prompt")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let service_id = input
+            .get("service_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let outcome = tokio::select! {
+            biased;
+            _ = ctx.cancel.cancelled() => return Err(ToolError::Cancelled),
+            res = crate::chat_ai::image_service_probe::generate_from_config(
+                &self.config_store,
+                crate::chat_ai::image_service_probe::ImageGenerationCall {
+                    service_id,
+                    prompt,
+                    size,
+                    n,
+                    negative_prompt,
+                },
+            ) => res.map_err(ToolError::Execution)?,
+        };
+
+        let mut persisted = Vec::with_capacity(outcome.images.len());
+        for image in &outcome.images {
+            let saved = tokio::select! {
+                biased;
+                _ = ctx.cancel.cancelled() => return Err(ToolError::Cancelled),
+                res = Self::persist_image(ctx, image) => res?,
+            };
+            persisted.push(saved);
+        }
+        if persisted.is_empty() {
+            return Err(ToolError::Execution(
+                "Image generation returned no images".to_string(),
+            ));
+        }
+
+        let paths: Vec<String> = persisted
+            .iter()
+            .filter_map(|item| item.get("path").and_then(Value::as_str).map(str::to_owned))
+            .collect();
+        let noun = if paths.len() == 1 { "image" } else { "images" };
+        let summary = format!(
+            "Generated {} {noun} with {} ({})",
+            paths.len(),
+            outcome.service_name,
+            paths.join(", ")
+        );
+        let first_path = paths[0].clone();
+        let first_mime = persisted[0]
+            .get("mime")
+            .and_then(Value::as_str)
+            .unwrap_or("image/png")
+            .to_string();
+        let first_bytes = persisted[0]
+            .get("bytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let structured = json!({
+            "path": first_path,
+            "paths": paths,
+            "count": paths.len(),
+            "service_id": outcome.service_id,
+            "service": outcome.service_name,
+            "dialect": outcome.dialect,
+            "model": outcome.model,
+            "mime_type": first_mime,
+            "bytes": first_bytes,
+            "summary": summary,
+        });
+        Ok(ToolOutput {
+            content_for_llm: summary,
+            structured_result: Some(structured),
+            output_path: (!ctx.ports.workspace.is_remote()).then(|| PathBuf::from(&first_path)),
+            ..Default::default()
+        })
+    }
+}
+
 /// Scoped kernel extension injecting live Chief-of-Staff orchestration context
 /// (available L1 assistants, active missions/workers summary, and Chief rules)
 /// into built-in `flint-kernel` sessions belonging to a Chief / Super-Agent workspace.
@@ -514,6 +768,7 @@ pub struct DaemonKernelManager {
     prompt_suggestion_hook: StdMutex<Option<PromptSuggestionHook>>,
     mcp_tool_scope: ScopeId,
     orchestration_tool_scope: ScopeId,
+    image_tool_scope: ScopeId,
     chief_context_scope: ScopeId,
     session_context_scope: ScopeId,
 }
@@ -686,6 +941,7 @@ impl DaemonKernelManager {
             prompt_suggestion_hook: StdMutex::new(None),
             mcp_tool_scope: ScopeId::new(),
             orchestration_tool_scope: ScopeId::new(),
+            image_tool_scope: ScopeId::new(),
             chief_context_scope: ScopeId::new(),
             session_context_scope: ScopeId::new(),
         }
@@ -737,6 +993,41 @@ impl DaemonKernelManager {
     pub fn attach_prompt_suggestion_hook(&self, hook: PromptSuggestionHook) {
         if let Ok(mut slot) = self.prompt_suggestion_hook.lock() {
             *slot = Some(hook);
+        }
+    }
+
+    fn is_readonly_preset(registry: &HarnessRegistry, preset_id: &str) -> bool {
+        if matches!(
+            preset_id,
+            "research" | "review" | "plan" | "collab_readonly"
+        ) {
+            return true;
+        }
+        registry
+            .get(preset_id)
+            .is_some_and(|preset| preset.info().readonly)
+    }
+
+    async fn sync_image_generation_tool_into_session(
+        config_store: &Arc<ConfigStore>,
+        registry: &HarnessRegistry,
+        scope: ScopeId,
+        session: &mut KernelSession,
+    ) {
+        let should_register = !Self::is_readonly_preset(registry, session.preset_id())
+            && crate::chat_ai::image_service_probe::has_enabled_image_service(config_store).await;
+        let already_registered = session.tools().get(GENERATE_IMAGE_TOOL_NAME).is_some();
+        if should_register == already_registered {
+            return;
+        }
+        session.tools().unregister_scope(scope);
+        if should_register {
+            session.tools().register(
+                scope,
+                Arc::new(GenerateImageKernelTool {
+                    config_store: Arc::clone(config_store),
+                }),
+            );
         }
     }
 
@@ -2202,6 +2493,13 @@ impl DaemonKernelManager {
                 self.orchestration_tool_scope,
                 &mut guard,
             );
+            Self::sync_image_generation_tool_into_session(
+                &self.config_store,
+                &self.registry,
+                self.image_tool_scope,
+                &mut guard,
+            )
+            .await;
             let prefs = self.config_store.get_path(Some("ai.compaction")).await.ok();
             guard.apply_desktop_compaction(prefs.as_ref(), None)?;
             return Ok((summarize(&session_id, &guard), NativeExecutionSelection::applied(&guard)));
@@ -2440,6 +2738,13 @@ impl DaemonKernelManager {
             self.orchestration_tool_scope,
             &mut session,
         );
+        Self::sync_image_generation_tool_into_session(
+            &self.config_store,
+            &self.registry,
+            self.image_tool_scope,
+            &mut session,
+        )
+        .await;
 
         if let Some(session_prompt) = self
             .build_session_system_context(
@@ -2560,6 +2865,8 @@ impl DaemonKernelManager {
         let mcp_scope = self.mcp_tool_scope;
         let attached_orch = self.orchestration_hook.lock().ok().and_then(|g| g.clone());
         let orch_scope = self.orchestration_tool_scope;
+        let image_scope = self.image_tool_scope;
+        let registry = Arc::clone(&self.registry);
         let suggestion_hook = self
             .prompt_suggestion_hook
             .lock()
@@ -2581,6 +2888,13 @@ impl DaemonKernelManager {
             }
             Self::sync_mcp_tools_into_session(&attached_extensions, mcp_scope, &mut guard).await;
             Self::sync_orchestration_tools_into_session(&attached_orch, orch_scope, &mut guard);
+            Self::sync_image_generation_tool_into_session(
+                &configs,
+                &registry,
+                image_scope,
+                &mut guard,
+            )
+            .await;
             let prefs = configs.get_path(Some("ai.compaction")).await.ok();
             if let Err(error) = guard.apply_desktop_compaction(prefs.as_ref(), None) {
                 guard.config_mut().compaction.enabled = false;
@@ -3091,6 +3405,13 @@ impl DaemonKernelManager {
             self.orchestration_tool_scope,
             &mut guard,
         );
+        Self::sync_image_generation_tool_into_session(
+            &self.config_store,
+            &self.registry,
+            self.image_tool_scope,
+            &mut guard,
+        )
+        .await;
         Ok(summarize(session_id, &guard))
     }
 

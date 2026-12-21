@@ -37,7 +37,7 @@ openbitfun-core = { path = "../../crates/assembly/core", features = [
     "workspace-search",
     "web-tools",
     "scheduled-jobs",
-    "image-generation",
+    "tools-image-generation",
     "tools-basic",
     "tools-agent-control",
     "file-watch",
