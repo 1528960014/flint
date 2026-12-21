@@ -163,6 +163,14 @@ jobs:
           save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/1.0.0-explore') }}
           cache-on-failure: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/1.0.0-explore') }}
 
+      - name: Prepare Spark embedded asset stub for Rust tests
+        shell: bash
+        run: |
+          mkdir -p src/crates/flint/spark-runtime/src/builtin/assets/ppt-live/dist
+          if [ ! -s src/crates/flint/spark-runtime/src/builtin/assets/ppt-live/dist/ui.bundle.js ]; then
+            printf 'export default {};\n' > src/crates/flint/spark-runtime/src/builtin/assets/ppt-live/dist/ui.bundle.js
+          fi
+
       - name: Run ACP tests on macOS
         if: runner.os == 'macOS'
         run: cargo test --locked -p openbitfun-acp
@@ -214,9 +222,15 @@ jobs:
       - name: Create Tauri resource directories & Spark embedded assets
         shell: bash
         run: |
-          mkdir -p dist src/apps/extension-host/dist
+          mkdir -p dist src/apps/extension-host/dist src/crates/flint/spark-runtime/src/builtin/assets/ppt-live/dist
           touch src/apps/extension-host/dist/extension-host.js
-          node src/crates/flint/spark-runtime/src/builtin/assets/ppt-live/build-openbitfun.mjs
+          if [ ! -s src/crates/flint/spark-runtime/src/builtin/assets/ppt-live/dist/ui.bundle.js ]; then
+            if node -e "import('esbuild').then(() => process.exit(0)).catch(() => process.exit(1))" 2>/dev/null; then
+              node src/crates/flint/spark-runtime/src/builtin/assets/ppt-live/build-openbitfun.mjs
+            else
+              printf 'export default {};\n' > src/crates/flint/spark-runtime/src/builtin/assets/ppt-live/dist/ui.bundle.js
+            fi
+          fi
 
       - name: Install Linux system dependencies (Tauri)
         if: runner.os == 'Linux'

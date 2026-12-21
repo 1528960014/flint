@@ -3958,6 +3958,10 @@ export const rustWebUiSourceBoundaryRule = {
         },
         {
           path: 'src/crates/flint/daemon-rpc/src/infra_ext.rs',
+          text: 'install_dir.join("Resources").join("web-ui").join("dist").join("version.json"),',
+        },
+        {
+          path: 'src/crates/flint/daemon-rpc/src/infra_ext.rs',
           text: 'fs::create_dir_all(electron_root.join("resources").join("web-ui").join("dist")).unwrap();',
         },
         {

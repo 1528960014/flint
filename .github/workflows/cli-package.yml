@@ -1,9 +1,8 @@
 name: CLI Package
 
+# Legacy CLI release workflow: keep manual dispatch only so Electron
+# Pre-releases do not trigger false failures on removed extension-host.
 on:
-  release:
-    types:
-      - published
   workflow_dispatch:
     inputs:
       tag_name:
