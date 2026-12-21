@@ -76,7 +76,7 @@ async function getLocalImageDataUrl(localPath: string, access?: ResourceFileAcce
   const request = (async () => {
     const { workspaceAPI } = await import('@/infrastructure/api');
     surface.assertCurrent('read markdown image');
-    const base64Content = await (access?.files ?? workspaceAPI).readFileContent(localPath);
+    const base64Content = await (access?.files ?? workspaceAPI).readFileContent(localPath, 'base64');
     surface.assertCurrent('read markdown image');
     const mimeType = getMimeType(localPath);
     const dataUrl = `data:${mimeType};base64,${base64Content}`;

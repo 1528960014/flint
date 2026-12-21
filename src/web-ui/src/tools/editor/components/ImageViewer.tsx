@@ -111,7 +111,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
         setLoading(true);
         setError(null);
 
-        const result = await documentFiles.readFileContent(filePath);
+        const result = await documentFiles.readFileContent(filePath, 'base64');
 
         if (cancelled) return;
         const mimeType = getMimeType(filePath);
