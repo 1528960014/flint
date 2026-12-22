@@ -6629,6 +6629,7 @@ async fn send_message_to_unified_worker(
                         view.workspace_id.as_deref(),
                         view.worktree_path.as_deref(),
                         trimmed_content,
+                        &[],
                     )
                     .await
                     .map_err(|err| format!("Failed to steer ACP worker {trimmed_id}: {err}"))?;

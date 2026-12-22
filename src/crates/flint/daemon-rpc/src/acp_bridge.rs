@@ -715,7 +715,8 @@ impl DaemonAcpBridge {
         }
     }
 
-    /// Attempts to inject steering input into an active ACP turn.
+    /// Attempts to inject steering input (text and/or inline image attachments) into an active ACP turn.
+    #[allow(clippy::too_many_arguments)]
     pub async fn steer_session(
         &self,
         workspace_store: &WorkspaceStore,
@@ -724,7 +725,13 @@ impl DaemonAcpBridge {
         workspace_id: Option<&str>,
         workspace_path: Option<&str>,
         text: &str,
+        raw_image_contexts: &[Value],
     ) -> Result<bool, String> {
+        let parsed_images: Vec<ImageContextData> = raw_image_contexts
+            .iter()
+            .filter_map(|v| serde_json::from_value::<ImageContextData>(v.clone()).ok())
+            .collect();
+        let mut image_contexts = resolve_missing_image_payloads(parsed_images)?;
         let service = self.service().await?;
         let scope = resolve_optional_acp_session_scope(
             &self.roots,
@@ -737,13 +744,19 @@ impl DaemonAcpBridge {
             None,
         )
         .await?;
+        inline_acp_images(
+            &mut image_contexts,
+            scope.as_ref().map(|s| s.owning_workspace_path.as_path()),
+        )
+        .await?;
+        let prompt = build_acp_dialog_prompt(text, Vec::new(), &image_contexts)?;
         let workspace_dir = scope
             .map(|s| PathBuf::from(s.workspace_path))
             .or_else(|| workspace_path.map(PathBuf::from))
             .or_else(|| std::env::current_dir().ok())
             .ok_or_else(|| "Workspace path is required to steer ACP session".to_string())?;
         service
-            .steer_agent_session(client_id, session_id, &workspace_dir, text)
+            .steer_agent_session_prompt(client_id, session_id, &workspace_dir, prompt)
             .await
             .map_err(|e| e.to_string())
     }
@@ -2157,8 +2170,10 @@ struct SteerAcpDialogTurnRequest {
     session_id: String,
     #[serde(alias = "client_id")]
     client_id: String,
-    #[serde(alias = "user_input", alias = "message")]
+    #[serde(default, alias = "user_input", alias = "message")]
     text: String,
+    #[serde(default, alias = "image_contexts")]
+    image_contexts: Option<Vec<ImageContextData>>,
     #[serde(default, alias = "workspace_id")]
     workspace_id: Option<String>,
     #[serde(default, alias = "workspace_path")]
@@ -3931,6 +3946,8 @@ fn register_acp_session_and_turn_commands(
             async move {
                 bridge.attach_event_bus(events);
                 let req: SteerAcpDialogTurnRequest = parse_req(&params)?;
+                let mut image_contexts =
+                    resolve_missing_image_payloads(req.image_contexts.unwrap_or_default())?;
                 let service = bridge.service().await?;
                 let scope = resolve_optional_acp_session_scope(
                     &bridge.roots,
@@ -3943,17 +3960,23 @@ fn register_acp_session_and_turn_commands(
                     req.remote_ssh_host.as_deref(),
                 )
                 .await?;
+                inline_acp_images(
+                    &mut image_contexts,
+                    scope.as_ref().map(|s| s.owning_workspace_path.as_path()),
+                )
+                .await?;
+                let prompt = build_acp_dialog_prompt(&req.text, Vec::new(), &image_contexts)?;
                 let workspace_dir = scope
                     .map(|s| PathBuf::from(s.workspace_path))
                     .or_else(|| req.workspace_path.map(PathBuf::from))
                     .or_else(|| std::env::current_dir().ok())
                     .ok_or_else(|| "Workspace path is required to steer ACP session".to_string())?;
                 let steered = service
-                    .steer_agent_session(
+                    .steer_agent_session_prompt(
                         &req.client_id,
                         &req.session_id,
                         &workspace_dir,
-                        &req.text,
+                        prompt,
                     )
                     .await
                     .map_err(|e| e.to_string())?;
@@ -4553,5 +4576,28 @@ mod token_usage_tests {
         assert_eq!(stats.by_channel[0].entry.name, "Codex");
         assert_eq!(stats.by_assistant_channel[0].assistant_key, "ws");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn steer_acp_dialog_turn_request_accepts_image_only_multimodal_steering() {
+        let req: SteerAcpDialogTurnRequest = serde_json::from_value(json!({
+            "sessionId": "acp_antigravity_1",
+            "clientId": "antigravity",
+            "imageContexts": [{
+                "id": "img-1",
+                "image_path": null,
+                "data_url": "data:image/png;base64,AAAA",
+                "mime_type": "image/png",
+                "metadata": { "name": "shot.png" }
+            }]
+        }))
+        .expect("image-only steer request must deserialize");
+        assert!(req.text.is_empty());
+        let images = req.image_contexts.expect("imageContexts preserved");
+        assert_eq!(images.len(), 1);
+        let prompt = build_acp_dialog_prompt(&req.text, Vec::new(), &images)
+            .expect("image-only steering prompt must produce ContentBlock::Image");
+        assert_eq!(prompt.len(), 1);
+        assert!(matches!(prompt[0], ContentBlock::Image(_)));
     }
 }

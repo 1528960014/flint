@@ -25,6 +25,7 @@ pub(super) enum Steering {
 }
 
 impl Steering {
+    #[cfg(test)]
     pub(super) async fn send(
         self,
         executions: &AcpExecutions,
@@ -33,6 +34,21 @@ impl Steering {
         text: &str,
     ) -> OpenBitFunResult<bool> {
         let prompt = vec![ContentBlock::from(text.to_owned())];
+        self.send_prompt(executions, session, handle, prompt).await
+    }
+
+    pub(super) async fn send_prompt(
+        self,
+        executions: &AcpExecutions,
+        session: &str,
+        handle: &AcpCancelHandle,
+        prompt: Vec<ContentBlock>,
+    ) -> OpenBitFunResult<bool> {
+        if prompt.is_empty() {
+            return Err(OpenBitFunError::validation(
+                "Steering prompt requires text or an attachment".to_string(),
+            ));
+        }
         let request = match self {
             Self::Extension => {
                 let params = serde_json::value::to_raw_value(&serde_json::json!({

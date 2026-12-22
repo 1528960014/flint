@@ -204,6 +204,59 @@ async fn sends_steering_over_the_active_session_without_ending_the_original_prom
 }
 
 #[tokio::test]
+async fn steering_send_prompt_forwards_multimodal_image_blocks() {
+    for (protocol, method, result) in [
+        (
+            Steering::Extension,
+            "_session/steering",
+            json!({"outcome": "injected"}),
+        ),
+        (
+            Steering::Prompt,
+            "session/prompt",
+            json!({"stopReason": "end_turn"}),
+        ),
+    ] {
+        let mut harness = Harness::new().await;
+        let handle = AcpCancelHandle::new(&harness.active, harness.stop_requested.clone());
+        let executions = AcpExecutions::default();
+        executions
+            .configure_journal(std::sync::Arc::new(
+                super::super::execution::tests::Journal::default(),
+            ))
+            .unwrap();
+        executions
+            .admit("session", "turn", "agent", "initial", "initial", None)
+            .unwrap();
+        let mut original = executions
+            .submit_prompt("session", Some("turn"), |_| harness.prompt("initial"))
+            .unwrap();
+        let request = harness.request().await;
+
+        let expected_blocks = json!([
+            {"type": "text", "text": "look at this screenshot"},
+            {"type": "image", "mimeType": "image/png", "data": "aW1hZ2U="}
+        ]);
+        let blocks = serde_json::from_value(expected_blocks.clone()).unwrap();
+
+        let (receipt, params) = tokio::join!(
+            protocol.send_prompt(&executions, "session", &handle, blocks),
+            harness.reply(method, json!({"result": result})),
+        );
+        assert!(receipt.unwrap());
+        assert_eq!(params["prompt"], expected_blocks);
+
+        harness
+            .send(json!({"jsonrpc":"2.0", "id":request["id"], "result":{"stopReason":"end_turn"}}))
+            .await;
+        assert!(matches!(
+            harness.next(&mut original).await,
+            Ok(SessionMessage::StopReason(StopReason::EndTurn))
+        ));
+    }
+}
+
+#[tokio::test]
 async fn forwards_image_audio_pdf_and_file_reference_blocks_to_the_agent() {
     let mut harness = Harness::new().await;
     let blocks = json!([

@@ -13,7 +13,7 @@ use tauri::{AppHandle, Manager};
 use tokio::sync::Mutex;
 
 use crate::api::acp_client_api::{
-    inline_acp_images, start_acp_dialog_turn, StartAcpDialogTurnRequest,
+    build_acp_dialog_prompt, inline_acp_images, start_acp_dialog_turn, StartAcpDialogTurnRequest,
 };
 use crate::api::agentic_api::{desktop_image_attachment, resolve_missing_image_payloads};
 use crate::api::AppState;
@@ -679,21 +679,22 @@ async fn steer_acp(
     binding: &AgentSessionWorkspaceBinding,
     prompt: &Prompt,
 ) -> Result<bool, String> {
-    // Steering is model input, not a slash-command execution or an image prompt.
-    if !prompt.acp_images.is_empty() || prompt.content.trim_start().starts_with('/') {
+    // Steering is model input (text and/or inline images), not a slash-command execution.
+    if prompt.acp_images.is_empty() && prompt.content.trim_start().starts_with('/') {
         return Ok(false);
     }
+    let blocks = build_acp_dialog_prompt(&prompt.content, Vec::new(), &prompt.acp_images)?;
     let state = app.state::<AppState>();
     let service = state
         .acp_client_service
         .as_ref()
         .ok_or("ACP client service not initialized")?;
     service
-        .steer_agent_session(
+        .steer_agent_session_prompt(
             client,
             &prompt.session_id,
             std::path::Path::new(acp_execution_root(binding)),
-            &prompt.content,
+            blocks,
         )
         .await
         .map_err(|error| error.to_string())

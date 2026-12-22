@@ -8047,22 +8047,27 @@ fn register_orchestration_and_stream_commands(
 
                     if mode == "steer" && is_busy {
                         if let Some(client_id) = acp_client {
-                            if let (Some(acp_bridge), Some(ws_store)) = (
-                                store.sessions_store.get_acp_bridge(),
-                                store.sessions_store.get_workspace_store(),
-                            ) {
-                                if acp_bridge
-                                    .steer_session(
-                                        &ws_store,
-                                        client_id,
-                                        &session_id,
-                                        ws_id.as_deref(),
-                                        ws_path.as_deref(),
-                                        &content,
-                                    )
-                                    .await?
-                                {
-                                    prompt.status = "dispatched".to_string();
+                            let is_slash_command = image_contexts.is_empty()
+                                && content.trim_start().starts_with('/');
+                            if !is_slash_command {
+                                if let (Some(acp_bridge), Some(ws_store)) = (
+                                    store.sessions_store.get_acp_bridge(),
+                                    store.sessions_store.get_workspace_store(),
+                                ) {
+                                    if acp_bridge
+                                        .steer_session(
+                                            &ws_store,
+                                            client_id,
+                                            &session_id,
+                                            ws_id.as_deref(),
+                                            ws_path.as_deref(),
+                                            &content,
+                                            &image_contexts,
+                                        )
+                                        .await?
+                                    {
+                                        prompt.status = "dispatched".to_string();
+                                    }
                                 }
                             }
                         } else if !is_acp_session_id_prefix(&session_id) {
@@ -8387,22 +8392,27 @@ fn register_orchestration_and_stream_commands(
                     } else if mode == "steer" {
                         if is_busy {
                             if let Some(client_id) = acp_client {
-                                if let (Some(acp_bridge), Some(ws_store)) = (
-                                    store.sessions_store.get_acp_bridge(),
-                                    store.sessions_store.get_workspace_store(),
-                                ) {
-                                    if acp_bridge
-                                        .steer_session(
-                                            &ws_store,
-                                            client_id,
-                                            &sid,
-                                            ws_id.as_deref(),
-                                            ws_path.as_deref(),
-                                            &prompt.content,
-                                        )
-                                        .await?
-                                    {
-                                        prompt.status = "dispatched".to_string();
+                                let is_slash_command = prompt.image_contexts.is_empty()
+                                    && prompt.content.trim_start().starts_with('/');
+                                if !is_slash_command {
+                                    if let (Some(acp_bridge), Some(ws_store)) = (
+                                        store.sessions_store.get_acp_bridge(),
+                                        store.sessions_store.get_workspace_store(),
+                                    ) {
+                                        if acp_bridge
+                                            .steer_session(
+                                                &ws_store,
+                                                client_id,
+                                                &sid,
+                                                ws_id.as_deref(),
+                                                ws_path.as_deref(),
+                                                &prompt.content,
+                                                &prompt.image_contexts,
+                                            )
+                                            .await?
+                                        {
+                                            prompt.status = "dispatched".to_string();
+                                        }
                                     }
                                 }
                             } else if let Some(km) = store.get_kernel_manager() {

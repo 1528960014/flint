@@ -34,7 +34,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{unwrap_request, FlintStorageRoots};
-use crate::sessions::SessionStore;
+use crate::sessions::{SessionScope, SessionStore};
 use crate::workspace::{WorkspaceInfoDto, WorkspaceStore};
 use crate::{DaemonEventBus, DaemonRouter};
 
@@ -80,6 +80,8 @@ pub struct WeixinPersistedState {
     pub default_assistant_id: Option<String>,
     pub active_assistant_id: Option<String>,
     pub active_session_id: Option<String>,
+    #[serde(default)]
+    pub active_session_workspace_id: Option<String>,
     #[serde(default = "default_proactive_push_enabled")]
     pub proactive_push_enabled: bool,
     pub quota: WeixinPushQuotaLedger,
@@ -97,6 +99,7 @@ impl Default for WeixinPersistedState {
             default_assistant_id: None,
             active_assistant_id: None,
             active_session_id: None,
+            active_session_workspace_id: None,
             proactive_push_enabled: true,
             quota: WeixinPushQuotaLedger::new_unprimed(),
             pending_outbound: Vec::new(),
@@ -584,7 +587,60 @@ fn resolve_acp_client_id(assistant_ws: Option<&WorkspaceInfoDto>) -> Option<Stri
 }
 
 fn is_acp_turn(session_id: &str, assistant_ws: Option<&WorkspaceInfoDto>) -> bool {
-    session_id.starts_with("acp:") || resolve_acp_client_id(assistant_ws).is_some()
+    crate::chat_ai::is_acp_session_id_prefix(session_id)
+        || resolve_acp_client_id(assistant_ws).is_some()
+}
+
+fn is_session_engine_compatible(session_id: &str, assistant_ws: Option<&WorkspaceInfoDto>) -> bool {
+    let sid_is_acp = crate::chat_ai::is_acp_session_id_prefix(session_id);
+    match resolve_acp_client_id(assistant_ws) {
+        Some(target_client) => {
+            if !sid_is_acp {
+                return false;
+            }
+            if let Some(sid_client) = crate::chat_ai::infer_acp_client_id_from_session_id(session_id)
+            {
+                return sid_client.eq_ignore_ascii_case(&target_client);
+            }
+            true
+        }
+        None => !sid_is_acp,
+    }
+}
+
+fn is_recoverable_session_mismatch_error(err_msg: &str) -> bool {
+    let lower = err_msg.to_ascii_lowercase();
+    lower.contains("session does not belong to the selected workspace")
+        || lower.contains("session is not owned by the local native engine")
+        || lower.contains("session not found in the selected workspace")
+}
+
+fn is_session_busy_error(err_msg: &str) -> bool {
+    let lower = err_msg.to_ascii_lowercase();
+    lower.contains("still executing its previous turn")
+        || lower.contains("session is busy")
+        || lower.contains("already has an active turn")
+        || lower.contains("turn is already running")
+}
+
+fn normalize_loose_workspace_path(path: &str) -> String {
+    let normalized = path.trim().replace('\\', "/");
+    let trimmed = normalized.trim_end_matches('/');
+    let stripped = trimmed.strip_prefix("//?/").unwrap_or(trimmed);
+    stripped.to_ascii_lowercase()
+}
+
+fn workspace_paths_match(a: &str, b: &str) -> bool {
+    let na = normalize_loose_workspace_path(a);
+    let nb = normalize_loose_workspace_path(b);
+    !na.is_empty() && na == nb
+}
+
+fn assistant_pin_id(ws: &WorkspaceInfoDto) -> String {
+    ws.assistant_id
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| ws.id.clone())
 }
 
 fn find_matching_assistant<'a>(
@@ -630,6 +686,33 @@ struct ActivePollingLoop {
     task: JoinHandle<()>,
 }
 
+struct ActiveListenerGuard {
+    slot: Arc<std::sync::Mutex<Option<String>>>,
+    session_id: String,
+}
+
+impl ActiveListenerGuard {
+    fn acquire(slot: &Arc<std::sync::Mutex<Option<String>>>, session_id: &str) -> Self {
+        if let Ok(mut guard) = slot.lock() {
+            *guard = Some(session_id.to_string());
+        }
+        Self {
+            slot: Arc::clone(slot),
+            session_id: session_id.to_string(),
+        }
+    }
+}
+
+impl Drop for ActiveListenerGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.slot.lock() {
+            if guard.as_deref() == Some(self.session_id.as_str()) {
+                *guard = None;
+            }
+        }
+    }
+}
+
 pub struct DaemonWeixinBridge {
     state_path: PathBuf,
     weixin_dir: PathBuf,
@@ -640,8 +723,9 @@ pub struct DaemonWeixinBridge {
     lifecycle_lock: Arc<Mutex<()>>,
     outbound_lock: Arc<Mutex<()>>,
     turn_lock: Arc<Mutex<()>>,
+    active_listener_session: Arc<std::sync::Mutex<Option<String>>>,
     workspace_store: Arc<WorkspaceStore>,
-    _session_store: Arc<SessionStore>,
+    session_store: Arc<SessionStore>,
     router: OnceLock<Arc<DaemonRouter>>,
     events: RwLock<Option<DaemonEventBus>>,
 }
@@ -666,8 +750,9 @@ impl DaemonWeixinBridge {
             lifecycle_lock: Arc::new(Mutex::new(())),
             outbound_lock: Arc::new(Mutex::new(())),
             turn_lock: Arc::new(Mutex::new(())),
+            active_listener_session: Arc::new(std::sync::Mutex::new(None)),
             workspace_store,
-            _session_store: session_store,
+            session_store,
             router: OnceLock::new(),
             events: RwLock::new(None),
         }
@@ -862,6 +947,7 @@ impl DaemonWeixinBridge {
                     guard.owner_peer_id = None;
                     guard.owner_context_token = None;
                     guard.active_session_id = None;
+                    guard.active_session_workspace_id = None;
                     guard.sync_buf.clear();
                     guard.quota = WeixinPushQuotaLedger::new_unprimed();
                     guard.pending_outbound.clear();
@@ -928,6 +1014,7 @@ impl DaemonWeixinBridge {
                 guard.owner_peer_id = None;
                 guard.owner_context_token = None;
                 guard.active_session_id = None;
+                guard.active_session_workspace_id = None;
                 guard.sync_buf.clear();
                 guard.quota = WeixinPushQuotaLedger::new_unprimed();
                 guard.pending_outbound.clear();
@@ -954,6 +1041,7 @@ impl DaemonWeixinBridge {
                     guard.default_assistant_id = normalized.clone();
                     guard.active_assistant_id = normalized;
                     guard.active_session_id = None;
+                    guard.active_session_workspace_id = None;
                 }
             }
             if let Some(push_enabled) = proactive_push_enabled {
@@ -1051,7 +1139,16 @@ impl DaemonWeixinBridge {
                             if cancel.is_cancelled() {
                                 break;
                             }
-                            self.handle_inbound_message(&client, msg).await;
+                            let bridge_for_msg = Arc::clone(&self);
+                            let client_for_msg = Arc::clone(&client);
+                            let msg_owned = msg.clone();
+                            // Spawn per-message handling so long-running turns never block
+                            // subsequent WeChat follow-ups or image steering messages.
+                            tokio::spawn(async move {
+                                bridge_for_msg
+                                    .handle_inbound_message(&client_for_msg, &msg_owned)
+                                    .await;
+                            });
                         }
                     }
                 }
@@ -1139,9 +1236,6 @@ impl DaemonWeixinBridge {
             }
         }
 
-        // 3. Serialize conversational turns for the owner
-        let _turn_guard = self.turn_lock.lock().await;
-
         let raw_text = body_from_message(msg);
         let has_images = has_inbound_image_items(msg);
         let has_files = has_inbound_file_items(msg);
@@ -1152,8 +1246,10 @@ impl DaemonWeixinBridge {
             match parse_weixin_command(&raw_text) {
                 WeixinInboundCommand::NewSession { initial_prompt } => {
                     {
+                        let _dispatch_guard = self.turn_lock.lock().await;
                         let mut guard = self.state.write().await;
                         guard.active_session_id = None;
+                        guard.active_session_workspace_id = None;
                         let _ = self.persist_state(&guard).await;
                     }
                     self.emit_status_changed().await;
@@ -1184,7 +1280,10 @@ impl DaemonWeixinBridge {
                     }
                 }
                 WeixinInboundCommand::SwitchAssistant { target } => {
-                    let reply = self.handle_switch_command(target.as_deref()).await;
+                    let reply = {
+                        let _dispatch_guard = self.turn_lock.lock().await;
+                        self.handle_switch_command(target.as_deref()).await
+                    };
                     let _ = self
                         .deliver_text_with_client(
                             client,
@@ -1341,14 +1440,12 @@ impl DaemonWeixinBridge {
             );
         };
 
-        let chosen_id = matched
-            .assistant_id
-            .clone()
-            .unwrap_or_else(|| matched.id.clone());
+        let chosen_id = assistant_pin_id(matched);
         {
             let mut guard = self.state.write().await;
             guard.active_assistant_id = Some(chosen_id);
             guard.active_session_id = None;
+            guard.active_session_workspace_id = None;
             let _ = self.persist_state(&guard).await;
         }
         self.emit_status_changed().await;
@@ -1360,19 +1457,279 @@ impl DaemonWeixinBridge {
         if assistants.is_empty() {
             return None;
         }
-        let preferred = {
+        let (preferred, existing_sid, existing_ws_id) = {
             let guard = self.state.read().await;
-            guard
-                .active_assistant_id
-                .clone()
-                .or_else(|| guard.default_assistant_id.clone())
+            (
+                guard
+                    .active_assistant_id
+                    .clone()
+                    .or_else(|| guard.default_assistant_id.clone()),
+                guard
+                    .active_session_id
+                    .clone()
+                    .filter(|s| !s.trim().is_empty()),
+                guard
+                    .active_session_workspace_id
+                    .clone()
+                    .filter(|s| !s.trim().is_empty()),
+            )
         };
         if let Some(sel) = preferred.as_deref() {
             if let Some(found) = find_matching_assistant(&assistants, sel) {
                 return Some(found.clone());
             }
         }
+        // Upgrade/legacy compatibility: when neither active_assistant_id nor default_assistant_id
+        // was explicitly pinned, prefer the assistant workspace that actually owns the existing
+        // active_session_id rather than letting desktop recent-assistant order hijack the chat.
+        if let Some(sid) = existing_sid.as_deref() {
+            let matched = if let Some(ws_id) = existing_ws_id.as_deref() {
+                assistants.iter().find(|ws| ws.id == ws_id).cloned()
+            } else if let Ok(Some(meta)) = self
+                .session_store
+                .load_session_metadata(SessionScope::default(), sid)
+                .await
+            {
+                assistants
+                    .iter()
+                    .find(|ws| {
+                        meta.workspace_id.as_deref() == Some(ws.id.as_str())
+                            || meta
+                                .workspace_path
+                                .as_deref()
+                                .is_some_and(|p| workspace_paths_match(p, &ws.root_path))
+                    })
+                    .cloned()
+            } else {
+                None
+            };
+            if let Some(owner_ws) = matched {
+                let mut should_emit = false;
+                {
+                    let mut guard = self.state.write().await;
+                    if guard.active_assistant_id.is_none() {
+                        guard.active_assistant_id = Some(assistant_pin_id(&owner_ws));
+                        should_emit = true;
+                    }
+                    if guard.active_session_workspace_id.is_none() {
+                        guard.active_session_workspace_id = Some(owner_ws.id.clone());
+                    }
+                    let _ = self.persist_state(&guard).await;
+                }
+                if should_emit {
+                    self.emit_status_changed().await;
+                }
+                return Some(owner_ws);
+            }
+        }
         assistants.into_iter().next()
+    }
+
+    async fn create_active_session_for_assistant(
+        &self,
+        router: &Arc<DaemonRouter>,
+        events: &DaemonEventBus,
+        prompt: &str,
+        assistant_ws: Option<&WorkspaceInfoDto>,
+    ) -> Result<String, String> {
+        let mut create_req = json!({
+            "sessionName": format!("微信: {}", prompt.chars().take(28).collect::<String>()),
+            "agentType": "agentic",
+            "source": "weixin",
+        });
+        if let Some(ws) = assistant_ws {
+            create_req["workspaceId"] = Value::String(ws.id.clone());
+            create_req["workspacePath"] = Value::String(ws.root_path.clone());
+        }
+        let resp = router
+            .dispatch("create_session", json!({ "request": create_req }), events.clone())
+            .await;
+        let created_id = resp
+            .result
+            .as_ref()
+            .and_then(|v| {
+                v.get("sessionId")
+                    .or_else(|| v.get("session_id"))
+                    .and_then(Value::as_str)
+            })
+            .map(str::to_string);
+        match created_id {
+            Some(id) => {
+                let mut pinned_new_assistant = false;
+                {
+                    let mut guard = self.state.write().await;
+                    guard.active_session_id = Some(id.clone());
+                    guard.active_session_workspace_id = assistant_ws.map(|ws| ws.id.clone());
+                    if guard.active_assistant_id.is_none() {
+                        if let Some(ws) = assistant_ws {
+                            guard.active_assistant_id = Some(assistant_pin_id(ws));
+                            pinned_new_assistant = true;
+                        }
+                    }
+                    let _ = self.persist_state(&guard).await;
+                }
+                if pinned_new_assistant {
+                    self.emit_status_changed().await;
+                }
+                Ok(id)
+            }
+            None => Err(resp
+                .error
+                .map(|e| e.message)
+                .unwrap_or_else(|| "无法创建对话会话".to_string())),
+        }
+    }
+
+    async fn resolve_or_create_active_session(
+        &self,
+        router: &Arc<DaemonRouter>,
+        events: &DaemonEventBus,
+        prompt: &str,
+        assistant_ws: Option<&WorkspaceInfoDto>,
+    ) -> Result<(String, bool), String> {
+        let (existing_sid, recorded_ws_id) = {
+            let guard = self.state.read().await;
+            (
+                guard
+                    .active_session_id
+                    .clone()
+                    .filter(|s| !s.trim().is_empty()),
+                guard
+                    .active_session_workspace_id
+                    .clone()
+                    .filter(|s| !s.trim().is_empty()),
+            )
+        };
+
+        if let Some(sid) = existing_sid {
+            let mut reusable = is_session_engine_compatible(&sid, assistant_ws);
+            if reusable {
+                if let Some(ws) = assistant_ws {
+                    if let Some(rec_ws) = recorded_ws_id.as_deref() {
+                        if rec_ws != ws.id {
+                            reusable = false;
+                        }
+                    } else if let Ok(Some(meta)) = self
+                        .session_store
+                        .load_session_metadata(SessionScope::default(), &sid)
+                        .await
+                    {
+                        let ws_id_matches = meta
+                            .workspace_id
+                            .as_deref()
+                            .is_none_or(|id| id == ws.id);
+                        let ws_path_matches = meta
+                            .workspace_path
+                            .as_deref()
+                            .is_none_or(|p| workspace_paths_match(p, &ws.root_path));
+                        if !ws_id_matches && !ws_path_matches {
+                            reusable = false;
+                        }
+                    }
+                }
+            }
+
+            if reusable {
+                if let Some(ws) = assistant_ws {
+                    let mut should_emit = false;
+                    {
+                        let mut guard = self.state.write().await;
+                        let mut dirty = false;
+                        if guard.active_session_workspace_id.as_deref() != Some(ws.id.as_str()) {
+                            guard.active_session_workspace_id = Some(ws.id.clone());
+                            dirty = true;
+                        }
+                        if guard.active_assistant_id.is_none() {
+                            guard.active_assistant_id = Some(assistant_pin_id(ws));
+                            dirty = true;
+                            should_emit = true;
+                        }
+                        if dirty {
+                            let _ = self.persist_state(&guard).await;
+                        }
+                    }
+                    if should_emit {
+                        self.emit_status_changed().await;
+                    }
+                }
+                return Ok((sid, true));
+            }
+
+            warn!(
+                "weixin_bridge: resetting mismatched active session '{}' before dispatch (target_ws={:?}, recorded_ws={:?})",
+                sid,
+                assistant_ws.map(|ws| ws.id.as_str()),
+                recorded_ws_id.as_deref()
+            );
+            {
+                let mut guard = self.state.write().await;
+                guard.active_session_id = None;
+                guard.active_session_workspace_id = None;
+                let _ = self.persist_state(&guard).await;
+            }
+        }
+
+        let created = self
+            .create_active_session_for_assistant(router, events, prompt, assistant_ws)
+            .await?;
+        Ok((created, false))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn dispatch_turn_rpc(
+        router: &Arc<DaemonRouter>,
+        events: &DaemonEventBus,
+        session_id: &str,
+        turn_id: &str,
+        prompt: &str,
+        image_contexts: &[Value],
+        assistant_id: &str,
+        assistant_ws: Option<&WorkspaceInfoDto>,
+    ) -> crate::RpcResponseFrame {
+        if is_acp_turn(session_id, assistant_ws) {
+            let client_id = resolve_acp_client_id(assistant_ws)
+                .or_else(|| {
+                    crate::chat_ai::infer_acp_client_id_from_session_id(session_id)
+                        .map(str::to_string)
+                })
+                .unwrap_or_else(|| "antigravity".to_string());
+
+            let mut acp_req = json!({
+                "clientId": client_id,
+                "sessionId": session_id,
+                "turnId": turn_id,
+                "userInput": prompt,
+                "assistantId": assistant_id,
+            });
+            if !image_contexts.is_empty() {
+                acp_req["imageContexts"] = Value::Array(image_contexts.to_vec());
+            }
+            if let Some(ws) = assistant_ws {
+                acp_req["workspaceId"] = Value::String(ws.id.clone());
+                acp_req["workspacePath"] = Value::String(ws.root_path.clone());
+            }
+            router
+                .dispatch("start_acp_dialog_turn", json!({ "request": acp_req }), events.clone())
+                .await
+        } else {
+            let mut turn_req = json!({
+                "sessionId": session_id,
+                "turnId": turn_id,
+                "userInput": prompt,
+                "assistantId": assistant_id,
+                "isAssistantWorkspace": true,
+            });
+            if !image_contexts.is_empty() {
+                turn_req["imageContexts"] = Value::Array(image_contexts.to_vec());
+            }
+            if let Some(ws) = assistant_ws {
+                turn_req["workspaceId"] = Value::String(ws.id.clone());
+                turn_req["workspacePath"] = Value::String(ws.root_path.clone());
+            }
+            router
+                .dispatch("start_dialog_turn", json!({ "request": turn_req }), events.clone())
+                .await
+        }
     }
 
     async fn execute_chat_turn(
@@ -1409,52 +1766,92 @@ impl DaemonWeixinBridge {
         };
 
         let typing = client.start_typing(peer.to_string(), Some(ctx_token.to_string()));
-        let assistant_ws = self.resolve_target_assistant().await;
-        let assistant_id = assistant_ws
-            .as_ref()
-            .and_then(|ws| ws.assistant_id.clone().or_else(|| Some(ws.id.clone())))
-            .unwrap_or_else(|| "assistant-default".to_string());
+        let mut rx = events.subscribe();
 
-        // Ensure or create active session
-        let session_id = {
-            let existing = self.state.read().await.active_session_id.clone();
-            match existing {
-                Some(id) if !id.trim().is_empty() => id,
-                _ => {
-                    let mut create_req = json!({
-                        "sessionName": format!("微信: {}", prompt.chars().take(28).collect::<String>()),
-                        "agentType": "agentic",
-                        "source": "weixin",
-                    });
-                    if let Some(ref ws) = assistant_ws {
-                        create_req["workspaceId"] = Value::String(ws.id.clone());
-                        create_req["workspacePath"] = Value::String(ws.root_path.clone());
-                    }
-                    let resp = router
-                        .dispatch("create_session", json!({ "request": create_req }), events.clone())
+        // Serialize session resolution and initial RPC dispatch (milliseconds only),
+        // then drop the lock before streaming so follow-up WeChat texts/images can steer
+        // the active turn immediately without waiting up to 600s.
+        let (session_id, mut target_turn_id, mut awaiting_queued_turn_start, _listener_guard) = {
+            let _dispatch_guard = self.turn_lock.lock().await;
+            let assistant_ws = self.resolve_target_assistant().await;
+            let assistant_id = assistant_ws
+                .as_ref()
+                .map(assistant_pin_id)
+                .unwrap_or_else(|| "assistant-default".to_string());
+
+            let (mut session_id, reused_existing) = match self
+                .resolve_or_create_active_session(router, &events, &prompt, assistant_ws.as_ref())
+                .await
+            {
+                Ok(pair) => pair,
+                Err(err_msg) => {
+                    typing.stop().await;
+                    let _ = self
+                        .deliver_text_with_client(
+                            client,
+                            peer,
+                            ctx_token,
+                            &format!("创建微信会话失败：{err_msg}"),
+                            false,
+                        )
                         .await;
-                    let created_id = resp
-                        .result
-                        .as_ref()
-                        .and_then(|v| {
-                            v.get("sessionId")
-                                .or_else(|| v.get("session_id"))
-                                .and_then(Value::as_str)
-                        })
-                        .map(str::to_string);
-                    match created_id {
-                        Some(id) => {
-                            let mut guard = self.state.write().await;
-                            guard.active_session_id = Some(id.clone());
-                            let _ = self.persist_state(&guard).await;
-                            id
+                    return;
+                }
+            };
+
+            let mut turn_id = format!("wx_turn_{}", uuid::Uuid::new_v4().simple());
+            let mut dispatch_resp = Self::dispatch_turn_rpc(
+                router,
+                &events,
+                &session_id,
+                &turn_id,
+                &prompt,
+                &image_contexts,
+                &assistant_id,
+                assistant_ws.as_ref(),
+            )
+            .await;
+
+            // Defense-in-depth: if a reused session still fails with a workspace/engine
+            // mismatch or missing-session error, wipe the stale session and retry once cleanly.
+            if let Some(ref err) = dispatch_resp.error {
+                if reused_existing && is_recoverable_session_mismatch_error(&err.message) {
+                    warn!(
+                        "weixin_bridge: active session '{}' failed with recoverable mismatch ({}); creating fresh session and retrying once",
+                        session_id, err.message
+                    );
+                    {
+                        let mut guard = self.state.write().await;
+                        guard.active_session_id = None;
+                        guard.active_session_workspace_id = None;
+                        let _ = self.persist_state(&guard).await;
+                    }
+                    match self
+                        .create_active_session_for_assistant(
+                            router,
+                            &events,
+                            &prompt,
+                            assistant_ws.as_ref(),
+                        )
+                        .await
+                    {
+                        Ok(fresh_sid) => {
+                            session_id = fresh_sid;
+                            turn_id = format!("wx_turn_{}", uuid::Uuid::new_v4().simple());
+                            dispatch_resp = Self::dispatch_turn_rpc(
+                                router,
+                                &events,
+                                &session_id,
+                                &turn_id,
+                                &prompt,
+                                &image_contexts,
+                                &assistant_id,
+                                assistant_ws.as_ref(),
+                            )
+                            .await;
                         }
-                        None => {
+                        Err(err_msg) => {
                             typing.stop().await;
-                            let err_msg = resp
-                                .error
-                                .map(|e| e.message)
-                                .unwrap_or_else(|| "无法创建对话会话".to_string());
                             let _ = self
                                 .deliver_text_with_client(
                                     client,
@@ -1469,65 +1866,101 @@ impl DaemonWeixinBridge {
                     }
                 }
             }
+
+            if let Some(err) = dispatch_resp.error {
+                if is_session_busy_error(&err.message) {
+                    let mut steer_req = json!({
+                        "sessionId": session_id,
+                        "content": prompt,
+                        "mode": "steer",
+                    });
+                    if !image_contexts.is_empty() {
+                        steer_req["imageContexts"] = Value::Array(image_contexts.clone());
+                    }
+                    if let Some(ref ws) = assistant_ws {
+                        steer_req["workspaceId"] = Value::String(ws.id.clone());
+                        steer_req["workspacePath"] = Value::String(ws.root_path.clone());
+                    }
+                    let steer_resp = router
+                        .dispatch(
+                            "flint_turn_enqueue_or_steer",
+                            json!({ "request": steer_req }),
+                            events.clone(),
+                        )
+                        .await;
+                    if let Some(steer_err) = steer_resp.error {
+                        typing.stop().await;
+                        let _ = self
+                            .deliver_text_with_client(
+                                client,
+                                peer,
+                                ctx_token,
+                                &format!("助理正忙，插队发送失败：{}", steer_err.message),
+                                false,
+                            )
+                            .await;
+                        return;
+                    }
+                    let status = steer_resp
+                        .result
+                        .as_ref()
+                        .and_then(|v| v.get("status"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("pending");
+                    let already_listening = self
+                        .active_listener_session
+                        .lock()
+                        .ok()
+                        .and_then(|g| g.clone())
+                        .as_deref()
+                        == Some(session_id.as_str());
+                    if already_listening {
+                        typing.stop().await;
+                        let ack = if status == "dispatched" {
+                            "已将你的补充内容插队发给当前执行中的助理，完成后会一并回复。"
+                        } else {
+                            "助理正在处理上一轮任务，已将你的消息排入队列，完成后自动继续。"
+                        };
+                        let _ = self
+                            .deliver_text_with_client(client, peer, ctx_token, ack, false)
+                            .await;
+                        return;
+                    }
+                    let guard =
+                        ActiveListenerGuard::acquire(&self.active_listener_session, &session_id);
+                    if status == "dispatched" {
+                        (session_id, None, false, guard)
+                    } else {
+                        let _ = self
+                            .deliver_text_with_client(
+                                client,
+                                peer,
+                                ctx_token,
+                                "助理正在处理桌面端任务，已将你的消息排入下一轮自动执行。",
+                                false,
+                            )
+                            .await;
+                        (session_id, None, true, guard)
+                    }
+                } else {
+                    typing.stop().await;
+                    let _ = self
+                        .deliver_text_with_client(
+                            client,
+                            peer,
+                            ctx_token,
+                            &format!("助理启动失败：{}", err.message),
+                            false,
+                        )
+                        .await;
+                    return;
+                }
+            } else {
+                let guard =
+                    ActiveListenerGuard::acquire(&self.active_listener_session, &session_id);
+                (session_id, Some(turn_id), false, guard)
+            }
         };
-
-        let turn_id = format!("wx_turn_{}", uuid::Uuid::new_v4().simple());
-        let mut rx = events.subscribe();
-
-        let dispatch_resp = if is_acp_turn(&session_id, assistant_ws.as_ref()) {
-            let client_id = resolve_acp_client_id(assistant_ws.as_ref())
-                .unwrap_or_else(|| "antigravity".to_string());
-
-            let mut acp_req = json!({
-                "clientId": client_id,
-                "sessionId": session_id,
-                "turnId": turn_id,
-                "userInput": prompt,
-                "assistantId": assistant_id,
-            });
-            if !image_contexts.is_empty() {
-                acp_req["imageContexts"] = Value::Array(image_contexts);
-            }
-            if let Some(ref ws) = assistant_ws {
-                acp_req["workspaceId"] = Value::String(ws.id.clone());
-                acp_req["workspacePath"] = Value::String(ws.root_path.clone());
-            }
-            router
-                .dispatch("start_acp_dialog_turn", json!({ "request": acp_req }), events.clone())
-                .await
-        } else {
-            let mut turn_req = json!({
-                "sessionId": session_id,
-                "turnId": turn_id,
-                "userInput": prompt,
-                "assistantId": assistant_id,
-                "isAssistantWorkspace": true,
-            });
-            if !image_contexts.is_empty() {
-                turn_req["imageContexts"] = Value::Array(image_contexts);
-            }
-            if let Some(ref ws) = assistant_ws {
-                turn_req["workspaceId"] = Value::String(ws.id.clone());
-                turn_req["workspacePath"] = Value::String(ws.root_path.clone());
-            }
-            router
-                .dispatch("start_dialog_turn", json!({ "request": turn_req }), events.clone())
-                .await
-        };
-
-        if let Some(err) = dispatch_resp.error {
-            typing.stop().await;
-            let _ = self
-                .deliver_text_with_client(
-                    client,
-                    peer,
-                    ctx_token,
-                    &format!("助理启动失败：{}", err.message),
-                    false,
-                )
-                .await;
-            return;
-        }
 
         // Collect assistant text chunks until turn closes
         let mut reply_buf = String::new();
@@ -1557,8 +1990,19 @@ impl DaemonWeixinBridge {
                         .or_else(|| env.payload.get("turn_id"))
                         .or_else(|| env.payload.get("dialogTurnId"))
                         .and_then(Value::as_str);
-                    if let Some(tid) = evt_turn {
-                        if !tid.is_empty() && tid != turn_id {
+
+                    if awaiting_queued_turn_start {
+                        if env.event == "agentic://dialog-turn-started" {
+                            target_turn_id = evt_turn
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string);
+                            awaiting_queued_turn_start = false;
+                        }
+                        continue;
+                    }
+
+                    if let (Some(expected_tid), Some(tid)) = (target_turn_id.as_deref(), evt_turn) {
+                        if !tid.is_empty() && tid != expected_tid {
                             continue;
                         }
                     }
@@ -2477,5 +2921,356 @@ mod tests {
             strip_local_file_uri_prefix("file:///tmp/my%20doc.txt"),
             "/tmp/my doc.txt"
         );
+    }
+
+    #[test]
+    fn acp_turn_and_engine_compatibility_handle_underscore_prefix_and_switches() {
+        let make_ws = |harness: Option<&str>| WorkspaceInfoDto {
+            id: "ws-1".to_string(),
+            name: "测试助理".to_string(),
+            root_path: "/tmp/ws-1".to_string(),
+            workspace_type: "local".to_string(),
+            workspace_kind: "assistant".to_string(),
+            is_available: true,
+            assistant_id: Some("a-1".to_string()),
+            status: None,
+            harness_type: harness.map(str::to_string),
+            harness_profile_dir: None,
+            harness_model_id: None,
+            languages: Vec::new(),
+            opened_at: "0".to_string(),
+            last_accessed: "0".to_string(),
+            description: None,
+            tags: Vec::new(),
+            statistics: None,
+            identity: None,
+            worktree: None,
+            related_paths: Vec::new(),
+            metadata: None,
+            extra: serde_json::Map::new(),
+        };
+
+        let antigravity = make_ws(Some("acp:antigravity"));
+        let claude = make_ws(Some("claude-code"));
+        let native = make_ws(Some("builtin"));
+
+        // `acp_` prefix must be recognized as ACP even when assistant metadata is absent/native.
+        assert!(is_acp_turn("acp_antigravity_ec507008", None));
+        assert!(is_acp_turn("acp_antigravity_ec507008", Some(&native)));
+        assert!(is_acp_turn("acp:antigravity:123", Some(&antigravity)));
+        assert!(!is_acp_turn("sess-native-1", Some(&native)));
+
+        // Engine compatibility rejects native<->ACP drift and cross-client ACP drift.
+        assert!(is_session_engine_compatible(
+            "acp_antigravity_ec507008",
+            Some(&antigravity)
+        ));
+        assert!(!is_session_engine_compatible(
+            "acp_antigravity_ec507008",
+            Some(&native)
+        ));
+        assert!(!is_session_engine_compatible(
+            "acp_antigravity_ec507008",
+            Some(&claude)
+        ));
+        assert!(!is_session_engine_compatible(
+            "sess-native-1",
+            Some(&antigravity)
+        ));
+        assert!(is_session_engine_compatible("sess-native-1", Some(&native)));
+    }
+
+    #[test]
+    fn error_classifiers_distinguish_recoverable_mismatch_and_busy_states() {
+        assert!(is_recoverable_session_mismatch_error(
+            "Session does not belong to the selected workspace"
+        ));
+        assert!(is_recoverable_session_mismatch_error(
+            "Session is not owned by the local native engine"
+        ));
+        assert!(is_recoverable_session_mismatch_error(
+            "Session not found in the selected workspace"
+        ));
+        assert!(!is_recoverable_session_mismatch_error(
+            "ACP session is still executing its previous turn"
+        ));
+
+        assert!(is_session_busy_error(
+            "ACP session is still executing its previous turn"
+        ));
+        assert!(is_session_busy_error("Session is busy"));
+        assert!(!is_session_busy_error(
+            "Session does not belong to the selected workspace"
+        ));
+    }
+
+    #[tokio::test]
+    async fn creating_session_pins_active_assistant_and_survives_desktop_workspace_switch() {
+        let (_dir, bridge) = make_test_bridge();
+        let ws_a = bridge
+            .workspace_store
+            .create_assistant_workspace(Some("行政大主管"), None, None)
+            .await
+            .unwrap();
+
+        let dispatched_ws = Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
+        let dispatched_ws_clone = Arc::clone(&dispatched_ws);
+
+        let mut router = DaemonRouter::new();
+        router.register("create_session", move |params, _events| async move {
+            let req = unwrap_request(&params);
+            let ws_id = req["workspaceId"].as_str().unwrap_or("unknown");
+            Ok(json!({ "sessionId": format!("sess-for-{ws_id}") }))
+        });
+        router.register("start_dialog_turn", move |params, events| {
+            let log = Arc::clone(&dispatched_ws_clone);
+            async move {
+                let req = unwrap_request(&params);
+                let sid = req["sessionId"].as_str().unwrap().to_string();
+                let tid = req["turnId"].as_str().unwrap().to_string();
+                let ws_id = req["workspaceId"].as_str().unwrap().to_string();
+                log.lock().unwrap().push((sid.clone(), ws_id));
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    events.emit(
+                        "agentic://text-chunk",
+                        json!({ "sessionId": sid, "turnId": tid, "text": "收到" }),
+                    );
+                    events.emit(
+                        "agentic://dialog-turn-completed",
+                        json!({ "sessionId": sid, "turnId": tid }),
+                    );
+                });
+                Ok(json!({ "ok": true }))
+            }
+        });
+        let router = Arc::new(router);
+        let events = DaemonEventBus::new(32);
+        bridge.attach_router(&router);
+        bridge.attach_event_bus(events).await;
+
+        let client = Arc::new(WeixinProviderClient::new(WeixinConfig {
+            ilink_token: "tok".to_string(),
+            base_url: "http://127.0.0.1:9".to_string(),
+            bot_account_id: "bot1".to_string(),
+        }));
+
+        // Turn 1: no default/active assistant configured yet -> picks A and pins A.
+        bridge
+            .execute_chat_turn(&client, "wx_owner", "ctx1", "你好".to_string(), Vec::new())
+            .await;
+
+        {
+            let guard = bridge.state.read().await;
+            assert_eq!(
+                guard.active_assistant_id.as_deref(),
+                Some(assistant_pin_id(&ws_a).as_str())
+            );
+            assert_eq!(
+                guard.active_session_workspace_id.as_deref(),
+                Some(ws_a.id.as_str())
+            );
+            assert_eq!(
+                guard.active_session_id.as_deref(),
+                Some(format!("sess-for-{}", ws_a.id).as_str())
+            );
+        }
+
+        // Simulate user switching desktop focus to another assistant B (B becomes #1 in recent list).
+        let ws_b = bridge
+            .workspace_store
+            .create_assistant_workspace(Some("技术助理"), None, None)
+            .await
+            .unwrap();
+        let assistants_now = bridge.workspace_store.get_assistant_workspaces().await;
+        assert_eq!(assistants_now[0].id, ws_b.id);
+
+        // Turn 2: WeChat must stay pinned on A and reuse A's session instead of drifting to B.
+        bridge
+            .execute_chat_turn(
+                &client,
+                "wx_owner",
+                "ctx2",
+                "汇报下工作进度".to_string(),
+                Vec::new(),
+            )
+            .await;
+
+        let calls = dispatched_ws.lock().unwrap().clone();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0], (format!("sess-for-{}", ws_a.id), ws_a.id.clone()));
+        assert_eq!(calls[1], (format!("sess-for-{}", ws_a.id), ws_a.id.clone()));
+    }
+
+    #[tokio::test]
+    async fn stale_mismatched_session_auto_recovers_and_recreates_session_once() {
+        let (_dir, bridge) = make_test_bridge();
+        let ws_b = bridge
+            .workspace_store
+            .create_assistant_workspace(Some("目标助理"), None, None)
+            .await
+            .unwrap();
+
+        // Seed legacy state where active_session_id belongs to another workspace, without
+        // active_session_workspace_id recorded yet.
+        {
+            let mut guard = bridge.state.write().await;
+            guard.active_assistant_id = Some(assistant_pin_id(&ws_b));
+            guard.active_session_id = Some("sess-from-old-ws".to_string());
+            guard.active_session_workspace_id = None;
+            bridge.persist_state(&guard).await.unwrap();
+        }
+
+        let create_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let create_count_clone = Arc::clone(&create_count);
+        let dispatched_sids = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let dispatched_sids_clone = Arc::clone(&dispatched_sids);
+
+        let mut router = DaemonRouter::new();
+        router.register("create_session", move |_params, _events| {
+            let count = Arc::clone(&create_count_clone);
+            async move {
+                let n = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                Ok(json!({ "sessionId": format!("sess-fresh-{n}") }))
+            }
+        });
+        router.register("start_dialog_turn", move |params, events| {
+            let sids = Arc::clone(&dispatched_sids_clone);
+            async move {
+                let req = unwrap_request(&params);
+                let sid = req["sessionId"].as_str().unwrap().to_string();
+                let tid = req["turnId"].as_str().unwrap().to_string();
+                sids.lock().unwrap().push(sid.clone());
+                if sid == "sess-from-old-ws" {
+                    return Err("Session does not belong to the selected workspace".to_string());
+                }
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    events.emit(
+                        "agentic://text-chunk",
+                        json!({ "sessionId": sid, "turnId": tid, "text": "已自动恢复" }),
+                    );
+                    events.emit(
+                        "agentic://dialog-turn-completed",
+                        json!({ "sessionId": sid, "turnId": tid }),
+                    );
+                });
+                Ok(json!({ "ok": true }))
+            }
+        });
+        let router = Arc::new(router);
+        let events = DaemonEventBus::new(32);
+        bridge.attach_router(&router);
+        bridge.attach_event_bus(events).await;
+
+        let client = Arc::new(WeixinProviderClient::new(WeixinConfig {
+            ilink_token: "tok".to_string(),
+            base_url: "http://127.0.0.1:9".to_string(),
+            bot_account_id: "bot1".to_string(),
+        }));
+
+        bridge
+            .execute_chat_turn(
+                &client,
+                "wx_owner",
+                "ctx1",
+                "汇报下工作进度".to_string(),
+                Vec::new(),
+            )
+            .await;
+
+        assert_eq!(create_count.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            *dispatched_sids.lock().unwrap(),
+            vec!["sess-from-old-ws".to_string(), "sess-fresh-1".to_string()]
+        );
+        let guard = bridge.state.read().await;
+        assert_eq!(guard.active_session_id.as_deref(), Some("sess-fresh-1"));
+        assert_eq!(
+            guard.active_session_workspace_id.as_deref(),
+            Some(ws_b.id.as_str())
+        );
+    }
+
+    #[tokio::test]
+    async fn busy_session_steers_with_image_contexts_instead_of_failing() {
+        let (_dir, bridge) = make_test_bridge();
+        let ws = bridge
+            .workspace_store
+            .create_assistant_workspace(Some("小影"), None, None)
+            .await
+            .unwrap();
+
+        {
+            let mut guard = bridge.state.write().await;
+            guard.active_assistant_id = Some(assistant_pin_id(&ws));
+            guard.active_session_id = Some("sess-live-1".to_string());
+            guard.active_session_workspace_id = Some(ws.id.clone());
+            bridge.persist_state(&guard).await.unwrap();
+        }
+
+        let captured_steer = Arc::new(std::sync::Mutex::new(None::<Value>));
+        let captured_steer_clone = Arc::clone(&captured_steer);
+
+        let mut router = DaemonRouter::new();
+        router.register("start_dialog_turn", move |_params, _events| async move {
+            Err("ACP session is still executing its previous turn".to_string())
+        });
+        router.register("flint_turn_enqueue_or_steer", move |params, events| {
+            let cap = Arc::clone(&captured_steer_clone);
+            async move {
+                let req = unwrap_request(&params).clone();
+                let sid = req["sessionId"].as_str().unwrap().to_string();
+                *cap.lock().unwrap() = Some(req);
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    events.emit(
+                        "agentic://text-chunk",
+                        json!({ "sessionId": sid, "turnId": "desktop_turn_1", "text": "看到了你插队发来的图片" }),
+                    );
+                    events.emit(
+                        "agentic://dialog-turn-completed",
+                        json!({ "sessionId": sid, "turnId": "desktop_turn_1" }),
+                    );
+                });
+                Ok(json!({ "id": "q1", "status": "dispatched" }))
+            }
+        });
+        let router = Arc::new(router);
+        let events = DaemonEventBus::new(32);
+        bridge.attach_router(&router);
+        bridge.attach_event_bus(events).await;
+
+        let client = Arc::new(WeixinProviderClient::new(WeixinConfig {
+            ilink_token: "tok".to_string(),
+            base_url: "http://127.0.0.1:9".to_string(),
+            bot_account_id: "bot1".to_string(),
+        }));
+
+        let img = build_inbound_image_context(
+            "wx_img_1".to_string(),
+            "image/jpeg",
+            "shot.jpg",
+            "data:image/jpeg;base64,AAAA".to_string(),
+        );
+        bridge
+            .execute_chat_turn(
+                &client,
+                "wx_owner",
+                "ctx1",
+                "请查看这张图片并回复我。".to_string(),
+                vec![img],
+            )
+            .await;
+
+        let steer = captured_steer
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("busy session must fall back to flint_turn_enqueue_or_steer");
+        assert_eq!(steer["mode"], "steer");
+        assert_eq!(steer["sessionId"], "sess-live-1");
+        assert_eq!(steer["imageContexts"].as_array().map(Vec::len), Some(1));
+        assert_eq!(steer["imageContexts"][0]["id"], "wx_img_1");
     }
 }

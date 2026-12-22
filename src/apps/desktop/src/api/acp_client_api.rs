@@ -569,7 +569,7 @@ fn acp_inline_image_data(image: &ImageContextData) -> Result<(&str, &str), Strin
     Ok((header.trim_start_matches("data:"), data))
 }
 
-fn build_acp_dialog_prompt(
+pub(crate) fn build_acp_dialog_prompt(
     text: &str,
     attachments: Vec<ContentBlock>,
     images: &[ImageContextData],

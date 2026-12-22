@@ -3791,6 +3791,24 @@ impl AcpClientService {
         workspace: &Path,
         text: &str,
     ) -> OpenBitFunResult<bool> {
+        self.steer_agent_session_prompt(
+            client_id,
+            session,
+            workspace,
+            vec![ContentBlock::from(text.to_owned())],
+        )
+        .await
+    }
+
+    /// Sends a multimodal (`Vec<ContentBlock>`, e.g. text + inline images) steering prompt
+    /// into an active ACP turn. A false receipt means no steering was delivered.
+    pub async fn steer_agent_session_prompt(
+        &self,
+        client_id: &str,
+        session: &str,
+        workspace: &Path,
+        prompt: Vec<ContentBlock>,
+    ) -> OpenBitFunResult<bool> {
         let connection_id = session_client_connection_id(client_id, session);
         let Some(client) = self
             .clients
@@ -3819,7 +3837,7 @@ impl AcpClientService {
             return Ok(false);
         };
         protocol
-            .send(&self.executions, session, &handle, text)
+            .send_prompt(&self.executions, session, &handle, prompt)
             .await
     }
 
