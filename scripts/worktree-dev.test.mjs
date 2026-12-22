@@ -56,7 +56,7 @@ function factsIo(recorded, { dirty = {}, ahead = {} } = {}) {
       if (args[0] === 'rev-list') {
         const branch = args[3].split('...')[1];
         const counts = ahead[branch] ?? { ahead: 0, behind: 0 };
-        return { status: 0, stdout: `${counts.ahead}\t${counts.behind}`, stderr: '' };
+        return { status: 0, stdout: `${counts.behind}\t${counts.ahead}`, stderr: '' };
       }
       if (args[0] === 'worktree' && args[1] === 'remove') return { status: 0, stdout: '', stderr: '' };
       if (args[0] === 'branch' && args[1] === '-d') return { status: 0, stdout: '', stderr: '' };
@@ -117,7 +117,8 @@ test('parseWorktreeList and parseAheadBehind read git porcelain output', () => {
   const detached = parseWorktreeList('worktree C:/git\nHEAD abcd\ndetached\n');
   assert.equal(detached[0].detached, true);
   assert.throws(() => parseWorktreeList('garbage-line'), /Unexpected git worktree list output/);
-  assert.deepEqual(parseAheadBehind('0\t2'), { ahead: 0, behind: 2 });
+  assert.deepEqual(parseAheadBehind('2\t0'), { ahead: 0, behind: 2 });
+  assert.deepEqual(parseAheadBehind('0\t1'), { ahead: 1, behind: 0 });
   assert.throws(() => parseAheadBehind('nonsense'), /Unexpected rev-list --count output/);
 });
 

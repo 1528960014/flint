@@ -145,13 +145,14 @@ export function parseWorktreeList(porcelainOutput) {
   return worktrees;
 }
 
-// `git rev-list --left-right --count main...branch` -> "ahead\tbehind".
+// `git rev-list --left-right --count main...branch` -> "behind\tahead"
+// (left = commits only in base/main, right = commits only in branch).
 export function parseAheadBehind(output) {
   const parts = String(output).trim().split(/\s+/);
   if (parts.length !== 2 || parts.some((part) => !/^\d+$/.test(part))) {
     throw new Error(`Unexpected rev-list --count output: ${output}`);
   }
-  return { ahead: Number(parts[0]), behind: Number(parts[1]) };
+  return { ahead: Number(parts[1]), behind: Number(parts[0]) };
 }
 
 /**
