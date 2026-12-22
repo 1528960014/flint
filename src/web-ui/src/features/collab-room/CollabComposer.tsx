@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Bot, Cloud, Reply, Send, Square, X } from 'lucide-react';
+import { Bot, Cloud, Reply, Send, Square, X, Zap } from 'lucide-react';
 import { Button, Textarea } from '@openbitfun/ui';
 import type { MentionTarget, MountedAgentInfo } from './types';
 import {
@@ -12,6 +12,7 @@ import {
   isDotWebhookAgent,
   resolveMountedDotRole,
   translateDotRolePreset,
+  type DotSubscriptionUiState,
 } from './collabDotHelpers';
 
 export interface CollabComposerProps {
@@ -22,11 +23,16 @@ export interface CollabComposerProps {
   canSubmit: boolean;
   isAgentBusy?: boolean;
   replyTarget: CollabReplyPreview | null;
+  /** Optional room-level default responder targeted when no explicit @mention is set. */
+  defaultResponder?: MountedAgentInfo | null;
+  /** Optional live Dot subscription state keyed by `roomAgentId`. */
+  dotHealthByAgentId?: Record<string, DotSubscriptionUiState>;
   t: CollabTranslate;
   onChange: (value: string) => void;
   onToggleMention: (agent: MountedAgentInfo) => void;
   /** Sync a target picked from the @ popup into the mentions list. */
   onMentionPicked: (agent: MountedAgentInfo) => void;
+  onClearDefaultResponder?: () => void;
   onCancelReply: () => void;
   onStopAgents?: () => void;
   onSubmit: (e: React.FormEvent) => void;
@@ -40,10 +46,13 @@ export const CollabComposer: React.FC<CollabComposerProps> = ({
   canSubmit,
   isAgentBusy = false,
   replyTarget,
+  defaultResponder = null,
+  dotHealthByAgentId,
   t,
   onChange,
   onToggleMention,
   onMentionPicked,
+  onClearDefaultResponder,
   onCancelReply,
   onStopAgents,
   onSubmit,
@@ -187,6 +196,8 @@ export const CollabComposer: React.FC<CollabComposerProps> = ({
           {mountedAgents.map(agent => {
             const active = mentions.some(m => m.roomAgentId === agent.roomAgentId);
             const isDot = isDotWebhookAgent(agent);
+            const isDefault = defaultResponder?.roomAgentId === agent.roomAgentId;
+            const dotHealth = isDot ? dotHealthByAgentId?.[agent.roomAgentId] : undefined;
             return (
               <button
                 key={agent.roomAgentId}
@@ -195,11 +206,18 @@ export const CollabComposer: React.FC<CollabComposerProps> = ({
                   "collab-room__mention-chip",
                   isDot ? "collab-room__mention-chip--dot" : "collab-room__mention-chip--local",
                   active ? "collab-room__mention-chip--selected" : "",
+                  isDefault ? "collab-room__mention-chip--default" : "",
                 ]
                   .filter(Boolean)
                   .join(" ")}
                 onClick={() => onToggleMention(agent)}
               >
+                {dotHealth && (
+                  <span
+                    className={`collab-room__health-dot is-${dotHealth}`}
+                    aria-hidden="true"
+                  />
+                )}
                 {isDot ? <Cloud size={11} aria-hidden="true" /> : <Bot size={11} aria-hidden="true" />}
                 <span>@{agent.displayName}</span>
                 {isDot && (
@@ -237,6 +255,7 @@ export const CollabComposer: React.FC<CollabComposerProps> = ({
                   type="button"
                   role="option"
                   aria-selected={index === activeIdx}
+                  title={agent.roomAgentId}
                   className={[
                     "collab-room__mention-option",
                     index === activeIdx ? "collab-room__mention-option--selected" : "",
@@ -270,7 +289,6 @@ export const CollabComposer: React.FC<CollabComposerProps> = ({
                       </span>
                     </>
                   )}
-                  <span className="collab-room__mention-option-id">{agent.roomAgentId}</span>
                 </button>
               );
             })}
@@ -295,7 +313,11 @@ export const CollabComposer: React.FC<CollabComposerProps> = ({
               refreshMentionTriggerFromCaret();
             }
           }}
-          placeholder={t("collabRoom.composerPlaceholder")}
+          placeholder={
+            defaultResponder
+              ? t("collabRoom.composer.placeholderWithDefault", { name: defaultResponder.displayName })
+              : t("collabRoom.composerPlaceholder")
+          }
           aria-label={t("collabRoom.composerAria")}
           rows={2}
           autoResize
@@ -304,7 +326,33 @@ export const CollabComposer: React.FC<CollabComposerProps> = ({
           data-testid="collab-composer-input"
         />
         <div className="collab-room__composer-footer">
-          <span className="collab-room__composer-hint">{t("collabRoom.composer.keyHint")}</span>
+          <div className="collab-room__composer-meta">
+            {defaultResponder ? (
+              <span
+                className="collab-room__default-responder-pill"
+                data-testid="collab-default-responder-pill"
+              >
+                <Zap size={11} aria-hidden="true" />
+                <span>
+                  {t("collabRoom.composer.defaultResponderLabel", {
+                    name: defaultResponder.displayName,
+                  })}
+                </span>
+                {onClearDefaultResponder && (
+                  <button
+                    type="button"
+                    className="collab-room__default-responder-clear"
+                    aria-label={t("collabRoom.composer.clearDefaultResponder")}
+                    onClick={onClearDefaultResponder}
+                  >
+                    <X size={10} aria-hidden="true" />
+                  </button>
+                )}
+              </span>
+            ) : (
+              <span className="collab-room__composer-hint">{t("collabRoom.composer.keyHint")}</span>
+            )}
+          </div>
           <div className="collab-room__composer-actions">
             {isAgentBusy && onStopAgents && (
               <Button

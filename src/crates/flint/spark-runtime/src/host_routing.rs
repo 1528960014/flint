@@ -2,6 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
+/// Reserved host-only primitive for validated raster reads used by built-in Sparks.
+pub const FS_READ_FILE_BASE64: &str = "fs.readFileBase64";
+
 const HOST_NAMESPACES: &[&str] = &["fs", "shell", "os", "net"];
 const DEFAULT_SHELL_EXEC_TIMEOUT_MS: u64 = 30_000;
 const SHELL_EXEC_DEFAULT_ENV: [(&str, &str); 2] = [("GIT_TERMINAL_PROMPT", "0"), ("LC_ALL", "C")];

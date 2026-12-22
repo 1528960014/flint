@@ -1998,7 +1998,7 @@
     "degradedEvent": "未識別的新版本事件類型（{{kind}}），已安全保留在本地帳本中。",
     "agentBadge": "掛載助理",
     "mentionAgents": "提及助理：",
-    "composerPlaceholder": "輸入端對端加密訊息… 點擊上方 @助理 標籤可顯式觸發唯讀助理回應",
+    "composerPlaceholder": "傳送加密訊息… 輸入 @ 呼叫助理，或在左側點亮閃電設為預設直聊",
     "composerAria": "加密房間訊息",
     "defaultMemberName": "協作者",
     "timeline": {
@@ -2022,7 +2022,10 @@
       "mentionPopupAria": "助理聯想列表",
       "mentionNoMatch": "未找到符合的助理",
       "mentionPopupTitle": "提及智慧體",
-      "mentionPopupHint": "↑↓ 選擇 · Enter 確認"
+      "mentionPopupHint": "↑↓ 選擇 · Enter 確認",
+      "placeholderWithDefault": "直接傳訊息給 {{name}}，或輸入 @ 呼叫其他助理…",
+      "defaultResponderLabel": "預設直聊 · {{name}}",
+      "clearDefaultResponder": "取消預設直聊助理"
     },
     "actions": {
       "refresh": "重新整理房間列表",
@@ -2083,7 +2086,8 @@
     },
     "connection": {
       "connected": "中繼已連線",
-      "disconnected": "未連線"
+      "disconnected": "未連線",
+      "localMode": "本機模式"
     },
     "tiers": {
       "observe": "L0 僅觀察",
@@ -2119,7 +2123,8 @@
       "worktreeDirty": "有未提交變更",
       "worktreeClean": "工作樹乾淨",
       "ahead": "領先 {{count}} 個提交",
-      "noWorktree": "尚未綁定託管 Worktree"
+      "noWorktree": "尚未綁定託管 Worktree",
+      "bindWorktreeHint": "點擊前往掛載助理並綁定本地專案倉庫，啟用隔離 Worktree"
     },
     "mount": {
       "engineLabel": "引擎類型",
@@ -2312,6 +2317,11 @@
         "resetAction": "重設跳數",
         "resetTitle": "重設話題 {{topic}} 的乒乓跳數熔斷狀態"
       },
+      "health": {
+        "bridgeStoppedNotice": "雲端 Dot 橋接服務未啟動，@Dot 訊息暫無法投遞到雲端。",
+        "subscriptionDisconnectedNotice": "有已掛載的雲端 Dot 尚未建立或已斷開訂閱，@Dot 暫無法喚醒。",
+        "openSettings": "檢查 Dot 設定"
+      },
       "modal": {
         "createTitle": "新建 Dot 端點",
         "editTitle": "編輯 Dot 端點",
@@ -2384,7 +2394,9 @@
     "roster": {
       "agentsHeading": "已掛載智慧體",
       "localBadge": "本地助理",
-      "noRooms": "還沒有協作房間"
+      "noRooms": "還沒有協作房間",
+      "setDefaultResponder": "設為本房預設直聊助理（傳送無需每次 @）",
+      "unsetDefaultResponder": "取消預設直聊助理"
     }
   },
   "modules": {
@@ -2473,16 +2485,12 @@
   "welcomeScene": {
     "space": {
       "separator": " · ",
-      "your": "並行程式碼工作臺",
+      "your": "星星之火，可以燎原。",
       "suffix": ""
     },
     "phrases": {
-      "impossible": "清晰審閱每一處變更。",
-      "dreams": "並行推進多個分支。",
-      "think": "快速驗證想法。",
-      "ideas": "專注交付與品質。",
-      "create": "從構想到提交。",
-      "explore": "隨時開啟新會話。"
+      "create": "創造你想創造的一切。",
+      "ideas": "不止回答，更在於創造。"
     },
     "tabLabel": "歡迎使用",
     "welcomeBack": "歡迎回到",

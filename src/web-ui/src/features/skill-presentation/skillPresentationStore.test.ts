@@ -44,6 +44,34 @@ describe('skillPresentationStore', () => {
     expect(resolved.examplePrompts.length).toBeGreaterThan(0);
   });
 
+  it('provides curated Chinese presentation for all 9 Flint built-in skills', () => {
+    const state = useSkillPresentationStore.getState();
+    const builtinNames = [
+      'commit-push-pr',
+      'fingerprint-browser',
+      'plan-work',
+      'ppt-design',
+      'spark-dev',
+      'systematic-debugging',
+      'test-and-review',
+      'verify-before-completion',
+      'writing-skills',
+    ];
+
+    for (const name of builtinNames) {
+      const resolved = resolveSkillPresentation(
+        { name, description: 'Built-in skill description' },
+        'zh-CN',
+        state.localizedByIdentity,
+        state.usageByIdentity,
+      );
+      expect(resolved.localizationSource, name).toBe('builtin');
+      expect(resolved.isLocalized, name).toBe(true);
+      expect(resolved.needsLocalization, name).toBe(false);
+      expect(resolved.title, name).not.toBe(name);
+    }
+  });
+
   it('keeps English original text in en-US locale while inferring category', () => {
     const state = useSkillPresentationStore.getState();
     const resolved = resolveSkillPresentation(

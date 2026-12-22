@@ -203,6 +203,86 @@ fn to_json<T: serde::Serialize>(val: &T) -> Result<Value, McpToolError> {
         .map_err(|e| McpToolError::internal(format!("serialize super-agent payload: {e}")))
 }
 
+const DISPATCH_SUMMARY_PREVIEW_LIMIT: usize = 240;
+
+fn bounded_summary(value: Option<&Value>) -> Option<Value> {
+    value.and_then(Value::as_str).map(|summary| {
+        let mut preview = summary.chars().take(DISPATCH_SUMMARY_PREVIEW_LIMIT).collect::<String>();
+        if summary.chars().count() > DISPATCH_SUMMARY_PREVIEW_LIMIT { preview.push('…'); }
+        Value::String(preview)
+    })
+}
+
+fn compact_dispatch_result(value: Value) -> Value {
+    let Some(object) = value.as_object() else { return value; };
+    let compact = |record: Option<&Value>, keys: &[&str]| {
+        let Some(record) = record.and_then(Value::as_object) else { return serde_json::Map::new(); };
+        keys.iter().filter_map(|key| record.get(*key).map(|value| ((*key).to_string(), value.clone()))).collect()
+    };
+    let mut output = serde_json::Map::new();
+    let mut mission = compact(
+        object.get("mission"),
+        &[
+            "id",
+            "title",
+            "status",
+            "kind",
+            "leadAssistantId",
+            "workspacePath",
+            "projectWorkspaceId",
+            "workflowId",
+            "dependsOnMissionIds",
+            "createdAt",
+            "updatedAt",
+        ],
+    );
+    if let Some(summary) = bounded_summary(object.get("mission").and_then(|m| m.get("summary"))) { mission.insert("summary".into(), summary); }
+    output.insert("mission".into(), Value::Object(mission));
+    if let Some(delegation) = object.get("delegation") {
+        let mut d = compact(
+            Some(delegation),
+            &[
+                "delegationId",
+                "missionId",
+                "status",
+                "title",
+                "targetAssistantId",
+                "targetWorkspaceId",
+                "sessionId",
+                "engine",
+                "reusedSession",
+                "createdAt",
+                "updatedAt",
+            ],
+        );
+        if let Some(summary) = bounded_summary(delegation.get("summary")) { d.insert("summary".into(), summary); }
+        output.insert("delegation".into(), Value::Object(d));
+    }
+    output.insert("workers".into(), object.get("workers").cloned().unwrap_or_else(|| Value::Array(Vec::new())));
+    output.insert("summaryPreview".into(), bounded_summary(object.get("summary")).unwrap_or(Value::Null));
+    Value::Object(output)
+}
+
+#[cfg(test)]
+mod compact_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn dispatch_payload_is_bounded_and_keeps_identity() {
+        let value = compact_dispatch_result(json!({
+            "mission": {"id":"m1", "title":"t", "status":"queued", "summary":"x".repeat(1000)},
+            "delegation": {"delegationId":"d1", "missionId":"m1", "targetAssistantId":"a1", "status":"queued", "summary":"y".repeat(1000), "sessionId":"s1", "secret":"drop"},
+            "workers": []
+        }));
+        assert_eq!(value["mission"]["id"], "m1");
+        assert_eq!(value["delegation"]["delegationId"], "d1");
+        assert!(value["mission"]["summary"].as_str().unwrap().chars().count() <= DISPATCH_SUMMARY_PREVIEW_LIMIT + 1);
+        assert!(value["delegation"].get("secret").is_none());
+        assert!(serde_json::to_vec(&value).unwrap().len() < 2_000);
+    }
+}
+
 impl SuperAgentBackend for SuperAgentMcpBackend {
     fn super_agent_overview(&self, mission_id: Option<&str>) -> Result<Value, McpToolError> {
         let coord = self.coordinator()?;
@@ -229,7 +309,7 @@ impl SuperAgentBackend for SuperAgentMcpBackend {
                 McpToolError::internal(msg)
             }
         })?;
-        let val = to_json(&result)?;
+        let val = compact_dispatch_result(to_json(&result)?);
         self.emit_state(SUPER_AGENT_UPDATED_EVENT, val.clone());
         Ok(val)
     }

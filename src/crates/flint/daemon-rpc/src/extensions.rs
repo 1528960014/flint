@@ -362,6 +362,7 @@ pub struct ExtensionsStore {
     base_dir: PathBuf,
     user_home: Option<PathBuf>,
     config_store: Arc<ConfigStore>,
+    auto_install_builtin_skills: bool,
     mcp_runtime: Mutex<McpRuntimeState>,
     interaction_broker: McpInteractionBroker,
     mcp_io_lock: Mutex<()>,
@@ -391,11 +392,36 @@ impl ExtensionsStore {
             base_dir,
             user_home,
             config_store,
+            auto_install_builtin_skills: false,
             mcp_runtime: Mutex::new(McpRuntimeState::default()),
             interaction_broker: McpInteractionBroker::new(),
             mcp_io_lock: Mutex::new(()),
             hooks_state: Mutex::new(hooks_state),
             hooks_io_lock: Mutex::new(()),
+        }
+    }
+
+    /// Enables or disables idempotent installation of embedded built-in skills
+    /// into `<base_dir>/skills/.system` before scanning skills.
+    pub fn with_builtin_skills(mut self, enabled: bool) -> Self {
+        self.auto_install_builtin_skills = enabled;
+        self
+    }
+
+    /// Idempotently installs embedded built-in skills into `<base_dir>/skills/.system`.
+    pub async fn ensure_builtin_skills_installed(&self) {
+        let user_skills_dir = self.user_skills_dir();
+        if let Err(error) =
+            openbitfun_core::service::skills::builtin::ensure_builtin_skills_installed_at(
+                &user_skills_dir,
+            )
+            .await
+        {
+            log::warn!(
+                "[flint-daemon] Failed to synchronize built-in skills at {}: {}",
+                user_skills_dir.display(),
+                error
+            );
         }
     }
 
@@ -408,7 +434,7 @@ impl ExtensionsStore {
     pub fn from_env(config_store: Arc<ConfigStore>) -> Self {
         let base_dir = resolve_flint_data_dir();
         let user_home = resolve_os_home_dir();
-        Self::with_user_home(base_dir, user_home, config_store)
+        Self::with_user_home(base_dir, user_home, config_store).with_builtin_skills(true)
     }
 
     pub fn base_dir(&self) -> &Path {
@@ -509,6 +535,9 @@ impl ExtensionsStore {
         self: &Arc<Self>,
         workspace_root: Option<PathBuf>,
     ) -> Result<(Vec<SkillInfo>, Vec<SkillScanDiagnostic>), String> {
+        if self.auto_install_builtin_skills {
+            self.ensure_builtin_skills_installed().await;
+        }
         let store = Arc::clone(self);
         tokio::task::spawn_blocking(move || scan_skills(&store, workspace_root.as_deref()))
             .await
@@ -9695,6 +9724,64 @@ mod tests {
         let codex = find_skill("codex-helper").expect("should discover ~/.codex/skills");
         assert_eq!(codex["sourceId"], "codex");
         assert_eq!(codex["sourceSlot"], "home.codex");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn auto_installs_builtin_skills_on_fresh_data_dir() {
+        let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "flint-daemon-rpc-ext-fresh-builtin-{}-{seq}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        let config_store = Arc::new(ConfigStore::new(root.join("config").join("app.json")));
+        let store = Arc::new(
+            ExtensionsStore::new(root.clone(), config_store).with_builtin_skills(true),
+        );
+        let mut router = DaemonRouter::new();
+        register_extension_commands(&mut router, Arc::clone(&store));
+        let events = DaemonEventBus::new(64);
+
+        let resp = router
+            .dispatch(
+                "get_skill_configs",
+                serde_json::json!({ "includeDiagnostics": true }),
+                events,
+            )
+            .await;
+        assert!(resp.error.is_none(), "unexpected error: {:?}", resp.error);
+        let skills = resp.result.unwrap()["skills"].as_array().cloned().unwrap();
+
+        let expected = [
+            "commit-push-pr",
+            "fingerprint-browser",
+            "plan-work",
+            "ppt-design",
+            "spark-dev",
+            "systematic-debugging",
+            "test-and-review",
+            "verify-before-completion",
+            "writing-skills",
+        ];
+        assert_eq!(
+            skills.len(),
+            expected.len(),
+            "fresh data dir should discover all embedded built-in skills, got: {skills:?}"
+        );
+        for name in expected {
+            let row = skills
+                .iter()
+                .find(|s| s["name"] == name)
+                .unwrap_or_else(|| panic!("missing built-in skill {name} on fresh data dir"));
+            assert_eq!(row["isBuiltin"], true);
+            assert_eq!(row["sourceSlot"], "openbitfun-system");
+            assert_eq!(row["level"], "user");
+        }
+        assert!(root.join("skills/.system/.manifest.json").is_file());
 
         let _ = fs::remove_dir_all(&root);
     }

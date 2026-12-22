@@ -16,6 +16,7 @@ import {
   formatRelativeActiveTime,
   MESSAGE_MERGE_WINDOW_MS,
   normalizeEpochMs,
+  resolveImplicitMentions,
   resolveMessageIdentity,
   shouldMergeWithPrevious,
 } from './collabRoomFormat';
@@ -322,6 +323,37 @@ describe('collabRoomFormat: @ mention triggers', () => {
     expect(filterMentionTargets([agent], 'ARCHBOT')[0].displayName).toBe('ArchBot');
     expect(filterMentionTargets([agent], 'dev_a:arch')[0].roomAgentId).toBe('dev_a:arch-1');
     expect(filterMentionTargets([agent], 'zzz')).toEqual([]);
+  });
+
+  it("resolves natural @mentions by name, slug, or unique prefix and falls back to default responder", () => {
+    const dot1: MountedAgentInfo = {
+      ...agent,
+      roomAgentId: 'dev_a:dot1',
+      assistantId: 'dot1',
+      endpointSlug: 'dot1',
+      displayName: 'Dot-1 (Builder)',
+      engineType: 'dot_webhook',
+    };
+    const bear: MountedAgentInfo = {
+      ...agent,
+      roomAgentId: 'dev_a:bear',
+      assistantId: 'bear',
+      displayName: '小熊',
+    };
+    const pool = [agent, dot1, bear];
+
+    // Exact displayName & slug matching without clicking chips
+    expect(resolveImplicitMentions('@dot1 check build', pool, []).map(m => m.roomAgentId)).toEqual(['dev_a:dot1']);
+    expect(resolveImplicitMentions('hi @小熊 帮我看下', pool, []).map(m => m.roomAgentId)).toEqual(['dev_a:bear']);
+    expect(resolveImplicitMentions('@Dot-1 (Builder) ping', pool, []).map(m => m.roomAgentId)).toEqual(['dev_a:dot1']);
+
+    // Unique prefix matching
+    expect(resolveImplicitMentions('@dot ping', pool, []).map(m => m.roomAgentId)).toEqual(['dev_a:dot1']);
+
+    // Fallback to default responder only when no explicit/textual mention is present
+    expect(resolveImplicitMentions('你好', pool, [], 'dev_a:bear').map(m => m.roomAgentId)).toEqual(['dev_a:bear']);
+    expect(resolveImplicitMentions('@dot1 hi', pool, [], 'dev_a:bear').map(m => m.roomAgentId)).toEqual(['dev_a:dot1']);
+    expect(resolveImplicitMentions('你好', pool, []).length).toBe(0);
   });
 });
 

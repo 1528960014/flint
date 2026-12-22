@@ -1998,7 +1998,7 @@
     "degradedEvent": "Unsupported event type ({{kind}}) preserved safely in local ledger.",
     "agentBadge": "Mounted Agent",
     "mentionAgents": "Mention agent:",
-    "composerPlaceholder": "Write an encrypted message… select an @Agent chip above to invoke a read-only assistant",
+    "composerPlaceholder": "Write an encrypted message… type @ to call an assistant, or pin a default responder on the left",
     "composerAria": "Encrypted room message",
     "defaultMemberName": "Collaborator",
     "timeline": {
@@ -2022,7 +2022,10 @@
       "mentionPopupAria": "Assistant mention suggestions",
       "mentionNoMatch": "No matching assistants",
       "mentionPopupTitle": "Mention agent",
-      "mentionPopupHint": "↑↓ navigate · Enter select"
+      "mentionPopupHint": "↑↓ navigate · Enter select",
+      "placeholderWithDefault": "Message {{name}} directly, or type @ to call another agent…",
+      "defaultResponderLabel": "Direct reply · {{name}}",
+      "clearDefaultResponder": "Clear default responder"
     },
     "actions": {
       "refresh": "Refresh rooms",
@@ -2083,7 +2086,8 @@
     },
     "connection": {
       "connected": "Relay Connected",
-      "disconnected": "Offline"
+      "disconnected": "Offline",
+      "localMode": "Local Mode"
     },
     "tiers": {
       "observe": "L0 Observe",
@@ -2119,7 +2123,8 @@
       "worktreeDirty": "Dirty worktree",
       "worktreeClean": "Worktree clean",
       "ahead": "{{count}} commits ahead",
-      "noWorktree": "No managed worktree bound"
+      "noWorktree": "No managed worktree bound",
+      "bindWorktreeHint": "Click to open agent mounting and bind a local project repo for isolated worktrees"
     },
     "mount": {
       "engineLabel": "Engine",
@@ -2312,6 +2317,11 @@
         "resetAction": "Reset hops",
         "resetTitle": "Reset ping-pong hop circuit breaker for {{topic}}"
       },
+      "health": {
+        "bridgeStoppedNotice": "Cloud Dot bridge is stopped — @Dot mentions cannot reach the cloud right now.",
+        "subscriptionDisconnectedNotice": "One or more mounted cloud Dots are not subscribed — @Dot mentions will not wake them.",
+        "openSettings": "Dot settings"
+      },
       "modal": {
         "createTitle": "New Dot endpoint",
         "editTitle": "Edit Dot endpoint",
@@ -2384,7 +2394,9 @@
     "roster": {
       "agentsHeading": "Mounted Agents",
       "localBadge": "Local",
-      "noRooms": "No collab rooms yet"
+      "noRooms": "No collab rooms yet",
+      "setDefaultResponder": "Set as default responder for this room (no @ needed)",
+      "unsetDefaultResponder": "Unset default responder"
     }
   },
   "modules": {
@@ -2473,16 +2485,12 @@
   "welcomeScene": {
     "space": {
       "separator": " · ",
-      "your": "Your",
-      "suffix": " workbench."
+      "your": "One spark starts a prairie fire.",
+      "suffix": ""
     },
     "phrases": {
-      "impossible": "Review every diff cleanly.",
-      "dreams": "Run sessions in parallel.",
-      "think": "Test an idea fast.",
-      "ideas": "Ship with clarity.",
-      "create": "From plan to commit.",
-      "explore": "Start a new session."
+      "create": "Create whatever you imagine.",
+      "ideas": "Beyond answers — built to create."
     },
     "tabLabel": "Welcome",
     "welcomeBack": "Welcome back to",

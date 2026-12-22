@@ -17,6 +17,7 @@ dunce = { workspace = true }
 flint-host-paths = { path = "../host-paths", features = ["confined-fs"] }
 fs2 = { workspace = true }
 hex = { workspace = true }
+image = { workspace = true }
 log = { workspace = true }
 reqwest = { workspace = true, features = ["http2", "json", "rustls-no-provider"] }
 rusqlite = { version = "0.32", features = ["bundled"] }

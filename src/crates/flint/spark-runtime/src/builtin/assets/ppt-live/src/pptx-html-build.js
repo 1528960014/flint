@@ -23,6 +23,8 @@ import { EditableExportError, validateEditableSlideScene } from './editable-slid
 const SLIDE_W_IN = 13.333;
 const SLIDE_H_IN = 7.5;
 const OOXML_ROUND_RECT_ADJUSTMENTS = Symbol('ppt-live-round-rect-adjustments');
+const OOXML_EA_FONT_FACE = Symbol('ppt-live-ea-font-face');
+const CJK_RUN_PATTERN = /[\u3400-\u9fff\uf900-\ufaff]/;
 
 // Cross-platform PPTX fonts. PingFang SC is macOS-only — Windows PowerPoint
 // substitutes poorly after a repair pass and CJK runs often become mojibake.
@@ -333,6 +335,35 @@ function pptxTextValue(value) {
   });
 }
 
+function addEditableChart(el, slide, pres) {
+  const circular = ['pie', 'doughnut'].includes(el.chartType);
+  const { colors, ink, muted, fontFace } = el.style;
+  slide.addChart(pres.ChartType[el.chartType], el.series.map(({ name, values }) => ({
+    name, labels: el.categories, values,
+  })), {
+    x: el.x, y: el.y, w: el.w, h: el.h,
+    chartColors: colors, showTitle: false,
+    showLegend: circular || el.series.length > 1,
+    legendPos: 'b', legendColor: ink, legendFontFace: fontFace, legendFontSize: 10,
+    catAxisLabelColor: muted, valAxisLabelColor: muted,
+    catAxisLabelFontFace: fontFace, valAxisLabelFontFace: fontFace,
+    catAxisLabelFontSize: 10, valAxisLabelFontSize: 10,
+    ...(el.chartType === 'bar' ? { barDir: 'col', barGrouping: 'clustered' } : {}),
+  });
+}
+
+function imageGeometry(el) {
+  const { x, y, w, h, sizing } = el;
+  if (!sizing) return { x, y, w, h };
+  const ratio = sizing.width / sizing.height;
+  if (sizing.fit === 'cover') {
+    return { x, y, w: Math.max(w, h * ratio), h: Math.max(h, w / ratio), sizing: { type: 'cover', w, h } };
+  }
+  const iw = Math.min(w, h * ratio);
+  const ih = iw / ratio;
+  return { x: x + (w - iw) / 2, y: y + (h - ih) / 2, w: iw, h: ih };
+}
+
 function addSceneNodes(slideData, targetSlide, pres) {
   const paintItems = slideData.nodes.map((item, stableOrder) => ({
     type: 'element',
@@ -351,16 +382,17 @@ function addSceneNodes(slideData, targetSlide, pres) {
     const el = paintItem.item;
     if (el.type === 'table') {
       addEditableTable(el, targetSlide);
+    } else if (el.type === 'chart') {
+      addEditableChart(el, targetSlide, pres);
     } else if (el.type === 'image') {
       try {
         const payload = toImagePayload(el.src || el.path || el.data);
         if (!payload) throw new Error(`Intentional image "${el.sourceId}" has no payload`);
         targetSlide.addImage({
           ...payload,
-          x: el.x,
-          y: el.y,
-          w: el.w,
-          h: el.h,
+          ...imageGeometry(el),
+          ...(el.rotation === undefined ? {} : { rotate: el.rotation }),
+          ...(el.altText === undefined ? {} : { altText: el.altText }),
         });
       } catch (cause) {
         throw new EditableExportError({
@@ -412,7 +444,9 @@ function addSceneNodes(slideData, targetSlide, pres) {
     } else if (el.type === 'text') {
       const isVerticalText = el.style.vert && el.style.vert !== 'horz';
       const fontSizePt = resolveTextFontSizePt(el);
-      const { x: boxX, w: boxW } = safeTextBoxGeometry(
+      // IR reserves its width guard when wrapping; its explicit geometry must not grow into adjacent cells.
+      const irText = Number.isFinite(el.style.widthSafetyIn);
+      const { x: boxX, w: boxW } = irText ? el : safeTextBoxGeometry(
         el.x,
         el.w,
         el.style.align,
@@ -424,7 +458,7 @@ function addSceneNodes(slideData, targetSlide, pres) {
         x: boxX,
         y: el.y,
         w: boxW,
-        h: Math.min(el.h, Math.max(0.15, SLIDE_H_IN - el.y - 0.04)),
+        h: irText ? el.h : Math.min(el.h, Math.max(0.15, SLIDE_H_IN - el.y - 0.04)),
         fontSize: el.style.fontSize,
         fontFace: resolvePptxFontFace(
           el.style.fontFace,
@@ -443,6 +477,7 @@ function addSceneNodes(slideData, targetSlide, pres) {
         margin: pptxTextMargin(el.style.margin),
         shrinkText: false,
         autoFit: false,
+        ...(irText ? { wrap: false } : {}),
       };
       if (el.style.align) textOptions.align = el.style.align;
       if (el.style.rotate !== undefined) textOptions.rotate = el.style.rotate;
@@ -458,11 +493,28 @@ function addSceneNodes(slideData, targetSlide, pres) {
   }
 }
 
+const masterNamesByDeck = new WeakMap();
+
+function masterForBackground(pres, color) {
+  let names = masterNamesByDeck.get(pres);
+  if (!names) { names = new Map(); masterNamesByDeck.set(pres, names); }
+  if (!names.has(color)) {
+    const title = `PPTLIVE_${color}`;
+    pres.defineSlideMaster({ title, background: { color }, objects: [] });
+    names.set(color, title);
+  }
+  return names.get(color);
+}
+
 export async function buildSlideFromScene(slideData, pres, options = {}) {
   validateEditableSlideScene(slideData);
-  const targetSlide = options.slide || pres.addSlide();
+  let targetSlide;
   try {
+    const color = slideData.background;
+    targetSlide = options.slide || (color ? pres.addSlide({ masterName: masterForBackground(pres, color) }) : pres.addSlide());
+    if (color) targetSlide.background = { color };
     addSceneNodes(slideData, targetSlide, pres);
+    if (slideData.speakerNotes) targetSlide.addNotes(slideData.speakerNotes);
   } catch (error) {
     if (error instanceof EditableExportError) throw error;
     const diagnostic = {
@@ -596,34 +648,146 @@ function formatFontSlot(slot, typeface, attrs) {
 }
 
 /**
+ * Resolve a safe cross-platform East Asian font typeface for OOXML `<a:ea>`.
+ * Honors an explicit CJK font from the deck theme when recognizable; otherwise
+ * falls back to Microsoft YaHei so PowerPoint / WPS never substitute SimSun/DengXian.
+ */
+export function resolveThemeEastAsianFont(deck = {}) {
+  const raw = String(
+    deck?.theme?.typography?.bodyFont
+    || deck?.theme?.typography?.headingFont
+    || '',
+  );
+  const candidates = raw.split(',').map((item) => item.replace(/['"]/g, '').trim()).filter(Boolean);
+  for (const face of candidates) {
+    const lower = face.toLowerCase();
+    if (lower === 'microsoft yahei' || lower === '微软雅黑') return 'Microsoft YaHei';
+    if (lower === 'pingfang sc' || lower === 'noto sans cjk sc' || lower === 'source han sans sc' || lower === 'noto sans sc') {
+      // Keep cross-platform compatibility on Windows Office while honoring explicit CJK preference
+      return 'Microsoft YaHei';
+    }
+    if (lower === 'simhei' || lower === 'kaiti' || lower === 'fangsong' || lower === 'simsun') {
+      return face;
+    }
+  }
+  return PPTX_CJK_FONT_FACE;
+}
+
+function insertEaFontInsideRunProps(tagName, attrs, body, eaFontFace) {
+  let nextBody = body;
+  if (/<a:ea\b[^>]*typeface="([^"]*)"/.test(nextBody)) {
+    nextBody = nextBody.replace(/<a:ea(\b[^>]*?)typeface=""/g, `<a:ea$1typeface="${eaFontFace}"`);
+    return `<${tagName}${attrs}>${nextBody}</${tagName}>`;
+  }
+  const eaTag = `<a:ea typeface="${eaFontFace}"/>`;
+  const latinMatch = nextBody.match(/<a:latin\b[^>]*\/>/);
+  if (latinMatch) {
+    nextBody = nextBody.replace(latinMatch[0], `${latinMatch[0]}${eaTag}`);
+  } else if (/<a:cs\b/.test(nextBody)) {
+    nextBody = nextBody.replace(/<a:cs\b/, `${eaTag}<a:cs`);
+  } else if (/<a:sym\b/.test(nextBody)) {
+    nextBody = nextBody.replace(/<a:sym\b/, `${eaTag}<a:sym`);
+  } else if (/<a:hlinkClick\b/.test(nextBody)) {
+    nextBody = nextBody.replace(/<a:hlinkClick\b/, `${eaTag}<a:hlinkClick`);
+  } else if (/<a:extLst\b/.test(nextBody)) {
+    nextBody = nextBody.replace(/<a:extLst\b/, `${eaTag}<a:extLst`);
+  } else {
+    nextBody = `${nextBody}${eaTag}`;
+  }
+  return `<${tagName}${attrs}>${nextBody}</${tagName}>`;
+}
+
+/**
  * Normalize DrawingML font slots for Win/Mac/Linux:
  * - fill empty theme ea/cs
- * - split identical latin/ea/cs triplets so CJK uses Microsoft YaHei on ea
+ * - split identical latin/ea/cs triplets so CJK uses Microsoft YaHei (or configured EA font) on ea
  *   while Latin stays on Arial (or the designer latin face)
+ * - inject `<a:ea typeface="..."/>` into any `<a:rPr>` / `<a:defRPr>` that declares `<a:latin>`
+ *   without `<a:ea>`, and into any `<a:r>` whose text contains CJK glyphs
  */
-export function normalizeOoxmlFonts(xml) {
+export function normalizeOoxmlFonts(xml, options = {}) {
+  const eaFontFace = String(options?.eaFontFace || PPTX_CJK_FONT_FACE).trim() || PPTX_CJK_FONT_FACE;
+  const escapedEa = eaFontFace.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
   let next = String(xml || '');
   next = next.replace(
     /<a:latin typeface="([^"]*)"([^>]*)\/?>\s*<a:ea typeface="([^"]*)"([^>]*)\/?>\s*<a:cs typeface="([^"]*)"([^>]*)\/?>/g,
     (_match, latinFace, latinAttrs, eaFace, eaAttrs, _csFace, csAttrs) => {
       const sourceFace = latinFace || eaFace || '';
       const pair = resolveCrossPlatformFontPair(sourceFace);
+      const resolvedEa = options?.eaFontFace ? escapedEa : pair.ea;
       return (
         formatFontSlot('latin', pair.latin, latinAttrs)
-        + formatFontSlot('ea', pair.ea, eaAttrs)
+        + formatFontSlot('ea', resolvedEa, eaAttrs)
         + formatFontSlot('cs', pair.cs, csAttrs)
       );
     },
   );
   // Theme often ships `<a:ea typeface=""/><a:cs typeface=""/>` beside latin.
-  next = next.replace(/<a:ea typeface=""/g, `<a:ea typeface="${PPTX_CJK_FONT_FACE}"`);
+  next = next.replace(/<a:ea typeface=""/g, `<a:ea typeface="${escapedEa}"`);
   next = next.replace(/<a:cs typeface=""/g, `<a:cs typeface="${PPTX_LATIN_FONT_FACE}"`);
+  // Ensure every <a:rPr> and <a:defRPr> with <a:latin> also declares <a:ea>.
+  next = next.replace(
+    /<(a:rPr|a:defRPr)(\b[^>]*?)>([\s\S]*?)<\/\1>/g,
+    (match, tagName, attrs, body) => {
+      if (!/<a:latin\b/.test(body) && !/<a:ea\b[^>]*typeface=""/.test(body)) return match;
+      return insertEaFontInsideRunProps(tagName, attrs, body, escapedEa);
+    },
+  );
+  // Ensure any text run containing CJK glyphs declares <a:ea> on its <a:rPr>.
+  next = next.replace(
+    /<a:r>([\s\S]*?)<\/a:r>/g,
+    (match, runBody) => {
+      const textMatches = runBody.match(/<a:t(?:\s[^>]*)?>([\s\S]*?)<\/a:t>/g) || [];
+      const hasCjk = textMatches.some((node) => CJK_RUN_PATTERN.test(node));
+      if (!hasCjk) return match;
+      if (/<a:rPr\b[^>]*\/>/.test(runBody)) {
+        return `<a:r>${runBody.replace(
+          /<a:rPr(\b[^>]*?)\/>/,
+          `<a:rPr$1><a:ea typeface="${escapedEa}"/></a:rPr>`,
+        )}</a:r>`;
+      }
+      if (/<a:rPr\b[^>]*>[\s\S]*?<\/a:rPr>/.test(runBody)) {
+        return `<a:r>${runBody.replace(
+          /<(a:rPr)(\b[^>]*?)>([\s\S]*?)<\/a:rPr>/,
+          (_m, tagName, attrs, body) => insertEaFontInsideRunProps(tagName, attrs, body, escapedEa),
+        )}</a:r>`;
+      }
+      return `<a:r><a:rPr lang="zh-CN"><a:ea typeface="${escapedEa}"/></a:rPr>${runBody}</a:r>`;
+    },
+  );
   // Lone major/minor latin entries that still name a CJK-only face.
   next = next.replace(
     /<a:latin typeface="(?:PingFang SC|Microsoft YaHei|微软雅黑)"/g,
     `<a:latin typeface="${PPTX_LATIN_FONT_FACE}"`,
   );
   return next;
+}
+
+/**
+ * Post-process a PPTX archive (JSZip instance or base64 string) to ensure every
+ * slide XML `<a:rPr>`/`<a:defRPr>` carries an East Asian `<a:ea typeface="..."/>`
+ * declaration so PowerPoint / WPS do not fall back to SimSun or DengXian.
+ */
+export async function ensureEastAsianFontsInZip(zipOrBase64, eaFontFace = PPTX_CJK_FONT_FACE) {
+  const isBase64 = typeof zipOrBase64 === 'string';
+  const zip = isBase64
+    ? await JSZip.loadAsync(zipOrBase64, { base64: true })
+    : zipOrBase64;
+  const targets = Object.keys(zip.files).filter(
+    (filePath) => /^ppt\/(?:slides\/slide|notesSlides\/notesSlide|slideMasters\/slideMaster|slideLayouts\/slideLayout|theme\/theme)\d*\.xml$/.test(filePath),
+  );
+  let updatedFiles = 0;
+  for (const filePath of targets) {
+    const file = zip.file(filePath);
+    if (!file) continue;
+    const before = await file.async('string');
+    const after = normalizeOoxmlFonts(before, { eaFontFace });
+    if (after !== before) {
+      zip.file(filePath, after);
+      updatedFiles += 1;
+    }
+  }
+  return { zip, updatedFiles };
 }
 
 function applyRoundRectAdjustments(xml, adjustments, startIndex) {
@@ -642,7 +806,7 @@ function applyRoundRectAdjustments(xml, adjustments, startIndex) {
   return { xml: next, adjustmentIndex };
 }
 
-async function postProcessPptxOutput(output, outputType, adjustments) {
+async function postProcessPptxOutput(output, outputType, adjustments, eaFontFace = PPTX_CJK_FONT_FACE) {
   if (!['base64', 'nodebuffer'].includes(outputType)) return output;
   const needsRoundRect = adjustments.length > 0;
   const zip = await JSZip.loadAsync(output, { base64: outputType === 'base64' });
@@ -665,7 +829,7 @@ async function postProcessPptxOutput(output, outputType, adjustments) {
       xml = stripNotesMasterPlaceholderShapes(xml);
       xml = ensureSolidBackgroundEffectList(xml);
       xml = ensureLineNoFill(xml);
-      xml = normalizeOoxmlFonts(xml);
+      xml = normalizeOoxmlFonts(xml, { eaFontFace });
       zip.file(path, xml);
       continue;
     }
@@ -691,7 +855,7 @@ async function postProcessPptxOutput(output, outputType, adjustments) {
     if (isSlide || isNotesSlide) {
       xml = ensureLineNoFill(xml);
     }
-    xml = normalizeOoxmlFonts(xml);
+    xml = normalizeOoxmlFonts(xml, { eaFontFace });
     zip.file(path, xml);
   }
   if (needsRoundRect && adjustmentIndex !== adjustments.length) {
@@ -711,12 +875,14 @@ export function createPptxDeck(deck = {}) {
   pptx.title = deck.title || 'PPT Live';
   pptx.company = 'OpenBitFun';
   pptx.lang = 'zh-CN';
+  const eaFontFace = resolveThemeEastAsianFont(deck);
   pptx.theme = {
     headFontFace: PPTX_LATIN_FONT_FACE,
     bodyFontFace: PPTX_LATIN_FONT_FACE,
     lang: 'zh-CN',
   };
   pptx[OOXML_ROUND_RECT_ADJUSTMENTS] = [];
+  pptx[OOXML_EA_FONT_FACE] = eaFontFace;
   const write = pptx.write.bind(pptx);
   pptx.write = async (options = {}) => {
     const output = await write(options);
@@ -724,6 +890,7 @@ export function createPptxDeck(deck = {}) {
       output,
       options.outputType,
       pptx[OOXML_ROUND_RECT_ADJUSTMENTS],
+      pptx[OOXML_EA_FONT_FACE],
     );
   };
   return pptx;

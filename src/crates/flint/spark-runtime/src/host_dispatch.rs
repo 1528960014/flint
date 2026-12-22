@@ -24,6 +24,7 @@
 pub use crate::host_routing::is_host_primitive;
 use crate::host_routing::{
     fs_policy_scopes, host_allowed_by_allowlist, plan_fs_host_call, plan_fs_legacy_path_check,
+    FS_READ_FILE_BASE64,
     plan_shell_host_call, shell_exec_default_env, split_host_method, FsAccessMode,
     SparkFsHostCallPlan, SparkHostPlanError, SparkHostPlanErrorKind,
 };
@@ -114,6 +115,9 @@ pub async fn dispatch_host(
     method: &str,
     params: Value,
 ) -> SparkHostDispatchResult<Value> {
+    if method == FS_READ_FILE_BASE64 {
+        return read_appdata_raster(perms, app_data_dir, &params).await;
+    }
     let policy_request = SparkPermissionPolicyRequest::from_paths(
         app_id,
         app_data_dir,
@@ -133,6 +137,37 @@ pub async fn dispatch_host(
             ns
         ))),
     }
+}
+
+async fn read_appdata_raster(
+    perms: &SparkPermissions,
+    app_data_dir: &Path,
+    params: &Value,
+) -> SparkHostDispatchResult<Value> {
+    let allowed = perms.fs.as_ref().and_then(|fs| fs.read.as_ref())
+        .is_some_and(|scopes| scopes.iter().any(|scope| scope == "{appdata}"));
+    if !allowed { return Err(deny("readFileBase64 requires fs.read {appdata}")); }
+    let relative = params.get("path").and_then(Value::as_str)
+        .filter(|path| !path.is_empty()).ok_or_else(|| deny("readFileBase64 requires path"))?;
+    let root = tokio::fs::canonicalize(app_data_dir).await.map_err(|e| SparkHostDispatchError::io(e.to_string()))?;
+    let path = tokio::fs::canonicalize(app_data_dir.join(relative)).await.map_err(|e| SparkHostDispatchError::io(e.to_string()))?;
+    if !path.starts_with(&root) { return Err(deny("readFileBase64 path is outside app data")); }
+    let (format, mime) = match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        Some("png") => (image::ImageFormat::Png, "image/png"),
+        Some("jpg" | "jpeg") => (image::ImageFormat::Jpeg, "image/jpeg"),
+        Some("webp") => (image::ImageFormat::WebP, "image/webp"),
+        _ => return Err(deny("readFileBase64 supports PNG, JPEG and WebP only")),
+    };
+    let metadata = tokio::fs::metadata(&path).await.map_err(|e| SparkHostDispatchError::io(e.to_string()))?;
+    if !metadata.is_file() || metadata.len() > 16 * 1024 * 1024 { return Err(deny("image must be a regular file up to 16 MiB")); }
+    let bytes = tokio::fs::read(&path).await.map_err(|e| SparkHostDispatchError::io(e.to_string()))?;
+    tokio::task::spawn_blocking(move || {
+        if image::guess_format(&bytes).ok() != Some(format) { return Err(deny("raster header does not match extension")); }
+        let mut reader = image::ImageReader::with_format(std::io::Cursor::new(&bytes), format);
+        let mut limits = image::Limits::default(); limits.max_image_width = Some(8192); limits.max_image_height = Some(8192); limits.max_alloc = Some(128 * 1024 * 1024); reader.limits(limits);
+        reader.into_dimensions().map_err(|_| deny("invalid raster image"))?;
+        Ok(Value::String(format!("data:{mime};base64,{}", BASE64.encode(bytes))))
+    }).await.map_err(|e| SparkHostDispatchError::service(e.to_string()))?
 }
 
 fn deny<S: Into<String>>(msg: S) -> SparkHostDispatchError {

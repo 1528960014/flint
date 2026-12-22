@@ -25,6 +25,8 @@ dist-ssr
 **/dist-ssr
 !src/crates/contracts/product-domains/src/miniapp/builtin/assets/ppt-live/dist/
 !src/crates/contracts/product-domains/src/miniapp/builtin/assets/ppt-live/dist/ui.bundle.js
+!src/crates/flint/spark-runtime/src/builtin/assets/ppt-live/dist/
+!src/crates/flint/spark-runtime/src/builtin/assets/ppt-live/dist/ui.bundle.js
 
 # Build outputs - Rust/Tauri
 target/

@@ -1050,7 +1050,7 @@ test('UI and export host modules import with the current editable export API', a
   await withControllableExportDom(async () => {
     const host = await import('../src/export-deck-host.js');
     assert.equal(typeof host.exportEditablePptx, 'function');
-    await import('../ui.js');
+    await import('../dist/ui.bundle.js');
     await new Promise((resolve) => { setTimeout(resolve, 100); });
   });
 });

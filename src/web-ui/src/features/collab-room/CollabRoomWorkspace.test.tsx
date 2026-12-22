@@ -1161,9 +1161,11 @@ describe('CollabRoomWorkspace (message lane upgrades)', () => {
     expect(dotRow?.querySelector('.collab-room__message-self-badge')).toBeNull();
     expect(dotRow?.classList.contains('collab-room__message-row--self')).toBe(false);
     expect(dotRow?.classList.contains('collab-room__message-row--dot')).toBe(true);
+    expect(dotRow?.getAttribute('data-agent-engine')).toBe('dot_webhook');
     expect(dotHead?.textContent).not.toContain('\\u00b7');
-    expect(dotHead?.textContent).toContain('dot_webhook');
-    expect(dotHead?.textContent).toContain(' · builder · dot');
+    expect(dotHead?.textContent).not.toContain('dot_webhook');
+    expect(dotHead?.textContent).toContain('collabRoom.dot.externalBadge');
+    expect(dotHead?.textContent).toContain('collabRoom.dot.roles.builder');
 
     const divider = container.querySelector('[data-testid="collab-day-divider"]');
     expect(divider?.textContent).not.toContain('1970');
@@ -1922,6 +1924,73 @@ describe('CollabRoomWorkspace (wave 2 & 3: live streaming, room lifecycle, incre
     await flush();
     expect(container.querySelector('[data-testid="collab-item-itm_new"]')?.textContent).toContain(
       'Ship Phase 2',
+    );
+  });
+
+  it('shows local mode for relay-less rooms, hides raw IDs/duplicate L1 badges, and resolves natural @mentions & default responder', async () => {
+    window.localStorage?.removeItem('flint.collabRoom.defaultResponder.v1');
+    const localRoom = makeSummary({ roomId: 'rm_local_only', name: 'Dot 协作间', relayUrls: [] });
+    const { client } = createMockApi([localRoom]);
+    client.getRoom = vi.fn(async ({ roomId }) => {
+      const detail = makeDetail(roomId, 'Dot 协作间', []);
+      detail.summary.relayUrls = [];
+      detail.connection.connected = false;
+      detail.connection.relayUrl = null;
+      return detail;
+    });
+
+    await act(async () => {
+      root.render(<CollabRoomWorkspace api={client} />);
+    });
+
+    // Relay-less room must show neutral Local Mode instead of warning Offline.
+    expect(container.querySelector('[data-testid="collab-connection-local"]')?.textContent).toBe(
+      'collabRoom.connection.localMode',
+    );
+    expect(container.querySelector('[data-testid="collab-room-chrome"]')?.textContent).not.toContain(
+      'collabRoom.connection.disconnected',
+    );
+
+    // Roster hides raw roomAgentId text and avoids duplicate legacy agent-tier badges.
+    const roster = container.querySelector('.collab-room__roster');
+    expect(roster?.textContent).not.toContain('dev_alic:arch-1');
+    expect(roster?.querySelectorAll('.collab-room__agent-tier').length).toBe(0);
+
+    // Natural @mention in message text auto-resolves without clicking a chip.
+    const composer = container.querySelector('textarea')!;
+    await act(async () => {
+      setNativeValue(composer, '@ArchBot please inspect');
+    });
+    await act(async () => {
+      composer.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(client.sendMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        bodyMarkdown: '@ArchBot please inspect',
+        mentions: [expect.objectContaining({ roomAgentId: 'dev_alic:arch-1' })],
+      }),
+    );
+
+    // Pinning default responder routes plain messages without typing @.
+    const defaultBtn = container.querySelector(
+      '[data-testid="collab-default-responder-dev_alic:arch-1"]',
+    ) as HTMLButtonElement;
+    expect(defaultBtn).toBeTruthy();
+    await act(async () => {
+      defaultBtn.click();
+    });
+    expect(container.querySelector('[data-testid="collab-default-responder-pill"]')).toBeTruthy();
+    await act(async () => {
+      setNativeValue(composer, '你好，在吗');
+    });
+    await act(async () => {
+      composer.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(client.sendMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        bodyMarkdown: '你好，在吗',
+        mentions: [expect.objectContaining({ roomAgentId: 'dev_alic:arch-1' })],
+      }),
     );
   });
 });

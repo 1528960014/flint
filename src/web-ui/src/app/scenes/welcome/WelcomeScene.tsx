@@ -16,7 +16,7 @@ const TYPE_MS = 100;
 const DELETE_MS = 55;
 const PHRASE_HOLD_MS = 2200;
 const PHRASE_GAP_MS = 450;
-const YOUR_WORD_INDEX = 2;
+const YOUR_WORD_INDEX = 0;
 const COMPACT_MAX_WIDTH = 560;
 const TINY_MAX_WIDTH = 400;
 
@@ -40,25 +40,17 @@ const WelcomeScene: React.FC<WelcomeSceneProps> = () => {
   const [reducedMotion, setReducedMotion] = useState(isReducedMotionPreferred);
   const [startupEntry] = useState(isStartupOverlayPresent);
   const [startupPending, setStartupPending] = useState(startupEntry);
-  const impossible = t('welcomeScene.phrases.impossible');
-  const dreams = t('welcomeScene.phrases.dreams');
   const your = t('welcomeScene.space.your');
   const suffix = t('welcomeScene.space.suffix');
-  const think = t('welcomeScene.phrases.think');
-  const ideas = t('welcomeScene.phrases.ideas');
   const create = t('welcomeScene.phrases.create');
-  const explore = t('welcomeScene.phrases.explore');
+  const ideas = t('welcomeScene.phrases.ideas');
   const phrases = useMemo(
     () => [
-      impossible,
-      dreams,
       `${your}${suffix}`,
-      think,
-      ideas,
       create,
-      explore,
+      ideas,
     ],
-    [impossible, dreams, your, suffix, think, ideas, create, explore],
+    [your, suffix, create, ideas],
   );
 
   // The type scale follows the scene width through a plain attribute instead of

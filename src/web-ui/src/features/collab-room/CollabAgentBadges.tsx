@@ -18,6 +18,8 @@ export interface CollabAgentBadgesProps {
   t: CollabBadgeTranslate;
   /** Render the compact variant (roster rows) vs full variant (inspector). */
   compact?: boolean;
+  /** Omit the static tier badge when an inline tier selector is rendered alongside. */
+  hideTier?: boolean;
 }
 
 function engineBadgeKind(agent: MountedAgentInfo): 'dot' | 'acp' | 'standard' {
@@ -57,7 +59,12 @@ export function translateAccessTier(tier: RoomAccessTier, t: CollabBadgeTranslat
   }
 }
 
-export const CollabAgentBadges: React.FC<CollabAgentBadgesProps> = ({ agent, t, compact = false }) => {
+export const CollabAgentBadges: React.FC<CollabAgentBadgesProps> = ({
+  agent,
+  t,
+  compact = false,
+  hideTier = false,
+}) => {
   const engine = engineBadgeKind(agent);
   const capabilities = agent.capabilities ?? [];
   const maxCaps = compact ? 3 : 6;
@@ -70,12 +77,14 @@ export const CollabAgentBadges: React.FC<CollabAgentBadgesProps> = ({ agent, t, 
         {engine === 'dot' ? <Cloud size={10} aria-hidden="true" /> : <Bot size={10} aria-hidden="true" />}
         <span>{t(`collabRoom.badges.engine.${engine}`)}</span>
       </span>
-      <span
-        className={`collab-room__tier-badge ${tierTone(agent.accessTier)}`}
-        title={t('collabRoom.badges.tierTitle')}
-      >
-        {translateAccessTier(agent.accessTier, t)}
-      </span>
+      {!hideTier && (
+        <span
+          className={`collab-room__tier-badge ${tierTone(agent.accessTier)}`}
+          title={t('collabRoom.badges.tierTitle')}
+        >
+          {translateAccessTier(agent.accessTier, t)}
+        </span>
+      )}
       {agent.selfOwnedTrusted && (
         <span
           className="collab-room__trust-badge"

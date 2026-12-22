@@ -3,6 +3,7 @@ const EDITABLE_NODE_TYPES = new Set([
   'shape',
   'line',
   'table',
+  'chart',
   'image',
 ]);
 
@@ -95,6 +96,11 @@ function isOptionalColor(value) {
   return value === undefined || value === null || isColor(value);
 }
 
+function isXmlText(value) {
+  return typeof value === 'string'
+    && !/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uD800-\uDFFF\uFFFE\uFFFF]/u.test(value);
+}
+
 function isNonNegativeFinite(value) {
   return Number.isFinite(value) && value >= 0;
 }
@@ -106,7 +112,7 @@ function isPercentage(value) {
 const TEXT_STYLE_FIELDS = new Set([
   'fontSize', 'fontFace', 'color', 'bold', 'italic', 'underline',
   'align', 'valign', 'lineSpacing', 'paraSpaceBefore', 'paraSpaceAfter',
-  'charSpacing', 'margin', 'rotate', 'vert', 'transparency', 'bulletColor',
+  'charSpacing', 'margin', 'rotate', 'vert', 'transparency', 'bulletColor', 'widthSafetyIn',
 ]);
 const TEXT_RUN_OPTION_FIELDS = new Set([
   'fontSize', 'fontFace', 'color', 'bold', 'italic', 'underline',
@@ -134,9 +140,17 @@ const TABLE_BORDER_FIELDS = new Set(['color', 'width']);
 const TABLE_BORDER_SIDES = new Set(['top', 'right', 'bottom', 'left']);
 const IMAGE_NODE_FIELDS = new Set([
   'type', 'intent', 'sourceId', 'x', 'y', 'w', 'h', 'src', 'data',
+  'paintOrder', 'subOrder', 'zIndex', 'sizing', 'rotation', 'altText',
+]);
+const IMAGE_SIZING_FIELDS = new Set(['fit', 'width', 'height']);
+const CHART_NODE_FIELDS = new Set([
+  'type', 'sourceId', 'x', 'y', 'w', 'h', 'chartType', 'categories', 'series', 'style',
   'paintOrder', 'subOrder', 'zIndex',
 ]);
-const SCENE_FIELDS = new Set(['slideNumber', 'width', 'height', 'nodes']);
+const CHART_TYPES = new Set(['bar', 'line', 'pie', 'doughnut']);
+const CHART_SERIES_FIELDS = new Set(['name', 'values']);
+const CHART_STYLE_FIELDS = new Set(['colors', 'ink', 'muted', 'fontFace']);
+const SCENE_FIELDS = new Set(['slideNumber', 'width', 'height', 'nodes', 'background', 'speakerNotes']);
 const REWRITE_TYPES = new Set(['css_gradient', 'svg_path_rewrite', 'css_box_shadow_ring']);
 const DASH_TYPES = new Set(['dash', 'dot', 'dashDot']);
 const TEXT_ALIGNS = new Set(['left', 'center', 'right', 'justify']);
@@ -171,6 +185,7 @@ function hasValidTextStyle(style) {
     ))
     && (style.charSpacing === undefined || Number.isFinite(style.charSpacing))
     && hasValidMargin(style.margin)
+    && (style.widthSafetyIn === undefined || isNonNegativeFinite(style.widthSafetyIn))
     && (style.rotate === undefined || Number.isFinite(style.rotate))
     && (style.vert === undefined || TEXT_VERTS.has(style.vert))
     && (style.transparency === undefined || style.transparency === null
@@ -417,6 +432,26 @@ function hasValidTablePayload(node) {
   return nearlyEqual(totalWidth, node.w) && nearlyEqual(totalHeight, node.h);
 }
 
+function hasValidChartPayload(node) {
+  if (!hasOnlyFields(node, CHART_NODE_FIELDS) || !CHART_TYPES.has(node.chartType)) return false;
+  const { categories, series, style } = node;
+  const circular = node.chartType === 'pie' || node.chartType === 'doughnut';
+  return Array.isArray(categories) && categories.length >= 1 && categories.length <= 32
+    && [...categories].every(isXmlText)
+    && Array.isArray(series) && series.length >= 1 && series.length <= (circular ? 1 : 8)
+    && [...series].every((item) => (
+      hasOnlyFields(item, CHART_SERIES_FIELDS)
+      && isXmlText(item.name) && Boolean(item.name.trim())
+      && Array.isArray(item.values) && item.values.length === categories.length
+      && [...item.values].every((value) => Number.isFinite(value) && (!circular || value >= 0))
+      && (!circular || item.values.some((value) => value > 0))
+    ))
+    && hasOnlyFields(style, CHART_STYLE_FIELDS)
+    && Array.isArray(style.colors) && style.colors.length > 0 && [...style.colors].every(isColor)
+    && isColor(style.ink) && isColor(style.muted)
+    && isXmlText(style.fontFace) && Boolean(style.fontFace.trim());
+}
+
 function readUint32BigEndian(bytes, offset) {
   return (((bytes[offset] << 24) >>> 0)
     + (bytes[offset + 1] << 16)
@@ -512,25 +547,28 @@ const JPEG_SOF_MARKERS = new Set([
   0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF,
 ]);
 
-function hasValidJpegContainer(bytes) {
-  if (bytes.length < 8 || bytes[0] !== 0xFF || bytes[1] !== 0xD8) return false;
+function readJpegDimensions(bytes) {
+  if (bytes.length < 8 || bytes[0] !== 0xFF || bytes[1] !== 0xD8) return null;
   let offset = 2;
-  let foundSof = false;
+  let dimensions = null;
   let foundScan = false;
   while (offset < bytes.length) {
-    if (bytes[offset] !== 0xFF) return false;
+    if (bytes[offset] !== 0xFF) return null;
     while (offset < bytes.length && bytes[offset] === 0xFF) offset += 1;
-    if (offset >= bytes.length) return false;
+    if (offset >= bytes.length) return null;
     const marker = bytes[offset];
     offset += 1;
-    if (marker === 0xD9) return foundSof && foundScan && offset === bytes.length;
-    if (marker === 0x00 || marker === 0xD8 || (marker >= 0xD0 && marker <= 0xD7)) return false;
-    if (offset + 2 > bytes.length) return false;
+    if (marker === 0xD9) return foundScan && offset === bytes.length ? dimensions : null;
+    if (marker === 0x00 || marker === 0xD8 || (marker >= 0xD0 && marker <= 0xD7)) return null;
+    if (offset + 2 > bytes.length) return null;
     const segmentLength = (bytes[offset] << 8) + bytes[offset + 1];
-    if (segmentLength < 2 || offset + segmentLength > bytes.length) return false;
+    if (segmentLength < 2 || offset + segmentLength > bytes.length) return null;
     if (JPEG_SOF_MARKERS.has(marker)) {
-      if (segmentLength < 8) return false;
-      foundSof = true;
+      if (segmentLength < 8) return null;
+      const height = (bytes[offset + 3] << 8) | bytes[offset + 4];
+      const width = (bytes[offset + 5] << 8) | bytes[offset + 6];
+      if (!width || !height) return null;
+      dimensions ??= { width, height };
     }
     offset += segmentLength;
     if (marker !== 0xDA) continue;
@@ -542,7 +580,7 @@ function hasValidJpegContainer(bytes) {
       }
       let markerOffset = offset + 1;
       while (markerOffset < bytes.length && bytes[markerOffset] === 0xFF) markerOffset += 1;
-      if (markerOffset >= bytes.length) return false;
+      if (markerOffset >= bytes.length) return null;
       const scanMarker = bytes[markerOffset];
       if (scanMarker === 0x00 || (scanMarker >= 0xD0 && scanMarker <= 0xD7)) {
         offset = markerOffset + 1;
@@ -551,27 +589,27 @@ function hasValidJpegContainer(bytes) {
       break;
     }
   }
-  return false;
+  return null;
 }
 
-function hasValidWebpContainer(bytes) {
+function readWebpDimensions(bytes) {
   if (bytes.length < 30
     || !bytesEqualAscii(bytes, 0, 'RIFF')
     || !bytesEqualAscii(bytes, 8, 'WEBP')
     || readUint32LittleEndian(bytes, 4) + 8 !== bytes.length) {
-    return false;
+    return null;
   }
   let offset = 12;
-  let foundImageDataChunk = false;
-  let foundExtendedHeader = false;
+  let imageDimensions = null;
+  let canvasDimensions = null;
   let chunkIndex = 0;
   while (offset < bytes.length) {
-    if (offset + 8 > bytes.length) return false;
+    if (offset + 8 > bytes.length) return null;
     const chunkType = String.fromCharCode(...bytes.slice(offset, offset + 4));
     const chunkLength = readUint32LittleEndian(bytes, offset + 4);
     const dataEnd = offset + 8 + chunkLength;
     const paddedEnd = dataEnd + (chunkLength % 2);
-    if (!Number.isSafeInteger(paddedEnd) || paddedEnd > bytes.length) return false;
+    if (!Number.isSafeInteger(paddedEnd) || paddedEnd > bytes.length) return null;
     if (['VP8 ', 'VP8L', 'VP8X'].includes(chunkType)) {
       const dataOffset = offset + 8;
       const validImageChunk = (
@@ -582,32 +620,36 @@ function hasValidWebpContainer(bytes) {
         || (chunkType === 'VP8L' && chunkLength >= 5 && bytes[dataOffset] === 0x2F)
         || (chunkType === 'VP8X' && chunkLength === 10)
       );
-      if (!validImageChunk) return false;
+      if (!validImageChunk) return null;
       if (chunkType === 'VP8X') {
-        if (chunkIndex !== 0 || foundExtendedHeader) return false;
-        foundExtendedHeader = true;
+        if (chunkIndex !== 0) return null;
+        canvasDimensions = {
+          width: 1 + (readUint32LittleEndian(bytes, dataOffset + 4) & 0xFFFFFF),
+          height: 1 + (bytes[dataOffset + 7] | (bytes[dataOffset + 8] << 8) | (bytes[dataOffset + 9] << 16)),
+        };
+      } else if (chunkType === 'VP8L') {
+        const packed = readUint32LittleEndian(bytes, dataOffset + 1);
+        imageDimensions = { width: 1 + (packed & 0x3FFF), height: 1 + ((packed >>> 14) & 0x3FFF) };
       } else {
-        foundImageDataChunk = true;
+        const width = (bytes[dataOffset + 6] | (bytes[dataOffset + 7] << 8)) & 0x3FFF;
+        const height = (bytes[dataOffset + 8] | (bytes[dataOffset + 9] << 8)) & 0x3FFF;
+        if (!width || !height) return null;
+        imageDimensions = { width, height };
       }
     }
     offset = paddedEnd;
     chunkIndex += 1;
   }
-  return offset === bytes.length && foundImageDataChunk;
+  return offset === bytes.length && imageDimensions ? canvasDimensions || imageDimensions : null;
 }
 
-function hasValidImagePayload(node) {
-  if (!hasOnlyFields(node, IMAGE_NODE_FIELDS)) return false;
-  if (node.intent !== 'user-image') return false;
-  const imageSources = ['src', 'data'].filter((field) => (
-    typeof node[field] === 'string' && Boolean(node[field].trim())
-  ));
-  if (imageSources.length !== 1 || Object.hasOwn(node, 'path')) return false;
-  const source = node[imageSources[0]].trim();
-  const match = source.match(
+/** Validate the raster container and read its stored dimensions without decoding pixels. */
+export function readEditableRasterDimensions(dataUrl) {
+  if (typeof dataUrl !== 'string') return null;
+  const match = dataUrl.trim().match(
     /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/i,
   );
-  if (!match || match[2].length % 4 !== 0) return false;
+  if (!match || match[2].length % 4 !== 0) return null;
   let bytes;
   try {
     const binary = typeof atob === 'function'
@@ -615,12 +657,31 @@ function hasValidImagePayload(node) {
       : Buffer.from(match[2], 'base64').toString('binary');
     bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
   } catch {
-    return false;
+    return null;
   }
   const mime = match[1].toLowerCase();
-  if (mime === 'png') return hasValidPngContainer(bytes);
-  if (mime === 'jpeg') return hasValidJpegContainer(bytes);
-  return hasValidWebpContainer(bytes);
+  if (mime === 'png') {
+    return hasValidPngContainer(bytes)
+      ? { width: readUint32BigEndian(bytes, 16), height: readUint32BigEndian(bytes, 20) }
+      : null;
+  }
+  return mime === 'jpeg' ? readJpegDimensions(bytes) : readWebpDimensions(bytes);
+}
+
+function hasValidImagePayload(node) {
+  if (!hasOnlyFields(node, IMAGE_NODE_FIELDS) || node.intent !== 'user-image') return false;
+  const { src, data, sizing, rotation, altText } = node;
+  if ((src === undefined) === (data === undefined)) return false;
+  return (altText === undefined || isXmlText(altText))
+    && (rotation === undefined || Number.isFinite(rotation))
+    && (sizing === undefined || (
+      hasOnlyFields(sizing, IMAGE_SIZING_FIELDS)
+      && ['contain', 'cover'].includes(sizing.fit)
+      && Number.isFinite(sizing.width) && sizing.width > 0
+      && Number.isFinite(sizing.height) && sizing.height > 0
+      && Number.isFinite(sizing.width / sizing.height) && sizing.width / sizing.height > 0
+    ))
+    && Boolean(readEditableRasterDimensions(src ?? data));
 }
 
 function hasValidCommonNodeFields(node) {
@@ -658,6 +719,8 @@ function hasValidNodePayload(node) {
       return hasOnlyFields(node, TABLE_NODE_FIELDS) && hasValidTablePayload(node);
     case 'image':
       return hasValidImagePayload(node);
+    case 'chart':
+      return hasValidChartPayload(node);
     default:
       return false;
   }
@@ -703,6 +766,12 @@ export function validateEditableSlideScene(scene) {
       'editable_scene_geometry_invalid',
       'Editable slide scene width and height must be finite positive numbers.',
     );
+  }
+  if (scene.background !== undefined && !isColor(scene.background)) {
+    throw editableSceneError(scene, 'editable_scene_invalid', 'Editable slide background must be a six-digit hex color.');
+  }
+  if (scene.speakerNotes !== undefined && !isXmlText(scene.speakerNotes)) {
+    throw editableSceneError(scene, 'editable_scene_invalid', 'Editable slide speakerNotes must be an XML-compatible string.');
   }
   if (!Array.isArray(scene.nodes)) {
     throw editableSceneError(

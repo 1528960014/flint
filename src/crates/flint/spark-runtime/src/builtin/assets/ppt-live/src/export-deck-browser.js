@@ -9,6 +9,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 import { PDFDocument } from 'pdf-lib';
 import JSZip from 'jszip';
+import { compileSlideToScene } from './export-ir-to-scene.js';
 import {
   buildSlideFromScene,
   buildSpeakerNotes,
@@ -80,12 +81,35 @@ export async function exportEditablePptx(deck, scenes, options = {}) {
         }],
       }, pptx);
     }
-    const notes = buildSpeakerNotes(sourceSlide);
+    // Semantic scenes already carry their notes; retain the legacy notes adapter.
+    const notes = scene?.speakerNotes ? '' : buildSpeakerNotes(sourceSlide);
     if (notes && result?.slide && typeof result.slide.addNotes === 'function') {
       result.slide.addNotes(notes);
     }
   }
   return pptxToExportResult(pptx, deck);
+}
+
+/** Export a mixed readDeckProjectContract() result using the same native PPTX writer. */
+export async function exportDeckProjectPptx(project, options = {}) {
+  const { plan, slides } = project;
+  const scenes = [];
+  for (const file of slides) {
+    if (file.format === 'ir') {
+      scenes.push(await compileSlideToScene(file.node, plan.theme, {
+        slideNumber: file.slideNumber,
+        readImage: options.readImage,
+        resolveExternalImage: options.resolveExternalImage,
+        onDiagnostic: options.onDegrade,
+      }));
+    } else {
+      // Use the caller's existing browser DOM/HTML pipeline; no snapshot fallback.
+      if (!options.compileHtml) throw new TypeError('Legacy HTML slides require compileHtml');
+      const scene = await options.compileHtml(file.html, file);
+      scenes.push(file.node?.speakerNotes ? { ...scene, speakerNotes: file.node.speakerNotes } : scene);
+    }
+  }
+  return exportEditablePptx({ ...plan, slides }, scenes, options);
 }
 
 export async function exportPdfFromBase64Pages(deck, pages) {

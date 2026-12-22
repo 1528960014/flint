@@ -188,6 +188,15 @@ async fn async_main() {
         });
     }
 
+    // 幂等释放内置技能到 `<user_skills_dir>/.system`（后台预热，并与 scan_skills_async 共享文件锁防竞态）。
+    tokio::spawn(async {
+        if let Err(error) =
+            openbitfun_core::service::skills::builtin::ensure_builtin_skills_installed().await
+        {
+            eprintln!("[flint-daemon] builtin skills install failed: {error}");
+        }
+    });
+
     let events = DaemonEventBus::new(4096);
     let watchdog = maybe_spawn_parent_pid_watchdog(Arc::clone(&router), events.clone());
     let server_res = run_stdio_server(Arc::clone(&router), events).await;

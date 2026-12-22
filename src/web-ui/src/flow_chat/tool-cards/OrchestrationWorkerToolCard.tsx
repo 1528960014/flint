@@ -279,6 +279,111 @@ function isMcpResultError(rawResult: unknown): boolean {
   return record.isError === true || record.is_error === true;
 }
 
+function findRecoveredMissionAndDelegation(params: {
+  input: Record<string, unknown>;
+  delegationsById: Map<string, DelegationRecord>;
+  missionsById: Map<string, MissionRecord>;
+}): { mission?: MissionRecord; delegation?: DelegationRecord } {
+  const { input, delegationsById, missionsById } = params;
+  const inputWorkflowId = readString(input, 'workflowId', 'workflow_id');
+  const inputTargetAssistantId = readString(
+    input,
+    'leadAssistantId',
+    'lead_assistant_id',
+    'targetAssistantId',
+    'target_assistant_id',
+  ).toLowerCase();
+  const inputTitle = readString(input, 'title').toLowerCase();
+
+  const sortLatest = <T extends { updatedAt?: string; createdAt?: string }>(items: T[]): T[] =>
+    [...items].sort((a, b) => {
+      const timeA = Date.parse(a.updatedAt || a.createdAt || '') || 0;
+      const timeB = Date.parse(b.updatedAt || b.createdAt || '') || 0;
+      return timeB - timeA;
+    });
+
+  // 1. Try matching mission by workflowId + title (+ assistant if present)
+  let recoveredMission: MissionRecord | undefined;
+  const missionCandidates = sortLatest([...missionsById.values()]).filter((mission) => {
+    const titleMatches = Boolean(inputTitle) && mission.title.trim().toLowerCase() === inputTitle;
+    if (!titleMatches) return false;
+    if (inputWorkflowId && mission.workflowId && mission.workflowId.trim() !== inputWorkflowId) {
+      return false;
+    }
+    if (inputTargetAssistantId && mission.leadAssistantId.trim().toLowerCase() !== inputTargetAssistantId) {
+      return false;
+    }
+    return true;
+  });
+
+  if (inputWorkflowId) {
+    recoveredMission = missionCandidates.find((mission) => mission.workflowId?.trim() === inputWorkflowId)
+      ?? missionCandidates[0];
+  } else {
+    recoveredMission = missionCandidates[0];
+  }
+
+  // 2. Try matching delegation by recovered missionId, or by targetAssistantId + title (+ workflowId)
+  const delegationCandidates = sortLatest([...delegationsById.values()]);
+  let recoveredDelegation: DelegationRecord | undefined;
+
+  if (recoveredMission) {
+    recoveredDelegation = delegationCandidates.find((dlg) => {
+      if (dlg.missionId !== recoveredMission.id) return false;
+      if (inputTargetAssistantId && dlg.targetAssistantId.trim().toLowerCase() !== inputTargetAssistantId) {
+        return false;
+      }
+      return true;
+    }) ?? delegationCandidates.find((dlg) => dlg.missionId === recoveredMission.id);
+  }
+
+  if (!recoveredDelegation && inputTargetAssistantId && inputTitle) {
+    const matchedByTargetAndTitle = delegationCandidates.filter((dlg) => {
+      if (dlg.targetAssistantId.trim().toLowerCase() !== inputTargetAssistantId) return false;
+      if (dlg.title.trim().toLowerCase() !== inputTitle) return false;
+      if (inputWorkflowId) {
+        const linkedMission = missionsById.get(dlg.missionId);
+        if (linkedMission?.workflowId && linkedMission.workflowId.trim() !== inputWorkflowId) {
+          return false;
+        }
+      }
+      return true;
+    });
+    if (inputWorkflowId) {
+      recoveredDelegation = matchedByTargetAndTitle.find(
+        (dlg) => missionsById.get(dlg.missionId)?.workflowId?.trim() === inputWorkflowId,
+      ) ?? matchedByTargetAndTitle[0];
+    } else {
+      recoveredDelegation = matchedByTargetAndTitle[0];
+    }
+    if (recoveredDelegation && !recoveredMission) {
+      recoveredMission = missionsById.get(recoveredDelegation.missionId);
+    }
+  }
+
+  return { mission: recoveredMission, delegation: recoveredDelegation };
+}
+
+function mapMissionStatusToFallbackWorkerStatus(status: MissionRecord['status'] | undefined): string | undefined {
+  switch ((status ?? '').toLowerCase()) {
+    case 'planned':
+    case 'needs_approval':
+      return 'waiting';
+    case 'running':
+      return 'running';
+    case 'completed':
+      return 'completed';
+    case 'failed':
+      return 'failed';
+    case 'interrupted':
+      return 'interrupted';
+    case 'cancelled':
+      return 'cancelled';
+    default:
+      return undefined;
+  }
+}
+
 function buildStripEntries(params: {
   toolKind: OrchestrationWorkerToolKind;
   toolId: string;
@@ -390,19 +495,31 @@ function buildStripEntries(params: {
       : null;
 
     if (delegationPayload || readString(input, 'callerTier', 'caller_tier').toLowerCase() === 'chief') {
-      const delegationId = readString(delegationPayload, 'delegationId', 'delegation_id');
+      const recovered = !delegationPayload && !isFailed && !isCancelled && !isParameterStreaming
+        ? findRecoveredMissionAndDelegation({ input, delegationsById, missionsById })
+        : {};
+      const delegationId = readString(delegationPayload, 'delegationId', 'delegation_id')
+        || recovered.delegation?.delegationId
+        || '';
       const missionId = readString(delegationPayload, 'missionId', 'mission_id')
         || (payload?.mission && typeof payload.mission === 'object'
           ? readString(payload.mission, 'id')
-          : '');
+          : '')
+        || recovered.delegation?.missionId
+        || recovered.mission?.id
+        || '';
       const liveRow = delegationId ? projectedById.get(delegationId) : undefined;
-      const liveDelegation = delegationId ? delegationsById.get(delegationId) : undefined;
+      const liveDelegation = (delegationId ? delegationsById.get(delegationId) : undefined)
+        ?? recovered.delegation;
       const liveMission = (liveDelegation?.missionId ? missionsById.get(liveDelegation.missionId) : undefined)
-        ?? (missionId ? missionsById.get(missionId) : undefined);
+        ?? (missionId ? missionsById.get(missionId) : undefined)
+        ?? recovered.mission;
 
       const rawTargetAssistantId = liveDelegation?.targetAssistantId
         || readString(delegationPayload, 'targetAssistantId', 'target_assistant_id')
-        || readString(input, 'leadAssistantId', 'lead_assistant_id');
+        || readString(input, 'leadAssistantId', 'lead_assistant_id')
+        || liveMission?.leadAssistantId
+        || '';
       const rawTargetWorkspaceId = liveRow?.workspaceId
         ?? liveDelegation?.targetWorkspaceId
         ?? readString(delegationPayload, 'targetWorkspaceId', 'target_workspace_id');
@@ -417,9 +534,11 @@ function buildStripEntries(params: {
 
       const title = liveRow?.title
         || liveDelegation?.title
+        || liveMission?.title
         || readString(delegationPayload, 'title')
         || inputTitle;
       const goal = liveDelegation?.summary
+        || liveMission?.summary
         || readString(delegationPayload, 'summary')
         || inputGoal;
       const latestReport = liveRow?.lastReport
@@ -437,21 +556,34 @@ function buildStripEntries(params: {
       const workspaceId = assistantMeta.workspaceId
         ?? (rawTargetWorkspaceId || undefined);
 
-      if (!delegationPayload || isFailed || isCancelled || isParameterStreaming) {
+      const hasLiveLink = Boolean(liveRow || liveDelegation || liveMission);
+      const inputDependsOnMissionIds = readStringArray(
+        input,
+        'dependsOnMissionIds',
+        'depends_on_mission_ids',
+      );
+      const hasDependencies = inputDependsOnMissionIds.length > 0
+        || (liveMission?.dependsOnMissionIds?.length ?? 0) > 0;
+
+      if ((!delegationPayload && !hasLiveLink) || isFailed || isCancelled || isParameterStreaming) {
         const fallbackState: SubagentDealStripState = isParameterStreaming
           ? 'running'
           : isFailed
             ? 'failed'
             : isCancelled
               ? 'cancelled'
-              : 'running';
+              : hasDependencies
+                ? 'waiting'
+                : 'running';
         const fallbackStatus = isParameterStreaming
           ? t('toolCards.default.preparing')
           : isFailed
             ? t('turnCheckpoint.dealStrip.stateFailed')
             : isCancelled
               ? t('turnCheckpoint.dealStrip.stateCancelled')
-              : t('turnCheckpoint.dealStrip.stateRunning');
+              : hasDependencies
+                ? t('turnCheckpoint.dealStrip.stateWaiting')
+                : t('turnCheckpoint.dealStrip.stateRunning');
         return [{
           kind: 'delegation',
           identity: delegationId || toolId,
@@ -473,8 +605,8 @@ function buildStripEntries(params: {
           goal: goal || undefined,
           doneMeans: inputDoneMeans || undefined,
           artifacts: liveMission?.artifacts,
-          startedAt: liveRow?.startedAt ?? liveDelegation?.createdAt ?? null,
-          endedAt: liveRow?.updatedAt ?? liveDelegation?.updatedAt ?? null,
+          startedAt: liveRow?.startedAt ?? liveDelegation?.createdAt ?? liveMission?.createdAt ?? null,
+          endedAt: liveRow?.updatedAt ?? liveDelegation?.updatedAt ?? liveMission?.updatedAt ?? null,
           isTerminal: isFailed || isCancelled,
         }];
       }
@@ -483,14 +615,17 @@ function buildStripEntries(params: {
         liveRow?.status
         ?? liveDelegation?.status
         ?? readString(delegationPayload, 'status')
-        ?? 'starting';
+        ?? mapMissionStatusToFallbackWorkerStatus(liveMission?.status)
+        ?? (hasDependencies ? 'waiting' : 'starting');
       const mapped = mapWorkerStatusToStrip(effectiveStatus, t);
       const startedAt = liveRow?.startedAt
         ?? liveDelegation?.createdAt
-        ?? (readString(delegationPayload, 'createdAt', 'created_at') || undefined);
+        ?? (readString(delegationPayload, 'createdAt', 'created_at') || undefined)
+        ?? liveMission?.createdAt;
       const endedAt = liveRow?.updatedAt
         ?? liveDelegation?.updatedAt
-        ?? (readString(delegationPayload, 'updatedAt', 'updated_at') || undefined);
+        ?? (readString(delegationPayload, 'updatedAt', 'updated_at') || undefined)
+        ?? liveMission?.updatedAt;
 
       return [{
         kind: 'delegation',

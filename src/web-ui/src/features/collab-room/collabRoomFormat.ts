@@ -267,6 +267,93 @@ export function filterMentionTargets(
   const q = query.trim().toLowerCase();
   if (!q) return agents;
   return agents.filter(
-    a => a.displayName.toLowerCase().includes(q) || a.roomAgentId.toLowerCase().includes(q),
+    a =>
+      a.displayName.toLowerCase().includes(q) ||
+      a.roomAgentId.toLowerCase().includes(q) ||
+      (a.endpointSlug ? a.endpointSlug.toLowerCase().includes(q) : false) ||
+      a.assistantId.toLowerCase().includes(q),
   );
+}
+
+/**
+ * Resolve the effective mention targets for an outgoing chat message:
+ * 1. Keep every explicitly selected mention target.
+ * 2. Parse natural `@token` occurrences in `bodyMarkdown` (matching displayName,
+ *    endpointSlug, assistantId, or unique prefix — e.g. `@dot` or `@小熊`) so
+ *    users don't have to click a chip every time.
+ * 3. If no agent was explicitly or textually mentioned and a valid
+ *    `defaultResponderId` is active for the room, automatically target it.
+ */
+export function resolveImplicitMentions(
+  bodyMarkdown: string,
+  mentionableAgents: MountedAgentInfo[],
+  explicitMentions: MentionTarget[],
+  defaultResponderId?: string | null,
+): MentionTarget[] {
+  const merged = new Map<string, MentionTarget>();
+  for (const m of explicitMentions) {
+    if (m.roomAgentId) merged.set(m.roomAgentId, m);
+  }
+
+  const addAgent = (agent: MountedAgentInfo) => {
+    if (!merged.has(agent.roomAgentId)) {
+      merged.set(agent.roomAgentId, {
+        roomAgentId: agent.roomAgentId,
+        principalId: agent.principalId,
+        displayName: agent.displayName,
+      });
+    }
+  };
+
+  if (bodyMarkdown && mentionableAgents.length > 0) {
+    // 1) Exact displayName match after `@` (supports names with spaces/parens like `@Dot-1 (Builder)`).
+    const lowerBody = bodyMarkdown.toLowerCase();
+    for (const agent of mentionableAgents) {
+      const needle = `@${agent.displayName.trim().toLowerCase()}`;
+      if (needle.length > 1 && lowerBody.includes(needle)) {
+        addAgent(agent);
+      }
+    }
+
+    // 2) Tokenized `@token` matches (e.g. `@dot1`, `@dot`, `@小熊`, `@arch`).
+    const tokenPattern = /(?:^|[\s,，。!?！？(（])@([^\s@,，。!?！？)）]+)/g;
+    let match: RegExpExecArray | null;
+    while ((match = tokenPattern.exec(bodyMarkdown)) !== null) {
+      const rawToken = match[1].trim().toLowerCase();
+      if (!rawToken) continue;
+      // Exact match on displayName / slug / assistantId / first word of displayName.
+      const exactMatches = mentionableAgents.filter(agent => {
+        const nameLow = agent.displayName.trim().toLowerCase();
+        const firstWord = nameLow.split(/[\s(（]/)[0] ?? '';
+        const slugLow = (agent.endpointSlug ?? '').trim().toLowerCase();
+        const asstLow = agent.assistantId.trim().toLowerCase();
+        return (
+          nameLow === rawToken ||
+          firstWord === rawToken ||
+          (slugLow.length > 0 && slugLow === rawToken) ||
+          asstLow === rawToken
+        );
+      });
+      if (exactMatches.length > 0) {
+        exactMatches.forEach(addAgent);
+        continue;
+      }
+      // Unique prefix/substring match (e.g. `@dot` when only one Dot or unambiguous prefix).
+      const fuzzyMatches = mentionableAgents.filter(agent => {
+        const nameLow = agent.displayName.trim().toLowerCase();
+        const slugLow = (agent.endpointSlug ?? '').trim().toLowerCase();
+        return nameLow.startsWith(rawToken) || (slugLow.length > 0 && slugLow.startsWith(rawToken));
+      });
+      if (fuzzyMatches.length === 1) {
+        addAgent(fuzzyMatches[0]);
+      }
+    }
+  }
+
+  if (merged.size === 0 && defaultResponderId) {
+    const fallback = mentionableAgents.find(a => a.roomAgentId === defaultResponderId);
+    if (fallback) addAgent(fallback);
+  }
+
+  return Array.from(merged.values());
 }

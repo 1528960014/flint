@@ -11,12 +11,34 @@
       ]
     },
     {
+      "name": "fingerprint-browser",
+      "source": "flint",
+      "spdx": "MIT",
+      "files": [
+        {
+          "local_path": "SKILL.md",
+          "local_sha256": "816deed1c0bfe8636a5637ecbc4ea6a28b49ea581e8ecb603dab38665dc31083"
+        }
+      ]
+    },
+    {
       "name": "plan-work",
       "source": "flint",
       "files": [
         {
           "local_path": "SKILL.md",
           "local_sha256": "08f5467542232b2b1bc18081d32a594ada7c462fea9f27fb7b0b08883ec886ad"
+        }
+      ]
+    },
+    {
+      "name": "ppt-design",
+      "source": "flint",
+      "spdx": "MIT",
+      "files": [
+        {
+          "local_path": "SKILL.md",
+          "local_sha256": "0cb92f65fb525f5188e872c8852112264dec1153b39b3a3fc25338991bf20f39"
         }
       ]
     },

@@ -164,9 +164,6 @@ const CollabMessageRow = React.memo<CollabMessageRowProps>(({
   const dotRoleLabel = verifiedAgent && isDotAgent
     ? translateDotRolePreset(resolveMountedDotRole(verifiedAgent), t)
     : '';
-  const roleTagMeta = verifiedAgent && verifiedAgent.roleTags.length > 0
-    ? verifiedAgent.roleTags.join(' · ')
-    : '';
   const rowClasses = [
     "collab-room__message-row",
     isAgent ? "collab-room__message-row--agent" : "",
@@ -187,10 +184,13 @@ const CollabMessageRow = React.memo<CollabMessageRowProps>(({
       ref={el => registerRow(item.eventId, el)}
       data-event-id={item.eventId}
       data-testid="collab-message-row"
+      data-agent-engine={verifiedAgent?.engineType}
       className={rowClasses}
     >
       {mergedWithPrevious ? (
-        <span className="collab-room__avatar collab-room__avatar--ghost" aria-hidden="true" />
+        <span className="collab-room__avatar-gutter collab-room__avatar--ghost" aria-hidden="true">
+          <span className="collab-room__merged-time">{timeLabel}</span>
+        </span>
       ) : (
         <span className={avatarClasses} aria-hidden="true">
           {isAgent ? (isDotAgent ? <Cloud size={13} /> : <Bot size={13} />) : <span>{avatarText}</span>}
@@ -212,12 +212,6 @@ const CollabMessageRow = React.memo<CollabMessageRowProps>(({
             )}
             {isDotAgent && dotRoleLabel && (
               <span className="collab-room__dot-role-chip">{dotRoleLabel}</span>
-            )}
-            {verifiedAgent && (
-              <span className="collab-room__message-agentmeta">
-                <span>{verifiedAgent.engineType}</span>
-                {roleTagMeta ? <span>{' · '}{roleTagMeta}</span> : null}
-              </span>
             )}
             <span className="collab-room__message-time">{timeLabel}</span>
           </div>

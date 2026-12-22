@@ -437,11 +437,14 @@ pub fn register_all_commands_with_roots(
             .map(std::path::Path::to_path_buf)
             .or_else(|| Some(roots.user_root.join("home")))
     };
-    let extensions_store = Arc::new(extensions::ExtensionsStore::with_user_home(
-        base_dir.clone(),
-        extensions_user_home,
-        Arc::clone(&config_store),
-    ));
+    let extensions_store = Arc::new(
+        extensions::ExtensionsStore::with_user_home(
+            base_dir.clone(),
+            extensions_user_home,
+            Arc::clone(&config_store),
+        )
+        .with_builtin_skills(true),
+    );
     let flint_native_store = Arc::new(flint_native::FlintNativeStore::with_roots(roots.clone()));
     let kernel_manager = Arc::new(kernel::DaemonKernelManager::new(
         base_dir.clone(),

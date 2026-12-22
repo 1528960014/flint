@@ -594,4 +594,198 @@ describe('OrchestrationWorkerToolCard', () => {
     expect(container.textContent).toContain('哈基米');
     expect(container.textContent).not.toContain('demo0001');
   });
+
+  it('re-links truncated delegation payloads from live store by targetAssistantId and title', () => {
+    storeState.assistantWorkspaces = [
+      {
+        id: 'ws-hakimi',
+        name: '哈基米',
+        rootPath: '/tmp/flint/personal_assistant/workspace-demo0001',
+        workspaceKind: 'assistant',
+        assistantId: 'demo0001',
+        identity: { name: '哈基米', emoji: '🐾' },
+      },
+    ];
+    storeState.overview = {
+      chiefConfig: {} as SuperAgentOverview['chiefConfig'],
+      profiles: [],
+      templates: [],
+      missions: [
+        {
+          id: 'msn_wf_1',
+          workflowId: 'wf_ppt_v2',
+          leadAssistantId: 'demo0001',
+          delegatedByChief: true,
+          title: 'PPT v2 Lane B',
+          summary: '重构 PPT 工作台',
+          kind: 'solo',
+          status: 'completed',
+          retryCount: 0,
+          maxRetries: 2,
+          artifacts: [
+            {
+              id: 'art_b',
+              kind: 'code',
+              title: 'App.tsx',
+              createdAt: '2026-12-23T01:00:00.000Z',
+            },
+          ],
+          createdAt: '2026-12-23T00:50:00.000Z',
+          updatedAt: '2026-12-23T01:00:00.000Z',
+        },
+        {
+          id: 'msn_wf_other',
+          workflowId: 'wf_other',
+          leadAssistantId: 'demo0001',
+          delegatedByChief: true,
+          title: 'PPT v2 Lane B',
+          summary: '旧工作流同名任务',
+          kind: 'solo',
+          status: 'running',
+          retryCount: 0,
+          maxRetries: 2,
+          createdAt: '2026-12-23T01:01:00.000Z',
+          updatedAt: '2026-12-23T01:02:00.000Z',
+        },
+      ],
+      workers: [],
+      delegations: [
+        {
+          delegationId: 'dlg_wf_1',
+          missionId: 'msn_wf_1',
+          targetAssistantId: 'demo0001',
+          targetWorkspaceId: 'ws-hakimi',
+          sessionId: 'sess-wf-1',
+          engine: 'acp:antigravity',
+          title: 'PPT v2 Lane B',
+          summary: '重构 PPT 工作台',
+          status: 'completed',
+          lastReport: 'Lane B 完成并全绿',
+          createdAt: '2026-12-23T00:50:00.000Z',
+          updatedAt: '2026-12-23T01:00:00.000Z',
+        },
+        {
+          delegationId: 'dlg_wf_other',
+          missionId: 'msn_wf_other',
+          targetAssistantId: 'demo0001',
+          targetWorkspaceId: 'ws-hakimi',
+          sessionId: 'sess-wf-other',
+          engine: 'acp:antigravity',
+          title: 'PPT v2 Lane B',
+          summary: '旧工作流同名任务',
+          status: 'running',
+          createdAt: '2026-12-23T01:01:00.000Z',
+          updatedAt: '2026-12-23T01:02:00.000Z',
+        },
+      ],
+      pendingApprovals: [],
+      activeAlerts: [],
+      activeThreads: [],
+    };
+
+    const item = makeToolItem({
+      toolCall: {
+        id: 'call-dlg-truncated-relink',
+        input: {
+          callerTier: 'chief',
+          leadAssistantId: 'demo0001',
+          workflowId: 'wf_ppt_v2',
+          title: 'PPT v2 Lane B',
+          dependsOnMissionIds: ['msn_lane_a'],
+        },
+      },
+      toolResult: {
+        success: true,
+        result: '[truncated output saved to disk]',
+      },
+    });
+
+    act(() => {
+      root.render(<OrchestrationWorkerToolCard toolItem={item} config={baseConfig} />);
+    });
+
+    const capsule = container.querySelector('[data-delegation-capsule="true"][data-openbitfun-part="root"]');
+    expect(capsule?.getAttribute('data-state')).toBe('completed');
+    const jumpBtn = container.querySelector<HTMLButtonElement>('[data-testid="delegation-capsule-open"]');
+    expect(jumpBtn).not.toBeNull();
+    act(() => {
+      jumpBtn?.click();
+    });
+    expect(storeState.openBackgroundWorkerSession).toHaveBeenCalledWith('sess-wf-1', 'ws-hakimi');
+  });
+
+  it('falls back to waiting instead of running when truncated delegation has dependsOnMissionIds and no live match', () => {
+    storeState.overview = {
+      chiefConfig: {} as SuperAgentOverview['chiefConfig'],
+      profiles: [],
+      templates: [],
+      missions: [],
+      workers: [],
+      delegations: [],
+      pendingApprovals: [],
+      activeAlerts: [],
+      activeThreads: [],
+    };
+
+    const item = makeToolItem({
+      toolCall: {
+        id: 'call-dlg-waiting',
+        input: {
+          callerTier: 'chief',
+          leadAssistantId: 'demo0001',
+          title: '待上游完成后执行',
+          dependsOnMissionIds: ['msn_upstream_1'],
+        },
+      },
+      toolResult: {
+        success: true,
+        result: '[truncated output saved to disk]',
+      },
+    });
+
+    act(() => {
+      root.render(<OrchestrationWorkerToolCard toolItem={item} config={baseConfig} />);
+    });
+
+    const capsule = container.querySelector('[data-delegation-capsule="true"][data-openbitfun-part="root"]');
+    expect(capsule?.getAttribute('data-state')).toBe('waiting');
+    expect(container.textContent).toContain('turnCheckpoint.dealStrip.stateWaiting');
+    expect(container.textContent).not.toContain('turnCheckpoint.dealStrip.stateRunning');
+  });
+
+  it('keeps running fallback when truncated delegation has no live match and no dependencies', () => {
+    storeState.overview = {
+      chiefConfig: {} as SuperAgentOverview['chiefConfig'],
+      profiles: [],
+      templates: [],
+      missions: [],
+      workers: [],
+      delegations: [],
+      pendingApprovals: [],
+      activeAlerts: [],
+      activeThreads: [],
+    };
+
+    const item = makeToolItem({
+      toolCall: {
+        id: 'call-dlg-running-fallback',
+        input: {
+          callerTier: 'chief',
+          leadAssistantId: 'demo0001',
+          title: '无依赖委派任务',
+        },
+      },
+      toolResult: {
+        success: true,
+        result: '[truncated output saved to disk]',
+      },
+    });
+
+    act(() => {
+      root.render(<OrchestrationWorkerToolCard toolItem={item} config={baseConfig} />);
+    });
+
+    const capsule = container.querySelector('[data-delegation-capsule="true"][data-openbitfun-part="root"]');
+    expect(capsule?.getAttribute('data-state')).toBe('running');
+  });
 });

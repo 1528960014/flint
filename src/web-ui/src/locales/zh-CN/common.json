@@ -1998,7 +1998,7 @@
     "degradedEvent": "未识别的新版本事件类型（{{kind}}），已安全保留在本地账本中。",
     "agentBadge": "挂载助理",
     "mentionAgents": "提及助理：",
-    "composerPlaceholder": "输入端到端加密消息… 点击上方 @助理 标签可显式触发只读助理响应",
+    "composerPlaceholder": "发送加密消息… 输入 @ 呼叫助理，或在左侧点亮闪电设为默认直聊",
     "composerAria": "加密房间消息",
     "defaultMemberName": "协作者",
     "timeline": {
@@ -2022,7 +2022,10 @@
       "mentionPopupAria": "助理联想列表",
       "mentionNoMatch": "未找到匹配的助理",
       "mentionPopupTitle": "提及智能体",
-      "mentionPopupHint": "↑↓ 选择 · Enter 确认"
+      "mentionPopupHint": "↑↓ 选择 · Enter 确认",
+      "placeholderWithDefault": "直接发消息给 {{name}}，或输入 @ 呼叫其他助理…",
+      "defaultResponderLabel": "默认直聊 · {{name}}",
+      "clearDefaultResponder": "取消默认直聊助理"
     },
     "actions": {
       "refresh": "刷新房间列表",
@@ -2083,7 +2086,8 @@
     },
     "connection": {
       "connected": "中继已连接",
-      "disconnected": "未连接"
+      "disconnected": "未连接",
+      "localMode": "本机模式"
     },
     "tiers": {
       "observe": "L0 仅观察",
@@ -2119,7 +2123,8 @@
       "worktreeDirty": "有未提交变更",
       "worktreeClean": "工作树干净",
       "ahead": "领先 {{count}} 个提交",
-      "noWorktree": "尚未绑定托管 Worktree"
+      "noWorktree": "尚未绑定托管 Worktree",
+      "bindWorktreeHint": "点击前往挂载助理并绑定本地项目仓库，启用隔离 Worktree"
     },
     "mount": {
       "engineLabel": "引擎类型",
@@ -2312,6 +2317,11 @@
         "resetAction": "重置跳数",
         "resetTitle": "重置话题 {{topic}} 的乒乓跳数熔断状态"
       },
+      "health": {
+        "bridgeStoppedNotice": "云端 Dot 桥接服务未启动，@Dot 消息暂无法投递到云端。",
+        "subscriptionDisconnectedNotice": "有已挂载的云端 Dot 尚未建立或已断开订阅，@Dot 暂无法唤醒。",
+        "openSettings": "检查 Dot 配置"
+      },
       "modal": {
         "createTitle": "新建 Dot 端点",
         "editTitle": "编辑 Dot 端点",
@@ -2384,7 +2394,9 @@
     "roster": {
       "agentsHeading": "已挂载智能体",
       "localBadge": "本地助理",
-      "noRooms": "还没有协作房间"
+      "noRooms": "还没有协作房间",
+      "setDefaultResponder": "设为本房默认直聊助理（发送无需每次 @）",
+      "unsetDefaultResponder": "取消默认直聊助理"
     }
   },
   "modules": {
@@ -2473,16 +2485,12 @@
   "welcomeScene": {
     "space": {
       "separator": " · ",
-      "your": "并行代码工作台",
+      "your": "星星之火，可以燎原。",
       "suffix": ""
     },
     "phrases": {
-      "impossible": "清晰审阅每一处变更。",
-      "dreams": "并行推进多个分支。",
-      "think": "快速验证想法。",
-      "ideas": "专注交付与质量。",
-      "create": "从构想到提交。",
-      "explore": "随时开启新会话。"
+      "create": "创造你想创造的一切。",
+      "ideas": "不止回答，更在于创造。"
     },
     "tabLabel": "欢迎使用",
     "welcomeBack": "欢迎回到",

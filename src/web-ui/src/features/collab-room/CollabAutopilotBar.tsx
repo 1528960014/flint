@@ -33,6 +33,8 @@ export interface CollabAutopilotBarProps {
     autoCommit: boolean;
     pushBranch: boolean;
   }) => Promise<void>;
+  /** Optional callback when user clicks the empty-worktree guide pill. */
+  onGuideBindWorkspace?: () => void;
 }
 
 const STATUS_TONE: Record<RoomAutopilotStatus, string> = {
@@ -54,6 +56,7 @@ export const CollabAutopilotBar: React.FC<CollabAutopilotBarProps> = ({
   onWorkspaceChange,
   onAutopilotControl,
   onPublishArtifact,
+  onGuideBindWorkspace,
 }) => {
   const [publishOpen, setPublishOpen] = useState(false);
   const [publishSummary, setPublishSummary] = useState('');
@@ -230,14 +233,26 @@ export const CollabAutopilotBar: React.FC<CollabAutopilotBarProps> = ({
               </span>
             )}
           </span>
+        ) : onGuideBindWorkspace ? (
+          <button
+            type="button"
+            className="collab-room__worktree-chip collab-room__worktree-chip--none collab-room__worktree-chip--interactive"
+            data-testid="collab-worktree-empty"
+            onClick={onGuideBindWorkspace}
+            title={t('collabRoom.autopilot.bindWorktreeHint')}
+          >
+            <GitBranch size={11} aria-hidden="true" />
+            <span>{t('collabRoom.autopilot.noWorktree')}</span>
+          </button>
         ) : (
           <span className="collab-room__worktree-chip collab-room__worktree-chip--none" data-testid="collab-worktree-empty">
-            {t('collabRoom.autopilot.noWorktree')}
+            <GitBranch size={11} aria-hidden="true" />
+            <span>{t('collabRoom.autopilot.noWorktree')}</span>
           </span>
         )}
         <Button
           size="sm"
-          variant="primary"
+          variant="secondary"
           disabled={busy}
           data-testid="collab-publish-open"
           onClick={() => {

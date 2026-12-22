@@ -1,45 +1,37 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// PPT Live — single-pass bundle build
+// PPT Live v2 — single-pass React + TypeScript bundle build
 //
-// This is the ONLY build script for PPT Live. It produces dist/ui.bundle.js,
-// which is the sole JS artifact loaded at runtime (see builtin.rs → ui_js).
+// Produces dist/ui.bundle.js, which is embedded into Rust via include_str!
+// (see src/crates/flint/spark-runtime/src/builtin_spec.rs → BUILTIN_SPARKS).
 //
-// IMPORTANT: `pnpm run desktop:dev` does NOT rebuild this bundle.
-//   desktop:dev provides Vite HMR for the *web-ui* frontend and auto-rebuild
-//   for *Rust* changes, but PPT Live's JS is a pre-built static asset embedded
-//   via `include_str!` at Rust compile time. You must run this script manually
-//   after editing any PPT Live JS source.
-//
-// Usage (from the ppt-live directory):
-//   cd src/crates/contracts/product-domains/src/miniapp/builtin/assets/ppt-live
-//   node build-openbitfun.mjs
-//
-// Or from repo root:
-//   node src/crates/contracts/product-domains/src/miniapp/builtin/assets/ppt-live/build-openbitfun.mjs
-//
-// Output:  dist/ui.bundle.js   (readable, unminified — this is an open-source project)
-//
-// Build chain:
-//   ui.js  →  src/*.js  →  npm deps (pptxgenjs, pdf-lib, jszip)
-//   All imports are resolved and inlined by esbuild in a single pass.
-//
-// After rebuilding, bump the version in meta.json, bundle.json, and builtin.rs
-// (all three must match), then run `cargo check -p openbitfun-product-domains`.
-// Restart desktop:dev to pick up the new bundle (Rust include_str! re-reads on
-// recompile, which desktop:dev triggers automatically for .rs changes — but
-// since only the embedded JS content changed, a touch to builtin.rs or a Rust
-// recompile may be needed to force include_str! to refresh).
-//
-// The post-build replaceAll fixes a pdf-lib template literal that would
-// otherwise produce invalid trailing-whitespace in the bundled output.
+// Resolves react, react-dom, zustand from src/web-ui/node_modules so the root
+// workspace lockfile stays untouched.
 // ─────────────────────────────────────────────────────────────────────────────
 import { build } from 'esbuild';
-import { readFile, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 const appDir = path.dirname(fileURLToPath(import.meta.url));
+function findRepoRoot(startDir) {
+  let current = startDir;
+  for (let i = 0; i < 12; i += 1) {
+    if (existsSync(path.join(current, 'pnpm-workspace.yaml')) || existsSync(path.join(current, 'src', 'web-ui', 'node_modules'))) {
+      return current;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return path.resolve(startDir, '../../../../../../../..');
+}
+const repoRoot = findRepoRoot(appDir);
+const webUiNodeModules = path.join(repoRoot, 'src', 'web-ui', 'node_modules');
+const rootNodeModules = path.join(repoRoot, 'node_modules');
 const outfile = path.join(appDir, 'dist', 'ui.bundle.js');
+
+await mkdir(path.dirname(outfile), { recursive: true });
 
 await build({
   entryPoints: [path.join(appDir, 'ui.js')],
@@ -48,6 +40,17 @@ await build({
   format: 'esm',
   platform: 'browser',
   target: 'es2022',
+  jsx: 'automatic',
+  loader: {
+    '.js': 'js',
+    '.jsx': 'jsx',
+    '.ts': 'ts',
+    '.tsx': 'tsx',
+  },
+  nodePaths: [webUiNodeModules, rootNodeModules],
+  define: {
+    'process.env.NODE_ENV': '"production"',
+  },
   minify: false,
   legalComments: 'none',
 });

@@ -22,12 +22,26 @@ export const CURATED_ZH_SKILL_CATALOG: Readonly<Record<string, CuratedSkillLocal
     examplePrompts: ['帮我检查当前改动并规范提交代码', '把这批修改提交并创建一个 PR'],
     category: 'coding',
   },
+  'fingerprint browser': {
+    displayName: '内置指纹浏览器操控',
+    summary: '通过 Flint 内置隔离指纹浏览器与 Slipwing 联动，完成独立环境登录、扫码与网页采集',
+    whenToUse: '需要使用独立浏览器指纹环境登录网站、扫码授权或稳定抓取动态页面时',
+    examplePrompts: ['帮我启动内置指纹浏览器并打开这个网站准备登录', '用隔离指纹浏览器采集这个页面的数据'],
+    category: 'browser',
+  },
   'plan work': {
     displayName: '任务拆解与规划',
     summary: '动工前先梳理目标、边界和分步计划，避免盲目修改',
     whenToUse: '面对复杂需求、架构改造或多文件改动，想先定方案再执行时',
     examplePrompts: ['先别改代码，帮我把这项改造拆成清晰的步骤计划'],
     category: 'planning',
+  },
+  'ppt design': {
+    displayName: 'PPT 幻灯片设计与生成',
+    summary: '规划大纲、配色与版式，在 PPT 工作台中生成可编辑的演讲幻灯片',
+    whenToUse: '需要制作项目汇报、商业提案、分享课件或修改现有幻灯片时',
+    examplePrompts: ['帮我围绕这份产品方案做一份 10 页的极简风汇报 PPT'],
+    category: 'office',
   },
   'spark dev': {
     displayName: 'Spark 应用开发',

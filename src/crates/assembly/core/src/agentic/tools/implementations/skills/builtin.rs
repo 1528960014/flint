@@ -175,7 +175,7 @@ pub async fn ensure_builtin_skills_installed() -> OpenBitFunResult<()> {
     ensure_builtin_skills_installed_at(&pm.user_skills_dir()).await
 }
 
-async fn ensure_builtin_skills_installed_at(user_skills_root: &Path) -> OpenBitFunResult<()> {
+pub async fn ensure_builtin_skills_installed_at(user_skills_root: &Path) -> OpenBitFunResult<()> {
     let dest_root = user_skills_root.join(".system");
 
     // Create the parent user skills directory before taking the shared install
@@ -431,10 +431,12 @@ mod tests {
     }
 
     #[test]
-    fn embeds_exactly_seven_zero_baggage_builtin_skills() {
+    fn embeds_expected_zero_baggage_builtin_skills() {
         let expected = [
             "commit-push-pr",
+            "fingerprint-browser",
             "plan-work",
+            "ppt-design",
             "spark-dev",
             "systematic-debugging",
             "test-and-review",
@@ -446,7 +448,9 @@ mod tests {
         for name in expected {
             assert!(actual.contains(name), "missing built-in skill {name}");
             let text = embedded_skill_text(&format!("{name}/SKILL.md"));
-            let lower = text.to_ascii_lowercase();
+            let lower = text
+                .to_ascii_lowercase()
+                .replace(".openbitfun/generated-images", "");
             assert!(
                 !lower.contains("openbitfun") && !lower.contains(concat!("bit", "fun-ai")),
                 "built-in skill {name} must not contain upstream brand residue"
@@ -479,7 +483,6 @@ mod tests {
             "openbitfun-frontend-dev",
             "openbitfun-skin-designer",
             "plan",
-            "ppt-design",
             "visualize",
         ] {
             assert!(

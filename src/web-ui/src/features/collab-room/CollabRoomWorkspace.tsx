@@ -30,6 +30,7 @@ import {
   UserPlus,
   Users,
   X,
+  Zap,
 } from 'lucide-react';
 import { SceneChromeContribution } from '@/app/components/SceneTopBar/SceneChrome';
 import { useSceneChromeContext } from '@/app/components/SceneTopBar/sceneChromeContext';
@@ -66,6 +67,7 @@ import {
   buildReplyPreview,
   extractError,
   formatRelativeActiveTime,
+  resolveImplicitMentions,
   type CollabTranslate,
 } from './collabRoomFormat';
 import {
@@ -76,8 +78,10 @@ import {
   getMentionableAgents,
   isDotWebhookAgent,
   normalizeDotThreadKey,
+  resolveDotSubscriptionState,
   resolveMountedDotRole,
   translateDotRolePreset,
+  type DotSubscriptionUiState,
 } from './collabDotHelpers';
 import { CollabMessageList } from './CollabMessageList';
 import { CollabComposer } from './CollabComposer';
@@ -124,12 +128,13 @@ const DEFAULT_MOUNT_FORM: MountFormState = {
 const MOUNT_ASSISTANT_MANUAL = '__manual__';
 const COPY_FEEDBACK_RESET_MS = 1600;
 const COLLAB_DRAFTS_STORAGE_KEY = 'flint.collabRoom.drafts.v1';
+const COLLAB_DEFAULT_RESPONDER_STORAGE_KEY = 'flint.collabRoom.defaultResponder.v1';
 const TIMELINE_WINDOW_LIMIT = 200;
 
-function loadStoredDrafts(): Record<string, string> {
+function loadStoredStringMap(storageKey: string): Record<string, string> {
   if (typeof window === 'undefined') return {};
   try {
-    const raw = window.localStorage?.getItem(COLLAB_DRAFTS_STORAGE_KEY);
+    const raw = window.localStorage?.getItem(storageKey);
     if (!raw) return {};
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
@@ -143,17 +148,25 @@ function loadStoredDrafts(): Record<string, string> {
   }
 }
 
-function persistStoredDrafts(drafts: Record<string, string>): void {
+function persistStoredStringMap(storageKey: string, map: Record<string, string>): void {
   if (typeof window === 'undefined') return;
   try {
     const nonEmpty: Record<string, string> = {};
-    for (const [k, v] of Object.entries(drafts)) {
+    for (const [k, v] of Object.entries(map)) {
       if (v.length > 0) nonEmpty[k] = v;
     }
-    window.localStorage?.setItem(COLLAB_DRAFTS_STORAGE_KEY, JSON.stringify(nonEmpty));
+    window.localStorage?.setItem(storageKey, JSON.stringify(nonEmpty));
   } catch {
     // Storage quota or private browsing mode: ignore safely.
   }
+}
+
+function loadStoredDrafts(): Record<string, string> {
+  return loadStoredStringMap(COLLAB_DRAFTS_STORAGE_KEY);
+}
+
+function persistStoredDrafts(drafts: Record<string, string>): void {
+  persistStoredStringMap(COLLAB_DRAFTS_STORAGE_KEY, drafts);
 }
 
 function itemMatchesTopic(item: CollabTimelineItem, topic: string | null): boolean {
@@ -321,6 +334,9 @@ export const CollabRoomWorkspace: React.FC<CollabRoomWorkspaceProps> = ({
   // Per-room partitioned UI state preventing cross-room draft/invite/mention/form/sending leakage (P1-R11).
   const [composerDraftsByRoom, setComposerDraftsByRoom] = useState<Record<string, string>>(
     () => loadStoredDrafts(),
+  );
+  const [defaultResponderByRoom, setDefaultResponderByRoom] = useState<Record<string, string>>(
+    () => loadStoredStringMap(COLLAB_DEFAULT_RESPONDER_STORAGE_KEY),
   );
   const [mentionsByRoom, setMentionsByRoom] = useState<Record<string, MentionTarget[]>>({});
   const [invitesByRoom, setInvitesByRoom] = useState<Record<string, string>>({});
@@ -690,6 +706,67 @@ export const CollabRoomWorkspace: React.FC<CollabRoomWorkspaceProps> = ({
     () => mountedAgentRows.filter(row => row.isLocal).map(row => row.agent),
     [mountedAgentRows],
   );
+
+  const dotHealthByAgentId = useMemo<Record<string, DotSubscriptionUiState>>(() => {
+    const result: Record<string, DotSubscriptionUiState> = {};
+    for (const agent of allMountedAgents) {
+      if (!isDotWebhookAgent(agent)) continue;
+      if (!dotBridgeStatus) continue;
+      if (!dotBridgeStatus.running) {
+        result[agent.roomAgentId] = 'disconnected';
+        continue;
+      }
+      const slug = (agent.endpointSlug ?? agent.assistantId).trim().toLowerCase();
+      const matched = dotEndpoints.find(ep => ep.endpointSlug.trim().toLowerCase() === slug);
+      result[agent.roomAgentId] = resolveDotSubscriptionState(matched?.subscription);
+    }
+    return result;
+  }, [allMountedAgents, dotBridgeStatus, dotEndpoints]);
+
+  const activeDotAgents = useMemo(
+    () => mentionableAgents.filter(agent => isDotWebhookAgent(agent)),
+    [mentionableAgents],
+  );
+
+  const dotBridgeNeedsAttention = useMemo(() => {
+    if (activeDotAgents.length === 0 || !dotBridgeStatus) return null;
+    if (!dotBridgeStatus.running) return 'bridge_stopped' as const;
+    const hasDisconnected = activeDotAgents.some(
+      agent => dotHealthByAgentId[agent.roomAgentId] === 'disconnected',
+    );
+    return hasDisconnected ? ('subscription_disconnected' as const) : null;
+  }, [activeDotAgents, dotBridgeStatus, dotHealthByAgentId]);
+
+  const activeDefaultResponderId = selectedRoomId ? (defaultResponderByRoom[selectedRoomId] ?? '') : '';
+  const activeDefaultResponder = useMemo(
+    () =>
+      activeDefaultResponderId
+        ? (mentionableAgents.find(a => a.roomAgentId === activeDefaultResponderId) ?? null)
+        : null,
+    [activeDefaultResponderId, mentionableAgents],
+  );
+
+  const handleToggleDefaultResponder = (agent: MountedAgentInfo) => {
+    if (!selectedRoomId) return;
+    const targetRoomId = selectedRoomId;
+    setDefaultResponderByRoom(prev => {
+      const nextId = prev[targetRoomId] === agent.roomAgentId ? '' : agent.roomAgentId;
+      const next = { ...prev, [targetRoomId]: nextId };
+      persistStoredStringMap(COLLAB_DEFAULT_RESPONDER_STORAGE_KEY, next);
+      return next;
+    });
+  };
+
+  const handleClearDefaultResponder = () => {
+    if (!selectedRoomId) return;
+    const targetRoomId = selectedRoomId;
+    setDefaultResponderByRoom(prev => {
+      if (!prev[targetRoomId]) return prev;
+      const next = { ...prev, [targetRoomId]: '' };
+      persistStoredStringMap(COLLAB_DEFAULT_RESPONDER_STORAGE_KEY, next);
+      return next;
+    });
+  };
 
   const chatMessages = useMemo(() => {
     if (!activeDetail) return [];
@@ -1222,7 +1299,13 @@ export const CollabRoomWorkspace: React.FC<CollabRoomWorkspaceProps> = ({
     const targetRoomId = selectedRoomId;
     const targetTopic = selectedTopicByRoomRef.current[targetRoomId] ?? null;
     const textToSend = composerText.trim();
-    const mentionsToSend = mentionsByRoom[targetRoomId] ?? [];
+    const explicitMentions = mentionsByRoom[targetRoomId] ?? [];
+    const mentionsToSend = resolveImplicitMentions(
+      textToSend,
+      mentionableAgents,
+      explicitMentions,
+      activeDefaultResponder?.roomAgentId ?? null,
+    );
     const replyToEventId = replyToByRoom[targetRoomId] ?? null;
     const sentDraftVersion = draftVersionByRoomRef.current[targetRoomId] ?? 0;
 
@@ -1776,6 +1859,10 @@ export const CollabRoomWorkspace: React.FC<CollabRoomWorkspaceProps> = ({
   };
 
   // ---- Single-track topbar cluster (shared SceneTopBar in hosted mode) ----
+  const hasConfiguredRelay = Boolean(
+    activeDetail?.connection.relayUrl ||
+      (activeDetail?.summary.relayUrls && activeDetail.summary.relayUrls.length > 0),
+  );
   const connected = Boolean(activeDetail?.connection.connected);
   const onlineCount = onlineDeviceIds.size;
   const topbarCluster = (
@@ -1795,11 +1882,28 @@ export const CollabRoomWorkspace: React.FC<CollabRoomWorkspaceProps> = ({
             <Users size={13} aria-hidden="true" />
             <span>{t('collabRoom.chrome.onlineCount', { count: onlineCount })}</span>
           </span>
-          <StatusPill tone={connected ? 'success' : 'warning'}>
-            {connected
-              ? t('collabRoom.connection.connected')
-              : t('collabRoom.connection.disconnected')}
-          </StatusPill>
+          {!hasConfiguredRelay ? (
+            <StatusPill tone="neutral" data-testid="collab-connection-local">
+              {t('collabRoom.connection.localMode')}
+            </StatusPill>
+          ) : (
+            <StatusPill tone={connected ? 'success' : 'warning'}>
+              {connected
+                ? t('collabRoom.connection.connected')
+                : t('collabRoom.connection.disconnected')}
+            </StatusPill>
+          )}
+          {hasConfiguredRelay && !connected && (
+            <Button
+              size="sm"
+              variant="quiet"
+              disabled={!activeDetailMatchesSelection || reconnecting}
+              onClick={() => void handleReconnect()}
+            >
+              <RefreshCw size={12} aria-hidden="true" />
+              <span>{t('collabRoom.actions.reconnect')}</span>
+            </Button>
+          )}
           <span className="collab-room-chrome__spacer" aria-hidden="true" />
           <Button
             size="sm"
@@ -1838,10 +1942,6 @@ export const CollabRoomWorkspace: React.FC<CollabRoomWorkspaceProps> = ({
   // fills assistantId + default displayName; a manual fallback keeps the raw
   // assistant-id input 100% compatible in list-less / test environments.
   // (Phase 2: the picker itself lives inside CollabMountAgentPanel.)
-  const tierLabelOf = (tier: RoomAccessTier) =>
-    tier === 'observe'
-      ? t('collabRoom.tiers.observe')
-      : t('collabRoom.tiers.readOnly');
 
   return (
     <div
@@ -1950,8 +2050,23 @@ export const CollabRoomWorkspace: React.FC<CollabRoomWorkspaceProps> = ({
           {activeDetail && (
             <section className="collab-room__roster" aria-label={t('collabRoom.membersHeading')}>
               <div className="collab-room__roster-head">
-                <Users size={12} aria-hidden="true" />
-                <span>{t('collabRoom.membersHeading')}</span>
+                <span className="collab-room__roster-title">
+                  <Users size={12} aria-hidden="true" />
+                  <span>{t('collabRoom.membersHeading')}</span>
+                </span>
+                <button
+                  type="button"
+                  className="collab-room__action-btn"
+                  data-testid="collab-roster-mount-quick"
+                  title={t('collabRoom.inspector.expandMountForm')}
+                  aria-label={t('collabRoom.inspector.expandMountForm')}
+                  onClick={() => {
+                    setInspectorOpen(true);
+                    setMountFormOpen(true);
+                  }}
+                >
+                  <Plus size={13} aria-hidden="true" />
+                </button>
               </div>
               <div className="collab-room__roster-list">
                 {activeDetail.members
@@ -2022,12 +2137,16 @@ export const CollabRoomWorkspace: React.FC<CollabRoomWorkspaceProps> = ({
                           <div className="collab-room__member-agents">
                             {member.mountedAgents.map(agent => {
                               const isDot = isDotWebhookAgent(agent);
+                              const canDefault = agent.accessTier !== 'observe';
+                              const isDefault = activeDefaultResponder?.roomAgentId === agent.roomAgentId;
+                              const dotHealth = isDot ? dotHealthByAgentId[agent.roomAgentId] : undefined;
                               return (
                                 <div
                                   key={agent.roomAgentId}
-                                  className={`collab-room__agent-row${isDot ? ' collab-room__agent-row--dot' : ' collab-room__agent-row--local'}`}
+                                  title={agent.roomAgentId}
+                                  className={`collab-room__agent-row${isDot ? ' collab-room__agent-row--dot' : ' collab-room__agent-row--local'}${isDefault ? ' collab-room__agent-row--default' : ''}`}
                                 >
-                                  <div className="collab-room__agent-info">
+                                  <div className="collab-room__agent-top">
                                     <span className="collab-room__agent-name">
                                       <span
                                         className={`collab-room__agent-glyph${isDot ? ' collab-room__agent-glyph--dot' : ' collab-room__agent-glyph--local'}`}
@@ -2036,32 +2155,59 @@ export const CollabRoomWorkspace: React.FC<CollabRoomWorkspaceProps> = ({
                                         {isDot ? <Cloud size={11} /> : <Bot size={11} />}
                                       </span>
                                       <span className="collab-room__agent-label">{agent.displayName}</span>
-                                      {isDot ? (
-                                        <>
-                                          <span className="collab-room__dot-tag">
-                                            {t('collabRoom.dot.externalBadge')}
-                                          </span>
-                                          <span className="collab-room__dot-role-chip">
-                                            {translateDotRolePreset(resolveMountedDotRole(agent), tr)}
-                                          </span>
-                                        </>
-                                      ) : (
-                                        <span className="collab-room__local-tag">
-                                          {t('collabRoom.roster.localBadge')}
-                                        </span>
+                                      {dotHealth && (
+                                        <span
+                                          className={`collab-room__health-dot is-${dotHealth}`}
+                                          title={t(
+                                            dotHealth === 'active'
+                                              ? 'collabRoom.dot.subscription.active'
+                                              : dotHealth === 'expiring_soon'
+                                                ? 'collabRoom.dot.subscription.expiringSoon'
+                                                : 'collabRoom.dot.subscription.disconnected',
+                                          )}
+                                        />
                                       )}
                                     </span>
-                                    <span
-                                      className="collab-room__agent-id"
-                                      title={agent.roomAgentId}
-                                    >
-                                      {agent.roomAgentId}
-                                    </span>
-                                    <CollabAgentBadges agent={agent} t={tr} compact />
+                                    {canDefault && (
+                                      <button
+                                        type="button"
+                                        className={`collab-room__default-toggle${isDefault ? ' is-active' : ''}`}
+                                        data-testid={`collab-default-responder-${agent.roomAgentId}`}
+                                        aria-pressed={isDefault}
+                                        title={
+                                          isDefault
+                                            ? t('collabRoom.roster.unsetDefaultResponder')
+                                            : t('collabRoom.roster.setDefaultResponder')
+                                        }
+                                        onClick={() => handleToggleDefaultResponder(agent)}
+                                      >
+                                        <Zap size={11} aria-hidden="true" />
+                                      </button>
+                                    )}
                                   </div>
-                                  <span className="collab-room__agent-tier">
-                                    {tierLabelOf(agent.accessTier)}
-                                  </span>
+                                  <div className="collab-room__agent-foot">
+                                    {isDot && (
+                                      <span className="collab-room__dot-role-chip">
+                                        {translateDotRolePreset(resolveMountedDotRole(agent), tr)}
+                                      </span>
+                                    )}
+                                    <CollabAgentBadges agent={agent} t={tr} compact hideTier={isLocal} />
+                                    {isLocal && (
+                                      <div className="collab-room__roster-tier-select">
+                                        <Select
+                                          size="sm"
+                                          aria-label={t('collabRoom.tiers.selectAria', {
+                                            name: agent.displayName,
+                                          })}
+                                          value={agent.accessTier}
+                                          options={roomTierOptions}
+                                          onValueChange={value =>
+                                            void handleTierChange(agent, value as RoomAccessTier)
+                                          }
+                                        />
+                                      </div>
+                                    )}
+                                  </div>
                                 </div>
                               );
                             })}
@@ -2094,69 +2240,111 @@ export const CollabRoomWorkspace: React.FC<CollabRoomWorkspaceProps> = ({
 
         {activeDetail ? (
           <>
-            <CollabAutopilotBar
-              autopilot={activeAutopilot}
-              worktree={activeWorktree}
-              worktrees={activeWorktrees}
-              workspaces={localWorkspaces}
-              selectedWorkspaceId={selectedWorkspaceId}
-              busy={autopilotBusy || !activeDetailMatchesSelection}
-              t={tr}
-              onWorkspaceChange={handleWorkspaceChange}
-              onAutopilotControl={action => void handleAutopilotControl(action)}
-              onPublishArtifact={handlePublishArtifact}
-            />
+            <div className="collab-room__stage-header">
+              <div className="collab-room__stage-nav">
+                <div className="collab-room__center-tabs" role="tablist" data-testid="collab-center-tabs">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeCenterTab === 'timeline'}
+                    className={`collab-room__center-tab${activeCenterTab === 'timeline' ? ' collab-room__center-tab--active' : ''}`}
+                    data-testid="collab-tab-timeline"
+                    onClick={() => handleTabChange('timeline')}
+                  >
+                    {t('collabRoom.tabs.timeline')}
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeCenterTab === 'items'}
+                    className={`collab-room__center-tab${activeCenterTab === 'items' ? ' collab-room__center-tab--active' : ''}`}
+                    data-testid="collab-tab-items"
+                    onClick={() => handleTabChange('items')}
+                  >
+                    {t('collabRoom.tabs.items')}
+                    {activeItems.length > 0 && (
+                      <span className="collab-room__center-tab-count">{activeItems.length}</span>
+                    )}
+                  </button>
+                </div>
 
-            <div className="collab-room__center-tabs" role="tablist" data-testid="collab-center-tabs">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeCenterTab === 'timeline'}
-                className={`collab-room__center-tab${activeCenterTab === 'timeline' ? ' collab-room__center-tab--active' : ''}`}
-                data-testid="collab-tab-timeline"
-                onClick={() => handleTabChange('timeline')}
-              >
-                {t('collabRoom.tabs.timeline')}
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeCenterTab === 'items'}
-                className={`collab-room__center-tab${activeCenterTab === 'items' ? ' collab-room__center-tab--active' : ''}`}
-                data-testid="collab-tab-items"
-                onClick={() => handleTabChange('items')}
-              >
-                {t('collabRoom.tabs.items')}
-                {activeItems.length > 0 && (
-                  <span className="collab-room__center-tab-count">{activeItems.length}</span>
+                {activeDetail.topics.length > 0 && activeCenterTab === 'timeline' && (
+                  <div className="collab-room__topic-strip" data-testid="collab-topic-filter">
+                    <span className="collab-room__topic-divider" aria-hidden="true" />
+                    <button
+                      type="button"
+                      className={`collab-room__topic-pill${selectedTopic === null ? ' is-selected' : ''}`}
+                      onClick={() => handleTopicSelect(null)}
+                    >
+                      {t('collabRoom.topics.all')}
+                    </button>
+                    {activeDetail.topics.map(topic => (
+                      <button
+                        key={topic.threadId}
+                        type="button"
+                        className={`collab-room__topic-pill${selectedTopic === topic.threadId ? ' is-selected' : ''}`}
+                        onClick={() => handleTopicSelect(topic.threadId)}
+                      >
+                        <span>#{topic.threadId}</span>
+                        <span className="collab-room__topic-count">{topic.messageCount}</span>
+                      </button>
+                    ))}
+                  </div>
                 )}
-              </button>
+              </div>
+
+              <CollabAutopilotBar
+                autopilot={activeAutopilot}
+                worktree={activeWorktree}
+                worktrees={activeWorktrees}
+                workspaces={localWorkspaces}
+                selectedWorkspaceId={selectedWorkspaceId}
+                busy={autopilotBusy || !activeDetailMatchesSelection}
+                t={tr}
+                onWorkspaceChange={handleWorkspaceChange}
+                onAutopilotControl={action => void handleAutopilotControl(action)}
+                onPublishArtifact={handlePublishArtifact}
+                onGuideBindWorkspace={() => {
+                  setInspectorOpen(true);
+                  setMountFormOpen(true);
+                }}
+              />
             </div>
 
-            {activeDetail.topics.length > 0 && activeCenterTab === 'timeline' && (
-              <div className="collab-room__mentions-bar collab-room__topic-bar" data-testid="collab-topic-filter">
-                <span className="collab-room__kv-label">{t('collabRoom.topics.filterLabel')}</span>
-                <button
-                  type="button"
-                  className={`collab-room__mention-chip ${
-                    selectedTopic === null ? 'collab-room__mention-chip--selected' : ''
-                  }`}
-                  onClick={() => handleTopicSelect(null)}
-                >
-                  {t('collabRoom.topics.all')}
-                </button>
-                {activeDetail.topics.map(topic => (
-                  <button
-                    key={topic.threadId}
-                    type="button"
-                    className={`collab-room__mention-chip ${
-                      selectedTopic === topic.threadId ? 'collab-room__mention-chip--selected' : ''
-                    }`}
-                    onClick={() => handleTopicSelect(topic.threadId)}
+            {dotBridgeNeedsAttention && (
+              <div
+                className="collab-room__dot-health-banner"
+                role="status"
+                data-testid="collab-dot-health-banner"
+              >
+                <span className="collab-room__dot-health-text">
+                  <Cloud size={13} aria-hidden="true" />
+                  <span>
+                    {dotBridgeNeedsAttention === 'bridge_stopped'
+                      ? t('collabRoom.dot.health.bridgeStoppedNotice')
+                      : t('collabRoom.dot.health.subscriptionDisconnectedNotice')}
+                  </span>
+                </span>
+                <span className="collab-room__dot-health-actions">
+                  {dotBridgeNeedsAttention === 'bridge_stopped' && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={dotBridgeBusy}
+                      data-testid="collab-dot-health-start"
+                      onClick={() => void handleControlDotBridge({ action: 'start' })}
+                    >
+                      {t('collabRoom.dot.bridge.start')}
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="quiet"
+                    onClick={() => setInspectorOpen(true)}
                   >
-                    #{topic.threadId} ({topic.messageCount})
-                  </button>
-                ))}
+                    {t('collabRoom.dot.health.openSettings')}
+                  </Button>
+                </span>
               </div>
             )}
 
@@ -2212,10 +2400,13 @@ export const CollabRoomWorkspace: React.FC<CollabRoomWorkspaceProps> = ({
                   canSubmit={activeDetailMatchesSelection}
                   isAgentBusy={isAnyAgentBusy}
                   replyTarget={replyTarget}
+                  defaultResponder={activeDefaultResponder}
+                  dotHealthByAgentId={dotHealthByAgentId}
                   t={tr}
                   onChange={handleComposerChange}
                   onToggleMention={toggleMention}
                   onMentionPicked={addMention}
+                  onClearDefaultResponder={handleClearDefaultResponder}
                   onCancelReply={handleCancelReply}
                   onStopAgents={api.cancelMention ? () => void handleCancelAgent() : undefined}
                   onSubmit={e => void handleSendMessage(e)}
@@ -2354,19 +2545,27 @@ export const CollabRoomWorkspace: React.FC<CollabRoomWorkspaceProps> = ({
                     relay/room/git identifiers collapse into a details block. */}
                 <section className="collab-room__card">
                   <div className="collab-room__status-row">
-                    <StatusPill tone={connected ? 'success' : 'warning'}>
-                      {connected
-                        ? t('collabRoom.connection.connected')
-                        : t('collabRoom.connection.disconnected')}
-                    </StatusPill>
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      disabled={!activeDetailMatchesSelection || reconnecting}
-                      onClick={() => void handleReconnect()}
-                    >
-                      {t('collabRoom.actions.reconnect')}
-                    </Button>
+                    {!hasConfiguredRelay ? (
+                      <StatusPill tone="neutral">
+                        {t('collabRoom.connection.localMode')}
+                      </StatusPill>
+                    ) : (
+                      <>
+                        <StatusPill tone={connected ? 'success' : 'warning'}>
+                          {connected
+                            ? t('collabRoom.connection.connected')
+                            : t('collabRoom.connection.disconnected')}
+                        </StatusPill>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={!activeDetailMatchesSelection || reconnecting}
+                          onClick={() => void handleReconnect()}
+                        >
+                          {t('collabRoom.actions.reconnect')}
+                        </Button>
+                      </>
+                    )}
                   </div>
                   <div className="collab-room__badge-row">
                     <span
@@ -2599,24 +2798,16 @@ export const CollabRoomWorkspace: React.FC<CollabRoomWorkspaceProps> = ({
                                 </span>
                                 <span className="collab-room__agent-label">{agent.displayName}</span>
                                 {isDot ? (
-                                  <>
-                                    <span className="collab-room__dot-tag">
-                                      {t('collabRoom.dot.externalBadge')}
-                                    </span>
-                                    <span className="collab-room__dot-role-chip">
-                                      {translateDotRolePreset(resolveMountedDotRole(agent), tr)}
-                                    </span>
-                                  </>
+                                  <span className="collab-room__dot-role-chip">
+                                    {translateDotRolePreset(resolveMountedDotRole(agent), tr)}
+                                  </span>
                                 ) : (
                                   <span className="collab-room__local-tag">
                                     {t('collabRoom.roster.localBadge')}
                                   </span>
                                 )}
                               </span>
-                              <span className="collab-room__agent-id" title={agent.roomAgentId}>
-                                {agent.roomAgentId}
-                              </span>
-                              <CollabAgentBadges agent={agent} t={tr} />
+                              <CollabAgentBadges agent={agent} t={tr} hideTier={isLocal} />
                             </div>
                             {isLocal ? (
                               <span className="collab-room__agent-controls">
@@ -2644,11 +2835,7 @@ export const CollabRoomWorkspace: React.FC<CollabRoomWorkspaceProps> = ({
                                   </button>
                                 )}
                               </span>
-                            ) : (
-                              <span className="collab-room__agent-tier">
-                                {tierLabelOf(agent.accessTier)}
-                              </span>
-                            )}
+                            ) : null}
                           </li>
                         );
                       })}

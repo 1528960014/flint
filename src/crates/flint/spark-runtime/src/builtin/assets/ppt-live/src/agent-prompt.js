@@ -1,3 +1,5 @@
+import { DECK_RUN_MODES, SMART_LAYOUTS, SLIDE_ID_PATTERN } from './ir/deck-ir-schema.js';
+
 export const PPT_DESIGN_SKILL_KEY = 'user::openbitfun-system::ppt-design';
 
 function serializeInput(input) {
@@ -36,7 +38,33 @@ function formatContractDiagnostic(diagnostic) {
   return [`诊断代码：${code}`, continuation].filter(Boolean).join('\n');
 }
 
+function buildSemanticPrompt(input) {
+  const mode = input.mode ?? 'full';
+  if (!DECK_RUN_MODES.includes(mode)) throw new TypeError('Unknown PPT run mode');
+  if (mode.startsWith('revise_') && !SLIDE_ID_PATTERN.test(input.slideId || '')) throw new TypeError('Missing or invalid slideId');
+  if (mode === 'revise_block' && (typeof input.blockId !== 'string' || !input.blockId.trim())) throw new TypeError('Missing blockId');
+  const actions = {
+    outline_only: '只写 project.json（status: "outline_ready"）。不生成页、不调用 generate_image，等待用户确认大纲。',
+    from_outline: '读取已经确认的 project.json（outline_ready）；原样保留用户大纲、ID 和顺序，按 slide_order 分批并行写 JSON 页面。先标 planning，成功写齐后再标 complete。',
+    full: '先写 project.json（status: "planning" + 完整大纲）；按 slide_order 分批并行写 JSON 页面。最后一批全部成功后标 complete。已有 deck 按用户要求增量修改，不擅自重建。',
+    revise_slide: '只读取目标页及必要主题上下文。仅在目标页文件原地修改，保留页 ID、其他页及大纲。旧 HTML 页原格式编辑，除非用户明确要求迁移。',
+    revise_block: '只改目标页中 blockId 指向的一个块；保留块 ID、其他块、覆盖层、页备注及大纲。如果目标不是语义 JSON 或块不存在，不静默改整页。',
+  };
+  const imageMode = input.imageMode ?? input.project?.imageMode ?? 'typography';
+  const diagnostic = input.continueAfterInterruption ? formatContractDiagnostic(input.projectContractDiagnostic) : '';
+  return `先调用 Skill，key 精确为 \`${PPT_DESIGN_SKILL_KEY}\`。使用 Semantic Slide IR v2；旧 HTML 约束仅适用于旧页。
+当前工作区根目录就是 deck 根目录，只能在这里读写。运行模式 ${mode}：${actions[mode]}
+${diagnostic ? `同一会话中仅修复诊断范围：\n${diagnostic}\n` : ''}
+project.json：schemaVersion: 2，title，status，theme（如 {"presetId":"clean-business","colorMode":"light"}），imageMode（默认 typography），outline[{id,title,bullets,slide_id,layoutHint?,visualIntent?}]，slide_order（唯一且与大纲一一对应）。
+页面 slides/slide-NN.json：{id,layout,title,kicker?,subtitle?,blocks,overlays?,speakerNotes?,styleOverride?}；id 必须匹配文件名，每个块有稳定的 id。可用布局：${SMART_LAYOUTS.join('、')}。块字段以 Skill 协议为准。
+配图策略（当前 ${imageMode}）：默认 typography，不主动生图；确有内容价值时允许用 WebSearch/WebFetch 调研确认的真实图片，优先存 assets/ 后用工作区相对路径，或引用已核实的 HTTPS 图片地址；注明 sourceNote。不能核实或无法安全保存时不插入。
+ai-visual 开启或用户明确要求生图时（outline_only 除外），使用 Flint 已配置模型的 generate_image，按主题配色生成、单图指定 n: 1；把返回路径转成 .openbitfun/generated-images/… 的 deck 相对路径并写入 image.src。不要捏造路径、凭据或来源。没有可用模型或授权时保持纯排版并说明原因，不绕过权限。图表、表格和正文保持原生可编辑，不画进图片。
+Input JSON:\n\`\`\`json\n${serializeInput(input)}\n\`\`\``;
+}
+
 export function buildAgentPrompt(input) {
+  // No version/mode is the original HTML canvas protocol; React opts in to v2.
+  if (input?.schemaVersion === 2 || input?.mode !== undefined) return buildSemanticPrompt(input);
   const hasDeck = hasCurrentDeck(input);
   const styleLine = describeStyle(input?.style);
   const instruction = input?.instruction || input?.userInput || '';

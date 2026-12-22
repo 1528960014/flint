@@ -250,52 +250,40 @@ test('legacy model state is discarded and PPT Live no longer renders its own sel
 });
 
 test('PPT topic lifecycle eagerly creates or rebinds its dedicated session', async () => {
-  const uiSource = await readFile(new URL('../ui.js', import.meta.url), 'utf8');
+  const controllerSource = await readFile(new URL('../src/app/host-controller.ts', import.meta.url), 'utf8');
 
-  assert.match(uiSource, /async function ensureDeckAgentSession\(\)/);
-  assert.match(uiSource, /payload\?\.displayText/);
-  assert.match(uiSource, /displayText: options\.displayText \|\| requestInput\.instruction/);
-  assert.match(uiSource, /continueAfterInterruption: attempt > 1/);
+  assert.match(controllerSource, /export async function ensureDeckAgentSession\(\)/);
+  assert.match(controllerSource, /payload\?\.displayText/);
+  assert.match(controllerSource, /options\.displayText \|\| requestInput\.instruction/);
+  assert.match(controllerSource, /continueAfterInterruption:\s*attempt\s*>\s*1/);
   assert.match(
-    uiSource,
-    /displayText: attempt === 1[\s\S]*generationRetryDisplayText/,
+    controllerSource,
+    /attempt === 1[\s\S]*generationRetryDisplayText/,
   );
-  assert.match(uiSource, /return submitInstruction\(text, displayText, payload\?\.imageContexts\);/);
-  assert.doesNotMatch(
-    uiSource,
-    /buildDeckRunRequestInput\([\s\S]{0,180}sessionId: retrySession\?\.id/,
-  );
+  assert.match(controllerSource, /return submitInstruction\(text, displayText, payload\?\.imageContexts\);/);
   assert.match(
-    uiSource,
-    /async function restoreHistory[\s\S]*await clearFocusedDeckAgentSession\(\);[\s\S]*await ensureDeckAgentSession\(\);/,
+    controllerSource,
+    /export async function restoreHistoryItem[\s\S]*await clearFocusedDeckAgentSession\(\);[\s\S]*await ensureDeckAgentSession\(\)/,
   );
   assert.match(
-    uiSource,
-    /async function newDeck[\s\S]*await clearFocusedDeckAgentSession\(\);[\s\S]*await ensureDeckAgentSession\(\);/,
+    controllerSource,
+    /export async function newDeck[\s\S]*await clearFocusedDeckAgentSession\(\);[\s\S]*await ensureDeckAgentSession\(\)/,
   );
   assert.match(
-    uiSource,
-    /await recoverFromRestart\(\);[\s\S]*await ensureDeckAgentSession\(\);/,
-  );
-  assert.match(
-    uiSource,
-    /persistedSessionId[\s\S]*requestSession\(persistedSessionId\)/,
-  );
-  assert.doesNotMatch(
-    uiSource,
-    /state\.agentSession\s*=\s*\{[\s\S]{0,120}id:\s*['"]['"]/,
+    controllerSource,
+    /existingSessionId && result\?\.created && nextSessionId !== existingSessionId/,
   );
 });
 
 test('PPT Live declares a localized host-rendered Agentic bubble entry', async () => {
-  const uiSource = await readFile(new URL('../ui.js', import.meta.url), 'utf8');
+  const controllerSource = await readFile(new URL('../src/app/host-controller.ts', import.meta.url), 'utf8');
   const i18nSource = await readFile(new URL('../src/i18n.js', import.meta.url), 'utf8');
 
-  assert.match(uiSource, /claimComposer\?\.\(\{\s*composer:\s*\{\s*placeholder:\s*t\('bubblePlaceholder'\)/);
-  assert.doesNotMatch(uiSource, /panelSize:\s*'wide'/);
-  assert.doesNotMatch(uiSource, /composer:\s*\{[\s\S]*?rows:\s*3/);
-  assert.match(uiSource, /welcome:\s*\{[\s\S]*workspaceLabel:\s*t\('bubbleWorkspaceLabel'\)/);
-  assert.match(uiSource, /suggestions:\s*\[[\s\S]*welcomeTip1[\s\S]*welcomeTip2[\s\S]*welcomeTip3/);
+  assert.match(controllerSource, /claimComposer\?\.\(\{[\s\S]*composer:\s*\{\s*placeholder:\s*t\('bubblePlaceholder'\)/);
+  assert.doesNotMatch(controllerSource, /panelSize:\s*'wide'/);
+  assert.doesNotMatch(controllerSource, /composer:\s*\{[\s\S]*?rows:\s*3/);
+  assert.match(controllerSource, /welcome:\s*\{[\s\S]*workspaceLabel:\s*t\('bubbleWorkspaceLabel'\)/);
+  assert.match(controllerSource, /suggestions:\s*\[[\s\S]*welcomeTip1[\s\S]*welcomeTip2[\s\S]*welcomeTip3/);
   assert.match(i18nSource, /bubbleWelcomeTitle:/);
   assert.match(i18nSource, /bubbleWelcomeBody:/);
   assert.match(i18nSource, /bubbleWorkspaceLabel:/);
@@ -303,16 +291,13 @@ test('PPT Live declares a localized host-rendered Agentic bubble entry', async (
 });
 
 test('PPT Live guides users to the host launcher without placing copy beneath it', async () => {
-  const htmlSource = await readFile(new URL('../index.html', import.meta.url), 'utf8');
+  const inspectorSource = await readFile(new URL('../src/app/components/InspectorSidebar.tsx', import.meta.url), 'utf8');
   const styleSource = await readFile(new URL('../style.css', import.meta.url), 'utf8');
   const i18nSource = await readFile(new URL('../src/i18n.js', import.meta.url), 'utf8');
 
-  assert.match(htmlSource, /class="bubble-hint__heading"/);
-  assert.match(htmlSource, /data-i18n="bubbleHintEyebrow"/);
-  assert.match(htmlSource, /class="bubble-hint__body"/);
-  assert.match(styleSource, /\.agent-card--bubble-hint\s*\{[\s\S]*padding:\s*18px 16px 76px/);
-  assert.match(styleSource, /\.bubble-hint__pointer\s*\{[\s\S]*max-width:\s*calc\(100% - 100px\)/);
-  assert.match(styleSource, /\.statusbar\s*\{[\s\S]*padding:\s*0 84px 0 var\(--space-4\)/);
+  assert.match(inspectorSource, /className="ppt-inspector__hint"/);
+  assert.match(styleSource, /\.ppt-inspector__hint\s*\{/);
+  assert.match(styleSource, /\.ppt-statusbar\s*\{/);
   assert.match(i18nSource, /bubbleHintTitle:\s*'Start with the PPT Live button'/);
   assert.match(i18nSource, /bubbleHintTitle:\s*'从 PPT Live 按钮开始'/);
 });
@@ -918,18 +903,9 @@ test('first-turn prompt receives seed filesystem continuation diagnostics', () =
   assert.match(prompt, /创建 slides 目录后继续/);
 });
 
-test('skill defines the workspace root unambiguously and bounded plan-first completion', async (t) => {
+test('skill defines the workspace root unambiguously and bounded plan-first completion', async () => {
   const skillUrl = new URL('../../../../../../../assembly/core/builtin_skills/ppt-design/SKILL.md', import.meta.url);
-  let skill;
-  try {
-    skill = await readFile(skillUrl, 'utf8');
-  } catch (err) {
-    if (err && err.code === 'ENOENT') {
-      t.skip('builtin_skills/ppt-design is omitted in this product build');
-      return;
-    }
-    throw err;
-  }
+  const skill = await readFile(skillUrl, 'utf8');
 
   assert.doesNotMatch(skill, /\{\{ppt_project_dir\}\}/);
   assert.match(skill, /当前工作区根目录就是当前 deck 根目录/);
@@ -963,23 +939,14 @@ function assertNoPositiveVisualFallbackAdvice(source, label) {
   }
 }
 
-test('authoring contracts separate generation rules from converter legacy rewrites', async (t) => {
+test('authoring contracts separate generation rules from converter legacy rewrites', async () => {
   const skillRoot = new URL('../../../../../../../assembly/core/builtin_skills/ppt-design/', import.meta.url);
-  let skill, editable, visualization, slideDecks;
-  try {
-    [skill, editable, visualization, slideDecks] = await Promise.all([
-      readFile(new URL('SKILL.md', skillRoot), 'utf8'),
-      readFile(new URL('references/editable-pptx.md', skillRoot), 'utf8'),
-      readFile(new URL('references/data-information-visualization.md', skillRoot), 'utf8'),
-      readFile(new URL('references/slide-decks.md', skillRoot), 'utf8'),
-    ]);
-  } catch (err) {
-    if (err && err.code === 'ENOENT') {
-      t.skip('builtin_skills/ppt-design is omitted in this product build');
-      return;
-    }
-    throw err;
-  }
+  const [skill, editable, visualization, slideDecks] = await Promise.all([
+    readFile(new URL('SKILL.md', skillRoot), 'utf8'),
+    readFile(new URL('references/editable-pptx.md', skillRoot), 'utf8'),
+    readFile(new URL('references/data-information-visualization.md', skillRoot), 'utf8'),
+    readFile(new URL('references/slide-decks.md', skillRoot), 'utf8'),
+  ]);
   const prompt = buildAgentPrompt({ instruction: '生成一份含图表、流程图和表格的演示稿' });
 
   for (const [label, contract] of [
@@ -1093,7 +1060,7 @@ test('repository exposes and runs the focused PPT Live contract test in CI', asy
 });
 
 test('UI seeds deck projects through the production persistence helper', async () => {
-  const ui = await readFile(new URL('../ui.js', import.meta.url), 'utf8');
-  assert.match(ui, /import\s*\{[\s\S]*persistDeckProjectSeed[\s\S]*\}\s*from\s*['"]\.\/src\/deck-project-contract\.js['"]/);
-  assert.match(ui, /await persistDeckProjectSeed\(fs,\s*project\.dir,\s*seed\)/);
+  const controllerSource = await readFile(new URL('../src/app/host-controller.ts', import.meta.url), 'utf8');
+  assert.match(controllerSource, /import\s*\{[\s\S]*persistDeckProjectSeed[\s\S]*\}\s*from\s*['"]\.\.\/deck-project-contract\.js['"]/);
+  assert.match(controllerSource, /await persistDeckProjectSeed\(host\.fs,\s*dir,\s*seed\)/);
 });

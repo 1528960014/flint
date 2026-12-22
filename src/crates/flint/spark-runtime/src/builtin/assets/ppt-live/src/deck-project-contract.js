@@ -1,3 +1,5 @@
+import { isDeckImagePath, SLIDE_ID_PATTERN, validateProjectManifestV2, validateSlideNode } from './ir/deck-ir-schema.js';
+
 export class DeckProjectContractError extends Error {
   constructor(diagnostic) {
     super(`[${diagnostic.code}] ${diagnostic.summary}`);
@@ -50,8 +52,12 @@ export function createDeckProjectSkeleton({
   title = '',
   language = '',
   style = {},
+  schemaVersion = 1,
+  theme = {},
+  imageMode = 'typography',
 } = {}) {
   return {
+    ...(schemaVersion === 2 ? { schemaVersion, theme, imageMode, aspectRatio: '16:9' } : {}),
     status: 'planning',
     title,
     language,
@@ -374,6 +380,29 @@ export async function readProjectPlanWithRetry(readFile, options = {}) {
   return parseProjectJson(result.lastValue);
 }
 
+function validateV2Plan(plan) {
+  try {
+    validateProjectManifestV2(plan);
+  } catch (error) {
+    throw contractError('invalid_project_contract', error.message,
+      `只修复 project.json 的 ${error.path || 'v2 字段'}，保留无关页面。`);
+  }
+}
+
+export async function readDeckProjectOutline(readFile, options = {}) {
+  const plan = await readProjectPlanWithRetry(readFile, { ...options, requireComplete: false });
+  validateV2Plan(plan);
+  return plan;
+}
+
+/** Read raster bytes only through the permission-checked MiniApp bridge. */
+export function createDeckImageReader(fs, projectDir) {
+  return async (path) => {
+    if (!isDeckImagePath(path)) throw new TypeError('Invalid deck raster path');
+    return fs.readFileBase64(`${projectDir}/${path}`);
+  };
+}
+
 function validateCompletedPlan(plan) {
   if (plan.status !== 'complete') {
     throw contractError(
@@ -381,6 +410,10 @@ function validateCompletedPlan(plan) {
       '`project.json` has not declared a complete deck.',
       '继续当前计划：先完成 outline 和页面文件，确认所有引用页面存在后，再把 `project.json.status` 设为 `"complete"`。',
     );
+  }
+  if (plan.schemaVersion === 2) {
+    validateV2Plan(plan);
+    return plan.slide_order;
   }
   if (!Array.isArray(plan.outline) || !plan.outline.length) {
     throw contractError(
@@ -469,6 +502,40 @@ async function readCompleteSlideWithRetry(readFile, relPath, options) {
   return typeof result === 'string' ? result.trim() : null;
 }
 
+export async function readDeckSlideFile(readFile, slideId, options = {}) {
+  if (!SLIDE_ID_PATTERN.test(slideId)) throw new TypeError('Invalid deck slide ID');
+  const jsonPath = `slides/${slideId}.json`;
+  const htmlPath = `slides/${slideId}.html`;
+  const descriptor = (relPath, value) => ({ slideId, relPath, ...value });
+  let sawJson = false;
+  if (options.schemaVersion === 2) {
+    let node;
+    const result = await readVisibleFileWithRetry(async (path) => {
+      const raw = await readFile(path);
+      if (raw != null) sawJson = true;
+      return raw;
+    }, jsonPath, {
+      ...options,
+      accept: (raw) => {
+        try {
+          const parsed = validateSlideNode(JSON.parse(raw.replace(/^\uFEFF/, '')));
+          if (parsed.id !== slideId) return false;
+          if (parsed.layout === 'custom-html' && !isCompleteSlideHtml(parsed.customHtml)) return false;
+          node = parsed;
+          return true;
+        } catch { return false; }
+      },
+    });
+    if (typeof result === 'string') return descriptor(jsonPath, {
+      format: node.layout === 'custom-html' ? 'html' : 'ir', node,
+      ...(node.layout === 'custom-html' ? { html: node.customHtml } : {}),
+    });
+    if (sawJson) return null; // Don't hide a malformed preferred file behind stale HTML.
+  }
+  const html = await readCompleteSlideWithRetry(readFile, htmlPath, options);
+  return html ? descriptor(htmlPath, options.schemaVersion === 2 ? { format: 'html', html } : { html }) : null;
+}
+
 /**
  * If outline/slide files are already complete but status is still "planning",
  * host-side mark complete so the agent need not spend an extra Glob/Edit round.
@@ -482,7 +549,7 @@ export async function finalizeDeckProjectIfReady(readFile, writeFile, options = 
   } catch {
     return false;
   }
-  if (!plan) return false;
+  if (!plan || plan.status === 'outline_ready') return false;
   if (plan.status === 'complete') return true;
 
   let slideOrder;
@@ -492,9 +559,13 @@ export async function finalizeDeckProjectIfReady(readFile, writeFile, options = 
     return false;
   }
 
-  for (const slideId of slideOrder) {
-    const html = await readCompleteSlideWithRetry(readFile, `slides/${slideId}.html`, options);
-    if (!html) return false;
+  if (plan.schemaVersion === 2) {
+    const files = await Promise.all(slideOrder.map((id) => readDeckSlideFile(readFile, id, { ...options, schemaVersion: 2 })));
+    if (files.some((file) => !file)) return false;
+  } else {
+    for (const slideId of slideOrder) {
+      if (!await readDeckSlideFile(readFile, slideId, options)) return false;
+    }
   }
 
   const nextPlan = { ...plan, status: 'complete' };
@@ -518,22 +589,18 @@ export async function readDeckProjectContract(readFile, options = {}) {
   const outlineById = new Map(plan.outline.map((item) => [String(item.slide_id), item]));
   const slides = [];
   const missingPaths = [];
-
+  const v2 = plan.schemaVersion === 2;
+  const files = v2
+    ? await Promise.all(slideOrder.map((id) => readDeckSlideFile(readFile, id, { ...options, schemaVersion: 2 })))
+    : null;
   for (let index = 0; index < slideOrder.length; index += 1) {
     const slideId = slideOrder[index];
-    const relPath = `slides/${slideId}.html`;
-    const html = await readCompleteSlideWithRetry(readFile, relPath, options);
-    if (!html) {
-      missingPaths.push(relPath);
+    const file = files ? files[index] : await readDeckSlideFile(readFile, slideId, options);
+    if (!file) {
+      missingPaths.push(`slides/${slideId}.${v2 ? 'json' : 'html'}`);
       continue;
     }
-    slides.push({
-      slideId,
-      slideNumber: index + 1,
-      relPath,
-      outlineEntry: outlineById.get(slideId),
-      html,
-    });
+    slides.push({ ...file, slideNumber: index + 1, outlineEntry: outlineById.get(slideId) });
   }
 
   if (missingPaths.length) {

@@ -267,6 +267,8 @@ pub fn build_bridge_script(
 
     fs: {{
       readFile:   (p, opts) => _call('fs.readFile', {{ path: p, ...(opts||{{}}) }}),
+      // Host-owned, validated PNG/JPEG/WebP data URL read within {{appdata}}.
+      readFileBase64: (p) => _call('fs.readFileBase64', {{ path: p }}),
       writeFile:  (p, data, opts) => _call('fs.writeFile', {{ path: p, data: typeof data === 'string' ? data : (data && data.toString ? data.toString() : ''), ...(opts||{{}}) }}),
       readdir:    (p, opts) => _call('fs.readdir', {{ path: p, ...(opts||{{}}) }}),
       stat:       (p) => _call('fs.stat', {{ path: p }}),
