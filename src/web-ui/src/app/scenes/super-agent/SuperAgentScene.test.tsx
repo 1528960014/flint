@@ -533,6 +533,68 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
     expect(dispatch.mock.calls[1][0]).toMatchObject({ templateIds: ['researcher'], dependsOnMissionIds: ['implementation'] });
   });
 
+  it('surfaces active background jobs across canvas, list, live pane and the alerts board', async () => {
+    const base = await superAgentApi.overview();
+    const mission = {
+      id: 'msn-bgjob', leadAssistantId: 'alpha', delegatedByChief: true, kind: 'solo' as const,
+      status: 'running' as const, title: 'Gate check', summary: '', retryCount: 0, maxRetries: 2,
+      createdAt: '2026-12-08T10:00:00Z', updatedAt: '2026-12-08T10:01:00Z',
+    };
+    const d = {
+      delegationId: 'dlg-bgjob', missionId: mission.id, targetAssistantId: 'alpha',
+      status: 'running' as const, title: mission.title, summary: '',
+      createdAt: mission.createdAt, updatedAt: mission.updatedAt,
+      progress: { roundIndex: 2, wakeCount: 2 },
+      activeJobs: [{
+        jobId: 'job-7', title: 'cargo test', status: 'running', startedAt: '2026-12-08T10:00:30Z',
+        cwd: 'C:\\Workspaces\\demo', lastOutputLine: 'test result: FAILED. 1 failed',
+        silentSecs: 185, stalled: true,
+      }],
+    };
+    const bgAlert = {
+      id: 'alt_bg_1', kind: 'stalled_bg_job' as const, dedupKey: 'stalled_bg_job:dlg-bgjob:job-7',
+      severity: 'warning', title: 'Background job stalled: cargo test',
+      summary: 'Delegation dlg-bgjob background job job-7 has had no output for 185s.',
+      relatedAssistantIds: [] as string[], relatedItemIds: [] as string[], requiresUserApproval: false,
+      draftAction: {
+        action: 'inspect_bg_job', delegationId: 'dlg-bgjob', jobId: 'job-7',
+        jobTitle: 'cargo test', silentSecs: 185,
+      },
+      status: 'active' as const,
+      createdAt: '2026-12-08T10:04:00Z', cooldownUntil: '2026-12-08T10:05:00Z',
+    };
+    const snapshot = { ...base, missions: [mission], delegations: [d], activeAlerts: [bgAlert] };
+    useSuperAgentStore.setState({ overview: snapshot });
+    await act(async () => root.render(<SuperAgentScene />));
+
+    // Canvas node shows the compact job tail with the yellow silent badge
+    const node = () => container.querySelector('[data-testid="sa-mc-node-mission:msn-bgjob"]');
+    expect(node()?.querySelector('[data-testid="sa-jobline"]')?.textContent).toContain('cargo test');
+    expect(node()?.querySelector('.sa2-jobline__stall')).not.toBeNull();
+
+    // List rows reuse the same restrained summary
+    switchToListView();
+    const card = () => container.querySelector('[data-testid="sa-mission-card-msn-bgjob"]');
+    expect(card()?.querySelector('[data-testid="sa-jobline"]')?.textContent).toContain('test result: FAILED');
+
+    // Live pane gains the full active-job strip: title, cwd, status and tail
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-mission-live-msn-bgjob"]')!.click());
+    const strip = container.querySelector('[data-testid="sa-active-jobs"]')!;
+    expect(strip.textContent).toContain('cargo test');
+    expect(strip.textContent).toContain('C:\\Workspaces\\demo');
+    expect(strip.querySelector('.sa2-active-job__tail')?.textContent).toContain('test result: FAILED');
+
+    // The stalled_bg_job alert card renders structured meta and dismisses in one click
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="sa-tab-alerts"]')!.click());
+    const alertMeta = container.querySelector('[data-testid="sa-alert-bgjob-alt_bg_1"]')!;
+    expect(alertMeta.textContent).toContain('cargo test');
+    expect(container.querySelector('[data-testid="sa-alert-dismiss-alt_bg_1"]')).not.toBeNull();
+    const dismiss = vi.spyOn(superAgentApi, 'dismissAlert').mockResolvedValue({ updated: true });
+    vi.spyOn(superAgentApi, 'overview').mockResolvedValue(snapshot);
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="sa-alert-dismiss-alt_bg_1"]')!.click());
+    expect(dismiss).toHaveBeenCalledWith(expect.objectContaining({ alertId: 'alt_bg_1' }));
+  });
+
   it('guards queued edits by host support and handles a claim racing the save', async () => {
     const base = await superAgentApi.overview();
     const mission = { id: 'pending', leadAssistantId: 'alpha', title: 'Review', summary: '', kind: 'solo' as const,

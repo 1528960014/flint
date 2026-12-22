@@ -482,7 +482,21 @@
       "responding": "輸出中",
       "planning": "更新計畫",
       "tool": "工具活動",
-      "lastTool": "最近工具：{{name}}"
+      "lastTool": "最近工具：{{name}}",
+      "wakeBadge": "續跑×{{count}}",
+      "wakeBadgeTitle": "會話已因背景作業完成自動續跑 {{count}} 輪",
+      "silentBadge": "靜默 {{duration}}",
+      "silentBadgeTitle": "已 {{duration}} 沒有新輸出，背景作業疑似卡住"
+    },
+    "activeJobs": {
+      "title": "{{count}} 個背景作業",
+      "statusRunning": "執行中",
+      "statusStarting": "啟動中",
+      "statusCompleted": "已完成",
+      "statusFailed": "失敗",
+      "statusCancelled": "已取消",
+      "silentTitle": "最近一次輸出在 {{duration}} 前",
+      "consecutiveFailures": "連續失敗 {{count}} 次"
     },
     "leadSwitcherLabel": "切換指揮視角",
     "canvasLabel": "任務編排與子代理拓撲",
@@ -710,6 +724,7 @@
       "alertKind": {
         "cross_assistant_conflict": "跨助理衝突",
         "stalled_worker": "停滯任務",
+        "stalled_bg_job": "背景作業停滯",
         "batch_ready_for_approval": "待批次過審",
         "interrupted_recovery": "中斷恢復"
       },

@@ -365,3 +365,99 @@ describe('Mission Canvas approval bar guards', () => {
     host.remove();
   });
 });
+
+describe('Mission Canvas background-job node line', () => {
+  let host: HTMLDivElement;
+  let root: Root;
+  let sheet: HTMLStyleElement;
+  const rect = { left: 80, top: 40, width: 900, height: 600, right: 980, bottom: 640, x: 80, y: 40, toJSON: () => ({}) };
+  const frames = new Map<number, FrameRequestCallback>();
+  const el = <T extends Element = HTMLElement>(selector: string) => {
+    const found = host.querySelector<T>(selector);
+    if (!found) throw new Error('Missing ' + selector);
+    return found;
+  };
+  const tick = () => act(() => {
+    const pending = Array.from(frames.values());
+    frames.clear();
+    for (const run of pending) run(0);
+  });
+
+  const mission = {
+    id: 'msn-bg', leadAssistantId: 'a', delegatedByChief: true, kind: 'solo' as const,
+    status: 'running' as const, title: 'Run gates', summary: '', retryCount: 0, maxRetries: 2,
+    createdAt: '2026-12-08T10:00:00Z', updatedAt: '2026-12-08T10:01:00Z',
+  };
+  const delegation = (activeJobs: unknown) => ({
+    delegationId: 'dlg-bg', missionId: mission.id, targetAssistantId: 'a',
+    status: 'running' as const, title: mission.title, summary: '',
+    createdAt: mission.createdAt, updatedAt: mission.updatedAt,
+    progress: { roundIndex: 3, wakeCount: 2 },
+    activeJobs,
+  });
+  const runningJob = {
+    jobId: 'job-9', title: 'vitest run', status: 'running', startedAt: '2026-12-08T10:01:00Z',
+    cwd: '/tmp/flint-infra-lane3', lastOutputLine: 'Test Files  12 passed (12)',
+    silentSecs: 200, stalled: true,
+  };
+
+  beforeAll(() => {
+    sheet = document.createElement('style');
+    sheet.textContent = compile(resolve(__dirname, 'SuperAgentScene.scss')).css;
+    document.head.append(sheet);
+  });
+  afterAll(() => sheet.remove());
+
+  beforeEach(() => {
+    frames.clear();
+    let next = 0;
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => { frames.set(++next, cb); return next; });
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(id => { frames.delete(id); });
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.matches('.sa2-mc-viewport') ? rect : originalRect.call(this);
+    });
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+    vi.restoreAllMocks();
+  });
+
+  function renderWithDelegations(delegations: unknown[]) {
+    const scopes = collectCanvasScopes({
+      missions: [mission], workers: [], delegations, approvals: [], hiddenMissionIds: [],
+      assistantLookup: [assistant], workflowDrafts: [],
+    });
+    const noop = () => {};
+    act(() => root.render(
+      <SuperAgentMissionCanvas
+        scopes={scopes} assistants={[assistant]} assistantLookup={[assistant]} projectRepos={[]}
+        rightExpanded={false} viewMode="canvas" onViewModeChange={noop} busyAction={null} steerDrafts={{}}
+        onSteerDraftChange={noop} onClearSteerDraft={noop} onOpenLiveTarget={noop} onQuoteToChief={noop}
+        onApproveSingle={noop} onResumeWorker={noop}
+      />,
+    ));
+    tick();
+    return el('[data-testid="sa-mc-node-mission:msn-bg"]');
+  }
+
+  it('shows the running job tail with the yellow silent badge on the node itself', () => {
+    const node = renderWithDelegations([delegation([runningJob])]);
+    const jobline = node.querySelector('[data-testid="sa-jobline"]')!;
+    expect(jobline.textContent).toContain('vitest run');
+    expect(jobline.textContent).toContain('Test Files  12 passed (12)');
+    // The canvas test env has no i18n resources, so badges render their keys; presence is the contract.
+    expect(jobline.querySelector('.sa2-jobline__stall')).not.toBeNull();
+    expect(jobline.querySelector('.sa2-jobline__wakes')).not.toBeNull();
+  });
+
+  it('falls back to the plain subtitle for delegations without activeJobs', () => {
+    const node = renderWithDelegations([delegation(undefined)]);
+    expect(node.querySelector('[data-testid="sa-jobline"]')).toBeNull();
+  });
+});

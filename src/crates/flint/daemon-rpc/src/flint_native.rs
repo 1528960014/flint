@@ -1805,10 +1805,17 @@ impl SessionWakeJobProbe for DaemonSessionWakeJobProbe {
 }
 
 /// Re-runs deferred settlements for every delegation still parked in `Waiting`
-/// and bound to `session_id`. Called by the background-job monitor once a wake
-/// job finished and its wakeup turn closed; probe-gated, so it re-defers when
-/// another wake job appeared during the wakeup turn.
-fn settle_deferred_delegations_for_session(ctx: &SuperAgentRuntimeCtx, session_id: &str) {
+/// — or resumed `running` by this session's wake turn — and bound to
+/// `session_id`. Called by the background-job monitor once a wake job finished
+/// and its wakeup turn closed; probe-gated, so it re-defers when another wake
+/// job appeared during the wakeup turn. The optional observation carries what
+/// the monitor saw while the wake turn ran, so the final report is the last
+/// round's real output instead of the first turn's stale waiting text.
+fn settle_deferred_delegations_for_session(
+    ctx: &SuperAgentRuntimeCtx,
+    session_id: &str,
+    wake: Option<&crate::mcp_orchestration::WakeTurnObservation>,
+) {
     // A cancellation-notice turn that closed without the session rerunning a
     // wake job (`job_start` clears the marker) or explicitly failing its work
     // must fail parked delegations instead of settling them as Completed.
@@ -1822,12 +1829,17 @@ fn settle_deferred_delegations_for_session(ctx: &SuperAgentRuntimeCtx, session_i
         fail_waiting_delegations_after_cancelled_wake(ctx, session_id, &cancelled_job_id);
         return;
     }
-    let waiting: Vec<DelegationRecord> = match ctx.super_agent_store.list_delegations() {
+    let resumed: HashSet<String> = crate::mcp_orchestration::take_wake_resumed(session_id)
+        .into_iter()
+        .collect();
+    let parked: Vec<DelegationRecord> = match ctx.super_agent_store.list_delegations() {
         Ok(rows) => rows
             .into_iter()
+            .filter(|delegation| delegation.session_id.as_deref() == Some(session_id))
             .filter(|delegation| {
                 delegation.status == DelegationStatus::Waiting
-                    && delegation.session_id.as_deref() == Some(session_id)
+                    || (delegation.status == DelegationStatus::Running
+                        && resumed.contains(&delegation.delegation_id))
             })
             .collect(),
         Err(error) => {
@@ -1837,23 +1849,94 @@ fn settle_deferred_delegations_for_session(ctx: &SuperAgentRuntimeCtx, session_i
             return;
         }
     };
-    for delegation in waiting {
-        let coord = ctx.build_coordinator();
-        match coord.settle_deferred_delegation(&delegation.delegation_id) {
-            Ok(true) => {
-                log::info!(
-                    "Super-Agent settled deferred delegation {} after its wake turn closed",
+    if parked.is_empty() {
+        return;
+    }
+    // Probe-gated: while the session still waits on another wake job (its
+    // wakeup turn queued or already running), the delegations re-defer instead
+    // of releasing downstream work.
+    let active_wake = DaemonSessionWakeJobProbe.active_wake_jobs(session_id);
+    let observation_report = wake
+        .and_then(|wake| wake.final_report.clone())
+        .filter(|report| !report.trim().is_empty());
+    for delegation in parked {
+        let acp_round_offset = u64::from(
+            delegation
+                .engine
+                .as_deref()
+                .is_some_and(|engine| engine.trim().to_ascii_lowercase().starts_with("acp:")),
+        );
+        if !active_wake.is_empty() {
+            // Still parked: refresh the waiting report with the freshest
+            // output so the next wake round never starts from stale text.
+            let base = observation_report.clone().or_else(|| {
+                delegation
+                    .last_report
+                    .as_deref()
+                    .map(flint_super_agent::strip_deferred_waiting_suffix)
+                    .filter(|report| !report.trim().is_empty())
+            });
+            let report = flint_super_agent::deferred_waiting_report(base.as_deref(), &active_wake);
+            if let Ok(true) = ctx
+                .super_agent_store
+                .defer_delegation_to_waiting(&delegation.delegation_id, &report)
+            {
+                log::debug!(
+                    "Super-Agent re-deferred delegation {} in session {session_id}; wake job(s) {active_wake:?} still pending",
                     delegation.delegation_id
                 );
-                let report = delegation
-                    .last_report
+            }
+            continue;
+        }
+        // Final settlement: the wake turn's real report, or — when nothing was
+        // observed — the stored report with the waiting suffix stripped (the
+        // pre-existing fallback for graceful timeouts).
+        let (final_status, report): (DelegationStatus, Option<String>) =
+            if wake.is_some_and(|wake| wake.turn_failed) {
+                (
+                    DelegationStatus::Failed,
+                    Some(observation_report.clone().unwrap_or_else(|| {
+                        format!(
+                            "Wake turn failed in session {session_id} for background job(s) {active_wake:?}"
+                        )
+                    })),
+                )
+            } else {
+                (
+                    DelegationStatus::Completed,
+                    observation_report.clone().or_else(|| {
+                        delegation
+                            .last_report
+                            .as_deref()
+                            .map(flint_super_agent::strip_deferred_waiting_suffix)
+                            .filter(|report| !report.trim().is_empty())
+                    }),
+                )
+            };
+        if resumed.contains(&delegation.delegation_id) {
+            record_wake_round_progress(ctx, &delegation, wake, acp_round_offset);
+        }
+        let coord = ctx.build_coordinator();
+        match coord.transition_delegation(
+            &delegation.delegation_id,
+            final_status,
+            report.as_deref(),
+        ) {
+            Ok(true) => {
+                log::info!(
+                    "Super-Agent settled deferred delegation {} as {} after its wake turn closed",
+                    delegation.delegation_id,
+                    final_status.as_str()
+                );
+                let worker_report = report
                     .clone()
                     .unwrap_or_else(|| "Completed delegation".to_string());
                 if let Some(rt) = ctx.get_runtime() {
-                    if let Some(view) = ctx
-                        .worker_runtime
-                        .set_status(&delegation.delegation_id, "completed", Some(report))
-                    {
+                    if let Some(view) = ctx.worker_runtime.set_status(
+                        &delegation.delegation_id,
+                        crate::worktree_runtime::delegation_status_to_wire(final_status),
+                        Some(worker_report),
+                    ) {
                         emit_worker_updated(&rt.events, &view);
                     }
                     rt.events.emit(
@@ -1861,7 +1944,7 @@ fn settle_deferred_delegations_for_session(ctx: &SuperAgentRuntimeCtx, session_i
                         json!({
                             "delegationId": delegation.delegation_id,
                             "missionId": delegation.mission_id,
-                            "status": "completed",
+                            "status": final_status.as_str(),
                         }),
                     );
                     crate::chief_delivery::schedule_chief_delivery(
@@ -1883,6 +1966,171 @@ fn settle_deferred_delegations_for_session(ctx: &SuperAgentRuntimeCtx, session_i
     }
 }
 
+/// Publishes the wake round's final progress (`round_index`/`phase`/
+/// `last_tool_name`, carrying the `wake_count` incremented at resume) for a
+/// resumed delegation right before its final settlement transition.
+fn record_wake_round_progress(
+    ctx: &SuperAgentRuntimeCtx,
+    delegation: &DelegationRecord,
+    wake: Option<&crate::mcp_orchestration::WakeTurnObservation>,
+    acp_round_offset: u64,
+) {
+    let Ok(current) = ctx.super_agent_store.get_delegation(&delegation.delegation_id) else {
+        return;
+    };
+    let Some(current) = current else {
+        return;
+    };
+    let mut progress = current.progress.clone().unwrap_or_default();
+    if let Some(wake) = wake {
+        if let Some(raw_index) = wake.max_model_round_index {
+            progress.round_index = Some(raw_index.saturating_add(acp_round_offset));
+        }
+        if wake.phase.is_some() {
+            progress.phase = wake.phase;
+        }
+        if let Some(tool) = &wake.last_tool_name {
+            progress.last_tool_name = Some(tool.clone());
+        }
+    }
+    let turn_id = current.turn_id.clone().unwrap_or_default();
+    let session_id = current.session_id.clone().unwrap_or_default();
+    if let Err(error) = ctx
+        .super_agent_store
+        .record_delegation_activity(&current.delegation_id, &session_id, &turn_id, &progress)
+    {
+        log::warn!(
+            "Super-Agent wake settlement could not stamp final progress for delegation {}: {error:#}",
+            current.delegation_id
+        );
+    }
+}
+
+/// A wake turn was dispatched into `session_id`: resume every delegation the
+/// session parked in `waiting` — status back to `running`, `wake_count`
+/// incremented, `updated_at` refreshed — so the continuation round no longer
+/// freezes delegation state at the first turn. Only delegations actually
+/// transitioned are marked wake-resumed; the settlement/failure entries may
+/// only move those (or still-`waiting` rows) again.
+fn resume_delegations_for_wake(ctx: &SuperAgentRuntimeCtx, session_id: &str, job_id: &str) {
+    let rows: Vec<DelegationRecord> = match ctx.super_agent_store.list_delegations() {
+        Ok(rows) => rows
+            .into_iter()
+            .filter(|delegation| {
+                delegation.status == DelegationStatus::Waiting
+                    && delegation.session_id.as_deref() == Some(session_id)
+            })
+            .collect(),
+        Err(error) => {
+            log::warn!(
+                "Super-Agent wake resume could not list delegations for session {session_id}: {error:#}"
+            );
+            return;
+        }
+    };
+    for delegation in rows {
+        if !matches!(
+            ctx.super_agent_store
+                .transition_delegation(&delegation.delegation_id, DelegationStatus::Running, None),
+            Ok(true)
+        ) {
+            continue;
+        }
+        crate::mcp_orchestration::mark_wake_resumed(session_id, &delegation.delegation_id);
+        let mut progress = delegation.progress.clone().unwrap_or_default();
+        progress.wake_count = progress.wake_count.saturating_add(1);
+        let turn_id = delegation.turn_id.clone().unwrap_or_default();
+        if let Err(error) = ctx.super_agent_store.record_delegation_activity(
+            &delegation.delegation_id,
+            session_id,
+            &turn_id,
+            &progress,
+        ) {
+            log::warn!(
+                "Super-Agent wake resume could not stamp progress for delegation {}: {error:#}",
+                delegation.delegation_id
+            );
+        }
+        log::info!(
+            "Super-Agent resumed parked delegation {} for wake job {job_id} (wake round {})",
+            delegation.delegation_id,
+            progress.wake_count
+        );
+        if let Some(rt) = ctx.get_runtime() {
+            if let Some(view) = ctx
+                .worker_runtime
+                .set_status(&delegation.delegation_id, "working", None)
+            {
+                emit_worker_updated(&rt.events, &view);
+            }
+            rt.events.emit(
+                SUPER_AGENT_UPDATED_EVENT,
+                json!({
+                    "delegationId": delegation.delegation_id,
+                    "missionId": delegation.mission_id,
+                    "status": "running",
+                    "wakeCount": progress.wake_count,
+                    "jobId": job_id,
+                }),
+            );
+        }
+    }
+}
+
+/// Throttled live progress for the running wake round, flushed by the
+/// background-job monitor while the wakeup turn streams: refreshed
+/// `round_index`/`phase`/`last_tool_name` and `updated_at` per delegation.
+fn record_wake_turn_progress(
+    ctx: &SuperAgentRuntimeCtx,
+    session_id: &str,
+    wake: &crate::mcp_orchestration::WakeTurnObservation,
+) {
+    let resumed: HashSet<String> = crate::mcp_orchestration::peek_wake_resumed(session_id)
+        .into_iter()
+        .collect();
+    if resumed.is_empty() {
+        return;
+    }
+    let Ok(rows) = ctx.super_agent_store.list_delegations() else {
+        return;
+    };
+    for delegation in rows
+        .into_iter()
+        .filter(|delegation| {
+            delegation.status == DelegationStatus::Running
+                && delegation.session_id.as_deref() == Some(session_id)
+                && resumed.contains(&delegation.delegation_id)
+        })
+    {
+        let acp_round_offset = u64::from(
+            delegation
+                .engine
+                .as_deref()
+                .is_some_and(|engine| engine.trim().to_ascii_lowercase().starts_with("acp:")),
+        );
+        let mut progress = delegation.progress.clone().unwrap_or_default();
+        if let Some(raw_index) = wake.max_model_round_index {
+            progress.round_index = Some(raw_index.saturating_add(acp_round_offset));
+        }
+        if wake.phase.is_some() {
+            progress.phase = wake.phase;
+        }
+        if let Some(tool) = &wake.last_tool_name {
+            progress.last_tool_name = Some(tool.clone());
+        }
+        let turn_id = delegation.turn_id.clone().unwrap_or_default();
+        if let Err(error) = ctx
+            .super_agent_store
+            .record_delegation_activity(&delegation.delegation_id, session_id, &turn_id, &progress)
+        {
+            log::debug!(
+                "Super-Agent wake progress skipped for delegation {}: {error:#}",
+                delegation.delegation_id
+            );
+        }
+    }
+}
+
 /// A wake job that a `Waiting` delegation was parked on was cancelled and the
 /// owning session could not be woken. Transition those delegations to `Failed`
 /// — never `Completed` — so `cascade_blocked_downstream` keeps dependent
@@ -1892,12 +2140,17 @@ fn fail_waiting_delegations_after_cancelled_wake(
     session_id: &str,
     job_id: &str,
 ) {
+    let resumed: HashSet<String> = crate::mcp_orchestration::take_wake_resumed(session_id)
+        .into_iter()
+        .collect();
     let waiting: Vec<DelegationRecord> = match ctx.super_agent_store.list_delegations() {
         Ok(rows) => rows
             .into_iter()
+            .filter(|delegation| delegation.session_id.as_deref() == Some(session_id))
             .filter(|delegation| {
                 delegation.status == DelegationStatus::Waiting
-                    && delegation.session_id.as_deref() == Some(session_id)
+                    || (delegation.status == DelegationStatus::Running
+                        && resumed.contains(&delegation.delegation_id))
             })
             .collect(),
         Err(error) => {
@@ -1979,9 +2232,21 @@ impl SuperAgentRuntimeCtx {
         // Idempotent: the monitor reads the latest hook before each wake
         // delivery, so re-registering on every coordinator build is safe.
         let hook_ctx = self.clone();
-        crate::mcp_orchestration::set_wake_settlement_hook(Arc::new(move |session_id| {
-            settle_deferred_delegations_for_session(&hook_ctx, session_id);
+        crate::mcp_orchestration::set_wake_settlement_hook(Arc::new(
+            move |session_id, wake: Option<crate::mcp_orchestration::WakeTurnObservation>| {
+                settle_deferred_delegations_for_session(&hook_ctx, session_id, wake.as_ref());
+            },
+        ));
+        let resume_ctx = self.clone();
+        crate::mcp_orchestration::set_wake_resume_hook(Arc::new(move |session_id, job_id| {
+            resume_delegations_for_wake(&resume_ctx, session_id, job_id);
         }));
+        let progress_ctx = self.clone();
+        crate::mcp_orchestration::set_wake_progress_hook(Arc::new(
+            move |session_id, observation: crate::mcp_orchestration::WakeTurnObservation| {
+                record_wake_turn_progress(&progress_ctx, session_id, &observation);
+            },
+        ));
         let cancel_hook_ctx = self.clone();
         crate::mcp_orchestration::set_wake_cancel_no_delivery_hook(Arc::new(
             move |session_id, job_id| {
@@ -4329,13 +4594,39 @@ impl FlintNativeStore {
                 };
                 let synced = store.sync_super_agent_workspace_profiles().await;
                 let coord = store.coordinator();
-                let patrol_res =
-                    tokio::task::spawn_blocking(move || coord.run_chief_patrol_with_cleanup())
-                        .await;
+                let bg_inputs = crate::mcp_orchestration::delegation_bg_job_patrol_inputs(
+                    store.super_agent_store(),
+                )
+                .await;
+                let patrol_res = tokio::task::spawn_blocking(move || {
+                    let chief = coord.run_chief_patrol_with_cleanup();
+                    // Feed the active background-job snapshot into Lane 1's
+                    // patrol so stalls surface (and stale alerts auto-close) on
+                    // the same cadence as the chief patrol.
+                    let bg_jobs = coord.patrol_active_bg_jobs(&bg_inputs);
+                    (chief, bg_jobs)
+                })
+                .await;
                 drop(store);
 
                 match patrol_res {
-                    Ok(Ok((surfaced_alerts, auto_resolved))) => {
+                    Ok((chief_res, bg_res)) => {
+                        let (mut surfaced_alerts, mut auto_resolved) = match chief_res {
+                            Ok((alerts, resolved)) => (alerts, resolved),
+                            Err(err) => {
+                                log::warn!("Super-Agent periodic patrol failed: {err:#}");
+                                (Vec::new(), 0)
+                            }
+                        };
+                        match bg_res {
+                            Ok(outcome) => {
+                                surfaced_alerts.extend(outcome.surfaced_alerts);
+                                auto_resolved += outcome.auto_resolved;
+                            }
+                            Err(err) => {
+                                log::warn!("Super-Agent background-job patrol failed: {err:#}");
+                            }
+                        }
                         if !surfaced_alerts.is_empty() {
                             if let Ok(payload) = to_json_value(&surfaced_alerts) {
                                 events.emit(CHIEF_ALERT_EVENT, payload);
@@ -4351,9 +4642,6 @@ impl FlintNativeStore {
                                 }),
                             );
                         }
-                    }
-                    Ok(Err(err)) => {
-                        log::warn!("Super-Agent periodic patrol failed: {err:#}");
                     }
                     Err(err) => {
                         log::warn!("Super-Agent periodic patrol join error: {err}");
@@ -7451,8 +7739,15 @@ fn register_super_agent_commands(router: &mut DaemonRouter, store: Arc<FlintNati
                     parse_request(&params)?
                 };
                 let coord = store.coordinator();
+                // Attach the daemon's background-job snapshot (realtime tail
+                // lines, silence seconds, stall flags) to the matching
+                // delegations before projecting the overview wire.
+                let bg_inputs = crate::mcp_orchestration::delegation_bg_job_patrol_inputs(
+                    store.super_agent_store(),
+                )
+                .await;
                 let overview = coord
-                    .overview_for(request.mission_id)
+                    .overview_with_bg_jobs(request.mission_id, &bg_inputs)
                     .await
                     .map_err(|err| err.to_string())?;
                 // Only a host exposing the guarded mutation advertises it. Other/older
@@ -8236,11 +8531,30 @@ fn register_super_agent_commands(router: &mut DaemonRouter, store: Arc<FlintNati
             let store = Arc::clone(&store);
             async move {
                 let coord = store.coordinator();
-                let (surfaced_alerts, auto_resolved) =
-                    tokio::task::spawn_blocking(move || coord.run_chief_patrol_with_cleanup())
-                        .await
-                        .map_err(|err| err.to_string())?
-                        .map_err(|err| err.to_string())?;
+                let bg_inputs = crate::mcp_orchestration::delegation_bg_job_patrol_inputs(
+                    store.super_agent_store(),
+                )
+                .await;
+                let (mut surfaced_alerts, auto_resolved, bg_alerts) =
+                    tokio::task::spawn_blocking(move || {
+                        let (surfaced_alerts, auto_resolved) = coord
+                            .run_chief_patrol_with_cleanup()
+                            .map_err(|err| err.to_string())?;
+                        // Feed the active background-job snapshot into Lane 1's
+                        // patrol so stalls surface (and stale alerts auto-close)
+                        // on the same cadence as the chief patrol.
+                        let outcome = coord
+                            .patrol_active_bg_jobs(&bg_inputs)
+                            .map_err(|err| err.to_string())?;
+                        Ok::<_, String>((
+                            surfaced_alerts,
+                            auto_resolved + outcome.auto_resolved,
+                            outcome.surfaced_alerts,
+                        ))
+                    })
+                    .await
+                    .map_err(|err| err.to_string())??;
+                surfaced_alerts.extend(bg_alerts);
                 if !surfaced_alerts.is_empty() {
                     if let Ok(payload) = to_json_value(&surfaced_alerts) {
                         events.emit(CHIEF_ALERT_EVENT, payload);
@@ -10132,6 +10446,10 @@ mod tests {
 
     #[tokio::test]
     async fn super_agent_squad_cancel_bg_jobs_dispatch_spark_and_memory_workbench_work() {
+        // Building coordinators below re-installs the process-global wake
+        // settlement / resume / progress hooks; serialize against the
+        // mcp_orchestration hook tests through their shared guard.
+        let _bg_hook_guard = crate::mcp_orchestration::tests::bg_hook_test_lock().lock().await;
         let (dir, _store, router, events) = setup_router("native-full-surface");
 
         let squad_repo = dir.join("squad-git-repo");
@@ -10767,6 +11085,127 @@ mod tests {
         assert!(item_after["lastEventId"].as_str().is_some());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn wake_resume_and_settlement_publish_final_round_report() {
+        let user_root = fresh_temp_dir("wake-resume-final-report");
+        let roots = FlintStorageRoots::from_user_root(user_root.clone());
+        let store = Arc::new(FlintNativeStore::with_roots(roots));
+        let ctx = store.runtime_ctx();
+        let coord = store.coordinator();
+        let sa_store = store.super_agent_store().clone();
+
+        let repo = user_root.join("delegation-repo");
+        fs::create_dir_all(&repo).expect("create delegation workspace");
+        let result = coord
+            .dispatch_mission(DispatchMissionRequest {
+                caller_tier: Some(AgentTier::Chief),
+                lead_assistant_id: "lead".to_string(),
+                title: "wake state machine".to_string(),
+                workspace_path: Some(repo.to_string_lossy().into_owned()),
+                ..Default::default()
+            })
+            .expect("dispatch mission");
+        let delegation = result.delegation.expect("chief dispatch creates a delegation");
+        assert!(
+            sa_store
+                .bind_delegation(
+                    &delegation.delegation_id,
+                    DelegationBinding {
+                        target_workspace_id: "ws-test",
+                        project_workspace_id: None,
+                        session_id: "wake-session",
+                        turn_id: "dlg_turn_1",
+                        engine: "standard",
+                        reused_session: false,
+                    },
+                )
+                .expect("bind delegation"),
+            "a freshly dispatched delegation must be bindable"
+        );
+        assert!(sa_store
+            .transition_delegation(&delegation.delegation_id, DelegationStatus::Running, None)
+            .expect("transition to running"));
+
+        // Turn 1 closes while a wake job is still pending: the delegation parks
+        // in `waiting` with the first-turn report plus the waiting suffix.
+        assert!(sa_store
+            .defer_delegation_to_waiting(
+                &delegation.delegation_id,
+                &flint_super_agent::deferred_waiting_report(
+                    Some("First-round report"),
+                    &["job_x".to_string()],
+                ),
+            )
+            .expect("defer to waiting"));
+
+        // The monitor dispatches the wake turn: resume restores `running` and
+        // increments the wake round counter instead of leaving state frozen.
+        resume_delegations_for_wake(&ctx, "wake-session", "job_x");
+        let resumed = sa_store
+            .get_delegation(&delegation.delegation_id)
+            .expect("read delegation")
+            .expect("delegation exists");
+        assert_eq!(resumed.status, DelegationStatus::Running);
+        assert_eq!(
+            resumed.progress.as_ref().map(|progress| progress.wake_count),
+            Some(1),
+            "the first wake round increments wake_count"
+        );
+
+        // Live wake-round progress, as flushed by the monitor while the turn
+        // streams: round/phase/tool refresh in realtime.
+        record_wake_turn_progress(
+            &ctx,
+            "wake-session",
+            &crate::mcp_orchestration::WakeTurnObservation {
+                max_model_round_index: Some(2),
+                phase: Some(DelegationPhase::Tool),
+                last_tool_name: Some("job_status".to_string()),
+                ..Default::default()
+            },
+        );
+        let live = sa_store
+            .get_delegation(&delegation.delegation_id)
+            .expect("read delegation")
+            .expect("delegation exists");
+        let live_progress = live.progress.clone().unwrap_or_default();
+        assert_eq!(live_progress.round_index, Some(2));
+        assert_eq!(live_progress.phase, Some(DelegationPhase::Tool));
+        assert_eq!(live_progress.last_tool_name.as_deref(), Some("job_status"));
+        assert_eq!(live_progress.wake_count, 1, "progress flush preserves the round count");
+
+        // The wake turn closes with the real final report and no pending wake
+        // jobs: the delegation settles `completed` carrying the last round's
+        // report — never the first-round waiting text — which is exactly what
+        // `chief_delivery` reads from the store.
+        settle_deferred_delegations_for_session(
+            &ctx,
+            "wake-session",
+            Some(&crate::mcp_orchestration::WakeTurnObservation {
+                max_model_round_index: Some(2),
+                phase: Some(DelegationPhase::Responding),
+                final_report: Some("Second-round final report".to_string()),
+                ..Default::default()
+            }),
+        );
+        let settled = sa_store
+            .get_delegation(&delegation.delegation_id)
+            .expect("read delegation")
+            .expect("delegation exists");
+        assert_eq!(settled.status, DelegationStatus::Completed);
+        assert_eq!(
+            settled.last_report.as_deref(),
+            Some("Second-round final report"),
+            "the final report must be the last round's real output"
+        );
+        assert_eq!(
+            settled.progress.as_ref().map(|progress| progress.wake_count),
+            Some(1)
+        );
+
+        let _ = fs::remove_dir_all(&user_root);
     }
 
     #[tokio::test]
@@ -11643,7 +12082,8 @@ mod tests {
         assert_eq!(
             evt.payload["progress"],
             json!({
-                "roundIndex":1,"contextTokens":600,"lastToolName":"Read","phase":"tool"
+                "roundIndex":1,"contextTokens":600,"lastToolName":"Read","phase":"tool",
+                "wakeCount":0
             })
         );
         sink.flush().await;
@@ -11773,7 +12213,7 @@ mod tests {
         // job and without failing the delegation itself.
         crate::mcp_orchestration::mark_unrecovered_cancelled_wake(&session, "job_cancelled");
 
-        settle_deferred_delegations_for_session(&ctx, &session);
+        settle_deferred_delegations_for_session(&ctx, &session, None);
 
         let status = store
             .super_agent_store()
@@ -11809,7 +12249,7 @@ mod tests {
         // the delegation normally instead of failing it.
         crate::mcp_orchestration::clear_unrecovered_cancelled_wake(&session);
 
-        settle_deferred_delegations_for_session(&ctx, &session);
+        settle_deferred_delegations_for_session(&ctx, &session, None);
 
         let status = store
             .super_agent_store()
@@ -11906,6 +12346,7 @@ mod tests {
             status: DelegationStatus::Starting,
             execution: Default::default(),
             progress: None,
+            active_jobs: Vec::new(),
             title: title.to_string(),
             summary: summary.to_string(),
             last_report: None,

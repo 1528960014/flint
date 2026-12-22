@@ -1175,6 +1175,125 @@ pub struct DelegationProgress {
     pub last_tool_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub phase: Option<DelegationPhase>,
+    /// How many `wake_on_complete` continuation rounds the bound session has
+    /// gone through (0 for delegations without background jobs).
+    #[serde(default)]
+    pub wake_count: u32,
+}
+
+/// Tail guard for background job output: keep only the first line, truncated
+/// on a char boundary. Applied by the host before projecting job output and by
+/// the patrol when embedding a tail line into alert summaries.
+pub fn clamp_single_line(raw: &str, max_chars: usize) -> String {
+    let first_line = raw.lines().next().unwrap_or("");
+    let mut out: String = first_line.chars().take(max_chars).collect();
+    if first_line.chars().count() > max_chars {
+        out.push('…');
+    }
+    out
+}
+
+/// Byte-agnostic single-line budget for [`DelegationActiveJobView::last_output_line`].
+pub const BG_JOB_OUTPUT_LINE_MAX_CHARS: usize = 240;
+
+/// Frozen wire projection of one host-managed background job bound to a
+/// delegation session (Lane 1 contract; daemon-rpc builds these from its
+/// background job registry). New fields must keep container-level
+/// `#[serde(default)]` so older stored JSON and consumers stay compatible.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DelegationActiveJobView {
+    #[serde(default)]
+    pub job_id: String,
+    #[serde(default)]
+    pub title: String,
+    /// Host job status such as `running`, `completed`, `failed`, `cancelled`.
+    #[serde(default)]
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// Single-line tail clamped to [`BG_JOB_OUTPUT_LINE_MAX_CHARS`] chars.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_output_line: Option<String>,
+    /// RFC3339 timestamp of the last observed output line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_output_at: Option<String>,
+    #[serde(default)]
+    pub started_at: String,
+    /// Seconds since the last observed output (host clock).
+    #[serde(default)]
+    pub silent_secs: u64,
+    /// True once `silent_secs` reached the host's stall threshold.
+    #[serde(default)]
+    pub stalled: bool,
+}
+
+impl DelegationActiveJobView {
+    /// Clamp `last_output_line` to a single line of at most
+    /// [`BG_JOB_OUTPUT_LINE_MAX_CHARS`] chars. Idempotent.
+    pub fn sanitized(mut self) -> Self {
+        self.last_output_line = self
+            .last_output_line
+            .as_deref()
+            .map(|line| clamp_single_line(line, BG_JOB_OUTPUT_LINE_MAX_CHARS));
+        self
+    }
+}
+
+/// Host-injected snapshot of one delegation session's background jobs plus the
+/// failure counters the host observed for that session. Lane 2 (daemon-rpc)
+/// passes these to `SuperAgentCoordinator::patrol_active_bg_jobs` and
+/// `attach_active_jobs`; the snapshot must be complete for the delegation.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DelegationBgJobPatrolInput {
+    /// Delegation session the jobs are bound to.
+    #[serde(default)]
+    pub delegation_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mission_id: Option<String>,
+    #[serde(default)]
+    pub jobs: Vec<DelegationActiveJobView>,
+    /// Consecutive failed background job finishes observed for this session.
+    #[serde(default)]
+    pub recent_consecutive_failures: u32,
+    /// e.g. the job cwd disagrees with the delegation workspace directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd_mismatch_hint: Option<String>,
+}
+
+/// Patrol thresholds for host background jobs (parameter-injected so the
+/// host can tune per call; defaults follow the Lane 1 contract: 180s of
+/// silence, 2 consecutive failures).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BgJobPatrolConfig {
+    pub stalled_silent_threshold_secs: u64,
+    pub consecutive_failures_threshold: u32,
+}
+
+pub const DEFAULT_BG_JOB_STALLED_SILENT_SECS: u64 = 180;
+pub const DEFAULT_BG_JOB_CONSECUTIVE_FAILURES: u32 = 2;
+
+impl Default for BgJobPatrolConfig {
+    fn default() -> Self {
+        Self {
+            stalled_silent_threshold_secs: DEFAULT_BG_JOB_STALLED_SILENT_SECS,
+            consecutive_failures_threshold: DEFAULT_BG_JOB_CONSECUTIVE_FAILURES,
+        }
+    }
+}
+
+/// Result of one background-job patrol round.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BgJobPatrolOutcome {
+    /// Alerts newly surfaced (or re-surfaced after cooldown) by this round.
+    #[serde(default)]
+    pub surfaced_alerts: Vec<ProactiveAlert>,
+    /// Active `stalled_bg_job` alerts auto-closed because their job resumed
+    /// output, exited, or disappeared from the snapshot.
+    #[serde(default)]
+    pub auto_resolved: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1198,6 +1317,10 @@ pub struct DelegationRecord {
     pub execution: DelegationExecutionOptions,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<DelegationProgress>,
+    /// Host-injected projection of the delegation session's active background
+    /// jobs. Runtime-only: never persisted in the delegations table.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_jobs: Vec<DelegationActiveJobView>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -1562,6 +1685,7 @@ pub struct BatchApprovalResult {
 pub enum ProactiveAlertKind {
     CrossAssistantConflict,
     StalledWorker,
+    StalledBgJob,
     BatchReadyForApproval,
     InterruptedRecovery,
     CrossDomainSuggestion,
@@ -1572,6 +1696,7 @@ impl ProactiveAlertKind {
         match self {
             Self::CrossAssistantConflict => "cross_assistant_conflict",
             Self::StalledWorker => "stalled_worker",
+            Self::StalledBgJob => "stalled_bg_job",
             Self::BatchReadyForApproval => "batch_ready_for_approval",
             Self::InterruptedRecovery => "interrupted_recovery",
             Self::CrossDomainSuggestion => "cross_domain_suggestion",
@@ -1582,6 +1707,7 @@ impl ProactiveAlertKind {
         match raw {
             "cross_assistant_conflict" => Self::CrossAssistantConflict,
             "stalled_worker" => Self::StalledWorker,
+            "stalled_bg_job" => Self::StalledBgJob,
             "batch_ready_for_approval" => Self::BatchReadyForApproval,
             "interrupted_recovery" => Self::InterruptedRecovery,
             "cross_domain_suggestion" => Self::CrossDomainSuggestion,

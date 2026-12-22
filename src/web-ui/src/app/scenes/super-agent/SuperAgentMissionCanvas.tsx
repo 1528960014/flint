@@ -39,7 +39,7 @@ import type {
   WorkflowDraftStep,
 } from '@/core/super-agent';
 import { pickExecutionOptions } from '@/core/super-agent/types';
-import { DelegationProgressLine } from './DelegationProgressLine';
+import { DelegationActiveJobsStrip, DelegationProgressLine } from './DelegationProgressLine';
 import { canApproveItem, canDiscardItem } from './SuperAgentApprovalsSection';
 import { ExecutionSettings, MissionExecutionSettings, type DispatchSettingsSeed } from './ExecutionSettings';
 import type { ProjectRepoOption } from './DispatchMissionModal';
@@ -1789,10 +1789,12 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
                     {node.title}
                   </div>
                   <div className="sa2-mc-node__sub" title={node.subtitle}>
-                    {node.delegation?.progress && node.tone === 'running'
+                    {node.delegation && node.tone === 'running'
+                      && (node.delegation.progress || node.delegation.activeJobs?.length)
                       ? (
                         <DelegationProgressLine
                           progress={node.delegation.progress}
+                          activeJobs={node.delegation.activeJobs}
                           delegationId={node.delegation.delegationId}
                           compact
                         />
@@ -2112,7 +2114,16 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
             </div>
 
             <p className="sa2-mc-inspector__desc">{selectedNode.subtitle}</p>
-            {selectedNode.delegation?.progress && <DelegationProgressLine progress={selectedNode.delegation.progress} />}
+            {selectedNode.delegation
+              && (selectedNode.delegation.progress || selectedNode.delegation.activeJobs?.length) && (
+              <>
+                <DelegationProgressLine
+                  progress={selectedNode.delegation.progress}
+                  activeJobs={selectedNode.delegation.activeJobs}
+                />
+                <DelegationActiveJobsStrip jobs={selectedNode.delegation.activeJobs} />
+              </>
+            )}
             {selectedNode.mission && (selectedNode.kind === 'mission' || selectedNode.kind === 'worker') && (
               <MissionExecutionSettings mission={selectedNode.mission} delegation={selectedNode.delegation}
                 worker={selectedWorker ?? effectiveScope?.entries.find((e) => e.mission.id === selectedNode.mission?.id)?.workers[0]}

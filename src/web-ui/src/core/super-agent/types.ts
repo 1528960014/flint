@@ -94,6 +94,7 @@ export type ApprovalDecision = 'approve' | 'reject';
 export type ProactiveAlertKind =
   | 'cross_assistant_conflict'
   | 'stalled_worker'
+  | 'stalled_bg_job'
   | 'batch_ready_for_approval'
   | 'interrupted_recovery'
   | 'cross_domain_suggestion';
@@ -222,10 +223,36 @@ export interface DelegationProgress {
   contextTokens?: number;
   lastToolName?: string;
   phase?: 'model' | 'thinking' | 'responding' | 'tool' | 'planning' | 'unknown';
+  /** How many `wake_on_complete` continuation rounds the bound session has
+   * gone through (0 for delegations without background jobs). */
+  wakeCount?: number;
+}
+
+/** Wire view of one host-managed background job bound to a delegation session
+ * (Lane 1 contract in `src/crates/flint/super-agent/src/types.rs`). Every field
+ * degrades gracefully when an older host omits it. */
+export interface DelegationActiveJobView {
+  jobId: string;
+  title: string;
+  /** Host job status such as `running`, `completed`, `failed`, `cancelled`. */
+  status: string;
+  cwd?: string;
+  /** Single-line tail already clamped to 240 chars by the host. */
+  lastOutputLine?: string;
+  /** RFC3339 timestamp of the last observed output line. */
+  lastOutputAt?: string;
+  startedAt: string;
+  /** Seconds since the last observed output (host clock). */
+  silentSecs?: number;
+  /** True once `silentSecs` reached the host's stall threshold. */
+  stalled?: boolean;
 }
 
 export interface DelegationRecord extends StoredExecutionOptions {
   progress?: DelegationProgress | null;
+  /** Host-injected projection of the delegation session's active background
+   * jobs. Runtime-only: absent on older hosts and never persisted. */
+  activeJobs?: DelegationActiveJobView[];
   delegationId: string;
   missionId: string;
   targetAssistantId: string;

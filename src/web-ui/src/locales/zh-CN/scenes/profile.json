@@ -482,7 +482,21 @@
       "responding": "输出中",
       "planning": "更新计划",
       "tool": "工具活动",
-      "lastTool": "最近工具：{{name}}"
+      "lastTool": "最近工具：{{name}}",
+      "wakeBadge": "续跑×{{count}}",
+      "wakeBadgeTitle": "会话已因后台作业完成自动续跑 {{count}} 轮",
+      "silentBadge": "静默 {{duration}}",
+      "silentBadgeTitle": "已 {{duration}} 没有新输出，后台作业疑似卡住"
+    },
+    "activeJobs": {
+      "title": "{{count}} 个后台作业",
+      "statusRunning": "运行中",
+      "statusStarting": "启动中",
+      "statusCompleted": "已完成",
+      "statusFailed": "失败",
+      "statusCancelled": "已取消",
+      "silentTitle": "最近一次输出在 {{duration}} 前",
+      "consecutiveFailures": "连续失败 {{count}} 次"
     },
     "leadSwitcherLabel": "切换指挥视角",
     "canvasLabel": "任务编排与子代理拓扑",
@@ -710,6 +724,7 @@
       "alertKind": {
         "cross_assistant_conflict": "跨助理冲突",
         "stalled_worker": "停滞任务",
+        "stalled_bg_job": "后台作业停滞",
         "batch_ready_for_approval": "待批量过审",
         "interrupted_recovery": "中断恢复"
       },

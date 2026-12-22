@@ -18,6 +18,9 @@ use chrono::{DateTime, Duration, Utc};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use crate::bg_job_patrol::{
+    attach_active_jobs, bg_job_dedup_delegation_id, build_bg_job_alerts,
+};
 use crate::memory_bridge::ChiefMemoryBridge;
 use crate::store::write_scope::Repository;
 use crate::store::{require_non_empty, ActivityReceipt, StallSnapshot, SuperAgentStore};
@@ -26,8 +29,9 @@ use crate::types::{
     normalize_reasoning_effort, normalize_service_tier, now_rfc3339, resolve_effective_fast_mode,
     resolve_worker_engine, validate_delegation_edge, ActiveThreadEntry, ActiveThreadStatus,
     AgentTier, ApprovalDecision, ApprovalItem, ApprovalKind, ApprovalResolutionItem,
-    ApprovalStatus, BatchApprovalResult, CancelMissionDetailedResult, ChiefConfig,
-    ChiefConfigPatch, DelegationRecord, DelegationSettlement, DelegationStatus, DigestCategory,
+    ApprovalStatus, BatchApprovalResult, BgJobPatrolConfig, BgJobPatrolOutcome,
+    CancelMissionDetailedResult, ChiefConfig, ChiefConfigPatch, DelegationBgJobPatrolInput,
+    DelegationRecord, DelegationSettlement, DelegationStatus, DigestCategory,
     DismissAlertsResult, DispatchMissionRequest, DispatchMissionResult, HandoffOutcome,
     LaunchWorkflowDraftResult, MergeReview, MissionArtifact, MissionKind, MissionRecord,
     MissionStatus, NoSessionWakeJobs, ProactiveAlert, ProactiveAlertKind, ProactiveAlertStatus,
@@ -1004,6 +1008,7 @@ impl SuperAgentCoordinator {
                 status: initial_delegation_status,
                 execution: (&mandate).into(),
                 progress: None,
+                active_jobs: Vec::new(),
                 title,
                 summary: mission.summary.clone(),
                 last_report: None,
@@ -2302,6 +2307,96 @@ impl SuperAgentCoordinator {
         Ok((surfaced, auto_resolved))
     }
 
+    /// Syncs `stalled_bg_job` alerts against the host-injected background-job
+    /// snapshot (Lane 1 contract; daemon-rpc owns the job registry). Idempotent
+    /// for unchanged snapshots, and auto-resolves active alerts whose job
+    /// resumed output, exited, or disappeared from the snapshot, so no zombie
+    /// red dot survives. Not gated on `proactive_enabled`: the host explicitly
+    /// requests this sync.
+    pub fn patrol_active_bg_jobs(
+        &self,
+        inputs: &[DelegationBgJobPatrolInput],
+    ) -> Result<BgJobPatrolOutcome> {
+        self.patrol_active_bg_jobs_with_config(inputs, BgJobPatrolConfig::default())
+    }
+
+    /// Like [`Self::patrol_active_bg_jobs`] with explicit thresholds.
+    pub fn patrol_active_bg_jobs_with_config(
+        &self,
+        inputs: &[DelegationBgJobPatrolInput],
+        cfg: BgJobPatrolConfig,
+    ) -> Result<BgJobPatrolOutcome> {
+        let now_dt = Utc::now();
+        let now_str = now_dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let cooldown_secs = self
+            .store
+            .get_chief_config()
+            .map(|c| c.patrol_cooldown_secs)
+            .unwrap_or(300);
+        let cooldown_until = (now_dt + Duration::seconds(cooldown_secs))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+
+        let desired = build_bg_job_alerts(inputs, &cfg, &now_str, &cooldown_until);
+        let desired_keys: HashSet<String> =
+            desired.iter().map(|a| a.dedup_key.clone()).collect();
+
+        // Route alerts to the delegation's target assistant for the dashboard.
+        let mut surfaced = Vec::with_capacity(desired.len());
+        for mut alert in desired {
+            if let Some(delegation_id) = alert
+                .draft_action
+                .as_ref()
+                .and_then(|v| v.get("delegationId"))
+                .and_then(Value::as_str)
+            {
+                if let Ok(Some(d)) = self.store.get_delegation(delegation_id) {
+                    alert.related_assistant_ids = vec![d.target_assistant_id];
+                }
+            }
+            if let Some(created) = self.store.upsert_proactive_alert(&alert)? {
+                surfaced.push(created);
+            }
+        }
+
+        // Auto-resolve every still-active background-job alert that this
+        // snapshot no longer demands (job resumed output, exited, or the
+        // failing session recovered). A past cooldown lets a genuinely new
+        // stall surface again immediately.
+        let expired_cooldown = (now_dt - Duration::seconds(1))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let mut auto_resolved = 0usize;
+        for alert in self.store.list_alerts(Some(ProactiveAlertStatus::Active))? {
+            if alert.kind != ProactiveAlertKind::StalledBgJob
+                || desired_keys.contains(&alert.dedup_key)
+            {
+                continue;
+            }
+            if self.store.set_alert_status(
+                &alert.id,
+                ProactiveAlertStatus::Dismissed,
+                Some(&expired_cooldown),
+            )? {
+                auto_resolved += 1;
+            }
+        }
+        Ok(BgJobPatrolOutcome {
+            surfaced_alerts: surfaced,
+            auto_resolved,
+        })
+    }
+
+    /// Overview projection with the host's background jobs attached to their
+    /// delegations (`DelegationRecord::active_jobs`).
+    pub async fn overview_with_bg_jobs(
+        &self,
+        mission_id: Option<String>,
+        bg_jobs: &[DelegationBgJobPatrolInput],
+    ) -> Result<SuperAgentOverview> {
+        let mut overview = self.overview_for(mission_id).await?;
+        attach_active_jobs(&mut overview.delegations, bg_jobs);
+        Ok(overview)
+    }
+
     /// Auto-closes stale active alerts (`stalled_worker`, `cross_assistant_conflict`)
     /// and resolves `conflict` threads in `active_threads` once their underlying
     /// delegation/worker settled or directory concurrency dropped back to `<= 1`.
@@ -2316,7 +2411,9 @@ impl SuperAgentCoordinator {
         let has_candidate_alerts = active_alerts.iter().any(|a| {
             matches!(
                 a.kind,
-                ProactiveAlertKind::StalledWorker | ProactiveAlertKind::CrossAssistantConflict
+                ProactiveAlertKind::StalledWorker
+                    | ProactiveAlertKind::StalledBgJob
+                    | ProactiveAlertKind::CrossAssistantConflict
             )
         });
         let has_conflict_threads = active_threads
@@ -2399,6 +2496,38 @@ impl SuperAgentCoordinator {
                             .any(|m| m.id == mission_id && m.status == MissionStatus::Planned)
                     } else {
                         false
+                    };
+                    if should_close
+                        && self.store.set_alert_status(
+                            &alert.id,
+                            ProactiveAlertStatus::Dismissed,
+                            Some(&expired_cooldown),
+                        )?
+                    {
+                        closed += 1;
+                    }
+                }
+                ProactiveAlertKind::StalledBgJob => {
+                    // Background-job alerts stay open while the bound
+                    // delegation is still live (Starting/Running/Waiting — a
+                    // Waiting delegation may still be parked on the very job
+                    // that raised the alert) and close once it settles, even
+                    // if the host never reported the job snapshot again.
+                    let should_close = match alert
+                        .dedup_key
+                        .strip_prefix("stalled_bg_job:")
+                        .and_then(bg_job_dedup_delegation_id)
+                        .or_else(|| {
+                            alert
+                                .draft_action
+                                .as_ref()
+                                .and_then(|v| v.get("delegationId"))
+                                .and_then(Value::as_str)
+                        }) {
+                        Some(delegation_id) => !delegations.iter().any(|d| {
+                            d.delegation_id == delegation_id && d.status.is_active()
+                        }),
+                        None => true,
                     };
                     if should_close
                         && self.store.set_alert_status(

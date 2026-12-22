@@ -2748,6 +2748,7 @@ fn read_delegation(row: &Row<'_>) -> rusqlite::Result<DelegationRecord> {
             .get::<_, Option<String>>(16)?
             .map(|json| parse_delegation_json(&json, 16))
             .transpose()?,
+        active_jobs: Vec::new(),
     })
 }
 

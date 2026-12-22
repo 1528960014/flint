@@ -482,7 +482,21 @@
       "responding": "Writing",
       "planning": "Updating plan",
       "tool": "Tool activity",
-      "lastTool": "Last tool: {{name}}"
+      "lastTool": "Last tool: {{name}}",
+      "wakeBadge": "woke ×{{count}}",
+      "wakeBadgeTitle": "Session auto-resumed {{count}} time(s) on background job completion",
+      "silentBadge": "Silent {{duration}}",
+      "silentBadgeTitle": "No new output for {{duration}}; the background job may be stalled"
+    },
+    "activeJobs": {
+      "title": "{{count}} background job(s)",
+      "statusRunning": "Running",
+      "statusStarting": "Starting",
+      "statusCompleted": "Completed",
+      "statusFailed": "Failed",
+      "statusCancelled": "Cancelled",
+      "silentTitle": "Last output {{duration}} ago",
+      "consecutiveFailures": "{{count}} consecutive failure(s)"
     },
     "leadSwitcherLabel": "Switch command perspective",
     "canvasLabel": "Mission orchestration and worker topology",
@@ -710,6 +724,7 @@
       "alertKind": {
         "cross_assistant_conflict": "Cross-Assistant Conflict",
         "stalled_worker": "Stalled Worker",
+        "stalled_bg_job": "Stalled Background Job",
         "batch_ready_for_approval": "Ready for Approval",
         "interrupted_recovery": "Interrupted Recovery"
       },

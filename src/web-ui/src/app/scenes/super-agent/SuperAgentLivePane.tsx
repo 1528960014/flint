@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Archive, ArrowLeft, ArrowUp, ExternalLink, Eye, MessageSquare, Plus, RotateCcw, Square } from 'lucide-react';
 import { Button } from '@openbitfun/ui';
 import { AssistantAvatar } from '@/app/components/AssistantAvatar';
-import { DelegationProgressLine } from './DelegationProgressLine';
+import { DelegationActiveJobsStrip, DelegationProgressLine } from './DelegationProgressLine';
 import { MissionExecutionSettings, type DispatchSettingsSeed } from './ExecutionSettings';
 import ChatPane from '@/app/scenes/session/ChatPane';
 import type { ChatInputRegistration, ChatInputSubmission } from '@/flow_chat/components/chatInputRegistration';
@@ -642,11 +642,16 @@ const SuperAgentLivePane: React.FC<SuperAgentLivePaneProps> = ({
 
       {showingAssignedSession && resolved.mission && (resolved.delegation || resolved.worker) && (
         <div className="sa2-live-telemetry">
-          {target.type !== 'worker' && resolved.delegation?.progress && (
-            <DelegationProgressLine
-              progress={resolved.delegation.progress}
-              delegationId={resolved.delegation.delegationId}
-            />
+          {target.type !== 'worker' && resolved.delegation
+            && (resolved.delegation.progress || resolved.delegation.activeJobs?.length) && (
+            <>
+              <DelegationProgressLine
+                progress={resolved.delegation.progress}
+                activeJobs={resolved.delegation.activeJobs}
+                delegationId={resolved.delegation.delegationId}
+              />
+              <DelegationActiveJobsStrip jobs={resolved.delegation.activeJobs} />
+            </>
           )}
           <MissionExecutionSettings mission={resolved.mission} worker={resolved.worker}
             delegation={target.type === 'worker' ? undefined : resolved.delegation} onConfigure={onConfigureDispatch}

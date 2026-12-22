@@ -33,6 +33,7 @@ fn delegation(status: DelegationStatus) -> DelegationRecord {
         last_report: Some("delegation report".into()),
         execution: Default::default(),
         progress: None,
+        active_jobs: Vec::new(),
         created_at: now_rfc3339(),
         updated_at: now_rfc3339(),
     }

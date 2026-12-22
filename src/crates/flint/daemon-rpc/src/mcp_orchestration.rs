@@ -41,7 +41,9 @@ use flint_memory2::mcp_tools::{
 };
 use flint_memory2::{MemoryRoots, VaultSecretStore};
 use flint_super_agent::{
-    AssistantSessionSummary, ListAssistantSessionsRequest, ListAssistantSessionsResponse,
+    AssistantSessionSummary, DelegationActiveJobView, DelegationBgJobPatrolInput, DelegationPhase,
+    DelegationRecord, DelegationStatus, ListAssistantSessionsRequest, ListAssistantSessionsResponse,
+    SuperAgentStore, DEFAULT_BG_JOB_STALLED_SILENT_SECS,
 };
 use openbitfun_core::flint_mcp_orchestration::{
     acp_injection::authenticate_loopback_caller, build_injection, generate_session_token,
@@ -99,13 +101,8 @@ pub(crate) const BG_JOB_WAKEUP_ORIGIN: &str = "flint_bg_job";
 // emits a terminal event (e.g. exotic engine), settlement re-runs anyway. The
 // hook is probe-gated, so a premature call re-defers instead of settling.
 const BG_JOB_WAKEUP_TURN_GRACE: Duration = Duration::from_secs(2 * 60 * 60);
-/// Turn lifecycle events whose payload carries `sessionId`; a wake job's
-/// deferred delegation settles only after one of these closes the wakeup turn.
-const BG_JOB_TURN_CLOSE_EVENTS: [&str; 3] = [
-    "agentic://dialog-turn-completed",
-    "agentic://dialog-turn-failed",
-    "agentic://dialog-turn-cancelled",
-];
+/// Throttle for live wake-round progress writes while the wakeup turn streams.
+const WAKE_PROGRESS_FLUSH_INTERVAL: Duration = Duration::from_secs(2);
 
 /// Canonical local workspace root used as the isolation key for MCP tokens,
 /// item queries, and worker operations. Remote, relative, or traversal paths
@@ -729,27 +726,93 @@ async fn cancel_live_bg_job(
     Ok(view)
 }
 
-/// Waits until `session_id`'s just-dispatched wakeup turn closes, with a
-/// bounded timeout so deferred settlements can never wait forever.
-async fn wait_for_session_turn_close(
+/// Waits until `session_id`'s just-dispatched wakeup turn closes, observing the
+/// turn's host events while it runs: round/tool/text events build a live
+/// [`WakeTurnObservation`] (flushed through `on_progress` at a throttled
+/// interval) and the terminal event captures the final round's real report
+/// text. Bounded by [`BG_JOB_WAKEUP_TURN_GRACE`] so deferred settlements can
+/// never wait forever; the partial observation is returned either way.
+async fn observe_wake_turn_close(
     rx: &mut tokio::sync::broadcast::Receiver<crate::HostEventEnvelope>,
     session_id: &str,
-) {
+    mut on_progress: impl FnMut(&WakeTurnObservation),
+) -> WakeTurnObservation {
     let deadline = tokio::time::Instant::now() + BG_JOB_WAKEUP_TURN_GRACE;
+    let mut observation = WakeTurnObservation::default();
+    let mut last_flush = tokio::time::Instant::now();
     loop {
         tokio::select! {
-            _ = tokio::time::sleep_until(deadline) => return,
+            _ = tokio::time::sleep_until(deadline) => return observation,
             recv = rx.recv() => match recv {
                 Ok(env) => {
                     if env.payload.get("sessionId").and_then(Value::as_str) != Some(session_id) {
                         continue;
                     }
-                    if BG_JOB_TURN_CLOSE_EVENTS.contains(&env.event.as_str()) {
-                        return;
+                    match env.event.as_str() {
+                        "agentic://model-round-started" => {
+                            if let Some(index) = env.payload["roundIndex"].as_u64() {
+                                observation.max_model_round_index =
+                                    Some(observation.max_model_round_index.unwrap_or(0).max(index));
+                            }
+                            observation.phase = Some(DelegationPhase::Model);
+                        }
+                        "agentic://tool-event"
+                            if env.payload["toolEvent"].as_object().is_some_and(|e| !e.is_empty()) =>
+                        {
+                            let tool = &env.payload["toolEvent"];
+                            if let Some(name) = tool["effective_tool_name"]
+                                .as_str()
+                                .or_else(|| tool["tool_name"].as_str())
+                                .filter(|name| !name.is_empty())
+                            {
+                                observation.last_tool_name =
+                                    Some(name.chars().take(120).collect());
+                            }
+                            observation.phase = Some(DelegationPhase::Tool);
+                        }
+                        "agentic://text-chunk"
+                            if env.payload["text"].as_str().is_some_and(|s| !s.is_empty()) =>
+                        {
+                            observation.phase = Some(if env.payload["contentType"] == "thinking" {
+                                DelegationPhase::Thinking
+                            } else {
+                                DelegationPhase::Responding
+                            });
+                        }
+                        "agentic://dialog-turn-completed" => {
+                            observation.final_report = env.payload["finalText"]
+                                .as_str()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned);
+                            return observation;
+                        }
+                        "agentic://dialog-turn-failed" => {
+                            observation.turn_failed = true;
+                            observation.final_report = ["error", "finalText"]
+                                .iter()
+                                .find_map(|key| {
+                                    env.payload[key]
+                                        .as_str()
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                        .map(str::to_owned)
+                                });
+                            return observation;
+                        }
+                        "agentic://dialog-turn-cancelled" => {
+                            observation.turn_cancelled = true;
+                            return observation;
+                        }
+                        _ => {}
+                    }
+                    if last_flush.elapsed() >= WAKE_PROGRESS_FLUSH_INTERVAL {
+                        on_progress(&observation);
+                        last_flush = tokio::time::Instant::now();
                     }
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return observation,
             },
         }
     }
@@ -757,7 +820,10 @@ async fn wait_for_session_turn_close(
 
 /// Hook invoked after a wake-type background job and its wakeup turn have
 /// closed; the Super-Agent runtime uses it to re-run deferred settlements.
-pub type WakeSettlementHook = Arc<dyn Fn(&str) + Send + Sync>;
+/// The observation carries what the daemon saw while the wake turn ran, so
+/// the settlement can use the final round's real report instead of the stale
+/// first-turn text. `None` when no wake turn was dispatched or observed.
+pub type WakeSettlementHook = Arc<dyn Fn(&str, Option<WakeTurnObservation>) + Send + Sync>;
 
 static LIVE_BG_JOB_ADAPTER: StdMutex<Option<DaemonMcpRuntimeAdapter>> = StdMutex::new(None);
 
@@ -787,6 +853,296 @@ pub fn set_wake_settlement_hook(hook: WakeSettlementHook) {
 
 fn wake_settlement_hook() -> Option<WakeSettlementHook> {
     WAKE_SETTLEMENT_HOOK.lock().ok().and_then(|guard| guard.clone())
+}
+
+/// What the daemon observed while a `wake_on_complete` wakeup turn ran in the
+/// owning session, streamed by the background-job monitor and finalized when
+/// the turn closed. Kernel rounds count from one and ACP rounds from zero, so
+/// `max_model_round_index` is raw and the consumer applies the engine offset.
+#[derive(Debug, Clone, Default)]
+pub struct WakeTurnObservation {
+    pub max_model_round_index: Option<u64>,
+    pub phase: Option<DelegationPhase>,
+    pub last_tool_name: Option<String>,
+    /// `finalText` of a completed turn, or the failure text of a failed one.
+    pub final_report: Option<String>,
+    pub turn_failed: bool,
+    pub turn_cancelled: bool,
+}
+
+pub type WakeResumeHook = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
+static WAKE_RESUME_HOOK: StdMutex<Option<WakeResumeHook>> = StdMutex::new(None);
+
+/// Installs the hook the background-job monitor calls right after a wakeup
+/// turn is dispatched into a session, so parked delegations resume (`waiting`
+/// → `running`, `wake_count` incremented) for the continuation round instead
+/// of freezing at the first turn.
+pub fn set_wake_resume_hook(hook: WakeResumeHook) {
+    if let Ok(mut guard) = WAKE_RESUME_HOOK.lock() {
+        *guard = Some(hook);
+    }
+}
+
+fn wake_resume_hook() -> Option<WakeResumeHook> {
+    WAKE_RESUME_HOOK.lock().ok().and_then(|guard| guard.clone())
+}
+
+pub type WakeProgressHook = Arc<dyn Fn(&str, WakeTurnObservation) + Send + Sync>;
+
+static WAKE_PROGRESS_HOOK: StdMutex<Option<WakeProgressHook>> = StdMutex::new(None);
+
+/// Installs the hook the background-job monitor calls (throttled) while a wake
+/// turn streams, so delegation progress (`round_index`/`phase`/`last_tool_name`
+/// /`updated_at`) refreshes in realtime during continuation rounds.
+pub fn set_wake_progress_hook(hook: WakeProgressHook) {
+    if let Ok(mut guard) = WAKE_PROGRESS_HOOK.lock() {
+        *guard = Some(hook);
+    }
+}
+
+fn wake_progress_hook() -> Option<WakeProgressHook> {
+    WAKE_PROGRESS_HOOK.lock().ok().and_then(|guard| guard.clone())
+}
+
+/// Delegation ids the settlement/failure entries may move out of `running`
+/// again: only delegations a wake resume actually transitioned. Keyed by
+/// session; normal first-turn `running` delegations never appear here.
+static WAKE_RESUMED_DELEGATIONS: std::sync::LazyLock<StdMutex<HashMap<String, Vec<String>>>> =
+    std::sync::LazyLock::new(|| StdMutex::new(HashMap::new()));
+
+pub(crate) fn mark_wake_resumed(session_id: &str, delegation_id: &str) {
+    if session_id.trim().is_empty() || delegation_id.trim().is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = WAKE_RESUMED_DELEGATIONS.lock() {
+        let entries = guard.entry(session_id.to_string()).or_default();
+        if !entries.contains(&delegation_id.to_string()) {
+            entries.push(delegation_id.to_string());
+        }
+    }
+}
+
+pub(crate) fn peek_wake_resumed(session_id: &str) -> Vec<String> {
+    WAKE_RESUMED_DELEGATIONS
+        .lock()
+        .ok()
+        .and_then(|guard| guard.get(session_id).cloned())
+        .unwrap_or_default()
+}
+
+pub(crate) fn take_wake_resumed(session_id: &str) -> Vec<String> {
+    WAKE_RESUMED_DELEGATIONS
+        .lock()
+        .ok()
+        .and_then(|mut guard| guard.remove(session_id))
+        .unwrap_or_default()
+}
+
+/// Workspace directory of the Super-Agent delegation bound to `session_id`:
+/// the delegation's mission `workspace_path`, else the local root registered
+/// for the delegation's `project_workspace_id`. `None` when the session has no
+/// bound delegation or the resolved path is not an existing directory.
+pub(crate) async fn delegation_workspace_for_session(
+    adapter: &DaemonMcpRuntimeAdapter,
+    session_id: &str,
+) -> Option<PathBuf> {
+    if session_id.is_empty() {
+        return None;
+    }
+    let store = adapter.flint_native.super_agent_store();
+    let delegations = store.list_delegations().ok()?;
+    let rank = |delegation: &DelegationRecord| match delegation.status {
+        DelegationStatus::Running | DelegationStatus::Waiting => 2,
+        DelegationStatus::Starting => 1,
+        _ => 0,
+    };
+    let delegation = delegations
+        .into_iter()
+        .filter(|delegation| delegation.session_id.as_deref() == Some(session_id))
+        .max_by_key(|delegation| (rank(delegation), delegation.updated_at.clone()))?;
+    let mission_workspace = store
+        .get_mission(&delegation.mission_id)
+        .ok()
+        .flatten()
+        .and_then(|mission| mission.workspace_path.clone())
+        .map(|path| path.trim().to_string())
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from);
+    let project_workspace = match delegation.project_workspace_id.as_deref() {
+        Some(id) if !id.trim().is_empty() => {
+            adapter.workspaces.get_workspace_root(id.trim()).await
+        }
+        _ => None,
+    };
+    mission_workspace
+        .or(project_workspace)
+        .filter(|path| path.is_dir())
+}
+
+/// Cap per delegation so a long job history cannot bloat overview/patrol.
+const BG_JOB_PATROL_MAX_JOBS_PER_DELEGATION: usize = 8;
+
+/// Every non-dismissed background job known to the daemon: live views win over
+/// their persisted metadata, newest first.
+async fn snapshot_bg_job_views(adapter: &DaemonMcpRuntimeAdapter) -> Vec<DaemonBackgroundJobView> {
+    let mut by_id: HashMap<String, DaemonBackgroundJobView> = HashMap::new();
+    let jobs_dir = adapter.flint_native.bg_jobs_dir().to_path_buf();
+    if let Ok(entries) = std::fs::read_dir(&jobs_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            if let Ok(raw) = std::fs::read_to_string(&path) {
+                if let Ok(job) = serde_json::from_str::<DaemonBackgroundJobView>(&raw) {
+                    by_id.insert(job.id.clone(), job);
+                }
+            }
+        }
+    }
+    let live_entries: Vec<Arc<TokioMutex<LiveBackgroundJob>>> = adapter
+        .live_bg_jobs
+        .lock()
+        .await
+        .by_id
+        .values()
+        .cloned()
+        .collect();
+    for live in live_entries {
+        let guard = live.lock().await;
+        by_id.insert(guard.view.id.clone(), guard.view.clone());
+    }
+    let mut jobs: Vec<DaemonBackgroundJobView> =
+        by_id.into_values().filter(|job| !job.dismissed).collect();
+    jobs.sort_by(|a, b| b.started_at.cmp(&a.started_at).then_with(|| a.id.cmp(&b.id)));
+    jobs
+}
+
+/// Lane 1 wire projection of one background job with realtime silence
+/// telemetry: terminal jobs report zero silence (only running jobs stall).
+fn bg_job_patrol_view(
+    job: &DaemonBackgroundJobView,
+    now: chrono::DateTime<chrono::Utc>,
+) -> DelegationActiveJobView {
+    let running = job.status.is_active();
+    let silent_secs = if running {
+        job.last_output_at
+            .as_deref()
+            .filter(|raw| !raw.trim().is_empty())
+            .or(Some(job.started_at.as_str()))
+            .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
+            .map(|parsed| parsed.with_timezone(&chrono::Utc))
+            .map(|last| now.signed_duration_since(last).num_seconds().max(0) as u64)
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    DelegationActiveJobView {
+        job_id: job.id.clone(),
+        title: job.title.clone(),
+        status: job.status.as_str().to_string(),
+        cwd: (!job.cwd.trim().is_empty()).then(|| job.cwd.clone()),
+        last_output_line: job.last_output_line.clone(),
+        last_output_at: job.last_output_at.clone(),
+        started_at: job.started_at.clone(),
+        silent_secs,
+        stalled: running && silent_secs >= DEFAULT_BG_JOB_STALLED_SILENT_SECS,
+    }
+}
+
+/// cwd-mismatch hint for the patrol snapshot: the job runs outside the
+/// delegation's workspace directory (e.g. drifted into the assistant's
+/// personal workspace while the delegation executes inside a repository).
+fn bg_job_cwd_mismatch_hint(
+    workspace: Option<&Path>,
+    jobs: &[DaemonBackgroundJobView],
+) -> Option<String> {
+    let workspace = workspace?;
+    let workspace_canonical = dunce::canonicalize(workspace).ok()?;
+    jobs.iter().find_map(|job| {
+        if job.cwd.trim().is_empty() {
+            return None;
+        }
+        let Ok(cwd) = dunce::canonicalize(Path::new(&job.cwd)) else {
+            return None;
+        };
+        if cwd == workspace_canonical || cwd.starts_with(&workspace_canonical) {
+            return None;
+        }
+        Some(format!(
+            "job {} runs with cwd {} outside the delegation workspace {}",
+            job.id,
+            job.cwd,
+            workspace.display()
+        ))
+    })
+}
+
+/// Builds the Lane 1 patrol snapshot: for every delegation with bound
+/// background jobs (active plus recent finishes), realtime `silent_secs` /
+/// `stalled` per job, the trailing consecutive-failure count, and a
+/// cwd-mismatch hint. Hosts feed the result to
+/// `SuperAgentCoordinator::patrol_active_bg_jobs` and `overview_with_bg_jobs`.
+pub(crate) async fn delegation_bg_job_patrol_inputs(
+    store: &SuperAgentStore,
+) -> Vec<DelegationBgJobPatrolInput> {
+    let Some(adapter) = live_bg_job_adapter() else {
+        return Vec::new();
+    };
+    let jobs = snapshot_bg_job_views(&adapter).await;
+    if jobs.is_empty() {
+        return Vec::new();
+    }
+    let Ok(delegations) = store.list_delegations() else {
+        return Vec::new();
+    };
+    let mut by_session: HashMap<&str, Vec<&DaemonBackgroundJobView>> = HashMap::new();
+    for job in &jobs {
+        if job.session_id.trim().is_empty() {
+            continue;
+        }
+        by_session
+            .entry(job.session_id.as_str())
+            .or_default()
+            .push(job);
+    }
+    let now = chrono::Utc::now();
+    let mut inputs = Vec::new();
+    for delegation in &delegations {
+        let Some(session_id) = delegation.session_id.as_deref().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let Some(session_jobs) = by_session.get(session_id) else {
+            continue;
+        };
+        // Newest first; keep the most recent window, then present oldest →
+        // newest so the list tail is the most recent finish (Lane 1's failure
+        // summary reads the tail).
+        let selected: Vec<DaemonBackgroundJobView> = session_jobs
+            .iter()
+            .take(BG_JOB_PATROL_MAX_JOBS_PER_DELEGATION)
+            .rev()
+            .map(|job| (*job).clone())
+            .collect();
+        let workspace = delegation_workspace_for_session(&adapter, session_id).await;
+        let recent_consecutive_failures = selected
+            .iter()
+            .rev()
+            .take_while(|job| job.status == BackgroundJobStatus::Failed)
+            .count() as u32;
+        inputs.push(DelegationBgJobPatrolInput {
+            delegation_id: delegation.delegation_id.clone(),
+            mission_id: Some(delegation.mission_id.clone()),
+            jobs: selected
+                .iter()
+                .map(|job| bg_job_patrol_view(job, now))
+                .collect(),
+            recent_consecutive_failures,
+            cwd_mismatch_hint: bg_job_cwd_mismatch_hint(workspace.as_deref(), &selected),
+        });
+    }
+    inputs
 }
 
 pub type WakeCancelNoDeliveryHook = Arc<dyn Fn(&str, &str) + Send + Sync>;
@@ -3007,12 +3363,25 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
         if request.workspace_path.trim().is_empty() {
             request.workspace_path = self.workspace_root.to_string_lossy().into_owned();
         }
+        // An omitted cwd must not drift into the assistant's personal workspace:
+        // inherit the workspace directory of the Super-Agent delegation bound to
+        // the calling session (its mission `workspace_path` / registered project
+        // workspace) when that directory exists. An explicit cwd always wins.
+        // Owned captures only: `block_on_daemon` requires a `'static` future.
+        let cwd_adapter = self.adapter.clone();
+        let cwd_session = request.session_id.trim().to_string();
+        let delegation_workspace = block_on_daemon(async move {
+            delegation_workspace_for_session(&cwd_adapter, &cwd_session).await
+        })
+        .ok()
+        .flatten();
         let cwd_path = request
             .cwd
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
+            .or(delegation_workspace)
             .unwrap_or_else(|| self.workspace_root.clone());
         if !cwd_path.is_dir() {
             return Err(McpToolError::invalid_params(format!(
@@ -3275,6 +3644,19 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
                             );
                         } else {
                             wake_dispatched = true;
+                            // The session is about to run the continuation
+                            // round: resume parked delegations right away so
+                            // their status/progress reflect the live turn
+                            // instead of freezing at the first turn.
+                            if let Some(resume) = wake_resume_hook() {
+                                let session = final_view.session_id.clone();
+                                let job = final_view.id.clone();
+                                handle.spawn(async move {
+                                    let _ = tokio::task::spawn_blocking(move || {
+                                        resume(&session, &job)
+                                    });
+                                });
+                            }
                         }
                     }
 
@@ -3370,10 +3752,27 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
                     if let Some(hook) = wake_hook {
                         let session = final_view.session_id.clone();
                         handle.spawn(async move {
+                            let mut wake: Option<WakeTurnObservation> = None;
                             if wake_dispatched || cancel_notice_dispatched {
                                 match wake_watch_rx.as_mut() {
                                     Some(rx) => {
-                                        wait_for_session_turn_close(rx, &session).await;
+                                        let progress_hook = wake_progress_hook();
+                                        let progress_session = session.clone();
+                                        wake = Some(
+                                            observe_wake_turn_close(rx, &session, |observation| {
+                                                if let Some(progress) = progress_hook.as_ref() {
+                                                    // Own the hook clone: spawn_blocking
+                                                    // requires 'static captures.
+                                                    let hook = Arc::clone(progress);
+                                                    let session = progress_session.clone();
+                                                    let observation = observation.clone();
+                                                    tokio::task::spawn_blocking(move || {
+                                                        hook(&session, observation)
+                                                    });
+                                                }
+                                            })
+                                            .await,
+                                        );
                                     }
                                     // No event bus: bounded grace so the wakeup
                                     // turn can still close before settlement.
@@ -3383,8 +3782,10 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
                                 }
                             }
                             // Probe-gated: the hook re-defers when a new wake
-                            // job appeared, so speculative calls are safe.
-                            let _ = tokio::task::spawn_blocking(move || hook(&session));
+                            // job appeared, so speculative calls are safe. The
+                            // observation carries the final round's real report
+                            // (None when no wake turn ran or nothing streamed).
+                            let _ = tokio::task::spawn_blocking(move || hook(&session, wake));
                         });
                     }
                 }
@@ -5000,6 +5401,14 @@ pub(crate) mod tests {
     /// while lib tests run in parallel.
     static BG_HOOK_TEST_LOCK: LazyLock<TokioMutex<()>> = LazyLock::new(|| TokioMutex::new(()));
 
+    /// Cross-module test hook: flint_native tests that build coordinators also
+    /// (re)install the process-global wake settlement / resume / progress
+    /// hooks, so they must serialize against the mcp_orchestration hook tests
+    /// through this same guard instead of overwriting each other mid-run.
+    pub(crate) fn bg_hook_test_lock() -> &'static TokioMutex<()> {
+        &BG_HOOK_TEST_LOCK
+    }
+
     struct TestHarness {
         root_dir: PathBuf,
         workspace_dir: PathBuf,
@@ -5098,6 +5507,231 @@ pub(crate) mod tests {
             "updatedAt": "2000-01-01T00:00:00Z", "logPath": "fixture.log",
             "lineCount": 0, "wakeOnComplete": true, "dismissed": false
         })).unwrap()
+    }
+
+    // ------------------------------------------------------------------
+    // Lane 2: delegation cwd inheritance, wake observation, patrol inputs
+    // ------------------------------------------------------------------
+
+    struct NoopMergeExecutor;
+
+    #[async_trait]
+    impl flint_super_agent::MergeExecutor for NoopMergeExecutor {
+        async fn execute_merge(
+            &self,
+            _req: &flint_super_agent::MergeRequest,
+        ) -> flint_super_agent::MergeOutcome {
+            flint_super_agent::MergeOutcome::Failed {
+                message: "not exercised in tests".to_string(),
+            }
+        }
+    }
+
+    /// Dispatches a Chief mission (no-op launch hook) and binds its delegation
+    /// to `session_id`, with the mission executing in `workspace_path`.
+    fn dispatch_bound_delegation(
+        harness: &TestHarness,
+        session_id: &str,
+        workspace_path: &Path,
+    ) -> flint_super_agent::DelegationRecord {
+        let store = harness
+            .server
+            .adapter()
+            .flint_native
+            .super_agent_store()
+            .clone();
+        let memory = flint_super_agent::ChiefMemoryBridge::new(
+            store.clone(),
+            harness.root_dir.join("chief"),
+            Arc::new(VaultSecretStore::new(harness.root_dir.join("secrets"))),
+        );
+        let coord = flint_super_agent::SuperAgentCoordinator::new(store.clone(), memory, Arc::new(NoopMergeExecutor))
+            .with_delegation_launch_hook(Arc::new(|_delegation, _workspace, _mandate| {}));
+        let result = coord
+            .dispatch_mission(flint_super_agent::DispatchMissionRequest {
+                caller_tier: Some(flint_super_agent::AgentTier::Chief),
+                lead_assistant_id: "lead".to_string(),
+                title: "Lane 2 delegation".to_string(),
+                workspace_path: Some(workspace_path.to_string_lossy().into_owned()),
+                ..Default::default()
+            })
+            .expect("dispatch mission");
+        let delegation = result
+            .delegation
+            .expect("chief dispatch creates a delegation");
+        assert!(
+            store
+                .bind_delegation(
+                    &delegation.delegation_id,
+                    flint_super_agent::DelegationBinding {
+                        target_workspace_id: "ws-test",
+                        project_workspace_id: None,
+                        session_id,
+                        turn_id: "dlg_turn_test",
+                        engine: "standard",
+                        reused_session: false,
+                    },
+                )
+                .expect("bind delegation"),
+            "a freshly dispatched delegation must be bindable"
+        );
+        delegation
+    }
+
+    #[tokio::test]
+    async fn job_start_inherits_delegation_workspace_when_cwd_is_omitted() {
+        let harness = TestHarness::new("bg-job-cwd-inherit").await;
+        let repo = harness.root_dir.join("delegation-repo");
+        std::fs::create_dir_all(&repo).expect("create delegation workspace");
+        dispatch_bound_delegation(&harness, "bg-job-test", &repo);
+
+        let backend = bg_job_backend(&harness);
+        let started = backend
+            .job_start(json!({
+                "sessionId": "bg-job-test",
+                "title": "no explicit cwd",
+                "command": "echo hi",
+                "wakeOnComplete": false
+            }))
+            .expect("job_start");
+        assert_eq!(
+            started["cwd"].as_str(),
+            Some(repo.to_string_lossy().as_ref()),
+            "an omitted cwd must inherit the delegation workspace instead of \
+             the assistant's personal workspace"
+        );
+    }
+
+    #[tokio::test]
+    async fn job_start_explicit_cwd_wins_over_delegation_workspace() {
+        let harness = TestHarness::new("bg-job-cwd-explicit").await;
+        let repo = harness.root_dir.join("delegation-repo");
+        std::fs::create_dir_all(&repo).expect("create delegation workspace");
+        dispatch_bound_delegation(&harness, "bg-job-test", &repo);
+
+        let backend = bg_job_backend(&harness);
+        let started = backend
+            .job_start(json!({
+                "sessionId": "bg-job-test",
+                "title": "explicit cwd",
+                "command": "echo hi",
+                "cwd": harness.workspace_dir.to_string_lossy(),
+                "wakeOnComplete": false
+            }))
+            .expect("job_start");
+        assert_eq!(
+            started["cwd"].as_str(),
+            Some(harness.workspace_dir.to_string_lossy().as_ref()),
+            "an explicit cwd must always win"
+        );
+    }
+
+    #[tokio::test]
+    async fn wake_turn_observation_captures_progress_and_final_report() {
+        let (tx, mut rx) = tokio::sync::broadcast::channel(16);
+        let observer = tokio::spawn(async move {
+            observe_wake_turn_close(&mut rx, "wake-session", |_| {}).await
+        });
+        let send = |event: &str, payload: Value| {
+            tx.send(crate::HostEventEnvelope {
+                event: event.to_string(),
+                payload,
+            })
+            .expect("observer alive");
+        };
+        send(
+            "agentic://model-round-started",
+            json!({"sessionId": "wake-session", "roundIndex": 2}),
+        );
+        send(
+            "agentic://tool-event",
+            json!({"sessionId": "wake-session", "toolEvent": {"tool_name": "job_status"}}),
+        );
+        send(
+            "agentic://text-chunk",
+            json!({"sessionId": "wake-session", "text": "wrapping up", "contentType": "text"}),
+        );
+        send(
+            "agentic://dialog-turn-completed",
+            json!({"sessionId": "wake-session", "finalText": "第二轮真实收口报告"}),
+        );
+
+        let observation = observer.await.expect("observer task");
+        assert_eq!(observation.max_model_round_index, Some(2));
+        assert_eq!(observation.phase, Some(DelegationPhase::Responding));
+        assert_eq!(observation.last_tool_name.as_deref(), Some("job_status"));
+        assert_eq!(observation.final_report.as_deref(), Some("第二轮真实收口报告"));
+        assert!(!observation.turn_failed && !observation.turn_cancelled);
+    }
+
+    #[tokio::test]
+    async fn patrol_inputs_project_jobs_failures_and_cwd_hint() {
+        let _guard = BG_HOOK_TEST_LOCK.lock().await;
+        let harness = TestHarness::new("bg-job-patrol-inputs").await;
+        let repo = harness.root_dir.join("delegation-repo");
+        std::fs::create_dir_all(&repo).expect("create delegation workspace");
+        dispatch_bound_delegation(&harness, "dlg-session", &repo);
+
+        let adapter = harness.server.adapter().clone();
+        register_live_bg_job_adapter(adapter.clone());
+        let jobs_dir = adapter.flint_native.bg_jobs_dir().to_path_buf();
+        std::fs::create_dir_all(&jobs_dir).expect("create bg_jobs dir");
+        let fixture = |id: &str, status: &str, started_at: &str, cwd: &str| {
+            json!({
+                "id": id, "sessionId": "dlg-session", "workspacePath": repo.to_string_lossy(),
+                "title": id, "command": "cmd", "cwd": cwd, "status": status,
+                "startedAt": started_at, "updatedAt": started_at,
+                "logPath": format!("{id}.log"),
+                "lineCount": 0, "wakeOnComplete": false, "dismissed": false
+            })
+        };
+        for (id, status, started_at, cwd) in [
+            (
+                "job_stalled",
+                "running",
+                "2000-01-01T00:00:00Z",
+                repo.to_string_lossy().as_ref(),
+            ),
+            (
+                "job_failed",
+                "failed",
+                "2000-01-02T00:00:00Z",
+                harness.root_dir.to_string_lossy().as_ref(),
+            ),
+        ] {
+            let path = jobs_dir.join(format!("{id}.json"));
+            std::fs::write(&path, fixture(id, status, started_at, cwd).to_string())
+                .expect("persist job fixture");
+        }
+
+        let store = adapter.flint_native.super_agent_store().clone();
+        let inputs = delegation_bg_job_patrol_inputs(&store).await;
+        assert_eq!(inputs.len(), 1, "only the bound delegation carries jobs");
+        let input = &inputs[0];
+        assert_eq!(input.jobs.len(), 2, "active plus recent finished jobs project");
+        assert_eq!(input.jobs[0].job_id, "job_stalled", "oldest first");
+        assert_eq!(input.jobs[1].job_id, "job_failed", "newest last");
+        let stalled = &input.jobs[0];
+        assert_eq!(stalled.status, "running");
+        assert!(
+            stalled.silent_secs >= DEFAULT_BG_JOB_STALLED_SILENT_SECS,
+            "silent since 2000 must exceed the stall threshold: {}",
+            stalled.silent_secs
+        );
+        assert!(stalled.stalled);
+        assert_eq!(stalled.cwd.as_deref(), Some(repo.to_string_lossy().as_ref()));
+        assert_eq!(
+            input.recent_consecutive_failures, 1,
+            "the most recent finish failed, the running job before it did not"
+        );
+        let hint = input
+            .cwd_mismatch_hint
+            .as_deref()
+            .expect("the failed job's cwd sits outside the delegation workspace");
+        assert!(
+            hint.contains("job_failed") && hint.contains("outside the delegation workspace"),
+            "unexpected hint: {hint}"
+        );
     }
 
     #[tokio::test]
@@ -5564,6 +6198,9 @@ pub(crate) mod tests {
     async fn chief_dispatch_routes_signed_http_and_kernel_calls_on_one_workspace() {
         use openbitfun_core::flint_mcp_orchestration::acp_injection::loopback_server_for_session;
         let _guard = LOOPBACK_TEST_LOCK.lock().await;
+        // Building the Super-Agent backend below re-installs the process-global
+        // wake hooks; serialize against the hook tests through their guard.
+        let _bg_hook_guard = bg_hook_test_lock().lock().await;
         let harness = TestHarness::new("chief-mcp-route").await;
         let server = &harness.server;
         let host = server.adapter();
@@ -5978,6 +6615,10 @@ pub(crate) mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn in_process_orchestration_tools_invoker_executes_tools() {
         let _guard = LOOPBACK_TEST_LOCK.lock().await;
+        // The super_agent_overview invoker builds a coordinator, which
+        // re-installs the process-global wake hooks; serialize against the
+        // hook tests through their guard.
+        let _bg_hook_guard = bg_hook_test_lock().lock().await;
         let harness = TestHarness::new("flint-daemon-mcp-inproc").await;
 
         let invoker = harness
@@ -6190,7 +6831,7 @@ pub(crate) mod tests {
         let backend = bg_job_backend(&harness);
         let fired = Arc::new(AtomicBool::new(false));
         let hook_flag = Arc::clone(&fired);
-        set_wake_settlement_hook(Arc::new(move |_| hook_flag.store(true, Ordering::SeqCst)));
+        set_wake_settlement_hook(Arc::new(move |_, _| hook_flag.store(true, Ordering::SeqCst)));
 
         // The session is not registered as Active, so the wakeup delivery is
         // skipped; the settlement hook must still fire (job closed) so a
@@ -6209,7 +6850,7 @@ pub(crate) mod tests {
         })
         .await;
         assert!(fired_seen.is_ok(), "settlement hook did not fire");
-        set_wake_settlement_hook(Arc::new(|_| {}));
+        set_wake_settlement_hook(Arc::new(|_, _| {}));
     }
 
     // -----------------------------------------------------------------------
@@ -6326,7 +6967,7 @@ pub(crate) mod tests {
         let settled = Arc::new(AtomicBool::new(false));
         let failed = Arc::new(AtomicBool::new(false));
         let settled_flag = Arc::clone(&settled);
-        set_wake_settlement_hook(Arc::new(move |_| settled_flag.store(true, Ordering::SeqCst)));
+        set_wake_settlement_hook(Arc::new(move |_, _| settled_flag.store(true, Ordering::SeqCst)));
         let failed_flag = Arc::clone(&failed);
         set_wake_cancel_no_delivery_hook(Arc::new(move |session, job| {
             assert_eq!(session, "hook-sess");
@@ -6371,7 +7012,7 @@ pub(crate) mod tests {
             !settled.load(Ordering::SeqCst),
             "settlement hook must not run for a cancelled wake job"
         );
-        set_wake_settlement_hook(Arc::new(|_| {}));
+        set_wake_settlement_hook(Arc::new(|_, _| {}));
         set_wake_cancel_no_delivery_hook(Arc::new(|_, _| {}));
     }
 

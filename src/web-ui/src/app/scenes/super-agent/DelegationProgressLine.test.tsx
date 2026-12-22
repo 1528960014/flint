@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { createInstance } from 'i18next';
 import { I18nextProvider, initReactI18next } from 'react-i18next';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
-import type { DelegationProgress } from '@/core/super-agent/types';
+import type { DelegationActiveJobView, DelegationProgress } from '@/core/super-agent/types';
 import { useSuperAgentStore } from '@/core/super-agent/useSuperAgentStore';
 import en from '@/locales/en-US/scenes/profile.json';
 import cn from '@/locales/zh-CN/scenes/profile.json';
@@ -39,6 +39,23 @@ function lineWithDelegation(progress: DelegationProgress | undefined, delegation
   act(() => root.render(
     <I18nextProvider i18n={i18n}>
       <DelegationProgressLine progress={progress} delegationId={delegationId} />
+    </I18nextProvider>,
+  ));
+  return host;
+}
+
+const bgJob = (overrides: Partial<DelegationActiveJobView>): DelegationActiveJobView => ({
+  jobId: 'job-1', title: 'cargo test', status: 'running', startedAt: '2026-12-08T10:00:00Z',
+  silentSecs: 5, stalled: false, ...overrides,
+});
+
+function lineWithJobs(progress: DelegationProgress | undefined, jobs: DelegationActiveJobView[], compact = false) {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  act(() => root.render(
+    <I18nextProvider i18n={i18n}>
+      <DelegationProgressLine progress={progress} activeJobs={jobs} compact={compact} />
     </I18nextProvider>,
   ));
   return host;
@@ -86,8 +103,53 @@ describe('delegation progress', () => {
     expect(el.textContent).toContain('Round 3');
   });
 
+  it('shows the running background job tail and the wake badge, hiding healthy terminal jobs', () => {
+    const host = lineWithJobs(
+      { roundIndex: 2, wakeCount: 3 },
+      [bgJob({ lastOutputLine: 'test result: ok. 42 passed' })],
+    );
+    const jobline = host.querySelector('[data-testid="sa-jobline"]')!;
+    expect(jobline.textContent).toContain('cargo test');
+    expect(jobline.textContent).toContain('test result: ok. 42 passed');
+    expect(jobline.querySelector('.sa2-jobline__wakes')?.textContent).toBe('woke ×3');
+    // Healthy terminal jobs contribute no job line at all.
+    const quiet = lineWithJobs({ roundIndex: 2 }, [bgJob({ status: 'completed', lastOutputLine: 'done' })]);
+    expect(quiet.querySelector('[data-testid="sa-jobline"]')).toBeNull();
+    expect(quiet.textContent).toContain('Round 2');
+  });
+
+  it('raises the yellow silent badge at the host stall mark and keeps the tail single-line', () => {
+    const host = lineWithJobs(
+      { roundIndex: 1 },
+      [bgJob({ silentSecs: 180, stalled: true, lastOutputLine: 'Compiling flint-daemon-rpc\nsecond line' })],
+    );
+    const stall = host.querySelector('.sa2-jobline__stall')!;
+    expect(stall.textContent).toBe('Silent 3m');
+    expect(host.querySelector('[data-testid="sa-jobline"]')?.textContent).not.toContain('second line');
+  });
+
+  it('prefers the running job over a failed one and compacts canvas nodes to the job line', () => {
+    const host = lineWithJobs(
+      { roundIndex: 4 },
+      [
+        bgJob({ jobId: 'job-f', title: 'old failure', status: 'failed', lastOutputLine: 'boom' }),
+        bgJob({ jobId: 'job-r', title: 'vitest run', lastOutputLine: 'Test Files 12 passed' }),
+      ],
+      true,
+    );
+    expect(host.textContent).not.toContain('Round 4');
+    expect(host.textContent).toContain('vitest run');
+    expect(host.textContent).not.toContain('old failure');
+  });
+
+  it('stays backward compatible when the host never sends activeJobs', () => {
+    const host = lineWithJobs({ roundIndex: 9, phase: 'model' }, []);
+    expect(host.querySelector('[data-testid="sa-jobline"]')).toBeNull();
+    expect(host.textContent).toContain('Round 9');
+  });
+
   it('keeps the new controls and progress messages in sync across all supported locales', () => {
-    for (const section of ['execution', 'progress'] as const) {
+    for (const section of ['execution', 'progress', 'activeJobs'] as const) {
       const canonical = en.superAgent[section] as Record<string, string>;
       for (const locale of [cn, tw]) {
         const translated = locale.superAgent[section] as Record<string, string>;

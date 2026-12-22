@@ -1,11 +1,74 @@
 import type {
   ApprovalItem,
   AssistantProfileCard,
+  DelegationActiveJobView,
   DelegationRecord,
   MissionRecord,
+  ProactiveAlert,
   SuperAgentOverview,
   WorkerRunRecord,
 } from '@/core/super-agent';
+
+/** Keep inline background-job tails short even before CSS ellipsis kicks in. */
+const BG_JOB_TAIL_MAX_CHARS = 120;
+
+/** First line only, hard-clamped: the host already clamps to 240 chars, this is
+ * the extra inline budget so compact nodes never blow up. */
+export function clampBgJobTail(raw: string | null | undefined): string {
+  const firstLine = (raw ?? '').split('\n', 1)[0] ?? '';
+  return firstLine.length > BG_JOB_TAIL_MAX_CHARS ? `${firstLine.slice(0, BG_JOB_TAIL_MAX_CHARS)}…` : firstLine;
+}
+
+/** Compact human duration for silent badges: 45s / 3m / 2h5m. */
+export function formatSilentDuration(secs: number | null | undefined): string {
+  const total = Math.max(0, Math.floor(secs ?? 0));
+  if (!Number.isFinite(total)) return '0s';
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return m > 0 ? `${h}h${m}m` : `${h}h`;
+  if (m > 0) return m < 10 && s > 0 ? `${m}m${s}s` : `${m}m`;
+  return `${s}s`;
+}
+
+/** The most actionable job wins: a running one, else the latest failure.
+ * Healthy terminal jobs stay hidden from the compact line. */
+export function pickActiveBgJob(
+  jobs?: readonly DelegationActiveJobView[] | null,
+): DelegationActiveJobView | undefined {
+  if (!jobs?.length) return undefined;
+  const running = jobs.find((job) => job.status?.toLowerCase() === 'running');
+  if (running) return running;
+  return jobs.find((job) => job.status?.toLowerCase() === 'failed');
+}
+
+export interface BgJobAlertMeta {
+  action: 'inspect_bg_job' | 'inspect_bg_job_failures';
+  delegationId?: string;
+  jobTitle?: string;
+  silentSecs?: number;
+  cwdMismatchHint?: string;
+  consecutiveFailures?: number;
+}
+
+/** Parses the Lane 1 `stalled_bg_job` draftAction payload; null for other kinds. */
+export function bgJobAlertMeta(alert: ProactiveAlert): BgJobAlertMeta | null {
+  const action = alert.draftAction;
+  if (!action || typeof action !== 'object' || Array.isArray(action)) return null;
+  const kind = (action as Record<string, unknown>).action;
+  if (kind !== 'inspect_bg_job' && kind !== 'inspect_bg_job_failures') return null;
+  const a = action as Record<string, unknown>;
+  const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v : undefined);
+  const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+  return {
+    action: kind,
+    delegationId: str(a.delegationId),
+    jobTitle: str(a.jobTitle),
+    silentSecs: num(a.silentSecs),
+    cwdMismatchHint: str(a.cwdMismatchHint),
+    consecutiveFailures: num(a.consecutiveFailures),
+  };
+}
 
 export interface AssistantViewItem {
   id: string;

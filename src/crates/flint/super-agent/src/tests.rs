@@ -12,8 +12,9 @@ use crate::types::{
     detect_terminal_provider_error, item_claim_key, now_rfc3339, select_reusable_assistant_session,
     validate_delegation_edge,
     ActiveThreadEntry, ActiveThreadStatus, AgentTier, ApprovalDecision, ApprovalItem, ApprovalKind,
-    ApprovalStatus, AssistantProfileCard, AssistantSessionSummary, ChiefConfig, ChiefConfigPatch,
-    CooldownSignal, DelegationBinding, DelegationRecord, DelegationStatus, DigestCategory,
+    ApprovalStatus, AssistantProfileCard, AssistantSessionSummary, BgJobPatrolConfig, ChiefConfig,
+    ChiefConfigPatch, CooldownSignal, DelegationActiveJobView, DelegationBinding,
+    DelegationBgJobPatrolInput, DelegationRecord, DelegationStatus, DigestCategory,
     DispatchMissionRequest, DistillCooldownRequest, HandoffOutcome, MergeReview,
     MissionArtifactKind, MissionKind, MissionStatus, ProactiveAlert, ProactiveAlertKind,
     ProactiveAlertStatus, RecordMissionArtifactRequest, ReinforceSquadRequest, ResumeWorkerRequest,
@@ -4256,4 +4257,250 @@ fn unbound_delegation_settles_without_gating_and_cancel_releases_waiting() {
     probe.cancel_session_jobs("sess-x");
     assert!(probe.active_wake_jobs("sess-x").is_empty());
     assert_eq!(probe.cancelled(), vec!["sess-x".to_string()]);
+}
+
+#[test]
+fn bg_job_projection_stays_backward_compatible_with_old_json() {
+    let old = serde_json::json!({
+        "delegationId": "dlg_old",
+        "missionId": "m0",
+        "targetAssistantId": "lead",
+        "status": "running",
+        "title": "legacy row",
+        "summary": "s",
+        "createdAt": "2026-01-01T00:00:00Z",
+        "updatedAt": "2026-01-01T00:00:00Z"
+    });
+    let record: DelegationRecord = serde_json::from_value(old)
+        .expect("stored JSON without activeJobs must still deserialize");
+    assert!(record.active_jobs.is_empty(), "missing projection defaults to empty");
+
+    let progress: crate::DelegationProgress =
+        serde_json::from_value(serde_json::json!({ "roundIndex": 3 })).unwrap();
+    assert_eq!(progress.wake_count, 0, "missing wakeCount defaults to 0");
+
+    let progress: crate::DelegationProgress =
+        serde_json::from_value(serde_json::json!({ "wakeCount": 4 })).unwrap();
+    assert_eq!(progress.wake_count, 4);
+
+    // Empty active_jobs is omitted from the wire view to keep payloads tight.
+    let wire = serde_json::to_value(&record).unwrap();
+    assert!(wire.get("activeJobs").is_none());
+}
+
+fn bg_job_sandbox() -> (Sandbox, SuperAgentCoordinator, String) {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb
+        .coord
+        .clone()
+        .with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+    let d = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "lead".into(),
+            title: "bg job lane".into(),
+            ..Default::default()
+        })
+        .unwrap()
+        .delegation
+        .unwrap();
+    // Running/completed transitions require a bound session (store gate).
+    assert!(sb
+        .store
+        .bind_delegation(
+            &d.delegation_id,
+            DelegationBinding {
+                target_workspace_id: "workspace",
+                project_workspace_id: None,
+                session_id: "bg-job-session",
+                turn_id: "bound",
+                engine: "Standard",
+                reused_session: true,
+            }
+        )
+        .unwrap());
+    assert!(coord
+        .transition_delegation(&d.delegation_id, DelegationStatus::Running, None)
+        .unwrap());
+    (sb, coord, d.delegation_id)
+}
+
+fn bg_job_input(delegation_id: &str, job: DelegationActiveJobView) -> DelegationBgJobPatrolInput {
+    DelegationBgJobPatrolInput {
+        delegation_id: delegation_id.to_string(),
+        jobs: vec![job],
+        ..Default::default()
+    }
+}
+
+fn running_bg_job(job_id: &str, silent_secs: u64) -> DelegationActiveJobView {
+    DelegationActiveJobView {
+        job_id: job_id.to_string(),
+        title: "cargo test".into(),
+        status: "running".into(),
+        last_output_line: Some("Compiling flint-super-agent v1.2.1".into()),
+        started_at: "2026-01-01T00:00:00Z".into(),
+        silent_secs,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn bg_job_patrol_surfaces_idempotently_and_auto_resolves_on_resume_or_exit() {
+    let (sb, coord, delegation_id) = bg_job_sandbox();
+    let stalled = bg_job_input(&delegation_id, running_bg_job("job_long", 200));
+
+    let first = coord.patrol_active_bg_jobs(&[stalled.clone()]).unwrap();
+    assert_eq!(first.surfaced_alerts.len(), 1);
+    let alert = &first.surfaced_alerts[0];
+    assert_eq!(alert.kind, ProactiveAlertKind::StalledBgJob);
+    assert_eq!(
+        alert.dedup_key,
+        format!("stalled_bg_job:{delegation_id}:job_long")
+    );
+    assert_eq!(alert.related_assistant_ids, vec!["lead".to_string()]);
+    assert!(
+        alert.summary.contains("no output for 200s")
+            && alert.summary.contains("Compiling flint-super-agent"),
+        "summary must carry the silence duration and tail line: {}",
+        alert.summary
+    );
+
+    let again = coord.patrol_active_bg_jobs(&[stalled.clone()]).unwrap();
+    assert!(again.surfaced_alerts.is_empty(), "unchanged snapshots dedupe");
+    assert_eq!(again.auto_resolved, 0);
+
+    let mut resumed = stalled.clone();
+    resumed.jobs[0].silent_secs = 0;
+    let resumed = coord.patrol_active_bg_jobs(&[resumed]).unwrap();
+    assert_eq!(resumed.auto_resolved, 1, "fresh output closes the stale alert");
+    assert_eq!(resumed.surfaced_alerts.len(), 0);
+    assert!(sb
+        .store
+        .list_alerts(Some(ProactiveAlertStatus::Active))
+        .unwrap()
+        .is_empty());
+
+    // A genuinely new stall after auto-resolution surfaces again immediately.
+    let resurfaced = coord.patrol_active_bg_jobs(&[stalled]).unwrap();
+    assert_eq!(resurfaced.surfaced_alerts.len(), 1);
+
+    // Once the job exits, the snapshot no longer demands the alert.
+    let mut exited = bg_job_input(&delegation_id, running_bg_job("job_long", 0));
+    exited.jobs[0].status = "completed".into();
+    let closed = coord.patrol_active_bg_jobs(&[exited]).unwrap();
+    assert_eq!(closed.auto_resolved, 1);
+    assert!(sb
+        .store
+        .list_alerts(Some(ProactiveAlertStatus::Active))
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn bg_job_patrol_failure_alerts_are_idempotent_and_clear_on_recovery() {
+    let (sb, coord, delegation_id) = bg_job_sandbox();
+    let mut failing = bg_job_input(
+        &delegation_id,
+        DelegationActiveJobView {
+            job_id: "job_f".into(),
+            title: "unit tests".into(),
+            status: "failed".into(),
+            ..Default::default()
+        },
+    );
+    failing.recent_consecutive_failures = 2;
+
+    let first = coord.patrol_active_bg_jobs(&[failing.clone()]).unwrap();
+    assert_eq!(first.surfaced_alerts.len(), 1);
+    assert_eq!(
+        first.surfaced_alerts[0].dedup_key,
+        format!("stalled_bg_job:failures:{delegation_id}")
+    );
+    assert!(first.surfaced_alerts[0].summary.contains("unit tests"));
+
+    let again = coord.patrol_active_bg_jobs(&[failing.clone()]).unwrap();
+    assert!(again.surfaced_alerts.is_empty(), "failure alerts dedupe");
+
+    failing.recent_consecutive_failures = 0;
+    let recovered = coord.patrol_active_bg_jobs(&[failing]).unwrap();
+    assert_eq!(recovered.auto_resolved, 1, "a healthy round clears the alert");
+    assert!(sb
+        .store
+        .list_alerts(Some(ProactiveAlertStatus::Active))
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn bg_job_patrol_thresholds_are_parameter_configurable() {
+    let (_sb, coord, delegation_id) = bg_job_sandbox();
+    let job = |silent_secs| {
+        bg_job_input(&delegation_id, running_bg_job("job_t", silent_secs))
+    };
+    let lax = coord
+        .patrol_active_bg_jobs_with_config(
+            &[job(300)],
+            BgJobPatrolConfig {
+                stalled_silent_threshold_secs: 600,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(lax.surfaced_alerts.is_empty() && lax.auto_resolved == 0);
+
+    let strict = coord
+        .patrol_active_bg_jobs_with_config(
+            &[job(300)],
+            BgJobPatrolConfig {
+                stalled_silent_threshold_secs: 60,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(strict.surfaced_alerts.len(), 1);
+}
+
+#[test]
+fn bg_job_stall_alerts_close_once_the_delegation_settles() {
+    let (sb, coord, delegation_id) = bg_job_sandbox();
+    let stalled = bg_job_input(&delegation_id, running_bg_job("job_long", 999));
+    assert_eq!(
+        coord.patrol_active_bg_jobs(&[stalled]).unwrap().surfaced_alerts.len(),
+        1
+    );
+    assert!(coord
+        .transition_delegation(&delegation_id, DelegationStatus::Completed, None)
+        .unwrap());
+    let active = sb.store.list_alerts(Some(ProactiveAlertStatus::Active)).unwrap();
+    assert!(
+        !active.iter().any(|a| a.kind == ProactiveAlertKind::StalledBgJob),
+        "delegation settlement must auto-close its background-job alerts: {active:?}"
+    );
+}
+
+#[tokio::test]
+async fn bg_job_overview_projection_attaches_sanitized_jobs() {
+    let (_sb, coord, delegation_id) = bg_job_sandbox();
+    let mut job = running_bg_job("job_overview", 5);
+    job.last_output_line = Some("x".repeat(600));
+    let overview = coord
+        .overview_with_bg_jobs(None, &[bg_job_input(&delegation_id, job)])
+        .await
+        .unwrap();
+    let record = overview
+        .delegations
+        .iter()
+        .find(|d| d.delegation_id == delegation_id)
+        .expect("delegation is part of the overview");
+    assert_eq!(record.active_jobs.len(), 1);
+    assert_eq!(record.active_jobs[0].job_id, "job_overview");
+    let line = record.active_jobs[0].last_output_line.as_deref().unwrap();
+    assert!(
+        line.chars().count() <= 241,
+        "wire projection carries the clamped tail line only"
+    );
+    // And a projection without snapshots leaves delegations untouched.
+    let plain = coord.overview_with_bg_jobs(None, &[]).await.unwrap();
+    assert!(plain.delegations.iter().all(|d| d.active_jobs.is_empty()));
 }

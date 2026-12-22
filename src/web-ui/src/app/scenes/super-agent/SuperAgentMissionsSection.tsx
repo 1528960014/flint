@@ -370,9 +370,10 @@ const SuperAgentMissionsSection: React.FC<SuperAgentMissionsSectionProps> = ({
                 </div>
 
                 <h4 className="sa2-card-title">{mission.title}</h4>
-                {delegation?.progress && (
+                {(delegation?.progress || delegation?.activeJobs?.length) && (
                   <DelegationProgressLine
                     progress={delegation.progress}
+                    activeJobs={delegation.activeJobs}
                     delegationId={delegation.delegationId}
                   />
                 )}

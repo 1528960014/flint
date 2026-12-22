@@ -1445,6 +1445,170 @@
   font-variant-numeric: tabular-nums;
 }
 
+// Active host background-job line (Lane 1 activeJobs projection): title · tail
+// ellipsized on one restrained line, wake badge and yellow silent badge stay visible.
+.sa2-progress--with-job {
+  display: block;
+}
+
+.sa2-jobline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  margin-top: 2px;
+}
+
+.sa2-jobline__main {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--openbitfun-color-content-secondary);
+}
+
+.sa2-jobline__wakes,
+.sa2-jobline__stall {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: var(--openbitfun-type-meta-font-size);
+  white-space: nowrap;
+}
+
+.sa2-jobline__wakes {
+  color: var(--openbitfun-color-accent-default);
+  background: color-mix(in srgb, var(--openbitfun-color-accent-default) 12%, transparent);
+}
+
+.sa2-jobline__stall {
+  color: var(--openbitfun-color-status-warning-content);
+  background: color-mix(in srgb, var(--openbitfun-color-status-warning-content) 14%, transparent);
+}
+
+.sa2-active-jobs {
+  flex-basis: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.sa2-active-jobs__label {
+  font-size: var(--openbitfun-type-meta-font-size);
+  color: var(--openbitfun-color-content-muted);
+}
+
+.sa2-active-jobs__list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sa2-active-job {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--openbitfun-color-surface-subtle);
+}
+
+.sa2-active-job--stalled {
+  background: color-mix(in srgb, var(--openbitfun-color-status-warning-content) 10%, transparent);
+}
+
+.sa2-active-job--failed {
+  background: color-mix(in srgb, var(--openbitfun-color-status-danger-content) 8%, transparent);
+}
+
+.sa2-active-job__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sa2-active-job__title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--openbitfun-color-content-primary);
+}
+
+.sa2-active-job__status {
+  flex-shrink: 0;
+  font-size: var(--openbitfun-type-meta-font-size);
+  color: var(--openbitfun-color-content-secondary);
+}
+
+.sa2-active-job__cwd {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--openbitfun-type-meta-font-size);
+  color: var(--openbitfun-color-content-muted);
+}
+
+.sa2-active-job__silent {
+  flex-shrink: 0;
+  font-size: var(--openbitfun-type-meta-font-size);
+  font-variant-numeric: tabular-nums;
+  color: var(--openbitfun-color-content-secondary);
+}
+
+.sa2-active-job__silent--warn {
+  color: var(--openbitfun-color-status-warning-content);
+}
+
+.sa2-active-job__tail {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--openbitfun-type-meta-font-size);
+  color: var(--openbitfun-color-content-secondary);
+}
+
+.sa2-alert-bgjob {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin: 4px 0 2px;
+  font-size: var(--openbitfun-type-meta-font-size);
+}
+
+.sa2-alert-bgjob__job {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--openbitfun-color-content-primary);
+}
+
+.sa2-alert-bgjob__silent {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+  color: var(--openbitfun-color-status-warning-content);
+}
+
+.sa2-alert-bgjob__cwd {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--openbitfun-color-content-muted);
+}
+
 .sa2-live-telemetry {
   display: flex;
   flex-wrap: wrap;
