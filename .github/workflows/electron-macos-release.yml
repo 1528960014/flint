@@ -14,11 +14,11 @@ on:
       arch:
         description: "Target macOS architecture(s) to build."
         required: false
-        default: both
+        default: arm64
         type: choice
         options:
-          - both
           - arm64
+          - both
           - x64
       upload_to_release:
         description: "Upload DMG, ZIP and SHA256SUMS to the specified GitHub Release without overwriting other platforms' assets."
@@ -38,7 +38,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: electron-macos-release-${{ inputs.release_tag || github.ref_name || github.sha }}-${{ inputs.arch || 'both' }}
+  group: electron-macos-release-${{ inputs.release_tag || github.ref_name || github.sha }}-${{ inputs.arch || 'arm64' }}
   cancel-in-progress: false
 
 jobs:
@@ -75,7 +75,7 @@ jobs:
           set -euo pipefail
 
           ROOT_VERSION="$(jq -r '.version' package.json)"
-          ARCH_CHOICE="${INPUT_ARCH:-both}"
+          ARCH_CHOICE="${INPUT_ARCH:-arm64}"
 
           if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
             TAG="${GITHUB_REF_NAME}"
@@ -508,7 +508,7 @@ jobs:
               --repo "${GITHUB_REPOSITORY}" \
               --target "${TARGET_COMMIT}" \
               --title "Flint ${RELEASE_VERSION}" \
-              --notes "Flint macOS Electron packages (Apple Silicon arm64 & Intel x64)." \
+              --notes "Flint macOS Electron packages (Apple Silicon arm64)." \
               --prerelease
           fi
 
