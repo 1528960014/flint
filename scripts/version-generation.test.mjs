@@ -178,6 +178,263 @@ test('set-build-version updates Electron package.json and release-please manifes
   }
 });
 
+test('set-build-version --skip-cargo-lock updates all eight files without touching Cargo.lock', async () => {
+  const { setBuildVersion } = await import('./set-build-version.mjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flint-skip-cargo-lock-'));
+  const cargoShimDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flint-cargo-shim-'));
+  const cargoMarker = path.join(tmpDir, 'cargo-was-called');
+  const previousPath = process.env.PATH;
+  try {
+    const write = (rel, content) => {
+      const target = path.join(tmpDir, rel);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, content, 'utf8');
+    };
+    for (const rel of [
+      'package.json',
+      'OpenBitFun-Installer/package.json',
+      'src/web-ui/package.json',
+      'src/apps/electron/package.json',
+    ]) {
+      write(rel, JSON.stringify({ version: '1.2.0' }, null, 2));
+    }
+    write('Cargo.toml', '[workspace.package]\nversion = "1.2.0" # x-release-please-version\n');
+    write('OpenBitFun-Installer/src-tauri/Cargo.toml', '[package]\nversion = "1.2.0"\n');
+    write('src/crates/services/page-function-runtime/Cargo.toml', '[package]\nversion = "1.2.0"\n');
+    write('.release-please-manifest.json', JSON.stringify({ '.': '1.2.0' }, null, 2));
+    write('Cargo.lock', 'sentinel-lock\n');
+
+    if (process.platform !== 'win32') {
+      // A cargo shim that would loudly leave a marker behind if it were ever
+      // invoked: --skip-cargo-lock must never spawn it.
+      const shim = path.join(cargoShimDir, 'cargo');
+      fs.writeFileSync(shim, '#!/bin/sh\ntouch "$CARGO_SHIM_MARKER"\nexit 0\n', { mode: 0o755 });
+      process.env.PATH = `${cargoShimDir}${path.delimiter}${previousPath ?? ''}`;
+      process.env.CARGO_SHIM_MARKER = cargoMarker;
+    }
+
+    const result = setBuildVersion(tmpDir, '1.2.1', { skipCargoLock: true });
+    assert.deepEqual(result, { cargoLock: 'skipped' });
+
+    for (const rel of [
+      'package.json',
+      'OpenBitFun-Installer/package.json',
+      'src/web-ui/package.json',
+      'src/apps/electron/package.json',
+    ]) {
+      assert.equal(JSON.parse(fs.readFileSync(path.join(tmpDir, rel), 'utf8')).version, '1.2.1', rel);
+    }
+    assert.equal(
+      fs.readFileSync(path.join(tmpDir, '.release-please-manifest.json'), 'utf8').includes('"1.2.1"'),
+      true,
+    );
+    assert.equal(
+      fs.readFileSync(path.join(tmpDir, 'Cargo.toml'), 'utf8').includes('version = "1.2.1" # x-release-please-version'),
+      true,
+    );
+    assert.equal(
+      fs.readFileSync(path.join(tmpDir, 'OpenBitFun-Installer/src-tauri/Cargo.toml'), 'utf8').includes('version = "1.2.1"'),
+      true,
+    );
+    assert.equal(
+      fs.readFileSync(path.join(tmpDir, 'src/crates/services/page-function-runtime/Cargo.toml'), 'utf8').includes('version = "1.2.1"'),
+      true,
+    );
+    assert.equal(fs.readFileSync(path.join(tmpDir, 'Cargo.lock'), 'utf8'), 'sentinel-lock\n');
+    if (process.platform !== 'win32') {
+      assert.equal(fs.existsSync(cargoMarker), false, 'cargo must not be invoked with --skip-cargo-lock');
+    }
+  } finally {
+    process.env.PATH = previousPath;
+    delete process.env.CARGO_SHIM_MARKER;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(cargoShimDir, { recursive: true, force: true });
+  }
+});
+
+test('set-build-version default mode still refreshes Cargo.lock through local cargo', { skip: process.platform === 'win32' }, async () => {
+  const { setBuildVersion } = await import('./set-build-version.mjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flint-default-cargo-'));
+  const cargoShimDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flint-cargo-shim-'));
+  const cargoMarker = path.join(tmpDir, 'cargo-was-called');
+  const previousPath = process.env.PATH;
+  try {
+    const write = (rel, content) => {
+      const target = path.join(tmpDir, rel);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, content, 'utf8');
+    };
+    write('package.json', JSON.stringify({ version: '1.2.0' }, null, 2));
+    write('Cargo.toml', '[workspace.package]\nversion = "1.2.0" # x-release-please-version\n');
+    write('OpenBitFun-Installer/package.json', JSON.stringify({ version: '1.2.0' }, null, 2));
+    write('OpenBitFun-Installer/src-tauri/Cargo.toml', '[package]\nversion = "1.2.0"\n');
+    write('src/web-ui/package.json', JSON.stringify({ version: '1.2.0' }, null, 2));
+    write('src/apps/electron/package.json', JSON.stringify({ version: '1.2.0' }, null, 2));
+    write('src/crates/services/page-function-runtime/Cargo.toml', '[package]\nversion = "1.2.0"\n');
+    write('Cargo.lock', 'stale-lock\n');
+
+    const shim = path.join(cargoShimDir, 'cargo');
+    fs.writeFileSync(shim, '#!/bin/sh\ntouch "$CARGO_SHIM_MARKER"\nexit 0\n', { mode: 0o755 });
+    process.env.PATH = `${cargoShimDir}${path.delimiter}${previousPath ?? ''}`;
+    process.env.CARGO_SHIM_MARKER = cargoMarker;
+
+    const result = setBuildVersion(tmpDir, '1.2.1');
+    assert.deepEqual(result, { cargoLock: 'local' });
+    assert.equal(fs.existsSync(cargoMarker), true, 'default mode must still run cargo update --workspace');
+  } finally {
+    process.env.PATH = previousPath;
+    delete process.env.CARGO_SHIM_MARKER;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(cargoShimDir, { recursive: true, force: true });
+  }
+});
+
+test('set-build-version CLI rejects conflicting lock modes, unknown flags, and missing version', () => {
+  const script = path.join(root, 'scripts/set-build-version.mjs');
+  const both = spawnSync(
+    process.execPath,
+    [script, '--version', '1.2.1', '--skip-cargo-lock', '--remote-cargo-lock', 'gpu05'],
+    { cwd: root, encoding: 'utf8' },
+  );
+  assert.notEqual(both.status, 0);
+  assert.match(both.stderr, /mutually exclusive/);
+
+  const unknown = spawnSync(process.execPath, [script, '--version', '1.2.1', '--cargo-lock-remote'], {
+    cwd: root,
+    encoding: 'utf8',
+  });
+  assert.notEqual(unknown.status, 0);
+  assert.match(unknown.stderr, /Unknown option/);
+
+  const missing = spawnSync(process.execPath, [script], { cwd: root, encoding: 'utf8' });
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /Missing required --version argument/);
+
+  const help = spawnSync(process.execPath, [script, '--help'], { cwd: root, encoding: 'utf8' });
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /--remote-cargo-lock <host>/);
+});
+
+test('syncCargoLockRemote ships manifests over ssh, runs offline cargo remotely, and pulls the lock back', async () => {
+  const { syncCargoLockRemote } = await import('./set-build-version.mjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flint-remote-lock-'));
+  try {
+    fs.writeFileSync(path.join(tmpDir, 'Cargo.lock'), 'old-lock\n', 'utf8');
+    const commands = [];
+    const result = syncCargoLockRemote(
+      tmpDir,
+      { host: 'gpu05', remoteWorkdir: '/dev/shm/flint-wave5-work' },
+      {
+        run: (command) => {
+          commands.push(command);
+          if (command.includes('cat ')) {
+            return { status: 0, stdout: 'refreshed-lock\n', stderr: '' };
+          }
+          return { status: 0, stdout: '', stderr: '' };
+        },
+      },
+    );
+    assert.equal(commands.length, 3);
+    const [push, update, pull] = commands;
+    assert.equal(
+      push.includes(
+        'tar -czf - Cargo.toml OpenBitFun-Installer/src-tauri/Cargo.toml src/crates/services/page-function-runtime/Cargo.toml Cargo.lock',
+      ),
+      true,
+      push,
+    );
+    assert.equal(push.includes('| ssh "gpu05"'), true, push);
+    assert.equal(push.includes("mkdir -p '/dev/shm/flint-wave5-work'"), true, push);
+    assert.equal(push.includes("tar -xzf - -C '/dev/shm/flint-wave5-work'"), true, push);
+    assert.equal(update.includes("cd '/dev/shm/flint-wave5-work'"), true, update);
+    assert.equal(update.includes('RUSTUP_HOME=/var/lib/data/flint-builder/rustup'), true, update);
+    assert.equal(update.includes('CARGO_HOME=/var/lib/data/flint-builder/cargo'), true, update);
+    assert.equal(
+      update.includes('/var/lib/data/flint-builder/cargo/bin/cargo update --workspace --offline'),
+      true,
+      update,
+    );
+    assert.equal(update.includes('ssh "gpu05"'), true, update);
+    assert.equal(pull.includes("cat '/dev/shm/flint-wave5-work/Cargo.lock'"), true, pull);
+    assert.equal(fs.readFileSync(path.join(tmpDir, 'Cargo.lock'), 'utf8'), 'refreshed-lock\n');
+    assert.equal(result.lockBytes, Buffer.byteLength('refreshed-lock\n', 'utf8'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('syncCargoLockRemote fails loudly on missing lock, missing host, unsafe host, and remote failures', async () => {
+  const { syncCargoLockRemote } = await import('./set-build-version.mjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flint-remote-lock-fail-'));
+  try {
+    const noopRun = () => ({ status: 0, stdout: '', stderr: '' });
+    assert.throws(
+      () => syncCargoLockRemote(tmpDir, { host: 'gpu05' }, { run: noopRun }),
+      /Cargo\.lock was not found/,
+    );
+    fs.writeFileSync(path.join(tmpDir, 'Cargo.lock'), 'lock\n', 'utf8');
+    assert.throws(() => syncCargoLockRemote(tmpDir, {}, { run: noopRun }), /requires an ssh host/);
+    assert.throws(
+      () => syncCargoLockRemote(tmpDir, { host: 'gpu05; rm -rf /' }, { run: noopRun }),
+      /Unsafe ssh host/,
+    );
+    assert.throws(
+      () => syncCargoLockRemote(tmpDir, { host: 'gpu05' }, { run: () => ({ status: 255, stdout: '', stderr: 'ssh: connect failed' }) }),
+      /Pushing manifests to gpu05 failed/,
+    );
+    let stage = 0;
+    assert.throws(
+      () =>
+        syncCargoLockRemote(tmpDir, { host: 'gpu05' }, {
+          run: () => {
+            stage += 1;
+            return stage === 2
+              ? { status: 1, stdout: '', stderr: 'resolver error' }
+              : { status: 0, stdout: '', stderr: '' };
+          },
+        }),
+      /Remote cargo update --workspace --offline failed/,
+    );
+    assert.throws(
+      () => syncCargoLockRemote(tmpDir, { host: 'gpu05' }, { run: noopRun }),
+      /empty Cargo\.lock/,
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('parseBuildVersionArgs shares one strict parser with the release CLI', async () => {
+  const { parseBuildVersionArgs } = await import('./set-build-version.mjs');
+  const parsed = parseBuildVersionArgs([
+    '--version',
+    '1.2.1',
+    '--remote-cargo-lock',
+    'gpu05',
+    '--remote-workdir',
+    '/dev/shm/x',
+  ]);
+  assert.deepEqual(parsed, {
+    version: '1.2.1',
+    skipCargoLock: false,
+    remoteCargoLock: 'gpu05',
+    remoteWorkdir: '/dev/shm/x',
+    help: false,
+  });
+  assert.equal(parseBuildVersionArgs(['--version', '1.2.1', '--skip-cargo-lock']).skipCargoLock, true);
+  assert.throws(
+    () => parseBuildVersionArgs(['--version', '1.2.1', '--skip-cargo-lock', '--remote-cargo-lock', 'gpu05']),
+    /mutually exclusive/,
+  );
+  assert.throws(
+    () => parseBuildVersionArgs(['--version', '1.2.1', '--remote-workdir', '/dev/shm/x']),
+    /--remote-workdir requires --remote-cargo-lock/,
+  );
+  assert.throws(() => parseBuildVersionArgs(['--bogus']), /Unknown option/);
+  assert.throws(() => parseBuildVersionArgs(['stray']), /Unexpected positional argument/);
+  assert.throws(() => parseBuildVersionArgs(['--version']), /Missing value/);
+});
+
 function run(args, extraEnv = {}) {
   return spawnSync(process.execPath, ['scripts/generate-version.cjs', ...args], {
     cwd: root,

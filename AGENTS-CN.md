@@ -64,6 +64,22 @@ pnpm run check:core-boundaries     # Cargo feature、依赖方向、模块 owner
 
 只有明确需要更大范围格式化时才使用 `cargo fmt`。各 surface、打包及 focused test 命令见最近的指南；完整脚本注册表见 [`package.json`](package.json)。
 
+## 统一 Worktree 开发与标准化发版工作流
+
+功能开发一律基于 `YunMengXue42/flint@main` 用统一 Worktree 工具管理，不再手工维护分叉目录：
+
+```bash
+node scripts/worktree-dev.mjs create <slug> [--base main] [--root <dir>]  # fetch 后创建 feat/<slug> 工作树
+node scripts/worktree-dev.mjs list                                        # 分支、领先/落后 main、脏文件、可否清理
+node scripts/worktree-dev.mjs cleanup [--merged] [--dry-run]              # 只清理已合入 main 且树干净的工作树，绝不强删脏树
+```
+
+工作树根目录默认是仓库父目录下的 `flint-worktrees/`，保持主检出干净。
+
+标准发版走 `scripts/release/flint-release.mjs`，按阶段推进：`plan`（干净 main、版本严格递增、tag 不重复的预检）→ `bump`（`set-build-version.mjs` 写入 8 处版本文件 + 版本一致性校验）→ `build-win`（探测远端基线 commit、增量 overlay 推送含删除文件与 SHA-256 核验、4 路并行构建 + electron-builder）→ `stage`（双端摘要校验后原子暂存到预览目录，绝不强杀运行中的 Flint 进程，归档并生成 SHA256SUMS）→ `publish`（`gh release create` 幂等创建 GitHub Pre-release）→ `macos`（触发 `electron-macos-release.yml`，arch=both）→ `site`（`_worker.js` 最新版本兜底条目按标记块结构化更新、deploy 后全路由验活）。`all` 按此顺序串起全部阶段。先 `--dry-run` 审阅完整执行计划与命令清单，再实跑。
+
+发版红线：**零本机 cargo**——版本升级默认 `--remote-cargo-lock gpu05` 把 3 个 Cargo.toml 与 Cargo.lock 经 tar+ssh 推到远端热缓存目录，用预置的 RUSTUP_HOME/CARGO_HOME 执行 `cargo update --workspace --offline` 后拉回新 lock；无法连远端时用 `--skip-cargo-lock` 只写版本文件。重编译一律发生在远端构建机的 `/dev/shm` 热缓存检出里，本机只做编排与校验。
+
 ## 验证
 
 验证范围由 owner 决定，不使用全仓测试矩阵：
