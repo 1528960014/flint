@@ -328,13 +328,14 @@ function findRecoveredMissionAndDelegation(params: {
   let recoveredDelegation: DelegationRecord | undefined;
 
   if (recoveredMission) {
+    const recoveredMissionId = recoveredMission.id;
     recoveredDelegation = delegationCandidates.find((dlg) => {
-      if (dlg.missionId !== recoveredMission.id) return false;
+      if (dlg.missionId !== recoveredMissionId) return false;
       if (inputTargetAssistantId && dlg.targetAssistantId.trim().toLowerCase() !== inputTargetAssistantId) {
         return false;
       }
       return true;
-    }) ?? delegationCandidates.find((dlg) => dlg.missionId === recoveredMission.id);
+    }) ?? delegationCandidates.find((dlg) => dlg.missionId === recoveredMissionId);
   }
 
   if (!recoveredDelegation && inputTargetAssistantId && inputTitle) {
