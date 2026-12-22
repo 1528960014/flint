@@ -173,7 +173,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          node scripts/verify-release-version-sync.mjs --version "${{ needs.prepare.outputs.version }}"
+          TARGET_VERSION="${{ needs.prepare.outputs.version }}"
+          BASE_VERSION="${TARGET_VERSION%%-*}"
+          node scripts/verify-release-version-sync.mjs --version "${BASE_VERSION}"
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -356,10 +358,21 @@ jobs:
           test -x "${BUNDLED_DAEMON}"
           PLIST_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${APP_BUNDLE}/Contents/Info.plist")"
           WEB_VERSION="$(jq -r '.version' "${APP_BUNDLE}/Contents/Resources/web-ui/dist/version.json")"
+          WEB_RELEASE_TAG="$(jq -r '.releaseTag // ""' "${APP_BUNDLE}/Contents/Resources/web-ui/dist/version.json")"
           EXPECTED_VERSION="${{ needs.prepare.outputs.version }}"
-          echo "Packaged versions: Info.plist=${PLIST_VERSION}, web-ui=${WEB_VERSION}, expected=${EXPECTED_VERSION}"
-          if [[ "${PLIST_VERSION}" != "${EXPECTED_VERSION}" || "${WEB_VERSION}" != "${EXPECTED_VERSION}" ]]; then
-            echo "ERROR: Packaged version mismatch (expected ${EXPECTED_VERSION}, plist=${PLIST_VERSION}, web-ui=${WEB_VERSION})" >&2
+          EXPECTED_BASE_VERSION="${EXPECTED_VERSION%%-*}"
+          EXPECTED_TAG="${{ needs.prepare.outputs.release_tag }}"
+          echo "Packaged versions: Info.plist=${PLIST_VERSION}, web-ui=${WEB_VERSION}, releaseTag=${WEB_RELEASE_TAG}, expected=${EXPECTED_VERSION} (base=${EXPECTED_BASE_VERSION}, tag=${EXPECTED_TAG})"
+          if [[ "${PLIST_VERSION}" != "${EXPECTED_VERSION}" && "${PLIST_VERSION}" != "${EXPECTED_BASE_VERSION}" ]]; then
+            echo "ERROR: Packaged Info.plist version mismatch (expected ${EXPECTED_VERSION} or ${EXPECTED_BASE_VERSION}, got ${PLIST_VERSION})" >&2
+            exit 1
+          fi
+          if [[ "${WEB_VERSION}" != "${EXPECTED_BASE_VERSION}" && "${WEB_VERSION}" != "${EXPECTED_VERSION}" ]]; then
+            echo "ERROR: Packaged web-ui version mismatch (expected ${EXPECTED_BASE_VERSION}, got ${WEB_VERSION})" >&2
+            exit 1
+          fi
+          if [[ -n "${EXPECTED_TAG}" && "${WEB_RELEASE_TAG}" != "${EXPECTED_TAG}" ]]; then
+            echo "ERROR: Packaged web-ui releaseTag mismatch (expected ${EXPECTED_TAG}, got ${WEB_RELEASE_TAG})" >&2
             exit 1
           fi
           lipo "${BUNDLED_DAEMON}" -verify_arch "${{ matrix.platform.lipo_arch }}"
