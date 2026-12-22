@@ -51,9 +51,17 @@ it('requests base64 bytes for local and workspace images and reports decoded siz
   expect(container.textContent).toContain('3 B');
 });
 
+it('shows friendly file-not-found message on Windows missing path errors (os error 3)', async () => {
+  mocks.read.mockRejectedValue(new Error("Failed to read file 'C:\\missing\\a.png': 系统找不到指定的路径。 (os error 3)"));
+  await act(async () => root.render(<ImageViewer filePath="C:\\missing\\a.png" />));
+  expect(container.textContent).toContain('editor.imageViewer.fileNotFound');
+  expect(container.textContent).not.toContain('editor.imageViewer.loadImageFailedWithMessage');
+});
+
 it('does not retry a failed read until the tab is reactivated', async () => {
   mocks.read.mockRejectedValue(new Error('offline'));
   await act(async () => root.render(<ImageViewer filePath="/remote/a.png" />));
+  expect(container.textContent).toContain('editor.imageViewer.loadImageFailedWithMessage');
   expect(mocks.read).toHaveBeenCalledTimes(1);
   expect(mocks.read).toHaveBeenLastCalledWith('/remote/a.png', 'base64');
   await act(async () => root.render(<ImageViewer filePath="/remote/a.png" isActiveTab={false} />));

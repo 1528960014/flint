@@ -56,7 +56,9 @@ import SuperAgentApprovalDock from './SuperAgentApprovalDock';
 import {
   collectSuperAgentArtifacts,
   createPinnedPreviewItem,
+  loadDismissedArtifactIds,
   loadPinnedPreviews,
+  saveDismissedArtifactIds,
   savePinnedPreviews,
   type PinnedPreviewItem,
 } from './superAgentArtifacts';
@@ -196,6 +198,9 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
   const [pinnedPreviews, setPinnedPreviews] = useState<PinnedPreviewItem[]>(() =>
     loadPinnedPreviews(surfaceId),
   );
+  const [dismissedArtifactIds, setDismissedArtifactIds] = useState<string[]>(() =>
+    loadDismissedArtifactIds(surfaceId),
+  );
   const [rightExpanded, setRightExpanded] = useState(false);
   const [chatArtifactVersion, setChatArtifactVersion] = useState(0);
   const [quoteDraft, setQuoteDraft] = useState<QuoteDraft | null>(null);
@@ -223,6 +228,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
     setChiefSessionId(loadPersistedChiefSessionId(surfaceId));
     setHiddenMissionIds(loadHiddenMissionIds(surfaceId));
     setPinnedPreviews(loadPinnedPreviews(surfaceId));
+    setDismissedArtifactIds(loadDismissedArtifactIds(surfaceId));
   }, [surfaceId]);
 
   // Refresh live-sniffed session artifacts only when viewing the Preview tab (throttled
@@ -486,7 +492,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
     [rosterIndex, missions],
   );
 
-  const artifacts = useMemo(() => {
+  const allArtifacts = useMemo(() => {
     void chatArtifactVersion;
     return collectSuperAgentArtifacts({
       overview,
@@ -496,6 +502,18 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
       projectWorkspaces: projectRepos,
     });
   }, [members, rosterIndex, chatArtifactVersion, overview, pinnedPreviews, projectRepos]);
+
+  const dismissedArtifactSet = useMemo(() => new Set(dismissedArtifactIds), [dismissedArtifactIds]);
+
+  const artifacts = useMemo(
+    () => allArtifacts.filter((item) => item.pinned || !dismissedArtifactSet.has(item.id)),
+    [allArtifacts, dismissedArtifactSet],
+  );
+
+  const dismissedArtifactCount = useMemo(
+    () => allArtifacts.filter((item) => !item.pinned && dismissedArtifactSet.has(item.id)).length,
+    [allArtifacts, dismissedArtifactSet],
+  );
 
   const artifactCountByMission = useMemo(() => {
     const counts = new Map<string, number>();
@@ -600,6 +618,24 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
     },
     [surfaceId],
   );
+
+  const handleDismissArtifact = useCallback(
+    (artifactId: string) => {
+      setDismissedArtifactIds((prev) => {
+        if (prev.includes(artifactId)) return prev;
+        const next = [...prev, artifactId];
+        saveDismissedArtifactIds(surfaceId, next);
+        return next;
+      });
+      setSelectedArtifactId((prev) => (prev === artifactId ? null : prev));
+    },
+    [surfaceId],
+  );
+
+  const handleRestoreDismissedArtifacts = useCallback(() => {
+    setDismissedArtifactIds([]);
+    saveDismissedArtifactIds(surfaceId, []);
+  }, [surfaceId]);
 
   const hostWorkspace = useMemo(() => {
     if (chiefWorkspace) {
@@ -1289,6 +1325,9 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
               onSelectArtifact={setSelectedArtifactId}
               onPinPreviewTarget={handlePinPreviewTarget}
               onUnpinPreviewTarget={handleUnpinPreviewTarget}
+              dismissedArtifactCount={dismissedArtifactCount}
+              onDismissArtifact={handleDismissArtifact}
+              onRestoreDismissedArtifacts={handleRestoreDismissedArtifacts}
               busyAction={busyAction}
               searching={searching}
               searchResult={searchResult}

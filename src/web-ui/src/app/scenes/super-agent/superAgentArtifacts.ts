@@ -41,6 +41,7 @@ export interface PinnedPreviewItem {
 }
 
 const PINNED_PREVIEWS_STORAGE_PREFIX = 'flint.superAgent.pinnedPreviews.v1.';
+const DISMISSED_ARTIFACTS_STORAGE_PREFIX = 'flint.superAgent.dismissedArtifacts.v1.';
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i;
 const HTML_EXT_RE = /\.(html?|htm)$/i;
@@ -191,6 +192,34 @@ export function savePinnedPreviews(surfaceId: string, items: PinnedPreviewItem[]
       window.localStorage.removeItem(key);
     } else {
       window.localStorage.setItem(key, JSON.stringify(items.slice(0, 30)));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function loadDismissedArtifactIds(surfaceId: string): string[] {
+  try {
+    if (typeof window === 'undefined') return [];
+    const raw = window.localStorage.getItem(`${DISMISSED_ARTIFACTS_STORAGE_PREFIX}${surfaceId}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
+  } catch {
+    return [];
+  }
+}
+
+export function saveDismissedArtifactIds(surfaceId: string, ids: string[]): void {
+  try {
+    if (typeof window === 'undefined') return;
+    const key = `${DISMISSED_ARTIFACTS_STORAGE_PREFIX}${surfaceId}`;
+    const unique = Array.from(new Set(ids.filter((id) => typeof id === 'string' && id.trim().length > 0)));
+    if (unique.length === 0) {
+      window.localStorage.removeItem(key);
+    } else {
+      window.localStorage.setItem(key, JSON.stringify(unique.slice(-200)));
     }
   } catch {
     // ignore storage errors
@@ -645,6 +674,7 @@ export function artifactToPanelContent(
       title: artifact.title,
       data: {
         filePath: artifact.filePath,
+        ...(artifact.workspaceId ? { workspaceId: artifact.workspaceId } : {}),
       },
     };
   }
@@ -655,6 +685,7 @@ export function artifactToPanelContent(
       title: artifact.title,
       data: {
         filePath: artifact.filePath,
+        ...(artifact.workspaceId ? { workspaceId: artifact.workspaceId } : {}),
       },
     };
   }

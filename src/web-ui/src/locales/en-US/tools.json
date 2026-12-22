@@ -109,6 +109,7 @@
     },
     "imageViewer": {
       "filePathEmpty": "File path is empty",
+      "fileNotFound": "Image file not found. It may have been moved or deleted.",
       "loadImageFailedWithMessage": "Failed to load image: {{message}}",
       "decodeFailed": "Failed to load image: the browser couldn't decode the image data",
       "zoomOut": "Zoom out (Ctrl + -)",
