@@ -1097,18 +1097,58 @@ export function buildHomeTelemetrySnapshot(input: BuildHomeTelemetryInput): Home
   const focusedOwners = isQuotaOnly
     ? new Map<string, UsageStatisticsEntry>()
     : (selection ? new Map((focus?.byAssistant ?? []).map(o => [o.key, o])) : owners);
-  const forWorkspace = (ws: WorkspaceInfo, rows: Map<string, UsageStatisticsEntry>) =>
-    [...new Set([ws.assistantId, ws.id])].flatMap(k => k && rows.has(k) ? [rows.get(k)!] : []);
-  const agents: HomeAgentNode[] = input.assistantWorkspaces.map((ws, idx) => {
-    const id = ws.assistantId || ws.id;
+
+  // Deduplicate assistant workspaces that share the same logical identity
+  // (e.g. primary assistant workspace `id = X, assistantId = null` alongside a
+  // legacy/shadow workspace `id = Y, assistantId = X`). Without canonical merging,
+  // duplicate `agent.id` keys double-count tokens and corrupt React reconciliation.
+  const isAutoPlaceholderName = (ws: WorkspaceInfo): boolean => {
+    const identityName = ws.identity?.name?.trim();
+    if (identityName) return false;
+    return /^assistant\s+local_[0-9a-f]{8,}$/i.test((ws.name || '').trim());
+  };
+  const workspaceRank = (ws: WorkspaceInfo, canonicalId: string): number => {
+    let score = 0;
+    if (!isAutoPlaceholderName(ws)) score += 8;
+    if (ws.identity?.name?.trim()) score += 4;
+    if (ws.id === canonicalId) score += 2;
+    if (ws.identity?.avatar?.trim()) score += 1;
+    return score;
+  };
+  const groupedWorkspaces = new Map<string, { primary: WorkspaceInfo; members: WorkspaceInfo[] }>();
+  for (const ws of input.assistantWorkspaces) {
+    const canonicalId = ws.assistantId || ws.id;
+    const existing = groupedWorkspaces.get(canonicalId);
+    if (!existing) {
+      groupedWorkspaces.set(canonicalId, { primary: ws, members: [ws] });
+    } else {
+      existing.members.push(ws);
+      if (workspaceRank(ws, canonicalId) > workspaceRank(existing.primary, canonicalId)) {
+        existing.primary = ws;
+      }
+    }
+  }
+  const forGroup = (members: WorkspaceInfo[], rows: Map<string, UsageStatisticsEntry>) => {
+    const keys = new Set<string>();
+    for (const ws of members) {
+      if (ws.assistantId) keys.add(ws.assistantId);
+      if (ws.id) keys.add(ws.id);
+    }
+    return [...keys].flatMap(k => rows.has(k) ? [rows.get(k)!] : []);
+  };
+
+  const agentByKey = new Map<string, HomeAgentNode>();
+  const agents: HomeAgentNode[] = [...groupedWorkspaces.entries()].map(([id, group], idx) => {
+    const ws = group.primary;
     const sel = parseAssistantAvatarValue(ws.identity?.avatar, ws.id, input.assistantPackId);
-    const rows = forWorkspace(ws, owners);
-    const selectedRows = isQuotaOnly ? [] : (selection ? forWorkspace(ws, focusedOwners) : rows);
-    return {
+    const rows = forGroup(group.members, owners);
+    const selectedRows = isQuotaOnly ? [] : (selection ? forGroup(group.members, focusedOwners) : rows);
+    const isOnline = group.members.some(m => active.has(m.id) || (m.assistantId ? active.has(m.assistantId) : false));
+    const node: HomeAgentNode = {
       id, workspaceId: ws.id, stableKey: ws.id, name: resolveAssistantName(ws, ws.name || ws.id),
       avatarEmoji: ws.identity?.emoji, avatarPresetId: ws.identity?.avatar,
       accent: (!sel.customImage && getCachedCharacterAccent(sel.packId, sel.characterIndex)) || colorForAssistant(id),
-      motif: pickMotif(ws, idx), status: active.has(id) || active.has(ws.id) ? 'online' : 'idle',
+      motif: pickMotif(ws, idx), status: isOnline ? 'online' : 'idle',
       engineLabel: shortEngineBadge(ws.harnessType?.trim() || 'Standard'),
       attributionAvailable: isQuotaOnly ? true : !!focus?.byAssistant,
       focusTokens: selectedRows.reduce((n, row) => n + row.tokens, 0),
@@ -1117,6 +1157,12 @@ export function buildHomeTelemetrySnapshot(input: BuildHomeTelemetryInput): Home
         ? 0
         : (focus?.byAssistant ? selectedRows.reduce((n, row) => n + (row.sessions ?? 0), 0) : null),
     };
+    agentByKey.set(id, node);
+    for (const m of group.members) {
+      agentByKey.set(m.id, node);
+      if (m.assistantId) agentByKey.set(m.assistantId, node);
+    }
+    return node;
   });
 
   const emptyHourly = Array.from({ length: 24 }, (_, hour) => ({ hour, tokens: 0 }));
@@ -1170,11 +1216,6 @@ export function buildHomeTelemetrySnapshot(input: BuildHomeTelemetryInput): Home
     };
   }
 
-  const agentByKey = new Map<string, HomeAgentNode>();
-  for (const agent of agents) {
-    agentByKey.set(agent.id, agent);
-    agentByKey.set(agent.workspaceId, agent);
-  }
   const channelByKey = new Map(channels.map(ch => [ch.key, ch]));
   const edgeRows = new Map<string, HomeTopologyEdge>();
   const modelTotals = new Map<string, Map<string, number>>();

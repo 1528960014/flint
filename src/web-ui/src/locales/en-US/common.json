@@ -809,7 +809,7 @@
         },
         "harnesses": {
           "builtin": {
-            "label": "Flint Built-in",
+            "label": "Flint",
             "description": "Uses the Flint built-in Agent kernel with full features"
           },
           "freehand": {

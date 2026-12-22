@@ -48,10 +48,6 @@ vi.mock('../../stores/navSceneStore', () => ({
   resolveResourceWorkspace: () => null,
 }));
 
-vi.mock('../../../shared/brand/FlintBrandMark', () => ({
-  default: () => <svg data-testid="brand-mark" />,
-}));
-
 vi.mock('@openbitfun/ui', () => ({
   Icon: () => null,
   OverflowText: (props: React.HTMLAttributes<HTMLDivElement>) => <div {...props} />,
@@ -99,6 +95,7 @@ describe('NavBar window-drag hot zone', () => {
     await act(async () => root.render(<NavBar navId="nav" onToggleNav={() => {}} />));
     const brandName = container.querySelector('.openbitfun-nav-bar__brand-name')!;
     expect(brandName).not.toBeNull();
+    expect(container.querySelector('.openbitfun-nav-bar__brand-mark')).toBeNull();
 
     mouseDown(brandName);
     expect(runtimeMocks.startNativeWindowDragging).toHaveBeenCalledTimes(1);

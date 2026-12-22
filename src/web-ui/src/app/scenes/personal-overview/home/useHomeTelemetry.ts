@@ -194,7 +194,9 @@ export function useHomeTelemetry(
   const isQuotaOnly = selection?.type === 'quota_only';
   const hasLedgerSelection = Boolean(selection && !isQuotaOnly);
   const selectedWorkspace = selection?.type === 'agent'
-    ? assistantWorkspaces.find(w => (w.assistantId || w.id) === selection.id) : undefined;
+    ? (assistantWorkspaces.find(w => w.id === selection.id)
+      ?? assistantWorkspaces.find(w => (w.assistantId || w.id) === selection.id))
+    : undefined;
   const filter: Filter = {
     channelKey: selection?.type === 'channel' ? selection.id : undefined,
     assistantId: selection?.type === 'agent' ? selection.id : undefined,

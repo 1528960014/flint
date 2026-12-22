@@ -14,6 +14,7 @@ import { useSceneStore } from '@/app/stores/sceneStore';
 import { useContentResourceStore } from '@/app/workbench/contentResourceStore';
 import { useNurseryStore } from '@/app/scenes/profile/nurseryStore';
 import { notificationService } from '@/shared/notification-system';
+import { HarnessBrandIcon } from '@/shared/ui/HarnessBrandIcon';
 import {
   getActiveSurfaceId,
   isSurfaceChangedError,
@@ -215,8 +216,15 @@ export const ChiefAssistantItem: React.FC = () => {
       )}
       actionContent={(
         <span className="openbitfun-nav-panel__chief-pinned-trailing">
-          <span className="openbitfun-nav-panel__chief-engine-pill" data-openbitfun-component="nav-panel" data-openbitfun-part="chiefEnginePill" data-testid="nav-chief-engine-pill">
-            {engineLabel}
+          <span
+            className="openbitfun-nav-panel__chief-engine-pill"
+            data-openbitfun-component="nav-panel"
+            data-openbitfun-part="chiefEnginePill"
+            data-testid="nav-chief-engine-pill"
+            title={engineLabel}
+            aria-label={engineLabel}
+          >
+            <HarnessBrandIcon harnessKey={currentEngine} label={engineLabel} size={15} />
           </span>
           <Tooltip content={t('nav.assistants.configureChief')} placement="right" followCursor>
             <IconButton

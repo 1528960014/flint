@@ -1,5 +1,6 @@
 import { resolveAssistantName } from '@/shared/utils/assistantName';
 import { resolveHarnessBadge } from '@/app/utils/harnessBadge';
+import { HarnessBrandIcon } from '@/shared/ui/HarnessBrandIcon';
 import { lazyWithRecovery } from '@/shared/utils/lazyWithRecovery';
 import { subscribeOverlayInteraction, createOverlayPortal, ActionItem } from '@openbitfun/ui';
 import {
@@ -1018,10 +1019,16 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
                 <span
                   className="openbitfun-nav-panel__assistant-harness-badge"
                   data-harness={assistantHarnessBadge.tone}
+                  data-harness-key={assistantHarnessBadge.key}
                   data-testid="nav-assistant-harness-badge"
                   title={assistantHarnessBadge.fullLabel}
+                  aria-label={assistantHarnessBadge.fullLabel}
                 >
-                  {assistantHarnessBadge.label}
+                  <HarnessBrandIcon
+                    harnessKey={assistantHarnessBadge.key}
+                    label={assistantHarnessBadge.label}
+                    size={15}
+                  />
                 </span>
               )}
               {isUnavailable && (

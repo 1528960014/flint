@@ -174,4 +174,30 @@ describe('AssistantCard actions', () => {
     act(() => visibility.click());
     expect(onClose).not.toHaveBeenCalled();
   });
+
+  it('renders the real harness brand icon inside the assistant engine badge', () => {
+    act(() => {
+      root.render(
+        <AssistantCard
+          workspace={{ ...workspace, harnessType: 'acp:antigravity' } as WorkspaceInfo}
+          onClick={vi.fn()}
+        />,
+      );
+    });
+
+    const badge = container.querySelector('[data-openbitfun-part="engineBadge"]');
+    expect(badge?.getAttribute('data-harness')).toBe('antigravity');
+    expect(badge?.querySelector('[data-harness-icon="antigravity"] img')?.getAttribute('src')).toBe(
+      '/assets/ecosystem-compatibility/antigravity.png',
+    );
+
+    act(() => {
+      root.render(<AssistantCard workspace={workspace} onClick={vi.fn()} />);
+    });
+
+    const builtinBadge = container.querySelector('[data-openbitfun-part="engineBadge"]');
+    expect(builtinBadge?.getAttribute('data-harness')).toBe('builtin');
+    expect(builtinBadge?.textContent).toBe('Flint');
+    expect(builtinBadge?.querySelector('[data-harness-icon="flint"] svg')).not.toBeNull();
+  });
 });

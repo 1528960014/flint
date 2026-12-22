@@ -87,7 +87,7 @@ async fn token_usage_history_join_timezone_filters_and_reset_survive_restart() {
             &*route.channel_key,
             &*route.model.name
         ),
-        ("a", "channel:cfg:v1", "gpt-5")
+        ("a", "channel:gateway", "gpt-5")
     );
     assert_eq!(route.model.counts.tokens, 100);
     assert_eq!(stats.by_channel[0].protocol.as_deref(), Some("responses"));
@@ -97,7 +97,7 @@ async fn token_usage_history_join_timezone_filters_and_reset_survive_restart() {
     );
     req["includeSubagent"] = false.into();
     req["assistantId"] = "a".into();
-    req["channelKey"] = "channel:cfg:v1".into();
+    req["channelKey"] = "channel:gateway".into();
     req["timeZone"] = "Asia/Kathmandu".into();
     req["granularity"] = "hour".into();
     let filtered = store.get_token_usage_statistics(&req).await.unwrap();
@@ -106,7 +106,7 @@ async fn token_usage_history_join_timezone_filters_and_reset_survive_restart() {
         filtered.trend[0].bucket.to_rfc3339(),
         "2026-12-07T18:15:00+00:00"
     );
-    req["channelKey"] = "channel:cfg:v2".into();
+    req["channelKey"] = "channel:other-gateway".into();
     assert_eq!(
         store
             .get_token_usage_statistics(&req)
@@ -533,6 +533,131 @@ async fn token_usage_trend_exposes_reported_denominators_and_handles_exclusive_a
     assert_eq!(s3_merged.total_cache_comparable_raw_input_tokens, 100);
     assert_eq!(s3_merged.total_cache_uncomparable_requests, 0);
     assert_eq!(s3_merged.cache_hit_rate, Some(0.5));
+}
+
+#[tokio::test]
+async fn token_usage_groups_models_and_legacy_bindings_under_one_named_channel() {
+    let dir = TempTestDir::new("usage-channel-dedup");
+    let store = AiToolsStore::new(
+        dir.path.clone(),
+        Arc::new(ConfigStore::new(dir.path.join("cfg"))),
+    );
+    let now = Utc::now();
+    let records = vec![
+        // Multiple models & legacy/new bindings under the same named channel "HUNNU"
+        StoredTokenUsageRecord {
+            id: "h1".into(),
+            timestamp: now,
+            model_config_id: "deepseek-v4.1-flash".into(),
+            effective_model_name: "deepseek-v4.1-flash".into(),
+            channel_name: Some("HUNNU".into()),
+            protocol: Some("openai".into()),
+            binding_fingerprint: Some("fp-1".into()),
+            input_tokens: 100,
+            output_tokens: 20,
+            total_tokens: 120,
+            ..Default::default()
+        },
+        StoredTokenUsageRecord {
+            id: "h2".into(),
+            timestamp: now,
+            model_config_id: "glm-5.3-flash-2".into(),
+            effective_model_name: "glm-5.3-flash".into(),
+            channel_name: Some("HUNNU".into()),
+            protocol: Some("openai-chat".into()),
+            binding_fingerprint: None,
+            input_tokens: 200,
+            output_tokens: 30,
+            total_tokens: 230,
+            ..Default::default()
+        },
+        // Distinct named pool "HUNNU-K1" remains separate
+        StoredTokenUsageRecord {
+            id: "hk1".into(),
+            timestamp: now,
+            model_config_id: "glm-5.3-flash-k1".into(),
+            effective_model_name: "glm-5.3-flash".into(),
+            channel_name: Some("HUNNU-K1".into()),
+            protocol: Some("openai-chat".into()),
+            input_tokens: 50,
+            output_tokens: 10,
+            total_tokens: 60,
+            ..Default::default()
+        },
+        // ACP "Antigravity" stays isolated from an OpenAI proxy named "Antigravity"
+        StoredTokenUsageRecord {
+            id: "agy-acp".into(),
+            timestamp: now,
+            effective_model_name: "gemini-4-neon".into(),
+            channel_name: Some("Antigravity".into()),
+            protocol: Some("acp".into()),
+            input_tokens: 400,
+            output_tokens: 100,
+            total_tokens: 500,
+            ..Default::default()
+        },
+        StoredTokenUsageRecord {
+            id: "agy-http".into(),
+            timestamp: now,
+            model_config_id: "custom-agy".into(),
+            effective_model_name: "gemini-4-neon".into(),
+            channel_name: Some("Antigravity".into()),
+            protocol: Some("openai".into()),
+            input_tokens: 40,
+            output_tokens: 10,
+            total_tokens: 50,
+            ..Default::default()
+        },
+    ];
+    for r in records {
+        store.record_token_usage_entry(r, None).await.unwrap();
+    }
+
+    let stats = store
+        .get_token_usage_statistics(&json!({"timeRange":"all","granularity":"day","timeZone":"UTC"}))
+        .await
+        .unwrap();
+
+    assert_eq!(stats.by_channel.len(), 4);
+    let hunnu = stats
+        .by_channel
+        .iter()
+        .find(|c| c.entry.key == "channel:hunnu")
+        .expect("merged HUNNU channel");
+    assert_eq!(hunnu.entry.name, "HUNNU");
+    assert_eq!(hunnu.entry.counts.tokens, 350);
+    assert_eq!(hunnu.models.len(), 2);
+
+    let hunnu_k1 = stats
+        .by_channel
+        .iter()
+        .find(|c| c.entry.key == "channel:hunnu-k1")
+        .expect("separate HUNNU-K1 channel");
+    assert_eq!(hunnu_k1.entry.counts.tokens, 60);
+
+    let agy_acp = stats
+        .by_channel
+        .iter()
+        .find(|c| c.entry.key == "channel:acp:antigravity")
+        .expect("ACP Antigravity channel");
+    assert_eq!(agy_acp.entry.counts.tokens, 500);
+
+    let agy_http = stats
+        .by_channel
+        .iter()
+        .find(|c| c.entry.key == "channel:antigravity")
+        .expect("HTTP Antigravity proxy channel");
+    assert_eq!(agy_http.entry.counts.tokens, 50);
+
+    // Filtering by merged channel key returns all models under HUNNU
+    let filtered = store
+        .get_token_usage_statistics(
+            &json!({"timeRange":"all","granularity":"day","timeZone":"UTC","channelKey":"channel:hunnu"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(filtered.total_tokens, 350);
+    assert_eq!(filtered.total_requests, 2);
 }
 
 /// Opt-in field diagnostic. Does not start a daemon, create a ledger, reset

@@ -1,5 +1,6 @@
 import { resolveAssistantName } from '@/shared/utils/assistantName';
 import { resolveHarnessBadge } from '@/app/utils/harnessBadge';
+import { HarnessBrandIcon } from '@/shared/ui/HarnessBrandIcon';
 import React from 'react';
 import { EyeOff, MessageSquare } from 'lucide-react';
 import {
@@ -59,9 +60,9 @@ const AssistantCard: React.FC<AssistantCardProps> = ({
   const emoji = identity?.emoji?.trim() ?? '';
   const creature = identity?.creature?.trim() || '';
   const vibe = identity?.vibe?.trim() || '';
-  const harnessBadge = resolveHarnessBadge(workspace.harnessType, {
+  const harnessBadge = resolveHarnessBadge(workspace.harnessType || 'builtin', {
     includeBuiltin: true,
-    builtinLabel: t('settings.harnesses.builtin', { defaultValue: 'Flint 内置' }),
+    builtinLabel: 'Flint',
   });
   const isBusy = isDeleting || isSettingPrimary || isOpening || isClosing;
   const hasActions = Boolean(onChat || onOpen || onClose || onSetPrimary || onDelete);
@@ -132,11 +133,17 @@ const AssistantCard: React.FC<AssistantCardProps> = ({
                 <span
                   className="assistant-card__engine-pill"
                   data-harness={harnessBadge.tone}
+                  data-harness-key={harnessBadge.key}
                   data-openbitfun-component="assistant-card"
                   data-openbitfun-part="engineBadge"
                   title={harnessBadge.fullLabel}
                 >
-                  {harnessBadge.label}
+                  <HarnessBrandIcon
+                    harnessKey={harnessBadge.key}
+                    label={harnessBadge.label}
+                    size={13}
+                  />
+                  <span>{harnessBadge.label}</span>
                 </span>
               )}
             </span>

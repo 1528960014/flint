@@ -853,4 +853,39 @@ describe('VibeBar home audit regressions (Round 1 + Round 2 P0 & P1)', () => {
     expect(snap.unpricedTokens).toBe(1);
     expect(snap.priceCoveragePct).toBe(99);
   });
+
+  it('deduplicates shadow assistant workspaces sharing the same canonical assistant id without double-counting', () => {
+    const primaryWs = {
+      id: 'local_4c10dbe68132ea6a9dd8a29cdfe96380',
+      name: '小熊',
+      workspaceKind: 'assistant',
+      rootPath: '/assistants/workspace',
+      identity: { name: '小熊', avatar: 'flint-char:v1:tufts:24' },
+    } as unknown as BuildHomeTelemetryInput['assistantWorkspaces'][number];
+    const shadowWs = {
+      id: 'local_84c21a1ddb11aa45905591a4d3457a29',
+      assistantId: 'local_4c10dbe68132ea6a9dd8a29cdfe96380',
+      name: 'Assistant local_4c10dbe68132ea6a9dd8a29cdfe96380',
+      workspaceKind: 'assistant',
+      rootPath: '/assistants/workspace-local_4c10dbe68132ea6a9dd8a29cdfe96380',
+    } as unknown as BuildHomeTelemetryInput['assistantWorkspaces'][number];
+
+    const snap = buildHomeTelemetrySnapshot({
+      ...baseInput,
+      assistantWorkspaces: [shadowWs, primaryWs],
+      rangeStats: {
+        ...baseStats,
+        totalTokens: 1_840_000,
+        byAssistant: [entry('local_4c10dbe68132ea6a9dd8a29cdfe96380', 1_840_000)],
+      },
+      focusedStats: null,
+    });
+
+    expect(snap.agents).toHaveLength(1);
+    expect(snap.agents[0].id).toBe('local_4c10dbe68132ea6a9dd8a29cdfe96380');
+    expect(snap.agents[0].workspaceId).toBe('local_4c10dbe68132ea6a9dd8a29cdfe96380');
+    expect(snap.agents[0].name).toBe('小熊');
+    expect(snap.agents[0].tokens).toBe(1_840_000);
+    expect(snap.agents[0].focusTokens).toBe(1_840_000);
+  });
 });

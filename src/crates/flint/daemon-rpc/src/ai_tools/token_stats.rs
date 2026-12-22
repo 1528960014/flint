@@ -205,6 +205,45 @@ fn time_bounds(
     ))
 }
 
+fn canonical_channel_identity<'a>(r: &'a StoredTokenUsageRecord) -> Option<(String, &'a str)> {
+    if let Some(name) = r
+        .channel_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        // Aggregate all models and historical bindings under the same named source/channel,
+        // while keeping ACP engines isolated from any custom HTTP proxy sharing the same name.
+        let is_acp = r.protocol.as_deref().is_some_and(|p| {
+            p.eq_ignore_ascii_case("acp") || p.to_ascii_lowercase().starts_with("acp:")
+        });
+        let normalized = name.to_ascii_lowercase();
+        let key = if is_acp {
+            format!("channel:acp:{normalized}")
+        } else {
+            format!("channel:{normalized}")
+        };
+        return Some((key, name));
+    }
+    if let Some(e) = r
+        .endpoint
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some((format!("endpoint:{e}"), e));
+    }
+    if let Some(p) = r
+        .provider_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some((format!("provider:{}", p.to_ascii_lowercase()), p));
+    }
+    None
+}
+
 pub(super) fn aggregate(
     records: &[StoredTokenUsageRecord],
     models: &HashMap<String, ModelConfigMeta>,
@@ -299,32 +338,7 @@ pub(super) fn aggregate(
             .endpoint
             .as_deref()
             .or_else(|| meta.and_then(|m| m.endpoint.as_deref()));
-        // Distinguish channel bindings with the same display name. Older records
-        // without a binding can still have a real supplier or endpoint.
-        let ch = r
-            .channel_name
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .map(|name| {
-                let id = if r.protocol.as_deref() == Some("acp") || r.model_config_id.is_empty() {
-                    name
-                } else {
-                    r.model_config_id.as_str()
-                };
-                (
-                    match r.binding_fingerprint.as_deref() {
-                        Some(fingerprint) => format!("channel:{id}:{fingerprint}"),
-                        None => format!("channel:{}", serde_json::json!([id, name, r.protocol])),
-                    },
-                    name,
-                )
-            })
-            .or_else(|| r.endpoint.as_deref().map(|e| (format!("endpoint:{e}"), e)))
-            .or_else(|| {
-                r.provider_name
-                    .as_deref()
-                    .map(|p| (format!("provider:{p}"), p))
-            });
+        let ch = canonical_channel_identity(r);
         if channel.is_some_and(|key| !ch.as_ref().is_some_and(|(k, _)| k == key)) {
             continue;
         }

@@ -223,7 +223,7 @@ $nursery-scene-gutter: clamp(var(--openbitfun-space-4), 3cqi, var(--openbitfun-s
     align-items: center;
     gap: 5px;
     height: 20px;
-    padding: 0 7.5px 0 6.5px;
+    padding: 0 7px 0 5px;
     border: 1px solid var(--_harness-border);
     border-radius: 6px;
     background: var(--_harness-bg);
@@ -233,16 +233,6 @@ $nursery-scene-gutter: clamp(var(--openbitfun-space-4), 3cqi, var(--openbitfun-s
     letter-spacing: 0.01em;
     line-height: 1;
     white-space: nowrap;
-
-    &::before {
-      content: '';
-      flex: 0 0 5px;
-      width: 5px;
-      height: 5px;
-      border-radius: 50%;
-      background: var(--_harness-dot);
-      opacity: 0.9;
-    }
 
     &[data-harness='antigravity'] { --_harness-accent: #4f6ef7; }
     &[data-harness='freehand']    { --_harness-accent: #10916d; }

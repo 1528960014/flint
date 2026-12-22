@@ -21,7 +21,7 @@ export function resolveChiefDisplayName(rawName: string | null | undefined, fall
 export function localizeEngineLabel(engine: string | null | undefined, t: TranslateFn): string {
   const trimmed = (engine ?? '').trim();
   if (!trimmed || trimmed === 'Standard') {
-    return t('settings.harnesses.builtin', { defaultValue: 'Flint Built-in' });
+    return t('settings.harnesses.builtin', { defaultValue: 'Flint' });
   }
   if (trimmed === 'readonly') {
     return t('superAgent.worker.readonlyBadge', { defaultValue: 'Read-only' });

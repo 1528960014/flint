@@ -77,28 +77,11 @@
   &__brand {
     display: inline-flex;
     align-items: center;
-    gap: var(--openbitfun-space-2);
     flex: 1 1 0;
     min-width: 0;
-    // Align with sidebar rows: NavBar padding-inline 8px + 8px = 16px icon column.
+    // Align cleanly with sidebar navigation rows: NavBar padding-inline 8px + 8px = 16px column.
     padding-inline-start: var(--openbitfun-space-2);
     color: var(--openbitfun-color-content-primary);
-  }
-
-  &__brand-mark {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 22px;
-    height: 22px;
-    flex-shrink: 0;
-    filter: drop-shadow(0 1px 1.5px color-mix(in srgb, var(--openbitfun-color-content-on-light) 14%, transparent));
-
-    > svg {
-      display: block;
-      width: 100%;
-      height: 100%;
-    }
   }
 
   &__brand-name {
@@ -107,15 +90,13 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-family: 'Flint Outfit', var(--openbitfun-type-heading-navigation-font-family);
-    font-size: var(--openbitfun-font-size-xl);
+    font-size: var(--openbitfun-font-size-lg);
     font-weight: var(--openbitfun-font-weight-semibold);
-    letter-spacing: -0.015em;
+    letter-spacing: -0.02em;
     line-height: var(--openbitfun-line-height-none);
     color: var(--openbitfun-color-content-primary);
     font-kerning: normal;
     -webkit-font-smoothing: antialiased;
-    // Optical lift for ascender-only wordmark so cap-height centers cleanly against the 22px mark.
-    transform: translateY(-0.5px);
   }
 
   &__controls {

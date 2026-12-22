@@ -292,7 +292,7 @@
       }
     },
     "harnesses": {
-      "builtin": "Flint 内置",
+      "builtin": "Flint",
       "freehand": "Flint Freehand",
       "antigravity": "Antigravity",
       "claude-code": "Claude Code",

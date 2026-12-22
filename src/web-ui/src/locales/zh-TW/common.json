@@ -809,7 +809,7 @@
         },
         "harnesses": {
           "builtin": {
-            "label": "Flint 內建",
+            "label": "Flint",
             "description": "使用 Flint 內建 Agent 核心，功能最完整"
           },
           "freehand": {

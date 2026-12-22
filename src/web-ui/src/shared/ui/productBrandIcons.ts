@@ -23,6 +23,7 @@ const PRODUCT_BRAND_ICONS: Record<string, ProductBrandIconSource> = {
   zcode: zcodeIcon,
   zcode_cn: zcodeIcon,
   pi: { src: '/assets/ecosystem-compatibility/pi.svg' },
+  omp: { src: '/assets/ecosystem-compatibility/omp.svg' },
   dsh: { src: '/assets/ecosystem-compatibility/deepseek-harness.svg' },
   cursor: { src: '/assets/ecosystem-compatibility/cursor.svg', monochrome: true },
 };
