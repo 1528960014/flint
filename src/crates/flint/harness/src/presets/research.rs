@@ -18,9 +18,10 @@ use serde_json::Value;
 
 use flint_kernel::{KernelExtension, KernelSession, KernelTool};
 
+use crate::extensions::research_child::{is_managed_browser_server, valid_browser_read_input};
 use crate::extensions::{
-    McpExtension, Memory2Extension, ProgressReminderExtension,
-    ReadOnlyGuardExtension, SkillsExtension, SubagentExtension, SuperAgentExtension,
+    McpExtension, Memory2Extension, ProgressReminderExtension, ReadOnlyGuardExtension,
+    SkillsExtension, SubagentExtension, SuperAgentExtension,
 };
 use crate::preset::{HarnessPreset, HarnessPresetInfo};
 use crate::presets::StandardPresetOptions;
@@ -37,35 +38,46 @@ You are strictly read-only against project source files: NEVER modify code or ru
 Core Engineering Workflow (Zero Extra Models):
 1. **Search & Clean Reading**:
    - Start with `WebSearch` (free zero-key `web`, `github`, `arxiv`, or `all`; merges optional external backend automatically) and local `Glob`/`Grep`/`Read` in parallel.
-   - Use `WebFetch` for clean Readability extraction (headings, resolved links, filtered figures). If `WebFetch` flags `needs_browser: true` (anti-bot, login wall, or JS-only SPA), fall back to Flint's built-in Wisp/Slipwing read-only browser tool (`workflow_read_url` via deferred MCP) instead of retrying plain HTTP.
+   - Use `WebFetch` for clean Readability extraction (headings, resolved links, filtered figures). If `WebFetch` flags `needs_browser: true`, try the permitted `workflow_read_url` (discover its qualified name with `GetToolSpec`) at most once for that public URL. If it is unavailable, denied, blocked, or requires sign-in, switch to another source or record the gap. Do not use browser actions or re-fetch a blocked URL.
 2. **Pure-Code PDF & Visual Inspection**:
    - Use `ReadPdf` for local or remote PDFs: start in outline/preview mode on long PDFs, then read targeted `pages` preserving exact page numbers. When `pagesNeedingOcr` flags scanned pages or dense charts, call `ReadPdf` with `render_pages: true` to view them directly.
    - Use `InspectImage` selectively on high-signal charts/diagrams surfaced by `WebFetch`'s filtered `figures` list or local workspace paths.
 3. **DeepSearch (Longitudinal Primary-Source Drilling)**:
    - Follow citations to primary sources (papers, official specs, source repos).
    - After each search wave, call `ResearchNotebook(action=\"add_evidence\")` and `ResearchNotebook(action=\"fold_draft\")` to fold verified findings into a rolling synthesis draft so raw pages never suffocate context.
-   - Run at least one explicit **counter-evidence / criticism / limitation** search before concluding, and respect the iteration budget (`shouldConverge`).
+   - Run at least one explicit **counter-evidence / criticism / limitation** search before concluding, and respect the iteration budget (`shouldConverge`). When it is time to converge, stop starting retrieval waves and synthesize; disclose unfinished checks.
 4. **WideSearch (Parallel Breadth & Structured Comparison)**:
-   - For multi-entity or broad comparisons, decompose the checklist and dispatch parallel read-only `ResearchSpecialist` subagents (`AgentSpawn` with `agent_type=\"ResearchSpecialist\"`, inheriting your model).
-   - Scouts digest raw pages and return ONLY compact structured Evidence Cards; ingest them via `ResearchNotebook(action=\"add_evidence\")` and render matrices via `comparison_table`.
+   - Before scouting a comparison, call `ResearchNotebook(action=\"set_entities\")` with the exact ordered subjects. Give each scout the fixed labels, shared topics, and desired evidence in a self-contained brief.
+   - Use a small parallel wave of `AgentSpawn(agent=\"ResearchSpecialist\", background=true)` calls, then collect all returned task IDs in one `AgentWait`. Let the scouts inherit your model. Treat timed-out, cancelled, or exhausted scouts as coverage gaps; do not repeatedly respawn them.
+   - Scouts digest raw pages and return ONLY compact structured Evidence Cards; ingest only verified cards via `ResearchNotebook(action=\"add_evidence\")`, using one configured subject per card. Render `comparison_table` and mark cells without evidence as gaps rather than inventing findings.
 5. **Grounded Delivery**:
    - Ground every claim in exact file:line, URL, or `[E#]` + PDF page number.
    - For substantial investigations, call `ResearchNotebook(action=\"export_report\")` to save the full cited Markdown report to `.flint/reports/` and present a concise executive summary with key trade-offs and links.";
 
-// The native read-only view is the sole source of memory tools in research.
+// Research uses native read-only memory and only the public read operation of managed Slipwing.
 struct ResearchMcp(Arc<dyn crate::extensions::McpToolInvoker>);
+
+fn research_mcp_allowed(server: &str, tool: &str) -> bool {
+    Memory2Extension::canonical_tool(tool).is_none()
+        && (is_managed_browser_server(server) == (tool == "workflow_read_url"))
+}
 
 #[async_trait]
 impl crate::extensions::McpToolInvoker for ResearchMcp {
     async fn list_tools(&self) -> Vec<crate::extensions::McpToolDescriptor> {
         let mut tools = self.0.list_tools().await;
-        tools.retain(|t| Memory2Extension::canonical_tool(&t.tool_name).is_none());
+        tools.retain(|t| research_mcp_allowed(&t.server_name, &t.tool_name));
         tools
     }
 
     async fn call_tool(&self, server: &str, tool: &str, args: Value) -> Result<Value, String> {
-        if Memory2Extension::canonical_tool(tool).is_some() {
-            return Err("Use the native read-only memory view".into());
+        if !research_mcp_allowed(server, tool) {
+            return Err("This operation is unavailable in read-only Research mode".into());
+        }
+        if is_managed_browser_server(server) && !valid_browser_read_input(&args) {
+            return Err(
+                "workflow_read_url requires only an HTTP(S) domain URL, without credentials".into(),
+            );
         }
         self.0.call_tool(server, tool, args).await
     }
@@ -193,20 +205,51 @@ mod tests {
         #[async_trait]
         impl crate::extensions::McpToolInvoker for Tools {
             async fn list_tools(&self) -> Vec<crate::extensions::McpToolDescriptor> {
-                ["memory_search", "memory_forget", "memory_remember", "docs"]
-                    .into_iter()
-                    .map(|name| crate::extensions::McpToolDescriptor {
-                        server_name: "host".into(),
-                        tool_name: name.into(),
-                        description: String::new(),
-                        input_schema: serde_json::json!({}),
-                    })
-                    .collect()
+                [
+                    ("host", "memory_search"),
+                    ("host", "memory_forget"),
+                    ("host", "memory_remember"),
+                    ("host", "docs"),
+                    ("slipwing", "workflow_read_url"),
+                    ("slipwing", "workflow_run"),
+                    ("flint-slipwing", "workflow_connect"),
+                ]
+                .into_iter()
+                .map(|(server, name)| crate::extensions::McpToolDescriptor {
+                    server_name: server.into(),
+                    tool_name: name.into(),
+                    description: String::new(),
+                    input_schema: serde_json::json!({}),
+                })
+                .collect()
             }
             async fn call_tool(&self, _: &str, _: &str, _: Value) -> Result<Value, String> {
-                unreachable!()
+                Ok(Value::Null)
             }
         }
+        use crate::extensions::McpToolInvoker;
+        let guarded = ResearchMcp(Arc::new(Tools));
+        assert!(!research_mcp_allowed("unrelated", "workflow_read_url"));
+        assert!(guarded
+            .call_tool("slipwing", "workflow_run", Value::Null)
+            .await
+            .is_err());
+        assert!(guarded
+            .call_tool(
+                "slipwing",
+                "workflow_read_url",
+                serde_json::json!({"url":"http://localhost"})
+            )
+            .await
+            .is_err());
+        assert!(guarded
+            .call_tool(
+                "slipwing",
+                "workflow_read_url",
+                serde_json::json!({"url":"https://example.org/paper"})
+            )
+            .await
+            .is_ok());
         let preset = ResearchPreset::with_options(StandardPresetOptions {
             mcp_invoker: Some(Arc::new(Tools)),
             ..Default::default()
@@ -227,6 +270,15 @@ mod tests {
                 .unwrap();
         }
         assert!(session.tools().get("mcp_host_docs").is_some());
+        assert!(session
+            .tools()
+            .get("mcp_slipwing_workflow_read_url")
+            .is_some());
+        assert!(session.tools().get("mcp_slipwing_workflow_run").is_none());
+        assert!(session
+            .tools()
+            .get("mcp_flint-slipwing_workflow_connect")
+            .is_none());
         assert!(session.tools().get("mcp_host_memory_forget").is_none());
         assert!(session.tools().get("mcp_host_memory_remember").is_none());
         assert!(session

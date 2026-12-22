@@ -93,6 +93,22 @@ fn is_retryable_http_status(status: reqwest::StatusCode) -> bool {
     matches!(status.as_u16(), 408 | 429 | 500 | 502 | 503 | 504)
 }
 
+fn is_search_results_page(url: &url::Url) -> bool {
+    let host = url.host_str().unwrap_or("").trim_end_matches('.');
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    let path = url.path().trim_end_matches('/');
+    match host {
+        "baidu.com" | "m.baidu.com" | "so.com" | "m.so.com" => path == "/s",
+        "bing.com" | "cn.bing.com" => path == "/search",
+        "html.duckduckgo.com" | "lite.duckduckgo.com" => true,
+        "duckduckgo.com" => path.is_empty() && url.query_pairs().any(|(key, _)| key == "q"),
+        "sogou.com" | "m.sogou.com" => path == "/web",
+        "google.com" | "google.co.uk" | "google.com.hk" | "google.com.tw" | "google.co.jp"
+        | "google.de" | "google.fr" | "google.ca" | "google.com.au" => path == "/search",
+        _ => false,
+    }
+}
+
 /// Return `true` for transient transport/connection errors (never TLS certificate or invalid URL errors).
 fn is_retryable_reqwest_error(err: &reqwest::Error) -> bool {
     if err.is_builder() || err.is_redirect() {
@@ -550,6 +566,13 @@ impl KernelTool for WebFetchTool {
             .map(str::trim)
             .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
             .ok_or_else(|| ToolError::InvalidInput("WebFetch requires an http:// or https:// `url`".into()))?;
+        let parsed = url::Url::parse(url)
+            .map_err(|_| ToolError::InvalidInput("WebFetch requires a valid HTTP(S) URL".into()))?;
+        if is_search_results_page(&parsed) {
+            return Err(ToolError::InvalidInput(
+                "WebFetch does not fetch search engine results pages. Use WebSearch with a plain-text query, then WebFetch on a result URL.".into(),
+            ));
+        }
         let max_chars = input
             .get("max_chars")
             .and_then(Value::as_u64)
@@ -747,6 +770,34 @@ mod tests {
     use std::sync::Arc;
     use tokio::net::TcpListener;
     use tokio_util::sync::CancellationToken;
+
+    #[test]
+    fn rejects_search_pages_without_rejecting_linked_content() {
+        for input in [
+            "https://www.baidu.com/s?wd=test",
+            "https://cn.bing.com/search?q=test",
+            "https://www.google.com/search?q=test",
+            "https://html.duckduckgo.com/html/",
+            "https://www.so.com/s?q=test",
+            "https://www.sogou.com/web?query=test",
+        ] {
+            assert!(
+                is_search_results_page(&url::Url::parse(input).unwrap()),
+                "{input}"
+            );
+        }
+        for input in [
+            "https://news.google.com/articles/1",
+            "https://www.baidu.com/link?url=article",
+            "https://not-bing.com/search",
+            "https://www.google.com/search-console",
+        ] {
+            assert!(
+                !is_search_results_page(&url::Url::parse(input).unwrap()),
+                "{input}"
+            );
+        }
+    }
 
     fn make_ctx(dir: &std::path::Path, cancel: CancellationToken) -> ToolCtx {
         let mut cfg = KernelConfig::default();

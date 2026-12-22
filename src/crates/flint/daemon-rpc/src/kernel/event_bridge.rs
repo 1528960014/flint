@@ -580,9 +580,9 @@ pub(crate) fn kernel_payload_to_agentic_event(
                 .and_then(Value::as_u64)
                 .unwrap_or(0),
             partial_recovery_reason: None,
-            success: Some(true),
-            finish_reason: None,
-            has_final_response: None,
+            success: payload.get("success").and_then(Value::as_bool),
+            finish_reason: payload.get("finishReason").and_then(Value::as_str).map(str::to_owned),
+            has_final_response: payload.get("hasFinalResponse").and_then(Value::as_bool),
             background_delivery: None,
         }),
         "agentic://dialog-turn-cancelled" => Some(AgenticEvent::DialogTurnCancelled {
@@ -1272,7 +1272,7 @@ impl EventSinkPort for DaemonEventBridge {
                     st.pending_turns.retain(|p| p.id.as_deref() != Some(&turn_id));
                 }
                 let history = st.active_history.take().filter(|_| {
-                    status == "completed" && st.active_turn_id == turn_id
+                    st.active_turn_id == turn_id
                 });
                 st.active_turn_id.clear();
                 st.active_compression_id = None;
@@ -1306,75 +1306,86 @@ impl EventSinkPort for DaemonEventBridge {
                         }
                     }
                 }
-                match status.as_str() {
-                    "cancelled" => {
-                        self.emit_raw(
-                            "agentic://dialog-turn-cancelled",
-                            json!({ "sessionId": effective_sid, "turnId": turn_id }),
-                        );
-                    }
-                    "error" | "aborted" | "context_full" => {
-                        let mut payload = json!({
-                            "sessionId": effective_sid,
-                            "turnId": turn_id,
-                            "error": summary,
-                        });
-                        if let Some(meta) = failure_input {
+                let outcome = crate::sessions::NativeTurnOutcome::from_kernel_status(&status)
+                    .unwrap_or(crate::sessions::NativeTurnOutcome::Failed);
+                let ended = now_unix_ms();
+                let finish_reason = outcome.finish_reason();
+                let mut payload = json!({
+                    "sessionId": effective_sid, "turnId": turn_id,
+                    "finishReason": finish_reason, "endTime": ended,
+                    "subagentParentInfo": self.subagent_parent_json(),
+                });
+                let terminal_event = match outcome {
+                    crate::sessions::NativeTurnOutcome::Cancelled => "agentic://dialog-turn-cancelled",
+                    crate::sessions::NativeTurnOutcome::Failed => {
+                        payload["error"] = json!(summary);
+                        if let Some(meta) = &failure_input {
                             if !meta.user_input.trim().is_empty() {
                                 payload["userInput"] = json!(meta.user_input);
                             }
-                            if meta
-                                .original_user_input
-                                .as_deref()
-                                .is_some_and(|s| !s.trim().is_empty())
-                            {
-                                payload["originalUserInput"] = json!(meta.original_user_input);
+                            if let Some(input) = &meta.original_user_input {
+                                payload["originalUserInput"] = json!(input);
                             }
-                            if let Some(metadata) = meta.user_message_metadata {
-                                payload["userMessageMetadata"] = metadata;
+                            if let Some(metadata) = &meta.user_message_metadata {
+                                payload["userMessageMetadata"] = metadata.clone();
                             }
                         }
-                        self.emit_raw("agentic://dialog-turn-failed", payload);
+                        "agentic://dialog-turn-failed"
                     }
                     _ => {
-                        let finish_reason = match status.as_str() {
-                            "completed" => "complete",
-                            "stopped_max_turns" => "max_rounds",
-                            other => other,
-                        };
-                        let mut payload = json!({
-                            "sessionId": effective_sid,
-                            "turnId": turn_id,
-                            "success": true,
-                            "finishReason": finish_reason,
-                            "hasFinalResponse": !summary.is_empty(),
-                            "durationMs": turn_duration_ms,
-                        });
-                        if !summary.is_empty() {
-                            payload["finalText"] = json!(summary);
-                        }
-                        if let (Some((scope, index)), Some(store)) = (history, self.history_store.upgrade()) {
-                            let ended = now_unix_ms();
-                            payload["endTime"] = json!(ended);
-                            let mut sink = Self::with_publisher(&effective_sid, self.publisher.clone());
-                            sink.journal = self.journal.clone();
-                            // The kernel sink is synchronous. Keep disk IO off its state lock,
-                            // and publish the terminal sequence only after the atomic write.
-                            let task = tokio::spawn(async move {
-                                if let Err(err) = store.complete_native_turn(
-                                    scope, effective_sid.clone(), turn_id.clone(), index, ended,
-                                ).await {
-                                    log::warn!("Cannot persist completion for {effective_sid}/{turn_id}: {err}");
-                                }
-                                sink.emit_raw("agentic://dialog-turn-completed", payload);
-                                sink.emit_idle_and_history(&turn_id);
-                            });
-                            *self.completion_task.lock().unwrap_or_else(|e| e.into_inner()) = Some(task);
-                            return;
-                        }
-                        self.emit_raw("agentic://dialog-turn-completed", payload);
+                        payload["success"] = json!(true);
+                        payload["hasFinalResponse"] = json!(!summary.is_empty());
+                        payload["durationMs"] = json!(turn_duration_ms);
+                        if !summary.is_empty() { payload["finalText"] = json!(summary); }
+                        "agentic://dialog-turn-completed"
                     }
+                };
+                let parent = self.subagent_parent_info.as_ref().map(|p| p.session_id.clone());
+                let history = history.or_else(|| parent.as_ref().map(|_| (Default::default(), 0)));
+                if let (Some((scope, index)), Some(store)) = (history, self.history_store.upgrade()) {
+                    let mut sink = Self::with_publisher(&effective_sid, self.publisher.clone());
+                    sink.journal = self.journal.clone();
+                    // Settle before publishing; no foreground subscriber is needed.
+                    let task = tokio::spawn(async move {
+                        let settled = if let Some(parent) = parent {
+                            let meta = failure_input.unwrap_or_default();
+                            let started = ended.saturating_sub(turn_duration_ms.unwrap_or_default());
+                            let rounds = if !summary.is_empty()
+                                && !matches!(outcome, crate::sessions::NativeTurnOutcome::Failed | crate::sessions::NativeTurnOutcome::Cancelled)
+                            {
+                                json!([{"id":format!("{turn_id}-final"),"turnId":turn_id,
+                                    "timestamp":started,"startTime":started,"endTime":ended,"status":"completed",
+                                    "textItems":[{"id":format!("{turn_id}-text"),"content":summary,
+                                        "timestamp":ended,"isMarkdown":true}]}])
+                            } else { json!([]) };
+                            let agent_type = meta.user_message_metadata.as_ref()
+                                .and_then(|m| m.pointer("/sessionRelationship/subagentType"))
+                                .and_then(Value::as_str).map(str::to_owned);
+                            let doc = json!({"turnId":turn_id,"turnIndex":index,"sessionId":effective_sid,
+                                "agentType":agent_type,"timestamp":started,"startTime":started,"endTime":ended,
+                                "status":outcome.status(),"finishReason":finish_reason,"durationMs":turn_duration_ms,
+                                "userMessage":{"id":format!("{turn_id}-user"),"content":meta.user_input,
+                                    "timestamp":started,"metadata":meta.user_message_metadata},
+                                "hasFinalResponse":rounds.as_array().is_some_and(|rows| !rows.is_empty()),
+                                "modelRounds":rounds,"error":payload.get("error")});
+                            match serde_json::from_value(doc) {
+                                Ok(turn) => store.persist_child_terminal(scope, &parent, turn, outcome).await,
+                                Err(err) => Err(err.to_string()),
+                            }
+                        } else {
+                            store.settle_native_turn(scope, effective_sid.clone(), turn_id.clone(), index, outcome, ended).await
+                        };
+                        match settled {
+                            Ok(time) => payload["endTime"] = json!(time),
+                            Err(err) => log::warn!("Cannot persist settlement for {effective_sid}/{turn_id}: {err}"),
+                        }
+                        sink.emit_raw(terminal_event, payload);
+                        sink.emit_idle_and_history(&turn_id);
+                    });
+                    *self.completion_task.lock().unwrap_or_else(|e| e.into_inner()) = Some(task);
+                    return;
                 }
+                self.emit_raw(terminal_event, payload);
                 self.emit_idle_and_history(&turn_id);
             }
             KernelEvent::CacheBreak {

@@ -2310,6 +2310,35 @@ async fn new_turn_repairs_only_orphans_not_active_or_admitted_turns() {
     let _ = fs::remove_dir_all(base);
 }
 
+#[tokio::test]
+async fn child_terminal_persists_without_renderer_checkpoint() {
+    let base = make_temp_base("child-terminal-headless");
+    let (_, mgr) = build_test_manager(&base);
+    let store = &mgr.session_store;
+    let statuses = [
+        ("completed", "complete", "completed"),
+        ("stopped_max_turns", "max_rounds", "completed"),
+        ("timed_out", "timed_out", "completed"),
+        ("cancelled", "cancelled", "cancelled"),
+        ("error", "error", "error"),
+    ];
+    for (index, (status, finish_reason, persisted_status)) in statuses.into_iter().enumerate() {
+        let sid = format!("headless-child-{index}");
+        let bridge = mgr.build_child_event_bridge(DaemonEventBus::new(8), "parent", &sid, Some("call"), "ResearchSpecialist");
+        bridge.emit(KernelEvent::TurnStarted { manual_compaction: false, session_id: sid.clone(), turn_id: "turn".into(), turn_index: 1 });
+        bridge.emit(KernelEvent::TurnCompleted { session_id: sid.clone(), turn_id: "turn".into(), status: status.into(), summary: "final evidence".into() });
+        bridge.flush_completion().await;
+        let (metadata, turns) = store.load_session_for_view(Default::default(), &sid).await.unwrap().unwrap();
+        assert_eq!(metadata.relationship.unwrap().parent_session_id.as_deref(), Some("parent"));
+        assert_eq!(turns.len(), 1);
+        let turn = serde_json::to_value(&turns[0]).unwrap();
+        assert_eq!(turn["status"], persisted_status);
+        assert_eq!(turn["finishReason"], finish_reason);
+        assert!(turn["endTime"].as_u64().unwrap() > 0);
+    }
+    let _ = fs::remove_dir_all(base);
+}
+
 #[test]
 fn history_repair_defers_to_a_child_before_first_event_even_with_an_idle_bridge() {
     let base = make_temp_base("history-child-producer");

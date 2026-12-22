@@ -12,14 +12,15 @@ use std::collections::{HashMap, VecDeque};
 use std::future::{pending, Future};
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use flint_kernel::{
-    EventSinkPort, ExtensionMountCtx, HostPorts, KernelConfig, KernelExtension, KernelSession,
-    KernelTool, KernelTurnOutcome, ModelCatalogPort, NoopCheckpointPort, NoopEventSink,
-    PermissionIntent, ScopeId, ToolCtx, ToolError, ToolExposure, ToolOutput, ToolUpdateSink,
+    EventSinkPort, ExtensionMountCtx, HostPorts, KernelConfig, KernelEvent, KernelExtension,
+    KernelSession, KernelTool, KernelTurnOutcome, ModelCatalogPort, NoopCheckpointPort,
+    NoopEventSink, PermissionIntent, ScopeId, ToolCtx, ToolError, ToolExposure, ToolOutput,
+    ToolRegistry, ToolUpdateSink,
 };
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, Semaphore};
@@ -27,11 +28,16 @@ use tokio::task::JoinHandle;
 use tokio::time::{sleep_until, Instant};
 use tokio_util::sync::CancellationToken;
 
+use super::research_child::{
+    mounted_browser_reader, ResearchChildExtension, ResearchRetrievalTool, DEFAULT_RESEARCH_MAX_TURNS,
+};
 use crate::preset::HarnessPreset;
 use crate::presets::subagents::{load_subagent_catalog, SubagentPreset, SubagentSpec};
 
 const DEFAULT_MAX_CONCURRENT_SUBAGENTS: usize = 4;
 const DEFAULT_SUBAGENT_MAX_TURNS: u64 = 24;
+const DEFAULT_RESEARCH_TIMEOUT: Duration = Duration::from_secs(180);
+const TIMED_OUT: &str = "timed_out";
 const BACKGROUND_RESULT_TTL: Duration = Duration::from_secs(30 * 60);
 const MAX_BACKGROUND_RESULTS: usize = 64;
 
@@ -96,6 +102,8 @@ pub type SubagentModelOverrideResolver =
 
 #[derive(Clone)]
 struct SubagentRuntimeState {
+    parent_tools: Weak<ToolRegistry>,
+    research_timeout: Duration,
     catalog: Arc<HashMap<String, SubagentSpec>>,
     model_catalog: Option<Arc<dyn ModelCatalogPort>>,
     model_override_resolver: Option<SubagentModelOverrideResolver>,
@@ -276,21 +284,88 @@ struct SubagentRunResult {
     model: String,
 }
 
+impl SubagentRunResult {
+    fn timed_out(
+        spec: &SubagentSpec,
+        child_session_id: String,
+        model: String,
+        tool_calls: u64,
+        timeout: Duration,
+    ) -> Self {
+        Self {
+            subagent_id: spec.id.clone(),
+            child_session_id,
+            status: TIMED_OUT.into(),
+            summary: research_timeout_summary(timeout),
+            tool_calls,
+            model,
+        }
+    }
+
+    fn is_error(&self) -> bool {
+        matches!(self.status.as_str(), "error" | TIMED_OUT)
+    }
+}
+
+fn research_timeout_summary(timeout: Duration) -> String {
+    format!(
+        "ResearchSpecialist exceeded its {}s deadline; evidence may be incomplete.",
+        timeout.as_secs_f64()
+    )
+}
+
+// Keep the kernel's ordered settlement (no synthetic duplicate terminal event).
+// The daemon uses the translated outcome for its durable history settlement.
+struct ResearchChildEvents {
+    inner: Arc<dyn EventSinkPort>,
+    timed_out: CancellationToken,
+    terminal_emitted: std::sync::atomic::AtomicBool,
+    timeout: Duration,
+}
+
+#[async_trait]
+impl EventSinkPort for ResearchChildEvents {
+    fn emit(&self, mut event: KernelEvent) {
+        if let KernelEvent::TurnCompleted { status, summary, .. } = &mut event {
+            if self.terminal_emitted.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                return;
+            }
+            if self.timed_out.is_cancelled() {
+                *status = TIMED_OUT.into();
+                *summary = research_timeout_summary(self.timeout);
+            }
+        }
+        self.inner.emit(event);
+    }
+
+    async fn record_model_usage(&self, receipt: flint_kernel::ports::ModelCallUsage<'_>) {
+        tokio::select! {
+            biased;
+            _ = self.timed_out.cancelled() => {},
+            _ = self.inner.record_model_usage(receipt) => {},
+        }
+    }
+
+    fn stream_draft_rollback(&self) -> Option<&dyn flint_kernel::ports::StreamDraftRollback> {
+        self.inner.stream_draft_rollback()
+    }
+}
+
 async fn resolve_child_config(
     parent_cfg: &KernelConfig,
-    spec_id: &str,
+    spec: &SubagentSpec,
     requested_model: Option<&str>,
     spec_model: Option<&str>,
     model_override_resolver: Option<&SubagentModelOverrideResolver>,
     model_catalog: Option<&Arc<dyn ModelCatalogPort>>,
 ) -> KernelConfig {
     let mut child = parent_cfg.clone();
-    child.max_turns = Some(
-        parent_cfg
-            .max_turns
-            .unwrap_or(DEFAULT_SUBAGENT_MAX_TURNS)
-            .min(DEFAULT_SUBAGENT_MAX_TURNS),
-    );
+    let cap = if spec.is_research_specialist() {
+        DEFAULT_RESEARCH_MAX_TURNS
+    } else {
+        DEFAULT_SUBAGENT_MAX_TURNS
+    };
+    child.max_turns = Some(parent_cfg.max_turns.unwrap_or(cap).min(cap));
     child.compaction.enabled = false;
 
     let explicit = requested_model
@@ -300,7 +375,7 @@ async fn resolve_child_config(
 
     let user_override = if explicit.is_none() {
         match model_override_resolver {
-            Some(resolver) => resolver(spec_id.to_owned())
+            Some(resolver) => resolver(spec.id.clone())
                 .await
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty()),
@@ -340,6 +415,7 @@ async fn execute_child_subagent(
     parent_ctx: ToolCtx,
     requested_model: Option<String>,
     background_task_id: Option<String>,
+    browser_reader: Option<Arc<dyn KernelTool>>,
     state: SubagentRuntimeState,
     waiter: oneshot::Receiver<CancellationToken>,
 ) -> ChildResult {
@@ -353,6 +429,16 @@ async fn execute_child_subagent(
         }
     };
     tokio::pin!(cancelled);
+    let research = spec.is_research_specialist();
+    // Includes time queued behind the limiter or spent resolving the child model.
+    let deadline = async {
+        if research {
+            tokio::time::sleep(state.research_timeout).await;
+        } else {
+            pending::<()>().await;
+        }
+    };
+    tokio::pin!(deadline);
     let prepare = async {
         let permit = state
             .limiter
@@ -361,7 +447,7 @@ async fn execute_child_subagent(
             .map_err(|err| ToolError::Execution(err.to_string()))?;
         let config = resolve_child_config(
             &parent_ctx.config,
-            &spec.id,
+            &spec,
             requested_model.as_deref(),
             spec.preferred_model.as_deref(),
             state.model_override_resolver.as_ref(),
@@ -373,6 +459,9 @@ async fn execute_child_subagent(
     let (_permit, child_cfg) = tokio::select! {
         biased;
         _ = &mut cancelled => return Err(ToolError::Cancelled),
+        _ = &mut deadline => return Ok(SubagentRunResult::timed_out(
+            &spec, child_id, parent_ctx.config.model.clone(), 0, state.research_timeout,
+        )),
         ready = prepare => ready?,
     };
     let model_used = child_cfg.model.clone();
@@ -396,17 +485,29 @@ async fn execute_child_subagent(
         Some(factory) => factory(&link, &prompt),
         None => Arc::new(NoopEventSink),
     };
+    let research_events = research.then(|| Arc::new(ResearchChildEvents {
+        inner: Arc::clone(&child_events),
+        timed_out: CancellationToken::new(),
+        terminal_emitted: Default::default(),
+        timeout: state.research_timeout,
+    }));
     let child_ports = HostPorts {
         workspace: Arc::clone(&parent_ctx.ports.workspace),
         permissions: Arc::clone(&parent_ctx.ports.permissions),
         user_input: None,
         checkpoints: Arc::new(NoopCheckpointPort),
-        events: child_events,
+        events: match &research_events {
+            Some(events) => {
+                let sink: Arc<dyn EventSinkPort> = events.clone();
+                sink
+            },
+            None => child_events,
+        },
     };
 
     let preset = SubagentPreset::new(spec.clone());
     let mut session = match KernelSession::open_with_session_id(
-        child_dir,
+        child_dir.clone(),
         Some(&child_id),
         &spec.id,
         &spec.system_prompt,
@@ -432,27 +533,64 @@ async fn execute_child_subagent(
     }
 
     let scope = ScopeId::new();
-    for tool in preset.build_tools(&session) {
-        session.tools().register(scope, tool);
+    for tool in preset.build_tools(&session).into_iter().chain(browser_reader) {
+        if research {
+            session.tools().register(scope, Arc::new(ResearchRetrievalTool(tool)));
+        } else {
+            session.tools().register(scope, tool);
+        }
+    }
+    if research {
+        session.extensions().mount(
+            scope,
+            Arc::new(ResearchChildExtension::default()),
+            session.tools(),
+            session.session_id(),
+            &child_dir,
+            session.config(),
+            session.ports(),
+        ).await.map_err(ToolError::Execution)?;
     }
 
     let queue = session.queue();
     let epoch = queue.cancel_epoch();
+    let child_turn_id = format!("turn_{}", uuid::Uuid::new_v4().simple());
     let outcome = {
         // The kernel replaces its token at turn start. Cancel the queue, not a
         // snapshot token; use the pre-bridge epoch even if cancellation wins
         // before submit is first polled. Always drive the turn to settlement.
-        let turn = session.submit_turn_with_id_and_cancel_epoch(None, prompt, vec![], epoch);
+        let turn = session.submit_turn_with_id_and_cancel_epoch(Some(child_turn_id.clone()), prompt, vec![], epoch);
         tokio::pin!(turn);
         tokio::select! {
             biased;
             _ = &mut cancelled => {
                 queue.cancel();
-                turn.await
+                Some(turn.await)
             }
-            outcome = &mut turn => outcome,
+            _ = &mut deadline => {
+                if let Some(events) = &research_events {
+                    events.timed_out.cancel();
+                }
+                queue.cancel();
+                // Prefer normal kernel settlement, but a stuck tool or extension
+                // cannot hold AgentWait beyond the deadline plus bounded cleanup.
+                tokio::time::timeout(Duration::from_secs(2), &mut turn).await.ok()
+            }
+            outcome = &mut turn => Some(outcome),
         }
     };
+    if let Some(events) = research_events.as_ref().filter(|e| e.timed_out.is_cancelled()) {
+        if !events.terminal_emitted.load(std::sync::atomic::Ordering::Acquire) {
+            events.emit(KernelEvent::TurnCompleted {
+                session_id: linked_child_session_id.clone(), turn_id: child_turn_id,
+                status: TIMED_OUT.into(), summary: research_timeout_summary(state.research_timeout),
+            });
+        }
+        return Ok(SubagentRunResult::timed_out(
+            &spec, linked_child_session_id, model_used, session.meta().tool_calls, state.research_timeout,
+        ));
+    }
+    let outcome = outcome.expect("only a research timeout can omit a kernel outcome");
     let status = outcome.status_str().to_string();
     let summary = match outcome {
         KernelTurnOutcome::Completed(s) => s,
@@ -635,6 +773,11 @@ impl KernelTool for AgentSpawnTool {
         let child_id = format!("flint-subagent-{}", uuid::Uuid::new_v4().simple());
         let task_id = background.then(|| format!("bg_{}", uuid::Uuid::new_v4().simple()));
         let (waiter, owner) = oneshot::channel();
+        let browser_reader = if spec.is_research_specialist() {
+            self.state.parent_tools.upgrade().and_then(|tools| mounted_browser_reader(&tools))
+        } else {
+            None
+        };
         let run = execute_child_subagent(
             spec,
             child_id.clone(),
@@ -642,6 +785,7 @@ impl KernelTool for AgentSpawnTool {
             ctx.clone(),
             model_id,
             task_id.clone(),
+            browser_reader,
             self.state.clone(),
             owner,
         );
@@ -687,11 +831,12 @@ impl KernelTool for AgentSpawnTool {
                 "child_session_id": res.child_session_id,
                 "session_id": res.child_session_id,
                 "status": res.status,
+                "outcome": res.status,
                 "model": res.model,
                 "tool_calls": res.tool_calls,
                 "summary": res.summary,
             })),
-            is_error: res.status == "error",
+            is_error: res.is_error(),
             ..Default::default()
         })
     }
@@ -828,7 +973,7 @@ impl KernelTool for AgentWaitTool {
             let (task_id, result) = outcome?;
             match result {
                 Ok(res) => {
-                    if res.status == "error" {
+                    if res.is_error() {
                         any_error = true;
                     }
                     llm_sections.push(format!(
@@ -843,6 +988,7 @@ impl KernelTool for AgentWaitTool {
                         "child_session_id": res.child_session_id,
                         "session_id": res.child_session_id,
                         "status": res.status,
+                        "outcome": res.status,
                         "model": res.model,
                         "tool_calls": res.tool_calls,
                         "summary": res.summary,
@@ -858,6 +1004,7 @@ impl KernelTool for AgentWaitTool {
                         "task_id": task_id,
                         "bg_task_id": task_id,
                         "status": "error",
+                        "outcome": "error",
                         "error": err_msg,
                     }));
                 }
@@ -873,6 +1020,7 @@ impl KernelTool for AgentWaitTool {
                 "child_session_id": res.child_session_id,
                 "session_id": res.child_session_id,
                 "status": res.status,
+                "outcome": res.status,
                 "model": res.model,
                 "tool_calls": res.tool_calls,
                 "summary": res.summary,
@@ -1027,6 +1175,9 @@ impl KernelTool for AgentInterruptTool {
 }
 
 pub struct SubagentExtension {
+    // Own the parent registry handle here; a tool inside it owning the handle
+    // would create a strong reference cycle.
+    parent_tools: Mutex<Option<Arc<ToolRegistry>>>,
     workspace_root: PathBuf,
     model_catalog: Option<Arc<dyn ModelCatalogPort>>,
     model_override_resolver: Option<SubagentModelOverrideResolver>,
@@ -1044,6 +1195,7 @@ impl SubagentExtension {
         max_concurrency: usize,
     ) -> Self {
         Self {
+            parent_tools: Mutex::new(None),
             workspace_root,
             model_catalog,
             model_override_resolver: None,
@@ -1111,7 +1263,10 @@ impl KernelExtension for SubagentExtension {
             loaded.retain(|id, _| allowed.iter().any(|a| a.eq_ignore_ascii_case(id)));
         }
         let catalog = Arc::new(loaded);
+        let parent_tools = Arc::new(ctx.tools.clone());
         let state = SubagentRuntimeState {
+            parent_tools: Arc::downgrade(&parent_tools),
+            research_timeout: DEFAULT_RESEARCH_TIMEOUT,
             catalog,
             model_catalog: self.model_catalog.clone(),
             model_override_resolver: self.model_override_resolver.clone(),
@@ -1123,6 +1278,7 @@ impl KernelExtension for SubagentExtension {
             child_event_sink_factory: self.child_event_sink_factory.clone(),
             on_session_linked: self.on_session_linked.clone(),
         };
+        *self.parent_tools.lock().unwrap() = Some(parent_tools);
         ctx.register_tool(Arc::new(AgentListTool {
             state: state.clone(),
         }));
@@ -1195,6 +1351,8 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let (events, completed) = mpsc::unbounded_channel();
             let state = SubagentRuntimeState {
+                parent_tools: Weak::new(),
+                research_timeout: DEFAULT_RESEARCH_TIMEOUT,
                 catalog: Arc::new(
                     crate::presets::subagents::builtin_subagent_specs()
                         .into_iter()
@@ -1259,6 +1417,59 @@ mod tests {
             .as_str()
             .unwrap()
             .to_owned()
+    }
+
+    #[tokio::test]
+    async fn research_deadline_settles_a_held_model_call_once() {
+        let mut h = GatedChildren::new().await;
+        h.state.research_timeout = Duration::from_secs(60);
+        let tool = AgentSpawnTool { state: h.state.clone() };
+        let mut call = tool.execute(
+            json!({"agent":"ResearchSpecialist", "prompt":"test"}),
+            &h.ctx,
+            noop_update_sink(),
+        );
+        assert!(futures_util::poll!(&mut call).is_pending());
+        let _held = next(&mut h.requests).await;
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(61)).await;
+        let result = call.await.unwrap();
+        assert!(result.is_error);
+        let result = result.structured_result.unwrap();
+        assert_eq!(result["status"], TIMED_OUT);
+        assert_eq!(result["outcome"], TIMED_OUT);
+        let (session_id, status) = next(&mut h.completed).await;
+        assert_eq!(result["child_session_id"].as_str(), Some(session_id.as_str()));
+        assert_eq!(status, TIMED_OUT);
+        assert!(h.completed.try_recv().is_err());
+        assert_eq!(h.state.limiter.available_permits(), 4);
+        assert!(!h.ctx.cancel.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn research_deadline_includes_waiting_for_capacity_in_background() {
+        let mut h = GatedChildren::new().await;
+        h.state.research_timeout = Duration::from_secs(2);
+        let _permits = h.state.limiter.clone().acquire_many_owned(4).await.unwrap();
+        tokio::time::pause();
+        let spawn = AgentSpawnTool { state: h.state.clone() };
+        let call = spawn.execute(
+            json!({"agent":"ResearchSpecialist", "prompt":"test", "background":true}),
+            &h.ctx,
+            noop_update_sink(),
+        ).await.unwrap().structured_result.unwrap();
+        let wait = AgentWaitTool { state: h.state.clone() };
+        let result = wait.execute(
+            json!({"task_ids": [call["task_id"]]}),
+            &h.ctx,
+            noop_update_sink(),
+        ).await.unwrap();
+        assert!(result.is_error);
+        let result = result.structured_result.unwrap();
+        assert_eq!(result["status"], TIMED_OUT);
+        assert_eq!(result["child_session_id"], call["child_session_id"]);
+        assert!(h.requests.try_recv().is_err());
+        assert!(h.completed.try_recv().is_err());
     }
 
     #[tokio::test]
@@ -1873,6 +2084,8 @@ mod tests {
             model: "parent-m".into(),
             ..Default::default()
         };
+        let specs = crate::presets::subagents::builtin_subagent_specs();
+        let spec = |id: &str| specs.iter().find(|spec| spec.id == id).unwrap();
         let cat: Arc<dyn ModelCatalogPort> = Arc::new(StubCatalog);
         let override_custom: SubagentModelOverrideResolver = Arc::new(|id| {
             Box::pin(async move {
@@ -1887,7 +2100,7 @@ mod tests {
         // 1. User override beats built-in spec.preferred_model ("fast").
         let cfg1 = resolve_child_config(
             &parent,
-            "Explore",
+            spec("Explore"),
             None,
             Some("fast"),
             Some(&override_custom),
@@ -1899,7 +2112,7 @@ mod tests {
         // 2. Explicit AgentSpawn model_id beats user override.
         let cfg2 = resolve_child_config(
             &parent,
-            "Explore",
+            spec("Explore"),
             Some("explicit-m"),
             Some("fast"),
             Some(&override_custom),
@@ -1911,7 +2124,7 @@ mod tests {
         // 3. User override = "inherit" pins parent model, bypassing spec.preferred_model ("fast").
         let cfg3 = resolve_child_config(
             &parent,
-            "Verifier",
+            spec("Verifier"),
             None,
             Some("fast"),
             Some(&override_custom),
@@ -1923,7 +2136,7 @@ mod tests {
         // 4. Without override, spec.preferred_model applies.
         let cfg4 = resolve_child_config(
             &parent,
-            "ReviewJudge",
+            spec("ReviewJudge"),
             None,
             Some("primary"),
             Some(&override_custom),
@@ -1931,5 +2144,14 @@ mod tests {
         )
         .await;
         assert_eq!(cfg4.model, "resolved-primary");
+        assert_eq!(cfg1.max_turns, Some(DEFAULT_SUBAGENT_MAX_TURNS));
+
+        let specialist = spec("ResearchSpecialist");
+        let research = resolve_child_config(&parent, specialist, None, None, None, Some(&cat)).await;
+        assert_eq!(research.model, "parent-m");
+        assert_eq!(research.max_turns, Some(DEFAULT_RESEARCH_MAX_TURNS));
+        let tighter_parent = KernelConfig { max_turns: Some(5), ..parent };
+        let research = resolve_child_config(&tighter_parent, specialist, None, None, None, None).await;
+        assert_eq!(research.max_turns, Some(5));
     }
 }

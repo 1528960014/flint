@@ -370,6 +370,56 @@ pub enum TurnStatus {
     Cancelled,
 }
 
+/// Terminal semantics shared by live kernel events and durable receipt recovery.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum NativeTurnOutcome {
+    Complete,
+    MaxRounds,
+    MaxCost,
+    TimedOut,
+    Cancelled,
+    Failed,
+}
+
+impl NativeTurnOutcome {
+    pub(crate) fn from_kernel_status(status: &str) -> Option<Self> {
+        Some(match status {
+            "completed" => Self::Complete,
+            "stopped_max_turns" => Self::MaxRounds,
+            "stopped_max_cost" => Self::MaxCost,
+            "timed_out" => Self::TimedOut,
+            "cancelled" => Self::Cancelled,
+            "error" | "failed" | "aborted" | "context_full" => Self::Failed,
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn status(self) -> TurnStatus {
+        match self {
+            Self::Cancelled => TurnStatus::Cancelled,
+            Self::Failed => TurnStatus::Error,
+            _ => TurnStatus::Completed,
+        }
+    }
+
+    pub(crate) fn finish_reason(self) -> &'static str {
+        match self {
+            Self::Complete => "complete",
+            Self::MaxRounds => "max_rounds",
+            Self::MaxCost => "stopped_max_cost",
+            Self::TimedOut => "timed_out",
+            Self::Cancelled => "cancelled",
+            Self::Failed => "error",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct NativeTurnSettlement {
+    outcome: NativeTurnOutcome,
+    end_time: u64,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum DialogTurnKind {
@@ -1563,7 +1613,7 @@ pub struct SessionStore {
     history_kernel: std::sync::OnceLock<Weak<crate::kernel::DaemonKernelManager>>,
     history_writer: Arc<turn_recovery::WriterInstance>,
     // A fast native turn may finish before the renderer's first checkpoint.
-    native_completions: Arc<StdMutex<BoundedLruMap<(PathBuf, String, String, usize), u64>>>,
+    native_completions: Arc<StdMutex<BoundedLruMap<(PathBuf, String, String, usize), NativeTurnSettlement>>>,
     started_at: SystemTime,
 }
 
@@ -2795,14 +2845,15 @@ impl SessionStore {
         Ok(turns)
     }
 
-    pub(crate) async fn complete_native_turn(
+    pub(crate) async fn settle_native_turn(
         &self,
         scope: SessionScope,
         sid: String,
         tid: String,
         index: usize,
+        outcome: NativeTurnOutcome,
         ended: u64,
-    ) -> Result<(), String> {
+    ) -> Result<u64, String> {
         validate_session_id(&sid)?;
         let scope = self.enrich_scope(scope).await;
         let guard = self.io_lock.clone().lock_owned().await;
@@ -2819,14 +2870,16 @@ impl SessionStore {
         tokio::task::spawn_blocking(move || {
             let _guard = guard;
             let key = (bucket.clone(), sid.clone(), tid.clone(), index);
-            let remember = |time| {
-                completions.lock().unwrap_or_else(|e| e.into_inner()).insert(key, time);
+            let remember = |end_time| {
+                completions.lock().unwrap_or_else(|e| e.into_inner()).insert(
+                    key, NativeTurnSettlement { outcome, end_time },
+                );
             };
             let path = session_turn_path(&bucket, &sid, index);
             if !path.try_exists().map_err(|e| e.to_string())? {
                 // Never create an empty turn (or resurrect a deleted session).
                 remember(ended);
-                return Ok(());
+                return Ok(ended);
             }
             let _writer = openbitfun_core::service::session::SessionWriteLock::try_acquire_for_operation(
                 &bucket, &sid,
@@ -2834,52 +2887,94 @@ impl SessionStore {
             let raw = fs::read(&path).map_err(|e| e.to_string())?;
             let stored: StoredDialogTurnFile = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
             let turn = stored.turn;
+            let status = outcome.status();
             if turn.session_id != sid || turn.turn_id != tid || turn.turn_index != index
                 || stored.schema_version > u32::from(SESSION_STORAGE_SCHEMA_VERSION)
-                || !matches!(turn.status, TurnStatus::InProgress | TurnStatus::Completed)
+                || !matches!(turn.status, TurnStatus::InProgress) && turn.status != status
                 || turn.extra.get("recovery").is_some_and(|v| !v.is_null())
                 || bucket.join(&sid).join("session-revert.json").exists()
             {
-                return Ok(());
+                return Ok(ended);
             }
             if let Some(owner) = stored.persistence_writer {
                 if owner != repair.writer_id()? {
-                    return Ok(());
+                    return Ok(ended);
                 }
             }
             let ended = turn.end_time.filter(|t| *t > 0).unwrap_or(ended.max(turn.start_time));
-            // Patch the original envelope so unknown fields, tool receipts and attachments
-            // survive. Both terminal fields become visible in the same atomic rename.
+            // Keep unknown fields, tool receipts and attachments. All three terminal
+            // fields become visible in one atomic rename.
             let mut doc: Value = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
             if let Some(obj) = doc.as_object_mut() {
                 obj.remove("persistenceWriter");
                 obj.remove("end_time");
+                obj.remove("finish_reason");
             }
-            doc["status"] = json!("completed");
+            doc["status"] = json!(status);
             doc["endTime"] = json!(ended);
+            doc["finishReason"] = json!(outcome.finish_reason());
             atomic_write_json(&path, &doc)?;
             remember(ended);
             if let Some(mut meta) = read_session_metadata(&bucket, &sid)? {
                 if let Some(head) = meta.last_turn.as_mut().filter(|h| {
                     h.turn_index == index && h.turn_id == tid
-                        && matches!(h.status, TurnStatus::InProgress | TurnStatus::Completed)
+                        && (h.status == TurnStatus::InProgress || h.status == status)
+                        && h.recovery_pending != Some(true)
                 }) {
-                    head.status = TurnStatus::Completed;
+                    head.status = status;
                     head.end_time = Some(ended);
-                    meta.last_finished_at = Some(meta.last_finished_at.unwrap_or_default().max(ended));
+                    if turn.kind == DialogTurnKind::UserDialog {
+                        meta.last_finished_at = Some(meta.last_finished_at.unwrap_or_default().max(ended));
+                    }
                     write_session_metadata(&bucket, &meta)?;
                     upsert_session_index_entry(&bucket, &count_path, &meta, false, ended)?;
                 }
             }
-            Ok::<_, String>(())
-        }).await.map_err(|e| format!("Native turn completion task failed: {e}"))?
+            Ok::<_, String>(ended)
+        }).await.map_err(|e| format!("Native turn settlement task failed: {e}"))?
+    }
+
+    pub(crate) async fn persist_child_terminal(
+        &self,
+        mut scope: SessionScope,
+        parent: &str,
+        turn: DialogTurnData,
+        outcome: NativeTurnOutcome,
+    ) -> Result<u64, String> {
+        if scope.is_empty() {
+            if let Some(meta) = self.load_session_metadata(SessionScope::default(), parent).await? {
+                scope = SessionScope {
+                    workspace_id: meta.workspace_id,
+                    workspace_path: meta.workspace_path,
+                    project_workspace_id: meta.project_workspace_id,
+                    project_workspace_path: meta.project_workspace_path,
+                    remote_connection_id: meta.remote_connection_id,
+                    remote_ssh_host: meta.remote_ssh_host,
+                };
+            }
+        }
+        let (sid, tid, index, ended) = (
+            turn.session_id.clone(), turn.turn_id.clone(), turn.turn_index,
+            turn.end_time.unwrap_or(turn.start_time),
+        );
+        // The fallback can only create a missing turn. A renderer checkpoint
+        // can race it, but may never lose its richer tool and attachment data.
+        self.save_session_turn_inner(scope.clone(), turn, &DaemonEventBus::new(1), true).await?;
+        self.settle_native_turn(scope, sid, tid, index, outcome, ended).await
     }
 
     async fn save_session_turn(
+        &self, scope: SessionScope, turn: DialogTurnData, events: &DaemonEventBus,
+    ) -> Result<(), String> {
+        self.save_session_turn_inner(scope, turn, events, false).await
+    }
+
+    async fn save_session_turn_inner(
         &self,
         scope: SessionScope,
         mut turn: DialogTurnData,
         events: &DaemonEventBus,
+        only_if_missing: bool,
     ) -> Result<(), String> {
         validate_session_id(&turn.session_id)?;
         if turn.turn_id.trim().is_empty() {
@@ -2938,6 +3033,12 @@ impl SessionStore {
                 ),
                 Err(e) => return Err(format!("Cannot lock turn for persistence: {e}")),
             };
+            if only_if_missing && (session_turn_path(&bucket_dir, &turn.session_id, turn.turn_index)
+                .try_exists().map_err(|err| err.to_string())?
+                || bucket_dir.join(&turn.session_id).join("session-revert.json").exists())
+            {
+                return Ok(None);
+            }
             let existing = read_session_metadata(&bucket_dir, &turn.session_id)?;
             let completion = completions.lock().unwrap_or_else(|e| e.into_inner())
                 .get(&(bucket_dir.clone(), turn.session_id.clone(), turn.turn_id.clone(), turn.turn_index))
@@ -2977,17 +3078,24 @@ impl SessionStore {
                 // A rewind has reused this ordinal since the kernel finished.
                 return Ok(None);
             }
-            if turn.status == TurnStatus::InProgress && completion.is_some() {
-                turn.status = TurnStatus::Completed;
-            }
-            if turn.status == TurnStatus::Completed && turn.end_time.unwrap_or_default() == 0 {
-                // A richer final renderer save can arrive after the receipt was evicted
-                // or the daemon restarted. Keep the durable timestamp in that case.
-                turn.end_time = previous.filter(|prev| {
-                    prev.session_id == turn.session_id && prev.turn_id == turn.turn_id
-                        && prev.turn_index == turn.turn_index && prev.status == TurnStatus::Completed
-                }).and_then(|prev| prev.end_time)
-                    .or_else(|| completion.map(|end| end.max(turn.start_time)));
+            let same_previous = previous.filter(|prev| {
+                prev.session_id == turn.session_id && prev.turn_id == turn.turn_id
+                    && prev.turn_index == turn.turn_index && prev.status != TurnStatus::InProgress
+            });
+            if let Some(settlement) = completion {
+                turn.status = settlement.outcome.status();
+                turn.end_time = same_previous.and_then(|prev| prev.end_time)
+                    .filter(|end| *end > 0)
+                    .or_else(|| Some(settlement.end_time.max(turn.start_time)));
+                turn.finish_reason = Some(settlement.outcome.finish_reason().into());
+            } else if let Some(prev) = same_previous.filter(|prev| prev.status == turn.status) {
+                // A richer terminal renderer save can arrive after LRU eviction or restart.
+                if turn.end_time.unwrap_or_default() == 0 {
+                    turn.end_time = prev.end_time;
+                }
+                if turn.finish_reason.is_none() {
+                    turn.finish_reason.clone_from(&prev.finish_reason);
+                }
             }
             let writer = (turn.status == TurnStatus::InProgress)
                 .then(|| repair.writer_id())
@@ -7140,6 +7248,15 @@ pub fn register_session_commands_with_kernel(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn native_kernel_status_maps_terminal_finish_reasons() {
+        assert_eq!(NativeTurnOutcome::from_kernel_status("stopped_max_turns").unwrap().finish_reason(), "max_rounds");
+        assert_eq!(NativeTurnOutcome::from_kernel_status("stopped_max_cost").unwrap().finish_reason(), "stopped_max_cost");
+        assert_eq!(NativeTurnOutcome::from_kernel_status("timed_out").unwrap().finish_reason(), "timed_out");
+        assert_eq!(NativeTurnOutcome::from_kernel_status("cancelled").unwrap().status(), TurnStatus::Cancelled);
+        assert!(NativeTurnOutcome::from_kernel_status("unknown").is_none());
+    }
+
     use super::*;
     use std::sync::atomic::AtomicUsize;
 

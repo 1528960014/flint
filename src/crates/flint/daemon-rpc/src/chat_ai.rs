@@ -659,10 +659,71 @@ fn user_home_dir() -> PathBuf {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CredentialsFile {
-    #[serde(default)]
+    #[serde(default, alias = "web_search")]
     web_search: HashMap<String, String>,
     #[serde(default)]
     decision_model_secret: Option<String>,
+}
+
+/// Resolve only the selected provider credential at execution time. Read the
+/// same atomic credential file managed by the daemon RPCs, so running sessions
+/// and children see updates without putting credentials in KernelConfig.
+pub(crate) fn web_search_runtime(
+    config: Arc<ConfigStore>,
+    base_dir: &Path,
+) -> flint_harness::tools::web_search::WebSearchRuntime {
+    use flint_harness::tools::web_search::WebSearchRuntime;
+    let credentials_path = base_dir.join("chat_ai").join("credentials.json");
+    WebSearchRuntime::new(Arc::new(move || {
+        let config = Arc::clone(&config);
+        let credentials_path = credentials_path.clone();
+        Box::pin(async move {
+            let root = config.get_all().await;
+            let file = tokio::fs::read(credentials_path).await.ok()
+                .and_then(|bytes| serde_json::from_slice::<CredentialsFile>(&bytes).ok())
+                .unwrap_or_default();
+            resolve_web_search_settings(&root, &file)
+        })
+    }))
+}
+
+fn resolve_web_search_settings(
+    config: &Value,
+    file: &CredentialsFile,
+) -> flint_harness::tools::web_search::WebSearchSettings {
+    use flint_harness::tools::web_search::WebSearchSettings;
+    let settings = config.pointer("/ai/web_search").unwrap_or(&Value::Null);
+    let provider = settings.get("provider").and_then(Value::as_str)
+        .map(str::trim).filter(|p| !p.is_empty()).unwrap_or("exa_mcp_free")
+        .to_ascii_lowercase();
+    let provider = if provider == "exa" { "exa_search_api".to_owned() } else { provider };
+    let options = settings.get("providers").and_then(|v| v.get(&provider))
+        .unwrap_or(&Value::Null);
+    let auth = options.get("auth").unwrap_or(&Value::Null);
+    let credential_section = if provider == "openbitfun_search_http" { auth } else { options };
+    let value = |node: &Value, key: &str, alias: &str| node.get(key).or_else(|| node.get(alias))
+        .and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned);
+    let credential_id = value(credential_section, "credentialId", "credential_id");
+    let fallback_id = match provider.as_str() {
+        "exa_search_api" => "exa-search-api",
+        "tavily" => "tavily-search-api",
+        "deepseek" => "deepseek-search-api",
+        "keenable" => "keenable-search-api",
+        "openbitfun_search_http" => "openbitfun-search-http",
+        _ => &provider,
+    };
+    let configured = config.pointer("/credentials/web_search")
+        .or_else(|| config.pointer("/credentials/webSearch"));
+    let lookup = |key: &str| file.web_search.get(key).map(String::as_str)
+        .or_else(|| configured.and_then(|v| v.get(key)).and_then(Value::as_str))
+        .map(str::trim).filter(|value| !value.is_empty()).map(str::to_owned);
+    WebSearchSettings {
+        api_key: lookup(credential_id.as_deref().unwrap_or(fallback_id)).or_else(|| lookup(&provider)),
+        endpoint: value(options, "endpoint", "url").or_else(|| value(settings, "endpoint", "url")),
+        auth_mode: value(auth, "mode", "mode"),
+        auth_header: value(auth, "headerName", "header_name"),
+        provider,
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -9445,6 +9506,25 @@ mod tests {
     use crate::DaemonEventBus;
     use std::collections::HashSet;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn web_search_credentials_resolve_selected_provider_only() {
+        let credentials = CredentialsFile { web_search: HashMap::from([
+            ("tavily".into(), "tavily-key".into()), ("custom-id".into(), "custom-token".into()),
+        ]), ..Default::default() };
+        let value = json!({"ai":{"web_search":{"provider":"openbitfun_search_http","providers":{
+            "openbitfun_search_http":{"endpoint":"https://example.test/search",
+            "auth":{"mode":"header","headerName":"X-Search-Key","credentialId":"custom-id"}}}}}});
+        let resolved = resolve_web_search_settings(&value, &credentials);
+        assert_eq!(resolved.api_key.as_deref(), Some("custom-token"));
+        assert_eq!(resolved.auth_header.as_deref(), Some("X-Search-Key"));
+        assert_eq!(resolved.endpoint.as_deref(), Some("https://example.test/search"));
+        let default = resolve_web_search_settings(&json!({}), &credentials);
+        assert_eq!(default.provider, "exa_mcp_free");
+        assert!(default.api_key.is_none());
+        let legacy = resolve_web_search_settings(&json!({"ai":{"web_search":{"provider":"tavily"}}}), &credentials);
+        assert_eq!(legacy.api_key.as_deref(), Some("tavily-key"));
+    }
 
     static TEST_SEQ: AtomicUsize = AtomicUsize::new(0);
 

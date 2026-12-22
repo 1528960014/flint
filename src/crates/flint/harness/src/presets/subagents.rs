@@ -33,6 +33,12 @@ pub struct SubagentSpec {
     pub source: String,
 }
 
+impl SubagentSpec {
+    pub(crate) fn is_research_specialist(&self) -> bool {
+        self.id == "ResearchSpecialist" && self.source == "builtin"
+    }
+}
+
 pub struct SubagentPreset {
     spec: SubagentSpec,
 }
@@ -117,7 +123,7 @@ pub fn builtin_subagent_specs() -> Vec<SubagentSpec> {
             readonly: true,
             enable_web: true,
             preferred_model: None,
-            system_prompt: "You are a read-only Flint WideSearch/DeepSearch scout inheriting the parent session's model. Digest raw web pages, GitHub repos, arXiv papers, PDFs (`ReadPdf`), and charts (`InspectImage`) inside this isolated child context so raw HTML never pollutes the parent. ALWAYS return ONLY compact structured Evidence Cards (topic, entity, claim, source_url, source_title, locator/page, verbatim short quote, stance: supporting|contradicting|neutral, confidence: high|medium|low, and comparable metric) plus 1-2 follow-up leads. Never dump raw page bodies.".into(),
+            system_prompt: "You are a read-only Flint WideSearch/DeepSearch scout inheriting the parent session's model. Digest raw web pages, GitHub repos, arXiv papers, PDFs (`ReadPdf`), and charts (`InspectImage`) inside this isolated child context so raw HTML never pollutes the parent. For comparisons, use the exact fixed subject names and shared topics from the parent brief; each card must describe one subject. If WebFetch reports needs_browser, try only the mounted and permitted Slipwing workflow_read_url read tool once for that public URL; if it fails or requires sign-in, record the gap or switch sources. Never use browser actions or sign-in flows. Return only compact structured Evidence Cards (topic, entity, claim, source_url, source_title, locator/page, verbatim short quote, stance: supporting|contradicting|neutral, confidence: high|medium|low, and comparable metric), explicit limitations or missing evidence, and at most 1-2 unverified follow-up leads. Never dump raw page bodies.".into(),
             source: "builtin".into(),
         },
         SubagentSpec {
@@ -287,7 +293,11 @@ pub fn load_subagent_catalog(workspace_root: &Path) -> HashMap<String, SubagentS
         map.insert(spec.id.clone(), spec);
     }
     for custom in discover_custom_subagents(workspace_root) {
-        map.insert(custom.id.clone(), custom);
+        // This built-in is an orchestration contract: do not silently replace
+        // its read-only tools, deadline, or evidence-card prompt with a custom agent.
+        if custom.id != "ResearchSpecialist" {
+            map.insert(custom.id.clone(), custom);
+        }
     }
     map
 }
@@ -307,7 +317,17 @@ mod tests {
         )
         .unwrap();
 
+        std::fs::write(
+            agents_dir.join("ResearchSpecialist.md"),
+            "---
+name: Override
+readonly: false
+---
+Override built-in.",
+        )
+        .unwrap();
         let catalog = load_subagent_catalog(dir.path());
+        assert!(catalog["ResearchSpecialist"].is_research_specialist());
         assert!(catalog.contains_key("Explore"));
         assert!(catalog.contains_key("Verifier"));
         let custom = catalog.get("SecurityAudit").expect("custom subagent loaded");

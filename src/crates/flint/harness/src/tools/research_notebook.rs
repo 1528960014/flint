@@ -5,7 +5,7 @@
 //! - **DeepSearch (`fold_draft`)**: IterResearch rolling synthesis draft that folds verified
 //!   findings after each search wave, tracks counter-evidence checks (反方查证), and computes
 //!   remaining research budget so long investigations converge cleanly without context suffocation.
-//! - **WideSearch (`add_evidence`, `list_evidence`, `comparison_table`)**: Structured Evidence
+//! - **WideSearch (`set_entities`, `add_evidence`, `list_evidence`, `comparison_table`)**: Structured Evidence
 //!   Card store with canonical source deduplication and deterministic Markdown comparison matrices
 //!   citing `[E1]`, `[E2]`, …
 //! - **Grounded Report Export (`export_report`)**: Renders a complete citation-checked Markdown
@@ -101,6 +101,9 @@ impl Default for RollingDraft {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ResearchNotebookState {
     pub title: String,
+    /// Ordered, fixed subjects for a comparison; absent in older notebooks.
+    #[serde(default)]
+    pub entities: Vec<String>,
     pub draft: RollingDraft,
     pub evidence: Vec<EvidenceCard>,
     pub exported_reports: Vec<String>,
@@ -125,10 +128,10 @@ impl ResearchNotebookState {
     }
 
     pub fn render_comparison_table(&self) -> String {
-        if self.evidence.is_empty() {
+        if self.evidence.is_empty() && self.entities.is_empty() {
             return "(No evidence cards recorded yet.)".to_string();
         }
-        // Group by entity (or topic if entity is blank) x topic.
+        // Group by entity (or source label in unconstrained notebooks) x topic.
         let mut topics: Vec<String> = Vec::new();
         let mut entities: BTreeMap<String, BTreeMap<String, Vec<String>>> = BTreeMap::new();
         for card in &self.evidence {
@@ -169,6 +172,14 @@ impl ResearchNotebookState {
                 .push(cell.replace('|', "\\|"));
         }
 
+        let rows = if self.entities.is_empty() {
+            entities.keys().cloned().collect::<Vec<_>>()
+        } else {
+            self.entities.clone()
+        };
+        if topics.is_empty() {
+            topics.push("Evidence".into());
+        }
         let mut md = String::new();
         md.push_str("| Subject / Entity |");
         for t in &topics {
@@ -180,11 +191,12 @@ impl ResearchNotebookState {
             md.push_str(" --- |");
         }
         md.push('\n');
-        for (entity, cols) in entities {
+        for entity in rows {
             md.push_str(&format!("| {} |", entity.replace('|', "\\|")));
             for t in &topics {
-                let cell = cols
-                    .get(t)
+                let cell = entities
+                    .get(&entity)
+                    .and_then(|cols| cols.get(t))
                     .map(|items| items.join("; "))
                     .unwrap_or_else(|| "—".to_string());
                 md.push_str(&format!(" {cell} |"));
@@ -239,7 +251,7 @@ impl ResearchNotebookState {
             md.push('\n');
         }
 
-        if !self.evidence.is_empty() {
+        if !self.evidence.is_empty() || !self.entities.is_empty() {
             md.push_str("## Structured Comparison Matrix\n\n");
             md.push_str(&self.render_comparison_table());
             md.push('\n');
@@ -324,6 +336,25 @@ fn notebook_path(ctx: &ToolCtx) -> PathBuf {
     ctx.session_dir.join("research_notebook.json")
 }
 
+// Return the saved spelling so minor casing/whitespace variation never creates a new row.
+fn comparison_entity<'a>(entities: &'a [String], input: &str) -> Option<&'a str> {
+    entities.iter().find(|name| name.eq_ignore_ascii_case(input.trim())).map(String::as_str)
+}
+
+fn parse_entities(value: Option<&Value>) -> Result<Vec<String>, ToolError> {
+    let error = || ToolError::InvalidInput("`set_entities` requires at least two distinct, non-empty subject names on single lines".into());
+    let raw = value.and_then(Value::as_array).filter(|items| items.len() >= 2).ok_or_else(error)?;
+    let mut entities = Vec::with_capacity(raw.len());
+    for item in raw {
+        let name = item.as_str().map(str::trim).filter(|name| !name.is_empty() && !name.chars().any(char::is_control)).ok_or_else(error)?;
+        if comparison_entity(&entities, name).is_some() {
+            return Err(error());
+        }
+        entities.push(name.to_owned());
+    }
+    Ok(entities)
+}
+
 fn string_list(val: Option<&Value>) -> Vec<String> {
     val.and_then(Value::as_array)
         .map(|arr| {
@@ -353,10 +384,14 @@ impl KernelTool for ResearchNotebookTool {
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["fold_draft", "add_evidence", "list_evidence", "comparison_table", "export_report", "status"],
-                    "description": "Operation: `fold_draft` (IterResearch rolling synthesis), `add_evidence` (record 1+ structured Evidence Cards), `list_evidence`, `comparison_table`, `export_report` (write grounded Markdown report), or `status`."
+                    "enum": ["set_entities", "fold_draft", "add_evidence", "list_evidence", "comparison_table", "export_report", "status"],
+                    "description": "Operation: `set_entities` (lock the ordered comparison subjects before scouting), `fold_draft` (IterResearch rolling synthesis), `add_evidence` (record 1+ structured Evidence Cards), `list_evidence`, `comparison_table`, `export_report` (write grounded Markdown report), or `status`."
                 },
                 "title": { "type": "string", "description": "Research topic or report title." },
+                "entities": {
+                    "type": "array", "minItems": 2, "items": { "type": "string" },
+                    "description": "For `set_entities`: exact subject labels in desired row order. Each comparison card must use one of these labels."
+                },
                 "thesis": { "type": "string", "description": "For `fold_draft`: current concise synthesis thesis." },
                 "verified_points": {
                     "type": "array",
@@ -386,7 +421,7 @@ impl KernelTool for ResearchNotebookTool {
                         "type": "object",
                         "properties": {
                             "topic": { "type": "string" },
-                            "entity": { "type": "string" },
+                            "entity": { "type": "string", "description": "One fixed subject label, required after `set_entities`." },
                             "claim": { "type": "string" },
                             "source_url": { "type": "string" },
                             "source_title": { "type": "string" },
@@ -457,9 +492,31 @@ impl KernelTool for ResearchNotebookTool {
         }
 
         match action {
+            "set_entities" => {
+                let entities = parse_entities(input.get("entities"))?;
+                if !state.entities.is_empty() && state.entities != entities {
+                    return Err(ToolError::InvalidInput(format!(
+                        "Comparison subjects are already locked: {}", state.entities.join(", ")
+                    )));
+                }
+                for card in &mut state.evidence {
+                    card.entity = comparison_entity(&entities, &card.entity)
+                        .ok_or_else(|| ToolError::InvalidInput(format!(
+                            "Existing evidence card {} has no matching subject; use a new research session for this comparison", card.id
+                        )))?
+                        .to_owned();
+                }
+                state.entities = entities;
+                state.save(&path).map_err(ToolError::Execution)?;
+                Ok(ToolOutput {
+                    content_for_llm: format!("Locked comparison subjects in row order: {}", state.entities.join(", ")),
+                    structured_result: Some(json!({"entities": state.entities})),
+                    ..Default::default()
+                })
+            }
             "fold_draft" => {
                 if let Some(mr) = input.get("max_rounds").and_then(Value::as_u64) {
-                    state.draft.max_rounds = (mr as u32).clamp(2, 20);
+                    state.draft.max_rounds = mr.clamp(2, 20) as u32;
                 }
                 if state.draft.max_rounds == 0 {
                     state.draft.max_rounds = DEFAULT_MAX_ROUNDS;
@@ -539,12 +596,25 @@ impl KernelTool for ResearchNotebookTool {
                 let raw_cards = input
                     .get("cards")
                     .and_then(Value::as_array)
+                    .filter(|items| !items.is_empty())
                     .ok_or_else(|| {
                         ToolError::InvalidInput("`add_evidence` requires a non-empty `cards` array".into())
                     })?;
                 let mut added_ids = Vec::new();
                 let mut skipped_dups = 0usize;
-                for raw in raw_cards {
+                for (index, raw) in raw_cards.iter().enumerate() {
+                    let input_entity = raw["entity"].as_str().unwrap_or("").trim();
+                    let entity = if state.entities.is_empty() {
+                        input_entity
+                    } else {
+                        comparison_entity(&state.entities, input_entity).ok_or_else(|| {
+                            ToolError::InvalidInput(format!(
+                                "Card {} must name one locked subject (got {input_entity:?}); choose from: {}. No cards from this batch were saved.",
+                                index + 1, state.entities.join(", ")
+                            ))
+                        })?
+                    };
+                    let topic = raw["topic"].as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("General");
                     let Some(claim) = raw
                         .get("claim")
                         .and_then(Value::as_str)
@@ -565,6 +635,8 @@ impl KernelTool for ResearchNotebookTool {
                     let dup = state.evidence.iter().any(|e| {
                         e.source_url.eq_ignore_ascii_case(source_url)
                             && e.claim.eq_ignore_ascii_case(claim)
+                            && (state.entities.is_empty()
+                                || (e.entity.eq_ignore_ascii_case(entity) && e.topic == topic))
                     });
                     if dup {
                         skipped_dups += 1;
@@ -584,18 +656,8 @@ impl KernelTool for ResearchNotebookTool {
                         .to_ascii_lowercase();
                     state.evidence.push(EvidenceCard {
                         id: id.clone(),
-                        topic: raw
-                            .get("topic")
-                            .and_then(Value::as_str)
-                            .unwrap_or("General")
-                            .trim()
-                            .to_string(),
-                        entity: raw
-                            .get("entity")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .trim()
-                            .to_string(),
+                        topic: topic.to_owned(),
+                        entity: entity.to_owned(),
                         claim: claim.to_string(),
                         source_url: source_url.to_string(),
                         source_title: raw
@@ -685,6 +747,7 @@ impl KernelTool for ResearchNotebookTool {
                     content_for_llm: table.clone(),
                     structured_result: Some(json!({
                         "total": state.evidence.len(),
+                        "entities": state.entities,
                         "markdown": table,
                     })),
                     ..Default::default()
@@ -773,6 +836,38 @@ mod tests {
             ports: HostPorts::local_default(dir),
             cancel: tokio_util::sync::CancellationToken::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn comparison_subjects_are_fixed_and_bad_batches_are_not_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = make_ctx(dir.path());
+        let tool = ResearchNotebookTool::new();
+        let call = |args| tool.execute(args, &ctx, noop_update_sink());
+        assert!(call(json!({"action":"set_entities", "entities":["Alpha", "alpha"]})).await.is_err());
+        call(json!({"action":"set_entities", "entities":["Beta", "Alpha", "Gamma"]})).await.unwrap();
+        assert!(call(json!({"action":"set_entities", "entities":["Alpha", "Beta", "Gamma"]})).await.is_err());
+        for invalid in [json!("Beta and Alpha"), json!("Source title"), Value::Null] {
+            let bad_batch = call(json!({"action":"add_evidence", "cards":[
+                {"entity":"Beta", "claim":"Valid but not saved", "source_url":"https://example.org/"},
+                {"entity":invalid, "claim":"Invalid subject", "source_url":"https://example.org/"}
+            ]})).await;
+            assert!(matches!(bad_batch, Err(ToolError::InvalidInput(_))));
+        }
+        let empty = call(json!({"action":"comparison_table"})).await.unwrap();
+        assert_eq!(empty.structured_result.unwrap()["total"], 0);
+        assert!(empty.content_for_llm.contains("| Gamma | — |"));
+        let added = call(json!({"action":"add_evidence", "cards":[
+            {"entity":" beta ", "topic":"Metric", "claim":"Same claim", "source_url":"https://example.org/"},
+            {"entity":"Alpha", "topic":"Metric", "claim":"Same claim", "source_url":"https://example.org/"},
+            {"entity":"Beta", "topic":"Metric", "claim":"Same claim", "source_url":"https://example.org/"}
+        ]})).await.unwrap().structured_result.unwrap();
+        assert_eq!(added["addedIds"], json!(["E1", "E2"]));
+        assert_eq!(added["skippedDuplicates"], 1);
+        let table = call(json!({"action":"comparison_table"})).await.unwrap().content_for_llm;
+        assert!(table.contains("| Beta | Same claim [E1] |
+| Alpha | Same claim [E2] |
+| Gamma | — |"));
     }
 
     #[tokio::test]

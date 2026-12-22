@@ -744,6 +744,7 @@ pub struct DaemonKernelManager {
     cold_open: [Mutex<()>; 32],
     #[allow(dead_code)]
     pub(super) config_store: Arc<ConfigStore>,
+    web_search_runtime: flint_harness::tools::web_search::WebSearchRuntime,
     pub(super) workspace_store: Arc<WorkspaceStore>,
     pub(super) session_store: Arc<SessionStore>,
     pub(super) catalog: Arc<DaemonModelCatalog>,
@@ -819,6 +820,7 @@ impl DaemonKernelManager {
         workspace_store: Arc<WorkspaceStore>,
         session_store: Arc<SessionStore>,
     ) -> Self {
+        let web_search_runtime = crate::chat_ai::web_search_runtime(Arc::clone(&config_store), &base_dir);
         let sessions_root = base_dir.join("kernel_sessions");
         let _ = session_store.kernel_sessions_root.set(sessions_root.clone());
         let checkpoint_service = Arc::new(TurnCheckpointService::new(
@@ -829,6 +831,7 @@ impl DaemonKernelManager {
         let event_bus: Arc<StdMutex<Option<DaemonEventBus>>> = Arc::new(StdMutex::new(None));
         let token_usage_store = Arc::new(std::sync::OnceLock::new());
         let child_store = Arc::clone(&token_usage_store);
+        let child_history = Arc::clone(&session_store);
         let sink_bus = Arc::clone(&event_bus);
         let sink_journals = Arc::clone(&event_journals);
         let child_sink_factory: flint_harness::extensions::ChildEventSinkFactory =
@@ -837,18 +840,18 @@ impl DaemonKernelManager {
                     .lock()
                     .ok()
                     .and_then(|guard| guard.clone());
-                if let Some(bus) = maybe_bus {
-                    let usage_bus = bus.clone();
-                    let publisher: RawEventPublisher = Arc::new(move |name, payload| {
-                        bus.emit(name, payload);
-                    });
-                    let journal = sink_journals.lock().unwrap_or_else(|e| e.into_inner())
-                        .acquire(&link.child_session_id);
-                    Arc::new(kernel_child_bridge(link, prompt, publisher, journal)
-                        .with_usage_store(child_store.get(), usage_bus))
-                } else {
-                    Arc::new(flint_kernel::NoopEventSink)
+                let usage_bus = maybe_bus.clone();
+                let publisher: RawEventPublisher = Arc::new(move |name, payload| {
+                    if let Some(bus) = &maybe_bus { bus.emit(name, payload); }
+                });
+                let journal = sink_journals.lock().unwrap_or_else(|e| e.into_inner())
+                    .acquire(&link.child_session_id);
+                let mut bridge = kernel_child_bridge(link, prompt, publisher, journal)
+                    .with_history_store(&child_history);
+                if let Some(bus) = usage_bus {
+                    bridge = bridge.with_usage_store(child_store.get(), bus);
                 }
+                Arc::new(bridge)
             });
         let link_bus = Arc::clone(&event_bus);
         let on_session_linked: flint_harness::extensions::SubagentLinkCallback =
@@ -917,6 +920,7 @@ impl DaemonKernelManager {
             cold_open: std::array::from_fn(|_| Mutex::new(())),
             sessions_root,
             config_store,
+            web_search_runtime,
             workspace_store,
             session_store,
             catalog,
@@ -1281,15 +1285,21 @@ impl DaemonKernelManager {
             session_id: parent_session_id.to_string(),
             dialog_turn_id: parent_dialog_turn_id,
         };
-        Arc::new(
-            DaemonEventBridge::with_publisher_and_journal(
-                child_session_id,
-                publisher,
-                self.journal_for_session(child_session_id),
-            )
-            .with_subagent_parent(parent_info)
-            .with_usage_store(self.token_usage_store.get(), usage_bus),
+        let bridge = DaemonEventBridge::with_publisher_and_journal(
+            child_session_id, publisher, self.journal_for_session(child_session_id),
         )
+        .with_history_store(&self.session_store)
+        .with_usage_store(self.token_usage_store.get(), usage_bus)
+        .with_subagent_parent(parent_info.clone());
+        bridge.set_next_turn_metadata(TurnStartMetadata {
+            user_message_metadata: Some(json!({"sessionRelationship": {
+                "kind": "subagent", "parentSessionId": parent_info.session_id,
+                "parentDialogTurnId": parent_info.dialog_turn_id,
+                "parentToolCallId": parent_info.tool_call_id, "subagentType": agent_type,
+            }})),
+            ..Default::default()
+        });
+        Arc::new(bridge)
     }
 
     /// Builds an [`EventSinkPort`] for a spawned child subagent session (ready to plug
@@ -2481,6 +2491,7 @@ impl DaemonKernelManager {
                 .checked_session_effort(&session_id, model_key.as_deref(), effort, &events)
                 .await;
             guard.config_mut().reasoning_effort = applied;
+            self.web_search_runtime.attach(guard.config_mut());
             if let Some(tier) = requested_service_tier {
                 guard.config_mut().service_tier = Some(tier);
             }
@@ -2531,6 +2542,7 @@ impl DaemonKernelManager {
             ..KernelConfig::default()
         };
 
+        self.web_search_runtime.attach(&mut cfg);
         let mut resolved_model_id: Option<String> = None;
         if let Some(model_ref) = explicit_model {
             let (resolved, fell_back_from) = self.resolve_model_with_fallback(&model_ref).await?;

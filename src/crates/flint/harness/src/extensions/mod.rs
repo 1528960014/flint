@@ -5,6 +5,7 @@ pub mod memory2;
 pub mod progress;
 pub(crate) mod progress_core;
 pub mod readonly_guard;
+pub(crate) mod research_child;
 pub mod shell_hooks;
 pub mod skills;
 pub mod spark;

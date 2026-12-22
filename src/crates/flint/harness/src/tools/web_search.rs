@@ -1,18 +1,12 @@
-//! Zero-key built-in `WebSearch` tool for Research and Standard modes.
-//!
-//! Works out of the box with zero API keys by combining deterministic free sources:
-//! - `web`: DuckDuckGo HTML search endpoint (with Wikipedia OpenSearch fallback)
-//! - `github`: GitHub public repository search REST API (optionally honors `GITHUB_TOKEN`)
-//! - `arxiv`: arXiv Atom query API parsed via `roxmltree` (returns abs + pdf URLs)
-//!
-//! Also supports at most ONE optional external search provider configured via
-//! environment variables or `KernelConfig.metadata`:
-//! - `tavily`: `FLINT_SEARCH_PROVIDER=tavily` + `FLINT_SEARCH_API_KEY` (or `TAVILY_API_KEY`)
-//! - `exa`: `FLINT_SEARCH_PROVIDER=exa` + `FLINT_SEARCH_API_KEY` (or `EXA_API_KEY`)
-//! - `searxng`: `FLINT_SEARCH_PROVIDER=searxng` + `FLINT_SEARCH_ENDPOINT` (or `SEARXNG_URL`)
+//! Web retrieval with configurable providers and bounded, zero-key fallback.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock, Weak};
+use std::time::Duration;
+
+use futures_util::future::BoxFuture;
+use tokio::sync::Semaphore;
+use tokio::time::Instant;
 
 use async_trait::async_trait;
 use futures_util::future::join_all;
@@ -45,91 +39,129 @@ pub struct SearchHit {
     pub meta: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+pub const WEB_SEARCH_RUNTIME_ID: &str = "flint.web_search_runtime";
+
+/// Host-owned config resolver, inherited by children through an opaque ID. Keys
+/// never become KernelConfig metadata, transcript fields, or tool output.
+pub type WebSearchResolver = dyn Fn() -> BoxFuture<'static, WebSearchSettings> + Send + Sync;
+
+#[derive(Default)]
+pub struct WebSearchSettings {
+    pub provider: String,
+    pub api_key: Option<String>,
+    pub endpoint: Option<String>,
+    pub auth_mode: Option<String>,
+    pub auth_header: Option<String>,
+}
+
+fn resolvers() -> &'static dashmap::DashMap<String, Weak<WebSearchResolver>> {
+    static RESOLVERS: OnceLock<dashmap::DashMap<String, Weak<WebSearchResolver>>> = OnceLock::new();
+    RESOLVERS.get_or_init(dashmap::DashMap::new)
+}
+
+pub struct WebSearchRuntime {
+    id: String,
+    _resolver: Arc<WebSearchResolver>,
+}
+
+impl WebSearchRuntime {
+    pub fn new(resolver: Arc<WebSearchResolver>) -> Self {
+        let id = uuid::Uuid::new_v4().to_string();
+        resolvers().insert(id.clone(), Arc::downgrade(&resolver));
+        Self {
+            id,
+            _resolver: resolver,
+        }
+    }
+
+    pub fn attach(&self, config: &mut flint_kernel::KernelConfig) {
+        config
+            .metadata
+            .insert(WEB_SEARCH_RUNTIME_ID.into(), self.id.clone());
+    }
+}
+
+impl Drop for WebSearchRuntime {
+    fn drop(&mut self) {
+        resolvers().remove(&self.id);
+    }
+}
+
+#[derive(Clone)]
 pub(crate) struct SearchEndpoints {
     pub ddg_html: String,
     pub wikipedia_api: String,
     pub github_api: String,
     pub arxiv_api: String,
-    pub external: Option<ExternalProviderConfig>,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) enum ExternalProviderConfig {
-    Tavily { endpoint: String, api_key: String },
-    Exa { endpoint: String, api_key: String },
-    SearXng { endpoint: String },
+    pub external: Option<Arc<WebSearchSettings>>,
 }
 
 impl SearchEndpoints {
-    pub(crate) fn from_ctx(ctx: &ToolCtx) -> Self {
-        let meta = |key: &str| -> Option<String> {
-            ctx.config
-                .metadata
-                .get(key)
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    std::env::var(key)
-                        .ok()
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty())
-                })
+    async fn from_ctx(ctx: &ToolCtx) -> Self {
+        let resolver = ctx
+            .config
+            .metadata
+            .get(WEB_SEARCH_RUNTIME_ID)
+            .and_then(|id| {
+                resolvers()
+                    .get(id)
+                    .and_then(|entry| entry.value().upgrade())
+            });
+        let external = match resolver {
+            Some(resolve) => Some(Arc::new(resolve().await)),
+            None => legacy_settings(ctx).map(Arc::new),
         };
-
-        let provider_hint = meta("FLINT_SEARCH_PROVIDER")
-            .or_else(|| meta("research_search_provider"))
-            .map(|s| s.to_ascii_lowercase());
-        let shared_key = meta("FLINT_SEARCH_API_KEY").or_else(|| meta("research_search_api_key"));
-        let shared_endpoint =
-            meta("FLINT_SEARCH_ENDPOINT").or_else(|| meta("research_search_endpoint"));
-
-        let external = match provider_hint.as_deref() {
-            Some("tavily") => shared_key
-                .or_else(|| meta("TAVILY_API_KEY"))
-                .map(|api_key| ExternalProviderConfig::Tavily {
-                    endpoint: shared_endpoint
-                        .unwrap_or_else(|| "https://api.tavily.com/search".to_string()),
-                    api_key,
-                }),
-            Some("exa") => shared_key
-                .or_else(|| meta("EXA_API_KEY"))
-                .map(|api_key| ExternalProviderConfig::Exa {
-                    endpoint: shared_endpoint
-                        .unwrap_or_else(|| "https://api.exa.ai/search".to_string()),
-                    api_key,
-                }),
-            Some("searxng") => shared_endpoint
-                .or_else(|| meta("SEARXNG_URL"))
-                .map(|endpoint| ExternalProviderConfig::SearXng { endpoint }),
-            _ => {
-                // Auto-detect at most one external provider if explicitly configured via standard env vars.
-                if let Some(endpoint) = meta("SEARXNG_URL") {
-                    Some(ExternalProviderConfig::SearXng { endpoint })
-                } else if let Some(api_key) = meta("TAVILY_API_KEY") {
-                    Some(ExternalProviderConfig::Tavily {
-                        endpoint: "https://api.tavily.com/search".to_string(),
-                        api_key,
-                    })
-                } else if let Some(api_key) = meta("EXA_API_KEY") {
-                    Some(ExternalProviderConfig::Exa {
-                        endpoint: "https://api.exa.ai/search".to_string(),
-                        api_key,
-                    })
-                } else {
-                    None
-                }
-            }
-        };
-
         Self {
-            ddg_html: "https://html.duckduckgo.com/html/".to_string(),
-            wikipedia_api: "https://en.wikipedia.org/w/api.php".to_string(),
-            github_api: "https://api.github.com/search/repositories".to_string(),
-            arxiv_api: "https://export.arxiv.org/api/query".to_string(),
+            ddg_html: "https://html.duckduckgo.com/html/".into(),
+            wikipedia_api: "https://en.wikipedia.org/w/api.php".into(),
+            github_api: "https://api.github.com/search/repositories".into(),
+            arxiv_api: "https://export.arxiv.org/api/query".into(),
             external,
         }
     }
+}
+
+fn legacy_settings(ctx: &ToolCtx) -> Option<WebSearchSettings> {
+    let value = |key: &str| {
+        ctx.config
+            .metadata
+            .get(key)
+            .cloned()
+            .or_else(|| std::env::var(key).ok())
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    let provider = value("FLINT_SEARCH_PROVIDER")
+        .or_else(|| value("research_search_provider"))
+        .or_else(|| value("SEARXNG_URL").map(|_| "searxng".into()))
+        .or_else(|| value("TAVILY_API_KEY").map(|_| "tavily".into()))
+        .or_else(|| value("EXA_API_KEY").map(|_| "exa_search_api".into()))?;
+    let provider = provider.to_ascii_lowercase();
+    let provider = if provider == "exa" {
+        "exa_search_api"
+    } else {
+        &provider
+    };
+    Some(WebSearchSettings {
+        provider: provider.into(),
+        api_key: value("FLINT_SEARCH_API_KEY")
+            .or_else(|| value("research_search_api_key"))
+            .or_else(|| match provider {
+                "tavily" => value("TAVILY_API_KEY"),
+                "exa_search_api" => value("EXA_API_KEY"),
+                _ => None,
+            }),
+        endpoint: value("FLINT_SEARCH_ENDPOINT")
+            .or_else(|| value("research_search_endpoint"))
+            .or_else(|| {
+                if provider == "searxng" {
+                    value("SEARXNG_URL")
+                } else {
+                    None
+                }
+            }),
+        ..Default::default()
+    })
 }
 
 #[derive(Default)]
@@ -309,7 +341,7 @@ pub(crate) fn parse_duckduckgo_html(html: &str, limit: usize) -> Vec<SearchHit> 
     hits
 }
 
-pub(crate) fn parse_wikipedia_json(body: &Value, limit: usize) -> Vec<SearchHit> {
+pub(crate) fn parse_wikipedia_json(body: &Value, limit: usize, lang: &str) -> Vec<SearchHit> {
     let mut hits = Vec::new();
     let Some(items) = body
         .get("query")
@@ -331,7 +363,7 @@ pub(crate) fn parse_wikipedia_json(body: &Value, limit: usize) -> Vec<SearchHit>
         let slug = urlencoding::encode(&underscored);
         hits.push(SearchHit {
             title: title.to_string(),
-            url: format!("https://en.wikipedia.org/wiki/{slug}"),
+            url: format!("https://{lang}.wikipedia.org/wiki/{slug}"),
             snippet,
             source: "web:wikipedia".to_string(),
             published: item
@@ -498,67 +530,128 @@ fn dedup_hits(all: Vec<SearchHit>, max_total: usize) -> Vec<SearchHit> {
     out
 }
 
-async fn run_ddg_and_wiki(
+const MAX_RETRY_AFTER: u64 = 60;
+
+struct SearchGate {
+    slots: Semaphore,
+    cooldown: std::sync::Mutex<Option<Instant>>,
+}
+
+impl SearchGate {
+    const fn new() -> Self {
+        Self {
+            slots: Semaphore::const_new(2),
+            cooldown: std::sync::Mutex::new(None),
+        }
+    }
+
+    async fn enter(&self) -> Result<tokio::sync::SemaphorePermit<'_>, &'static str> {
+        let permit = self.slots.acquire().await.map_err(|_| "closed")?;
+        if self
+            .cooldown
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some_and(|until| until > Instant::now())
+        {
+            return Err("in backoff after upstream rejection");
+        }
+        Ok(permit)
+    }
+
+    fn note_status(&self, response: &reqwest::Response) {
+        if matches!(response.status().as_u16(), 403 | 429) {
+            let seconds = response
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(5)
+                .clamp(1, MAX_RETRY_AFTER);
+            let mut cooldown = self.cooldown.lock().unwrap_or_else(|e| e.into_inner());
+            let until = Instant::now() + Duration::from_secs(seconds);
+            *cooldown = Some(cooldown.map_or(until, |prior| prior.max(until)));
+        }
+    }
+}
+
+static DDG_GATE: SearchGate = SearchGate::new();
+static WIKI_GATE: SearchGate = SearchGate::new();
+static EXA_FREE_GATE: SearchGate = SearchGate::new();
+static KEENABLE_FREE_GATE: SearchGate = SearchGate::new();
+
+fn wikipedia_language(query: &str) -> &'static str {
+    if query.chars().any(|c| matches!(c, '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{323af}')) {
+        "zh"
+    } else {
+        "en"
+    }
+}
+
+async fn fallback_response(
+    gate: &SearchGate,
+    request: reqwest::RequestBuilder,
+) -> Result<(tokio::sync::SemaphorePermit<'_>, reqwest::Response), String> {
+    let permit = gate.enter().await.map_err(str::to_owned)?;
+    let response = request
+        .send()
+        .await
+        .map_err(|_| "request failed".to_string())?;
+    gate.note_status(&response);
+    if !response.status().is_success() {
+        return Err(format!("HTTP {}", response.status().as_u16()));
+    }
+    Ok((permit, response))
+}
+
+async fn run_wiki(
     client: &reqwest::Client,
     endpoints: &SearchEndpoints,
     query: &str,
     limit: usize,
-) -> (Vec<SearchHit>, Option<String>) {
-    let encoded = urlencoding::encode(query);
-    let url = format!("{}?q={encoded}", endpoints.ddg_html);
-    let mut warning = None;
-    match client
-        .get(&url)
-        .header(reqwest::header::USER_AGENT, USER_AGENT)
-        .header(reqwest::header::ACCEPT, "text/html,application/xhtml+xml")
-        .send()
-        .await
-    {
-        Ok(resp) if resp.status().is_success() => {
-            if let Ok(body) = resp.text().await {
-                let hits = parse_duckduckgo_html(&body, limit);
-                if !hits.is_empty() {
-                    return (hits, None);
-                }
-                warning = Some("ddg returned 0 parsed results; fell back to wikipedia".to_string());
-            }
-        }
-        Ok(resp) => {
-            warning = Some(format!(
-                "ddg HTTP {}; fell back to wikipedia",
-                resp.status().as_u16()
-            ));
-        }
-        Err(err) => {
-            warning = Some(format!("ddg failed ({err}); fell back to wikipedia"));
-        }
-    }
-
-    let wiki_url = format!(
-        "{}?action=query&list=search&srsearch={encoded}&srlimit={limit}&format=json",
-        endpoints.wikipedia_api
+) -> Result<Vec<SearchHit>, String> {
+    let lang = wikipedia_language(query);
+    let url = endpoints.wikipedia_api.replace(
+        "https://en.wikipedia.org/",
+        &format!("https://{lang}.wikipedia.org/"),
     );
-    match client
-        .get(&wiki_url)
-        .header(reqwest::header::USER_AGENT, USER_AGENT)
-        .send()
+    let mut url = url::Url::parse(&url).map_err(|_| "invalid Wikipedia endpoint")?;
+    url.query_pairs_mut().extend_pairs([
+        ("action", "query"),
+        ("list", "search"),
+        ("srsearch", query),
+        ("srlimit", &limit.to_string()),
+        ("format", "json"),
+    ]);
+    let (_permit, response) = fallback_response(&WIKI_GATE, client.get(url)).await?;
+    let value: Value = response
+        .json()
         .await
-    {
-        Ok(resp) if resp.status().is_success() => {
-            if let Ok(val) = resp.json::<Value>().await {
-                return (parse_wikipedia_json(&val, limit), warning);
-            }
-        }
-        Ok(resp) => {
-            let msg = format!("wikipedia HTTP {}", resp.status().as_u16());
-            warning = Some(warning.map_or(msg.clone(), |w| format!("{w}; {msg}")));
-        }
-        Err(err) => {
-            let msg = format!("wikipedia failed ({err})");
-            warning = Some(warning.map_or(msg.clone(), |w| format!("{w}; {msg}")));
-        }
+        .map_err(|_| "invalid JSON".to_string())?;
+    if !value.pointer("/query/search").is_some_and(Value::is_array) {
+        return Err("invalid search results".into());
     }
-    (Vec::new(), warning)
+    Ok(parse_wikipedia_json(&value, limit, lang))
+}
+
+async fn run_ddg(
+    client: &reqwest::Client,
+    endpoints: &SearchEndpoints,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<SearchHit>, String> {
+    let mut url = url::Url::parse(&endpoints.ddg_html).map_err(|_| "invalid DDG endpoint")?;
+    url.query_pairs_mut().append_pair("q", query);
+    let (_permit, response) = fallback_response(&DDG_GATE, client.get(url)).await?;
+    let body = response
+        .text()
+        .await
+        .map_err(|_| "unreadable HTML".to_string())?;
+    let hits = parse_duckduckgo_html(&body, limit);
+    if hits.is_empty() && !body.contains("result--no-result") {
+        // A 200 response can be a challenge page; don't treat it as a working search.
+        return Err("no recognizable search results".into());
+    }
+    Ok(hits)
 }
 
 async fn run_github(
@@ -624,216 +717,375 @@ async fn run_arxiv(
     }
 }
 
-async fn run_external(
+fn configured_request(
     client: &reqwest::Client,
-    cfg: &ExternalProviderConfig,
+    cfg: &WebSearchSettings,
     query: &str,
     limit: usize,
-) -> (Vec<SearchHit>, Option<String>) {
-    match cfg {
-        ExternalProviderConfig::Tavily { endpoint, api_key } => {
-            let body = json!({
-                "api_key": api_key,
-                "query": query,
-                "max_results": limit,
-                "search_depth": "basic",
-                "include_answer": false,
-            });
-            match client.post(endpoint).json(&body).send().await {
-                Ok(resp) if resp.status().is_success() => match resp.json::<Value>().await {
-                    Ok(val) => {
-                        let hits = val
-                            .get("results")
-                            .and_then(Value::as_array)
-                            .map(|arr| {
-                                arr.iter()
-                                    .take(limit)
-                                    .filter_map(|item| {
-                                        let url = item.get("url").and_then(Value::as_str)?;
-                                        let title = item
-                                            .get("title")
-                                            .and_then(Value::as_str)
-                                            .unwrap_or(url);
-                                        let snippet = item
-                                            .get("content")
-                                            .and_then(Value::as_str)
-                                            .unwrap_or("");
-                                        Some(SearchHit {
-                                            title: title.to_string(),
-                                            url: url.to_string(),
-                                            snippet: snippet.trim().to_string(),
-                                            source: "external:tavily".to_string(),
-                                            published: item
-                                                .get("published_date")
-                                                .and_then(Value::as_str)
-                                                .map(ToString::to_string),
-                                            pdf_url: None,
-                                            meta: None,
-                                        })
-                                    })
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        (hits, None)
-                    }
-                    Err(err) => (Vec::new(), Some(format!("tavily json error: {err}"))),
-                },
-                Ok(resp) => (
-                    Vec::new(),
-                    Some(format!("tavily HTTP {}", resp.status().as_u16())),
-                ),
-                Err(err) => (Vec::new(), Some(format!("tavily request failed: {err}"))),
+) -> Result<reqwest::RequestBuilder, &'static str> {
+    let key = cfg.api_key.as_deref().filter(|k| !k.is_empty());
+    let required_key = || key.ok_or("credential not configured");
+    let endpoint = |default: &'static str| cfg.endpoint.as_deref().unwrap_or(default);
+    Ok(match cfg.provider.as_str() {
+        "exa_mcp_free" => client
+            .post(endpoint("https://mcp.exa.ai/mcp"))
+            .header("accept", "application/json, text/event-stream")
+            .json(
+                &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+                "name":"web_search_exa","arguments":{"query":query,"numResults":limit}}}),
+            ),
+        "exa_search_api" => client
+            .post(endpoint("https://api.exa.ai/search"))
+            .header("x-api-key", required_key()?)
+            .json(&json!({"query":query,"numResults":limit})),
+        "tavily" => client
+            .post(endpoint("https://api.tavily.com/search"))
+            .bearer_auth(required_key()?)
+            .json(&json!({"query":query,"max_results":limit})),
+        "deepseek" => {
+            if query.chars().count() > 128 {
+                return Err("query exceeds 128 characters");
+            }
+            client
+                .post(endpoint("https://api.deepseek.com/v1/tools/search"))
+                .bearer_auth(required_key()?)
+                .json(&json!({"query":query,"count":limit,"need_content":false}))
+        }
+        "keenable" => {
+            let url = if key.is_some() {
+                "https://api.keenable.ai/v1/search"
+            } else {
+                "https://api.keenable.ai/v1/search/public"
+            };
+            let request = client
+                .post(endpoint(url))
+                .header("X-Keenable-Title", "OpenBitFun")
+                .json(&json!({"query":query,"max_results":limit}));
+            match key {
+                Some(key) => request.header("x-api-key", key),
+                None => request,
             }
         }
-        ExternalProviderConfig::Exa { endpoint, api_key } => {
-            let body = json!({
-                "query": query,
-                "numResults": limit,
-                "contents": { "highlights": { "numSentences": 2 } }
-            });
-            match client
-                .post(endpoint)
-                .header("x-api-key", api_key)
-                .json(&body)
-                .send()
-                .await
+        "openbitfun_search_http" => {
+            let url =
+                url::Url::parse(endpoint("")).map_err(|_| "endpoint not configured or invalid")?;
+            let loopback = match url.host() {
+                Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+                Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+                Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+                None => false,
+            };
+            if !(url.scheme() == "https" || url.scheme() == "http" && loopback)
+                || !url.username().is_empty()
+                || url.password().is_some()
+                || url.fragment().is_some()
             {
-                Ok(resp) if resp.status().is_success() => match resp.json::<Value>().await {
-                    Ok(val) => {
-                        let hits = val
-                            .get("results")
-                            .and_then(Value::as_array)
-                            .map(|arr| {
-                                arr.iter()
-                                    .take(limit)
-                                    .filter_map(|item| {
-                                        let url = item.get("url").and_then(Value::as_str)?;
-                                        let title = item
-                                            .get("title")
-                                            .and_then(Value::as_str)
-                                            .unwrap_or(url);
-                                        let snippet = item
-                                            .get("highlights")
-                                            .and_then(Value::as_array)
-                                            .and_then(|hs| hs.first())
-                                            .and_then(Value::as_str)
-                                            .or_else(|| item.get("text").and_then(Value::as_str))
-                                            .unwrap_or("");
-                                        Some(SearchHit {
-                                            title: title.to_string(),
-                                            url: url.to_string(),
-                                            snippet: snippet.trim().to_string(),
-                                            source: "external:exa".to_string(),
-                                            published: item
-                                                .get("publishedDate")
-                                                .and_then(Value::as_str)
-                                                .map(|s| s.chars().take(10).collect()),
-                                            pdf_url: None,
-                                            meta: None,
-                                        })
-                                    })
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        (hits, None)
+                return Err("use an HTTPS or loopback endpoint without user info or fragment");
+            }
+            let req = client
+                .post(url)
+                .header("accept", "application/vnd.openbitfun.web-search.v1+json")
+                .json(&json!({"query":query,"maxResults":limit}));
+            match cfg.auth_mode.as_deref().unwrap_or("none") {
+                "" | "none" => req,
+                "bearer" => req.bearer_auth(required_key()?),
+                "header" => {
+                    let name = reqwest::header::HeaderName::from_bytes(
+                        cfg.auth_header.as_deref().unwrap_or("").as_bytes(),
+                    )
+                    .map_err(|_| "invalid authentication header")?;
+                    if [
+                        "host",
+                        "content-length",
+                        "content-type",
+                        "accept",
+                        "user-agent",
+                        "authorization",
+                        "proxy-authorization",
+                        "cookie",
+                        "set-cookie",
+                        "connection",
+                        "transfer-encoding",
+                        "te",
+                        "trailer",
+                        "upgrade",
+                        "origin",
+                        "referer",
+                    ]
+                    .contains(&name.as_str())
+                    {
+                        return Err("authentication cannot override a protocol-managed header");
                     }
-                    Err(err) => (Vec::new(), Some(format!("exa json error: {err}"))),
-                },
-                Ok(resp) => (
-                    Vec::new(),
-                    Some(format!("exa HTTP {}", resp.status().as_u16())),
-                ),
-                Err(err) => (Vec::new(), Some(format!("exa request failed: {err}"))),
+                    req.header(name, required_key()?)
+                }
+                _ => return Err("unsupported authentication mode"),
             }
         }
-        ExternalProviderConfig::SearXng { endpoint } => {
-            let sep = if endpoint.contains('?') { '&' } else { '?' };
-            let url = format!(
-                "{endpoint}{sep}q={}&format=json",
-                urlencoding::encode(query)
-            );
-            match client
-                .get(&url)
-                .header(reqwest::header::USER_AGENT, USER_AGENT)
-                .send()
-                .await
-            {
-                Ok(resp) if resp.status().is_success() => match resp.json::<Value>().await {
-                    Ok(val) => {
-                        let hits = val
-                            .get("results")
-                            .and_then(Value::as_array)
-                            .map(|arr| {
-                                arr.iter()
-                                    .take(limit)
-                                    .filter_map(|item| {
-                                        let url = item.get("url").and_then(Value::as_str)?;
-                                        let title = item
-                                            .get("title")
-                                            .and_then(Value::as_str)
-                                            .unwrap_or(url);
-                                        let snippet = item
-                                            .get("content")
-                                            .and_then(Value::as_str)
-                                            .unwrap_or("");
-                                        Some(SearchHit {
-                                            title: title.to_string(),
-                                            url: url.to_string(),
-                                            snippet: snippet.trim().to_string(),
-                                            source: "external:searxng".to_string(),
-                                            published: item
-                                                .get("publishedDate")
-                                                .and_then(Value::as_str)
-                                                .map(|s| s.chars().take(10).collect()),
-                                            pdf_url: None,
-                                            meta: None,
-                                        })
-                                    })
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        (hits, None)
+        "searxng" => {
+            let mut url =
+                url::Url::parse(cfg.endpoint.as_deref().ok_or("endpoint not configured")?)
+                    .map_err(|_| "invalid SearXNG endpoint")?;
+            url.query_pairs_mut()
+                .append_pair("q", query)
+                .append_pair("format", "json");
+            client.get(url)
+        }
+        _ => return Err("unsupported search provider"),
+    })
+}
+
+fn external_hit(
+    provider: &str,
+    title: &str,
+    url: &str,
+    snippet: &str,
+    published: Option<&str>,
+    author: Option<&str>,
+) -> Option<SearchHit> {
+    let parsed = url::Url::parse(url).ok()?;
+    if !matches!(parsed.scheme(), "https" | "http")
+        || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return None;
+    }
+    Some(SearchHit {
+        title: title.trim().chars().take(512).collect(),
+        url: parsed.to_string(),
+        snippet: snippet.trim().chars().take(600).collect(),
+        source: format!("external:{provider}"),
+        published: published.map(|p| p.chars().take(32).collect()),
+        pdf_url: None,
+        meta: author.map(|a| a.chars().take(256).collect()),
+    })
+}
+
+fn parse_exa_mcp(body: &str, limit: usize) -> Result<Vec<SearchHit>, String> {
+    let rpc = std::iter::once(body)
+        .chain(
+            body.lines()
+                .filter_map(|line| line.strip_prefix("data:").map(str::trim)),
+        )
+        .filter_map(|data| serde_json::from_str::<Value>(data).ok())
+        .find(|v| v.get("result").is_some() || v.get("error").is_some())
+        .ok_or("invalid MCP response")?;
+    if rpc.get("error").is_some()
+        || rpc.pointer("/result/isError").and_then(Value::as_bool) == Some(true)
+    {
+        return Err("MCP search rejected the request".into());
+    }
+    let content = rpc
+        .pointer("/result/content")
+        .and_then(Value::as_array)
+        .ok_or("invalid MCP content")?;
+    let mut hits = Vec::new();
+    for text in content
+        .iter()
+        .filter_map(|v| v.get("text").and_then(Value::as_str))
+    {
+        for entry in text.split("\nTitle: ").flat_map(|entry| {
+            entry
+                .strip_prefix("Title: ")
+                .into_iter()
+                .chain((!entry.starts_with("Title: ")).then_some(entry))
+        }) {
+            let mut lines = entry.lines();
+            let title = lines.next().unwrap_or("");
+            let field = |prefix: &str| {
+                lines
+                    .clone()
+                    .find_map(|line| line.strip_prefix(prefix).map(str::trim))
+            };
+            if let Some(url) = field("URL: ") {
+                if let Some(hit) = external_hit(
+                    "exa_mcp_free",
+                    title,
+                    url,
+                    field("Text: ").unwrap_or(""),
+                    field("Published Date: ").or_else(|| field("Published: ")),
+                    field("Author: "),
+                ) {
+                    hits.push(hit);
+                    if hits.len() >= limit {
+                        return Ok(hits);
                     }
-                    Err(err) => (Vec::new(), Some(format!("searxng json error: {err}"))),
-                },
-                Ok(resp) => (
-                    Vec::new(),
-                    Some(format!("searxng HTTP {}", resp.status().as_u16())),
-                ),
-                Err(err) => (Vec::new(), Some(format!("searxng request failed: {err}"))),
+                }
             }
         }
     }
+    if hits.is_empty() {
+        return Err("no recognizable MCP search results".into());
+    }
+    Ok(hits)
+}
+
+async fn run_external(
+    client: &reqwest::Client,
+    cfg: &WebSearchSettings,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<SearchHit>, String> {
+    let request = configured_request(client, cfg, query, limit)?;
+    let gate = match cfg.provider.as_str() {
+        "exa_mcp_free" => Some(&EXA_FREE_GATE),
+        "keenable" if cfg.api_key.is_none() => Some(&KEENABLE_FREE_GATE),
+        _ => None,
+    };
+    let (_permit, mut response) = if let Some(gate) = gate {
+        let (permit, response) = fallback_response(gate, request).await?;
+        (Some(permit), response)
+    } else {
+        let response = request.send().await.map_err(|_| "request failed")?;
+        if !response.status().is_success() {
+            return Err(format!("HTTP {}", response.status().as_u16()));
+        }
+        (None, response)
+    };
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| "unreadable response")? {
+        if bytes.len() + chunk.len() > 1024 * 1024 {
+            return Err("response too large".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if cfg.provider == "exa_mcp_free" {
+        return parse_exa_mcp(
+            std::str::from_utf8(&bytes).map_err(|_| "invalid UTF-8")?,
+            limit,
+        );
+    }
+    let body: Value = serde_json::from_slice(&bytes).map_err(|_| "invalid JSON")?;
+    let results = body
+        .get("results")
+        .and_then(Value::as_array)
+        .ok_or("invalid search results")?;
+    let hits: Vec<_> = results
+        .iter()
+        .filter_map(|item| {
+            let field = |key: &str| item.get(key).and_then(Value::as_str);
+            let url = field("url")?;
+            external_hit(
+                &cfg.provider,
+                field("title").unwrap_or(url),
+                url,
+                field("content").or_else(|| field("text")).unwrap_or(""),
+                field("publishedAt")
+                    .or_else(|| field("publishedDate"))
+                    .or_else(|| field("published_at"))
+                    .or_else(|| field("published_date"))
+                    .or_else(|| field("date")),
+                field("author"),
+            )
+        })
+        .take(limit)
+        .collect();
+    if hits.is_empty() && !results.is_empty() {
+        return Err("no valid search results".into());
+    }
+    Ok(hits)
+}
+
+async fn run_web(
+    client: &reqwest::Client,
+    endpoints: &SearchEndpoints,
+    query: &str,
+    limit: usize,
+    ctx: &ToolCtx,
+    fixture: bool,
+) -> (Vec<SearchHit>, Vec<String>, bool) {
+    let mut warnings = Vec::new();
+    let mut reached = false;
+    let mut providers = Vec::new();
+    if let Some(configured) = &endpoints.external {
+        providers.push(Arc::clone(configured));
+    }
+    if !fixture {
+        for id in ["exa_mcp_free", "keenable"] {
+            if !providers
+                .iter()
+                .any(|p| p.provider == id && p.api_key.is_none())
+            {
+                providers.push(Arc::new(WebSearchSettings {
+                    provider: id.into(),
+                    ..Default::default()
+                }));
+            }
+        }
+    }
+    for provider in providers {
+        // No redirect: keyed headers and request bodies stay with their configured provider.
+        let result = async {
+            let mut builder = reqwest::Client::builder()
+                .user_agent(USER_AGENT)
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(7));
+            if provider
+                .endpoint
+                .as_deref()
+                .is_some_and(flint_kernel::providers::is_loopback_url)
+            {
+                builder = builder.no_proxy();
+            } else if let Some(p) = ctx.config.http_proxy() {
+                let mut proxy = reqwest::Proxy::all(p.url).map_err(|_| "invalid HTTP proxy")?;
+                if let Some(user) = p.username {
+                    proxy = proxy.basic_auth(user, p.password.unwrap_or(""));
+                }
+                builder = builder.proxy(proxy);
+            }
+            let client = builder.build().map_err(|_| "cannot build HTTP client")?;
+            run_external(&client, &provider, query, limit).await
+        };
+        match tokio::time::timeout(Duration::from_secs(8), result).await {
+            Ok(Ok(hits)) if !hits.is_empty() => return (hits, warnings, true),
+            Ok(Ok(_)) => reached = true,
+            Ok(Err(err)) => warnings.push(format!("{}: {err}", provider.provider)),
+            Err(_) => warnings.push(format!("{}: timed out", provider.provider)),
+        }
+    }
+    match tokio::time::timeout(
+        Duration::from_secs(5),
+        run_wiki(client, endpoints, query, limit),
+    )
+    .await
+    {
+        Ok(Ok(hits)) if !hits.is_empty() => return (hits, warnings, true),
+        Ok(Ok(_)) => reached = true,
+        Ok(Err(err)) => warnings.push(format!("wikipedia: {err}")),
+        Err(_) => warnings.push("wikipedia: timed out".into()),
+    }
+    match tokio::time::timeout(
+        Duration::from_secs(5),
+        run_ddg(client, endpoints, query, limit),
+    )
+    .await
+    {
+        Ok(Ok(hits)) => return (hits, warnings, true),
+        Ok(Err(err)) => warnings.push(format!("ddg: {err}")),
+        Err(_) => warnings.push("ddg: timed out".into()),
+    }
+    (Vec::new(), warnings, reached)
 }
 
 fn parse_sources(input: &Value) -> Vec<String> {
     let mut out = Vec::new();
-    let push_norm = |out: &mut Vec<String>, s: &str| {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "all" => {
-                for src in ["web", "github", "arxiv"] {
-                    if !out.iter().any(|x| x == src) {
-                        out.push(src.to_string());
-                    }
-                }
+    let push_norm = |out: &mut Vec<String>, s: &str| match s.trim().to_ascii_lowercase().as_str() {
+        "all" | "web" | "ddg" | "general" => {
+            if !out.iter().any(|x| x == "web") {
+                out.push("web".to_string());
             }
-            "web" | "ddg" | "general" => {
-                if !out.iter().any(|x| x == "web") {
-                    out.push("web".to_string());
-                }
-            }
-            "github" | "gh" | "code" => {
-                if !out.iter().any(|x| x == "github") {
-                    out.push("github".to_string());
-                }
-            }
-            "arxiv" | "paper" | "papers" | "scholar" => {
-                if !out.iter().any(|x| x == "arxiv") {
-                    out.push("arxiv".to_string());
-                }
-            }
-            _ => {}
         }
+        "github" | "gh" | "code" => {
+            if !out.iter().any(|x| x == "github") {
+                out.push("github".to_string());
+            }
+        }
+        "arxiv" | "paper" | "papers" | "scholar" => {
+            if !out.iter().any(|x| x == "arxiv") {
+                out.push("arxiv".to_string());
+            }
+        }
+        _ => {}
     };
 
     if let Some(arr) = input.get("sources").and_then(Value::as_array) {
@@ -901,7 +1153,7 @@ impl KernelTool for WebSearchTool {
     }
 
     fn description(&self) -> String {
-        "Search public web pages, GitHub repositories, and arXiv papers with zero API keys required (and automatically merges an optional configured Tavily/Exa/SearXNG backend if present). Returns deduplicated titles, URLs, snippets, and arXiv PDF links.".into()
+        "Search public web pages via a configured or zero-key backend. Select GitHub repositories or arXiv papers explicitly. Returns titles, URLs, snippets and PDF links where available.".into()
     }
 
     fn input_schema(&self) -> Value {
@@ -915,7 +1167,7 @@ impl KernelTool for WebSearchTool {
                 "sources": {
                     "type": "array",
                     "items": { "type": "string", "enum": ["web", "github", "arxiv", "all"] },
-                    "description": "Free built-in sources to query (default: [\"web\"]). Use [\"all\"] or include \"github\" / \"arxiv\" for repositories and papers."
+                    "description": "Free built-in sources to query (default: [\"web\"]). Select \"github\" / \"arxiv\" explicitly for repositories and papers. Legacy \"all\" means general web search."
                 },
                 "limit": {
                     "type": "integer",
@@ -973,18 +1225,19 @@ impl KernelTool for WebSearchTool {
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| ToolError::InvalidInput("WebSearch requires a non-empty `query`".into()))?;
+            .ok_or_else(|| {
+                ToolError::InvalidInput("WebSearch requires a non-empty `query`".into())
+            })?;
         let limit = input
             .get("limit")
             .and_then(Value::as_u64)
             .map(|v| (v as usize).clamp(1, MAX_LIMIT))
             .unwrap_or(DEFAULT_LIMIT);
         let sources = parse_sources(&input);
-        let endpoints = self
-            .endpoints_override
-            .clone()
-            .unwrap_or_else(|| SearchEndpoints::from_ctx(ctx));
-
+        let endpoints = match &self.endpoints_override {
+            Some(endpoints) => endpoints.clone(),
+            None => SearchEndpoints::from_ctx(ctx).await,
+        };
         let client = build_http_client(
             ctx.config.skip_ssl_verify,
             SEARCH_TIMEOUT_MS,
@@ -992,68 +1245,64 @@ impl KernelTool for WebSearchTool {
             ctx.config.http_proxy(),
         )
         .map_err(|e| ToolError::Execution(e.to_string()))?;
-
-        let mut tasks = Vec::new();
-        if let Some(ext) = endpoints.external.clone() {
-            let client = client.clone();
-            let q = query.to_string();
-            tasks.push(tokio::spawn(async move {
-                run_external(&client, &ext, &q, limit).await
-            }));
-        }
-        for src in &sources {
-            let client = client.clone();
-            let ep = endpoints.clone();
-            let q = query.to_string();
-            let per_source = limit.max(5);
-            match src.as_str() {
-                "web" => tasks.push(tokio::spawn(async move {
-                    run_ddg_and_wiki(&client, &ep, &q, per_source).await
-                })),
-                "github" => tasks.push(tokio::spawn(async move {
-                    run_github(&client, &ep, &q, per_source).await
-                })),
-                "arxiv" => tasks.push(tokio::spawn(async move {
-                    run_arxiv(&client, &ep, &q, per_source).await
-                })),
-                _ => {}
+        // Dropping this future cancels requests and releases permits; don't detach workers.
+        let (client, endpoints) = (&client, &endpoints);
+        let tasks = sources.iter().map(|source| async move {
+            match source.as_str() {
+                "web" => {
+                    run_web(
+                        client,
+                        endpoints,
+                        query,
+                        limit,
+                        ctx,
+                        self.endpoints_override.is_some(),
+                    )
+                    .await
+                }
+                "github" | "arxiv" => {
+                    let (hits, warning) = if source == "github" {
+                        run_github(client, endpoints, query, limit).await
+                    } else {
+                        run_arxiv(client, endpoints, query, limit).await
+                    };
+                    let available = warning.is_none();
+                    (hits, warning.into_iter().collect(), available)
+                }
+                _ => unreachable!(),
             }
-        }
-
-        let abort_handles: Vec<_> = tasks.iter().map(|t| t.abort_handle()).collect();
+        });
         let joined = tokio::select! {
             biased;
-            _ = ctx.cancel.cancelled() => {
-                for h in &abort_handles { h.abort(); }
-                return Err(ToolError::Cancelled);
-            }
+            _ = ctx.cancel.cancelled() => return Err(ToolError::Cancelled),
             res = join_all(tasks) => res,
         };
-
         let mut raw_hits = Vec::new();
         let mut warnings = Vec::new();
+        let mut unavailable = Vec::new();
         let mut source_counts: HashMap<String, usize> = HashMap::new();
-        for item in joined {
-            match item {
-                Ok((hits, warn)) => {
-                    for h in &hits {
-                        *source_counts.entry(h.source.clone()).or_insert(0) += 1;
-                    }
-                    raw_hits.extend(hits);
-                    if let Some(w) = warn {
-                        warnings.push(w);
-                    }
-                }
-                Err(err) => warnings.push(format!("search worker join error: {err}")),
+        for (source, (hits, notes, available)) in sources.iter().zip(joined) {
+            if !available {
+                unavailable.push(source);
             }
+            for h in &hits {
+                *source_counts.entry(h.source.clone()).or_insert(0) += 1;
+            }
+            raw_hits.extend(hits);
+            warnings.extend(notes);
         }
-
         let hits = dedup_hits(raw_hits, limit);
-        if hits.is_empty() && !warnings.is_empty() {
-            return Ok(ToolOutput::error(format!(
-                "WebSearch `{query}` returned 0 results.\nWarnings:\n- {}",
-                warnings.join("\n- ")
-            )));
+        if unavailable.iter().any(|s| s.as_str() == "web") || unavailable.len() == sources.len() {
+            return Ok(ToolOutput {
+                is_error: true,
+                content_for_llm: format!(
+                    "WebSearch backend_unavailable for `{query}`.\n{}",
+                    format_hits_markdown(query, &hits, &warnings)
+                ),
+                structured_result: Some(json!({"error":"backend_unavailable", "query":query,
+                    "unavailableSources":unavailable,"warnings":warnings,"results":hits,"count":hits.len()})),
+                ..Default::default()
+            });
         }
 
         let content = format_hits_markdown(query, &hits, &warnings);
@@ -1065,6 +1314,7 @@ impl KernelTool for WebSearchTool {
                 "count": hits.len(),
                 "sourceCounts": source_counts,
                 "warnings": warnings,
+                "unavailableSources": unavailable,
                 "results": hits,
             })),
             ..Default::default()
@@ -1097,6 +1347,90 @@ mod tests {
     }
 
     #[test]
+    fn general_search_does_not_expand_to_arxiv_and_routes_chinese_wiki() {
+        assert_eq!(parse_sources(&json!({"sources":["all"]})), ["web"]);
+        assert_eq!(
+            parse_sources(&json!({"sources":["all", "arxiv"]})),
+            ["web", "arxiv"]
+        );
+        assert_eq!(wikipedia_language("Rust"), "en");
+        assert_eq!(wikipedia_language("Rust 编译器"), "zh");
+        let value = json!({"query":{"search":[{"title":"编译器"}]}});
+        assert!(parse_wikipedia_json(&value, 1, "zh")[0]
+            .url
+            .starts_with("https://zh.wikipedia.org/wiki/"));
+    }
+
+    #[tokio::test]
+    async fn runtime_reference_is_inherited_without_serializing_credentials() {
+        let runtime = WebSearchRuntime::new(Arc::new(|| {
+            Box::pin(async {
+                WebSearchSettings {
+                    provider: "deepseek".into(),
+                    api_key: Some("fixture-secret".into()),
+                    ..Default::default()
+                }
+            })
+        }));
+        let mut config = KernelConfig::default();
+        runtime.attach(&mut config);
+        let child = config.clone();
+        assert!(!serde_json::to_string(&child)
+            .unwrap()
+            .contains("fixture-secret"));
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = make_ctx(dir.path());
+        ctx.config = Arc::new(child);
+        let endpoints = SearchEndpoints::from_ctx(&ctx).await;
+        assert_eq!(
+            endpoints.external.unwrap().api_key.as_deref(),
+            Some("fixture-secret")
+        );
+    }
+
+    #[tokio::test]
+    async fn reports_web_backend_unavailable_instead_of_searching_arxiv() {
+        let app = Router::new()
+            .route(
+                "/failed",
+                get(|| async { axum::http::StatusCode::SERVICE_UNAVAILABLE }),
+            )
+            .route(
+                "/arxiv",
+                get(|| async {
+                    panic!("legacy all must not search arXiv");
+                    #[allow(unreachable_code)]
+                    ""
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let tool = WebSearchTool::with_endpoints(SearchEndpoints {
+            ddg_html: format!("http://{addr}/failed"),
+            wikipedia_api: format!("http://{addr}/failed"),
+            github_api: String::new(),
+            arxiv_api: format!("http://{addr}/arxiv"),
+            external: None,
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let result = tool
+            .execute(
+                json!({"query":"一般查询","sources":["all"]}),
+                &make_ctx(dir.path()),
+                noop_update_sink(),
+            )
+            .await
+            .unwrap();
+        server.abort();
+        assert!(result.is_error);
+        let structured = result.structured_result.unwrap();
+        assert_eq!(structured["error"], "backend_unavailable");
+        assert_eq!(structured["unavailableSources"], json!(["web"]));
+        assert_eq!(structured["warnings"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
     fn parses_ddg_html_github_json_and_arxiv_atom_cleanly() {
         let ddg = r#"
         <div class="result">
@@ -1111,7 +1445,9 @@ mod tests {
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].url, "https://rust-lang.org/docs");
         assert_eq!(hits[0].title, "Rust & Cargo Docs");
-        assert!(hits[0].snippet.contains("Official Rust documentation — fast & safe."));
+        assert!(hits[0]
+            .snippet
+            .contains("Official Rust documentation — fast & safe."));
 
         let gh = json!({
             "items": [{
@@ -1142,12 +1478,15 @@ mod tests {
         </feed>"#;
         let arx_hits = parse_arxiv_atom_xml(atom, 5);
         assert_eq!(arx_hits.len(), 1);
-        assert_eq!(arx_hits[0].pdf_url.as_deref(), Some("http://arxiv.org/pdf/2501.01234v1"));
+        assert_eq!(
+            arx_hits[0].pdf_url.as_deref(),
+            Some("http://arxiv.org/pdf/2501.01234v1")
+        );
         assert_eq!(arx_hits[0].meta.as_deref(), Some("Alice Lin, Bob Chen"));
     }
 
     #[tokio::test]
-    async fn fans_out_all_sources_and_merges_optional_external_provider_with_dedup() {
+    async fn fans_out_explicit_sources_and_prefers_configured_provider() {
         let app = Router::new()
             .route(
                 "/ddg",
@@ -1200,16 +1539,18 @@ mod tests {
             wikipedia_api: format!("http://{addr}/wiki"),
             github_api: format!("http://{addr}/github"),
             arxiv_api: format!("http://{addr}/arxiv"),
-            external: Some(ExternalProviderConfig::Tavily {
-                endpoint: format!("http://{addr}/tavily"),
-                api_key: "test-key".into(),
-            }),
+            external: Some(Arc::new(WebSearchSettings {
+                provider: "tavily".into(),
+                endpoint: Some(format!("http://{addr}/tavily")),
+                api_key: Some("test-key".into()),
+                ..Default::default()
+            })),
         });
         let dir = tempfile::tempdir().unwrap();
         let ctx = make_ctx(dir.path());
         let out = tool
             .execute(
-                json!({ "query": "single model research", "sources": ["all"], "limit": 10 }),
+                json!({ "query": "single model research", "sources": ["web", "github", "arxiv"], "limit": 10 }),
                 &ctx,
                 noop_update_sink(),
             )
@@ -1217,10 +1558,12 @@ mod tests {
             .unwrap();
         assert!(!out.is_error, "{}", out.content_for_llm);
         let structured = out.structured_result.unwrap();
-        // 4 hits returned across sources, deduplicated down to 3 unique canonical URLs.
+        // Three hits: configured web, explicitly requested GitHub and arXiv.
         assert_eq!(structured["count"], 3);
         assert!(out.content_for_llm.contains("Single-Model Research"));
-        assert!(out.content_for_llm.contains("https://arxiv.org/pdf/2612.00001"));
+        assert!(out
+            .content_for_llm
+            .contains("https://arxiv.org/pdf/2612.00001"));
         assert!(out.content_for_llm.contains("demo/research"));
         assert!(out.content_for_llm.contains("external:tavily"));
     }
