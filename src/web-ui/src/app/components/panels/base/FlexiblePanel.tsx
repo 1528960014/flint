@@ -405,6 +405,7 @@ const FlexiblePanel: React.FC<ExtendedFlexiblePanelProps> = memo(({
                 filePath={imageViewerData.filePath || ''}
                 imageSource={imageViewerData.imageSource}
                 fileName={content.title}
+                workspaceId={imageViewerData.workspaceId}
                 workspacePath={workspacePath}
                 className="openbitfun-flexible-panel__image-viewer"
               />

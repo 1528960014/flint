@@ -1,7 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   Code2,
+  EyeOff,
   FileText,
   GitCompare,
   Globe,
@@ -11,12 +13,14 @@ import {
   PinOff,
   Quote,
   RefreshCw,
+  RotateCcw,
   X,
 } from 'lucide-react';
 import { Button } from '@openbitfun/ui';
 import FlexiblePanel from '@/app/components/panels/base/FlexiblePanel';
 import { AssistantAvatar } from '@/app/components/AssistantAvatar';
 import type { ApprovalItem, SuperAgentOverview } from '@/core/super-agent';
+import { isFileMissingFromMetadata, isLikelyFileNotFoundError } from '@/shared/utils/fsErrorUtils';
 import {
   artifactToPanelContent,
   inferArtifactKindFromTarget,
@@ -43,6 +47,9 @@ export interface SuperAgentPreviewPaneProps {
   onSelectArtifact: (id: string) => void;
   onPinTarget: (target: string) => void;
   onUnpinTarget: (pinId: string) => void;
+  dismissedCount?: number;
+  onDismissArtifact?: (artifactId: string) => void;
+  onRestoreDismissedArtifacts?: () => void;
   onQuoteToChief: (label: string, text?: string) => void;
   onOpenLiveTarget: (target: LiveTarget) => void;
   onApproveSingle: (item: ApprovalItem, decision: 'approve' | 'reject') => void;
@@ -103,6 +110,9 @@ const SuperAgentPreviewPane: React.FC<SuperAgentPreviewPaneProps> = ({
   onSelectArtifact,
   onPinTarget,
   onUnpinTarget,
+  dismissedCount = 0,
+  onDismissArtifact,
+  onRestoreDismissedArtifacts,
   onQuoteToChief,
   onOpenLiveTarget,
   onApproveSingle,
@@ -111,6 +121,7 @@ const SuperAgentPreviewPane: React.FC<SuperAgentPreviewPaneProps> = ({
   const [internalAssistantFilterId, setInternalAssistantFilterId] = useState<string | null>(null);
   const [pinDraft, setPinDraft] = useState('');
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [missingByArtifactId, setMissingByArtifactId] = useState<Record<string, boolean>>({});
 
   const isControlledAssistantFilter = onAssistantFilterChange !== undefined;
   const activeAssistantFilterId = isControlledAssistantFilter
@@ -192,6 +203,46 @@ const SuperAgentPreviewPane: React.FC<SuperAgentPreviewPaneProps> = ({
     if (!activeArtifact) return null;
     return artifactToPanelContent(activeArtifact, linkedApproval);
   }, [activeArtifact, linkedApproval]);
+
+  useEffect(() => {
+    const filePath = activeArtifact?.filePath?.trim();
+    if (!activeArtifact || !filePath || activeArtifact.url || filePath.startsWith('dispatch-file://')) {
+      return;
+    }
+    let cancelled = false;
+    const artifactId = activeArtifact.id;
+    const workspaceId = activeArtifact.workspaceId?.trim();
+    const checkExists = async () => {
+      try {
+        const { workspaceAPI } = await import('@/infrastructure/api');
+        if (!workspaceAPI) return;
+        let missing = false;
+        if (workspaceId && typeof workspaceAPI.workspacePathExists === 'function') {
+          const exists = await workspaceAPI.workspacePathExists(workspaceId, filePath);
+          missing = exists === false;
+        } else if (typeof workspaceAPI.getFileMetadata === 'function') {
+          const meta = await workspaceAPI.getFileMetadata(filePath);
+          missing = isFileMissingFromMetadata(meta);
+        } else {
+          return;
+        }
+        if (!cancelled) {
+          setMissingByArtifactId((prev) => (prev[artifactId] === missing ? prev : { ...prev, [artifactId]: missing }));
+        }
+      } catch (err) {
+        if (cancelled) return;
+        if (isLikelyFileNotFoundError(err)) {
+          setMissingByArtifactId((prev) => (prev[artifactId] === true ? prev : { ...prev, [artifactId]: true }));
+        }
+      }
+    };
+    void checkExists();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeArtifact, reloadNonce]);
+
+  const activeFileMissing = Boolean(activeArtifact && missingByArtifactId[activeArtifact.id]);
 
   const handlePinSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -330,7 +381,7 @@ const SuperAgentPreviewPane: React.FC<SuperAgentPreviewPaneProps> = ({
                     <div className="sa2-preview-item__title" title={item.title}>
                       {item.title}
                     </div>
-                    {item.pinned && (
+                    {item.pinned ? (
                       <button
                         type="button"
                         className="sa2-icon-btn sa2-preview-item__unpin"
@@ -343,7 +394,21 @@ const SuperAgentPreviewPane: React.FC<SuperAgentPreviewPaneProps> = ({
                       >
                         <PinOff size={11} />
                       </button>
-                    )}
+                    ) : onDismissArtifact ? (
+                      <button
+                        type="button"
+                        className="sa2-icon-btn sa2-preview-item__dismiss"
+                        data-testid={`sa-preview-dismiss-${item.id}`}
+                        title="从产物列表隐藏"
+                        aria-label="从产物列表隐藏"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDismissArtifact(item.id);
+                        }}
+                      >
+                        <X size={11} />
+                      </button>
+                    ) : null}
                   </div>
                   <div className="sa2-preview-item__meta">
                     {owner && (
@@ -360,12 +425,29 @@ const SuperAgentPreviewPane: React.FC<SuperAgentPreviewPaneProps> = ({
                     </span>
                     <span className="sa2-preview-item__dot">·</span>
                     <span className="sa2-preview-item__kind-pill">{artifactKindLabel(item.kind)}</span>
+                    {missingByArtifactId[item.id] && (
+                      <span className="sa2-preview-item__missing-badge">已失效</span>
+                    )}
                   </div>
                 </div>
               );
             })
           )}
         </div>
+
+        {dismissedCount > 0 && onRestoreDismissedArtifacts && (
+          <div className="sa2-preview-rail-footer">
+            <button
+              type="button"
+              className="sa2-preview-restore-btn"
+              data-testid="sa-preview-restore-dismissed"
+              onClick={onRestoreDismissedArtifacts}
+            >
+              <RotateCcw size={11} />
+              <span>已隐藏 {dismissedCount} 项 · 恢复全部</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Right Preview Stage */}
@@ -456,6 +538,36 @@ const SuperAgentPreviewPane: React.FC<SuperAgentPreviewPaneProps> = ({
                 </button>
               </div>
             </div>
+
+            {activeFileMissing && (
+              <div className="sa2-preview-missing-banner" data-testid="sa-preview-missing-banner" role="status">
+                <div className="sa2-preview-missing-banner__text">
+                  <AlertTriangle size={13} />
+                  <span>原文件不存在，可能已被移动或删除。</span>
+                </div>
+                {activeArtifact.pinned ? (
+                  <button
+                    type="button"
+                    className="sa2-ghost-btn"
+                    data-testid="sa-preview-missing-action"
+                    onClick={() => onUnpinTarget(activeArtifact.id)}
+                  >
+                    <PinOff size={11} />
+                    取消钉选
+                  </button>
+                ) : onDismissArtifact ? (
+                  <button
+                    type="button"
+                    className="sa2-ghost-btn"
+                    data-testid="sa-preview-missing-action"
+                    onClick={() => onDismissArtifact(activeArtifact.id)}
+                  >
+                    <EyeOff size={11} />
+                    从列表隐藏
+                  </button>
+                ) : null}
+              </div>
+            )}
 
             <div
               className="sa2-preview-stage-body"

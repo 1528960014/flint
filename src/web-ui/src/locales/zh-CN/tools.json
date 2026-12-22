@@ -109,6 +109,7 @@
     },
     "imageViewer": {
       "filePathEmpty": "文件路径为空",
+      "fileNotFound": "原图片文件不存在，可能已被移动或删除",
       "loadImageFailedWithMessage": "加载图片失败: {{message}}",
       "decodeFailed": "图片加载失败，浏览器无法解析图片数据",
       "zoomOut": "缩小 (Ctrl + -)",

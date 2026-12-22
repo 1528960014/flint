@@ -84,9 +84,11 @@ describe('superAgentArtifacts', () => {
       title: 'banner.png',
       subtitle: '/proj/banner.png',
       sourceLabel: 'worker',
+      workspaceId: 'ws-img',
       filePath: '/proj/banner.png',
     });
     expect(imgPanel.type).toBe('image-viewer');
+    expect(imgPanel.data.workspaceId).toBe('ws-img');
 
     const codePanel = artifactToPanelContent({
       id: 'code-1',

@@ -62,6 +62,9 @@ export interface SuperAgentOpsPanelProps {
   onSelectArtifact?: (id: string) => void;
   onPinPreviewTarget?: (target: string) => void;
   onUnpinPreviewTarget?: (pinId: string) => void;
+  dismissedArtifactCount?: number;
+  onDismissArtifact?: (artifactId: string) => void;
+  onRestoreDismissedArtifacts?: () => void;
   busyAction: string | null;
   searching: boolean;
   searchResult: ChiefMemorySearchResponse | null;
@@ -115,6 +118,9 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
   onSelectArtifact,
   onPinPreviewTarget,
   onUnpinPreviewTarget,
+  dismissedArtifactCount = 0,
+  onDismissArtifact,
+  onRestoreDismissedArtifacts,
   busyAction,
   searching,
   searchResult,
@@ -583,6 +589,9 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
             onSelectArtifact={(id) => onSelectArtifact?.(id)}
             onPinTarget={(target) => onPinPreviewTarget?.(target)}
             onUnpinTarget={(pinId) => onUnpinPreviewTarget?.(pinId)}
+            dismissedCount={dismissedArtifactCount}
+            onDismissArtifact={onDismissArtifact}
+            onRestoreDismissedArtifacts={onRestoreDismissedArtifacts}
             onQuoteToChief={onQuoteToChief}
             onOpenLiveTarget={onOpenLiveTarget}
             onApproveSingle={onApproveSingle}

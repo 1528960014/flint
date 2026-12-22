@@ -14,6 +14,7 @@ import { createLogger } from '@/shared/utils/logger';
 
 import { useI18n } from '@/infrastructure/i18n';
 import { formatBytes } from '@/shared/utils/format';
+import { isLikelyFileNotFoundError } from '@/shared/utils/fsErrorUtils';
 import './ImageViewer.scss';
 
 const log = createLogger('ImageViewer');
@@ -125,7 +126,11 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
       } catch (err) {
         if (cancelled) return;
         log.error('Failed to load image', err);
-        setError(t('editor.imageViewer.loadImageFailedWithMessage', { message: String(err) }));
+        setError(
+          isLikelyFileNotFoundError(err)
+            ? t('editor.imageViewer.fileNotFound')
+            : t('editor.imageViewer.loadImageFailedWithMessage', { message: String(err) }),
+        );
         setLoading(false);
       }
     };

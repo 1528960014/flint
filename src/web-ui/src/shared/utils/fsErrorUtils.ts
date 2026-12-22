@@ -9,8 +9,11 @@ export function isLikelyFileNotFoundError(err: unknown): boolean {
     s.includes('does not exist') ||
     s.includes('not found') ||
     s.includes('os error 2') ||
+    s.includes('os error 3') ||
     s.includes('enoent') ||
-    s.includes('path not found')
+    s.includes('path not found') ||
+    s.includes('系统找不到指定的文件') ||
+    s.includes('系统找不到指定的路径')
   );
 }
 

@@ -1916,10 +1916,88 @@
   white-space: nowrap;
 }
 
-.sa2-preview-item__unpin {
+.sa2-preview-item__unpin,
+.sa2-preview-item__dismiss {
   flex: 0 0 auto;
   width: 20px;
   height: 20px;
+}
+
+.sa2-preview-item__dismiss {
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.sa2-preview-item:hover .sa2-preview-item__dismiss,
+.sa2-preview-item:focus-within .sa2-preview-item__dismiss,
+.sa2-preview-item.is-active .sa2-preview-item__dismiss {
+  opacity: 0.75;
+}
+
+.sa2-preview-item__dismiss:hover {
+  opacity: 1;
+}
+
+.sa2-preview-item__missing-badge {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: var(--openbitfun-type-micro-font-size);
+  color: var(--openbitfun-color-status-warning-fg, #d97706);
+  background: color-mix(in srgb, var(--openbitfun-color-status-warning-fg, #d97706) 14%, transparent);
+}
+
+.sa2-preview-rail-footer {
+  flex: 0 0 auto;
+  padding-top: 6px;
+  border-top: 1px solid var(--openbitfun-color-border-subtle);
+}
+
+.sa2-preview-restore-btn {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 5px 8px;
+  border: 1px solid var(--openbitfun-color-border-subtle);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--openbitfun-color-content-secondary);
+  font-size: var(--openbitfun-type-meta-font-size);
+  cursor: pointer;
+  transition: color 0.12s ease, border-color 0.12s ease, background-color 0.12s ease;
+
+  &:hover {
+    color: var(--openbitfun-color-content-primary);
+    border-color: var(--openbitfun-color-border-strong);
+    background: color-mix(in srgb, var(--openbitfun-color-content-primary) 4%, transparent);
+  }
+}
+
+.sa2-preview-missing-banner {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 14px;
+  border-bottom: 1px solid color-mix(in srgb, var(--openbitfun-color-status-warning-fg, #d97706) 30%, transparent);
+  background: color-mix(in srgb, var(--openbitfun-color-status-warning-fg, #d97706) 10%, var(--openbitfun-color-surface-scene));
+  color: var(--openbitfun-color-content-primary);
+  font-size: var(--openbitfun-type-body-xs-font-size);
+}
+
+.sa2-preview-missing-banner__text {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+
+  svg {
+    flex: 0 0 auto;
+    color: var(--openbitfun-color-status-warning-fg, #d97706);
+  }
 }
 
 .sa2-preview-item__meta {
